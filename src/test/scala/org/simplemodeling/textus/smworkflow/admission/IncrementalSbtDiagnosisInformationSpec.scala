@@ -265,6 +265,15 @@ final class IncrementalSbtDiagnosisInformationSpec extends AnyWordSpec with Matc
       I.sameWorkC(assessed, _context, requireAssessment = true).isSuccess shouldBe false
       I.sameWorkC(assessed, assessed.copy(context = assessed.context ++ Record.data(
         "contextAssessment" -> Record.data("sufficiency" -> "SESSION_DEPENDENT")))).isSuccess shouldBe false
+      val current = assessed.copy(context = assessed.context ++ Record.data(
+        "capabilityRequirements" -> Record.data("capabilities" -> Vector("source"))))
+      // The saved issued input predates the additive projection, but still
+      // carries the assessment required by a finite context slot.
+      I.sameWorkC(current, assessed, requireAssessment = true).isSuccess shouldBe true
+      I.sameWorkC(current, current.copy(context = current.context ++ Record.data(
+        "capabilityRequirements" -> Record.data("capabilities" -> Vector("different")))),
+        requireAssessment = true).isSuccess shouldBe false
+      I.sameWorkC(current, _context, requireAssessment = true).isSuccess shouldBe false
       val publicJson = take(GoalPhaseNativeMetadata.normalizePublicJson(
         io.circe.parser.parse(take(_context.toRecord().toJsonStringC)).toOption.get)
         .fold(Consequence.stateConflict(_), Consequence.success))

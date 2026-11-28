@@ -123,6 +123,35 @@ private[smworkflow] object GoalPhaseWorkClassification {
       verifiability != null && failureImpact != null && taskForm != null
   }
 
+  // Requirements describe the issued work, not an assessment of an executor,
+  // its entitlement, or evidence that missing context has been acquired.
+  enum ToolRequirement { case UNKNOWN }
+  enum OutputContract { case IMPLEMENTATION_RESULT, REPAIR_RESULT, REVIEW_RESULT, UNKNOWN }
+  final case class CapabilityRequirements(reasoning: ReasoningDifficulty, context: ContextBreadth,
+    acquisition: Acquisition, continuity: Continuity, tools: ToolRequirement, output: OutputContract,
+    validationChecks: Option[Vector[String]], classificationProvenance: String,
+    contextAssessment: ContextAssessment)
+
+  def capabilityRequirements(request: GoalPhaseNativeWork.Request,
+    assessment: ContextAssessment): CapabilityRequirements = {
+    val taxonomy = selectedClassification(request.kind, request.stepIdentity, request.selectedPlan).flatMap(_.taxonomy)
+    val checks = request.kind match {
+      case "ReviewPhase" => Some(request.selectedPlan.phaseChecks)
+      case _ => request.stepIdentity.flatMap(id => request.selectedPlan.steps.find(_.identity == id))
+        .map(_.checks)
+    }
+    val output = request.kind match {
+      case "ImplementStep" => OutputContract.IMPLEMENTATION_RESULT
+      case "RepairStep" => OutputContract.REPAIR_RESULT
+      case "ReviewStep" | "ReviewPhase" => OutputContract.REVIEW_RESULT
+      case _ => OutputContract.UNKNOWN
+    }
+    CapabilityRequirements(taxonomy.fold(ReasoningDifficulty.UNKNOWN)(_.reasoningDifficulty),
+      taxonomy.fold(ContextBreadth.UNKNOWN)(_.contextBreadth), taxonomy.fold(Acquisition.UNKNOWN)(_.acquisition),
+      taxonomy.fold(Continuity.UNKNOWN)(_.continuity), ToolRequirement.UNKNOWN, output, checks,
+      if (taxonomy.isDefined) "selected-plan-taxonomy-declaration" else "unassessed", assessment)
+  }
+
   final case class Classification(kind: Kind, complexity: Complexity, domain: Domain, footprint: Footprint,
     nature: Option[String] = None, taxonomy: Option[Taxonomy] = None) {
     def validateC: Consequence[Classification] =
@@ -292,6 +321,9 @@ private[smworkflow] object GoalPhaseWorkClassification {
   given Decoder[TaskForm] = _enum_decoder(TaskForm.values)
   given Encoder[Taxonomy] = deriveEncoder
   given Decoder[Taxonomy] = deriveDecoder
+  given Encoder[ToolRequirement] = _enum_encoder
+  given Encoder[OutputContract] = _enum_encoder
+  given Encoder[CapabilityRequirements] = deriveEncoder
 
   given Encoder[Classification] = Encoder.instance(value => Json.obj(
     "kind" -> Json.fromString(value.kind.toString), "complexity" -> Json.fromString(value.complexity.toString),

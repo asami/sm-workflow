@@ -104,9 +104,14 @@ private[smworkflow] object IncrementalSbtDiagnosisInformation {
     // Old clients could not send this additive field. Only its absence is
     // compatible; an explicitly supplied value must match exactly. Scoped
     // context slots require the authenticated extension to be present.
-    expected = if (!requireAssessment && b.hcursor.downField("context").downField("contextAssessment").focus.isEmpty)
+    assessmentExpected = if (!requireAssessment && b.hcursor.downField("context").downField("contextAssessment").focus.isEmpty)
       a.mapObject(fields => fields("context").fold(fields)(ctx =>
         fields.add("context", ctx.mapObject(_.remove("contextAssessment"))))) else a
+    // Previously issued work does not contain this additive, non-authorizing
+    // projection. A present value, including null, remains an exact comparison.
+    expected = if (b.hcursor.downField("context").downField("capabilityRequirements").focus.isEmpty)
+      assessmentExpected.mapObject(fields => fields("context").fold(fields)(ctx =>
+        fields.add("context", ctx.mapObject(_.remove("capabilityRequirements"))))) else assessmentExpected
     _ <- if (expected == b) Consequence.unit else Consequence.stateConflict(
       "Diagnostic request differs from the currently issued work at " + _difference(expected, b, "issuedWorkContext"))
   } yield ()

@@ -75,7 +75,10 @@ private[smworkflow] object NativeWorkflowIssuedWorkContext {
       case Some(input: GoalPhaseNativeWork.Request) =>
         val assessment = contextAssessment(input)
         import GoalPhaseWorkClassification.given
-        val assessed = context ++ Record.data("contextAssessment" -> GoalPhaseNativeMetadata.record(assessment.asJson))
+        val requirements = GoalPhaseWorkClassification.capabilityRequirements(input, assessment)
+        val assessed = context ++ Record.data(
+          "contextAssessment" -> GoalPhaseNativeMetadata.record(assessment.asJson),
+          "capabilityRequirements" -> GoalPhaseNativeMetadata.record(requirements.asJson))
         val acquisition = if (input.finiteContextAcquisition.contains(true))
           assessed ++ Record.data("contextAcquisitionMode" -> "finite-v1") else assessed
         input.operatingProfile.fold(acquisition)(value =>

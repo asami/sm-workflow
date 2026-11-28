@@ -43,6 +43,33 @@ final class GoalPhaseWorkClassificationSpec extends AnyWordSpec with Matchers wi
     afterWord(s"in spec:goal-phase-work-classification, example:$example, rules:$rules, phase:5")
 
   "GoalPhase planning classification" should {
+    "derive provider-neutral requirements without replacing missing evidence or routing" in {
+      val unknown = Taxonomy(Purpose.REPAIR, ReasoningDifficulty.DIFFICULT, ChangeScope.LOCAL,
+        ContextBreadth.CROSS_BOUNDARY, Acquisition.EXPLORATION, Continuity.SESSION_DEPENDENT,
+        Quality.INVARIANT, Verifiability.TESTABLE, FailureImpact.HIGH, TaskForm.DIFFICULT_TYPE_OR_LOGIC_REPAIR)
+      val plan = classified.copy(steps = classified.steps.map(s => s.copy(workClassification =
+        Some(assignment.copy(repair = coding.copy(taxonomy = Some(unknown)))))))
+      val request = GoalPhaseNativeWork.Request("instance", "2", "RepairStep", Some("S1"), 1,
+        "Repair", plan, O.Snapshot("a" * 40, "b" * 40), Vector.empty, None, None, None)
+      val assessment = ContextAssessment(ContextSufficiency.UNKNOWN, Vector("candidate-identity"),
+        Vector("candidate-identity"), "issued-work-candidate-unavailable", "unassessed", None, None, 2, 20)
+      val derived = capabilityRequirements(request, assessment)
+      derived.reasoning shouldBe ReasoningDifficulty.DIFFICULT
+      derived.context shouldBe ContextBreadth.CROSS_BOUNDARY
+      derived.acquisition shouldBe Acquisition.EXPLORATION
+      derived.continuity shouldBe Continuity.SESSION_DEPENDENT
+      derived.tools shouldBe ToolRequirement.UNKNOWN
+      derived.output shouldBe OutputContract.REPAIR_RESULT
+      derived.validationChecks shouldBe Some(Vector("focused"))
+      derived.contextAssessment shouldBe assessment
+      derived.classificationProvenance shouldBe "selected-plan-taxonomy-declaration"
+      val legacy = capabilityRequirements(request.copy(selectedPlan = unclassified, stepIdentity = None), assessment)
+      legacy.reasoning shouldBe ReasoningDifficulty.UNKNOWN
+      legacy.validationChecks shouldBe None
+      legacy.classificationProvenance shouldBe "unassessed"
+      legacy.contextAssessment.missingEvidence shouldBe Vector("candidate-identity")
+      derived.asJson.noSpaces should not include "provider"
+    }
     "retain independently assessed taxonomy and legacy classifications" in {
       val unknown = Taxonomy(Purpose.UNKNOWN, ReasoningDifficulty.UNKNOWN, ChangeScope.UNKNOWN,
         ContextBreadth.UNKNOWN, Acquisition.UNKNOWN, Continuity.UNKNOWN, Quality.UNKNOWN,

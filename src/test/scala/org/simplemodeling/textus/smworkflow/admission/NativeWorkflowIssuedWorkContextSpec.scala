@@ -13,7 +13,8 @@ import NativeWorkflowIssuedWorkContext as P
 
 /** Specification-owned canonical WorkOrders, never task or review evidence.
   * @since   Oct. 14, 2026
-  * @version Oct. 24, 2026
+  *  version Oct. 24, 2026
+  * @version Nov. 28, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
@@ -133,6 +134,48 @@ final class NativeWorkflowIssuedWorkContextSpec extends AnyWordSpec with Matcher
         Vector(Some("3"))
       view.evidence.getVector("requiredEvidence").get.map(_.asInstanceOf[org.goldenport.record.Record].getString("identity")) shouldBe
         Vector(Some("fixture-evidence"))
+    }
+  }
+
+  "Goal capability requirements" should _metadata("E6", "R2,R3,R5") {
+    "project declared requirements and missing evidence alongside the original native contracts" in {
+      import GoalPhaseWorkClassification.*
+      import GoalPhaseOrderedProgression as O
+      val taxonomy = Taxonomy(Purpose.IMPLEMENTATION, ReasoningDifficulty.DIFFICULT, ChangeScope.LOCAL,
+        ContextBreadth.CROSS_BOUNDARY, Acquisition.EXPLORATION, Continuity.SESSION_DEPENDENT,
+        Quality.INVARIANT, Verifiability.TESTABLE, FailureImpact.HIGH, TaskForm.UNKNOWN)
+      val classification = Classification(Kind.CODING, Complexity.STANDARD, Domain.PROGRAMMING,
+        Footprint.SMALL, taxonomy = Some(taxonomy))
+      val step = O.Step("S1", "Implement", Vector("src"), Vector.empty, Vector("compile"),
+        workClassification = Some(Assignment(classification, classification, classification.copy(kind = Kind.REVIEW))))
+      val plan = O.Plan("plan", "1", "25.4", "repo", Vector(step), Vector("compile"))
+      val goal = GoalPhaseNativeWork.Request("session", "1", "ImplementStep", Some("S1"), 1,
+        "Implement", plan, O.Snapshot("a" * 40, "b" * 40), Vector.empty, None, None, None)
+      val goalRequest = request.copy[GoalPhaseNativeWork.Request](
+        input = Some(TypedValue(GoalPhaseNativeWork.inputCodec.typeIdentity, goal)))
+      val goalOrder = WorkflowContinuation.WorkOrder(goalRequest, requirement, presentation)
+      val goalIssued = WorkflowInteraction[GoalPhaseNativeWork.Request, Nothing](handle, goalOrder)
+      val view = _take(P.fromIssuedC(goalIssued, P.Mode.Implementation, GoalPhaseNativeWork.inputCodec))
+      val derived = view.context.getRecord("capabilityRequirements").get
+      derived.getString("reasoning") shouldBe Some("DIFFICULT")
+      derived.getString("context") shouldBe Some("CROSS_BOUNDARY")
+      derived.getString("acquisition") shouldBe Some("EXPLORATION")
+      derived.getString("continuity") shouldBe Some("SESSION_DEPENDENT")
+      derived.getString("tools") shouldBe Some("UNKNOWN")
+      derived.getString("output") shouldBe Some("IMPLEMENTATION_RESULT")
+      derived.getStringVector("validationChecks") shouldBe Some(Vector("compile"))
+      derived.getRecord("contextAssessment").get.getStringVector("missingEvidence").get should contain("candidate-identity")
+      view.context.getString("summary") shouldBe Some("Assigned fixture context")
+      view.executionRequirement.getString("reasoning") shouldBe Some(requirement.reasoning.value)
+      val legacyGoal = goal.copy(selectedPlan = plan.copy(steps = Vector(step.copy(workClassification = None))),
+        stepIdentity = None)
+      val legacyOrder = goalOrder.copy(request = goalRequest.copy(
+        input = Some(TypedValue(GoalPhaseNativeWork.inputCodec.typeIdentity, legacyGoal))))
+      val legacy = _take(P.fromIssuedC(goalIssued.copy(current = legacyOrder), P.Mode.Implementation,
+        GoalPhaseNativeWork.inputCodec)).context.getRecord("capabilityRequirements").get
+      legacy.getString("reasoning") shouldBe Some("UNKNOWN")
+      legacy.getString("classificationProvenance") shouldBe Some("unassessed")
+      legacy.getStringVector("validationChecks") shouldBe None
     }
   }
 
