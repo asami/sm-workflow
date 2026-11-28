@@ -1,6 +1,6 @@
 /**
  * @since   Nov. 21, 2026
- * @version Nov. 27, 2026
+ * @version Nov. 28, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -89,12 +89,20 @@ private[smworkflow] object GoalPhaseApiReview {
       "discoveredEdits" -> strings, "authorizationBoundary" -> boundary, "scopeUpdate" -> scopeUpdate))
   private val planRevision = Record.dataAuto("type" -> "object", "required" -> Vector("identity", "revision", "reason", "plan"),
     "properties" -> Record.dataAuto("identity" -> string, "revision" -> string, "reason" -> string, "plan" -> objectSchema))
+  private val contextAssessment = Record.dataAuto("type" -> "object", "additionalProperties" -> false,
+    "required" -> Vector("sufficiency", "requiredEvidence", "missingEvidence", "provenance", "requirementProvenance",
+      "acquisitionSlots", "maxSelectionsPerSlot"),
+    "properties" -> Record.dataAuto("sufficiency" -> Record.dataAuto("type" -> "string", "enum" ->
+      GoalPhaseWorkClassification.ContextSufficiency.values.toVector.map(_.toString)),
+      "requiredEvidence" -> strings, "missingEvidence" -> strings, "provenance" -> string,
+      "requirementProvenance" -> string, "candidateHead" -> string, "candidateTree" -> string,
+      "acquisitionSlots" -> Record.dataAuto("type" -> "integer"), "maxSelectionsPerSlot" -> Record.dataAuto("type" -> "integer")))
   private def reviewSchema(requireAcceptance: Boolean): Record = Record.dataAuto("type" -> "object",
     "required" -> (Vector("outcome", "summary", "findings") ++ Option.when(requireAcceptance)("acceptance")),
     "properties" -> Record.dataAuto("outcome" -> Record.dataAuto("type" -> "string", "enum" -> Vector("accept", "repair", "decision-needed")), "summary" -> string,
       "findings" -> strings, "acceptance" -> acceptance, "repairFindingSources" -> sourceWrapper,
       "reviewObservations" -> reviewObservations, "issueReport" -> issueReport, "dependencyProposal" -> dependencyProposal,
-      "completionConditions" -> completionConditions, "planRevision" -> planRevision))
+      "completionConditions" -> completionConditions, "planRevision" -> planRevision, "contextAssessment" -> contextAssessment))
   private[admission] val schema = reviewSchema(requireAcceptance = false)
   private val acceptanceSchema = reviewSchema(requireAcceptance = true)
 
@@ -398,6 +406,7 @@ private[smworkflow] object GoalPhaseApiReview {
     requireAcceptance: Boolean = false): V.GoalPhaseApiReviewResult = {
     val converted = for {
       _ <- GoalPhasePurposeRepair.validatePublicResultC(record)
+      _ <- GoalPhaseWorkClassification.validatePublicAssessmentC(record)
       _ <- IncrementalSbtDiagnosisRepair.validatePublicResultC(record)
       _ <- GoalPhaseDependencyValidation.validatePublicResultC(record)
       value <- summon[ValueReader[V.GoalPhaseWorkResult]].readC(record)

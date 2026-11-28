@@ -22,7 +22,8 @@ import NativeWorkflowCliFixture as F
   * SPECIFICATION-OWNED; they establish no real independent review or acceptance.
   * The successful example stops at pending ReviewPhase.
   * @since   Oct. 21, 2026
-  * @version Oct. 25, 2026
+  *  version Oct. 25, 2026
+  * @version Nov. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -134,7 +135,7 @@ final class NativeGoalMechanicalReceiptCliSpec extends AnyWordSpec with Matchers
 
   private def _result(outcome: String): V.GoalPhaseWorkResult =
     V.GoalPhaseWorkResult(outcome, "SPECIFICATION-OWNED isolated mechanical receipt response", Vector.empty,
-      None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None)
+      None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
 
   private def _submit(scenario: F.Scenario, request: V.GoalPhaseAdvanceResult,
     result: V.GoalPhaseWorkResult, reference: V.WorkflowArtifactReference,

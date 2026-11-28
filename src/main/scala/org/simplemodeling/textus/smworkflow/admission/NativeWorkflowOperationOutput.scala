@@ -16,7 +16,7 @@ import org.simplemodeling.textus.smworkflow.value as V
   * outcome. No extra store read, result verifier or transport envelope.
   * @since   Oct. 12, 2026
   *  version Oct. 29, 2026
-  * @version Nov. 26, 2026
+  * @version Nov. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object NativeWorkflowOperationOutput {
@@ -322,7 +322,8 @@ private[smworkflow] object NativeWorkflowOperationOutput {
       value.completionConditions.map(conditions => GoalPhaseNativeMetadata.record(conditions.asJson)),
       GoalPhasePurposeRepair.publicSources(value.repairFindingSources),
       dependencyValidation = GoalPhaseDependencyValidation.publicSelection(value.dependencyValidation),
-      diagnosticRepair = value.diagnosticRepair.map(m => GoalPhaseNativeMetadata.record(m.asJson)))
+      diagnosticRepair = value.diagnosticRepair.map(m => GoalPhaseNativeMetadata.record(m.asJson)),
+      contextAssessment = GoalPhaseWorkClassification.assessmentPublic(value.contextAssessment))
 
   /** Called only by the owning completion's after-commit projection. The
     * native closing result remains its real type/reference pair; it is not

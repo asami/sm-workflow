@@ -1,6 +1,6 @@
 /**
  * @since   Nov. 21, 2026
- * @version Nov. 21, 2026
+ * @version Nov. 28, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -121,6 +121,10 @@ final class GoalPhaseProviderTakeoverSpec extends AnyWordSpec with Matchers {
         ContextReference("actual-result", "1"), Vector.empty, ExecutionEvidence(Vector.empty, Some("editor"),
           execution = Some(ExecutionObservation(ExecutionPlacement.Delegated, "caller", "editor", role))))
       val decline = returned("declined", "ordinary")
+      val assessment = NativeWorkflowIssuedWorkContext.contextAssessment(request)
+      assessment.sufficiency shouldBe GoalPhaseWorkClassification.ContextSufficiency.UNKNOWN
+      // Assessment alone cannot create an attributable provider completion.
+      T.select(_dispatch, Vector.empty) shouldBe (_dispatch -> None)
       W.admitProviderStopC(request, decline.result.value).isSuccess shouldBe true
       val next = T.declineC(request, decline).toOption.get.get
       next.successor.candidates shouldBe Vector("difficult", "hardest")

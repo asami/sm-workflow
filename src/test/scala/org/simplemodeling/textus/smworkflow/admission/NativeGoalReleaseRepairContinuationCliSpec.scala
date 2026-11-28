@@ -23,7 +23,7 @@ import SplitPhaseExplicitPartitionFixture.take
   * No real Session, genuine approval, or manually seeded native receipt is used.
   * @since   Oct. 25, 2026
   *  version Oct. 27, 2026
-  * @version Nov.  9, 2026
+  * @version Nov. 28, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
@@ -105,7 +105,7 @@ final class NativeGoalReleaseRepairContinuationCliSpec extends AnyWordSpec with 
         if (outcome == "repair") findings.head else "SPECIFICATION-OWNED verified accepted input contract"))
     V.GoalPhaseWorkResult(outcome, "SPECIFICATION-OWNED assigned semantic result", findings,
       Some(V.GoalPhaseAcceptanceReport(acceptance, Vector.empty)), None, issues, None, None, None, None,
-      repairFindingSources = None, dependencyValidation = None, diagnosticRepair = None)
+      repairFindingSources = None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
   }
 
   private def _envelopes(s: F.Scenario): Vector[Json] =

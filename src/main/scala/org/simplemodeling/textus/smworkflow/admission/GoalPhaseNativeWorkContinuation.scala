@@ -53,7 +53,7 @@ import RepositorySyncManagedGitObservation as G
   *  version Oct. 28, 2026
   *  version Oct. 31, 2026
   *  version Oct. 29, 2026
-  * @version Nov. 27, 2026
+  * @version Nov. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeWorkContinuation {
@@ -836,12 +836,17 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       initial <- _initial_cursor_c(source)
       located <- _walk_c(source, initial, None, None, None, core, historyonly = true)
       prepared <- located match {
-        case Work(value) if value.input.kind == "RepairStep" && value.input.checkFailure.nonEmpty => Consequence.success(value)
+        case Work(value) if value.input.finiteContextAcquisition.contains(true) &&
+            Set("ImplementStep", "ReviewStep", "RepairStep")(value.input.kind) => Consequence.success(value)
+        case Work(value) if value.input.finiteContextAcquisition.isEmpty &&
+            value.input.kind == "RepairStep" && value.input.checkFailure.nonEmpty => Consequence.success(value)
         case _ => F.invalid("Diagnostic information requires the current uncompleted RepairStep with retained check failure")
       }
       mode <- NativeWorkflowIssuedWorkContext.goalModeC(prepared.input.kind)
       actual <- NativeWorkflowIssuedWorkContext.fromIssuedC(prepared.work, mode, S.inputCodec)
-      _ <- IncrementalSbtDiagnosisInformation.sameWorkC(actual, input.issuedWorkContext)
+      _ <- IncrementalSbtDiagnosisInformation.sameWorkC(actual, input.issuedWorkContext,
+        requireAssessment = prepared.input.finiteContextAcquisition.contains(true))
+      _ <- IncrementalSbtDiagnosisInformation.admitModeC(prepared.input, input)
       result <- IncrementalSbtDiagnosisInformation.resolveC(d, core, prepared.input, input)
     } yield result
 
@@ -4483,7 +4488,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         releaseRepairContract = Option.when(semantic.key.kind == O.WorkKind.ReviewPhase)(S.RELEASE_REPAIR_CONTRACT),
         triage = _triage_context(cursor, semantic.key.kind.toString),
         diagnosticHistory = IncrementalSbtDiagnosisRepair.selected(cursor.diagnoses, semantic.key.step),
-        publicationFailure = publicationfailure, providerDecline = _provider_decline(cursor, semantic))
+        publicationFailure = publicationfailure, providerDecline = _provider_decline(cursor, semantic),
+        finiteContextAcquisition = Option.when(Set("ImplementStep", "ReviewStep", "RepairStep")(semantic.key.kind.toString))(true))
 
     private def _provider_decline(cursor: Cursor, semantic: O.Semantic): Option[GoalPhaseProviderTakeover.Decline] =
       cursor.lastresult.flatMap { case (prior, returned) =>
@@ -4931,6 +4937,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
 
   private def _completed_state_c(plan: Prepared, submitted: ContinuationResult[S.Result]): Consequence[O.State] = for {
     _ <- _caller_route_binding_c(plan, submitted)
+    _ <- GoalPhaseWorkClassification.admitAssessmentC(plan.input, submitted.result.value.contextAssessment)
     _ <- IncrementalSbtDiagnosisRepair.admitC(plan.input, submitted.result.value)
     dependency <- _dependency_admission_c(plan, submitted.result.value, retained = true)
     _ <- if (dependency == submitted.result.value.dependencyAdmission) Consequence.unit

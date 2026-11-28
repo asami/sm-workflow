@@ -30,7 +30,8 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Input-only shared fixture for a real Compile Step and one real Phase Test.
   * The external readiness marker is outside the candidate and repository.
   * @since   Oct. 22, 2026
-  * @version Oct. 25, 2026
+  *  version Oct. 25, 2026
+  * @version Nov. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 private[admission] trait GoalPhaseKnownFailedPhaseValidationFixture extends GoalPhaseValidationRecoveryOperationFixture {
@@ -157,13 +158,11 @@ private[admission] trait GoalPhaseKnownFailedPhaseValidationFixture extends Goal
   }
 }
 
-/** Explicit opt-in installed qualification. Every repository, Session, Human
+/* Explicit opt-in installed qualification. Every repository, Session, Human
   * fixture, Step commit and execution belongs only to this newly created root.
   * Fixture-owned evidence does not claim production Human provenance.
-  * @since   Oct. 22, 2026
-  *  version Oct. 25, 2026
-  * @version Nov.  6, 2026
-  * @author  ASAMI, Tomoharu
+  * Since Oct. 22, 2026; versions Oct. 25, 2026 and Nov. 6, 2026.
+  * Author: ASAMI, Tomoharu.
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
@@ -273,7 +272,7 @@ final class NativeGoalKnownFailedPhaseValidationCliSpec extends AnyWordSpec with
     def acceptStep(reviewcall: Invocation): Unit = {
       val review = reviewcall.business[V.GoalPhaseAdvanceResult]
       val result = V.GoalPhaseWorkResult("accept", "Independent fixture reviewer accepts the exact Step", Vector.empty,
-        None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None)
+        None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
       val reference = V.WorkflowArtifactReference("installed-known-step-review", "1")
       val execution = V.WorkflowExecutionEvidence(Vector(reference), Some("fixture-independent-reviewer"), None, None)
       val evidence = V.WorkflowEvidencePreparationInput("GoalPhase", "review", reviewcall.stdout.toUri.toASCIIString,

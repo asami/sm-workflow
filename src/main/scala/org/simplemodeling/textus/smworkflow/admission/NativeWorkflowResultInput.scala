@@ -24,7 +24,7 @@ import org.simplemodeling.textus.smworkflow.value as V
   * Native completion consumes the typed result and owns its state, scope,
   * participant and update boundary. Public callers supply no control envelope.
   * @since   Oct.  9, 2026
-  * @version Nov. 27, 2026
+  * @version Nov. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object NativeWorkflowResultInput {
@@ -156,6 +156,7 @@ private[smworkflow] object NativeWorkflowResultInput {
       } yield Some(route)
     }
     _ <- GoalPhasePurposeRepair.validatePublicResultC(record)
+    _ <- GoalPhaseWorkClassification.validatePublicAssessmentC(record)
     _ <- IncrementalSbtDiagnosisRepair.validatePublicResultC(record)
     _ <- GoalPhaseDependencyValidation.validatePublicResultC(record)
     value <- NativeWorkflowOperationInput.valueC[V.GoalPhaseWorkResult](request, "result")
@@ -168,9 +169,10 @@ private[smworkflow] object NativeWorkflowResultInput {
     sources <- GoalPhasePurposeRepair.internalSourcesC(value.repairFindingSources)
     validation <- GoalPhaseDependencyValidation.fromPublicC(value.dependencyValidation)
     diagnostic <- IncrementalSbtDiagnosisRepair.fromPublicC(value.diagnosticRepair)
+    assessment <- GoalPhaseWorkClassification.assessmentFromPublicC(value.contextAssessment)
   } yield GoalPhaseNativeWork.Result(value.outcome, value.summary, value.findings,
     GoalPhaseAcceptanceBoundary.internalReport(value.acceptance), report, issues, revision, observations, dependency, conditions, sources,
-    dependencyValidation = validation, diagnosticRepair = diagnostic, callerRouteObservation = caller)
+    dependencyValidation = validation, diagnosticRepair = diagnostic, callerRouteObservation = caller, contextAssessment = assessment)
 
   def repository(service: spec.ServiceDefinition, creation: ComponentCreate,
     declaration: RepositorySyncManagedFetch.Declaration, definition: DefinitionBinding): spec.ServiceDefinition =

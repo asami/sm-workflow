@@ -26,7 +26,7 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Minimal real producer -> private repository -> immutable selection -> consumer
   * compilation. Fixture setup creates inputs; SBT effects use CNCF's native UoW.
   * @since   Nov. 12, 2026
-  * @version Nov. 27, 2026
+  * @version Nov. 28, 2026
   * @author ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -1937,7 +1937,7 @@ allowedKinds = ["text"]
         val parentreference = V.WorkflowArtifactReference("SPECIFICATION-OWNED-inventory-parent-stop", "1")
         val parentresult = V.GoalPhaseWorkResult("decision-needed", "SPECIFICATION-OWNED parent must reassess its provider work",
           Vector("The original provider decision is no longer current"), None, None, None, None, None, None, None, None,
-          dependencyValidation = None, diagnosticRepair = None)
+          dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
         val parentexecution = workerevidence.copy(references = Vector(parentreference), workerIdentity = Some("specification-inventory-parent-implementer"))
         read_value[V.GoalPhaseWorkSubmissionResult](take(invoke("GoalPhaseService", "submitGoalPhaseWorkResult", List(
           Property("sessionId", parentsession, None), Property("issuedWorkContext", parentcontext, None),
@@ -2225,7 +2225,7 @@ allowedKinds = ["text"]
               Vector("edit-source", "validate", "independent-review", "publish-local"), Vector.empty)))
           val semantic = V.GoalPhaseWorkResult("decision-needed", "SPECIFICATION-OWNED managed dependency proposal",
             Vector.empty, None, None, None, None, None, Some(GoalPhaseNativeMetadata.record(proposal.asJson)), None, None,
-            dependencyValidation = None, diagnosticRepair = None)
+            dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
           val semanticreference = V.WorkflowArtifactReference("route-semantic", "1")
           read_value[V.GoalPhaseWorkSubmissionResult](take(invoke("GoalPhaseService", "submitGoalPhaseWorkResult", List(
             Property("sessionId", a.sessionId, None), Property("result", semantic, None),
@@ -2540,7 +2540,7 @@ allowedKinds = ["text"]
               "SPECIFICATION-OWNED direction to enable necessary external repair for this unchanged Phase purpose", revised)
             val result = V.GoalPhaseWorkResult("decision-needed", "SPECIFICATION-OWNED Phase permission direction",
               Vector.empty, None, None, None, GoalPhasePlanRevision.publicProposal(Some(proposed)), None, None, None, None,
-              dependencyValidation = None, diagnosticRepair = None)
+              dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
             val reference = V.WorkflowArtifactReference("phase-policy-enable-proposal", "1")
             read_value[V.GoalPhaseWorkSubmissionResult](take(invoke("GoalPhaseService", "submitGoalPhaseWorkResult", List(
               Property("sessionId", a.sessionId, None), Property("result", result, None), Property("issuedWorkContext", original.issuedWorkContext.get, None),
@@ -2588,7 +2588,7 @@ allowedKinds = ["text"]
               Vector("edit-source", "validate", "independent-review"), Vector.empty)))
           val result = V.GoalPhaseWorkResult("decision-needed", "SPECIFICATION-OWNED necessary external dependency proposal",
             Vector.empty, None, None, None, None, None, Some(GoalPhaseNativeMetadata.record(proposal.asJson)), None, None,
-            dependencyValidation = None, diagnosticRepair = None)
+            dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
           val reference = V.WorkflowArtifactReference("policy-semantic", "1")
           read_value[V.GoalPhaseWorkSubmissionResult](take(invoke("GoalPhaseService", "submitGoalPhaseWorkResult", List(
             Property("sessionId", a.sessionId, None), Property("result", result, None),
@@ -3002,7 +3002,7 @@ allowedKinds = ["text"]
               // This is the genuine fixture's original A semantic result. No A acceptance,
               // validation receipt or new Start is synthesized from B's delivery.
               val aResult = V.GoalPhaseWorkResult("completed", "SPECIFICATION-OWNED original consumer documentation authored after real selected compilation",
-                Vector.empty, None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None)
+                Vector.empty, None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
               val completed = read_value[V.GoalPhaseWorkSubmissionResult](take(invoke("GoalPhaseService", resumed.submitOperation.get,
                 List(Property("sessionId", resumed.submitSessionId.get, None), Property("result", aResult, None),
                   Property("issuedWorkContext", resumed.issuedWorkContext.get, None), Property("resultReference", V.WorkflowArtifactReference("connected-a-semantic", "1"), None),
@@ -3056,7 +3056,7 @@ allowedKinds = ["text"]
               ContextReference(context.continuationId, context.expectedRevision)))
             val semantic = V.GoalPhaseWorkResult("decision-needed", "SPECIFICATION-OWNED new managed delivery proposal",
               Vector.empty, None, None, None, None, None, Some(GoalPhaseNativeMetadata.record(refreshed.asJson)), None, None,
-              dependencyValidation = None, diagnosticRepair = None)
+              dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
             val resultreference = V.WorkflowArtifactReference("new-route-proposal", "1")
             read_value[V.GoalPhaseWorkSubmissionResult](_goal_("submitGoalPhaseWorkResult", List(
               Property("sessionId", session, None), Property("result", semantic, None),

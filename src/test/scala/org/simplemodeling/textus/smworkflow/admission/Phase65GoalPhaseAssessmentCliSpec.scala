@@ -13,7 +13,8 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Actual public CLI, SBT and Git in a fresh isolated repository. Semantic input
   * and authority are explicitly specification-owned; no real Human or AI proof.
   * @since   Oct. 23, 2026
-  * @version Oct. 25, 2026
+  *  version Oct. 25, 2026
+  * @version Nov. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -56,7 +57,7 @@ final class Phase65GoalPhaseAssessmentCliSpec extends AnyWordSpec with Matchers 
         |}
         |""".stripMargin)
       val semantic = V.GoalPhaseWorkResult("completed", "Specification-owned local code and behavioral tests",
-        Vector.empty, None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None)
+        Vector.empty, None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
       val reference = V.WorkflowArtifactReference("p65-assessment-implementation", "1")
       scenario.call("command", request.submitOperation.get, Vector("--sessionId", request.submitSessionId.get,
         "--result", json(semantic), "--resultReference", json(reference)))

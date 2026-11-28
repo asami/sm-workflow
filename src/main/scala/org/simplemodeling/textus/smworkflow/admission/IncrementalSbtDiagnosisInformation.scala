@@ -4,6 +4,7 @@ import io.circe.{Decoder, Encoder, Json}
 import io.circe.generic.semiauto.{deriveDecoder, deriveEncoder}
 import io.circe.syntax.*
 import org.goldenport.Consequence
+import org.goldenport.cncf.processexecution.{GitObjectId, GitOperation, GitSelectionId}
 import org.goldenport.cncf.action.{ActionCall, CommandAction, CommandExecutionMode, ProcedureActionCall}
 import org.goldenport.cncf.workflow.ContextReference
 import org.goldenport.cncf.workspace.{FileTarget, WorkspaceId, WorkspaceFilePath}
@@ -18,12 +19,20 @@ import org.simplemodeling.textus.smworkflow.value as V
   * paged case history. No work assignment, repair charge or execution occurs.
   * @since   Oct. 25, 2026
   *  version Oct. 26, 2026
-  * @version Nov. 21, 2026
+  * @version Nov. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object IncrementalSbtDiagnosisInformation {
   val operation = "resolveGoalPhaseDiagnosticInformation"
   private val _output = "diagnostic-information:"
+  // Opt-in bounded context acquisition uses two fixed identities per issued
+  // continuation/revision. Legacy diagnostic request identities are unchanged.
+  val contextSlotOne = "context-assessment-slot-1"
+  val contextSlotTwo = "context-assessment-slot-2"
+  def contextSlotSelected(input: V.GoalPhaseDiagnosticInformationInput): Boolean =
+    input != null && input.issuedWorkContext != null && input.issuedWorkContext.context != null &&
+      input.issuedWorkContext.context.getAny("contextAssessment").nonEmpty &&
+      Set(contextSlotOne, contextSlotTwo)(input.requestIdentity)
   final case class Selection(identity: String, kind: String, reason: String, check: Option[String],
     stream: Option[String], occurrenceLine: Option[Int], path: Option[String])
   final case class Item(selection: Selection, status: String, coverage: String, sourceLoss: String,
@@ -47,13 +56,13 @@ private[smworkflow] object IncrementalSbtDiagnosisInformation {
     selected: Vector[GoalPhaseNativeValidation.Check], receipts: Vector[RepositorySyncNativeMergeValidation.Receipt])
   final case class WorkContext(ownedPaths: Vector[String], failure: Option[FailureContext],
     candidate: Option[GoalPhaseOrderedProgression.Snapshot],
-    phasePlan: Option[GoalPhaseOrderedProgression.Plan] = None)
+    phasePlan: Option[GoalPhaseOrderedProgression.Plan] = None, finite: Boolean = false)
   private def context(work: GoalPhaseNativeWork.Request): WorkContext = WorkContext(
     work.stepIdentity.flatMap(id => work.selectedPlan.steps.find(_.identity == id)).map(_.ownedPaths)
       .getOrElse(work.selectedPlan.phaseOwnedPaths),
     work.checkFailure.map(f => FailureContext(f.validation.sourceRevision, f.validation.candidate,
       f.validation.selected, f.validation.receipts)), failedCandidate(work),
-    Option.when(work.stepIdentity.isEmpty)(work.selectedPlan))
+    Option.when(work.stepIdentity.isEmpty)(work.selectedPlan), work.finiteContextAcquisition.contains(true))
 
   trait SourceReader {
     def readC(path: String): Consequence[Option[String]]
@@ -77,16 +86,29 @@ private[smworkflow] object IncrementalSbtDiagnosisInformation {
     if (valid) Consequence.unit else Consequence.stateConflict("Diagnostic information requires a unique reasoned batch and its issued work context")
   }
 
+  def admitModeC(work: GoalPhaseNativeWork.Request, input: V.GoalPhaseDiagnosticInformationInput): Consequence[Unit] =
+    if (!work.finiteContextAcquisition.contains(true)) Consequence.unit
+    else if (Set(contextSlotOne, contextSlotTwo)(input.requestIdentity) && input.selections.nonEmpty &&
+        input.selections.size <= 20 && failedCandidate(work).nonEmpty) Consequence.unit
+    else Consequence.stateConflict("Finite context acquisition requires a reserved slot, nonempty selection and retained candidate")
+
   /** Equality consumes every canonical issued-work field, including the handle,
     * completion route and execution requirement, rather than caller assertions.
     */
-  def sameWorkC(actual: V.WorkflowIssuedWorkContext, supplied: V.WorkflowIssuedWorkContext): Consequence[Unit] = for {
+  def sameWorkC(actual: V.WorkflowIssuedWorkContext, supplied: V.WorkflowIssuedWorkContext,
+    requireAssessment: Boolean = false): Consequence[Unit] = for {
     expected <- actual.toRecord().toJsonStringC
     received <- supplied.toRecord().toJsonStringC
     a <- _context_json_c(expected)
     b <- _context_json_c(received)
-    _ <- if (a == b) Consequence.unit else Consequence.stateConflict(
-      "Diagnostic request differs from the currently issued work at " + _difference(a, b, "issuedWorkContext"))
+    // Old clients could not send this additive field. Only its absence is
+    // compatible; an explicitly supplied value must match exactly. Scoped
+    // context slots require the authenticated extension to be present.
+    expected = if (!requireAssessment && b.hcursor.downField("context").downField("contextAssessment").focus.isEmpty)
+      a.mapObject(fields => fields("context").fold(fields)(ctx =>
+        fields.add("context", ctx.mapObject(_.remove("contextAssessment"))))) else a
+    _ <- if (expected == b) Consequence.unit else Consequence.stateConflict(
+      "Diagnostic request differs from the currently issued work at " + _difference(expected, b, "issuedWorkContext"))
   } yield ()
 
   // Generic CNCF Records cross the public snake_case naming projection while
@@ -153,8 +175,9 @@ private[smworkflow] object IncrementalSbtDiagnosisInformation {
         Consequence.success(_missing(s, "Source is outside this work's selected repository ownership; no read attempted"))
       else Consequence.success(files.readC(path).map {
         case None => _missing(s, "Managed File reports no text")
-        case Some(text) => Item(s, "available", "whole-observed-file", "none", "repository:" + path, Some(text),
-          "Current managed File observation; candidate applicability unverified. Retained batch never asserts current file contents after edits.")
+        case Some(text) => Item(s, "available", "whole-observed-file", "none",
+          if (work.finite) "tree:" + work.candidate.get.tree + ":" + path else "repository:" + path, Some(text),
+          if (work.finite) "Retained candidate tree file." else "Current managed File observation; candidate applicability unverified. Retained batch never asserts current file contents after edits.")
       }.fold(_ => _missing(s, "Managed File read unavailable"), v => v))
     } else {
       val result = for {
@@ -212,7 +235,9 @@ private[smworkflow] object IncrementalSbtDiagnosisInformation {
   }
 
   def failedCandidate(work: GoalPhaseNativeWork.Request): Option[GoalPhaseOrderedProgression.Snapshot] =
-    work.checkFailure.map(_.validation.candidate).orElse(work.candidate)
+    work.checkFailure.map(_.validation.candidate).orElse(work.candidate).orElse(
+      Option.when(work.finiteContextAcquisition.contains(true))(work.completed.lastOption
+        .map(s => GoalPhaseOrderedProgression.Snapshot(s.commit.identity, s.commit.tree)).getOrElse(work.originalBase)))
 
   /** The storage boundary is shared by production and focused tests. Loaded
     * batches never cause another source read; unknown archive intents retain
@@ -243,7 +268,31 @@ private[smworkflow] object IncrementalSbtDiagnosisInformation {
       case Some((a, o)) => journal(a, o).map(j => batch -> state.copy(journal = Some(j)))
       case None => Consequence.success(batch -> state)
     }
-    CommonEvidence.loadedC(store, id).flatMap {
+    def slotC: Consequence[Unit] = {
+      if (!work.finite && !contextSlotSelected(input)) Consequence.unit
+      else if (!Set(contextSlotOne, contextSlotTwo)(input.requestIdentity))
+        Consequence.stateConflict("Finite context acquisition requires a reserved slot")
+      else if (work.candidate.isEmpty || selections.isEmpty)
+        Consequence.stateConflict("Context acquisition requires an actual retained candidate and a nonempty selection")
+      else if (input.requestIdentity == contextSlotOne) Consequence.unit
+      else {
+        val first = selectedsource.copy(output = _output + contextSlotOne)
+        CommonEvidence.loadedC(store, CommonEvidence.identity(first)).flatMap {
+          case Some((allocation, Some(observation))) if allocation.source == first && allocation.host == policy.hostIdentity &&
+              observation.status == "stored" => for {
+            text <- CommonEvidence.payloadC(store, allocation).flatMap(_.map(Consequence.success)
+              .getOrElse(Consequence.stateConflict("First context slot payload is unavailable")))
+            batch <- _batch_c(text)
+            _ <- if (batch.work == input.issuedWorkContext.continuationId &&
+                batch.revision == input.issuedWorkContext.expectedRevision && batch.candidate == work.candidate &&
+                batch.requestIdentity == contextSlotOne) Consequence.unit
+              else Consequence.stateConflict("First context slot belongs to a different work or candidate")
+          } yield ()
+          case _ => Consequence.stateConflict("Second context slot requires the retained first slot")
+        }
+      }
+    }
+    slotC.flatMap(_ => CommonEvidence.loadedC(store, id)).flatMap {
       case Some((allocation, observation)) => for {
         _ <- if (allocation.source == selectedsource && allocation.host == policy.hostIdentity) Consequence.unit
           else Consequence.stateConflict("Delivered batch belongs to another source/host")
@@ -289,6 +338,7 @@ private[smworkflow] object IncrementalSbtDiagnosisInformation {
           status = "unavailable", coverage = "agent-required", message = "Package retention unavailable") else item
         val applicability = if (candidateSource || compilePackage)
           (if (projected.status == "available") "candidate-tree" else "unverified")
+          else if (item.selection.kind == "source-file" && work.finiteContextAcquisition.contains(true) && projected.status == "available") "candidate-tree"
           else if (item.selection.kind == "source-file") "unverified" else "retained-check"
         val fields = Json.obj("observedAt" -> batch.get.observedAt.asJson,
           "candidateApplicability" -> applicability.asJson, "delivery" -> delivery.asJson)
@@ -316,7 +366,20 @@ private[smworkflow] object IncrementalSbtDiagnosisInformation {
         val store = CommonEvidence.storage(core, policy)
         val workContext = context(work)
         val read = new SourceReader {
-          def readC(path: String) = for {
+          def readC(path: String) = if (workContext.finite) for {
+            snapshot <- workContext.candidate.map(Consequence.success).getOrElse(Consequence.stateConflict("Retained candidate unavailable"))
+            tree <- GitObjectId.parseC(snapshot.tree)
+            ordinal = work.stepIdentity.map(id => work.selectedPlan.steps.indexWhere(_.identity == id) + 1).getOrElse(0)
+            _ <- if (ordinal > 0) Consequence.unit else Consequence.stateConflict("Issued Step has no registered Git selection")
+            id <- GitSelectionId.parseC("goal-step-" + ordinal)
+            rows <- WorkflowManagedProcessExecution.executeGitC(core, GitOperation.TreeEntries(tree, id)).flatMap(_.valueC)
+            value <- rows.find(_.path.value == path).flatMap(_.entry).filter(e => Set("100644", "100755")(e.mode)) match {
+              case None => Consequence.success(Option.empty[String])
+              case Some(entry) => WorkflowManagedProcessExecution.executeGitC(core, GitOperation.BlobContent(entry.blob)).flatMap(_.valueC).map { blob =>
+                blob.text.filter(t => !t.contains('\u0000') && t.getBytes(java.nio.charset.StandardCharsets.UTF_8).toVector == blob.bytes)
+              }
+            }
+          } yield value else for {
             workspace <- WorkspaceId.parseC("sm-workflow-repository")
             selected <- WorkspaceFilePath.parseC(path)
             observed <- WorkflowFileExecution.readTextC(core, FileTarget(workspace), selected)

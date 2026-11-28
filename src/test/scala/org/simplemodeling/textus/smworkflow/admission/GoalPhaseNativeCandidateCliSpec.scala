@@ -12,7 +12,7 @@ import NativeWorkflowCliFixture as F
   * review attestations and local effect grants. No live Session or external AI.
   * @since   Oct. 21, 2026
   *  version Oct. 25, 2026
-  * @version Nov.  2, 2026
+  * @version Nov. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -28,7 +28,7 @@ final class GoalPhaseNativeCandidateCliSpec extends AnyWordSpec with Matchers wi
   private def _reference(name: String) = V.WorkflowArtifactReference("candidate-continuation-spec-" + name, "1")
   private def _result(outcome: String) = V.GoalPhaseWorkResult(outcome,
     "SPECIFICATION-OWNED selected candidate disposition", Vector.empty,
-    None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None)
+    None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
   private def _submit_call(scenario: F.Scenario, request: V.GoalPhaseAdvanceResult, name: String,
     outcome: String, execution: Option[V.WorkflowExecutionEvidence]): F.Result =
     scenario.call("command", request.submitOperation.get, Vector("--sessionId", request.submitSessionId.get,

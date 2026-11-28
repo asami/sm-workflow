@@ -17,7 +17,7 @@ import SplitPhaseExplicitPartitionFixture.take
   * SPECIFICATION-OWNED independent reviewers and Human answers.
   * No private Workflow state is seeded or edited.
   * @since   Oct. 28, 2026
-  * @version Oct. 28, 2026
+  * @version Nov. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 abstract class GoalPhaseAcceptanceDeferralCliExamples extends AnyWordSpec with Matchers with GivenWhenThen {
@@ -133,7 +133,7 @@ abstract class GoalPhaseAcceptanceDeferralCliExamples extends AnyWordSpec with M
     V.GoalPhaseWorkResult(outcome, "SPECIFICATION-OWNED assigned acceptance result",
       if (Set("repair", "decision-needed")(outcome)) Vector(_unmet) else Vector.empty,
       Some(V.GoalPhaseAcceptanceReport(observations, Vector.empty)), None, issues, R.publicProposal(proposal),
-      None, None, None, None, dependencyValidation = None, diagnosticRepair = None)
+      None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
   }
   private final case class Pending(episode: Episode, review: V.GoalPhaseAdvanceResult, question: F.Result,
     proposal: R.Proposal, checks: Vector[String], head: String, index: String)

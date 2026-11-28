@@ -15,7 +15,7 @@ import org.simplemodeling.textus.smworkflow.value as V
   * encoding owns the generic contracts; this view grants no execution authority.
   * @since   Oct. 14, 2026
   *  version Oct. 29, 2026
-  * @version Nov.  6, 2026
+  * @version Nov. 28, 2026
   */
 private[smworkflow] object NativeWorkflowIssuedWorkContext {
   enum Mode(val value: String) {
@@ -72,12 +72,38 @@ private[smworkflow] object NativeWorkflowIssuedWorkContext {
   // canonical projection; this application metadata comes only from saved input.
   private def _profile_context(context: Record, order: WorkflowContinuation.WorkOrder[?]): Record =
     order.request.input.map(_.value) match {
-      case Some(input: GoalPhaseNativeWork.Request) => input.operatingProfile.fold(context)(value =>
-        context ++ Record.data("operatingProfile" -> GoalPhaseNativeMetadata.record(value.asJson)))
+      case Some(input: GoalPhaseNativeWork.Request) =>
+        val assessment = contextAssessment(input)
+        import GoalPhaseWorkClassification.given
+        val assessed = context ++ Record.data("contextAssessment" -> GoalPhaseNativeMetadata.record(assessment.asJson))
+        val acquisition = if (input.finiteContextAcquisition.contains(true))
+          assessed ++ Record.data("contextAcquisitionMode" -> "finite-v1") else assessed
+        input.operatingProfile.fold(acquisition)(value =>
+          acquisition ++ Record.data("operatingProfile" -> GoalPhaseNativeMetadata.record(value.asJson)))
       case Some(input: StandaloneFixExecution.Work) => input.operatingProfile.fold(context)(value =>
         context ++ Record.data("operatingProfile" -> GoalPhaseNativeMetadata.record(value.asJson)))
       case _ => context
     }
+
+  def contextAssessment(input: GoalPhaseNativeWork.Request): GoalPhaseWorkClassification.ContextAssessment = {
+    val candidate = IncrementalSbtDiagnosisInformation.failedCandidate(input)
+    import GoalPhaseWorkClassification as C
+    val taxonomy = C.selectedClassification(input.kind, input.stepIdentity, input.selectedPlan).flatMap(_.taxonomy)
+    // These two values describe declared context requirements, not proof that
+    // context has been acquired or that a provider lacks the capability.
+    val requirement = taxonomy match {
+      case Some(t) if t.continuity == C.Continuity.SESSION_DEPENDENT => C.ContextSufficiency.SESSION_DEPENDENT
+      case Some(t) if t.acquisition == C.Acquisition.EXPLORATION => C.ContextSufficiency.EXPLORATION_REQUIRED
+      case _ => C.ContextSufficiency.UNKNOWN
+    }
+    GoalPhaseWorkClassification.ContextAssessment(
+      requirement,
+      Vector("candidate-identity", "context-sufficiency"),
+      (if (candidate.isEmpty) Vector("candidate-identity") else Vector.empty) :+ "context-sufficiency",
+      if (input.checkFailure.nonEmpty) "retained-check-failure" else if (candidate.nonEmpty) "issued-candidate" else "issued-work-candidate-unavailable",
+      if (requirement == C.ContextSufficiency.UNKNOWN) "unassessed" else "selected-plan-taxonomy-declaration",
+      candidate.map(_.head), candidate.map(_.tree), 2, 20)
+  }
 
   private def _object_c(parent: Json, name: String): Consequence[Json] =
     parent.hcursor.downField(name).focus.filter(_.isObject).map(Consequence.success).getOrElse(

@@ -2,7 +2,9 @@ package org.simplemodeling.textus.smworkflow.admission
 
 import io.circe.{Decoder, Encoder, Json}
 import io.circe.generic.semiauto.{deriveDecoder, deriveEncoder}
+import io.circe.syntax.*
 import org.goldenport.Consequence
+import org.goldenport.record.Record
 import org.goldenport.cncf.workflow.WorkflowProtocolV1.*
 import org.simplemodeling.textus.smworkflow.value as V
 
@@ -28,6 +30,80 @@ private[smworkflow] object GoalPhaseWorkClassification {
   enum ContextBreadth { case UNKNOWN, SELF_CONTAINED, LOCAL, CROSS_BOUNDARY }
   enum Acquisition { case UNKNOWN, PROVIDED, STATIC, DYNAMIC, EXPLORATION }
   enum Continuity { case UNKNOWN, STATELESS, SESSION_DEPENDENT }
+  enum ContextSufficiency {
+    case UNKNOWN, SELF_CONTAINED, STATICALLY_RESOLVABLE, DYNAMICALLY_RESOLVABLE,
+      EXPLORATION_REQUIRED, SESSION_DEPENDENT
+  }
+  /** An observation about available context, independent of reasoning effort.
+    * Unknown is not a provider decline and grants no additional source access.
+    */
+  final case class ContextAssessment(sufficiency: ContextSufficiency, requiredEvidence: Vector[String],
+    missingEvidence: Vector[String], provenance: String, requirementProvenance: String, candidateHead: Option[String],
+    candidateTree: Option[String], acquisitionSlots: Int, maxSelectionsPerSlot: Int)
+
+  private def _assessment_text(s: String): Boolean = s != null && s.nonEmpty && s == s.trim &&
+    s.length <= 1024 && !s.exists(_.isControl)
+  def validateAssessmentC(value: Option[ContextAssessment]): Consequence[Unit] = {
+    val valid = try value != null && value.forall { a =>
+      a != null && a.sufficiency != null && a.requiredEvidence != null && a.missingEvidence != null &&
+        a.requiredEvidence.size <= 20 && a.missingEvidence.size <= 20 &&
+        a.requiredEvidence.distinct == a.requiredEvidence && a.missingEvidence.distinct == a.missingEvidence &&
+        a.requiredEvidence.forall(_assessment_text) && a.missingEvidence.forall(_assessment_text) &&
+        a.missingEvidence.forall(a.requiredEvidence.contains) && _assessment_text(a.provenance) &&
+        _assessment_text(a.requirementProvenance) && a.candidateHead != null && a.candidateTree != null &&
+        a.candidateHead.forall(_assessment_text) && a.candidateTree.forall(_assessment_text) &&
+        a.candidateHead.isDefined == a.candidateTree.isDefined && a.acquisitionSlots == 2 && a.maxSelectionsPerSlot == 20
+    } catch { case scala.util.control.NonFatal(_) => false }
+    if (valid) Consequence.unit else Consequence.stateConflict("Context assessment is malformed")
+  }
+
+  def admitAssessmentC(request: GoalPhaseNativeWork.Request, value: Option[ContextAssessment]): Consequence[Unit] = for {
+    _ <- validateAssessmentC(value)
+    _ <- value match {
+      case None => Consequence.unit
+      case Some(actual) if request != null =>
+        val issued = NativeWorkflowIssuedWorkContext.contextAssessment(request)
+        if (actual.candidateHead == issued.candidateHead && actual.candidateTree == issued.candidateTree &&
+            actual.provenance == issued.provenance && actual.requirementProvenance == issued.requirementProvenance &&
+            issued.requiredEvidence.forall(actual.requiredEvidence.contains) &&
+            (issued.candidateHead.nonEmpty || actual.missingEvidence.contains("candidate-identity"))) Consequence.unit
+        else Consequence.stateConflict("Context assessment crosses its issued candidate or provenance")
+      case _ => Consequence.stateConflict("Context assessment has no issued work")
+    }
+  } yield ()
+
+  def assessmentFromPublicC(value: Option[V.GoalPhaseContextAssessment]): Consequence[Option[ContextAssessment]] =
+    if (value == null) Consequence.stateConflict("Context assessment option is null") else value match {
+      case None => Consequence.success(None)
+      case Some(v) if v != null => for {
+        sufficiency <- ContextSufficiency.values.find(_.toString == v.sufficiency).map(Consequence.success)
+          .getOrElse(Consequence.stateConflict("Unknown context sufficiency"))
+        assessment = ContextAssessment(sufficiency, v.requiredEvidence, v.missingEvidence, v.provenance,
+          v.requirementProvenance, v.candidateHead, v.candidateTree, v.acquisitionSlots, v.maxSelectionsPerSlot)
+        _ <- validateAssessmentC(Some(assessment))
+      } yield Some(assessment)
+      case _ => Consequence.stateConflict("Context assessment is null")
+    }
+
+  def assessmentPublic(value: Option[ContextAssessment]): Option[V.GoalPhaseContextAssessment] = value.map(a =>
+    V.GoalPhaseContextAssessment(a.sufficiency.toString, a.requiredEvidence, a.missingEvidence, a.provenance,
+      a.requirementProvenance, a.candidateHead, a.candidateTree, a.acquisitionSlots, a.maxSelectionsPerSlot))
+
+  def validatePublicAssessmentC(value: Record): Consequence[Unit] =
+    if (value == null) Consequence.stateConflict("Context assessment result is null") else for {
+      text <- value.toJsonStringC
+      json <- io.circe.parser.parse(text).left.map(_.message).flatMap(GoalPhaseNativeMetadata.normalizePublicJson)
+        .fold(Consequence.stateConflict(_), Consequence.success)
+      _ <- json.hcursor.downField("contextAssessment").focus match {
+        case None => Consequence.unit
+        case Some(v) => v.as[ContextAssessment].left.map(_.message).fold(Consequence.stateConflict(_), a => {
+          val canonical = a.asJson.mapObject(_.filter { case (key, nested) =>
+            !Set("candidateHead", "candidateTree")(key) || !nested.isNull
+          })
+          if (canonical == v) validateAssessmentC(Some(a)) else Consequence.stateConflict("Context assessment shape differs")
+        })
+      }
+    } yield ()
   enum Quality { case UNKNOWN, ROUTINE, SPECIFICATION, INVARIANT, ARCHITECTURAL }
   enum Verifiability { case UNKNOWN, DETERMINISTIC, TESTABLE, JUDGMENT_REQUIRED }
   enum FailureImpact { case UNKNOWN, LOW, MODERATE, HIGH }
@@ -202,6 +278,10 @@ private[smworkflow] object GoalPhaseWorkClassification {
   given Decoder[Acquisition] = _enum_decoder(Acquisition.values)
   given Encoder[Continuity] = _enum_encoder
   given Decoder[Continuity] = _enum_decoder(Continuity.values)
+  given Encoder[ContextSufficiency] = _enum_encoder
+  given Decoder[ContextSufficiency] = _enum_decoder(ContextSufficiency.values)
+  given Encoder[ContextAssessment] = deriveEncoder
+  given Decoder[ContextAssessment] = deriveDecoder
   given Encoder[Quality] = _enum_encoder
   given Decoder[Quality] = _enum_decoder(Quality.values)
   given Encoder[Verifiability] = _enum_encoder

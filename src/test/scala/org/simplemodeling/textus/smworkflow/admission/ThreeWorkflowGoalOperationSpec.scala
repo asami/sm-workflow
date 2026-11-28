@@ -30,8 +30,7 @@ import GoalPhaseAcceptanceBoundary as B
   * Host evidence is explicit test data, not independent production issuance.
   * @since   Oct.  7, 2026
   *  version Oct. 25, 2026
-  *  version Nov. 21, 2026
-  * @version Nov. 25, 2026
+  * @version Nov. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -660,7 +659,7 @@ final class ThreeWorkflowGoalOperationSpec extends AnyWordSpec with GivenWhenThe
               V.GoalPhaseWorkResult(value.outcome, value.summary, value.findings, B.publicReport(value.acceptance),
                 GoalPhaseFixAssessment.publicReport(value.fixAssessment), GoalPhaseFixIssues.publicReport(value.issueReport), None,
                 GoalPhaseFindingRecording.publicObservations(value.reviewObservations), None,
-                value.completionConditions.map(condition => GoalPhaseNativeMetadata.record(condition.asJson)), None, dependencyValidation = GoalPhaseDependencyValidation.publicSelection(value.dependencyValidation), diagnosticRepair = None), reference, evidence,
+                value.completionConditions.map(condition => GoalPhaseNativeMetadata.record(condition.asJson)), None, dependencyValidation = GoalPhaseDependencyValidation.publicSelection(value.dependencyValidation), diagnosticRepair = None, contextAssessment = None), reference, evidence,
               "normal-development-host", call.executionContext.clock.instant().minusSeconds(60))
             _ <- call.createC("host_evidence", prepared.recordIdentity, prepared.record)
           } yield ())

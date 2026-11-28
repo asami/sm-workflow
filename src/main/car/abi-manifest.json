@@ -2730,7 +2730,28 @@
               "type": "GoalPhaseReviewObservations",
               "multiplicity": "?",
               "required": false
+            },
+            {
+              "name": "contextAssessment",
+              "type": "GoalPhaseContextAssessment",
+              "multiplicity": "?",
+              "required": false
             }
+          ]
+        },
+        {
+          "name": "GoalPhaseContextAssessment",
+          "kind": "value",
+          "fields": [
+            { "name": "sufficiency", "type": "string", "multiplicity": "1", "required": true },
+            { "name": "requiredEvidence", "type": "string", "multiplicity": "*", "required": false },
+            { "name": "missingEvidence", "type": "string", "multiplicity": "*", "required": false },
+            { "name": "provenance", "type": "string", "multiplicity": "1", "required": true },
+            { "name": "requirementProvenance", "type": "string", "multiplicity": "1", "required": true },
+            { "name": "candidateHead", "type": "string", "multiplicity": "?", "required": false },
+            { "name": "candidateTree", "type": "string", "multiplicity": "?", "required": false },
+            { "name": "acquisitionSlots", "type": "int", "multiplicity": "1", "required": true },
+            { "name": "maxSelectionsPerSlot", "type": "int", "multiplicity": "1", "required": true }
           ]
         },
         {

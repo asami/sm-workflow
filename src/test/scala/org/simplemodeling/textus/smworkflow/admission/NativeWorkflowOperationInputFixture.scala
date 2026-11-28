@@ -15,7 +15,7 @@ import org.simplemodeling.textus.smworkflow.value as V
   * The one TypedValue[Json] helper below is host selection data only.
   * @since   Oct. 11, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 17, 2026
+  * @version Nov. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object NativeWorkflowOperationInputFixture {
@@ -56,7 +56,7 @@ private[smworkflow] object NativeWorkflowOperationInputFixture {
       GoalPhaseFindingRecording.publicObservations(result.reviewObservations), GoalPhaseDependencyScope.publicProposal(result.dependencyProposal),
       result.completionConditions.map(value => GoalPhaseNativeMetadata.record(value.asJson)),
       GoalPhasePurposeRepair.publicSources(result.repairFindingSources),
-      dependencyValidation = GoalPhaseDependencyValidation.publicSelection(result.dependencyValidation), diagnosticRepair = None)
+      dependencyValidation = GoalPhaseDependencyValidation.publicSelection(result.dependencyValidation), diagnosticRepair = None, contextAssessment = None)
 
   private def _business_c(value: NativeWorkflowResultInput.Value): Consequence[(String, RecordPresentable)] = value match {
     case answer: RepositorySyncPolicyDecision.Answer => Consequence.success("answer" ->

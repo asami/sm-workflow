@@ -27,7 +27,7 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Isolated real Git/Compile/Test and public native Operations. Optional installed
   * selection uses the same fixture, with no production Human/provider claim.
   * @since   Oct. 27, 2026
-  * @version Nov.  6, 2026
+  * @version Nov. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -75,7 +75,7 @@ final class NativeGoalPhaseRepairInventoryCliSpec extends AnyWordSpec with Given
   private def _read(path: Path): Json = parse(Files.readString(path)).toOption.get
   private def _result(outcome: String, proposal: Option[GoalPhasePlanRevision.Proposal] = None): V.GoalPhaseWorkResult =
     V.GoalPhaseWorkResult(outcome, "SPECIFICATION-OWNED exact Phase repair result", Vector.empty,
-      None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None)
+      None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
       .copy(planRevision = GoalPhasePlanRevision.publicProposal(proposal))
   private def _issued_result(issued: V.GoalPhaseAdvanceResult, result: V.GoalPhaseWorkResult): V.GoalPhaseWorkResult = {
     val work = issued.work.get

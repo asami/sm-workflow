@@ -28,7 +28,8 @@ import SplitPhaseExplicitPartitionFixture.take
   * private state seeding or production Session is involved. Fixture provenance
   * claims only its actual completed test-owned prior invocation.
   * @since   Oct. 22, 2026
-  * @version Oct. 25, 2026
+  *  version Oct. 25, 2026
+  * @version Nov. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -158,7 +159,7 @@ final class NativeGoalWholePhaseCandidateRecoveryCliSpec extends AnyWordSpec wit
     def acceptStep(reviewcall: Invocation): Unit = {
       val review = reviewcall.business[V.GoalPhaseAdvanceResult]
       val result = V.GoalPhaseWorkResult("accept", "Independent fixture review of the actual Compile Step", Vector.empty,
-        None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None)
+        None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
       val reference = V.WorkflowArtifactReference("whole-step-review", "1")
       val execution = V.WorkflowExecutionEvidence(Vector(reference), Some("fixture-independent-reviewer"), None, None)
       val evidence = V.WorkflowEvidencePreparationInput("GoalPhase", "review", reviewcall.stdout.toUri.toASCIIString,
@@ -470,7 +471,7 @@ final class NativeWholePhaseStepEvidenceContinuationCliSpec extends AnyWordSpec 
   }
   private def result(outcome: String, issues: Option[V.GoalPhaseIssueReport] = None): V.GoalPhaseWorkResult =
     V.GoalPhaseWorkResult(outcome, "Specification-owned assigned work", Vector.empty, None, None, issues,
-      None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None)
+      None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
   private def checks(s: F.Scenario): Vector[String] = {
     val marker = s.root.resolve("sbt-executions.txt")
     if (Files.exists(marker)) Files.readString(marker).linesIterator.toVector else Vector.empty

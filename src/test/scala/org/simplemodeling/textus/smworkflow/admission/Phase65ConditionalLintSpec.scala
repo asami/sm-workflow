@@ -21,7 +21,8 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Actual disposable CLI/SBT/Git plus closed typed routing regressions.
   * Human/reviewer/triage inputs below are specification-owned, not real AI proof.
   * @since   Oct. 24, 2026
-  * @version Oct. 25, 2026
+  *  version Oct. 25, 2026
+  * @version Nov. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -81,7 +82,7 @@ final class Phase65ConditionalLintSpec extends AnyWordSpec with Matchers with Gi
     val issues = if (request.work.get.kind == "RepairStep") request.work.get.issues.map(value =>
       V.GoalPhaseIssueReport(value.issues.filter(_.status != "RESOLVED").map(issue =>
         V.GoalPhaseIssueDisposition(issue.identity, "FIXED", summary, None)), Vector.empty)) else None
-    V.GoalPhaseWorkResult(outcome, summary, observations, None, None, issues, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None)
+    V.GoalPhaseWorkResult(outcome, summary, observations, None, None, issues, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
   }
   private def submit(s: F.Scenario, request: V.GoalPhaseAdvanceResult, value: V.GoalPhaseWorkResult, name: String) =
     s.call("command", request.submitOperation.get, Vector("--sessionId", request.submitSessionId.get,

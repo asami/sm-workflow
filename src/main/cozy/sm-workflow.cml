@@ -2554,6 +2554,23 @@ OperationResult
 | repairFindingSources | GoalPhaseRepairFindingSources | ? |
 | dependencyValidation | org.goldenport.record.Record | ? |
 | diagnosticRepair | org.goldenport.record.Record | ? |
+| contextAssessment | GoalPhaseContextAssessment | ? |
+
+## GoalPhaseContextAssessment
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| sufficiency | string | 1 |
+| requiredEvidence | string | * |
+| missingEvidence | string | * |
+| provenance | string | 1 |
+| requirementProvenance | string | 1 |
+| candidateHead | string | ? |
+| candidateTree | string | ? |
+| acquisitionSlots | int | 1 |
+| maxSelectionsPerSlot | int | 1 |
 
 ## GoalPhaseRepairFindingSources
 
@@ -8131,7 +8148,7 @@ GoalPhaseApiReviewResult
 
 ##### DESCRIPTION
 
-Resolve one batched NeedInformation request against the exact currently issued RepairStep with retained failed-check context. Select failure-context, cause-chain, suite-context, execution-context, full-output or source-file with a reason. Retained logs are immutable; source-file reads use the managed repository File workspace and identify current observation with candidate applicability unverified. Empty selections restore a finite page of delivered Evidence references for a replacement worker; historyAfter continues that page. knownEvidence suppresses repeat payloads only for an exact retained batch already known to the caller. Persist requested facts and unavailable results in Common Evidence and its Journal producer. This operation neither completes work nor advances the Session, executes SBT, grants file authority or consumes repair allowance.
+Resolve a reasoned NeedInformation batch against the exact current issued work. When its authenticated issuedWorkContext contains contextAcquisitionMode finite-v1, ImplementStep, ReviewStep and RepairStep use exactly context-assessment-slot-1 followed optionally by context-assessment-slot-2; each requires 1–20 selections, and the second requires the first retained batch for the same work and candidate. A source-file reads only the retained candidate tree through the existing selected Step Git authority; absent capability, ownership or source is unavailable. Failure-context, cause-chain, suite-context, execution-context, full-output and compile-package selectors retain their existing actual check-failure boundaries. Earlier retained RepairStep requests without this mode preserve their legacy diagnostic route, including its current File observations and history paging. knownEvidence suppresses repeat payloads only for an exact retained batch. Persist requested facts and unavailable results in Common Evidence and its Journal producer. This operation neither completes work nor advances the Session, executes SBT, grants file authority or consumes repair allowance.
 
 ##### TYPE
 

@@ -20,7 +20,7 @@ import SplitPhaseExplicitPartitionFixture.take
   * Semantic work and closure authority are specification-owned. This proves no
   * real user consent, installed image activation or full security assurance.
   * @since   Nov. 19, 2026
-  * @version Nov. 19, 2026
+  * @version Nov. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -37,7 +37,7 @@ final class Phase81SharedLintNativeSpec extends AnyWordSpec with Matchers with G
       V.GoalPhaseIssueReport(value.issues.filter(_.status != "RESOLVED").map(issue =>
         V.GoalPhaseIssueDisposition(issue.identity, "FIXED", summary, None)), Vector.empty)) else None
     V.GoalPhaseWorkResult("completed", summary, Vector.empty, None, None, issues, None, None, None, None, None,
-      dependencyValidation = None, diagnosticRepair = None)
+      dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
   }
   private def submit(s: F.Scenario, request: V.GoalPhaseAdvanceResult, name: String): Unit =
     s.call("command", request.submitOperation.get, Vector("--sessionId", request.submitSessionId.get,

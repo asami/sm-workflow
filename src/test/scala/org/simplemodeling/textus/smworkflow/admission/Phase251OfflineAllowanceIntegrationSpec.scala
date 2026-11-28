@@ -1,6 +1,6 @@
 /**
  * @since   Nov. 25, 2026
- * @version Nov. 24, 2026
+ * @version Nov. 28, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -285,7 +285,7 @@ final class Phase251OfflineAllowanceIntegrationSpec extends AnyWordSpec with Mat
           val original = "object RepairExample { val value: Int = \"bad\" }\n"
           Files.writeString(source, original)
           val result = V.GoalPhaseWorkResult("completed", "Fixture failing source", Vector.empty,
-            None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None)
+            None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
           val reference = V.WorkflowArtifactReference("p251-fixture-implementation", "1")
           invoke[V.GoalPhaseWorkSubmissionResult]("submitGoalPhaseWorkResult", List(Property("sessionId", started.sessionId, None),
             Property("result", result.toRecord(), None), Property("resultReference", reference.toRecord(), None))).accepted shouldBe true

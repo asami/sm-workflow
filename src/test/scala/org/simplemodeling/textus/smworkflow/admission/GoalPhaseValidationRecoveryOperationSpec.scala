@@ -34,7 +34,7 @@ import SplitPhaseExplicitPartitionFixture.take
   * @since   Oct. 20, 2026
   *  version Oct. 22, 2026
   *  version Oct. 25, 2026
-  * @version Nov. 18, 2026
+  * @version Nov. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 private[admission] trait GoalPhaseValidationRecoveryOperationFixture extends ThreeWorkflowManagedRepositoryFixture {
@@ -141,7 +141,7 @@ private[admission] trait GoalPhaseValidationRecoveryOperationFixture extends Thr
     def submitImplementation(request: V.GoalPhaseAdvanceResult): V.GoalPhaseWorkSubmissionResult = {
       Files.writeString(root.resolve("repository/value.txt"), "selected semantic change\n")
       val result = V.GoalPhaseWorkResult("completed", "Test-owned selected semantic implementation", Vector.empty,
-        None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None)
+        None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
       invoke[V.GoalPhaseWorkSubmissionResult](request.submitOperation.get, List(Property("sessionId", request.submitSessionId.get, None),
         Property("result", result.toRecord(), None), Property("resultReference", V.WorkflowArtifactReference("recovery-implementation", "1").toRecord(), None)))
     }

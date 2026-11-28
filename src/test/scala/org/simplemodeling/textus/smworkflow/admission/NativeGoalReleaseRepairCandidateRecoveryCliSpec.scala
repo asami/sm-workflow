@@ -24,7 +24,7 @@ import SplitPhaseExplicitPartitionFixture.take
   * SQLite access is read-only evidence collection. Every review and Human answer
   * is independent SPECIFICATION-OWNED input, never genuine Human consent.
   * @since   Oct. 28, 2026
-  * @version Oct. 28, 2026
+  * @version Nov. 28, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
@@ -186,7 +186,7 @@ final class NativeGoalReleaseRepairCandidateRecoveryCliSpec extends AnyWordSpec 
     manifest: Option[D.Manifest] = None): V.GoalPhaseWorkResult = V.GoalPhaseWorkResult(outcome,
     "SPECIFICATION-OWNED assigned source value and independent review", Vector.empty, None, None, issues,
     None, None, None, None, None, dependencyValidation = None,
-    diagnosticRepair = manifest.map(value => GoalPhaseNativeMetadata.record(value.asJson)))
+    diagnosticRepair = manifest.map(value => GoalPhaseNativeMetadata.record(value.asJson)), contextAssessment = None)
 
   "Installed release recovery with completed source history" should {
     "retain one OLD public repair frontier and resume it under NEW with fresh Human and clean-only hygiene" in {
