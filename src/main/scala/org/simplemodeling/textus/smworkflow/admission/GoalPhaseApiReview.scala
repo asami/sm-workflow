@@ -287,6 +287,26 @@ private[smworkflow] object GoalPhaseApiReview {
   // Project only closed diagnostic values. The Conclusion's own status is not a
   // provider response, and arbitrary messages and exception facets can contain secrets.
   private val providerFailure = "AI provider request failed: category=(invalid_request|authentication_failed|model_unavailable|timeout|quota_exhausted|rate_limited|unavailable|provider_rejected) status=([1-5][0-9][0-9])".r
+  private[admission] def observedFailureCause(conclusion: Conclusion): GoalPhaseRuntimeRepairControl.FailureCause = {
+    import GoalPhaseRuntimeRepairControl.FailureCause
+    val category = conclusion.observation.getMessage.flatMap {
+      case providerFailure(value, _) => Some(value)
+      case _ => None
+    }
+    if (blockedReason(conclusion).nonEmpty || category.exists(Set("quota_exhausted", "rate_limited", "provider_rejected")))
+      FailureCause.QuotaOrRefusal
+    else FailureCause.Unknown
+  }
+
+  /** Preserve effect uncertainty separately from cause: no cause permits replay. */
+  private[admission] def classifiedFailureEvidence(conclusion: Conclusion, uncertain: Boolean): Json = {
+    val cause = observedFailureCause(conclusion)
+    val remedy = if (uncertain) GoalPhaseRuntimeRepairControl.Remedy.RetainRecovery
+      else GoalPhaseRuntimeRepairControl.remedy(cause)
+    boundedFailureEvidence(conclusion).getOrElse(Json.obj()).deepMerge(Json.obj(
+      "failureCause" -> Json.fromString(cause.toString), "remedy" -> Json.fromString(remedy.toString)))
+  }
+
   private val _reservation_basis_key = "ai.usage.reservation_basis"
   private val _reservation_bases = Set("verified-daily-reservation", "verified-promotional-credit-reservation")
 
@@ -295,14 +315,20 @@ private[smworkflow] object GoalPhaseApiReview {
     val cause = observation.cause
     val kind = cause.kind.orElse(cause.getException.flatMap(Cause.availabilityKind))
     val provider = observation.getMessage.flatMap {
-      case providerFailure(category, status) => Some(Vector(
-        "providerCategory" -> Json.fromString(category), "providerStatus" -> Json.fromString(status)))
+      case providerFailure(category, status) => Some(category -> status)
       case _ => None
-    }.getOrElse(Vector.empty)
+    }
+    // A provider category describes the reported cause, not whether an effect
+    // started. The existing UNCERTAIN result and recovery path remain intact.
+    val failureCause = observedFailureCause(conclusion)
     val facts = Vector(
       "taxonomyCategory" -> Json.fromString(observation.taxonomy.category.name),
-      "taxonomySymptom" -> Json.fromString(observation.taxonomy.symptom.name)) ++
-      kind.toVector.map(k => "causeKind" -> Json.fromString(k.name)) ++ provider ++
+      "taxonomySymptom" -> Json.fromString(observation.taxonomy.symptom.name),
+      "failureCause" -> Json.fromString(failureCause.toString),
+      "remedy" -> Json.fromString(GoalPhaseRuntimeRepairControl.Remedy.RetainRecovery.toString)) ++
+      kind.toVector.map(k => "causeKind" -> Json.fromString(k.name)) ++
+      provider.toVector.flatMap { case (category, status) => Vector(
+        "providerCategory" -> Json.fromString(category), "providerStatus" -> Json.fromString(status)) } ++
       _allowance_facts(observation.properties, observation.properties.get("ai.execution.model")) ++
       providerHttp(observation.properties).toVector.map("providerHttp" -> _)
     val metadata = GoalPhaseNativeMetadata.record(Json.obj(facts*))
@@ -557,17 +583,17 @@ private[smworkflow] object GoalPhaseApiReview {
           case BoundedRecordResult.Completed(response) => providerResult(input.attemptIdentity, continuation,
             response.record, response.model, response.metadata, task.binding, requireAcceptance)
           case BoundedRecordResult.Blocked(reason) => V.GoalPhaseApiReviewResult("BLOCKED", input.attemptIdentity,
-            continuation, None, None, None, blocked.flatMap(boundedFailureEvidence).map(GoalPhaseNativeMetadata.record),
+            continuation, None, None, None, blocked.map(c => GoalPhaseNativeMetadata.record(classifiedFailureEvidence(c, uncertain = false))),
             reason, None)
           case BoundedRecordResult.Declined => V.GoalPhaseApiReviewResult("DECLINED", input.attemptIdentity,
-            continuation, None, None, None, declined.flatMap(boundedFailureEvidence).map(GoalPhaseNativeMetadata.record),
+            continuation, None, None, None, declined.map(c => GoalPhaseNativeMetadata.record(classifiedFailureEvidence(c, uncertain = false))),
             "Bounded record producer declined before dispatch", None)
           case BoundedRecordResult.Failed(conclusion) =>
             val observed = conclusion.observation.properties
             V.GoalPhaseApiReviewResult("FAILED", input.attemptIdentity, continuation, None,
               observed.get("ai.execution.model").filter(_safe_provider_fact),
               observed.get("ai.execution.provider").filter(_safe_provider_fact),
-              boundedFailureEvidence(conclusion).map(GoalPhaseNativeMetadata.record),
+              Some(GoalPhaseNativeMetadata.record(classifiedFailureEvidence(conclusion, uncertain = false))),
               "Bounded record producer reported a final failure", None)
           case BoundedRecordResult.Uncertain(conclusion) => failureResult(input.attemptIdentity, continuation, conclusion)
           case BoundedRecordResult.Unbound(model, provider, metadata) => V.GoalPhaseApiReviewResult("UNCERTAIN",

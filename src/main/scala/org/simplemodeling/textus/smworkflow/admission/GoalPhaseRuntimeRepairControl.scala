@@ -11,10 +11,38 @@ import org.simplemodeling.textus.smworkflow.value as V
 /** Bounded context reconstructed by the ordered controller from admitted failures.
   * No observation, direction or context value grants execution authority.
   * @since   Oct. 25, 2026
-  * @version Oct. 26, 2026
+  *  version Oct. 26, 2026
+  * @version Nov. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseRuntimeRepairControl {
+  /** Observations do not themselves authorize an effect or another attempt. */
+  enum FailureCause {
+    case MissingContext, Exploration, OutputTruncated, TaskTooLarge, AmbiguousSpecification,
+      InsufficientReasoning, Nonconvergence, QuotaOrRefusal, UncertainEffect, Unknown
+  }
+  enum Remedy {
+    case AcquireBoundedContext, ExploreWithinScope, ReduceOutput, ProposeSplit, RequestClarification,
+      ConsiderAdmittedTakeover, RetainRecovery, PreserveUnknown
+  }
+  def remedy(cause: FailureCause): Remedy = cause match {
+    case FailureCause.MissingContext => Remedy.AcquireBoundedContext
+    case FailureCause.Exploration => Remedy.ExploreWithinScope
+    case FailureCause.OutputTruncated => Remedy.ReduceOutput
+    case FailureCause.TaskTooLarge => Remedy.ProposeSplit
+    case FailureCause.AmbiguousSpecification => Remedy.RequestClarification
+    case FailureCause.InsufficientReasoning | FailureCause.Nonconvergence => Remedy.ConsiderAdmittedTakeover
+    case FailureCause.QuotaOrRefusal => Remedy.RequestClarification
+    case FailureCause.UncertainEffect => Remedy.RetainRecovery
+    case FailureCause.Unknown => Remedy.PreserveUnknown
+  }
+  def contextCause(value: Option[GoalPhaseWorkClassification.ContextAssessment]): FailureCause =
+    value match {
+      case Some(a) if a.missingEvidence.nonEmpty => FailureCause.MissingContext
+      case Some(a) if a.sufficiency == GoalPhaseWorkClassification.ContextSufficiency.EXPLORATION_REQUIRED =>
+        FailureCause.Exploration
+      case _ => FailureCause.Unknown
+    }
   val version = "sm-workflow.repair-trend.v1"
   val ceiling = 10
   val window = 4

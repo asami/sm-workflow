@@ -5115,11 +5115,11 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                     case GoalPhaseApiReview.BoundedRecordResult.Blocked(reason) =>
                       initial.copy(outcome = Some("blocked"), evidence = Some(Json.obj(
                         "reason" -> Json.fromString(reason),
-                        "observation" -> nonstart.headOption.flatMap(GoalPhaseApiReview.boundedFailureEvidence).getOrElse(Json.Null))))
+                        "observation" -> nonstart.headOption.map(c => GoalPhaseApiReview.classifiedFailureEvidence(c, uncertain = false)).getOrElse(Json.Null))))
                     case GoalPhaseApiReview.BoundedRecordResult.Declined =>
-                      initial.copy(outcome = Some("declined"), evidence = nonstart.headOption.flatMap(GoalPhaseApiReview.boundedFailureEvidence))
+                      initial.copy(outcome = Some("declined"), evidence = nonstart.headOption.map(c => GoalPhaseApiReview.classifiedFailureEvidence(c, uncertain = false)))
                     case GoalPhaseApiReview.BoundedRecordResult.Failed(conclusion) =>
-                      initial.copy(outcome = Some("failed"), evidence = GoalPhaseApiReview.boundedFailureEvidence(conclusion))
+                      initial.copy(outcome = Some("failed"), evidence = Some(GoalPhaseApiReview.classifiedFailureEvidence(conclusion, uncertain = false)))
                     case GoalPhaseApiReview.BoundedRecordResult.Unbound(model, provider, metadata) =>
                       val allowed = Set("ai.execution.provider", "ai.execution.profile", "openai.response_id",
                         "openai.finish_reason", "gemma.response_id", "ai.usage.input_tokens", "ai.usage.output_tokens",
@@ -5134,9 +5134,11 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                       initial.copy(outcome = Some("unknown"), evidence = Some(Json.obj(
                         "model" -> model.fold(Json.Null)(Json.fromString),
                         "provider" -> provider.fold(Json.Null)(Json.fromString),
+                        "failureCause" -> Json.fromString(GoalPhaseRuntimeRepairControl.FailureCause.Unknown.toString),
+                        "remedy" -> Json.fromString(GoalPhaseRuntimeRepairControl.Remedy.RetainRecovery.toString),
                         "observation" -> observed.getOrElse(Json.Null))))
                     case GoalPhaseApiReview.BoundedRecordResult.Uncertain(conclusion) =>
-                      initial.copy(outcome = Some("unknown"), evidence = GoalPhaseApiReview.boundedFailureEvidence(conclusion))
+                      initial.copy(outcome = Some("unknown"), evidence = Some(GoalPhaseApiReview.classifiedFailureEvidence(conclusion, uncertain = true)))
                   }
                   next <- BoundedCompilerSupport._compiler_save_c(adapter, d, core, cursor.from, intended, recorded, "result")
                   wire <- F.waitC(next, "Bounded compiler attempt retained", "Continue using its retained result.")

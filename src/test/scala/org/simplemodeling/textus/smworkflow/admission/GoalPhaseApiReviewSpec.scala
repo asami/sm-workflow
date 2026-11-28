@@ -1,6 +1,6 @@
 /**
  * @since   Nov. 21, 2026
- * @version Nov. 27, 2026
+ * @version Nov. 28, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -250,6 +250,19 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
       val json = io.circe.parser.parse(failed.metadata.getOrElse(fail("Expected diagnostics")).toJsonStringC.toOption.getOrElse(fail("Expected JSON")))
         .toOption.getOrElse(fail("Expected JSON"))
       json.hcursor.downField("providerHttp").focus shouldBe None
+    }
+    "retain refusal causes without replaying an uncertain provider effect" in {
+      val quota = Consequence.serviceUnavailable("AI provider request failed: category=quota_exhausted status=429").conclusion
+      val unknown = Consequence.serviceUnavailable("opaque failure").conclusion
+      val policy = Consequence.operationIllegal("ai.cost-budget", "denied").conclusion
+      GoalPhaseApiReview.observedFailureCause(quota) shouldBe GoalPhaseRuntimeRepairControl.FailureCause.QuotaOrRefusal
+      GoalPhaseApiReview.observedFailureCause(policy) shouldBe GoalPhaseRuntimeRepairControl.FailureCause.QuotaOrRefusal
+      GoalPhaseApiReview.observedFailureCause(unknown) shouldBe GoalPhaseRuntimeRepairControl.FailureCause.Unknown
+      val uncertain = GoalPhaseApiReview.classifiedFailureEvidence(quota, uncertain = true).hcursor
+      uncertain.get[String]("failureCause").toOption shouldBe Some("QuotaOrRefusal")
+      uncertain.get[String]("remedy").toOption shouldBe Some("RetainRecovery")
+      GoalPhaseApiReview.classifiedFailureEvidence(policy, uncertain = false).hcursor.get[String]("remedy").toOption shouldBe
+        Some("RequestClarification")
     }
     "recognize only typed budget policy refusals" in {
       for (reason <- Vector("ai.input-budget", "ai.cost-budget")) {

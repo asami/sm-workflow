@@ -1,6 +1,6 @@
 /**
  * @since   Nov. 21, 2026
- * @version Nov. 21, 2026
+ * @version Nov. 28, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -22,7 +22,8 @@ private[smworkflow] object GoalPhaseProviderTakeover {
   final case class Failure(scope: Scope, dispatch: Capture, profile: String, executor: String,
     continuation: String, result: String, resultRevision: String, validation: String,
     candidate: O.Snapshot, check: String, kind: String, exit: Int, previousTakeover: Option[Evidence],
-    diagnosticPolicy: Option[(String, Int)] = None, diagnostics: Option[Vector[String]] = None)
+    diagnosticPolicy: Option[(String, Int)] = None, diagnostics: Option[Vector[String]] = None,
+    contextCause: GoalPhaseRuntimeRepairControl.FailureCause = GoalPhaseRuntimeRepairControl.FailureCause.Unknown)
 
   final case class Evidence(fromProfile: String, toProfile: String, departedExecutor: String,
     departedContinuation: String, departedResult: String, departedResultRevision: String,
@@ -87,6 +88,7 @@ private[smworkflow] object GoalPhaseProviderTakeover {
         Set[WorkflowSbtValidation.Kind](WorkflowSbtValidation.Kind.Compile,
           WorkflowSbtValidation.Kind.TestOnly, WorkflowSbtValidation.Kind.Test)(checked.kind))
       exit <- receipt.exitCode
+      view = Option.when(!checked.carLint)(IncrementalSbtFailureDiagnosis.extract(receipt, checked.kind, payload.sourceRevision, payload.candidate))
     } yield Failure(Scope(request.instanceIdentity, controller.plan.identity, controller.plan.revision, step),
       dispatch, execution.profileIdentity, execution.executorContextIdentity, completed.continuationId.value,
       completed.resultReference.identity, completed.resultReference.revision, validation,
@@ -95,8 +97,8 @@ private[smworkflow] object GoalPhaseProviderTakeover {
         .map(c => c.policy -> c.selectedLimit),
       if (checked.carLint) receipt.carLint.flatMap(_.report).map(r =>
         r.blockers.map(f => io.circe.Json.arr(Vector(f.category, f.code, f.path).map(io.circe.Json.fromString)*).noSpaces).distinct.sorted)
-      else _diagnostics(IncrementalSbtFailureDiagnosis.extract(receipt, checked.kind, payload.sourceRevision, payload.candidate),
-        receipt.sbt.flatMap(_.batch)))
+      else view.flatMap(_diagnostics(_, receipt.sbt.flatMap(_.batch))),
+      failureCause(view, completed.result.value.contextAssessment))
 
   def select(fresh: Capture, history: Vector[Failure]): (Capture, Option[Evidence]) = {
     val current = history.lastOption.filter(failure => fresh.placement == "DELEGATED" &&
@@ -104,13 +106,19 @@ private[smworkflow] object GoalPhaseProviderTakeover {
       fresh.candidates.contains(failure.profile))
     val selected = current.flatMap { failed =>
       val remaining = fresh.candidates.dropWhile(_ != failed.profile)
+      val basis = history.dropRight(1).lastOption.filter(previous => _repeated(previous, failed))
+        .map(previous => previous -> Option.empty[Trend]).orElse(_trend(history))
+      // Repeated checks or an admitted diagnostic trend establish nonconvergence,
+      // not a diagnosis of insufficient reasoning. Explicit loss/context takes precedence.
+      val cause = if (failed.contextCause == GoalPhaseRuntimeRepairControl.FailureCause.Unknown && basis.nonEmpty)
+        GoalPhaseRuntimeRepairControl.FailureCause.Nonconvergence else failed.contextCause
       val next = for {
-        basis <- history.dropRight(1).lastOption.filter(previous => _repeated(previous, failed))
-          .map(previous => previous -> Option.empty[Trend]).orElse(_trend(history))
+        proven <- basis
+        if GoalPhaseRuntimeRepairControl.remedy(cause) == GoalPhaseRuntimeRepairControl.Remedy.ConsiderAdmittedTakeover
         alternate <- remaining.lift(1).filter(failed.dispatch.candidates.contains)
       } yield fresh.copy(role = alternate, candidates = remaining.drop(1)) ->
         Evidence(failed.profile, alternate, failed.executor, failed.continuation, failed.result, failed.resultRevision,
-          basis._1.validation, failed.validation, failed.candidate.head, failed.candidate.tree, failed.check, basis._2)
+          proven._1.validation, failed.validation, failed.candidate.head, failed.candidate.tree, failed.check, proven._2)
       next.orElse(failed.previousTakeover.map(evidence =>
         fresh.copy(role = failed.profile, candidates = remaining) -> evidence))
     }
@@ -125,6 +133,14 @@ private[smworkflow] object GoalPhaseProviderTakeover {
               fresh.copy(role = f.profile, candidates = suffix) -> None)
           }.getOrElse(fresh -> None)
       }
+  }
+
+  /** Loss comes from the retained capture's structured flag, never rendered text. */
+  private[admission] def failureCause(view: Option[IncrementalSbtFailureDiagnosis.View],
+    assessment: Option[GoalPhaseWorkClassification.ContextAssessment]): GoalPhaseRuntimeRepairControl.FailureCause = {
+    import GoalPhaseRuntimeRepairControl.FailureCause
+    if (view.exists(_.sources.exists(_.sourceLoss == "truncated"))) FailureCause.OutputTruncated
+    else GoalPhaseRuntimeRepairControl.contextCause(assessment)
   }
 
   /** Compiler anchors require complete retained captures and source locations.
@@ -161,6 +177,7 @@ private[smworkflow] object GoalPhaseProviderTakeover {
         last.diagnosticPolicy.nonEmpty && window.forall(f =>
           f.scope == last.scope && f.profile == last.profile && f.dispatch == last.dispatch &&
           f.check == last.check && f.kind == last.kind && f.diagnosticPolicy == last.diagnosticPolicy &&
+          f.contextCause == last.contextCause &&
           f.diagnostics.exists(_.nonEmpty)) &&
         window.map(_.continuation).distinct.size == window.size &&
         window.map(_.validation).distinct.size == window.size
@@ -176,6 +193,7 @@ private[smworkflow] object GoalPhaseProviderTakeover {
 
   private def _repeated(previous: Failure, current: Failure): Boolean =
     previous.scope == current.scope && previous.profile == current.profile &&
+      previous.contextCause == current.contextCause &&
       previous.dispatch.revision == current.dispatch.revision && previous.dispatch.edges == current.dispatch.edges &&
       previous.continuation != current.continuation && previous.validation != current.validation &&
       previous.check == current.check && previous.kind == current.kind && previous.exit == current.exit &&

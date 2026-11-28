@@ -61,6 +61,16 @@ final class GoalPhaseProviderTakeoverSpec extends AnyWordSpec with Matchers {
       furtherTakeover.map(_.departedContinuation) shouldBe Some("continuation-4")
     }
 
+    "retain the current editor when the completed work reports missing context or exploration" in {
+      import GoalPhaseRuntimeRepairControl.FailureCause
+      for (cause <- Vector(FailureCause.MissingContext, FailureCause.Exploration)) {
+        val failures = Vector(_failure(1), _failure(2)).map(_.copy(contextCause = cause))
+        T.select(_dispatch, failures) shouldBe (_dispatch -> None)
+      }
+      T.select(_dispatch, Vector(_failure(1), _failure(2).copy(contextCause = FailureCause.MissingContext))) shouldBe
+        (_dispatch -> None)
+    }
+
     "apply the existing trend window only to complete comparable scoped diagnostics" in {
       def observed(n: Int, findings: String*): T.Failure = _failure(n).copy(
         candidate = _candidate.copy(tree = n.toString * 40),
@@ -153,6 +163,16 @@ final class GoalPhaseProviderTakeoverSpec extends AnyWordSpec with Matchers {
       val view = I.View("compile", "compile", "1", _candidate, "exited", Some(1),
         "retained-console-capture", "recognized-patterns-only", Vector(source), Vector(group), 0,
         I.Execution("tests-not-selected", "reported-summary-only", None, None, None, Vector.empty))
+      import GoalPhaseRuntimeRepairControl.FailureCause
+      T.failureCause(Some(view), None) shouldBe FailureCause.Unknown
+      T.failureCause(Some(view.copy(sources = Vector(source.copy(sourceLoss = "truncated")))), None) shouldBe
+        FailureCause.OutputTruncated
+      T.failureCause(Some(view.copy(groups = Vector(group.copy(message = "output truncated")))), None) shouldBe
+        FailureCause.Unknown
+      T.failureCause(Some(view.copy(sources = Vector(source.copy(textStatus = "legacy-completeness-unknown")))), None) shouldBe
+        FailureCause.Unknown
+      val lost = Vector(_failure(1), _failure(2)).map(_.copy(contextCause = FailureCause.OutputTruncated))
+      T.select(_dispatch, lost) shouldBe (_dispatch -> None)
       T._diagnostics(view).get.size shouldBe 1
       T._diagnostics(view.copy(sources = Vector(source.copy(sourceLoss = "truncated")))) shouldBe None
       T._diagnostics(view.copy(sources = Vector(source.copy(textStatus = "legacy-completeness-unknown")))) shouldBe None

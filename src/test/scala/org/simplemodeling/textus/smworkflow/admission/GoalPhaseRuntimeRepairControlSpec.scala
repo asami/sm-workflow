@@ -12,7 +12,7 @@ import GoalPhaseRuntimeRepairControl as R
 /** Pure runtime policy evidence; no command, provider or stored Session claims.
   * @since   Oct. 25, 2026
   *  version Oct. 26, 2026
-  * @version Nov. 17, 2026
+  * @version Nov. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -40,6 +40,27 @@ final class GoalPhaseRuntimeRepairControlSpec extends AnyWordSpec with Matchers 
   }
   private def _sequence(findings: Vector[Vector[String]]): O.State = findings.zipWithIndex.foldLeft(_start()) {
     case (state, (current, index)) => _failed(state, current, index)
+  }
+
+  "Failure causes" should {
+    "keep missing context, refusal and uncertain effects distinct from reasoning" in {
+      import R.{FailureCause as C, Remedy as M}
+      R.remedy(C.MissingContext) shouldBe M.AcquireBoundedContext
+      R.remedy(C.Exploration) shouldBe M.ExploreWithinScope
+      R.remedy(C.QuotaOrRefusal) shouldBe M.RequestClarification
+      R.remedy(C.UncertainEffect) shouldBe M.RetainRecovery
+      R.remedy(C.Unknown) shouldBe M.PreserveUnknown
+      R.remedy(C.Nonconvergence) shouldBe M.ConsiderAdmittedTakeover
+      R.contextCause(None) shouldBe C.Unknown
+      import GoalPhaseWorkClassification as W
+      val assessment = W.ContextAssessment(W.ContextSufficiency.STATICALLY_RESOLVABLE,
+        Vector("source"), Vector("source"), "fixture", "fixture", Some("head"), Some("tree"), 2, 20)
+      R.contextCause(Some(assessment)) shouldBe C.MissingContext
+      R.contextCause(Some(assessment.copy(missingEvidence = Vector.empty,
+        sufficiency = W.ContextSufficiency.EXPLORATION_REQUIRED))) shouldBe C.Exploration
+      R.contextCause(Some(assessment.copy(missingEvidence = Vector.empty,
+        sufficiency = W.ContextSufficiency.UNKNOWN))) shouldBe C.Unknown
+    }
   }
 
   "Runtime-owned v1 repair policy" should {
