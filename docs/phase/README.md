@@ -51,6 +51,10 @@ Phase 7.2 follows Phase 25.4. Use the observed results to decide when to start
 [Phase 25.5](phase-25.5.md), whose delivery slot is open. See the
 [routing decision](../journal/2026/11/2026-11-27-phase-25.3-ordinary-openai-routing.md).
 
+[Phase 28.3](phase-28.3.md) follows up Phase 28.2 on equality diagnostics in
+ordinary Scala builds. Proposed slot: after Phase 7.2 and before Phase 18,
+subject to scheduling. See the [acceptance checklist](phase-28.3-checklist.md).
+
 **Deferred:** Phases 10 (CBD Review), 19 (Docker clean installation), and 16
 (experimentation). Phase 7.1 remains on hold. Phase 7.2 keeps its existing
 dependency delivery and local Phase closure boundaries.
