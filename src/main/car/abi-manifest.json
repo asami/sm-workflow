@@ -6413,6 +6413,72 @@
           ]
         },
         {
+          "name": "WorkflowTaskTaxonomy",
+          "kind": "value",
+          "fields": [
+            {
+              "name": "purpose",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "reasoningDifficulty",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "changeScope",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "contextBreadth",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "acquisition",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "continuity",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "quality",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "verifiability",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "failureImpact",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "taskForm",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            }
+          ]
+        },
+        {
           "name": "WorkflowSemanticWorkClassification",
           "kind": "value",
           "fields": [
@@ -6443,6 +6509,12 @@
             {
               "name": "nature",
               "type": "string",
+              "multiplicity": "?",
+              "required": false
+            },
+            {
+              "name": "taxonomy",
+              "type": "WorkflowTaskTaxonomy",
               "multiplicity": "?",
               "required": false
             }

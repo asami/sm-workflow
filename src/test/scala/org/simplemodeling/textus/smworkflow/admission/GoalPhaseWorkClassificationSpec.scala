@@ -17,7 +17,7 @@ import GoalPhaseOrderedProgression as O
   * @since   Oct.  8, 2026
   *  version Oct. 24, 2026
   *  version Oct. 31, 2026
-  * @version Nov. 23, 2026
+  * @version Nov. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -43,6 +43,36 @@ final class GoalPhaseWorkClassificationSpec extends AnyWordSpec with Matchers wi
     afterWord(s"in spec:goal-phase-work-classification, example:$example, rules:$rules, phase:5")
 
   "GoalPhase planning classification" should {
+    "retain independently assessed taxonomy and legacy classifications" in {
+      val unknown = Taxonomy(Purpose.UNKNOWN, ReasoningDifficulty.UNKNOWN, ChangeScope.UNKNOWN,
+        ContextBreadth.UNKNOWN, Acquisition.UNKNOWN, Continuity.UNKNOWN, Quality.UNKNOWN,
+        Verifiability.UNKNOWN, FailureImpact.UNKNOWN, TaskForm.UNKNOWN)
+      val difficultSmall = coding.copy(taxonomy = Some(unknown.copy(purpose = Purpose.REPAIR,
+        reasoningDifficulty = ReasoningDifficulty.DIFFICULT, changeScope = ChangeScope.LOCAL,
+        taskForm = TaskForm.DIFFICULT_TYPE_OR_LOGIC_REPAIR)))
+      val routineWide = coding.copy(taxonomy = Some(unknown.copy(purpose = Purpose.REVIEW,
+        reasoningDifficulty = ReasoningDifficulty.ROUTINE, changeScope = ChangeScope.CROSS_BOUNDARY,
+        taskForm = TaskForm.ARCHITECTURAL_REVIEW)))
+      Vector(coding, coding.copy(taxonomy = Some(unknown)), difficultSmall, routineWide).foreach { value =>
+        value.asJson.as[Classification] shouldBe Right(value)
+        take(value.requirementC(base(false))) shouldBe take(coding.requirementC(base(false)))
+      }
+      val taskAssignment = assignment.copy(repair = difficultSmall, review = routineWide)
+      take(taskInputC(Some(taskValue(taskAssignment)))) shouldBe Some(taskAssignment)
+      take(taskInputC(Some(taskValue(assignment)))) shouldBe Some(assignment)
+      val invalidTask = taskValue(taskAssignment)
+      taskInputC(Some(invalidTask.copy(repair = invalidTask.repair.copy(
+        taxonomy = invalidTask.repair.taxonomy.map(_.copy(changeScope = "invented")))))) shouldBe a[Consequence.Failure[?]]
+      coding.asJson.hcursor.downField("taxonomy").focus shouldBe None
+      coding.asJson.mapObject(_.add("taxonomy", Json.Null)).as[Classification].isLeft shouldBe true
+      val invalid = difficultSmall.asJson.mapObject(_.add("taxonomy",
+        difficultSmall.taxonomy.get.asJson.mapObject(_.add("changeScope", Json.fromString("invented")))))
+      invalid.as[Classification].isLeft shouldBe true
+      val selected = classified.copy(steps = classified.steps.map(_.copy(workClassification =
+        Some(assignment.copy(repair = difficultSmall)))))
+      val wire = take(GoalPhaseSelectedPlanJsonV1.encodeStorageC(selection(selected)))
+      take(GoalPhaseSelectedPlanJsonV1.decodeStorageC(wire)) shouldBe selection(selected)
+    }
     "E1 derive semantic requirements without provider or execution placement" must metadata("E1", "R1") {
       "across the complete bounded classification table" in {
         Given("Spec: docs/spec/goal-phase-work-classification.md; Rule: R1; Example: E1; all six work kinds and supported hints")

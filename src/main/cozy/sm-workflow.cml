@@ -14753,6 +14753,23 @@ StandaloneFixView
 
 # VALUE
 
+## WorkflowTaskTaxonomy
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| purpose | string | 1 |
+| reasoningDifficulty | string | 1 |
+| changeScope | string | 1 |
+| contextBreadth | string | 1 |
+| acquisition | string | 1 |
+| continuity | string | 1 |
+| quality | string | 1 |
+| verifiability | string | 1 |
+| failureImpact | string | 1 |
+| taskForm | string | 1 |
+
 ## WorkflowSemanticWorkClassification
 
 ### ATTRIBUTE
@@ -14764,6 +14781,7 @@ StandaloneFixView
 | domain | string | 1 |
 | footprint | string | 1 |
 | nature | string | ? |
+| taxonomy | WorkflowTaskTaxonomy | ? |
 
 ## WorkflowTaskWorkClassification
 

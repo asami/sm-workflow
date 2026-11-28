@@ -1,7 +1,7 @@
 /**
  * @since   Oct. 26, 2026
  *  version Oct. 27, 2026
- * @version Nov. 23, 2026
+ * @version Nov. 28, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -209,7 +209,7 @@ final class BoundedWorkExecutionAdmissionSpec extends AnyWordSpec with GivenWhen
 
     "admit complete public Task assignments and reject stage crossings before semantic issuance" in {
       Given("a direct code Task with explicitly distinct implementation, repair and independent review classifications")
-      val implementation = V.WorkflowSemanticWorkClassification("CODING", "SIMPLE", "ENGINEERING", "SMALL", None)
+      val implementation = V.WorkflowSemanticWorkClassification("CODING", "SIMPLE", "ENGINEERING", "SMALL", None, None)
       val repair = implementation.copy(complexity = "COMPLEX", nature = Some("hardest"))
       val review = implementation.copy(kind = "REVIEW", complexity = "STANDARD")
       val assignment = V.WorkflowTaskWorkClassification(implementation, repair, review)
@@ -253,8 +253,8 @@ final class BoundedWorkExecutionAdmissionSpec extends AnyWordSpec with GivenWhen
     "start a managed logical GoalTask and recollect its immutable pending work after host settings change" in {
       Given("an actual managed SQLite host and a passively prepared documentation Task with explicit stage intent")
       val root = Files.createTempDirectory(Files.createDirectories(Path.of("target/sm-workflow/work/bounded-logical").toAbsolutePath), "episode-").toRealPath()
-      val design = V.WorkflowSemanticWorkClassification("DESIGN", "COMPLEX", "ENGINEERING", "MEDIUM", None)
-      val review = V.WorkflowSemanticWorkClassification("REVIEW", "STANDARD", "ENGINEERING", "SMALL", None)
+      val design = V.WorkflowSemanticWorkClassification("DESIGN", "COMPLEX", "ENGINEERING", "MEDIUM", None, None)
+      val review = V.WorkflowSemanticWorkClassification("REVIEW", "STANDARD", "ENGINEERING", "SMALL", None, None)
       val classification = V.WorkflowTaskWorkClassification(design, design.copy(complexity = "STANDARD"), review)
       val input = V.GoalTaskInput("sm-workflow", "logical-task", "Retain the adopted documentation meaning",
         NonEmptyVector.of("docs/phase.md"), NonEmptyVector.of("test"), NonEmptyVector.of("behavior"),
