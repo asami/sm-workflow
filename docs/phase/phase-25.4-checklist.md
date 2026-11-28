@@ -60,6 +60,32 @@
   Verify an explicitly selected metered Sol route against its own monetary
   budget, including missing authorization and insufficient funds. Weekly
   subscription utilization cannot admit a metered request.
+- [ ] P254-07: Ordinary bounded review and compiler repair prefer the eligible
+  daily OpenAI groups by calling the feature provided by `textus-ai-core`.
+  Reuse producer verification for group-to-group selection, switch to monthly
+  credit after confirmed daily exhaustion, and return to daily priority when
+  verified capacity returns. Unknown or stale allowance, ineligibility and
+  reservation errors do not trigger monthly selection.
+- [ ] P254-07: `textus-ai-core` qualifies on-demand refresh on the first eligible
+  request after UTC midnight and after evidence expires during a day. Verify that concurrent
+  processes use the same refreshed evidence, preserve reservations and history,
+  and resume daily priority after a monthly-credit request on the previous day.
+- [ ] P254-07: `textus-ai-core` qualifies complete shared-ledger coverage and
+  reconciliation with Organization Usage when other traffic exists. Cover delayed or incomplete
+  usage, unavailable verification and changed eligibility. Verify zero dispatch
+  and zero monthly fallback until a valid daily decision can be made.
+- [ ] P254-07: `textus-ai-core` verifies that a current, matching credit allocation
+  can reserve the full bounded cost before dispatch. Cover missing, expired and
+  insufficient credit, concurrent requests across groups and projects, actual
+  usage settlement, and uncertain dispatch or usage. Verify zero OpenAI calls
+  when neither route authorizes the request and no paid overage or top-up.
+- [ ] P254-07: Use the ordinary packaged command with controlled fixtures to
+  verify that sm-workflow calls the provided Textus AI feature, consumes its
+  typed daily/monthly admission/refusal and preserves review and repair
+  Admission. Retain the selected producer artifact/version and actual consumer
+  result; reuse covering producer checks without duplicating the refresh,
+  switching or accounting implementation in sm-workflow. Shared configuration
+  alone is not evidence that the feature is delivered or active.
 - [ ] P254-07: Comparable evidence includes total cost per accepted task, quality, latency, failed attempts and reusable design amortization; observed and estimated costs distinguished.
 - [ ] P254-08: Human selects the versioned profile before dispatch; ordinary
   behavior is preserved when unspecified. Child Steps and resume retain the

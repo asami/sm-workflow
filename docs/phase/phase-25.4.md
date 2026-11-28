@@ -277,6 +277,63 @@ and amortized reusable design artifacts; report latency and quality separately.
 Keep observed charges, allowance consumption, estimated prices and unknowns
 distinct. Record conditions under which separation is beneficial or not.
 
+#### OpenAI daily allowance and monthly credit
+
+`textus-ai-core` owns and provides this reusable allowance feature. Phase 25.4
+sm-workflow calls that feature through the normal Textus AI execution/admission
+interface; it does not implement a separate refresh, quota ledger or daily/monthly
+switch. Other Textus AI consumers can use the same host-configured behavior.
+This producer/consumer dependency applies to this P254-07 route, without making
+unrelated Phase 25.4 work wait for the feature.
+
+The following are producer requirements for `textus-ai-core`, extending its
+two-group OpenAI support delivered for sm-workflow Phase 25.3. sm-workflow
+supplies the bounded review/repair request and consumes the typed outcome.
+Keep the daily-group selection, reservation and reset behavior. Consider monthly
+credit only after every eligible daily route
+for the request is confirmed exhausted under its configured margin. Apply
+the same capability and model-policy checks to the monthly route. Unknown or
+stale usage, ineligibility, reservation errors and uncertain dispatch do not
+establish exhaustion. Return to daily priority when verified daily capacity
+becomes available again.
+
+At admission, `textus-ai-core` refreshes daily allowance evidence on the first
+eligible request of a new UTC day or when the current evidence expires. Share
+the refreshed evidence by organization, model group and UTC day across
+processes, and keep the connection and policy in the existing host
+configuration. Verify the current enrollment, eligible models, group limits
+and usage bounds before admitting a request. Reuse the shared reservation
+ledger where its coverage includes all relevant organization traffic. Use
+Organization Usage for reconciliation when traffic can run outside that
+ledger, and account for delayed or unobserved usage with a verified upper
+bound. Treat an unavailable, incomplete or stale refresh as unknown allowance
+and leave OpenAI dispatch unavailable until verification succeeds. Preserve
+existing reservations and reconciliation history across a refresh and day
+rollover. Perform refresh on demand in the existing admission path.
+
+`textus-ai-core` owns route selection, refresh, reservation and settlement.
+Admit a monthly invocation only
+when verified, unexpired promotional credit for the selected connection can
+cover the full bounded cost. Share the credit reservation across the daily
+groups and project processes using the same credit allocation, and settle it
+from actual usage. Retain the reservation while dispatch or usage is uncertain.
+Missing, expired or insufficient credit leaves the monthly route unavailable.
+This route carries no authority for paid overage or automatic top-up.
+
+Keep common OpenAI connection and allowance settings in the existing Textus AI
+host configuration so projects can use the same policy. sm-workflow calls the
+provided feature, consumes typed admission/refusal and records the returned daily
+or monthly attribution, model and usage. Workflow task classification, review,
+repair and result Admission remain sm-workflow responsibilities.
+
+Qualify refresh, switching, shared accounting and refusal cases at the
+`textus-ai-core` producer using controlled transport and allowance fixtures.
+Phase 25.4 reuses attributable producer results and verifies the consumer call,
+returned route/refusal and unchanged Workflow behavior through the ordinary
+packaged command. Source configuration alone does not establish provision or
+consumer activation; retain the selected producer artifact/version and actual
+integration result. This planning update neither implements nor releases it.
+
 ### P254-08 — Human-selected optimization profile
 
 Before a Project execution starts, accept an explicit Human selection of a
@@ -334,7 +391,9 @@ directive design costs, to decide when to start [Phase 25.5](phase-25.5.md).
 ## Ownership and boundaries
 
 sm-workflow owns task semantics, context assessment, Workflow and Admission.
-textus-ai owns provider capability descriptors, generic execution and quota
-admission. Reuse Phase 9 convergence and Take Over semantics, Phase 25.2
+`textus-ai-core` owns provider capability descriptors, generic execution and quota
+admission, including daily-evidence refresh and daily/monthly route selection,
+reservation and settlement. Phase 25.4 sm-workflow is a consumer of that new
+functionality. Reuse Phase 9 convergence and Take Over semantics, Phase 25.2
 metrics and Phase 25.3 allowance accounting. Do not duplicate Phase 26 server
 work or Phase 27 generalized routing. Planning does not start a Session.
