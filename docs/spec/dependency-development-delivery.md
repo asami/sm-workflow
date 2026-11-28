@@ -492,6 +492,48 @@ the existing independent Start selection and normal execution, validation,
 review, commit and the selected publication authority. Selecting a route performs no
 dispatch, installation, publication or repository synchronization.
 
+#### Phase-private warehouse for Local worktree delivery
+
+Status: specified for implementation.
+
+The Local worktree offer discloses that required dependency JARs and CARs are
+published to the owning Phase's private warehouse. The selected route retains
+the owning Phase Session, the registered warehouse identity and its resolved
+workspace, the allowed dependency edges and artifact coordinates, and the
+private local publication effect. Only record that effect for an available
+private publication route. Assigned chat retains its separately selected
+delivery policy.
+
+Select eligible edges from the registered dependency graph, starting with the
+selected provider and following its registered providers. Require an explicit
+artifact declaration for the relevant edge. The same Phase warehouse may
+serve a registered chain such as Curator consuming Workbench and Workbench
+consuming KnowledgeLake. Publication authority applies to a required artifact
+in that saved scope. It does not itself select new source development,
+repository synchronization, or a consumer's artifact adoption.
+
+The owning native delivery resolves the publication target from the retained
+selection, its actual approval reference, and the currently registered
+provider. Use the existing scoped JAR path for JARs and a managed scoped CAR
+publisher at the LocalPublication boundary for CARs. The publisher receives
+the warehouse through the admitted workspace, rather than through a
+caller-selected path. Use the retained authority as execution review context
+where the host supports it. Preserve platform approval, actual process and
+artifact observations, and the ordinary result collection path.
+
+A different warehouse, provider/consumer edge, artifact coordinate or effect
+requires context-specific authority. A legacy selection lacking the private
+publication effect cannot supply it. Existing scoped JAR selections remain
+readable under their original contracts. Machine-common, shared and remote
+publication use their existing authorization boundaries.
+
+Executable acceptance uses a fresh Local worktree selection and an actual
+native publication from a registered nested provider into the same Phase
+warehouse. Verify that the owning workflow progresses without a second Human
+publication decision and retains the resulting publication evidence. Exercise
+the same request against a changed destination and against a legacy selection
+with no recorded private CAR effect. Both must stop before starting publication.
+
 Ordinary destination scope correction uses the approved GoalPhase inventory.
 For an unclaimed implementation issued to the selected local worktree using
 a project-private JAR, call
