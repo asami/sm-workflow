@@ -312,6 +312,22 @@ ineligibility, fallback, or uncertainty. Use the observed classification and
 context cases in P254-01, P254-02 and P254-04. Report cases with no live
 opportunity or incomplete evidence explicitly.
 
+During ordinary Phase work, the `sm-workflow-dev開発` chat uses the installed
+sm-workflow and observes each eligible diagnostic, repair or review. For
+Metals and Scalafix, distinguish availability, applicability, invocation and
+outcome (diagnosis returned, edit applied, or repair verified). For OpenAI
+API work, distinguish route selection, dispatch and actual response from
+Codex fallback. Use retained Request and result records to explain bypasses.
+A successful tool repair is complete without an API call.
+
+When an applicable route is skipped without explanation or produces an
+unexpected result, provide the `sm-workflow開発` maintainer with the Request,
+installed version, expected and observed routes, and relevant evidence.
+The maintainer diagnoses and repairs the runtime as needed. After installing
+the repair, the Phase developer checks the next applicable ordinary Request
+and records its version and outcome. Keep live confirmation pending until
+such an opportunity occurs.
+
 Use these observations, including recurring work suitable for reuse and
 directive design costs, to decide when to start [Phase 25.5](phase-25.5.md).
 

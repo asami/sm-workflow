@@ -5,6 +5,13 @@
   billing evidence when available, and causes for bypass or fallback. Keep
   unobserved cases explicit. Use the resulting evidence to decide when to
   start Phase 25.5.
+- [ ] In the Phase developer's actual Requests, reconcile applicable Metals,
+  Scalafix and OpenAI API opportunities with attempts and observed outcomes.
+  Distinguish deterministic completion, explained bypass, fallback, missing
+  evidence and no opportunity.
+- [ ] For each observed runtime discrepancy, link the Request and installed
+  version to the maintainer's diagnosis. When repaired, verify the installed
+  fix on the next eligible ordinary Request or report live confirmation pending.
 - [ ] P254-01: Typed multidimensional task taxonomy covers ordinary repair, review and judgment; unknowns and reasoning versus change scope are distinct.
 - [ ] P254-02: Context sufficiency, missing evidence and candidate identity recorded; bounded context requests and Take Over verified.
 - [ ] P254-03: Provider-neutral capability requirements and deterministic,
