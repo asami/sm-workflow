@@ -13,6 +13,9 @@ to Phase 7.2. Build and RepositorySync each default to enabled and can disable
 FixCheck independently. Both use the same deterministic repair path and fail
 when blocking diagnostics remain.
 
+Phase 7.2 also plans [merge test selection and review reuse](phase-7.2.md#p72-05--merge-test-selection-and-review-reuse)
+for verified comment-only candidates and follow-up reviews after input classification.
+
 ## Phase 7.1 source-project integration on hold — 2026-11-23
 
 [Phase 7.1](phase-7.1.md) and its [checklist](phase-7.1-checklist.md) are on hold

@@ -23,6 +23,9 @@ retirement, does not reopen the completed Phase.
 Give build and RepositorySync validation the same deterministic FixCheck repair
 behavior. Each route has its own option, enabled by default.
 
+Select merge validation and independent review from the final candidate and
+the applicable evidence already retained for it.
+
 ## Delivery groups
 
 | Step | Work | Observable outcome |
@@ -31,6 +34,7 @@ behavior. Each route has its own option, enabled by default.
 | P72-02 | Verified synchronization and retirement | Reuse the existing direct RepositorySync route. After a verified remote result and successful safety checks, retire only the bound temporary worktree through Git. Automatic and manually invoked RepositorySync use the same persisted intent and post-sync path. |
 | P72-03 | Deferred recovery and installed qualification | Preserve the worktree and intent across sync failure, deferment, conflicts, unknown effects or unsafe retirement. Qualify later manual sync with automatic retirement, crash/reconnect and protection cases on disposable repositories. |
 | P72-04 | FixCheck selection and shared repair | Keep the existing build option and add an independent RepositorySync option. Both default to enabled. Use one deterministic repair and revalidation path, and return an error if blocking diagnostics remain. |
+| P72-05 | Merge test selection and review reuse | Accept proven comment-only merges with structural checks. Preserve examined scope when input classification is the only change. |
 
 ## P72-04 — FixCheck selection and shared repair
 
@@ -55,6 +59,29 @@ behavior. Each route has its own option, enabled by default.
   attempt at that point. A failed synchronization candidate cannot proceed to
   commit, push or worktree retirement. The existing local Phase closure
   remains valid.
+
+## P72-05 — Merge test selection and review reuse
+
+Apply the following rules to both local-main integration and remote merges.
+Use the final index and both parents already observed by RepositorySync.
+
+- When the entire candidate differs from one verified parent only in ordinary
+  Scala comments and that parent's validation still applies to the effective
+  build and dependency inputs, retain structural checks and accept with zero
+  additional Compile, product Test or AI review calls. This refines the comment
+  case of the [Phase 25.2 Admission rule](phase-25.2-checklist.md).
+- Inspect changes outside conflict hunks as well. If the merge also introduces
+  executable changes or consumed inputs, or comment equivalence is uncertain,
+  select checks using the existing [merge impact rules](../spec/repository-sync-runtime-orchestration.md).
+  Preserve token boundaries, significant whitespace and tool directives when
+  determining equivalence.
+- Classify known inputs before issuing a review. Record the reviewer's
+  examined scope, findings and outstanding questions separately. When the
+  candidate, parents and effective inputs are unchanged and only the input
+  classification is corrected, recompute the required coverage. Accept when
+  retained results satisfy it and all questions are resolved. Otherwise run
+  the missing checks or request review of the outstanding semantic questions.
+  If a repair edits the candidate, reassess the delta and affected scope.
 
 ## Boundaries
 
