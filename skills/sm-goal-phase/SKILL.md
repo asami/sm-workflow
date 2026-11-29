@@ -516,11 +516,27 @@ When supplying or reviewing a new execution plan, follow the
 [standard-annotation cadence](../../docs/spec/native-host-execution.md#validation-cadence-with-standard-annotations):
 ADMISSION for ordinary Step acceptance, FULL for integrated Phase validation,
 and explicitly selected Slow-tag tests for separately scheduled overnight execution.
-Select only affected FOCUSED operations when daytime integration evidence is
-needed; naming an unrestricted suite can select more than the changed case.
-Use existing metadata and actual acceptance coverage. The runtime owns the
-captured checks; this guidance changes no active Session or required check and
-creates no schedule or additional execution authority.
+Use the runtime's issued typed scope and preserve historical checks. A normal
+Step can select `test-admission` with Compile and independently selected
+TestOnly. Show the runtime's **ADMISSION対象0件** when complete empty discovery
+and successful Compile qualify it. Distinguish unavailable discovery. Keep
+the selected Phase FULL and focused obligations. Naming an unrestricted suite
+can select more than the changed case.
+
+When the user selects whole-Phase FixCheck behavior, use the Boolean
+`sm-workflow.goal-phase.fix-check` in the selected Phase host's
+`.textus/config.json` (default `true`). Before issuing validation for a new
+whole-Phase candidate, ordinary Advance records `false` as a deferral of
+FixCheck and runs the other selected checks. Preserve that candidate's saved
+selection. A new Release repair candidate uses the current host value, so
+retain the requested setting through closure. Step checks, RepositorySync
+checks and the project lint profile have their own policies.
+
+For a saved Plan with no fixed FixCheck binding, use the existing
+`describeGoalPhaseValidationRecovery` route if it exposes
+`DeferPhaseFixCheck` for the unissued candidate. Adopt the exact target only
+with applicable Human direction through `recoverGoalPhaseValidation`. Record
+deferral in review and completion. A prior FixCheck result remains historical.
 
 ## Product SBT ownership
 
@@ -662,7 +678,11 @@ host; Human uses its independent actual human channel and genuine evidence;
 Wait follows its actual condition without spin/polling; Terminal ends. Display
 GoalPhase `Terminal/outcome=completed` as **Phase completed**, followed separately
 by `completion.synchronization.state`, its actual `reason`, and any
-`childSessionId`/`advanceOperation`. A deferred, failed, Human, running or unknown
+`childSessionId`/`advanceOperation`. Forward the bounded Markdown metrics from
+the ordinary caller. For a direct Advance, run the same caller's read-only
+`phase-completion --response <absolute retained response> --session-id <Session>`
+and forward its output. Preserve observed zero, partial coverage and unknown
+values. A deferred, failed, Human, running or unknown
 sync does not reopen the Phase or require another Phase review. Never claim
 repository convergence unless the result contains actual succeeded synchronization.
 Reopen only to read the normal retained completion projection; never poll it or
@@ -1508,8 +1528,11 @@ and its genuine semantic payload, optional provider observations and retained
 resources. Launch configuration is never provider-observed evidence. Omitted
 observed model/effort stay unknown. `restore` requires the exact original Request
 and returns the retained resolution without reading changed mappings/capabilities.
-The caller forwards the semantic payload through ordinary Submit and retains the
-launch/result artifact under the existing evidence owner; no new workflow loop.
+Before the regular Submit, pass the actual retained GoalPhase dispatch/API snapshot and
+the ordinary submission once to `submission_with_caller_route` and submit its returned
+payload. If the caller has no actual snapshot, omit the observation honestly; do not
+manufacture one or require a user-supplied property. Retain the launch/result artifact
+under the existing evidence owner; no new workflow loop.
 
 The adapter's `rejected` operation permits another captured candidate only for
 `kind=model-effort-unavailable`, `executionStarted=false` and a genuine typed
