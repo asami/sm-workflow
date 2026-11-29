@@ -7,7 +7,12 @@ import io.circe.Json
 import io.circe.generic.auto.*
 import io.circe.syntax.*
 import org.goldenport.Consequence
+import org.goldenport.cncf.component.{Component, ComponentId, ComponentInstanceId}
+import org.goldenport.cncf.context.ExecutionContext
 import org.goldenport.cncf.processexecution.SbtOperation
+import org.goldenport.cncf.spi.{ResolvedSpiMember, SpiMemberMetadata}
+import org.goldenport.cncf.spi.ai.runner.{AiChatRequest, AiChatResponse, AiGenerateRequest, AiGenerateResponse,
+  AiRecordRequest, AiRecordResponse, AiRunner, AiRunnerSocketSet}
 import org.goldenport.protocol.{Property, Request}
 import org.goldenport.protocol.operation.OperationResponse
 import org.goldenport.cncf.workflow.*
@@ -1497,6 +1502,12 @@ allowedKinds = ["text"]
     ConnectedFixture.exercise(root, "RouteSubtree", managedApprovalSuccessor = Some(leavePending))
   }
 
+  private[admission] def exerciseManagedIncludedAi(outcome: BoundedWorkIncludedAiSpec.Scenario): Unit = {
+    val root = Files.createTempDirectory(Files.createDirectories(Path.of("target/phase7-managed-development").toAbsolutePath),
+      "managed-included-ai-").toRealPath()
+    ConnectedFixture.exercise(root, "RouteSubtreeIncludedAi", managedIncludedAi = Some(outcome))
+  }
+
   private[admission] def exerciseManagedConsumerVerificationRecovery(leavePending: Boolean): Path = {
     val root = Files.createTempDirectory(Files.createDirectories(Path.of("target/phase7-managed-development").toAbsolutePath),
       "consumer-recovery-").toRealPath()
@@ -1582,6 +1593,27 @@ allowedKinds = ["text"]
     private val connectedPolicy = policy.copy(definition = connectedDefinition, dependencyWorkEdge = Some(connectedEdge.identity))
     private val suite = "example.ProviderSpec"
     private val _provider_path = "src/main/scala/example/Provider.scala"
+    private val _included_ai_mode = "RouteSubtreeIncludedAi"
+    private val _provider_base = """package example
+      |object Provider {
+      |  def answer: Int = 42
+      |  def compatibility(value: Int): Int = value
+      |}
+      |""".stripMargin
+    private val _provider_incompatible = """package example
+      |object Provider {
+      |  def answer: Int = 42
+      |  def compatibility(value: Int, flag: Boolean = true): Int = if (flag) value else 0
+      |}
+      |""".stripMargin
+    private val _provider_repaired = """package example
+      |object Provider {
+      |  def answer: Int = 42
+      |  def compatibility(value: Int): Int = compatibility(value, flag = true)
+      |  def compatibility(value: Int, flag: Boolean): Int = if (flag) value else 0
+      |}
+      |""".stripMargin
+    private val _compatibility_finding = "Restore the prior one-argument JVM descriptor of Provider.compatibility."
     private val _machine_target = "fixture-common-publication"
     private val _machine_consumer_program = "sm-workflow-repository-test-compile"
     private val _machine_publication_program = "managed-b-publish-local"
@@ -1650,6 +1682,7 @@ allowedKinds = ["text"]
             "package example\nimport org.scalatest.funsuite.AnyFunSuite\nfinal class ProviderSpec extends AnyFunSuite { test(\"accepted answer\") { assert(Provider.answer == 42) } }\n")
           if (scenario == "FailB") Files.writeString(root.resolve("repository/src/main/scala/example/Provider.scala"),
             "package example\nobject Provider { val answer: Int = \"selected B must fail\" }\n")
+          if (scenario == _included_ai_mode) Files.writeString(root.resolve("repository").resolve(_provider_path), _provider_base)
         }
       }
     }
@@ -1663,7 +1696,8 @@ allowedKinds = ["text"]
       val a = TypedGitHostPlanFixture.plan(Programs.Target(root.resolve("repository"), "main", "origin", "main", root.resolve("upstream.git").toString),
         goalPaths = goal.candidatePaths)
       val bRoot = root.resolve("b/repository")
-      val bpaths = if (scenario == "RouteMachineLocal") Vector(_provider_path) else Vector("src/main/scala", "src/test/scala")
+      val bpaths = if (scenario == "RouteMachineLocal" || scenario == _included_ai_mode) Vector(_provider_path)
+        else Vector("src/main/scala", "src/test/scala")
       val originalB = remap(TypedGitHostPlanFixture.plan(Programs.Target(bRoot, "main", "origin", "main", root.resolve("b/upstream.git").toString),
         goalPaths = bpaths, goalMessages = Vector("Managed B accepted source"),
         goalSelections = Vector(bpaths)), "managed-b", "b-")
@@ -1722,6 +1756,184 @@ allowedKinds = ["text"]
             .filterNot(capability =>
               (scenario == "DirtyPostCommit" && capability == "managed-b-scoped-publish") ||
               (scenario == "ConsumerRecoveryDenied" && capability == "sm-workflow-repository-compile")).asJson))))
+    }
+
+    private def _exercise_included_ai(root: Path, scenario: BoundedWorkIncludedAiSpec.Scenario, component: Component,
+      session: String, implementation: V.DelegateTaskView,
+      invoke: (String, String, List[Property]) => Consequence[OperationResponse],
+      prepare: (Setup => Consequence[Unit]) => Unit): Unit = {
+      import BoundedWorkIncludedAiSpec.Scenario
+      val file = root.resolve("b/repository").resolve(_provider_path)
+      val calls = scala.collection.mutable.ArrayBuffer.empty[AiRecordRequest]
+      val sends = scala.collection.mutable.ArrayBuffer.empty[String]
+      val provider = ComponentId("org.example.IncludedManagedAi")
+      val suppliedconditions = Vector(Record.dataAuto("identity" -> "behavior", "satisfied" -> true,
+        "detail" -> "The existing candidate and its focused checks establish behavior."))
+
+      Given("an ordinary managed destination with one admitted Scala file and its own typed Compile and TestOnly")
+      if (scenario != Scenario.MissingBinding) {
+        val runner = new AiRunner {
+          def generate(req: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] =
+            Consequence.operationInvalid("The included fixture supports structured records only")
+          def chat(req: AiChatRequest)(using ExecutionContext): Consequence[AiChatResponse] =
+            Consequence.operationInvalid("The included fixture supports structured records only")
+          def generateRecord(req: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] = {
+            calls += req
+            val kind = req.metadata("ai.task.kind")
+            if (scenario == Scenario.Exhausted) {
+              val failure = Consequence.operationIllegal("ai.task.declined", "Fixture verified daily allowance is exhausted").conclusion
+              Consequence.Failure(failure.copy(observation = failure.observation.copy(properties =
+                Map("ai.usage.allowance_refusal" -> "known-exhausted"))))
+            } else {
+              sends += kind
+              if (scenario == Scenario.Uncertain) Consequence.operationInvalid("Fixture has no confirmed response after a possible send")
+              else {
+                val review = kind == "independent-review"
+                val initial = review && sends.size == 1
+                val fields: Vector[(String, Any)] = Vector(
+                  "outcome" -> (if (initial) "repair" else if (review) "accept" else "completed"),
+                  "summary" -> (if (initial) "The candidate breaks the retained one-argument ABI." else "The scoped overload preserves the existing ABI."),
+                  "findings" -> (if (initial) Vector(_compatibility_finding) else Vector.empty[String]),
+                  "conditions" -> suppliedconditions, "unresolvedQuestions" -> Vector.empty[String])
+                val record = Record.dataAuto((if (review) fields else
+                  fields ++ Vector("path" -> _provider_path, "replacement" -> _provider_repaired))*)
+                val allowance = if (review) Map("ai.usage.input_tokens" -> "17", "ai.usage.output_tokens" -> "9")
+                  else Map("ai.usage.settlement_status" -> "pending")
+                val responseid = if (review) "resp_managed_fixture_" + sends.size else "chatcmpl-ManagedFixtureRepair02"
+                val receipt = req.metadata ++ Map("ai.execution.provider" -> "openai", "ai.execution.model" -> "gpt-5.6-terra",
+                  "ai.usage.allowance_admission" -> "verified-included",
+                  "ai.usage.reservation_basis" -> "verified-daily-reservation",
+                  "openai.response_id" -> responseid) ++ allowance
+                Consequence.success(AiRecordResponse(record, Some("gpt-5.6-terra"), receipt))
+              }
+            }
+          }
+        }
+        val socket = component.port.entries.collectFirst { case value: AiRunnerSocketSet => value }.getOrElse {
+          val created = new AiRunnerSocketSet {}
+          component.withPort(Component.Port.input(created).orElse(component.port))
+          created
+        }
+        socket.installSpiMembers(Vector(ResolvedSpiMember[AiRunner](runner,
+          SpiMemberMetadata("ai-runner", provider.name, ComponentInstanceId.default(provider),
+            capabilities = Set("textus-ai.bounded-included-task.v1"), isDefault = true))))
+      }
+      def _record_() = {
+        var retained = Option.empty[InstanceRecord]
+        prepare(call => call.delegateCurrentC(InstanceIdentity(session)).map(value => { retained = Some(value); () }))
+        retained.getOrElse(fail("The managed destination Session is absent"))
+      }
+      def _advance_(): (V.DelegateTaskView, V.DelegateTaskView) = {
+        val response = take(invoke("DelegateTaskService", "advanceDelegateTask", List(Property("sessionId", session, None))))
+        read_control_value[V.DelegateTaskView](response) -> read_value[V.DelegateTaskView](response)
+      }
+      def _check_results_(state: StandaloneFixExecution.State): Unit =
+        state.receipts.map(receipt => receipt.identity -> receipt.externalCapture.fold(receipt.exitCode)(_.exitCode)) shouldBe
+          Vector("compile" -> Some(0), "test-only" -> Some(0))
+
+      When("the admitted implementer changes the overload while retaining source compatibility for the existing focused test")
+      Files.readString(file) shouldBe _provider_base
+      Files.writeString(file, _provider_incompatible)
+      val reference = V.WorkflowArtifactReference("managed-ai-fixture-implementation", "1")
+      val result = V.DelegateTaskWorkResult("completed", "SPECIFICATION-OWNED implementation changes the provider overload",
+        Vector.empty, NonEmptyVector.of(V.DelegateTaskCondition("behavior", true, "The provider answer stays stable.")),
+        Vector.empty, None, None)
+      take(invoke("DelegateTaskService", "submitDelegateTaskWorkResult", List(
+        Property("sessionId", session, None), Property("result", result, None),
+        Property("issuedWorkContext", implementation.issuedWorkContext.get, None),
+        Property("resultReference", reference, None),
+        Property("executionEvidence", V.WorkflowExecutionEvidence(Vector(reference), Some("specification-implementer"), None,
+          Some(V.WorkflowExecutionObservation("INLINE", BoundedWorkExecutionAdmissionFixture.origin.current.contextIdentity,
+            BoundedWorkExecutionAdmissionFixture.origin.current.contextIdentity, BoundedWorkExecutionAdmissionFixture.profile.identity))), None))))
+      val (firstcontrol, first) = _advance_()
+      val initial = DelegateTaskRequesterRoutingFixture.state(first)
+
+      Then("the runtime owns the first review opportunity on the actual candidate after both selected checks")
+      first.sessionId shouldBe session
+      _check_results_(initial)
+      initial.candidate.map(_.paths) shouldBe Some(Vector(_provider_path))
+      if (scenario != Scenario.MissingBinding && scenario != Scenario.UnresolvedReference) {
+        calls.map(_.metadata("ai.task.kind")).toVector shouldBe Vector("independent-review")
+        calls.head.metadata("ai.task.contract") shouldBe "textus-ai.bounded-included-task.v1"
+        calls.head.requirement.provider shouldBe Some("openai")
+        calls.head.prompt should include ("def compatibility(value: Int, flag: Boolean")
+      }
+
+      scenario match {
+        case Scenario.Repair =>
+          first.kind shouldBe "Progress"
+          first.issuedWorkContext shouldBe None
+          initial.stage shouldBe "Repair"
+          initial.findings should contain (_compatibility_finding)
+          Files.readString(file) shouldBe _provider_incompatible
+
+          When("the bounded repair returns a completed patch with its Chat Completions body identity and pending daily settlement")
+          val (repaircontrol, patched) = _advance_()
+          repaircontrol.kind shouldBe "Progress"
+          patched.issuedWorkContext shouldBe None
+          val repair = DelegateTaskRequesterRoutingFixture.state(patched)
+          Then("the response reports pending settlement and the typed patch schedules fresh validation")
+          repaircontrol.message should include ("ai.usage.settlement_status=pending")
+          repair.stage shouldBe "Inspect"
+          repair.commit shouldBe None
+          repair.ordinaryCount shouldBe initial.ordinaryCount + 1
+          calls.map(_.metadata("ai.task.kind")).toVector shouldBe Vector("independent-review", "program-repair")
+          calls.last.prompt should include (_compatibility_finding)
+          Files.readString(file) shouldBe _provider_repaired
+
+          When("ordinary Advance revalidates the changed candidate and performs the fresh independent judgment")
+          val (_, accepted) = _advance_()
+          val reviewed = DelegateTaskRequesterRoutingFixture.state(accepted)
+          Then("the changed candidate passes the ordinary gate and becomes ready for its existing commit transition")
+          accepted.issuedWorkContext shouldBe None
+          reviewed.stage shouldBe "CommitReady"
+          reviewed.commit shouldBe None
+          _check_results_(reviewed)
+          reviewed.candidate.map(_.tree) should not be initial.candidate.map(_.tree)
+          reviewed.priorReview.map(_.outcome) shouldBe Some("accept")
+          reviewed.reviewReference should not be initial.reviewReference
+          sends.toVector shouldBe Vector("independent-review", "program-repair", "independent-review")
+          calls.map(_.metadata("ai.task.id")).distinct.size shouldBe 3
+          calls.map(_.metadata("ai.task.continuation")).distinct.size shouldBe 3
+        case Scenario.Exhausted | Scenario.MissingBinding | Scenario.UnresolvedReference =>
+          val reason = scenario match {
+            case Scenario.Exhausted => "allowance-exhausted"
+            case Scenario.MissingBinding => "bounded-runner-unavailable"
+            case _ => "reference-context-unavailable"
+          }
+          first.kind shouldBe "Request"
+          initial.stage shouldBe "Review"
+          first.issuedWorkContext should not be empty
+          firstcontrol.message should include (reason)
+          firstcontrol.message.toLowerCase(java.util.Locale.ROOT) should include ("review")
+          sends shouldBe empty
+
+          When("the caller rereads the same ordinary fallback work")
+          val retained = take(WorkflowInstanceRecordJsonV1.encodeC(_record_()))
+          val (control, again) = _advance_()
+          Then("the exact WorkOrder and its retained no-send reason remain visible without another provider attempt")
+          again.issuedWorkContext shouldBe first.issuedWorkContext
+          control.message should include (reason)
+          take(WorkflowInstanceRecordJsonV1.encodeC(_record_())) shouldBe retained
+          calls.size shouldBe (if (scenario == Scenario.Exhausted) 1 else 0)
+          sends shouldBe empty
+          Files.readString(file) shouldBe _provider_incompatible
+        case Scenario.Uncertain =>
+          first.kind shouldBe "Wait"
+          first.issuedWorkContext shouldBe None
+          firstcontrol.message.toLowerCase(java.util.Locale.ROOT) should (include ("unknown") or include ("uncertain"))
+          val retained = take(WorkflowInstanceRecordJsonV1.encodeC(_record_()))
+
+          When("the caller advances again while the provider outcome remains unresolved")
+          val (_, again) = _advance_()
+          Then("the runtime exposes no alternative work and repeats neither the provider invocation nor a file effect")
+          again.kind shouldBe "Wait"
+          again.issuedWorkContext shouldBe None
+          calls.size shouldBe 1
+          sends.toVector shouldBe Vector("independent-review")
+          take(WorkflowInstanceRecordJsonV1.encodeC(_record_())) shouldBe retained
+          Files.readString(file) shouldBe _provider_incompatible
+      }
     }
 
     private def _exercise_approval_successor(root: Path, leavepending: Boolean, parentsession: String,
@@ -2202,8 +2414,9 @@ allowedKinds = ["text"]
 
     def exercise(root: Path, mode: String = "Connected", managedInventory: Option[Boolean] = None,
       consumerRecovery: Option[Boolean] = None, completionReply: Boolean = false, localReceiptRecovery: Boolean = false,
-      managedApprovalSuccessor: Option[Boolean] = None): Unit = {
+      managedApprovalSuccessor: Option[Boolean] = None, managedIncludedAi: Option[BoundedWorkIncludedAiSpec.Scenario] = None): Unit = {
       val machine = mode == "RouteMachineLocal"
+      val subtree = mode == "RouteSubtree" || mode == _included_ai_mode
       val offerededge = if (machine) _machine_edge(root) else connectedEdge
       offerededge.machineLocalJar.foreach(jar => Files.createDirectories(Path.of(jar.consumerJar).getParent))
       Files.createDirectories(root.resolve("b/repository"))
@@ -2229,7 +2442,7 @@ allowedKinds = ["text"]
         Vector(GoalPhaseOrderedProgression.Step("step-1", "Document the consumer's verified dependency", Vector("docs/phase.md"), Vector.empty, Vector("compile"),
           workClassification = Some(GoalPhaseWorkClassification.Assignment(coding, coding, coding.copy(kind = GoalPhaseWorkClassification.Kind.REVIEW))))),
         Vector("compile"), repairLimit = 10, allowDependencyRepair = Option.when(Set("PhasePolicy", "RouteMissingEdge")(mode))(true))
-      val configuredpolicy = if (mode == "RouteSubtree")
+      val configuredpolicy = if (subtree)
         connectedPolicy.copy(definition = connectedDefinition.copy(edges = Vector(connectedEdge.copy(localProject = Some("managed-b")))))
       else if (mode == "RouteMissingEdge")
         connectedPolicy.copy(definition = connectedDefinition.copy(edges = Vector(
@@ -2239,7 +2452,7 @@ allowedKinds = ["text"]
       val selectedPolicy = if (mode == "RouteFixed") configuredpolicy.copy(delivery = Some(Vector(
         DependencyDevelopmentDelivery.Binding(connectedEdge.identity, DependencyDevelopmentDelivery.fixed))))
       else if (mode == "Assigned" || mode.startsWith("AssignedPhase") ||
-          Set("RouteSubtree", "RouteAssignedChat", "RouteMissingRepository", "RouteMachineLocal")(mode)) configuredpolicy.copy(delivery = Some(Vector(
+          subtree || Set("RouteAssignedChat", "RouteMissingRepository", "RouteMachineLocal")(mode)) configuredpolicy.copy(delivery = Some(Vector(
         DependencyDevelopmentDelivery.Binding(connectedEdge.identity, DependencyDevelopmentDelivery.assignedChat,
           Some(DelegateTaskRequesterRoutingFixture.input("owner").delegation.destinationIdentity))))) else configuredpolicy
       // This provider Plan explicitly defers synchronization until scoped publication.
@@ -2253,7 +2466,7 @@ allowedKinds = ["text"]
         completionParameters ++ publicationparameters
       _with_runtime_(root, mode, Some(settings), hostparameters,
         componentInstance = if (machine || managedInventory.nonEmpty || consumerRecovery.nonEmpty || localReceiptRecovery ||
-          managedApprovalSuccessor.nonEmpty) "default" else "repository-spec") { (owner, component, actor, prepare) =>
+          managedApprovalSuccessor.nonEmpty || managedIncludedAi.nonEmpty) "default" else "repository-spec") { (owner, component, actor, prepare) =>
         prepare(call => call.setupC(_setup_commands_(root, mode).size, scenario = mode).flatMap(_ =>
           call.setupC(_setup_commands_(root.resolve("b"), mode).size, Some(root.resolve("b")), mode)).flatMap(_ =>
           call.setupC(_setup_commands_(root.resolve("other"), mode).size, Some(root.resolve("other")), mode)).flatMap(_ =>
@@ -2358,12 +2571,13 @@ allowedKinds = ["text"]
             offerededge.consumer, offerededge.provider, ContextReference("selected-usage", "1"),
             if (machine) "Produce the machine-local provider correction for this exact consumer"
             else "Produce the scoped provider correction for this exact consumer",
-            Vector(providerpath), Vector(if (managedApprovalSuccessor.nonEmpty) "behavior" else "Preserve the required consumer API"),
+            Vector(providerpath), Vector(if (managedApprovalSuccessor.nonEmpty || managedIncludedAi.nonEmpty) "behavior"
+              else "Preserve the required consumer API"),
             Vector(ContextReference(source.get.identity, source.get.revision)), Vector.empty,
             Some(GoalPhaseDependencyScope.AuthorizationBoundary(GoalPhaseDependencyScope.authorizationSchema,
               ContextReference(plan.identity, plan.revision),
               Vector("edit-source", "validate", "independent-review", "publish-local"), Vector.empty,
-              Option.when(managedApprovalSuccessor.nonEmpty)(Vector(providerpath)))))
+              Option.when(managedApprovalSuccessor.nonEmpty || managedIncludedAi.nonEmpty)(Vector(providerpath)))))
           val semantic = V.GoalPhaseWorkResult("decision-needed", "SPECIFICATION-OWNED managed dependency proposal",
             Vector.empty, None, None, None, None, None, Some(GoalPhaseNativeMetadata.record(proposal.asJson)), None, None,
             dependencyValidation = None, diagnosticRepair = None)
@@ -2402,7 +2616,7 @@ allowedKinds = ["text"]
           val alternatives = array(offer, "alternatives")
           alternatives.map(_.hcursor.get[String]("choice").toOption.get) shouldBe Vector(local, assigned)
           alternatives.map(_.hcursor.get[String]("label").toOption.get) shouldBe Vector("Local worktree", "Assigned development chat")
-          val both = Set("RouteSubtree", "RouteAssignedChat", "RouteMachineLocal")(mode)
+          val both = subtree || Set("RouteAssignedChat", "RouteMachineLocal")(mode)
           val worktree = both || mode == "RouteMissingChat"
           offer.hcursor.get[String]("defaultChoice").toOption shouldBe Option.when(worktree)(local)
           alternatives.map(_.hcursor.get[Boolean]("available").toOption.get) shouldBe Vector(worktree, both)
@@ -2411,7 +2625,7 @@ allowedKinds = ["text"]
           val retainedquestion = _advance_goal_()
           retainedquestion.human.map(value => DevelopmentOperationalView.json(value.toRecord())) shouldBe
             question.human.map(value => DevelopmentOperationalView.json(value.toRecord()))
-          val chosen = if (mode == "RouteSubtree" || machine) local else assigned
+          val chosen = if (subtree || machine) local else assigned
           val answer = V.GoalPhaseOrderedDecisionAnswer(chosen, "SPECIFICATION-OWNED independent Human route direction")
           val reference = V.WorkflowArtifactReference("route-human", "1")
           val evidence = V.WorkflowExecutionEvidence(Vector(reference), Some("participant"), None, None)
@@ -2450,7 +2664,7 @@ allowedKinds = ["text"]
             direction.decisionReference shouldBe Some(reference)
             val route = DevelopmentOperationalView.json(direction.deliveryRoute.get)
             route.hcursor.get[String]("mode").contains(chosen) shouldBe true
-            if (mode == "RouteSubtree") route.hcursor.downField("edge").get[String]("localProject").contains("managed-b") shouldBe true
+            if (subtree) route.hcursor.downField("edge").get[String]("localProject").contains("managed-b") shouldBe true
             if (machine) {
               route.hcursor.get[Edge]("edge").toOption shouldBe Some(offerededge)
               route.hcursor.downField("machinePrograms").get[String]("publication").toOption shouldBe Some(_machine_publication_program)
@@ -2472,7 +2686,13 @@ allowedKinds = ["text"]
             })
             def _destination_(identity: String) = {
               val value = input("destination", identity)
-              value.copy(ownedPaths = NonEmptyVector.of(providerpath),
+              val references = if (managedIncludedAi.contains(BoundedWorkIncludedAiSpec.Scenario.UnresolvedReference)) {
+                val absent = root.resolve("b/required-review-contract.md")
+                NonEmptyVector.fromVectorUnsafe(value.sourceReferences.toVector :+
+                  V.WorkflowArtifactReference(absent.toUri.toString, "1"))
+              } else value.sourceReferences
+              value.copy(ownedPaths = NonEmptyVector.of(providerpath), reviewRequired = value.reviewRequired || managedIncludedAi.nonEmpty,
+                sourceReferences = references,
                 delegation = value.delegation.copy(destinationIdentity = destination,
                   authorizationReferences = NonEmptyVector.of(reference)))
             }
@@ -2503,7 +2723,9 @@ allowedKinds = ["text"]
             val queued = Option.when(!machine)(read_value[V.DelegateTaskView](take(start(_destination_("route-second"), "route-second"))))
             val work = advance(first.sessionId)
             work.kind shouldBe "Request"
-            if (managedApprovalSuccessor.nonEmpty) {
+            if (managedIncludedAi.nonEmpty) {
+              _exercise_included_ai(root, managedIncludedAi.get, component, first.sessionId, work, invoke, prepare)
+            } else if (managedApprovalSuccessor.nonEmpty) {
               _exercise_approval_successor(root, managedApprovalSuccessor.get, a.sessionId, source.get, resumed.issuedWorkContext.get,
                 proposal, requester.sessionId, first.sessionId, work, invoke, prepare)
             } else if (managedInventory.nonEmpty) {

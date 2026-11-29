@@ -53,6 +53,14 @@ final class GoalPhaseFixIssuesSpec extends AnyWordSpec with Matchers with GivenW
   private def _completed(req: W.Request, res: W.Result, evidence: String = "semantic-result"): State =
     _take(completedC(req, res, evidence)).get
   private def _payload(wire: Json, changed: Json): Json = wire.mapObject(_.add("payload", changed))
+  private def _review_with_resolved_prefix: W.Request = {
+    val resolved = _completed(_request("ReviewStep", Some(_review_state)),
+      _result(Vector(_claim(disposition = "RESOLVED")), "accept"), "review-first-resolved")
+    val plan = _plan.copy(steps = _plan.steps :+
+      O.Step("S2", "Review the next behavior", Vector("two.scala"), Vector.empty, Vector("compile")))
+    _request("ReviewStep", Some(resolved)).copy(selectedPlan = plan, stepIdentity = Some("S2"),
+      completed = Vector(O.ClosedStep("S1", O.Commit("d" * 40, _base.head, _candidate.tree), "review-first-resolved")))
+  }
 
   "Strict tracked issue contracts" should {
     "roundtrip exact state and reports through current internal codecs and public generated DTOs" in {
@@ -321,6 +329,75 @@ final class GoalPhaseFixIssuesSpec extends AnyWordSpec with Matchers with GivenW
       second shouldBe first
       first.history.size shouldBe 1
       first.movement.get shouldBe Movement("failed-again", 1, 0, 0, 0, true)
+    }
+  }
+
+  "Retained Step review scope correction" should {
+    "retain an actual verdict, acceptance evidence and finding attribution while removing only earlier resolved dispositions" in {
+      Given("a completed Step with a resolved REVIEW issue and an actual finding on the current Step")
+      val earlier = _review_with_resolved_prefix
+      val issues = _completed(earlier, W.Result("repair", "Current review", Vector("Current finding")), "review-second")
+      val request = earlier.copy(issues = Some(issues))
+      val current = _claim("issue-2", "RECURRING", Some(1))
+      val raw = _result(Vector(_claim(disposition = "RESOLVED"), current), "repair", Vector("Current finding")).copy(
+        acceptance = Some(GoalPhaseAcceptanceBoundary.Report(
+          Vector(GoalPhaseAcceptanceBoundary.Observation("C1", "unsatisfied", "Current finding")), Vector("Retain evidence"))))
+      When("the retained provider report is projected against the issued request")
+      val rejected = completedC(request, raw, "provider-evidence")
+      val correction = _take(correctRetainedReviewScopeC(request, raw, "provider-evidence")).get
+      val admitted = _completed(request, correction, "provider-evidence")
+      Then("ordinary admission accepts the exact same result with only the irrelevant disposition removed")
+      rejected shouldBe a[Consequence.Failure[?]]
+      correction shouldBe raw.copy(issueReport = Some(Report(Vector(current))))
+      admitted.issues.head shouldBe issues.issues.head
+      admitted.issues(1).evidenceReference shouldBe "provider-evidence"
+    }
+
+    "retain an explicitly empty report and leave an already scoped result unchanged" in {
+      Given("a retained accept that only restates a resolved issue from a previously completed Step")
+      val request = _review_with_resolved_prefix
+      val raw = _result(Vector(_claim(disposition = "NOT_REVIEWED")), "accept")
+      val scoped = raw.copy(issueReport = Some(Report(Vector.empty)))
+      When("the correction is considered for the raw result and for results already within scope")
+      val corrected = correctRetainedReviewScopeC(request, raw, "provider-evidence")
+      val empty = correctRetainedReviewScopeC(request, scoped, "provider-evidence")
+      val absent = correctRetainedReviewScopeC(request, scoped.copy(issueReport = None), "provider-evidence")
+      Then("only the surplus disposition is projected and no report is synthesized")
+      _take(corrected) shouldBe Some(scoped)
+      _take(empty) shouldBe None
+      _take(absent) shouldBe None
+    }
+
+    "reject dispositions whose removal could conceal a finding, crossed scope or missing coverage" in {
+      Given("a resolved earlier issue and an open REVIEW issue owned by this Step")
+      val earlier = _review_with_resolved_prefix
+      val issues = _completed(earlier, W.Result("repair", "Current review", Vector("Current finding")), "review-second")
+      val request = earlier.copy(issues = Some(issues))
+      val prior = issues.issues.head
+      val current = _claim("issue-2", "RESOLVED")
+      val extra = _claim(disposition = "RESOLVED")
+      val raw = _result(Vector(extra, current), "accept")
+      def _with_prior_(issue: Issue): W.Request =
+        request.copy(issues = Some(issues.copy(issues = issues.issues.updated(0, issue))))
+      When("the retained report names an ineligible issue or changes the ordinary issue obligations")
+      val invalid = Vector(
+        _with_prior_(prior.copy(status = "OPEN")) -> raw,
+        _with_prior_(prior.copy(repository = "foreign-repository")) -> raw,
+        _with_prior_(prior.copy(source = "TEST")) -> raw,
+        request.copy(completed = Vector.empty) -> raw,
+        request -> _result(Vector(extra.copy(issueIdentity = "issue-99"), current), "accept"),
+        request -> _result(Vector(extra.copy(disposition = "RECURRING", findingOrdinal = Some(1)), current),
+          "repair", Vector("Earlier finding recurred")),
+        request -> _result(Vector(extra.copy(findingOrdinal = Some(1)), current), "accept"),
+        request -> _result(Vector(extra, extra, current), "accept"),
+        request -> _result(Vector(extra), "accept"),
+        request -> _result(Vector(extra, current.copy(disposition = "NOT_REVIEWED")), "accept"),
+        request -> raw.copy(issueReport = Some(Report(Vector(extra, current),
+          Some(Vector(Deferral(extra.issueIdentity, Vector("C1"))))))))
+      Then("no correction turns an independent decision or ordinary rejection into an acceptance")
+      invalid.foreach { (req, result) =>
+        correctRetainedReviewScopeC(req, result, "provider-evidence") shouldBe a[Consequence.Failure[?]]
+      }
     }
   }
 

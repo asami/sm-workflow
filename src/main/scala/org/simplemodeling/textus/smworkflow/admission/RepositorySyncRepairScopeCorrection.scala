@@ -460,6 +460,8 @@ private[smworkflow] object RepositorySyncRepairScopeCorrection {
     old = originalIdentity(source)
     pending <- adapter.inspectC(ContinuationIdentity(old), InstanceIdentity(identity))(using core.executionContext)
       .flatMap(_.map(Consequence.success).getOrElse(N.invalid("actual original pending repair issue is absent")))
+    _ <- if (!R.providerSelected(pending.issued)) Consequence.unit
+      else N.invalid("repair scope correction requires an ordinary semantic assignment")
     _ <- if (pending.current == source.session.started.current &&
         pending.continuation.status == ContinuationRuntimePersistence.Status.Available && pending.continuation.claimId.isEmpty &&
         pending.entityRevision.value == 1L) Consequence.unit

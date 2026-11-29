@@ -39,6 +39,8 @@ private[smworkflow] object GoalPhaseApiReview {
       case _ => Consequence.configurationInvalid("review package limit must be 1..524288 bytes")
     })
   private val _bounded_contract = "textus-ai.bounded-task.v1"
+  private val _included_bounded_contract = "textus-ai.bounded-included-task.v1"
+  private val _package_schema = "sm-workflow.supplied-review.v1"
 
   private[admission] def packageLimitC(core: ActionCall.Core): Consequence[Int] =
     core.component.map(_.initializationParameters.resolve(maxBytes).map(_.value.getOrElse(maximum)))
@@ -49,7 +51,7 @@ private[smworkflow] object GoalPhaseApiReview {
   private val strings = Record.dataAuto("type" -> "array", "items" -> string)
   private val observation = Record.dataAuto("type" -> "object", "required" -> Vector("identity", "status", "detail"),
     "properties" -> Record.dataAuto("identity" -> string, "status" -> string, "detail" -> string))
-  private val acceptance = Record.dataAuto("type" -> "object", "required" -> Vector("conditions", "advisories"),
+  private[admission] val acceptance = Record.dataAuto("type" -> "object", "required" -> Vector("conditions", "advisories"),
     "properties" -> Record.dataAuto("conditions" -> Record.dataAuto("type" -> "array", "items" -> observation),
       "advisories" -> strings))
   private val objectSchema = Record.dataAuto("type" -> "object")
@@ -89,14 +91,16 @@ private[smworkflow] object GoalPhaseApiReview {
       "discoveredEdits" -> strings, "authorizationBoundary" -> boundary, "scopeUpdate" -> scopeUpdate))
   private val planRevision = Record.dataAuto("type" -> "object", "required" -> Vector("identity", "revision", "reason", "plan"),
     "properties" -> Record.dataAuto("identity" -> string, "revision" -> string, "reason" -> string, "plan" -> objectSchema))
-  private def reviewSchema(requireAcceptance: Boolean): Record = Record.dataAuto("type" -> "object",
-    "required" -> (Vector("outcome", "summary", "findings") ++ Option.when(requireAcceptance)("acceptance")),
-    "properties" -> Record.dataAuto("outcome" -> Record.dataAuto("type" -> "string", "enum" -> Vector("accept", "repair", "decision-needed")), "summary" -> string,
+  private def reviewSchema(requireAcceptance: Boolean, includedOnly: Boolean = false): Record = Record.dataAuto("type" -> "object",
+    "required" -> (Vector("outcome", "summary", "findings") ++ Option.when(requireAcceptance && !includedOnly)("acceptance")),
+    "properties" -> Record.dataAuto("outcome" -> Record.dataAuto("type" -> "string", "enum" ->
+      (Vector("accept", "repair", "decision-needed") ++ Option.when(includedOnly)("insufficient-context"))), "summary" -> string,
       "findings" -> strings, "acceptance" -> acceptance, "repairFindingSources" -> sourceWrapper,
       "reviewObservations" -> reviewObservations, "issueReport" -> issueReport, "dependencyProposal" -> dependencyProposal,
       "completionConditions" -> completionConditions, "planRevision" -> planRevision))
   private[admission] val schema = reviewSchema(requireAcceptance = false)
   private val acceptanceSchema = reviewSchema(requireAcceptance = true)
+  private val _included_review_schema = reviewSchema(requireAcceptance = false, includedOnly = true)
 
   private def normalized(s: String): Consequence[Json] =
     io.circe.jawn.JawnParser(allowDuplicateKeys = false).parse(s).left.map(_.message).flatMap(GoalPhaseNativeMetadata.normalizePublicJson)
@@ -131,15 +135,33 @@ private[smworkflow] object GoalPhaseApiReview {
       else value.asObject.map(o => Json.fromJsonObject(o.add("issues", Json.fromValues(projected.flatten))))
     }
   }
-  private def contract(work: Json, issued: Json): Option[Json] = {
+  private def _contract_issues(value: Json, reviewissuescope: Option[Set[String]]): Option[Json] =
+    reviewissuescope match {
+      case None => compactIssues(value)
+      case Some(identities) if value.isNull => Option.when(identities.isEmpty)(Json.obj("issues" -> Json.arr()))
+      case Some(identities) => for {
+        rows <- field(value, "issues").asArray
+        names = rows.map(row => field(row, "identity").asString.filter(exact))
+        if names.forall(_.nonEmpty)
+        selected = rows.zip(names.flatten).filter((_, identity) => identities(identity))
+        if selected.size == identities.size && selected.map(_._2).toSet == identities
+        issues <- compactIssues(Json.obj("issues" -> Json.fromValues(selected.map(_._1))))
+      } yield issues
+    }
+
+  private def contract(work: Json, issued: Json, reviewissuescope: Option[Set[String]]): Option[Json] = {
     val plan = field(work, "selectedPlan")
     val context = field(issued, "context")
-    compactIssues(field(work, "issues")).map(issues => Json.obj(
+    val instructions = field(context, "summary")
+    val scopedInstructions = if (reviewissuescope.isEmpty) instructions else Json.fromString(
+      instructions.asString.filter(_.nonEmpty).map(_ + "\n").getOrElse("") +
+        "Use only issue identities listed in contract.issues.issues for dispositions. Earlier reviews are historical context.")
+    _contract_issues(field(work, "issues"), reviewissuescope).map(issues => Json.obj(
       "selectedPlan" -> field(work, "selectedPlan"), "stepIdentity" -> field(work, "stepIdentity"), "effectiveAcceptance" -> field(plan, "effectiveAcceptance"),
       "acceptance" -> field(plan, "acceptance"), "purposeRepair" -> field(work, "purposeRepair"),
       "issues" -> issues, "repairDirective" -> field(work, "repairDirective"),
       "releaseRepairContract" -> field(work, "releaseRepairContract"),
-      "instructions" -> field(context, "summary"), "requiredFacts" -> field(context, "requiredFacts"),
+      "instructions" -> scopedInstructions, "requiredFacts" -> field(context, "requiredFacts"),
       "completion" -> field(issued, "completion"), "evidence" -> field(issued, "evidence")))
   }
 
@@ -149,49 +171,136 @@ private[smworkflow] object GoalPhaseApiReview {
     } ++ Vector("triageJudgment", "qualification").map(key => key -> field(review, key)))*)
 
   private[admission] def packageC(packageJson: String, actual: V.GoalPhaseAdvanceResult,
-    workResource: String, limit: Int): Consequence[Boolean] = {
+    workResource: String, limit: Int, reviewIssueScope: Option[Set[String]] = None): Consequence[Boolean] = {
     if (java.util.Objects.isNull(packageJson) || packageJson.getBytes(UTF_8).length > limit) Consequence.success(false)
     else normalized(packageJson) match {
       case Consequence.Failure(_) => Consequence.success(false)
-      case Consequence.Success(packet) => for {
-      work <- actual.work.map(_.toRecord().toJsonStringC).getOrElse(Consequence.stateConflict("review work absent"))
-      issued <- normalized(work)
-      context <- actual.issuedWorkContext.map(_.toRecord().toJsonStringC)
-        .getOrElse(Consequence.stateConflict("review context absent"))
-      ctx <- normalized(context)
-    } yield {
-      val p = packet.hcursor
-      val w = issued.hcursor
-      val review = p.downField("review")
-      val actualReview = field(issued, "review")
-      val disposition = ctx.hcursor.downField("executionRequirement").downField("disposition")
-      val files: Vector[Json] = p.downField("files").focus.flatMap(_.asArray).getOrElse(Vector.empty)
-      val names: Vector[String] = files.flatMap(_.hcursor.downField("name").focus.flatMap(_.asString))
-      exactKeys(packet, Vector("schema", "continuationId", "resultType", "kind", "purpose",
+      case Consequence.Success(packet) => _issued_review_c(actual).map((issued, context) =>
+        _package_matches(packet, issued, context, workResource, reviewIssueScope))
+    }
+  }
+
+  private def _issued_review_c(actual: V.GoalPhaseAdvanceResult): Consequence[(Json, Json)] = for {
+    work <- actual.work.map(_.toRecord().toJsonStringC).getOrElse(Consequence.stateConflict("review work absent"))
+    issued <- normalized(work)
+    context <- actual.issuedWorkContext.map(_.toRecord().toJsonStringC)
+      .getOrElse(Consequence.stateConflict("review context absent"))
+    ctx <- normalized(context)
+  } yield (issued, ctx)
+
+  private def _package_matches(packet: Json, issued: Json, ctx: Json, workresource: String,
+    reviewissuescope: Option[Set[String]]): Boolean = {
+    val p = packet.hcursor
+    val files = p.downField("files").focus.flatMap(_.asArray).getOrElse(Vector.empty)
+    val names = files.flatMap(_.hcursor.downField("name").focus.flatMap(_.asString))
+    _package_inputs_match(packet, issued, ctx, workresource, reviewissuescope) && files.nonEmpty &&
+      sameSize(names.size, files.size) && sameSize(names.distinct.size, names.size) && names.forall(_.trim.nonEmpty) &&
+      files.forall(f => exactKeys(f, Vector("name", "content")) && f.hcursor.downField("content").focus.flatMap(_.asString).isDefined)
+  }
+
+  private def _package_inputs_match(packet: Json, issued: Json, ctx: Json, workresource: String,
+    reviewissuescope: Option[Set[String]]): Boolean = {
+    val p = packet.hcursor
+    val w = issued.hcursor
+    val review = p.downField("review")
+    val actualreview = field(issued, "review")
+    val disposition = ctx.hcursor.downField("executionRequirement").downField("disposition")
+    exactKeys(packet, Vector("schema", "continuationId", "resultType", "kind", "purpose",
         "candidate", "review", "files", "completenessSource", "contract", "checksReceipt", "reviewContext", "workResource")) &&
         review.focus.exists(value => exactKeys(value, Vector("diff", "checks", "changedPaths"))) &&
-        p.downField("schema").focus.flatMap(_.asString).contains("sm-workflow.supplied-review.v1") &&
-        p.downField("workResource").focus.flatMap(_.asString).contains(workResource) &&
-        java.util.Objects.equals(p.downField("continuationId").focus.flatMap(_.asString), actual.issuedWorkContext.map(_.continuationId)) &&
+        p.downField("schema").focus.flatMap(_.asString).contains(_package_schema) &&
+        p.downField("workResource").focus.flatMap(_.asString).contains(workresource) &&
+        java.util.Objects.equals(p.downField("continuationId").focus, ctx.hcursor.downField("continuationId").focus) &&
         p.downField("resultType").focus.flatMap(_.asString).contains("GoalPhaseWorkResult") &&
         ctx.hcursor.downField("resultType").focus.flatMap(_.asString).contains("GoalPhaseWorkResult") &&
         w.downField("kind").focus.flatMap(_.asString).exists(Set("ReviewStep", "ReviewPhase")) &&
         java.util.Objects.equals(p.downField("kind").focus, w.downField("kind").focus) &&
         java.util.Objects.equals(p.downField("purpose").focus, w.downField("purpose").focus) &&
         java.util.Objects.equals(p.downField("candidate").focus, w.downField("candidate").focus) &&
-        Vector("diff", "changedPaths").forall(k => java.util.Objects.equals(field(field(packet, "review"), k), field(actualReview, k))) &&
-        checkFacts(field(actualReview, "checks")).contains(field(field(packet, "review"), "checks")) &&
-        contract(issued, ctx).contains(field(packet, "contract")) &&
-        java.util.Objects.equals(field(packet, "reviewContext"), reviewContext(actualReview)) &&
+        Vector("diff", "changedPaths").forall(k => java.util.Objects.equals(field(field(packet, "review"), k), field(actualreview, k))) &&
+        checkFacts(field(actualreview, "checks")).contains(field(field(packet, "review"), "checks")) &&
+        contract(issued, ctx, reviewissuescope).contains(field(packet, "contract")) &&
+        java.util.Objects.equals(field(packet, "reviewContext"), reviewContext(actualreview)) &&
         w.downField("checksReceipt").focus.flatMap(_.asString).exists(_.nonEmpty) &&
         java.util.Objects.equals(p.downField("checksReceipt").focus, w.downField("checksReceipt").focus) &&
         disposition.downField("placement").focus.flatMap(_.asString).contains("DELEGATED") &&
         disposition.downField("independence").focus.flatMap(_.asString).contains("REQUIRED") &&
-        p.downField("completenessSource").focus.flatMap(_.asString).exists(_.trim.nonEmpty) && files.nonEmpty &&
-        sameSize(names.size, files.size) && sameSize(names.distinct.size, names.size) && names.forall(_.trim.nonEmpty) &&
-        files.forall(f => exactKeys(f, Vector("name", "content")) && f.hcursor.downField("content").focus.flatMap(_.asString).isDefined)
+        p.downField("completenessSource").focus.flatMap(_.asString).exists(_.trim.nonEmpty)
+  }
+
+  /** Byte budget for the encoded candidate-files array after including the actual review metadata and diff. */
+  def nativeMaterialLimitC(actual: V.GoalPhaseAdvanceResult, workResource: String, limit: Int,
+    reviewIssueScope: Option[Set[String]] = None): Consequence[Option[Int]] =
+    if (!_native_reference_matches(actual, workResource) || limit <= 0 || limit > maximum)
+      Consequence.success(None)
+    else _issued_review_c(actual).map { (work, context) =>
+      for {
+        packet <- _native_packet(work, context, workResource, Vector.empty, reviewIssueScope)
+        if _package_inputs_match(packet, work, context, workResource, reviewIssueScope)
+        remaining = limit - packet.noSpaces.getBytes(UTF_8).length + 2
+        if remaining > 2
+      } yield remaining
+  }
+
+  /** Assemble the public packet shape from an issued native review and its exact tree material. */
+  def nativePackageC(actual: V.GoalPhaseAdvanceResult, workResource: String,
+    files: Vector[(String, String)], limit: Int, requiredPaths: Vector[String] = Vector.empty,
+    reviewIssueScope: Option[Set[String]] = None): Consequence[Option[String]] =
+    if (!_native_reference_matches(actual, workResource) || limit <= 0 || limit > maximum)
+      Consequence.success(None)
+    else _issued_review_c(actual).map { (work, context) =>
+      for {
+        packet <- _native_packet(work, context, workResource, files, reviewIssueScope)
+        review = field(work, "review")
+        changed <- field(review, "changedPaths").as[Vector[String]].toOption if changed.nonEmpty
+        diff <- field(review, "diff").asString
+        paths = (changed ++ requiredPaths).distinct
+        if paths.size == files.size && paths.zip(files).forall { case (path, (name, content)) =>
+          val modified = changed.contains(path)
+          (name == path && (content.nonEmpty || !modified) && !content.contains('\u0000')) ||
+            (modified && name == GoalPhaseNativeReviewPackage.deletedName(path) && content.isEmpty)
+        }
+        markers = files.collect { case (name, content) if content == GoalPhaseNativeReviewPackage.addedContent => name }
+        if GoalPhaseNativeReviewPackage.addedMarkersMatch(changed, diff, markers)
+        if _package_matches(packet, work, context, workResource, reviewIssueScope)
+        encoded = packet.noSpaces
+        if encoded.getBytes(UTF_8).length <= limit
+      } yield encoded
+    }
+
+  private def _native_reference_matches(actual: V.GoalPhaseAdvanceResult, workresource: String): Boolean =
+    actual.kind == "Request" && actual.issuedWorkContext.exists { context =>
+      WorkflowRetainedWork.decodeResourceC(workresource).toOption.exists { reference =>
+        reference.owner == "GoalPhaseWorkflow" && context.handle.getString("workflowIdentity").contains(reference.owner) &&
+          context.handle.getString("workflowRevision").contains(reference.workflowRevision) &&
+          reference.sessionId == actual.sessionId && actual.submitSessionId.contains(reference.sessionId) &&
+          reference.sessionId == context.runId && context.handle.getString("instanceIdentity").contains(reference.sessionId) &&
+          reference.identity == context.continuationId && reference.revision == context.expectedRevision &&
+          actual.submitOperation.contains(reference.completionOperation) &&
+          context.completionOperation.getString("operation").contains(reference.completionOperation) &&
+          context.inputType.contains(reference.materialType)
       }
     }
+
+  private def _native_packet(work: Json, context: Json, workresource: String,
+    files: Vector[(String, String)], reviewissuescope: Option[Set[String]]): Option[Json] = {
+    val review = field(work, "review")
+    val diff = field(review, "diff")
+    for {
+      _ <- diff.asString.filter(_.nonEmpty)
+      checks <- checkFacts(field(review, "checks"))
+      precision <- contract(work, context, reviewissuescope)
+    } yield Json.obj(
+      "schema" -> Json.fromString(_package_schema), "workResource" -> Json.fromString(workresource),
+      "continuationId" -> field(context, "continuationId"), "resultType" -> field(context, "resultType"),
+      "kind" -> field(work, "kind"), "purpose" -> field(work, "purpose"),
+      "candidate" -> field(work, "candidate"), "checksReceipt" -> field(work, "checksReceipt"),
+      "review" -> Json.obj("diff" -> diff, "changedPaths" -> field(review, "changedPaths"), "checks" -> checks),
+      "contract" -> precision, "reviewContext" -> reviewContext(review),
+      "files" -> Json.fromValues(files.map { (name, content) =>
+        Json.obj("name" -> Json.fromString(name), "content" -> Json.fromString(content))
+      }),
+      "completenessSource" -> Json.fromString("Complete issued review diff, acceptance and checks with typed candidate-tree source"))
   }
 
   def operations(port: GoalPhaseNativeWorkContinuation.Port): Vector[spec.OperationDefinition] = Vector(new Operation(port))
@@ -281,6 +390,17 @@ private[smworkflow] object GoalPhaseApiReview {
   private val providerFailure = "AI provider request failed: category=(invalid_request|authentication_failed|model_unavailable|timeout|quota_exhausted|rate_limited|unavailable|provider_rejected) status=([1-5][0-9][0-9])".r
   private val _reservation_basis_key = "ai.usage.reservation_basis"
   private val _reservation_bases = Set("verified-daily-reservation", "verified-promotional-credit-reservation")
+  private val _allowance_refusal_key = "ai.usage.allowance_refusal"
+  private val _allowance_refusals = Set("no-verified-candidate", "known-exhausted")
+  private val _settlement_status_key = "ai.usage.settlement_status"
+  private val _settlement_statuses = Set("settled", "pending")
+  private val _bounded_token_counts = Vector("input_tokens", "output_tokens", "total_tokens", "cached_input_tokens", "reasoning_tokens")
+
+  private def _safe_count(value: String): Boolean =
+    Option(value).exists(text => text.matches("[0-9]{1,19}") && text.toLongOption.exists(_ >= 0))
+
+  private def _safe_bounded_model(value: String): Boolean =
+    _safe_provenance(value) && value.matches("(?:gpt-[A-Za-z0-9][A-Za-z0-9._-]*|o[0-9][A-Za-z0-9._-]*)")
 
   private[admission] def failureResult(attempt: String, continuation: String, conclusion: Conclusion): V.GoalPhaseApiReviewResult = {
     val observation = conclusion.observation
@@ -368,8 +488,10 @@ private[smworkflow] object GoalPhaseApiReview {
     val facts = values.filter { case (key, text) =>
       (key.startsWith("ai.usage.") && !_allowance_keys.contains(key) && key != _exhaustions_key || Set("ai.execution.provider", "ai.execution.model", "ai.execution.profile",
         "openai.response_id", "openai.finish_reason", "gemma.response_id")(key)) && _safe_provider_fact(text) &&
+        key != _allowance_refusal_key &&
         (key != "ai.usage.allowance_admission" || Set("verified-included", "authorized-paid")(text)) &&
-        (key != _reservation_basis_key || _reservation_bases(text))
+        (key != _reservation_basis_key || _reservation_bases(text)) &&
+        (key != _settlement_status_key || _settlement_statuses(text))
     }
     val projected = (facts ++ taskbinding).toVector.sortBy(_._1).map((k, v) => k -> Json.fromString(v)) ++
       _allowance_facts(values, selectedModel) ++ providerHttp(values).toVector.map("providerHttp" -> _)
@@ -383,24 +505,51 @@ private[smworkflow] object GoalPhaseApiReview {
   def boundedRecordEvidence(response: AiRecordResponse): Option[Json] =
     _bounded_observation(response.metadata, response.model)
 
-  def boundedFailureEvidence(conclusion: Conclusion): Option[Json] =
-    _bounded_observation(conclusion.observation.properties, conclusion.observation.properties.get("ai.execution.model"))
+  def boundedFailureEvidence(conclusion: Conclusion): Option[Json] = {
+    val properties = conclusion.observation.properties
+    val evidence = _bounded_observation(properties, properties.get("ai.execution.model"))
+    val refusal = for {
+      _ <- _illegal_operation(conclusion).filter(_ == "ai.task.declined")
+      reason <- properties.get(_allowance_refusal_key).filter(_allowance_refusals)
+    } yield evidence.getOrElse(Json.obj()).mapObject(_.add(_allowance_refusal_key, Json.fromString(reason)))
+    refusal.orElse(evidence)
+  }
+
+  private[admission] def boundedUsageSummary(evidence: Json): Vector[String] = {
+    val cursor = evidence.hcursor
+    val identifiers = Vector[(String, String => Boolean)]("ai.execution.model" -> _safe_bounded_model,
+      _reservation_basis_key -> (_reservation_bases(_)), _settlement_status_key -> (_settlement_statuses(_)))
+    val counts = _bounded_token_counts.take(3).map(name => ("ai.usage." + name) -> ((_safe_count): String => Boolean))
+    (identifiers ++ counts).flatMap { (key, valid) =>
+      cursor.get[String](key).toOption.filter(valid).map(value => key + "=" + value)
+    }
+  }
 
   private def _bounded_observation(metadata: Map[String, String], selectedModel: Option[String]): Option[Json] = {
-    val usage = Vector("input_tokens", "output_tokens", "total_tokens", "cached_input_tokens", "reasoning_tokens")
-      .flatMap(name => Vector("ai.usage." + name, "ai.usage." + name + "_source"))
+    val counts = _bounded_token_counts.map("ai.usage." + _)
+    val usage = counts ++ counts.map(_ + "_source")
     val fields = Vector("ai.execution.provider", "ai.execution.model", "ai.usage.cost_microunits", "ai.usage.tokens", "ai.provider.http.status",
       "ai.provider.http.request-id", "openai.response_id", "gemma.response_id", "ai.usage.allowance_admission",
-      _reservation_basis_key, _exhaustions_key) ++ _allowance_keys ++ usage
+      _reservation_basis_key, _exhaustions_key, _settlement_status_key) ++ _allowance_keys ++ usage
     val values: Map[String, String] = fields.foldLeft(Map.empty[String, String]) { (selected, key) =>
-      metadata.get(key).fold(selected)(value => selected.updated(key, value))
+      metadata.get(key).filter { value =>
+        if (counts.contains(key) || key == "ai.usage.cost_microunits" || key == "ai.usage.tokens") _safe_count(value)
+        else if (key == "ai.execution.model") _safe_provenance(value)
+        else if (key == "openai.response_id")
+          _safe_provenance(value) && value.matches("(?:resp_|chatcmpl-)[A-Za-z0-9_-]{1,128}")
+        else if (key.endsWith("_source")) _safe_provenance(value)
+        else _safe_provider_fact(value) || key == _exhaustions_key
+      }.fold(selected)(value => selected.updated(key, value))
     }
     _provider_metadata_json(values, Map.empty, selectedModel)
   }
 
   private[admission] def providerResult(attempt: String, continuation: String, record: Record,
     model: Option[String], responseMetadata: Map[String, String], taskBinding: Map[String, String] = Map.empty,
-    requireAcceptance: Boolean = false): V.GoalPhaseApiReviewResult = {
+    requireAcceptance: Boolean = false, includedOnly: Boolean = false): V.GoalPhaseApiReviewResult = {
+    if (includedOnly && _insufficient_context(record)) return V.GoalPhaseApiReviewResult("CONTEXT_INCOMPLETE", attempt,
+      continuation, None, model.filter(_safe_provider_fact), responseMetadata.get("ai.execution.provider").filter(_safe_provider_fact),
+      _provider_metadata(responseMetadata, taskBinding, model), "Independent reviewer requires additional context", None)
     val converted = for {
       _ <- GoalPhasePurposeRepair.validatePublicResultC(record)
       _ <- IncrementalSbtDiagnosisRepair.validatePublicResultC(record)
@@ -416,17 +565,29 @@ private[smworkflow] object GoalPhaseApiReview {
       if (valid) "Submit separately for Admission" else "Provider returned an invalid typed review result or outcome",
       Option.when(!valid)(record))
   }
-  private[admission] def runC(core: ActionCall.Core, input: V.GoalPhaseApiReviewInput, continuation: String, packageJson: String): Consequence[V.GoalPhaseApiReviewResult] = {
+
+  private def _insufficient_context(record: Record): Boolean =
+    record.toJsonStringC.flatMap(normalized).toOption.exists { value =>
+      exactKeys(value, Vector("outcome", "summary", "findings")) &&
+        field(value, "outcome").asString.contains("insufficient-context") &&
+        field(value, "summary").asString.exists(text => text.trim.nonEmpty && text.length <= 4096) &&
+        field(value, "findings").asArray.exists(_.isEmpty)
+    }
+  private[admission] def runC(core: ActionCall.Core, input: V.GoalPhaseApiReviewInput, continuation: String,
+    packageJson: String, includedOnly: Boolean = false): Consequence[V.GoalPhaseApiReviewResult] = {
     val provider = ProviderCall.Core(ProviderRequest("goal-phase-api-review", "review",
       Map("attempt" -> input.attemptIdentity)), core.executionContext, core.component, core.correlationId)
-    ProviderEngine.execute(ReviewCall(provider, input, continuation, packageJson))
+    ProviderEngine.execute(ReviewCall(provider, input, continuation, packageJson, includedOnly))
   }
 
   /** An exact native work binding and one closed structured-output task. */
   final case class BoundedRecordTask(kind: String, attempt: String, continuation: String,
-    inputReference: String, prompt: String, schema: Record) {
-    def binding: Map[String, String] = Map("ai.task.contract" -> _bounded_contract, "ai.task.id" -> attempt,
+    inputReference: String, prompt: String, schema: Record, includedOnly: Boolean = false) {
+    def binding: Map[String, String] = Map(
+      "ai.task.contract" -> (if (includedOnly) _included_bounded_contract else _bounded_contract), "ai.task.id" -> attempt,
       "ai.task.continuation" -> continuation, "ai.task.input-reference" -> inputReference)
+    def requestBinding: Map[String, String] = binding + ("ai.task.kind" -> kind)
+    def responseBinding: Map[String, String] = if (includedOnly) requestBinding else binding
   }
 
   private val _compiler_position = {
@@ -479,14 +640,25 @@ private[smworkflow] object GoalPhaseApiReview {
     case Unbound(model: Option[String], provider: Option[String], metadata: Option[Record])
   }
 
-  def boundedRunner(socket: AiRunnerSocketSet)(using ExecutionContext): Option[AiRunner] =
-    socket.aiRunner(ComponentSelector(capabilities = Set(_bounded_contract))).toOption
+  def boundedRunner(socket: AiRunnerSocketSet, includedOnly: Boolean = false)(using ExecutionContext): Option[AiRunner] =
+    socket.aiRunner(ComponentSelector(capabilities = Set(if (includedOnly) _included_bounded_contract else _bounded_contract))).toOption
+
+  def hasBoundedRunner(core: ActionCall.Core, includedOnly: Boolean = false): Boolean =
+    boundedRunner(core, includedOnly).nonEmpty
+
+  private[admission] def boundedRunner(core: ActionCall.Core, includedOnly: Boolean): Option[AiRunner] =
+    _socket(core.component).flatMap(socket => boundedRunner(socket, includedOnly)(using core.executionContext))
+
+  private def _socket(component: Option[Component]): Option[AiRunnerSocketSet] =
+    component.flatMap { value =>
+      val port: Component.Port = value.port
+      port.entries.collectFirst { case socket: AiRunnerSocketSet => socket }
+    }
 
   /** Call only after any required attempt intent has been retained by the caller. */
   def boundedRecord(runner: AiRunner, task: BoundedRecordTask,
     onDeclined: Conclusion => Unit = _ => (), onBlocked: Conclusion => Unit = _ => ())(using ExecutionContext): BoundedRecordResult = {
-    val binding = task.binding
-    _record_c(runner, task.prompt, task.schema, Some("openai"), binding + ("ai.task.kind" -> task.kind)) match {
+    _record_c(runner, task.prompt, task.schema, Some("openai"), task.requestBinding) match {
       case Consequence.Failure(conclusion) if _illegal_operation(conclusion).contains("ai.task.declined") =>
         onDeclined(conclusion)
         BoundedRecordResult.Declined
@@ -500,8 +672,11 @@ private[smworkflow] object GoalPhaseApiReview {
       case Consequence.Success(response) =>
         val model = response.model.filter(_safe_provider_fact)
         val provider = response.metadata.get("ai.execution.provider").filter(_safe_provider_fact)
-        if (binding.forall { case (key, expected) => response.metadata.get(key).contains(expected) } &&
-            model.nonEmpty && provider.nonEmpty) BoundedRecordResult.Completed(response)
+        val included = !task.includedOnly || (provider.contains("openai") &&
+          response.metadata.get(_reservation_basis_key).exists(_reservation_bases) &&
+          response.metadata.get("ai.usage.allowance_admission").forall(_ == "verified-included"))
+        if (task.responseBinding.forall { case (key, expected) => response.metadata.get(key).contains(expected) } &&
+            model.nonEmpty && provider.nonEmpty && included) BoundedRecordResult.Completed(response)
         else BoundedRecordResult.Unbound(model, provider, _provider_metadata(response.metadata, Map.empty, None))
     }
   }
@@ -514,7 +689,8 @@ private[smworkflow] object GoalPhaseApiReview {
         Property("ai.record.capture-provider-http", "true", None))))
 
   private[admission] def reviewWithSocketC(socket: Option[AiRunnerSocketSet], bounded: Boolean,
-    input: V.GoalPhaseApiReviewInput, continuation: String, packageJson: String)(using ExecutionContext): Consequence[V.GoalPhaseApiReviewResult] = {
+    input: V.GoalPhaseApiReviewInput, continuation: String, packageJson: String,
+    includedOnly: Boolean = false)(using ExecutionContext): Consequence[V.GoalPhaseApiReviewResult] = {
     def _result_(status: String, message: String) = V.GoalPhaseApiReviewResult(status, input.attemptIdentity,
       continuation, None, None, None, None, message, None)
     val packet = normalized(packageJson).toOption
@@ -522,7 +698,7 @@ private[smworkflow] object GoalPhaseApiReview {
       val contract = field(packet, "contract")
       field(contract, "effectiveAcceptance").isObject || field(contract, "acceptance").isObject
     }
-    val selectedSchema = if (requireAcceptance) acceptanceSchema else schema
+    val selectedSchema = if (includedOnly) _included_review_schema else if (requireAcceptance) acceptanceSchema else schema
     val applicableConditions = for {
       value <- packet
       kind <- field(value, "kind").asString
@@ -531,7 +707,8 @@ private[smworkflow] object GoalPhaseApiReview {
       _ <- GoalPhaseAcceptanceBoundary.validateEffectiveC(boundary).toOption
     } yield GoalPhaseAcceptanceBoundary.applicable(boundary, kind).map(_.identity)
     val acceptanceInstructions = if (requireAcceptance) {
-      val report = "Return acceptance with conditions and advisories arrays even when no conditions apply to this review.\n"
+      val report = (if (includedOnly) "For a review verdict, return" else "Return") +
+        " acceptance with conditions and advisories arrays even when no conditions apply to this review.\n"
       val scope = applicableConditions.fold("") { identities =>
         if (identities.isEmpty) "For this issued review, acceptance.conditions must be an empty array.\n"
         else "Only these condition identities may appear in acceptance.conditions for this issued review: " +
@@ -539,19 +716,22 @@ private[smworkflow] object GoalPhaseApiReview {
       }
       report + scope
     } else ""
+    val contextinstructions = if (includedOnly) "If you need material beyond the supplied package to judge this work independently, return only outcome insufficient-context, a brief summary of the missing context, and an empty findings array. This is not a review verdict. When the supplied material is sufficient, follow the verdict instructions below.\n"
+      else ""
     val prompt = "Independently review only the supplied package. Do not use tools or external context. " +
-      reviewResultInstructions + acceptanceInstructions + packageJson
-    val runner = socket.flatMap(value => if (bounded) boundedRunner(value) else value.aiRunner().toOption)
+      contextinstructions + reviewResultInstructions + acceptanceInstructions + packageJson
+    val usebounded = bounded || includedOnly
+    val runner = socket.flatMap(value => if (usebounded) boundedRunner(value, includedOnly) else value.aiRunner().toOption)
     val result = runner match {
       case None => _result_("UNAVAILABLE", if (socket.isEmpty) "AI runner socket unavailable before execution"
         else "AI runner unavailable before execution")
-      case Some(value) if bounded =>
-        val task = BoundedRecordTask("independent-review", input.attemptIdentity, continuation, input.workResource, prompt, selectedSchema)
+      case Some(value) if usebounded =>
+        val task = BoundedRecordTask("independent-review", input.attemptIdentity, continuation, input.workResource, prompt, selectedSchema, includedOnly)
         var declined = Option.empty[Conclusion]
         var blocked = Option.empty[Conclusion]
         boundedRecord(value, task, conclusion => declined = Some(conclusion), conclusion => blocked = Some(conclusion)) match {
           case BoundedRecordResult.Completed(response) => providerResult(input.attemptIdentity, continuation,
-            response.record, response.model, response.metadata, task.binding, requireAcceptance)
+            response.record, response.model, response.metadata, task.responseBinding, requireAcceptance, includedOnly)
           case BoundedRecordResult.Blocked(reason) => V.GoalPhaseApiReviewResult("BLOCKED", input.attemptIdentity,
             continuation, None, None, None, blocked.flatMap(boundedFailureEvidence).map(GoalPhaseNativeMetadata.record),
             reason, None)
@@ -568,7 +748,8 @@ private[smworkflow] object GoalPhaseApiReview {
           case BoundedRecordResult.Uncertain(conclusion) => failureResult(input.attemptIdentity, continuation, conclusion)
           case BoundedRecordResult.Unbound(model, provider, metadata) => V.GoalPhaseApiReviewResult("UNCERTAIN",
             input.attemptIdentity, continuation, None, model, provider, metadata,
-            "Bounded review response did not match its task binding", None)
+            if (includedOnly) "Bounded review response did not establish its exact OpenAI included-allowance task binding"
+            else "Bounded review response did not match its task binding", None)
         }
       case Some(value) => _record_c(value, prompt, selectedSchema, None, Map.empty) match {
         case Consequence.Failure(conclusion) => blockedReason(conclusion).fold(
@@ -579,16 +760,13 @@ private[smworkflow] object GoalPhaseApiReview {
     }
     Consequence.success(result)
   }
-  private final case class ReviewCall(core: ProviderCall.Core, input: V.GoalPhaseApiReviewInput, continuation: String, packageJson: String)
+  private final case class ReviewCall(core: ProviderCall.Core, input: V.GoalPhaseApiReviewInput, continuation: String,
+    packageJson: String, includedonly: Boolean = false)
       extends ProviderCall[V.GoalPhaseApiReviewResult] {
     override def calltreeResultAttributes(result: V.GoalPhaseApiReviewResult): Map[String, String] = Map.empty
     protected def build_Program: ExecUowM[V.GoalPhaseApiReviewResult] = provider_step("goal-phase-api-review", Map.empty) {
       given ExecutionContext = executionContext
-      val socket = core.component.flatMap { component =>
-        val port: Component.Port = component.port
-        port.entries.collectFirst { case value: AiRunnerSocketSet => value }
-      }
-      reviewWithSocketC(socket, input.boundedTask.getOrElse(false), input, continuation, packageJson)
+      reviewWithSocketC(_socket(core.component), input.boundedTask.getOrElse(false), input, continuation, packageJson, includedonly)
     }
   }
 }

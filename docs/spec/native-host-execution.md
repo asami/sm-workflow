@@ -825,23 +825,19 @@ qualification leave production-project qualification separate.
 
 #### Bounded API review and provider usage
 
-For an independent ReviewStep or ReviewPhase with a complete READY package,
-ordinary dispatch can use bounded API review when the selected caller mapping
-has `"suppliedReviewApi": "bounded"`. Pass the package as `supplied_review`
-and its canonical file as `supplied_review_path` to the existing adapter. The
-selected runtime invokes the configured bounded Task runner. It may prefer
-OpenAI when the host has opted in and a verified allowance covers the request.
-The provider reserves the bound before dispatch. Retain actual provider, model
-and usage from the result. A reservation or reported token count alone does
-not establish a billing amount.
+Ordinary Advance owns execution routing for a fresh independent ReviewStep or
+ReviewPhase. When it can assemble the complete candidate-bound package, it sends
+one bounded included-allowance request to Textus AI. Textus AI applies its
+configured daily and monthly grant policy, reserves the verified allowance,
+dispatches the request, and settles usage. A confirmed
+pre-dispatch decline can lead to an ordinary independent Codex assignment. An
+uncertain invocation retains its original identity and remains pending. Advance
+admits the completed typed review with attribution through normal review
+completion. Provider, model and usage come from the retained result.
 
-Submit only the completed typed review with attribution. For a retained bounded
-decline, unavailability, failure or budget refusal, the adapter accepts the
-original review and `retained_api_attempt` to prepare the ordinary independent
-reviewer. Keep started or uncertain attempts with the original invocation.
-Incomplete packages or a mapping without bounded selection can use the ordinary
-reviewer. The skill does not select new provider authority or call a provider
-directly.
+The caller prepares a Codex reviewer for an issued review Request. For any
+legacy API attempt already started by the caller, use the retained invocation
+and its original completion contract.
 
 #### FixCheck attribution and exceptions
 

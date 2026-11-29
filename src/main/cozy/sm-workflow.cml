@@ -8188,6 +8188,8 @@ Advance the single execution identified by sessionId. Optional profile (standard
 
 Optional sm-workflow.source.style selects none (the default) or goldenport for the shared Scala source convention. Optional sm-workflow.source.history.style selects none or goldenport for changed owned Scala sources before staging and checks; absence inherits the resolved source style, while explicit none disables history even for source goldenport. sm-workflow.source.history.rule supplies the external goldenport rule as a JSON object string; common configuration also accepts an object. CNCF resolves each key independently from common configuration and these same-key operation properties for the current call, with operation values taking precedence before history inheritance. The obsolete sm-workflow.source-history.style and sm-workflow.source-history.rule keys are configuration errors, including null values and mixtures with current keys; use their source.history replacements. Invalid style or a missing/invalid selected goldenport rule fails before candidate inspection is recorded. Effective none does not access the rule or perform history work. These optional CNCF properties select conventions, not another project configuration file, and change no host grants, stores or business input binding.
 
+Optional releaseUnstartedReview accepts the exact resource of the current issued GoalPhase review, from readWorkflowRetainedWork or its retained reference. The authenticated Phase participant and captured owning caller use it to attest that the external reviewer was never launched or submitted and that the caller relinquishes that launch. Only a retained package-unavailable outcome before API dispatch is eligible. Package preparation failure rejects the release before accepting it. After qualifying the present candidate and assembling the full review package, the runtime reserves one execution in the existing managed evidence collection in the native continuation namespace and uses ordinary included-only review admission for the same WorkOrder and issued revision. Ordinary collection does not send again. Uncertain effects stay held. A stale, foreign, completed or crossed WorkOrder grants no launch. This option cannot accompany sourceHistoryObservationResource.
+
 Optional sourceHistoryObservationResource is an absolute local file URI acquired by this executing Action through ordinary Resource authorization, UTF-8 decoding and finite budgets. It supplies only the closed factual caller observation for the exact described source-history normalization target and runtime-emitted invocation reference. Only exited with the exact affected v2 intent, Component, Session, operation and retained full rule admits automatic same-authority selection. Current text is read-only observable before termination and proves neither the old outcome nor termination. Live, unknown, absent, stale and crossed observations never authorize a writer or checks. Legacy v1 UNKNOWN lacks association and retains its explicit recovery/adoption APIs. Automatic selection and reconciliation retain distinct native provenance, never a Human Direction/answer; a genuine pending source-history question can be superseded unanswered. Reconciliation reads first, writes zero bytes when conformant, otherwise uses only one uniquely prescribed managed-comment correction with expected text. Its unresolved new intent is never retried automatically. The old File intent remains UNKNOWN; normal candidate/check/review routes own subsequent progress.
 
 ##### TYPE
@@ -8207,6 +8209,7 @@ GoalPhaseAdvanceInput
 | sessionId | string | 1 |
 | profile | string | ? |
 | sourceHistoryObservationResource | string | ? |
+| releaseUnstartedReview | string | ? |
 | sm-workflow.source.style | string | ? |
 | sm-workflow.source.history.style | string | ? |
 | sm-workflow.source.history.rule | string | ? |
@@ -12551,6 +12554,8 @@ Read exact native issued work through its existing owner in the executing authen
 
 Explicitly retrieve only the selected retained issued work as its original full public business response. This is the compatibility/detail operation for compact control responses. Requires the original participant and exact Component/Workflow/Session/continuation/revision and owning input codec. It grants no completion authority and does not require the historical continuation to remain current.
 
+The optional `native-review-outcome` view selects the retained native provider outcome for an exact GoalPhase ReviewStep or ReviewPhase. It returns the observed status and reason, any sanitized provider receipt, and the typed result JSON and sidecar reference when available. A completed suspended review also reports eligibility for existing deterministic issue-scope correction. The observed provider outcome is independent of native result admission.
+
 ##### TYPE
 
 COMMAND
@@ -12566,6 +12571,7 @@ WorkflowRetainedWorkReference
 | name | type | multiplicity |
 |------+------|--------------|
 | input | WorkflowRetainedWorkReference | 1 |
+| view | string | ? |
 
 ##### OUTPUT
 

@@ -121,7 +121,7 @@ private[smworkflow] object RepositorySyncNativeProgression {
             (stage, observed) => progressC(continuationstore, stage.record, observed, conflicts, validationPolicy, review, convergence, repair))
           case None => invalid("retained purpose continuation has no actual inventory")
         }
-      case Some(boundary) => _pending_c(session, boundary, core)
+      case Some(boundary) => _pending_c(session, boundary, core, review, repair)
       case None if session.started.current.currentProgression.exists(p =>
           Set("sync.MergeConflicted", "sync.MergeResolutionAdmitted", "sync.ConflictDecisionRequired")(p.value)) =>
         conflicts.map(_.advanceC(identity, core)).getOrElse(Consequence.success(NativeWorkflowOperationOutput.repositoryWait(identity,
@@ -230,9 +230,12 @@ private[smworkflow] object RepositorySyncNativeProgression {
   } yield NativeWorkflowOperationOutput.repositoryComplete(current.identity.value, result).copy(journalRecording = journal)
 
   /** The native suspension is the already selected assignment. Fetch and
-    * completed-stage discovery do not run merely to display pending work. */
+    * completed-stage discovery do not run merely to display pending work.
+    * The installed owner resumes an already selected private provider result. */
   private def _pending_c(session: Fetch.Session, boundary: WorkflowInstancePersistence.SuspensionBoundary,
-    core: ActionCall.Core): Consequence[org.simplemodeling.textus.smworkflow.value.RepositorySyncAdvanceResult] = for {
+    core: ActionCall.Core, reviewport: Option[RepositorySyncNativeMergeReviewContinuation.Port],
+    repairport: Option[RepositorySyncNativeMergeRepairContinuation.Port]):
+    Consequence[org.simplemodeling.textus.smworkflow.value.RepositorySyncAdvanceResult] = for {
     human <- RepositorySyncDefinitionBinding.humanConflictOperationC
     review <- RepositorySyncDefinitionBinding.nativeReviewOperationC
     repair <- RepositorySyncDefinitionBinding.nativeRepairOperationC
@@ -248,13 +251,15 @@ private[smworkflow] object RepositorySyncNativeProgression {
         RepositorySyncNativeMergeReview.inputCodec)
       work <- reader.loadC(identity)(using core.executionContext).flatMap(
         _.map(Consequence.success).getOrElse(invalid("pending repository review is absent")))
-      output <- NativeWorkflowOperationOutput.repositoryReviewRequestC(work, core)
+      output <- reviewport.filter(_ => RepositorySyncNativeMergeReviewContinuation.providerSelected(work))
+        .fold(NativeWorkflowOperationOutput.repositoryReviewRequestC(work, core))(_.advanceC(session.started.current.identity.value, core))
     } yield output else if (boundary.completion.value == repair.metadata.completionContract.identity) for {
       reader <- session.storage.bindIssuedC(RepositorySyncNativeMergeRepairContinuation.completionOperation,
         RepositorySyncNativeMergeRepair.inputCodec)
       work <- reader.loadC(identity)(using core.executionContext).flatMap(
         _.map(Consequence.success).getOrElse(invalid("pending repository repair is absent")))
-      output <- NativeWorkflowOperationOutput.repositoryRepairRequestC(work)
+      output <- repairport.filter(_ => RepositorySyncNativeMergeRepairContinuation.providerSelected(work))
+        .fold(NativeWorkflowOperationOutput.repositoryRepairRequestC(work))(_.advanceC(session.started.current.identity.value, core))
     } yield output else if (boundary.completion.value == conflict.metadata.completionContract.identity) for {
       reader <- session.storage.bindIssuedC(RepositorySyncNativeConflictContinuation.completionOperation,
         RepositorySyncConflictSemantic.inputCodec)

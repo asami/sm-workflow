@@ -34,6 +34,20 @@ import SplitPhaseExplicitPartitionFixture.take
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.PackagedRuntimeTestDeclaration])
 final class DeterministicRepairSpec extends AnyWordSpec with Matchers with GivenWhenThen with ThreeWorkflowManagedRepositoryFixture {
   private val _compiler_path = "src/main/scala/RepairExample.scala"
+  private val _bounded_compiler_readback_case =
+    "log a bound attempt live, apply an eligible proposal once, and preserve refusals or uncertainty"
+
+  override def run(testName: Option[String], args: org.scalatest.Args): org.scalatest.Status =
+    sys.props.get("smworkflow.spec.deterministicRepairOnly").filter(_.nonEmpty) match {
+      case None => super.run(testName, args)
+      case Some("bounded-compiler-readback") =>
+        val selected = testNames.filter(_.endsWith(_bounded_compiler_readback_case))
+        require(selected.size == 1, "bounded-compiler-readback selection requires exactly one registered test")
+        require(testName.forall(selected.contains), "supplied test name must match the bounded-compiler-readback selection")
+        super.run(selected.headOption, args)
+      case Some(value) =>
+        throw new IllegalArgumentException("unsupported smworkflow.spec.deterministicRepairOnly value: " + value)
+    }
 
   override protected def _prepare_sbt_build_(root: Path, scenario: String): Unit = {
     super._prepare_sbt_build_(root, scenario)
@@ -610,7 +624,7 @@ while True:
     event.hcursor.get[String](key).fold(error => fail(error.message), identity)
 
   "The ordinary bounded compiler repair" should {
-    "log a bound attempt live, apply an eligible proposal once, and preserve refusals or uncertainty" in {
+    _bounded_compiler_readback_case in {
       for (mode <- Vector("completed", "blocked", "declined", "rejected", "failed", "unbound")) {
         Given("an isolated Phase, a real Compile check, and a fixture provider on the bounded runner socket")
         val parent = Files.createDirectories(Path.of("target/sm-workflow/work/bounded-compiler").toAbsolutePath)
@@ -650,12 +664,13 @@ while True:
             else if (mode == "declined") Consequence.operationIllegal("ai.task.declined", "Fixture has no eligible candidate")
             else if (mode == "failed") {
               val failure = Consequence.operationIllegal("ai.task.failed", "Fixture observed a failed provider response").conclusion
-              val evidence = Map("ai.execution.provider" -> "fixture-provider", "ai.provider.http.status" -> "429",
+              val evidence = Map("ai.execution.provider" -> "openai", "ai.provider.http.status" -> "429",
                 "ai.provider.http.request-id" -> "req_native_compiler_fixture")
               Consequence.Failure(failure.copy(observation = failure.observation.copy(properties = evidence)))
             }
             else {
-              val metadata = req.metadata ++ Map("ai.execution.provider" -> "fixture-provider",
+              val metadata = req.metadata ++ Map("ai.execution.provider" -> "openai",
+                "ai.execution.model" -> "gpt-6-astra", "ai.usage.reservation_basis" -> "verified-daily-reservation",
                 "ai.usage.input_tokens" -> (if (mode == "rejected") "-8" else "8"),
                 "ai.usage.output_tokens" -> (if (mode == "rejected") "unreported" else "13"),
                 "ai.usage.total_tokens" -> "21", "ai.usage.input_tokens_source" -> "observed",
@@ -665,7 +680,7 @@ while True:
                 metadata.updated("ai.task.id", "other-attempt").updated("openai.response_id", "fixture-unbound-response")
               else metadata
               val output = _compiler_fixture_reply(req, crossSource = mode == "rejected")
-              Consequence.success(AiRecordResponse(output, Some("fixture-model"), binding))
+              Consequence.success(AiRecordResponse(output, Some("gpt-6-astra"), binding))
             }
           }
         }
@@ -677,7 +692,7 @@ while True:
           }
           socket.installSpiMembers(Vector(ResolvedSpiMember[AiRunner](runner,
             SpiMemberMetadata("ai-runner", providerid.name, ComponentInstanceId.default(providerid),
-              capabilities = Set("textus-ai.bounded-task.v1"), isDefault = true))))
+              capabilities = Set("textus-ai.bounded-included-task.v1"), isDefault = true))))
           prepare(call => for {
             _ <- call.setupC(_setup_commands_(root, "Goal").size)
             selection = _goal_selection_(input, "fixture-bounded-compiler-selection", "fixture-bounded-compiler-start")
@@ -743,7 +758,23 @@ while True:
             Files.readString(source).linesIterator.toVector.lastOption shouldBe Some(original.trim)
             _history_() should not contain (DeterministicRepair.applyIntentCause)
             if (Set("blocked", "declined", "rejected", "failed")(mode)) {
-              second.work.map(_.kind) shouldBe Some("RepairStep")
+              Then("the fallback RepairStep keeps its confirmed API disposition on the same issued continuation")
+              val expectedreason = mode match {
+                case "blocked" => "not-dispatched (ai.cost-budget)"
+                case "declined" => "not-dispatched (pre-dispatch-refusal)"
+                case "rejected" => "returned (proposal-not-admitted)"
+                case "failed" => "returned (terminal-provider-failure)"
+                case _ => fail("Expected a confirmed ordinary fallback")
+              }
+              val notice = s"Phase Repair step-1: API $expectedreason."
+              Vector(first, second).foreach { response =>
+                response.kind shouldBe "Request"
+                response.work.map(_.kind) shouldBe Some("RepairStep")
+                response.message.sliding(notice.length).count(_ == notice) shouldBe 1
+              }
+              first.issuedWorkContext should not be empty
+              second.issuedWorkContext shouldBe first.issuedWorkContext
+              second.message shouldBe first.message
               val assignment = _repair_log_events(checkout).filter(event =>
                 _repair_log_field(event, "tool") == "semantic-repair" && _repair_log_field(event, "request") == request)
               assignment.map(_repair_log_field(_, "event")) shouldBe Vector("issued")
@@ -802,8 +833,8 @@ while True:
           fact.execution shouldBe (if (confirmed) "confirmed" else if (nonstart.nonEmpty) "not-run" else "unknown")
           fact.nonstartReason shouldBe nonstart
           fact.outcome shouldBe (if (mode == "failed") Some("failed") else Option.when(completed)("completed"))
-          fact.provider shouldBe Option.when(confirmed)("fixture-provider")
-          fact.model shouldBe Option.when(completed)("fixture-model")
+          fact.provider shouldBe Option.when(confirmed)("openai")
+          fact.model shouldBe Option.when(completed)("gpt-6-astra")
           fact.input shouldBe Option.when(mode == "completed")(8L)
           fact.output shouldBe Option.when(mode == "completed")(13L)
           fact.total shouldBe Option.when(completed)(21L)

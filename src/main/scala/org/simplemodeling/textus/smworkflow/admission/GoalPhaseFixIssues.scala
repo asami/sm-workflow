@@ -162,6 +162,41 @@ private[smworkflow] object GoalPhaseFixIssues {
   def validateReportOptionC(value: Option[Report]): Consequence[Unit] =
     if (value == null) _invalid("issue report option is null") else value.fold(Consequence.unit)(validateReportC)
 
+  /** Project an already-returned Step review onto its original issue boundary.
+    * The caller must retain the original review and use ordinary admission.
+    */
+  def correctRetainedReviewScopeC(request: W.Request, raw: W.Result, evidence: String): Consequence[Option[W.Result]] =
+    if (request == null || raw == null) _invalid("missing retained review")
+    else if (request.kind != "ReviewStep") Consequence.success(None)
+    else for {
+      _ <- _check(request.selectedPlan != null && request.stepIdentity != null && request.stepIdentity.exists(_text),
+        "missing retained Step review boundary")
+      _ <- validateOptionC(request.issues)
+      _ <- validateReportOptionC(raw.issueReport)
+      issues = request.issues.toVector.flatMap(_.issues)
+      known = issues.map(issue => issue.identity -> issue).toMap
+      applicable = issues.filter(relevant(request, _)).map(_.identity).toSet
+      result <- raw.issueReport match {
+        case Some(report) =>
+          val (kept, extras) = report.dispositions.partition(entry => applicable(entry.issueIdentity))
+          if (extras.isEmpty) Consequence.success(None)
+          else for {
+            _ <- _check(report.deferredIssues.isEmpty && request.completed != null &&
+              request.completed.forall(_ != null) && request.selectedPlan.steps != null &&
+              request.selectedPlan.steps.forall(_ != null), "retained review correction has an invalid completed Step boundary")
+            completedsteps = request.completed.map(_.step).toSet intersect request.selectedPlan.steps.map(_.identity).toSet
+            _ <- _check(extras.forall(entry => (entry.disposition == "RESOLVED" || entry.disposition == "NOT_REVIEWED") &&
+              entry.findingOrdinal.isEmpty && known.get(entry.issueIdentity).exists(issue =>
+                issue.repository == request.selectedPlan.repository && issue.source == "REVIEW" &&
+                  issue.status == "RESOLVED" && !request.stepIdentity.contains(issue.step) && completedsteps(issue.step))),
+              "retained review correction requires unattributed dispositions for already resolved earlier Step REVIEW issues")
+            corrected = raw.copy(issueReport = Some(report.copy(dispositions = kept)))
+            _ <- completedC(request, corrected, evidence)
+          } yield Some(corrected)
+        case None => Consequence.success(None)
+      }
+    } yield result
+
   /** Shared by native admission and the sole actual-completion traversal. */
   def completedC(request: W.Request, result: W.Result, evidence: String,
     adopted: Option[AdoptedDeferral] = None): Consequence[Option[State]] = for {

@@ -39,11 +39,8 @@ private[smworkflow] object ScalaMetalsProcess {
       record(_scalafix, "skip", reason, evidence)
     }
 
-    def retainedResult(tool: String, reason: String, evidence: String): Unit = {
+    def retainedResult(tool: String, reason: String, evidence: String): Unit =
       record(tool, "result", reason, Some(evidence))
-      if (reason == "unknown")
-        record("openai", "not-evaluated", "prior-tool-outcome-unknown", Some(evidence))
-    }
   }
 
   def repairC(source: GoalPhaseNativeRun.Session, frontier: InstanceRecord,

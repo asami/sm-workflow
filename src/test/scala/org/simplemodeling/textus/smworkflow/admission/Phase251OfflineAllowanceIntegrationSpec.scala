@@ -263,7 +263,7 @@ final class Phase251OfflineAllowanceIntegrationSpec extends AnyWordSpec with Mat
           val id = ComponentId("org.example.Phase251RepairFixture")
           socket.installSpiMembers(Vector(ResolvedSpiMember[AiRunner](runner,
             SpiMemberMetadata("ai-runner", id.name, ComponentInstanceId.default(id),
-              capabilities = Set("textus-ai.bounded-task.v1"), isDefault = true))))
+              capabilities = Set("textus-ai.bounded-task.v1", "textus-ai.bounded-included-task.v1"), isDefault = true))))
           prepare(call => for {
             _ <- call.setupC(_setup_commands_(root, "Goal").size)
             selection = _goal_selection_(input, "p251-selection", "p251-start")

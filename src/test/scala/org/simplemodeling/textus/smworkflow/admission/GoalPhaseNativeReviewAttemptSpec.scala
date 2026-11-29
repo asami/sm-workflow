@@ -1,0 +1,129 @@
+package org.simplemodeling.textus.smworkflow.admission
+
+import io.circe.Json
+import org.goldenport.Consequence
+import org.goldenport.cncf.workflow.ContextReference
+import org.goldenport.record.Record
+import org.scalatest.GivenWhenThen
+import org.scalatest.matchers.should.Matchers
+import org.scalatest.wordspec.AnyWordSpec
+import org.simplemodeling.textus.smworkflow.value as V
+import GoalPhaseNativeReviewAttempt as A
+
+/** @since   Nov. 29, 2026
+  * @version Nov. 29, 2026
+  */
+@org.goldenport.cncf.validation.annotation.ValidationSpecification(
+  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
+final class GoalPhaseNativeReviewAttemptSpec extends AnyWordSpec with Matchers with GivenWhenThen {
+  "A retained native review attempt" should {
+    "keep a saved intent or an uncertain result away from both dispatch routes" in {
+      Given("the exact attempt was already recorded before contacting the provider")
+      val intent = A.Attempt(_binding, None)
+
+      When("the runtime rereads the intent or receives an unconfirmed transport outcome")
+      val uncertain = A.observation(_binding, _resource, Consequence.stateConflict("transport uncertain"))
+      val crossed = A.observation(_binding, _resource, Consequence.success(
+        _reply("DECLINED").copy(attemptIdentity = "another-attempt")))
+
+      Then("a repeat read cannot select the provider again or assign Codex")
+      Vector(intent, intent.copy(outcome = Some(uncertain)), intent.copy(outcome = Some(crossed))).foreach { attempt =>
+        val retained = A.codec.decode(A.codec.encode(attempt)).toOption.getOrElse(fail("Expected retained attempt"))
+        A.route(retained) shouldBe A.Route.Wait
+      }
+    }
+
+    "route only confirmed pre-dispatch exits and terminal provider failures to Codex" in {
+      Given("a review request prepared for its own provider attempt")
+      val reasons = Map("DECLINED" -> "included-allowance-declined", "UNAVAILABLE" -> "bounded-runner-unavailable",
+        "BLOCKED" -> "provider-budget-blocked", "FAILED" -> "provider-terminal-failure")
+
+      When("the provider returns a finite outcome and the runtime rereads it")
+      val outcomes = reasons.toVector.map { case (status, expected) =>
+        val result = A.observation(_binding, _resource, Consequence.success(_reply(status)))
+        val attempt = A.Attempt(_binding, Some(result))
+        expected -> A.codec.decode(A.codec.encode(attempt)).toOption.getOrElse(fail("Expected retained result"))
+      }
+
+      Then("the Codex route retains the exact reason and has no synthetic provider judgment")
+      outcomes.foreach { case (reason, attempt) =>
+        A.route(attempt) shouldBe A.Route.Codex
+        attempt.outcome.map(_.reason) shouldBe Some(reason)
+        attempt.outcome.flatMap(_.result) shouldBe None
+      }
+    }
+
+    "retain the bound typed review, included usage and original execution identity without provider content" in {
+      Given("a bound provider judgment with complimentary allowance, usage and unneeded body fields")
+      val reply = _completed(_resource, "verified-daily-reservation")
+
+      When("the result is serialized and read back at continuation")
+      val result = A.observation(_binding, _resource, Consequence.success(reply))
+      val saved = A.codec.encode(A.Attempt(_binding, Some(result)))
+      val retained = A.codec.decode(saved).toOption.getOrElse(fail("Expected retained native result"))
+
+      Then("the native route owns the same typed judgment and actual response identity")
+      A.route(retained) shouldBe A.Route.Native
+      retained.outcome.flatMap(_.result).map(_.outcome) shouldBe Some("accept")
+      retained.outcome.flatMap(_.receipt).flatMap(_.responseIdentity) shouldBe Some("resp_native_test")
+      retained.outcome.flatMap(_.receipt).flatMap(_.facts.hcursor.get[String]("ai.usage.input_tokens").toOption) shouldBe Some("42")
+      saved.noSpaces should not include ("sensitive unneeded body")
+    }
+
+    "distinguish a verified allowance refusal from an unspecified decline" in {
+      Given("typed before-dispatch refusals from the included-allowance producer")
+      val reasons = Vector("no-verified-candidate", "known-exhausted")
+
+      When("the runtime projects their retained outcomes")
+      val outcomes = reasons.map { reason =>
+        val metadata = GoalPhaseNativeMetadata.record(Json.obj("ai.usage.allowance_refusal" -> Json.fromString(reason)))
+        A.observation(_binding, _resource, Consequence.success(_reply("DECLINED").copy(metadata = Some(metadata))))
+      }
+
+      Then("each reason stays attributable on the Codex route")
+      outcomes.map(_.reason) shouldBe reasons
+      outcomes.foreach(result => A.route(A.Attempt(_binding, Some(result))) shouldBe A.Route.Codex)
+    }
+
+    "wait on an unbound or paid result even when its outcome would be accepted" in {
+      Given("otherwise complete provider results with a crossed WorkOrder resource or paid reservation basis")
+      val crossed = _completed(_resource + "crossed", "verified-daily-reservation")
+      val paid = _completed(_resource, "authorized-paid")
+
+      When("the runtime receives them for the issued WorkOrder")
+      val routes = Vector(crossed, paid).map { reply =>
+        A.Attempt(_binding, Some(A.observation(_binding, _resource, Consequence.success(reply))))
+      }
+
+      Then("neither result transfers review ownership or starts a fallback")
+      routes.foreach { attempt =>
+        A.route(attempt) shouldBe A.Route.Wait
+        attempt.outcome.flatMap(_.result) shouldBe None
+      }
+    }
+  }
+
+  private val _binding = A.Binding("session", 10, "ReviewStep", Some("step"), ContextReference("plan", "2"),
+    "25.4", "repository", 1, GoalPhaseOrderedProgression.Snapshot("head", "tree"), "retained-checks",
+    "session:native-review-api:10", "session:ordered-review:12", 13, Some("issuing-context"), None)
+
+  private val _resource = WorkflowRetainedWork.resource(WorkflowRetainedWork.Reference(WorkflowRetainedWork.schema,
+    "sm-workflow", "GoalPhaseWorkflow", "1", _binding.session, _binding.continuation, _binding.revision.toString,
+    GoalPhaseNativeRun.completionOperation.operation, GoalPhaseNativeWork.inputCodec.typeIdentity))
+
+  private def _reply(status: String): V.GoalPhaseApiReviewResult = V.GoalPhaseApiReviewResult(status,
+    _binding.attempt, _binding.continuation, None, None, None, None, "Provider result", None)
+
+  private def _completed(resource: String, basis: String): V.GoalPhaseApiReviewResult = {
+    val judgment = Record.dataAuto("outcome" -> "accept", "summary" -> "Exact retained review", "findings" -> Vector.empty[String])
+    val initial = GoalPhaseApiReview.providerResult(_binding.attempt, _binding.continuation, judgment, Some("gpt-6-astra"),
+      Map("ai.execution.provider" -> "openai"))
+    val facts = Map("ai.execution.provider" -> "openai", "ai.execution.model" -> "gpt-6-astra",
+      "ai.usage.reservation_basis" -> basis, "ai.usage.input_tokens" -> "42", "openai.response_id" -> "resp_native_test",
+      "ai.task.contract" -> "textus-ai.bounded-included-task.v1", "ai.task.kind" -> "independent-review",
+      "ai.task.id" -> _binding.attempt, "ai.task.continuation" -> _binding.continuation, "ai.task.input-reference" -> resource)
+    val metadata = Json.obj((facts.toVector.map((key, value) => key -> Json.fromString(value)) :+
+      ("providerHttp" -> Json.obj("status" -> Json.fromInt(200), "body" -> Json.fromString("sensitive unneeded body"))))*)
+    initial.copy(metadata = Some(GoalPhaseNativeMetadata.record(metadata)), providerRecord = Some(judgment))
+  }
+}

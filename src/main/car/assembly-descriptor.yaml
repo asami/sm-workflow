@@ -9,7 +9,7 @@ components:
   - namespace: org.simplemodeling.textus
     id: AiRuntime
     version: 0.2.3-SNAPSHOT
-    capabilities: [textus-ai.bounded-task.v1]
+    capabilities: [textus-ai.bounded-task.v1, textus-ai.bounded-included-task.v1]
 spi:
   bindings:
     - socket:

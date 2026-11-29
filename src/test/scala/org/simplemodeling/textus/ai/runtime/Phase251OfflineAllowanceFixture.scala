@@ -12,7 +12,7 @@ import io.circe.Json
 import org.goldenport.Consequence
 import org.goldenport.cncf.context.ExecutionContext
 import org.goldenport.cncf.spi.ai.runner.{AiChatRequest, AiChatResponse, AiGenerateRequest, AiGenerateResponse, AiRecordRequest, AiRecordResponse, AiRunner}
-import org.simplemodeling.textus.ai.provider.openai.{OpenAiBoundedTaskInvoker, OpenAiLedgerBackedAllowance, OpenAiRequestSizingVerifier, OpenAiRuntimeConfig}
+import org.simplemodeling.textus.ai.provider.openai.{OpenAiBoundedTaskInvoker, OpenAiLedgerBackedAllowance, OpenAiRequestSizingVerifier, OpenAiRuntimeConfig, OpenAiTaskAllowanceAuthority}
 
 /** Synthetic transport and verified synthetic sizing; never constructs a network driver. */
 object Phase251OfflineAllowanceFixture {
@@ -71,24 +71,33 @@ object Phase251OfflineAllowanceFixture {
   def runner(context: ExecutionContext, allocationJson: String, post: Transport,
       responses: ConcurrentLinkedQueue[AiRecordResponse] = new ConcurrentLinkedQueue[AiRecordResponse](),
       sizingVerified: Boolean = true): AiRunner = {
-    val authority = OpenAiLedgerBackedAllowance.parse(allocationJson, config).map(allocation =>
-      OpenAiLedgerBackedAllowance.create(config, allocation, context,
-        sizingVerifier = Option.when(sizingVerified)(verifier)))
+    val allocation = OpenAiLedgerBackedAllowance.parse(allocationJson, config)
+    val sizing = Option.when(sizingVerified)(verifier)
+    val authority = allocation.map(approved =>
+      OpenAiLedgerBackedAllowance.create(config, approved, context, sizingVerifier = sizing))
+    val included = for {
+      approved <- allocation
+      margin <- OpenAiLedgerBackedAllowance.dailyMarginPercent(None)
+    } yield new OpenAiLedgerBackedAllowance(config, approved, context, margin, sizing, retainCreditObservation = true)
     val binding = new AiBoundedRecordBinding {
       val limits = AiBoundedRecordLimits(10000L, 0L, 65536)
       def prepare(request: AiTaskRequest, deadline: AiTaskDeadline)(using ExecutionContext)
-          : Consequence[(Vector[AiTaskCandidate], AiTaskInvoker)] = {
-        authority match {
-          case Some(value) =>
-            val candidates = value.assess(request, deadline.endNanos).toVector
-            Consequence.success(candidates -> new OpenAiBoundedTaskInvoker(value, post, 1048576, Some(deadline)))
-          case None => Consequence.success(Vector.empty[AiTaskCandidate] -> new AiTaskInvoker {
-            def preflight(r: AiTaskRequest, c: AiTaskCandidate): Either[String, AiTaskInvocationCapability] =
-              throw new IllegalStateException("Unavailable fixture invoker called")
-            def invoke(r: AiTaskRequest, c: AiTaskCandidate): AiTaskDispatch =
-              throw new IllegalStateException("Unavailable fixture invoker called")
-          })
-        }
+          : Consequence[(Vector[AiTaskCandidate], AiTaskInvoker)] = Consequence.success(
+        _prepare(authority, request, deadline).getOrElse(Vector.empty[AiTaskCandidate] -> new AiTaskInvoker {
+          def preflight(r: AiTaskRequest, c: AiTaskCandidate): Either[String, AiTaskInvocationCapability] =
+            throw new IllegalStateException("Unavailable fixture invoker called")
+          def invoke(r: AiTaskRequest, c: AiTaskCandidate): AiTaskDispatch =
+            throw new IllegalStateException("Unavailable fixture invoker called")
+        }))
+
+      override def prepareIncluded(request: AiTaskRequest, deadline: AiTaskDeadline)(using ExecutionContext)
+          : Consequence[Option[(Vector[AiTaskCandidate], AiTaskInvoker)]] =
+        Consequence.success(_prepare(included, request, deadline))
+
+      private def _prepare(selected: Option[OpenAiTaskAllowanceAuthority], request: AiTaskRequest,
+        deadline: AiTaskDeadline): Option[(Vector[AiTaskCandidate], AiTaskInvoker)] = selected.map { authority =>
+        val candidates = authority.assess(request, deadline.endNanos).toVector
+        candidates -> new OpenAiBoundedTaskInvoker(authority, post, 1048576, Some(deadline))
       }
     }
     new AiRunner {

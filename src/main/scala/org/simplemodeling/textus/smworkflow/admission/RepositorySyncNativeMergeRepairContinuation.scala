@@ -1,7 +1,9 @@
 package org.simplemodeling.textus.smworkflow.admission
 
+import java.nio.charset.StandardCharsets.UTF_8
+import io.circe.Json
 import org.goldenport.{Consequence, ConsequenceT}
-import org.goldenport.cncf.action.ActionCall
+import org.goldenport.cncf.action.{ActionCall, CommandAction}
 import org.goldenport.cncf.component.ComponentCreate
 import org.goldenport.cncf.processexecution.{GitObjectId, GitOperation}
 import org.goldenport.cncf.unitofwork.UnitOfWorkOp
@@ -11,7 +13,10 @@ import org.goldenport.cncf.workflow.WorkflowProtocolV1.*
 import org.goldenport.protocol.Request as ProtocolRequest
 import org.goldenport.protocol.operation.OperationResponse
 import org.goldenport.protocol.spec as spec
+import org.goldenport.record.Record
 import org.simplemodeling.textus.smworkflow.SmWorkflowComponent
+import org.simplemodeling.textus.smworkflow.value.RepositorySyncAdvanceResult
+import NativeIncludedWorkAttempt as A
 import RepositorySyncFileEffect as P
 import RepositorySyncManagedFetch as F
 import RepositorySyncNativeConflictInput as I
@@ -31,6 +36,24 @@ private[smworkflow] object RepositorySyncNativeMergeRepairContinuation {
   val closingType = StateMachineResultTypeReference("RepositorySyncNativeMergeRepairSubmissionResult")
   private[admission] final case class Source(session: F.Session, store: N.Store,
     basis: M.Basis, correction: Option[RepositorySyncRepairScopeCorrection.Saved] = None)
+
+  private val _attempt_kind = "repository-repair"
+  private val _provider_selection = "native-openai-included-repository-repair"
+  private val _repair_stages = Set("sync.ReviewRepairRequired", "sync.ValidationRepairRequired", "sync.PurposeRepairRequired")
+  private val _text_modes = Set("000000", "100644", "100755")
+  private final case class ObservedDiff(text: String, paths: Vector[String])
+  private val _text_schema = Record.dataAuto("type" -> "string")
+  private val _replacement_schema = Record.dataAuto("type" -> "object", "additionalProperties" -> false,
+    "required" -> Vector("path", "text"), "properties" -> Record.dataAuto("path" -> _text_schema, "text" -> _text_schema))
+  private val _repair_schema = Record.dataAuto("type" -> "object", "additionalProperties" -> false,
+    "required" -> Vector("decision", "rationale", "replacements"), "properties" -> Record.dataAuto(
+      "decision" -> Record.dataAuto("type" -> "string", "enum" -> Vector("repaired", "insufficient-context")),
+      "rationale" -> _text_schema, "replacements" -> Record.dataAuto("type" -> "array", "items" -> _replacement_schema)))
+
+  def providerSelected(work: WorkflowInteraction[M.Request, Nothing]): Boolean = work.current match {
+    case order: WorkflowContinuation.WorkOrder[M.Request] => order.presentation.progress.contains(_provider_selection)
+    case _ => false
+  }
 
   private[admission] def retainedPurposeOwnership(progress: RepositorySyncPurpose.Progress, paths: Vector[String]): Boolean =
     RepositorySyncPurposeOwnership.assigned(progress, paths).exists(group =>
@@ -61,7 +84,7 @@ private[smworkflow] object RepositorySyncNativeMergeRepairContinuation {
       if (store.original.fixCheckSuppressed.contains(true)) RepositorySyncNativeMergeValidation.withoutFixCheckC(validation)
       else Consequence.success(validation)
 
-    def advanceC(identity: String, core: ActionCall.Core): Consequence[org.simplemodeling.textus.smworkflow.value.RepositorySyncAdvanceResult] = for {
+    def advanceC(identity: String, core: ActionCall.Core): Consequence[RepositorySyncAdvanceResult] = for {
       raw <- sourceC(identity, core)
       correction <- RepositorySyncRepairScopeCorrection.selectedC(raw)
       source = raw.copy(correction = correction)
@@ -101,25 +124,297 @@ private[smworkflow] object RepositorySyncNativeMergeRepairContinuation {
             RepositorySyncPurposeOwnership.decisionMessage(input, result.result.value.rationale), "RepairDecisionRequired"))
         } yield output
         case None => existing match {
-          case Some(work) => NativeWorkflowOperationOutput.repositoryRepairRequestC(work)
-          case None if fixcheckdisabled && fixcheckfailure => Consequence.success(
-            NativeWorkflowOperationOutput.repositoryWait(identity,
-              "The actual FixCheck failure remains recorded. The host setting disabled new FixCheck repair.", "fix-check-deferred"))
-          case None if source.correction.isEmpty && budget.exists(_.exhausted) => Consequence.success(NativeWorkflowOperationOutput.repositoryWait(identity,
-            "Selected merge repair budget is exhausted; actual Human handling is required. No new repair or counter reset.", "native-repair-limit"))
-          case None => for {
-            admitted <- B.admittedFrontierC(source)
-            _ <- if (admitted || source.session.started.current.currentProgression.exists(p => Set("sync.ReviewRepairRequired", "sync.ValidationRepairRequired", "sync.PurposeRepairRequired")(p.value)) &&
-                (source.session.started.current.revision == source.basis.next.revision ||
-                  source.correction.exists(_.revision == source.session.started.current.revision))) Consequence.unit
-              else N.invalid("repair issuance requires the actual current repair review completion")
-            input <- captureC(source, source.correction.map(_.direction.paths))
-            work <- _issue_c(source, input, issued)
-            output <- NativeWorkflowOperationOutput.repositoryRepairRequestC(work)
-          } yield output
+          case Some(work) if !providerSelected(work) => NativeWorkflowOperationOutput.repositoryRepairRequestC(work)
+          case _ => _attempt_c(source).flatMap {
+            case Some(attempt) => _continue_attempt_c(source, attempt, issued, existing,
+              fixcheckdisabled && fixcheckfailure)
+            case None if existing.nonEmpty => N.invalid("private repair issue has no actual included provider attempt")
+            case None if fixcheckdisabled && fixcheckfailure => Consequence.success(_fixcheck_deferred(identity))
+            case None if source.correction.isEmpty && budget.exists(_.exhausted) => Consequence.success(
+              NativeWorkflowOperationOutput.repositoryWait(identity,
+                "Selected merge repair budget is exhausted; actual Human handling is required. No new repair or counter reset.", "native-repair-limit"))
+            case None => for {
+              _ <- _admit_frontier_c(source, source.session.started.current)
+              input <- captureC(source, source.correction.map(_.direction.paths))
+              value <- _route_fresh_c(source, input, issued)
+            } yield value
+          }
         }
       }
     } yield output
+
+    private def _fixcheck_deferred(identity: String): RepositorySyncAdvanceResult =
+      NativeWorkflowOperationOutput.repositoryWait(identity,
+        "The actual FixCheck failure remains recorded. The host setting disabled new FixCheck repair.", "fix-check-deferred")
+
+    private def _admit_frontier_c(source: Source, frontier: InstanceRecord): Consequence[Unit] = for {
+      budgetfrontier <- B.admittedFrontierC(source, frontier)
+      _ <- if (frontier.suspension.isEmpty && (budgetfrontier ||
+          frontier.currentProgression.exists(p => _repair_stages(p.value)) &&
+            (frontier == source.basis.next || source.correction.exists(_.revision == frontier.revision))))
+        Consequence.unit else N.invalid("repair issuance requires the actual current repair review completion")
+    } yield ()
+
+    private def _attempt_c(source: Source): Consequence[Option[A.Retained]] =
+      A.retainedC(source.session.storage, F.advanceOperation, source.store.core, source.session.started.current,
+        _attempt_kind, _continuation_id(source).value)
+
+    private def _route_fresh_c(source: Source, input: M.Request,
+      issued: WorkflowManagedIssuedWork[M.Request]): Consequence[RepositorySyncAdvanceResult] = {
+      val core = source.store.core
+      val current = source.session.started.current
+      val continuation = _continuation_id(source).value
+      val binding = A.Binding(source.store.identity, current.revision.value, _attempt_kind, continuation,
+        input.review.indexTree, M.inputCodec.encode(input))
+      for {
+        required <- RepositorySyncDefinitionBinding.nativeRepairOperationC
+        runner = GoalPhaseApiReview.boundedRunner(core, includedOnly = true)
+        packet <- if (input.review.interruption.nonEmpty || RepositorySyncPurposeOwnership.work(input).nonEmpty ||
+            required.metadata.completionContract.requiredFacts.nonEmpty || required.metadata.evidenceContract.requiredEvidence.nonEmpty)
+          Consequence.success(Left("unsupported-work-shape"))
+        else if (!_complete_context(input)) Consequence.success(Left("incomplete-context"))
+        else if (source.basis.validated.payload.validation.flatMap(_.inputs).exists(inputs =>
+            inputs.unknownPaths.nonEmpty || inputs.binaryPaths.nonEmpty || inputs.submoduleChanges))
+          Consequence.success(Left("unsupported-work-shape: unresolved input classification or non-text context"))
+        else if (runner.isEmpty) Consequence.success(Left("bounded-runner-unavailable"))
+        else _provider_packet_c(source, input)
+        output <- packet match {
+          case Left(reason) => _fallback_c(source, input, issued, "Native OpenAI repository repair " + continuation +
+            " at package preflight was not dispatched (" + reason + ").")
+          case Right(prompt) => for {
+            actual <- runner.map(Consequence.success).getOrElse(N.invalid("included repair lost its bounded provider binding"))
+            task = GoalPhaseApiReview.BoundedRecordTask("program-repair", A.identity(binding), continuation,
+              A.identity(binding) + ":input", prompt, _repair_schema, includedOnly = true)
+            attempt <- A.startC(source.session.storage, F.advanceOperation, declaration.configuration, core, current,
+              binding, Right(actual -> task))
+            raw <- sourceC(source.store.identity, core)
+            correction <- RepositorySyncRepairScopeCorrection.selectedC(raw)
+            value <- _continue_attempt_c(raw.copy(correction = correction), attempt, issued, None, false)
+          } yield value
+        }
+      } yield output
+    }
+
+    private def _provider_packet_c(source: Source, input: M.Request): Consequence[Either[String, String]] = for {
+      limit <- GoalPhaseApiReview.packageLimitC(source.store.core)
+      observed <- _provider_diffs_c(source, input.review)
+    } yield observed.map { review =>
+      // Replacing a presentation preview is private to this packet. The durable
+      // provider binding and ordinary WorkOrder keep the originally issued input.
+      "Repair the retained review findings or failed selected check using only this exact captured request. " +
+        "Preserve all other content. Return decision repaired, a meaningful rationale and complete replacement text for " +
+        "each assigned file in its original order. Change at least one file. Do not claim validation of proposed changes. " +
+        "If the presented context cannot support a safe repair, return decision insufficient-context, a rationale and no replacements.\n" +
+        M.inputCodec.encode(input.copy(review = review)).noSpaces
+    }.flatMap { prompt =>
+      val measured = prompt.getBytes(UTF_8).length
+      Either.cond(measured <= limit, prompt, s"package-size-limit, request bytes=$measured, limit bytes=$limit")
+    }
+
+    private def _provider_diffs_c(source: Source, review: RepositorySyncNativeMergeReview.Request):
+        Consequence[Either[String, RepositorySyncNativeMergeReview.Request]] = {
+      val pending = source.basis.validated
+      val store = source.store
+      pending.payload.purposes match {
+        case None => for {
+          _ <- if (pending.payload.before.head == review.localTip && pending.payload.mergeHead.contains(review.remoteTip) &&
+              pending.payload.indexTree.contains(review.indexTree) && pending.payload.repairContext == review.priorReview.map(_.context))
+            Consequence.unit else N.invalid("repair packet crosses its retained parents or candidate")
+          _ <- RepositorySyncNativeMergeValidation.preconditionsC(store, pending)
+          observed <- _observe_provider_diffs_c(store.core, "sm-workflow-repository", review, "local-diff", "remote-diff")
+          _ <- RepositorySyncNativeMergeValidation.preconditionsC(store, pending)
+        } yield observed
+        case Some(progress) =>
+          val setup = for {
+            scoped <- RepositorySyncPurposeWorkspace.scopedStoreC(store, progress)
+            candidate <- progress.candidate.filter(c => c.parent == review.localTip && c.parent == review.remoteTip &&
+                c.tree == review.indexTree && review.priorReview.isEmpty).map(Consequence.success)
+              .getOrElse(N.invalid("repair packet crosses its retained Purpose candidate"))
+            slot <- RepositorySyncPurpose.slot(scoped.declaration.purposePolicy, scoped.context.repositoryIdentity, progress)
+              .map(Consequence.success).getOrElse(N.invalid("repair packet has no retained Purpose workspace"))
+            _ <- RepositorySyncPurposeRuntime.candidateWorkspaceC(scoped, slot, candidate, progress.sessionWorkspace)
+            core <- RepositorySyncPurposeRuntime.candidateCoreC(scoped, progress)
+          } yield (scoped, slot, candidate, core)
+          setup match {
+            case Consequence.Success((scoped, slot, candidate, core)) => for {
+              observed <- _observe_provider_diffs_c(core, slot.workspace, review, "purpose-diff", "purpose-diff")
+              _ <- RepositorySyncPurposeRuntime.candidateWorkspaceC(scoped, slot, candidate, progress.sessionWorkspace)
+            } yield observed
+            case Consequence.Failure(_) => Consequence.success(Left("incomplete-context: verified Purpose workspace unavailable"))
+          }
+      }
+    }
+
+    private def _observe_provider_diffs_c(core: ActionCall.Core, workspace: String, review: RepositorySyncNativeMergeReview.Request,
+      locallabel: String, remotelabel: String): Consequence[Either[String, RepositorySyncNativeMergeReview.Request]] = (for {
+      tree <- GitObjectId.parseC(review.indexTree)
+      local <- _observed_diff_c(core, workspace, tree, review.localTip, locallabel, review.localDiff)
+      remote <- if (review.localTip == review.remoteTip && review.localDiff == review.remoteDiff && locallabel == remotelabel)
+        Consequence.success(local) else _observed_diff_c(core, workspace, tree, review.remoteTip, remotelabel, review.remoteDiff)
+      _ <- if ((local.paths ++ remote.paths).distinct.sorted == review.changedPaths.distinct.sorted) Consequence.unit
+        else N.invalid("repair packet has incomplete candidate path coverage")
+      prior <- review.priorReview match {
+        case None => Consequence.success(None)
+        case Some(value) => _observed_diff_c(core, workspace, tree, value.context.indexTree, "repair-delta", value.repairDelta)
+          .map(captured => Some(value.copy(repairDelta = captured.text)))
+      }
+    } yield (Right(review.copy(localDiff = local.text, remoteDiff = remote.text,
+      priorReview = prior)): Either[String, RepositorySyncNativeMergeReview.Request]))
+      .recoverWith(_ => Consequence.success(Left("incomplete-context: complete typed candidate diff unavailable")))
+
+    private def _observed_diff_c(core: ActionCall.Core, workspace: String, tree: GitObjectId, parent: String, label: String,
+      displayed: String): Consequence[ObservedDiff] = for {
+      oid <- GitObjectId.parseC(parent)
+      captured <- WorkflowManagedProcessExecution.executeGitC(core, GitOperation.PendingDiff(oid), workspace).flatMap(_.valueC)
+      changes <- WorkflowManagedProcessExecution.executeGitC(core, GitOperation.TreeChanges(oid, tree), workspace).flatMap(_.valueC)
+      _ <- if (!captured.isBinary && _ordinary(captured.text) &&
+          (captured.text.isEmpty || captured.text.startsWith("diff --git ") && captured.text.endsWith("\n")) &&
+          changes.forall(change => _text_modes(change.oldMode) && _text_modes(change.newMode) && change.path.value != ".gitmodules") &&
+          _matches_presented_diff(displayed, captured.text, parent, label)) Consequence.unit
+        else N.invalid("repair packet does not have a complete ordinary Git diff for its retained parent")
+    } yield ObservedDiff(captured.text, changes.map(_.path.value))
+
+    private def _matches_presented_diff(displayed: String, complete: String, parent: String, label: String): Boolean =
+      displayed == complete || (displayed.split("\n", 3).toVector match {
+        case Vector(header, evidence, preview) =>
+          header == s"Retained $label: parent=$parent; complete=true; binary=false; UTF-8 bytes=${complete.getBytes(UTF_8).length}. Preview only; this is not full review coverage." &&
+            evidence.startsWith("Read EvidenceService.readEvidenceRange with input {") && complete.startsWith(preview)
+        case _ => false
+      })
+
+    private def _complete_context(input: M.Request): Boolean = {
+      val review = input.review
+      review.uncertainties.isEmpty &&
+        review.checks.forall(receipt => receipt.externalCapture.isEmpty &&
+          RepositorySyncNativeMergeValidation.storedProductOutputValid(receipt) &&
+          _ordinary(receipt.stdout) && _ordinary(receipt.stderr) &&
+          (receipt.processObservation.toVector ++ receipt.carLint.toVector.map(_.process) ++
+            receipt.group.toVector.flatMap(g => g.build.toVector.map(_.process) ++ g.batches.map(_.process))).forall(process =>
+            WorkflowSbtCapture.text(process.stdout).textStatus == "complete" &&
+            WorkflowSbtCapture.text(process.stderr).textStatus == "complete"))
+    }
+
+    private def _ordinary(text: String): Boolean =
+      text != null && !text.contains('\u0000') && UTF_8.newEncoder().canEncode(text)
+
+    private def _fallback_c(source: Source, input: M.Request, issued: WorkflowManagedIssuedWork[M.Request],
+      reason: String): Consequence[RepositorySyncAdvanceResult] = for {
+      work <- _issue_c(source, input, issued, reason = Some(reason))
+      output <- NativeWorkflowOperationOutput.repositoryRepairRequestC(work)
+    } yield output
+
+    private def _attempt_input_c(source: Source, attempt: A.Retained,
+      existing: Option[WorkflowInteraction[M.Request, Nothing]]): Consequence[M.Request] = for {
+      original <- RepositorySyncPurposeContentContinuation.prefixC(source.session.started.current,
+        attempt.binding.sourceRevision.toString)
+      _ <- _admit_frontier_c(source, original)
+      captured <- M.inputCodec.decode(attempt.binding.input).fold(N.invalid, Consequence.success)
+      current = source.session.started.current
+      _ <- if (attempt.binding.session == source.store.identity && attempt.binding.kind == _attempt_kind &&
+          attempt.binding.continuation == _continuation_id(source).value &&
+          attempt.binding.candidate == source.basis.input.indexTree && captured.review.indexTree == attempt.binding.candidate &&
+          captured.review.instanceIdentity == source.store.identity &&
+          (current == attempt.record && existing.isEmpty || existing.exists(work =>
+            current.revision == attempt.record.revision.next && current.history.dropRight(1) == attempt.record.history &&
+              current.suspension.exists(suspension => suspension.expectedRevision == current.revision &&
+                suspension.continuationIdentity.value == attempt.binding.continuation) &&
+              work.handle.instanceIdentity.value == source.store.identity))) Consequence.unit
+        else N.invalid("included repair attempt crosses its source, candidate, continuation or issued frontier")
+      input <- captureC(source, source.correction.map(_.direction.paths))
+      _ <- if (M.inputCodec.encode(input) == attempt.binding.input) Consequence.unit
+        else N.invalid("included repair attempt crosses its actual captured scope or text")
+    } yield input
+
+    private def _continue_attempt_c(source: Source, attempt: A.Retained, issued: WorkflowManagedIssuedWork[M.Request],
+      existing: Option[WorkflowInteraction[M.Request, Nothing]], suppressed: Boolean): Consequence[RepositorySyncAdvanceResult] =
+      _attempt_input_c(source, attempt, existing).flatMap { input =>
+        val summary = A.summary(attempt)
+        val identity = source.store.identity
+        attempt.outcome match {
+          case None | Some(A.Outcome("uncertain", _, _, _)) =>
+            Consequence.success(NativeWorkflowOperationOutput.repositoryWait(identity, summary, "native-provider-repair-unknown"))
+          case Some(_) if suppressed && existing.isEmpty => Consequence.success(_fixcheck_deferred(identity))
+          case Some(outcome) if outcome.status == "not-dispatched" || outcome.status == "returned-unusable" =>
+            if (existing.isEmpty) _fallback_c(source, input, issued, summary)
+            else N.invalid("private repair issue requires its usable returned provider result")
+          case Some(outcome) if outcome.status == "returned" => for {
+            selectedpolicy <- _admitted_policy_c(source, input)
+            proposal = _provider_proposal(input, outcome, selectedpolicy)
+            output <- proposal match {
+              case Left(reason) if existing.isEmpty => _fallback_c(source, input, issued,
+                summary + " Returned proposal is unusable at repair admission (" + reason + ").")
+              case Left(_) => N.invalid("private repair issue no longer satisfies its returned provider proposal")
+              case Right(_) => for {
+                work <- existing.map(Consequence.success).getOrElse(_issue_c(source, input, issued, provider = true))
+                value <- _complete_provider_c(source, attempt, work, summary)
+              } yield value
+            }
+          } yield output
+          case Some(_) => N.invalid("included repair attempt has no recognized terminal dispatch outcome")
+        }
+      }
+
+    private def _provider_proposal(input: M.Request, outcome: A.Outcome, selectedpolicy: I.Policy): Either[String, M.Result] = for {
+      json <- outcome.result.toRight("missing-program-repair-result")
+      fields <- json.asObject.toRight("invalid-program-repair-result")
+      _ <- Either.cond(fields.keys.toSet == Set("decision", "rationale", "replacements") &&
+        fields("replacements").flatMap(_.asArray).exists(_.forall(item =>
+          item.asObject.exists(_.keys.toSet == Set("path", "text")))), (), "invalid-program-repair-result")
+      _ <- Either.cond(!fields("decision").flatMap(_.asString).contains("insufficient-context"), (), "provider-context-incomplete")
+      proposal <- M.resultCodec.decode(Json.obj("schemaVersion" -> Json.fromString("sm-workflow.repository-native-merge-repair-result.v1"),
+        "payload" -> json)).left.map(_ => "invalid-program-repair-result")
+      _ <- Either.cond(proposal.decision == "repaired" && M.admitC(input, proposal, selectedpolicy).isSuccess,
+        (), "proposal-outside-admitted-repair")
+      _ <- A.responseIdentity(outcome).toRight("missing-provider-response-identity")
+    } yield proposal
+
+    private def _provider_evidence_c(source: Source, attempt: A.Retained, work: WorkflowInteraction[M.Request, Nothing],
+      input: M.Request, selectedpolicy: I.Policy): Consequence[ContinuationResult[NativeWorkflowResultInput.Value]] = for {
+      order <- work.current match {
+        case value: WorkflowContinuation.WorkOrder[M.Request] if providerSelected(work) => Consequence.success(value)
+        case _ => N.invalid("included repair result requires its actual private WorkOrder")
+      }
+      request = order.request
+      origin = source.session.context.participantIdentity
+      _ <- if (request.runId.value == source.store.identity && request.continuationId.value == attempt.binding.continuation &&
+          request.expectedRevision.value == attempt.record.revision.next.value.toString &&
+          request.input.exists(value => value.typeIdentity == M.inputCodec.typeIdentity &&
+            M.inputCodec.encode(value.value) == attempt.binding.input) &&
+          request.completion.requiredFacts.isEmpty && request.evidence.requiredEvidence.isEmpty &&
+          order.requirement.disposition.contains(ExecutionDisposition(ExecutionPlacement.Delegated, ExecutionIndependence.Optional, origin)))
+        Consequence.unit else N.invalid("included repair result crosses its private issue or adds unattested facts")
+      outcome <- attempt.outcome.filter(_.status == "returned").map(Consequence.success)
+        .getOrElse(N.invalid("included repair requires its returned provider result"))
+      proposal <- _provider_proposal(input, outcome, selectedpolicy).fold(N.invalid, Consequence.success)
+      response <- A.responseIdentity(outcome).map(Consequence.success)
+        .getOrElse(N.invalid("included repair requires an attributable provider response"))
+      reference = A.resultReference(attempt.binding)
+      worker = "openai:" + response
+      model = outcome.evidence.flatMap(_.hcursor.get[String]("ai.execution.model").toOption)
+      evidence = ExecutionEvidence(Vector(reference), Some(worker), model, execution = Some(
+        ExecutionObservation(ExecutionPlacement.Delegated, origin, worker, _provider_selection)))
+    } yield ContinuationResult[NativeWorkflowResultInput.Value](work.handle, request.runId, request.continuationId,
+      request.expectedRevision, request.context.snapshot, TypedValue(M.resultCodec.typeIdentity, proposal), reference, Vector.empty, evidence)
+
+    private def _complete_provider_c(source: Source, attempt: A.Retained, work: WorkflowInteraction[M.Request, Nothing],
+      summary: String): Consequence[RepositorySyncAdvanceResult] = for {
+      input <- NativeWorkflowOperationOutput.workInputC(work)
+      selectedpolicy <- _admitted_policy_c(source, input)
+      submitted <- _provider_evidence_c(source, attempt, work, input, selectedpolicy)
+      native <- _native_completion_c(source.session.storage)
+      core = source.store.core
+      operation <- _operation_c(Some(core), native, Some(submitted), provider = true)
+      request = ProtocolRequest(None, Some(completionOperation.service), completionOperation.operation, Nil, Nil, Nil)
+      selected <- operation.createOperationRequest(request)
+      command <- selected match {
+        case value: CommandAction => Consequence.success(value)
+        case _ => N.invalid("included repair completion is not the bound canonical command")
+      }
+      call = command.createCall(core.copy(action = command))
+      response <- call.execute()
+      _ <- call.afterCommitResponseC(response)
+    } yield NativeWorkflowOperationOutput.repositoryWait(source.store.identity,
+      summary + " Actual repair proposal admitted for ordinary materialization and validation.", "RepairProposalAdmitted").copy(kind = "Progress")
 
     private[admission] def sourceC(identity: String, core: ActionCall.Core): Consequence[Source] = for {
       _ <- if (core != null && core.action != null && core.action.request != null &&
@@ -195,7 +490,8 @@ private[smworkflow] object RepositorySyncNativeMergeRepairContinuation {
       work <- issued.loadC(_continuation_id(selected))(using source.store.core.executionContext)
       native <- _native_completion_c(source.session.storage)
       retained <- native.loadRetainedC(_continuation_id(selected))(using source.store.core.executionContext)
-      _ <- if (work.isEmpty && retained.isEmpty && correction.isEmpty &&
+      attempt <- _attempt_c(selected)
+      _ <- if (work.isEmpty && retained.isEmpty && correction.isEmpty && attempt.isEmpty &&
           !B.usedIdentities(source.session.started.current).contains(RepositorySyncRepairScopeCorrection.originalIdentity(source)))
         Consequence.unit else N.invalid("repair budget cannot replace or replay an actual issued, claimed or completed repair")
     } yield ()
@@ -355,7 +651,8 @@ private[smworkflow] object RepositorySyncNativeMergeRepairContinuation {
     } yield input
 
     private def _issue_c(source: Source, input: M.Request,
-      issued: WorkflowManagedIssuedWork[M.Request]): Consequence[WorkflowInteraction[M.Request, Nothing]] = for {
+      issued: WorkflowManagedIssuedWork[M.Request], reason: Option[String] = None,
+      provider: Boolean = false): Consequence[WorkflowInteraction[M.Request, Nothing]] = for {
       required <- RepositorySyncDefinitionBinding.nativeRepairOperationC
       from = source.session.started.current
       budget <- budgetC(source)
@@ -383,20 +680,31 @@ private[smworkflow] object RepositorySyncNativeMergeRepairContinuation {
         declaration.configuration, from, from.revision, entry,
         ContinuationRuntimePersistence.Record(continuation, ContinuationRuntimePersistence.Status.Available))
       handle <- WorkflowHandle.fromRecordC(SmWorkflowComponent.componentId, from)
-      work = WorkflowInteraction[M.Request, Nothing](handle, WorkflowContinuation.WorkOrder(
+      order = WorkflowContinuation.WorkOrder(
         ContinuationRequest(continuation.runId, continuation.continuationId, continuation.expectedRevision,
           required.identity, required.operation, Some(TypedValue(M.inputCodec.typeIdentity, input)), required.resultType,
           bundle, required.metadata.completionContract, required.metadata.evidenceContract, completionOperation),
         ExecutionRequirement(Vector(CapabilityRequirement(required.identity.capability)), RiskLevel("SOURCE_MERGE"),
           ReasoningLevel.Standard, false), MinimalPresentation("Native affected-file merge repair",
-          "Return only the assigned repair proposal. Workflow owns file effects, fresh checks and independent review.")))
+          "Return only the assigned repair proposal. Workflow owns file effects, fresh checks and independent review.",
+          reason = reason, progress = Option.when(provider)(_provider_selection)))
+      work = WorkflowInteraction[M.Request, Nothing](handle, order)
       selected <- RepositorySyncNativeExecution.bindIssuedC(work, RepositorySyncNativeExecution.Work.Repair,
-        declaration.executionClassifications, declaration.executionProfiles, declaration.executionOrigin)
-      _ <- issued.suspendC(intent, selected)(using source.store.core.executionContext)
-    } yield selected
+        declaration.executionClassifications, Option.unless(provider)(declaration.executionProfiles).flatten,
+        Option.unless(provider)(declaration.executionOrigin).flatten)
+      assigned <- if (provider) selected.current match {
+        case value: WorkflowContinuation.WorkOrder[M.Request] =>
+          Consequence.success(selected.copy(current = value.copy(requirement = value.requirement.copy(disposition = Some(
+            ExecutionDisposition(ExecutionPlacement.Delegated, ExecutionIndependence.Optional,
+              source.session.context.participantIdentity))))))
+        case _ => N.invalid("included repair requires an actual private issue")
+      } else Consequence.success(selected)
+      _ <- issued.suspendC(intent, assigned)(using source.store.core.executionContext)
+    } yield assigned
 
     private[RepositorySyncNativeMergeRepairContinuation] def _operation_c(core: Option[ActionCall.Core],
-      native: WorkflowManagedCompletion[M.Result], result: Option[ContinuationResult[NativeWorkflowResultInput.Value]] = None):
+      native: WorkflowManagedCompletion[M.Result], result: Option[ContinuationResult[NativeWorkflowResultInput.Value]] = None,
+      provider: Boolean = false):
         Consequence[spec.OperationDefinition] = {
       val provided = RepositorySyncDefinitionBinding.providedDefinition
       val operation = provided.providedOperations.find(o => o.service == completionOperation.service && o.name == completionOperation.operation)
@@ -428,14 +736,32 @@ private[smworkflow] object RepositorySyncNativeMergeRepairContinuation {
             correction <- RepositorySyncRepairScopeCorrection.selectedC(raw)
             source = raw.copy(correction = correction)
             _ <- budgetC(source)
-            admitted <- B.admittedFrontierC(source)
-            _ <- if (submitted.continuationId == _continuation_id(source) &&
-                (admitted || current.currentProgression.exists(p => Set("sync.ReviewRepairRequired", "sync.ValidationRepairRequired", "sync.PurposeRepairRequired")(p.value)))) Consequence.unit
-              else N.invalid("repair result crosses the actual current review assignment")
             work <- issued.loadC(submitted.continuationId).flatMap(_.map(Consequence.success)
               .getOrElse(N.invalid("repair result has no actual issued WorkOrder")))
+            _ <- if (submitted.continuationId == _continuation_id(source) && provider == providerSelected(work))
+              Consequence.unit else N.invalid("repair result crosses the actual assignment or its selected executor")
             input <- NativeWorkflowOperationOutput.workInputC(work)
             selectedpolicy <- _admitted_policy_c(source, input)
+            attempt <- _attempt_c(source)
+            _ <- attempt match {
+              case Some(saved) => for {
+                _ <- _attempt_input_c(source, saved, Some(work))
+                _ <- if (provider) for {
+                  envelope <- _provider_evidence_c(source, saved, work, input, selectedpolicy)
+                  expected <- NativeWorkflowResultInput.typedC(envelope, M.resultCodec)
+                  _ <- if (submitted == expected) Consequence.unit else N.invalid("repair result differs from the retained provider proposal")
+                } yield () else saved.outcome match {
+                  case Some(value) if value.status == "not-dispatched" || value.status == "returned-unusable" => Consequence.unit
+                  case Some(value) if value.status == "returned" && _provider_proposal(input, value, selectedpolicy).isLeft => Consequence.unit
+                  case _ => N.invalid("ordinary repair cannot replace an active or applicable returned provider attempt")
+                }
+              } yield ()
+              case None if provider => N.invalid("private repair result has no retained provider attempt")
+              case None => B.admittedFrontierC(source).flatMap { admitted =>
+                if (admitted || current.currentProgression.exists(p => _repair_stages(p.value))) Consequence.unit
+                else N.invalid("repair result crosses the actual current review assignment")
+              }
+            }
             _ <- M.admitC(input, submitted.result.value, selectedpolicy)
             stage = if (submitted.result.value.decision == "repaired") "RepairProposalAdmitted" else "RepairDecisionRequired"
             entry = HistoryEntry(HistorySequence(current.history.size.toLong + 1), current.revision.next, Lifecycle.Active,

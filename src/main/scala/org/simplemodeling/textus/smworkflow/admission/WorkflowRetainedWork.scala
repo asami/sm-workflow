@@ -122,7 +122,7 @@ private[smworkflow] object WorkflowRetainedWork {
   def readResourceC(text: String, core: ActionCall.Core): Consequence[String] =
     decodeResourceC(text).flatMap(readC(_, core)).flatMap(_.toJsonStringC)
 
-  def readC(reference: Reference, call: ActionCall.Core): Consequence[Record] = for {
+  def readC(reference: Reference, call: ActionCall.Core, nativeReviewOutcome: Boolean = false): Consequence[Record] = for {
     _ <- if (valid(reference) && call.component.exists(_.core.instanceId.canonicalKey == reference.componentInstance))
       Consequence.unit else invalid("foreign Component or malformed reference")
     context <- NativeWorkflowSessionInput.contextC(call.executionContext, Some(reference.sessionId))
@@ -139,7 +139,7 @@ private[smworkflow] object WorkflowRetainedWork {
       .flatMap(_.map(Consequence.success).getOrElse(invalid("owning Session is unavailable")))
     _ <- if (current.definition == definition) Consequence.unit else invalid("Session belongs to another Workflow definition")
     _ <- participantC(reference.owner, reference.sessionId, storage, core)
-    response <- renderC(reference, storage, current, core)
+    response <- renderC(reference, storage, current, core, p, nativeReviewOutcome)
   } yield response
 
   private[admission] def participantC(owner: String, sessionId: String, storage: WorkflowComponentStorage, core: ActionCall.Core): Consequence[Unit] = owner match {
@@ -173,9 +173,9 @@ private[smworkflow] object WorkflowRetainedWork {
   }
 
   private def renderC(r: Reference, storage: WorkflowComponentStorage, current: InstanceRecord,
-    core: ActionCall.Core): Consequence[Record] = {
-    def load[A](operation: StateMachineOperationIdentity, codec: WorkflowResultJsonV1.PayloadCodec[A])(
-      render: WorkflowInteraction[A, Nothing] => Consequence[? <: RecordPresentable]): Consequence[Record] = for {
+    core: ActionCall.Core, persistence: GoalPhaseRuntimeParameters.Persistence, nativeoutcome: Boolean = false): Consequence[Record] = {
+    def issued[A](operation: StateMachineOperationIdentity, codec: WorkflowResultJsonV1.PayloadCodec[A]):
+        Consequence[WorkflowInteraction[A, Nothing]] = for {
       _ <- if (r.completionOperation == operation.operation && r.materialType == codec.typeIdentity)
         Consequence.unit else invalid("reference crosses its completion operation or input type")
       owner <- storage.bindIssuedC(operation, codec)
@@ -188,8 +188,10 @@ private[smworkflow] object WorkflowRetainedWork {
             order.request.expectedRevision.value == r.revision => Consequence.unit
         case _ => invalid("issued record crosses its exact Workflow, Session, identity or revision")
       }
-      response <- render(actual)
-    } yield response.toRecord()
+    } yield actual
+    def load[A](operation: StateMachineOperationIdentity, codec: WorkflowResultJsonV1.PayloadCodec[A])(
+      render: WorkflowInteraction[A, Nothing] => Consequence[? <: RecordPresentable]): Consequence[Record] =
+      issued(operation, codec).flatMap(actual => render(actual).map(_.toRecord()))
     def decision[A](operation: StateMachineOperationIdentity, codec: WorkflowResultJsonV1.PayloadCodec[A])(
       render: WorkflowInteraction[A, Nothing] => Consequence[? <: RecordPresentable]): Consequence[Record] = for {
       _ <- if (r.completionOperation == operation.operation && r.materialType == codec.typeIdentity)
@@ -206,10 +208,16 @@ private[smworkflow] object WorkflowRetainedWork {
       response <- render(actual)
     } yield response.toRecord()
     r.owner match {
+      case "GoalPhaseWorkflow" if nativeoutcome && r.completionOperation == GoalPhaseNativeRun.completionOperation.operation =>
+        issued(GoalPhaseNativeRun.completionOperation, GoalPhaseNativeWork.inputCodec).flatMap(work =>
+          GoalPhaseRetainedReviewOutcome.readC(r, persistence, storage, current, work, core))
+      case _ if nativeoutcome => invalid("native-review-outcome requires an exact issued GoalPhase review")
       case "GoalPhaseWorkflow" if r.completionOperation == GoalPhaseOrderedHumanDecision.completionOperation.operation =>
         decision(GoalPhaseOrderedHumanDecision.completionOperation, GoalPhaseOrderedHumanDecision.inputCodec)(NativeWorkflowOperationOutput.goalHumanC(_, core))
       case "GoalPhaseWorkflow" if r.completionOperation == GoalPhaseNativeRun.completionOperation.operation =>
-        load(GoalPhaseNativeRun.completionOperation, GoalPhaseNativeWork.inputCodec)(NativeWorkflowOperationOutput.goalWorkRequestC(_, core))
+        load(GoalPhaseNativeRun.completionOperation, GoalPhaseNativeWork.inputCodec)(work =>
+          GoalPhaseNativeReviewAttempt.publiclyReadableC(storage, current, work, core)
+            .flatMap(_ => NativeWorkflowOperationOutput.goalWorkRequestC(work, core)))
       case "GoalPhaseWorkflow" if r.completionOperation == GoalPhaseNativeFindingRecording.completionOperation.operation =>
         load(GoalPhaseNativeFindingRecording.completionOperation, GoalPhaseFindingRecording.inputCodec)(work =>
           NativeWorkflowOperationOutput.goalRecordingRequestC(work, GoalPhaseNativeFindingRecording.State()))
@@ -252,12 +260,15 @@ private[smworkflow] object WorkflowRetainedWork {
           Consequence.unit else invalid("read differs from its owning public operation")
         input <- NativeWorkflowOperationInput.valueC[V.WorkflowRetainedWorkReference](incoming, "input")
         reference <- fromPublicC(input)
+        view <- NativeWorkflowOperationInput.optionalTextC(incoming, "view")
+        _ <- if (view.forall(_ == GoalPhaseRetainedReviewOutcome.view)) Consequence.unit
+          else invalid("view must be native-review-outcome when supplied")
       } yield new CommandAction {
         val request = incoming
         override def commandExecutionMode = CommandExecutionMode.Sync
         def createCall(c: ActionCall.Core): ActionCall = new ProcedureActionCall {
           val core = c
-          def execute(): Consequence[OperationResponse] = readC(reference, core)
+          def execute(): Consequence[OperationResponse] = readC(reference, core, view.contains(GoalPhaseRetainedReviewOutcome.view))
             .map(record => NativeWorkflowOperationOutput.response(V.WorkflowRetainedWorkReadResult("available", input, record)))
         }
       }

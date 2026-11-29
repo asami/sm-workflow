@@ -752,6 +752,10 @@ checks the saved profile against actual execution evidence.
 
 ### Supplied-input independent review
 
+Advance owns the API review route and admits a completed API result. Prepare an
+independent Codex reviewer only when Advance issues a review Request. Keep any
+reported decline or uncertain attempt with the owning Session.
+
 For an issued independent `ReviewStep` or `ReviewPhase`, the current
 `goal-phase-dispatch.py review_package` prepares a package from the retained
 work, candidate, diff, checks and complete supplied files. To assemble the
@@ -773,15 +777,10 @@ whole-file preparation. Use the ordinary capable reviewer if the final assembly
 is declined or completeness is unconfirmed, and retain the actual outcome and
 reason. For an already dispatched review, continue from its retained outcome.
 
-A READY package can be passed as `supplied_review` to ordinary dispatch.
-Offline assembly returns it as `suppliedReview`. For
-[bounded API review](../../docs/spec/native-host-execution.md#bounded-api-review-and-provider-usage),
-pass the canonical package file and use the adapter's selected route for
-`GoalPhaseService.runGoalPhaseApiReview`. Use `api_started`, `api_complete`
-or `api_uncertain` to retain the real invocation and disposition. Prepare
-an independent agent handoff only from a supported retained outcome. Submit
-a typed completed API result with `api_execution_evidence` through the
-original review's normal Admission.
+Pass a READY result's `suppliedReview` as `supplied_review` when preparing the
+assigned Codex reviewer. Use the retained invocation and its original result
+contract for an already-started caller-owned API attempt. See
+[bounded API review](../../docs/spec/native-host-execution.md#bounded-api-review-and-provider-usage).
 
 ## Journal results and purpose-driven lookup
 

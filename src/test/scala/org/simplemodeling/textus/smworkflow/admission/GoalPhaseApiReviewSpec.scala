@@ -4,10 +4,12 @@
  */
 package org.simplemodeling.textus.smworkflow.admission
 
+import java.nio.charset.StandardCharsets.UTF_8
 import org.goldenport.Consequence
 import org.goldenport.cncf.context.ExecutionContext
 import org.goldenport.cncf.action.ActionCall
 import org.goldenport.cncf.component.{Component, ComponentId, ComponentInstanceId}
+import org.goldenport.cncf.processexecution.{GitBlobContent, GitPath}
 import org.goldenport.cncf.spi.{ResolvedSpiMember, SpiMemberMetadata}
 import org.goldenport.cncf.spi.ai.runner.{AiChatRequest, AiChatResponse, AiGenerateRequest, AiGenerateResponse, AiRecordRequest, AiRecordResponse, AiRunner, AiRunnerSocketSet}
 import org.goldenport.protocol.Property
@@ -362,6 +364,16 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
       val declinedfacts = declined.metadata.flatMap(_.toJsonStringC.toOption).flatMap(io.circe.parser.parse(_).toOption)
         .getOrElse(fail("Expected pre-dispatch evidence"))
       declinedfacts.hcursor.downField("ai.usage.pre_dispatch_exhaustions").downArray.get[Boolean]("providerInvoked").toOption shouldBe Some(false)
+      val refusalkey = "ai.usage.allowance_refusal"
+      val prior = metadata
+      val refusals = Vector("ai.task.declined" -> "no-verified-candidate", "ai.task.declined" -> "known-exhausted",
+        "ai.task.declined" -> "unknown", "ai.task.uncertain" -> "known-exhausted").map { (operation, reason) =>
+        terminal = Some(operation)
+        metadata = prior.updated(refusalkey, reason)
+        run(bounded).metadata.flatMap(_.getString(refusalkey))
+      }
+      refusals shouldBe Vector(Some("no-verified-candidate"), Some("known-exhausted"), None, None)
+      metadata = prior
       terminal = Some("ai.cost-budget")
       val refused = run(bounded)
       refused.status shouldBe "BLOCKED"
@@ -433,6 +445,99 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
       run(bounded, packet.replace("ReviewStep", "ReviewPhase"))
       captured.getOrElse(fail("Expected Phase review request")).prompt should include (
         "Only these condition identities may appear in acceptance.conditions for this issued review: [\"phase-ready\"]")
+    }
+    "bind a native included request to the actual OpenAI allowance response" in {
+      Given("a bounded runner that echoes the request binding with its observed allowance")
+      val execution = ExecutionContext.create()
+      val basis = "ai.usage.reservation_basis"
+      val provider = "ai.execution.provider"
+      val contract = "textus-ai.bounded-included-task.v1"
+      var output = Record.dataAuto("outcome" -> "accept", "summary" -> "review", "findings" -> Vector.empty[String])
+      var facts = Map(provider -> "openai", basis -> "verified-daily-reservation")
+      var missing = Option.empty[String]
+      var refusal = Option.empty[String]
+      var captured = Option.empty[AiRecordRequest]
+      val runner = new AiRunner {
+        def generate(req: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] =
+          Consequence.operationInvalid("unexpected generate")
+        def chat(req: AiChatRequest)(using ExecutionContext): Consequence[AiChatResponse] =
+          Consequence.operationInvalid("unexpected chat")
+        def generateRecord(req: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] = {
+          captured = Some(req)
+          refusal match {
+            case Some(value) => Consequence.operationIllegal(value, "fixture")
+            case None => Consequence.success(AiRecordResponse(output, Some("actual-model"),
+              missing.fold(req.metadata ++ facts)(key => (req.metadata ++ facts) - key)))
+          }
+        }
+      }
+      val socket = new AiRunnerSocketSet {}
+      val instance = ComponentInstanceId.default(ComponentId("org.example.IncludedReviewFixture"))
+      socket.installSpiMembers(Vector(ResolvedSpiMember[AiRunner](runner, SpiMemberMetadata("ai-runner", "bounded",
+        instance, capabilities = Set("textus-ai.bounded-task.v1"), isDefault = true))))
+      val input = V.GoalPhaseApiReviewInput("session", "work:exact", "attempt", "file:///unused", None)
+      def _run_(): V.GoalPhaseApiReviewResult =
+        GoalPhaseApiReview.reviewWithSocketC(Some(socket), false, input, "continuation", "packet", includedOnly = true)(using execution)
+          .toOption.getOrElse(fail("Expected included transport result"))
+
+      When("an included review first sees only the legacy bounded capability")
+      val legacy = _run_()
+      Then("the legacy runner is never called for the included request")
+      legacy.status shouldBe "UNAVAILABLE"
+      captured shouldBe None
+
+      When("the producer advertises the included contract explicitly")
+      socket.installSpiMembers(Vector(ResolvedSpiMember[AiRunner](runner, SpiMemberMetadata("ai-runner", "included",
+        instance, capabilities = Set(contract), isDefault = true))))
+      val daily = _run_()
+      val request = captured.getOrElse(fail("Expected the bounded request"))
+      Then("the exact binding and its verified allowance fact are retained")
+      daily.status shouldBe "COMPLETED"
+      daily.metadata.flatMap(_.getString(basis)) shouldBe Some("verified-daily-reservation")
+      daily.metadata.flatMap(_.getString("ai.task.kind")) shouldBe Some("independent-review")
+      request.requirement.provider shouldBe Some("openai")
+      request.metadata shouldBe Map("ai.task.contract" -> contract, "ai.task.id" -> "attempt",
+        "ai.task.continuation" -> "continuation", "ai.task.input-reference" -> "work:exact",
+        "ai.task.kind" -> "independent-review")
+      facts = facts.updated(basis, "verified-promotional-credit-reservation")
+      val promotional = _run_()
+      promotional.status shouldBe "COMPLETED"
+      promotional.metadata.flatMap(_.getString(basis)) shouldBe Some("verified-promotional-credit-reservation")
+
+      When("the included reviewer reports missing context with the exact nonverdict shape")
+      output = Record.dataAuto("outcome" -> "insufficient-context", "summary" -> "Need the dependency interface",
+        "findings" -> Vector.empty[String])
+      val incomplete = _run_()
+      Then("the provider and allowance are retained without emitting a business verdict or body")
+      incomplete.status shouldBe "CONTEXT_INCOMPLETE"
+      incomplete.result shouldBe None
+      incomplete.providerRecord shouldBe None
+      incomplete.metadata.flatMap(_.getString(basis)) shouldBe Some("verified-promotional-credit-reservation")
+      request.prompt should include ("insufficient-context")
+      output = Record.dataAuto("outcome" -> "insufficient-context", "summary" -> "Need source",
+        "findings" -> Vector("This is not a nonverdict"))
+      _run_().status shouldBe "FAILED"
+      output = Record.dataAuto("outcome" -> "accept", "summary" -> "review", "findings" -> Vector.empty[String])
+
+      When("execution or allowance is missing, crossed or paid")
+      val matching = facts
+      for ((key, value) <- Vector(provider -> "other", basis -> "authorized-paid", basis -> "unverified",
+        "ai.usage.allowance_admission" -> "authorized-paid")) {
+        facts = matching.updated(key, value)
+        val response = _run_()
+        response.status shouldBe "UNCERTAIN"
+        response.result shouldBe None
+      }
+      facts = matching
+      for (key <- Vector(basis, provider, "ai.task.kind", "ai.task.continuation", "ai.task.contract")) {
+        missing = Some(key)
+        _run_().status shouldBe "UNCERTAIN"
+      }
+      missing = None
+      refusal = Some("ai.cost-budget")
+      _run_().status shouldBe "BLOCKED"
+      refusal = Some("ai.task.uncertain")
+      _run_().status shouldBe "UNCERTAIN"
     }
     "decline an oversized UTF-8 package before looking up review material" in {
       GoalPhaseApiReview.packageC("あ" * 200000, null, "sm-workflow-work:fixture", 512 * 1024).toOption shouldBe Some(false)
@@ -601,6 +706,262 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
         boundPacket.replace("\"exitCode\":0", "\"exitCode\":1"), boundPacket.replace("checks:1", "checks:other"))) {
         GoalPhaseApiReview.packageC(tampered, actual, resource, 512 * 1024).toOption shouldBe Some(false)
       }
+
+      Given("the issued review has an exact native WorkOrder reference")
+      val operation = "submitGoalPhaseWorkResult"
+      val inputtype = GoalPhaseNativeWork.inputCodec.typeIdentity
+      val owner = "GoalPhaseWorkflow"
+      val reference = WorkflowRetainedWork.Reference(WorkflowRetainedWork.schema, "fixture-component", owner,
+        "1", "session", "continuation", "1", operation, inputtype)
+      val native = actual.copy(submitOperation = Some(operation), submitSessionId = Some("session"),
+        issuedWorkContext = Some(context.copy(
+        handle = Record.dataAuto("workflowIdentity" -> owner, "workflowRevision" -> "1", "instanceIdentity" -> "session"),
+        inputType = Some(inputtype), completionOperation = Record.dataAuto("operation" -> operation))))
+      val workresource = WorkflowRetainedWork.resource(reference)
+      val material = Vector("code" -> originalText)
+
+      When("the runtime assembles the packet from its retained review and candidate source")
+      val limit = 512 * 1024
+      val packettext = GoalPhaseApiReview.nativePackageC(native, workresource, material, limit).toOption.flatten
+        .getOrElse(fail("Expected complete native packet"))
+      Then("the existing validator accepts the whole packet and the byte budget accounts for its actual metadata")
+      GoalPhaseApiReview.packageC(packettext, native, workresource, limit).toOption shouldBe Some(true)
+      val exactlimit = packettext.getBytes(UTF_8).length
+      val filejson = io.circe.Json.arr(io.circe.Json.obj("name" -> io.circe.Json.fromString("code"),
+        "content" -> io.circe.Json.fromString(originalText)))
+      GoalPhaseApiReview.nativeMaterialLimitC(native, workresource, exactlimit).toOption.flatten shouldBe
+        Some(filejson.noSpaces.getBytes(UTF_8).length)
+      GoalPhaseApiReview.nativePackageC(native, workresource, material, exactlimit - 1).toOption shouldBe Some(None)
+      val crossed = WorkflowRetainedWork.resource(reference.copy(revision = "2"))
+      GoalPhaseApiReview.nativePackageC(native, crossed, material, limit).toOption shouldBe Some(None)
+      GoalPhaseApiReview.nativePackageC(native, workresource, Vector("other-file" -> originalText), limit)
+        .toOption shouldBe Some(None)
+      val extra = "declared-contract"
+      GoalPhaseApiReview.nativePackageC(native, workresource, material, limit, requiredPaths = Vector(extra))
+        .toOption shouldBe Some(None)
+      GoalPhaseApiReview.nativePackageC(native, workresource, material :+ (extra -> "unchanged contract"), limit,
+        requiredPaths = Vector(extra, "code", extra)).toOption.flatten should not be empty
+
+      Given("retained issue history covers several Steps and the native reviewer owns only the selected issue identities")
+      val first = V.GoalPhaseTrackedIssue("issue-8", "repo", "step", "TEST", None, "x" * 2000,
+        "current:receipt", "OPEN", None)
+      val second = first.copy(identity = "issue-9", summary = "Current review issue", source = "REVIEW")
+      val prior = second.copy(identity = "issue-2", step = "previous", status = "RESOLVED")
+      val history = V.GoalPhaseIssueTransition(prior.identity, Some("OPEN"), "RESOLVED", "previous:receipt")
+      val state = V.GoalPhaseIssueState(Vector(first, prior, second), Vector(history),
+        Some(V.GoalPhaseIssueMovement("previous:receipt", 2, 1, 0, 0, true)))
+      val issued = native.copy(work = Some(work.copy(issues = Some(state))))
+      val scope = Some(Set(second.identity, first.identity))
+      When("the packet is assembled, measured and checked against the same selected scope")
+      val scoped = GoalPhaseApiReview.nativePackageC(issued, workresource, material, limit, reviewIssueScope = scope)
+        .toOption.flatten.getOrElse(fail("Expected scoped native packet"))
+      val issuecontract = io.circe.parser.parse(scoped).toOption.getOrElse(fail("Expected scoped packet JSON"))
+        .hcursor.downField("contract").downField("issues")
+      val scopedlimit = scoped.getBytes(UTF_8).length
+      Then("only the two selected issues remain in issued order and the compact evidence reference is preserved")
+      issuecontract.get[Vector[io.circe.Json]]("issues").toOption.map(_.map(_.hcursor.get[String]("identity").toOption)) shouldBe
+        Some(Vector(Some(first.identity), Some(second.identity)))
+      issuecontract.downField("history").focus shouldBe None
+      issuecontract.downField("movement").focus shouldBe None
+      issuecontract.downField("issues").downN(0).get[String]("evidenceReference").toOption shouldBe Some("current:receipt")
+      issuecontract.downField("issues").downN(0).get[String]("summary").toOption shouldBe
+        Some("[Diagnostic retained at evidenceReference]")
+      GoalPhaseApiReview.nativeMaterialLimitC(issued, workresource, scopedlimit, scope).toOption.flatten shouldBe
+        Some(filejson.noSpaces.getBytes(UTF_8).length)
+      GoalPhaseApiReview.packageC(scoped, issued, workresource, scopedlimit, scope).toOption shouldBe Some(true)
+      And("a different scope or an ambiguous issued identity cannot pass package validation")
+      GoalPhaseApiReview.packageC(scoped, issued, workresource, limit).toOption shouldBe Some(false)
+      GoalPhaseApiReview.packageC(scoped, issued, workresource, limit, Some(Set(prior.identity))).toOption shouldBe Some(false)
+      GoalPhaseApiReview.nativePackageC(issued, workresource, material, limit, reviewIssueScope = Some(Set("unknown")))
+        .toOption shouldBe Some(None)
+      val duplicate = native.copy(work = Some(work.copy(issues = Some(state.copy(issues = state.issues :+ first)))))
+      GoalPhaseApiReview.nativeMaterialLimitC(duplicate, workresource, limit, scope).toOption shouldBe Some(None)
+
+      Given("a review whose issued diff contains one complete added file")
+      val added = "diff --git a/code b/code\nnew file mode 100644\nindex 0000000..abcdef0\n" +
+        "--- /dev/null\n+++ b/code\n@@ -0,0 +1 @@\n+case object Added\n"
+      val addednative = native.copy(work = Some(work.copy(review = Some(review.copy(diff = added)))))
+      val marker = GoalPhaseNativeReviewPackage.addedContent
+      When("native packet validation sees the complete-diff source marker")
+      val addedpacket = GoalPhaseApiReview.nativePackageC(addednative, workresource, Vector("code" -> marker), limit)
+        .toOption.flatten.getOrElse(fail("Expected complete native addition packet"))
+      Then("the exact addition is admitted while an ordinary path cannot use the marker")
+      val addedjson = io.circe.parser.parse(addedpacket).toOption.getOrElse(fail("Expected addition packet JSON"))
+      addedjson.hcursor.downField("review").get[String]("diff").toOption shouldBe Some(added)
+      GoalPhaseApiReview.packageC(addedpacket, addednative, workresource, limit).toOption shouldBe Some(true)
+      GoalPhaseApiReview.nativePackageC(native, workresource, Vector("code" -> marker), limit).toOption shouldBe Some(None)
+      GoalPhaseApiReview.nativePackageC(addednative, workresource, Vector("code" -> marker, extra -> marker), limit,
+        requiredPaths = Vector(extra)).toOption shouldBe Some(None)
+    }
+  }
+
+  "Native review candidate material" should {
+    "represent an added file in the diff only after proving its complete candidate text" in {
+      Given("a regular candidate blob fully represented by one addition hunk")
+      val path = "src/Added.scala"
+      val source = "object Added\n" + ("// exact added content\n" * 100)
+      val diff = s"diff --git a/$path b/$path\nnew file mode 100644\nindex 0000000..abcdef0\n" +
+        s"--- /dev/null\n+++ b/$path\n@@ -0,0 +1,101 @@\n" + source.linesIterator.map("+" + _).mkString("\n") + "\n"
+      def _assemble_(text: String) = GoalPhaseNativeReviewPackage.assembleC(Vector(path), diff, 200, paths => {
+        paths.map(_.value) shouldBe Vector(path)
+        val blob = GitBlobContent(text.getBytes(UTF_8).toVector, Some(text))
+        Consequence.success(Vector(Some(("100644", "abcdef0123456789abcdef0123456789abcdef01", blob))))
+      }).toOption.flatten
+
+      When("the assembly observes the complete matching candidate blob")
+      val supplied = _assemble_(source)
+      Then("the packet points to the complete issued diff and rejects stale or additional candidate lines")
+      supplied shouldBe Some(Vector(path -> GoalPhaseNativeReviewPackage.addedContent))
+      _assemble_(source.replace("object Added", "object Stale")) shouldBe None
+      _assemble_(source + "// another candidate line\n") shouldBe None
+    }
+
+    "carry every declared unchanged source literally, or decline the package before any provider call" in {
+      Given("a changed source plus one named unchanged file in the same exact candidate tree")
+      val changed = "main.scala"
+      val unchanged = "src/Contract.scala"
+      val diff = s"diff --git a/$changed b/$changed\nindex 0123456..abcdef0 100644\n--- a/$changed\n+++ b/$changed\n" +
+        "@@ -1 +1 @@\n-before\n+after\n"
+      val contract = "complete unchanged interface\n"
+      def _blob_(text: String) = GitBlobContent(text.getBytes(UTF_8).toVector, Some(text))
+      def _assemble_(mode: Option[String], limit: Int) = GoalPhaseNativeReviewPackage.assembleC(Vector(changed), diff, limit, paths => {
+        paths.map(_.value) shouldBe Vector(changed, unchanged)
+        Consequence.success(Vector(Some(("100644", "abcdef0123456789abcdef0123456789abcdef01", _blob_("after\n"))),
+          mode.map(value => (value, "0123456789abcdef0123456789abcdef01234567", _blob_(contract)))))
+      }, requiredPaths = Vector(unchanged, changed, unchanged)).toOption.flatten
+
+      When("candidate entries are read for that literal union")
+      val supplied = _assemble_(Some("100644"), 500)
+      Then("the unchanged bytes are whole, with no allowance for a missing, directory, or oversized source")
+      supplied shouldBe Some(Vector(changed -> "after\n", unchanged -> contract))
+      _assemble_(None, 500) shouldBe None
+      _assemble_(Some("040000"), 500) shouldBe None
+      _assemble_(Some("100644"), 75) shouldBe None
+    }
+
+    "use exact declaration anchors for an unchanged Scala source when its full text will not fit" in {
+      Given("an issued change referring to declarations in a required candidate file")
+      val changed = "src/Caller.scala"
+      val unchanged = "src/StableContract.scala"
+      val reference = "def run(contract: StableContract) = contract.exactCall + contract.separatedCall"
+      val contract = "package fixture\nimport context.Shared\n" + ("  // preceding context\n" * 30) +
+        "trait StableContract {\n  def exactCall: String\n" + ("  // interior context\n" * 31) +
+        "  def separatedCall: Int\n" + ("  // following context\n" * 30) + "}\ntrait StableContractSuffix\n"
+      def _blob_(text: String) = GitBlobContent(text.getBytes(UTF_8).toVector, Some(text))
+      def _assemble_(candidate: String, limit: Int, before: String = "before") = {
+        val diff = s"diff --git a/$changed b/$changed\nindex 0123456..abcdef0 100644\n--- a/$changed\n+++ b/$changed\n" +
+          s"@@ -1 +1 @@\n-$before\n+$candidate\n"
+        GoalPhaseNativeReviewPackage.assembleC(Vector(changed), diff, limit, paths => {
+          paths.map(_.value) shouldBe Vector(changed, unchanged)
+          Consequence.success(Vector(
+            Some(("100644", "abcdef0123456789abcdef0123456789abcdef01", _blob_(candidate + "\n"))),
+            Some(("100644", "0123456789abcdef0123456789abcdef01234567", _blob_(contract)))))
+        }, requiredPaths = Vector(unchanged)).toOption.flatten
+      }
+
+      When("the full declared source crosses the available byte budget")
+      val compact = _assemble_(reference, 1000).getOrElse(fail("Expected anchored excerpts to fit"))
+      Then("all matched declarations appear at actual candidate coordinates and the entry stays in order")
+      compact.map(_._1) shouldBe Vector(changed, unchanged)
+      val excerpt = compact.last._2
+      excerpt should startWith ("[Candidate lines 1-2]\npackage fixture\nimport context.Shared\n")
+      excerpt should include ("[Candidate lines 27-40]\n")
+      excerpt should include ("trait StableContract {\n  def exactCall: String\n")
+      excerpt should include ("[Candidate lines 60-72]\n")
+      excerpt should include ("  def separatedCall: Int\n")
+      excerpt should not include "trait StableContractSuffix"
+      _assemble_(reference, 4096) shouldBe Some(Vector(changed -> (reference + "\n"), unchanged -> contract))
+      _assemble_(reference, 150) shouldBe None
+      val withoutanchors = reference.replace("StableContract", "StableContractOther")
+        .replace("exactCall", "exactCaller").replace("separatedCall", "separatedCaller")
+      _assemble_(withoutanchors, 1000) shouldBe None
+
+      When("a replacement refers to one of the separated declarations only on the removed side")
+      val previous = "def run(contract: StableContract) = contract.separatedCall"
+      val current = "def run(contract: StableContract) = contract.exactCall"
+      val replaced = _assemble_(current, 1000, previous)
+      Then("the compact context still contains both declarations at their candidate coordinates")
+      replaced.map(_.last._2) shouldBe Some(excerpt)
+    }
+
+    "include complete modified source if it fits and supplement the verified diff if it does not" in {
+      Given("a complete issued text diff with a known candidate line inside a larger regular blob")
+      val path = "src/Example.scala"
+      val hash = "abcdef0123456789abcdef0123456789abcdef01"
+      val diff = s"diff --git a/$path b/$path\nindex 0123456..abcdef0 100644\n--- a/$path\n+++ b/$path\n" +
+        "@@ -50 +50 @@\n-before\n+after\n"
+      val source = ("unchanged context\n" * 49) + "after\n" + ("unchanged context\n" * 50)
+      val blob = GitBlobContent(source.getBytes(UTF_8).toVector, Some(source))
+      def _assemble_(patch: String, limit: Int, mode: String = "100644", objectid: String = hash,
+        content: GitBlobContent = blob): Option[Vector[(String, String)]] =
+        GoalPhaseNativeReviewPackage.assembleC(Vector(path), patch, limit, paths => {
+          paths.map(_.value) shouldBe Vector(path)
+          Consequence.success(Vector(Some((mode, objectid, content))))
+        }).toOption.flatten
+
+      When("the exact frozen material exceeds the remaining packet budget")
+      val whole = _assemble_(diff, 4096)
+      val excerpt = _assemble_(diff, 500).getOrElse(fail("Expected a bounded candidate range"))
+      Then("the excerpt points to the issued diff and includes only surrounding candidate lines")
+      whole shouldBe Some(Vector(path -> source))
+      excerpt.map(_._1) shouldBe Vector(path)
+      val text = excerpt.head._2
+      text should startWith ("[The issued diff contains the verified changed ranges. Supplementary candidate context follows.]\n")
+      text should include ("[Candidate lines 46-49]\n" + ("unchanged context\n" * 4))
+      text should include ("[Candidate lines 51-54]\n" + ("unchanged context\n" * 4))
+      text should not include "\nafter\n"
+      _assemble_(diff, 25) shouldBe None
+      _assemble_(diff.replace("+after", "+elsewhere"), 500) shouldBe None
+      _assemble_(diff.stripSuffix("+after\n"), 500) shouldBe None
+      _assemble_(diff, 500, mode = "120000") shouldBe None
+      _assemble_(diff, 500, objectid = "changed-object") shouldBe None
+      _assemble_(diff, 500, content = blob.copy(bytes = Vector.empty)) shouldBe None
+
+      Given("two validated nearby hunks with both a changed line and an unchanged line in the diff")
+      val nearby = diff.take(diff.indexOf("@@")) + "@@ -49,2 +49,2 @@\n context-49\n-before\n+after\n" +
+        "@@ -54 +54 @@\n-previous\n+replacement\n"
+      val numbered = (1 to 100).map {
+        case 50 => "after\n"
+        case 54 => "replacement\n"
+        case line => s"context-$line\n"
+      }.mkString
+      val nearbyblob = GitBlobContent(numbered.getBytes(UTF_8).toVector, Some(numbered))
+      When("the compact material gathers context around both hunks")
+      val nearbytext = _assemble_(nearby, 500, content = nearbyblob).flatMap(_.headOption).map(_._2)
+        .getOrElse(fail("Expected supplementary context for nearby hunks"))
+      Then("it merges the between-hunk context once and omits every line already present in the hunks")
+      nearbytext.linesIterator.filter(_.startsWith("context-")).toVector shouldBe
+        ((45 to 48) ++ (51 to 53) ++ (55 to 58)).map(line => s"context-$line").toVector
+      nearbytext should not include "\nafter\n"
+      nearbytext should not include "\nreplacement\n"
+
+      Given("a modified source whose entire candidate text falls within a verified hunk")
+      val covered = "complete candidate line " * 20
+      val covereddiff = diff.take(diff.indexOf("@@")) + s"@@ -1 +1 @@\n-before\n+$covered\n"
+      val coveredtext = covered + "\n"
+      val coveredblob = GitBlobContent(coveredtext.getBytes(UTF_8).toVector, Some(coveredtext))
+      When("the full candidate text exceeds the budget but its hunk needs no supplementary source")
+      val marker = _assemble_(covereddiff, 200, content = coveredblob)
+      Then("the entry retains a distinct marker for the verified modified range")
+      marker shouldBe Some(Vector(path ->
+        "[The issued diff contains the verified changed ranges. No supplementary candidate lines.]"))
+    }
+
+    "represent a proven deletion without reading another source" in {
+      Given("a deleted regular Git path with a complete deletion hunk")
+      val path = "removed.scala"
+      val diff = s"diff --git a/$path b/$path\ndeleted file mode 100644\nindex 0123456..0000000\n" +
+        s"--- a/$path\n+++ /dev/null\n@@ -1 +0,0 @@\n-deleted\n"
+      val unavailable: Vector[GitPath] => Consequence[Vector[Option[(String, String, GitBlobContent)]]] =
+        _ => Consequence.success(Vector(None))
+
+      When("the exact typed candidate-tree observation has no entry for that path")
+      val selected = GoalPhaseNativeReviewPackage.assembleC(Vector(path), diff, 500, unavailable)
+      Then("the package marks the deletion and rejects an absent path represented as a modification")
+      selected.toOption.flatten shouldBe Some(Vector(GoalPhaseNativeReviewPackage.deletedName(path) -> ""))
+      val modified = s"diff --git a/$path b/$path\nindex 0123456..abcdef0 100644\n--- a/$path\n+++ b/$path\n" +
+        "@@ -1 +1 @@\n-before\n+after\n"
+      GoalPhaseNativeReviewPackage.assembleC(Vector(path), modified, 500, unavailable).toOption shouldBe Some(None)
     }
   }
 }

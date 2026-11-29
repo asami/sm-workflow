@@ -1,18 +1,24 @@
 package org.simplemodeling.textus.smworkflow.admission
 
 import java.nio.file.{Files, Path}
+import io.circe.Json
 import org.goldenport.Consequence
-import org.goldenport.cncf.component.{ComponentCreate, ComponentOrigin}
+import org.goldenport.cncf.component.{Component, ComponentCreate, ComponentId, ComponentInstanceId, ComponentOrigin}
+import org.goldenport.cncf.context.ExecutionContext
+import org.goldenport.cncf.spi.{ResolvedSpiMember, SpiMemberMetadata}
+import org.goldenport.cncf.spi.ai.runner.{AiChatRequest, AiChatResponse, AiGenerateRequest, AiGenerateResponse, AiRecordRequest, AiRecordResponse, AiRunner, AiRunnerSocketSet}
 import org.goldenport.cncf.workflow.*
 import org.goldenport.cncf.workflow.WorkflowInstancePersistence.*
 import org.goldenport.cncf.workflow.WorkflowProtocolV1.*
 import org.goldenport.protocol.{Property, Request}
 import org.goldenport.protocol.operation.OperationResponse
+import org.goldenport.record.Record
 import org.scalatest.GivenWhenThen
 import org.scalatest.wordspec.AnyWordSpec
 import org.simplemodeling.textus.smworkflow.SmWorkflowComponent
 import org.simplemodeling.textus.smworkflow.value as V
 import org.simplemodeling.textus.smworkflow.caller.NativeWorkflowCallerExecution
+import org.goldenport.cncf.workflow.{ContinuationIdentity as WorkIdentity}
 import SplitPhaseExplicitPartitionFixture.take
 import RepositorySyncNativeMergeRepair as M
 import RepositorySyncNativeMergeReview as R
@@ -22,7 +28,8 @@ import RepositorySyncNativeProgressStore as N
   * specification-owned inputs/evidence and reads actual native records. This
   * is no genuine AI review, live task repair or Phase acceptance evidence.
   * @since   Oct. 15, 2026
-  * @version Oct. 24, 2026
+  *  version Oct. 24, 2026
+  * @version Nov. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -38,11 +45,54 @@ final class RepositorySyncNativeMergeRepairContinuationSpec extends AnyWordSpec 
         require(selected.size == 1, "intent-only selection requires exactly one registered test")
         require(testName.forall(selected.contains), "supplied test name must match the intent-only selection")
         super.run(selected.headOption, args)
+      case Some(value @ ("api-route" | "api-route-uncertain")) =>
+        val suffix = if (value == "api-route") _api_route_case else _api_uncertain_case
+        val selected = testNames.filter(_.endsWith(suffix))
+        require(selected.size == 1, s"$value selection requires exactly one registered test")
+        require(testName.forall(selected.contains), s"supplied test name must match the $value selection")
+        super.run(selected.headOption, args)
       case Some(value) =>
         throw new IllegalArgumentException("unsupported smworkflow.spec.mergeRepairOnly value: " + value)
     }
 
   private val _replacement = "repaired shared line\n"
+  private val _api_route_case = "resume a declined API review then admit the included repair and fresh review through the ordinary workflow"
+  private val _api_uncertain_case = "keep an unbound API review pending across repeated ordinary Advance calls"
+  private val _included_contract = "textus-ai.bounded-included-task.v1"
+
+  private final class OfflineProvider(uncertain: Boolean = false) extends AiRunner {
+    private var _calls = Vector.empty[AiRecordRequest]
+    def calls: Vector[AiRecordRequest] = _calls
+    def generate(request: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] =
+      Consequence.operationInvalid("Unexpected unstructured fixture generate")
+    def chat(request: AiChatRequest)(using ExecutionContext): Consequence[AiChatResponse] =
+      Consequence.operationInvalid("Unexpected unstructured fixture chat")
+    def generateRecord(request: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] = {
+      _calls :+= request
+      if (!uncertain && _calls.size == 1) {
+        val refusal = Consequence.operationIllegal("ai.task.declined", "Fixture allowance exhausted").conclusion
+        Consequence.Failure(refusal.copy(observation = refusal.observation.copy(properties =
+          Map("ai.usage.allowance_refusal" -> "known-exhausted"))))
+      } else {
+        val record = if (request.metadata.get("ai.task.kind").contains("program-repair"))
+          Record.dataAuto("decision" -> "repaired", "rationale" -> "Correct the reported shared text",
+            "replacements" -> Vector(Record.dataAuto("path" -> "shared.txt", "text" -> _replacement)))
+        else Record.dataAuto("decision" -> "accept", "rationale" -> "The repaired text and selected checks support acceptance",
+          "findings" -> Vector.empty[Record])
+        val metadata = request.metadata ++ Map("ai.execution.provider" -> "openai", "ai.execution.model" -> "gpt-5.6-terra",
+          "ai.usage.allowance_admission" -> "verified-included", "ai.usage.reservation_basis" -> "verified-daily-reservation",
+          "ai.usage.input_tokens" -> "19", "ai.usage.output_tokens" -> "8")
+        val bound = if (uncertain) metadata else metadata + ("openai.response_id" -> s"chatcmpl-SyncFixture${_calls.size}")
+        Consequence.success(AiRecordResponse(record, Some("gpt-5.6-terra"), bound))
+      }
+    }
+  }
+
+  private def _provider_packet(request: AiRecordRequest): Json =
+    io.circe.parser.parse(request.prompt.linesIterator.drop(1).mkString("\n")).fold(error => fail(error.message), identity)
+
+  private def _canonical_snapshot(value: InstanceRecord): String =
+    take(WorkflowInstanceRecordJsonV1.encodeC(value))
 
   private def _repair_mode(root: Path): String =
     Vector("failed", "indeterminate", "intent-only").find(mode => root.getFileName.toString.startsWith(mode + "-"))
@@ -124,8 +174,13 @@ final class RepositorySyncNativeMergeRepairContinuationSpec extends AnyWordSpec 
     def savedCompletion[A, B](assigned: WorkflowInteraction[A, Nothing], operation: StateMachineOperationIdentity,
       request: WorkflowResultJsonV1.PayloadCodec[A], result: WorkflowResultJsonV1.PayloadCodec[B],
       closing: StateMachineResultTypeReference): Option[WorkflowCompletionRecordJsonV1.Record[B]] = {
-      var actual = Option.empty[WorkflowCompletionRecordJsonV1.Record[B]]
       val id = assigned.current.asInstanceOf[WorkflowContinuation.WorkOrder[A]].request.continuationId
+      completion(id, operation, request, result, closing)
+    }
+    def completion[A, B](id: WorkIdentity, operation: StateMachineOperationIdentity,
+      request: WorkflowResultJsonV1.PayloadCodec[A], result: WorkflowResultJsonV1.PayloadCodec[B],
+      closing: StateMachineResultTypeReference): Option[WorkflowCompletionRecordJsonV1.Record[B]] = {
+      var actual = Option.empty[WorkflowCompletionRecordJsonV1.Record[B]]
       prepare(call => _storage_c(call).flatMap(_.bindCompletionC(operation, request, result, closing,
         (_, _) => Consequence.success(Vector.empty))).flatMap(_.loadRetainedC(id)(using call.executionContext))
         .map(value => { actual = value.map(_.completion); () }))
@@ -133,7 +188,7 @@ final class RepositorySyncNativeMergeRepairContinuationSpec extends AnyWordSpec 
     }
     def reviewEvidence(work: WorkflowInteraction[R.Request, Nothing], result: ContinuationResult[R.Result]): Unit =
       prepare(_.reviewEvidenceC(work.current.asInstanceOf[WorkflowContinuation.WorkOrder[R.Request]].request.input.get.value, result))
-    def originalReview(): WorkflowInteraction[R.Request, Nothing] = {
+    def resolveConflict(): Unit = {
       Given("the real tracked repair build and an original conflict whose resolved text must pass ordinary SBT")
       val selection = _repository_selection_(input, "specification-repair-selection", "specification-repair-start")
       prepare(call => call.setupC(_setup_commands_(root, "Conflict").size, Some(root), "Conflict")
@@ -147,6 +202,9 @@ final class RepositorySyncNativeMergeRepairContinuationSpec extends AnyWordSpec 
       val resolved = result(conflict, RepositorySyncConflictSemantic.Result("resolved", selected.conflicts.map(c =>
         RepositorySyncConflictSemantic.Resolution(c.identity, "resolved shared line\n")), "Specification-owned conflict resolution"), "specification-conflict")
       read_value[V.RepositorySyncConflictSubmissionResult](take(submitC("submitRepositorySyncWorkResult", resolved))).accepted shouldBe true
+    }
+    def originalReview(): WorkflowInteraction[R.Request, Nothing] = {
+      resolveConflict()
       When("owning Advance validates the actual original resolved candidate before independent review")
       val response = advance()
       Then("the original resolved candidate passes actual ordinary SBT with its checkout cwd and external PID")
@@ -173,17 +231,151 @@ final class RepositorySyncNativeMergeRepairContinuationSpec extends AnyWordSpec 
     }
   }
 
-  private def _with_episode(mode: String = "connected", hostparameters: Map[String, String] = Map.empty)(task: Episode => Unit): Unit = {
+  private def _with_episode(mode: String = "connected", hostparameters: Map[String, String] = Map.empty,
+    runner: Option[AiRunner] = None)(task: Episode => Unit): Unit = {
     val owned = Files.createDirectories(Path.of("target/sm-workflow/work/native-merge-repair").toAbsolutePath.normalize)
     val root = Files.createTempDirectory(owned, mode + "-")
     val input = ThreeWorkflowNormalHostFixture.definition(root).repository.input
     _with_runtime_(root, "Conflict", hostParameters = hostparameters) { (owner, component, actor, prepare) =>
+      runner.foreach { ai =>
+        val provider = ComponentId("org.example.RepositorySyncFixture")
+        val socket = component.port.entries.collectFirst { case value: AiRunnerSocketSet => value }.getOrElse {
+          val created = new AiRunnerSocketSet {}
+          component.withPort(Component.Port.input(created).orElse(component.port))
+          created
+        }
+        socket.installSpiMembers(Vector(ResolvedSpiMember[AiRunner](ai,
+          SpiMemberMetadata("ai-runner", provider.name, ComponentInstanceId.default(provider),
+            capabilities = Set(_included_contract), isDefault = true))))
+      }
       val call = (operation: String, fields: List[Property]) => owner.executeOperationResponseInContext(
         Request.of(component = component.name, service = "RepositorySyncService", operation = operation, properties = fields), actor)
       val execution = if (!hostparameters.contains(RepositorySyncNativeExecution.declaration.name)) None else Some((
         take(WorkflowExecutionProfileParameters.resolveC(component.initializationParameters)).get,
         take(GoalPhaseNativeExecution.resolveOriginC(component.initializationParameters)).get))
       task(new Episode(root, input, call, prepare, execution = execution))
+    }
+  }
+
+  "RepositorySync included provider routing" should {
+    _api_route_case in {
+      Given("an owned merge with a real product check, a mapped independent reviewer and an offline included-only provider")
+      val runner = new OfflineProvider()
+      val parameters = RepositoryExecutionFixture.parameters(conflict = Some(RepositoryExecutionFixture.classifications.repair))
+      _with_episode("api-route", parameters, Some(runner)) { episode =>
+        episode.resolveConflict()
+        When("the first ordinary review is refused before send and its alternative is read again")
+        val fallback = episode.advance()
+        val pending = episode.current()
+        val reread = episode.advance()
+        val original = episode.work(RepositorySyncNativeMergeReviewContinuation.completionOperation, R.inputCodec)
+        val validated = episode.stage("merge-validated").get
+        Then("the same actual independent assignment retains the exhaustion reason before it can be executed")
+        fallback.kind shouldBe "Request"
+        fallback.submitOperation shouldBe Some("submitNativeMergeReview")
+        fallback.message should include("known-exhausted")
+        reread.message shouldBe fallback.message
+        reread.issuedWorkContext shouldBe fallback.issuedWorkContext
+        _canonical_snapshot(episode.current()) shouldBe _canonical_snapshot(pending)
+        runner.calls.map(_.metadata("ai.task.kind")) shouldBe Vector("independent-review")
+        runner.calls.head.metadata("ai.task.continuation") shouldBe fallback.issuedWorkContext.get.continuationId
+        _assert_product_check_(episode.root, validated.payload.validation.get.receipts.last.stdout)
+
+        When("the independently evidenced review returns a finding and ordinary Advance evaluates its exact repair")
+        val finding = episode.completeRepairReview(original)
+        val savedfinding = episode.savedCompletion(original, RepositorySyncNativeMergeReviewContinuation.completionOperation, R.inputCodec,
+          R.resultCodec, RepositorySyncNativeMergeReviewContinuation.closingType).get.result
+        val reviewed = episode.current()
+        val namespace = "repair-" + reviewed.revision.value
+        val proposed = episode.advance()
+        val repaircall = runner.calls(1)
+        val captured = M.inputCodec.decode(_provider_packet(repaircall)).fold(fail(_), identity)
+        val repaired = episode.completion(WorkIdentity(repaircall.metadata("ai.task.continuation")),
+          RepositorySyncNativeMergeRepairContinuation.completionOperation, M.inputCodec, M.resultCodec,
+          RepositorySyncNativeMergeRepairContinuation.closingType).get
+        Then("the included proposal is admitted once against the exact assigned files without issuing an alternative or executing the repair")
+        savedfinding.result shouldBe finding.result
+        savedfinding.resultReference shouldBe finding.resultReference
+        proposed.kind shouldBe "Progress"
+        proposed.submitOperation shouldBe None
+        proposed.issuedWorkContext shouldBe None
+        proposed.message should include("verified-daily-reservation")
+        captured.review.indexTree shouldBe validated.payload.indexTree.get
+        captured.findings shouldBe finding.result.value.findings
+        captured.files shouldBe Vector(M.File("shared.txt", "resolved shared line\n"))
+        repaired.result.result.value.replacements shouldBe Vector(M.File("shared.txt", _replacement))
+        repaired.result.evidence.workerIdentity shouldBe Some("openai:chatcmpl-SyncFixture2")
+        episode.current().currentProgression shouldBe Some(ProgressionReference("sync.RepairProposalAdmitted"))
+        episode.text shouldBe "resolved shared line\n"
+        Files.readString(episode.root.resolve("sbt-executions.txt")).linesIterator.size shouldBe 1
+
+        When("the next ordinary Advance applies and stages the repair, verifies the changed candidate and requests a fresh independent review")
+        val accepted = episode.advance()
+        val fresh = episode.stage(N.candidateKey(namespace, "merge-validated")).get
+        val reviewcall = runner.calls(2)
+        val reviewpacket = _provider_packet(reviewcall).hcursor.downField("payload")
+        val review = episode.completion(WorkIdentity(reviewcall.metadata("ai.task.continuation")),
+          RepositorySyncNativeMergeReviewContinuation.completionOperation, R.inputCodec, R.resultCodec,
+          RepositorySyncNativeMergeReviewContinuation.closingType).get
+        Then("the repaired tree has its own actual checks and included independent acceptance, while the old candidate and finding remain attributable")
+        accepted.kind shouldBe "Wait"
+        accepted.submitOperation shouldBe None
+        accepted.issuedWorkContext shouldBe None
+        episode.current().currentProgression shouldBe Some(ProgressionReference("sync.ReviewAccepted"))
+        episode.current().suspension shouldBe None
+        episode.text shouldBe _replacement
+        fresh.payload.indexTree should not be validated.payload.indexTree
+        reviewpacket.get[String]("indexTree").toOption shouldBe fresh.payload.indexTree
+        reviewpacket.downField("priorReview").get[String]("repairDelta").toOption.get should include(_replacement.trim)
+        fresh.payload.validation.get.receipts.map(_.identity) shouldBe Vector("index-local", "index-remote", "test")
+        _assert_product_check_(episode.root, fresh.payload.validation.get.receipts.last.stdout)
+        Files.readString(episode.root.resolve("sbt-executions.txt")).linesIterator.size shouldBe 2
+        review.result.result.value.decision shouldBe "accept"
+        review.result.evidence.workerIdentity shouldBe Some("openai:chatcmpl-SyncFixture3")
+        review.result.evidence.execution.get.placement shouldBe ExecutionPlacement.Delegated
+        review.result.evidence.execution.get.originContextIdentity shouldBe RepositoryExecutionFixture.origin.current.contextIdentity
+        val retained = episode.stage("merge-validated").get
+        _canonical_snapshot(retained.record) shouldBe _canonical_snapshot(validated.record)
+        retained.payload shouldBe validated.payload
+        episode.savedCompletion(original, RepositorySyncNativeMergeReviewContinuation.completionOperation, R.inputCodec,
+          R.resultCodec, RepositorySyncNativeMergeReviewContinuation.closingType).get.result shouldBe savedfinding
+        episode.stage("commit-intent") shouldBe None
+        And("each bounded task has one exact request and the provider does not receive additional work")
+        runner.calls.map(_.metadata("ai.task.kind")) shouldBe Vector("independent-review", "program-repair", "independent-review")
+        runner.calls.map(_.metadata("ai.task.id")).distinct.size shouldBe 3
+        runner.calls.foreach { request =>
+          request.requirement.provider shouldBe Some("openai")
+          request.metadata("ai.task.contract") shouldBe _included_contract
+          request.metadata("ai.task.input-reference") shouldBe request.metadata("ai.task.id") + ":input"
+          request.metadata("ai.task.continuation") should startWith(episode.identity.value + ":")
+        }
+      }
+    }
+
+    _api_uncertain_case in {
+      Given("a completed merge check and an included provider response with no attributable execution identity")
+      val runner = new OfflineProvider(uncertain = true)
+      val parameters = RepositoryExecutionFixture.parameters(conflict = Some(RepositoryExecutionFixture.classifications.repair))
+      _with_episode("api-route-uncertain", parameters, Some(runner)) { episode =>
+        episode.resolveConflict()
+        When("ordinary Advance records the unbound response and the same Session is advanced again")
+        val first = episode.advance()
+        val pending = episode.current()
+        val again = episode.advance()
+        Then("the retained uncertainty prevents both a repeated call and an alternative review assignment")
+        first.kind shouldBe "Wait"
+        first.message should include("provider-result-unbound")
+        again.kind shouldBe first.kind
+        again.message shouldBe first.message
+        Vector(first, again).foreach { response =>
+          response.submitOperation shouldBe None
+          response.issuedWorkContext shouldBe None
+        }
+        _canonical_snapshot(episode.current()) shouldBe _canonical_snapshot(pending)
+        pending.suspension shouldBe None
+        runner.calls.map(_.metadata("ai.task.kind")) shouldBe Vector("independent-review")
+        Files.readString(episode.root.resolve("sbt-executions.txt")).linesIterator.size shouldBe 1
+      }
     }
   }
 

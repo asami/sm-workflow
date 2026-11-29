@@ -102,9 +102,12 @@ private[smworkflow] object GoalPhaseNativeServiceAssembly {
         case None => for {
           invocation <- GoalPhaseSourceHistoryAutomatic.invocationForCallC(core, identity.get)
           observation <- GoalPhaseSourceHistoryAutomatic.inputForCallC(Action.this.request, core)
+          releasedReview <- NativeWorkflowOperationInput.optionalTextC(Action.this.request, "releaseUnstartedReview")
+          _ <- if (observation.isEmpty || releasedReview.isEmpty) Consequence.unit
+            else F.invalid("An unstarted review release cannot accompany source-history recovery")
           current = d.copy(sourceHistoryInvocation = Some(invocation), sourceHistoryObservation = observation)
           currentport <- GoalPhaseNativeWorkContinuation.bindC(current, definition, acknowledgement)
-          result <- currentport.advanceC(identity.get, core)
+          result <- currentport.advanceC(identity.get, core, releasedReview)
         } yield NativeWorkflowOperationOutput.response(result)
       }
     }
