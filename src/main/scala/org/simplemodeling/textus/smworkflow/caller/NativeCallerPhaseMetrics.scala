@@ -10,7 +10,7 @@ import M.given
   * acquires usage, invokes a provider, reads a file, advances a Workflow or
   * certifies Phase-wide coverage from a final invocation.
   * @since   Oct. 29, 2026
-  * @version Nov. 27, 2026
+  * @version Nov. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 object NativeCallerPhaseMetrics {
@@ -296,7 +296,8 @@ object NativeCallerPhaseMetrics {
           deterministicRepairs = original.deterministicRepairs, operationalTime = Some(time),
           operations = original.operations, selectionCounts = original.selectionCounts.map(rows =>
             M.withRouteRows(M.withCallRows(rows, combinedCalls), routes)),
-          routeObservations = Option.when(routes.nonEmpty)(routes))
+          routeObservations = Option.when(routes.nonEmpty)(routes),
+          workOpportunities = original.workOpportunities)
       completion.copy(metrics = Some(M.record(observed)))
     }.getOrElse(completion)
   }

@@ -1,6 +1,6 @@
 /**
  * @since   Oct. 27, 2026
- * @version Nov. 27, 2026
+ * @version Nov. 29, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -213,8 +213,13 @@ private[smworkflow] object DelegateTaskDeliveryService {
               else if (current.lifecycle == Lifecycle.Active) N.saveC(h, storage, current, payload.copy(state = integrated), selected)
               else N.invalid("Completed delivery cannot accept a new observation")
             retained <- N.loadPayloadC(storage, session, saved.revision.value, selected)
-            projected = N.view(saved, retained.state,
+            base = N.view(saved, retained.state,
               if (DelegateTask.terminal(retained.state.stage) && saved.lifecycle == Lifecycle.Completed) "Terminal" else "Wait", retained.state.message)
+            projected = if (Set("result-received", "adopt", "completion-received")(observation.event) &&
+              retained.state.input.delegation.exists(_.role == "requester")) base.copy(controlSummary = Some(
+              GoalPhaseNativeMetadata.record(Json.obj("metricsCheckpoint" -> Json.obj(
+                "identity" -> Json.fromString("delegate-metrics:" + session + ":standalone-state:" + saved.revision.value),
+                "revision" -> Json.fromString("1")))))) else base
             response = controlled.fold(projected)(queue => projected.copy(
               message = "Assigned development chat retained " + observation.event + "; current request is " +
                 queue.entries.find(_.session == session).get.status,

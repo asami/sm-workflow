@@ -16,7 +16,7 @@ import org.simplemodeling.textus.smworkflow.value as V
   * outcome. No extra store read, result verifier or transport envelope.
   * @since   Oct. 12, 2026
   *  version Oct. 29, 2026
-  * @version Nov. 28, 2026
+  * @version Nov. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object NativeWorkflowOperationOutput {
@@ -90,7 +90,7 @@ private[smworkflow] object NativeWorkflowOperationOutput {
       else value.purpose
   } yield V.GoalPhaseAdvanceResult(work.handle.instanceIdentity.value, "Request", purpose,
       Some(GoalPhaseNativeRun.completionOperation.operation), Some(work.handle.instanceIdentity.value), Some("GoalPhaseWorkResult"),
-      None, None, Some(goalWork(value, reviewContext)), None, None, None, None, None, None, Some(issuedContext), None, None, progress, None, None, None, None, Vector.empty)
+      None, None, Some(goalWork(value, reviewContext)), None, None, None, None, None, None, Some(issuedContext), None, None, progress, None, None, None, None, Vector.empty, None)
 
   def goalHumanC(question: WorkflowInteraction[GoalPhaseOrderedHumanDecision.Input, Nothing], core: ActionCall.Core):
     Consequence[V.GoalPhaseAdvanceResult] = for {
@@ -114,16 +114,23 @@ private[smworkflow] object NativeWorkflowOperationOutput {
         value.developmentReconstruction.map(context => GoalPhaseNativeMetadata.record(
           GoalPhaseDevelopmentReconstruction.codec.encode(context))),
         dependencyDelivery = value.dependencyDelivery.map(offer => GoalPhaseNativeMetadata.record(offer.asJson)))),
-      None, None, None, None, None, None, None, None, progress, None, None, None, None, Vector.empty)
+      None, None, None, None, None, None, None, None, progress, None, None, None, None, Vector.empty,
+      invocationMetrics = question.current match {
+        case decision: WorkflowContinuation.Decision[GoalPhaseOrderedHumanDecision.Input] =>
+          Some(GoalPhasePhaseMetrics.invocationWork(question.handle.instanceIdentity.value, "advance",
+            decision.request.continuationId.value, "HumanDecision", value.work.stepIdentity,
+            Some(value.work.selectedPlan.repository), None))
+        case _ => None
+      })
 
   def goalWait(session: String, message: String, condition: String): V.GoalPhaseAdvanceResult =
     V.GoalPhaseAdvanceResult(session, "Wait", message, None, None, None, Some(condition), None,
-      None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, Vector.empty)
+      None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, Vector.empty, None)
 
   def goalChild(session: String, child: V.RepositorySyncAdvanceResult): V.GoalPhaseAdvanceResult =
     V.GoalPhaseAdvanceResult(session, child.kind, child.message, child.submitOperation, child.submitSessionId,
       child.resultType, child.condition, child.outcome, None, None, child.conflict, child.review, child.human, None, None,
-      child.issuedWorkContext, child.repair, None, None, None, None, None, None, Vector.empty)
+      child.issuedWorkContext, child.repair, None, None, None, None, None, None, Vector.empty, None)
 
   def goalComplete(session: String, plan: GoalPhaseOrderedProgression.Plan, base: GoalPhaseOrderedProgression.Snapshot,
     completed: Vector[GoalPhaseOrderedProgression.ClosedStep], candidate: GoalPhaseOrderedProgression.Snapshot,
@@ -132,7 +139,7 @@ private[smworkflow] object NativeWorkflowOperationOutput {
       None, None, None, None, Some("completed"), None, None, None, None, None,
       Some(V.GoalPhaseCompletionResult(_goal_plan(plan), _goal_snapshot(base), completed.map(_goal_closed),
         _goal_snapshot(candidate), Some(repository), V.GoalPhaseSynchronizationResult("succeeded",
-          "Actual RepositorySync convergence and native completion are retained.", None, None), None)), None, None, None, None, None, None, None, None, None, Vector.empty)
+          "Actual RepositorySync convergence and native completion are retained.", None, None), None)), None, None, None, None, None, None, None, None, None, Vector.empty, None)
 
   def goalLocallyComplete(session: String, plan: GoalPhaseOrderedProgression.Plan, base: GoalPhaseOrderedProgression.Snapshot,
     completed: Vector[GoalPhaseOrderedProgression.ClosedStep], candidate: GoalPhaseOrderedProgression.Snapshot,
@@ -143,7 +150,7 @@ private[smworkflow] object NativeWorkflowOperationOutput {
       None, None, None, None, None, Some(V.GoalPhaseCompletionResult(_goal_plan(plan), _goal_snapshot(base),
         completed.map(_goal_closed), _goal_snapshot(candidate), repository,
         V.GoalPhaseSynchronizationResult(synchronization.state, synchronization.reason,
-          synchronization.childSessionId, synchronization.advanceOperation), None)), None, None, None, None, None, None, None, None, None, Vector.empty)
+          synchronization.childSessionId, synchronization.advanceOperation), None)), None, None, None, None, None, None, None, None, None, Vector.empty, None)
 
   def goalRecordingResult(value: GoalPhaseFindingRecording.Result): V.GoalPhaseFindingRecordingResult =
     V.GoalPhaseFindingRecordingResult(value.outcome, value.summary, value.items.map(item =>
@@ -334,7 +341,7 @@ private[smworkflow] object NativeWorkflowOperationOutput {
     val session = completed.identity.value
     submitted.result.value match {
       case value: GoalPhaseNativeWork.Result =>
-        V.GoalPhaseWorkSubmissionResult(session, true, "accepted", "Accepted " + value.outcome + ": " + value.summary, journalRecording)
+        V.GoalPhaseWorkSubmissionResult(session, true, "accepted", "Accepted " + value.outcome + ": " + value.summary, journalRecording, None)
       case value: GoalPhaseOrderedHumanDecision.Answer =>
         V.GoalPhaseOrderedDecisionSubmissionResult(session, true, "accepted", "Accepted Human " + value.choice + ": " + value.rationale)
       case value: GoalPhaseFindingRecording.Result =>

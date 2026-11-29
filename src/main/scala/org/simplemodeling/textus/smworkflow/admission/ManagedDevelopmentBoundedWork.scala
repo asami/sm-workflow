@@ -18,7 +18,7 @@ import StandaloneFixExecution as S
 /** Composition over existing native WorkOrders, bounded checkpoints and local
   * artifact operations. This owns no queue, semantic executor or repair loop.
   * @since   Nov. 12, 2026
-  * @version Nov. 27, 2026
+  * @version Nov. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object ManagedDevelopmentBoundedWork {
@@ -28,6 +28,114 @@ private[smworkflow] object ManagedDevelopmentBoundedWork {
   val bindLocalResult = "bind-local-result"
 
   final case class Captured(capture: ManagedCapture, route: Option[D.Route])
+
+  /** Resolve only explicitly named requester checkpoints. A locator is never
+    * itself authority; failed or unavailable observations remain unknown. */
+  private[admission] def retainedMetricEffects(d: F.Declaration, work: A.Request,
+    original: ContextReference, participant: String, references: Vector[ContextReference],
+    core: ActionCall.Core): Vector[GoalPhasePhaseMetrics.ChildEffect] = {
+    val prefix = "delegate-metrics:"
+    val marker = ":standalone-state:"
+    val candidates = Option(references).getOrElse(Vector.empty).filter(r => r != null &&
+      r.identity != null && r.identity.startsWith(prefix)).distinct
+    if (candidates.size > 8 || work == null || original == null || participant == null) Vector.empty
+    else {
+      val h = BoundedWorkRuntime.host(d)
+      def collect(reference: ContextReference): Consequence[Vector[GoalPhasePhaseMetrics.ChildEffect]] = for {
+        _ <- if (reference.revision == "1") Consequence.unit else invalid("metric locator version differs")
+        body = reference.identity.stripPrefix(prefix)
+        position = body.lastIndexOf(marker)
+        session <- Option.when(position > 0)(body.take(position)).filter(s => s.trim == s && !s.exists(_.isControl))
+          .map(Consequence.success).getOrElse(invalid("metric requester Session is malformed"))
+        revisiontext = body.drop(position + marker.length)
+        revision <- revisiontext.toLongOption.filter(n => n > 0 && n.toString == revisiontext)
+          .map(Consequence.success).getOrElse(invalid("metric requester revision is malformed"))
+        definition <- DelegateTaskRuntimeCatalog.loadC()
+        storage <- DelegateTaskNativeRun.storageC(h, definition, core)
+        instances <- storage.bindInstancesC()(using core.executionContext)
+        current <- instances.loadC(InstanceIdentity(session))(using core.executionContext)
+          .flatMap(_.filter(x => x.definition == definition && x.revision.value >= revision)
+            .map(Consequence.success).getOrElse(invalid("metric requester checkpoint is unavailable")))
+        expected <- GoalPhaseNativeHistory.prefixC(current, InstanceRevision(revision))
+        owner <- storage.bindMechanicalC(DelegateTaskNativeRun.advanceOperation, DelegateTaskNativeRun.stateCodec)
+        checkpoint <- owner.loadRetainedC(WorkflowMechanicalTransition.Reference(session + marker + revision, "1"))(using core.executionContext)
+          .flatMap(_.map(Consequence.success).getOrElse(invalid("metric requester checkpoint is missing")))
+        _ <- if (checkpoint.receipt.next == expected && expected.suspension.isEmpty) Consequence.unit
+          else invalid("metric checkpoint crosses requester history")
+        payload = checkpoint.receipt.payload.value
+        state = payload.state
+        contract <- state.input.delegation.filter(c => DelegateTask.valid(c) && c.role == "requester")
+          .map(Consequence.success).getOrElse(invalid("metric checkpoint is not a requester"))
+        _ <- GoalPhaseParticipantAdmission.admitC(state.participant, core.executionContext)
+        _ <- if (state.participant == participant && state.input.sourceReferences.contains(original) &&
+          work.stepIdentity.nonEmpty && work.instanceIdentity.nonEmpty) Consequence.unit
+          else invalid("metric checkpoint crosses participant or original Work")
+        context <- work.decisionContext.map(Consequence.success).getOrElse(invalid("metric Work has no delivery decision"))
+        route <- context.deliveryRoute.map(Consequence.success)
+          .getOrElse(invalid("metric Work has no selected delivery route"))
+        proposal <- context.inventoryContinuation.map(_.proposal).orElse(context.requestingResult.dependencyProposal)
+          .map(Consequence.success).getOrElse(invalid("metric Work has no approved dependency purpose"))
+        policy <- h.managedDevelopment.map(Consequence.success).getOrElse(invalid("metric edge is not registered"))
+        _ <- if (policy.definition.edges.contains(route.edge) && policy.dependencyWorkEdge.contains(route.edge.identity) &&
+          D.routeValid(route, context.choice, proposal) && context.decisionReference.exists(contract.authorizationReferences.contains) &&
+          state.input.ownedPaths.forall(proposal.paths.contains) && contract.providerPhase.isEmpty &&
+          contract.synchronization.isEmpty && !contract.permittedOperations.contains("repository-sync") &&
+          route.edge.consumer.repository == work.selectedPlan.repository &&
+          state.input.repositoryIdentity == route.edge.provider.repository && contract.componentIdentity == route.edge.provider.identity &&
+          contract.destinationIdentity == route.destinationIdentity && payload.dependencyDelivery.contains(route.binding)) Consequence.unit
+          else invalid("metric checkpoint crosses its selected provider or route")
+        delivery <- state.delivery.map(Consequence.success).getOrElse(invalid("metric checkpoint has no delivery"))
+        producer = if (delivery.returned.nonEmpty && scopedLocalRequester(h, state))
+          receivedC(storage, definition, state, core).toOption else None
+        capture = delivery.managedContinuation.orElse(payload.managedDependency).orElse(producer.flatMap(_.managedDependency))
+        _ <- if (capture.exists(c => c.componentInstance == core.component.get.core.instanceId.canonicalKey &&
+          c.participant == participant && c.session == work.instanceIdentity && c.plan == ContextReference(work.selectedPlan.identity, work.selectedPlan.revision) &&
+          work.stepIdentity.contains(c.step) && c.generation == work.generation && c.work == original && c.edge == route.edge) ||
+          (capture.isEmpty && route.mode == D.assignedChat && payload.dependencyDelivery.contains(route.binding))) Consequence.unit
+          else invalid("metric capture crosses original Work")
+        received = delivery.observations.find(_.event == "result-received")
+        chat = delivery.observations.find(_.event == "completion-received")
+        adoption = delivery.observations.find(_.event == "adopt")
+        verifiedreturn = received.flatMap { observation => for {
+          destination <- delivery.destinationSessionId
+          if observation.destinationSessionId.contains(destination)
+          raw <- delivery.returned.filter(observation.result.contains)
+          returned <- (if (scopedLocalRequester(h, state)) producer.map(_.state)
+            else DelegateTask.returnedC(state.input, raw, s => DelegateTaskDeliveryService.hydrateReturnedC(core, destination, s)).toOption)
+          if returned.delivery.flatMap(_.destinationSessionId).contains(destination)
+        } yield destination -> returned }
+        requester = route.edge.consumer.repository
+        provider = route.edge.provider.repository
+        receipteffects = received.orElse(chat).toVector.map(o => GoalPhasePhaseMetrics.ChildEffect(
+          "requester", session, o.sourceReference.identity + "@" + o.sourceReference.revision, requester, "requester-receipt"))
+        adoptioneffects = adoption.toVector.filter(_ => verifiedreturn.nonEmpty).map(o => GoalPhasePhaseMetrics.ChildEffect(
+          "requester", session, o.sourceReference.identity + "@" + o.sourceReference.revision, requester, "requester-adoption"))
+        returneffects = verifiedreturn.toVector.flatMap { case (destination, returned) =>
+          _returned_metric_effects(destination, provider, returned)
+        }
+      } yield receipteffects ++ adoptioneffects ++ returneffects
+      candidates.flatMap(r => collect(r).toOption.toVector.flatten).distinct
+    }
+  }
+
+  private def _returned_metric_effects(session: String, repository: String,
+    state: S.State): Vector[GoalPhasePhaseMetrics.ChildEffect] = {
+    def effect_(identity: String, kind: String) =
+      GoalPhasePhaseMetrics.ChildEffect("destination", session, identity, repository, kind)
+    val semantic = state.semanticReference.toVector.map(ref =>
+      effect_(ref.identity + "@" + ref.revision, "dependency-implementation-or-repair"))
+    val review = if (state.priorReview.exists(_.outcome == "accept")) state.reviewReference.toVector.map(ref =>
+      effect_(ref.identity + "@" + ref.revision, "dependency-independent-review")) else Vector.empty
+    val commit = state.commit.toVector.map(c => effect_(c.identity, "dependency-commit"))
+    val checks = state.receipts.filter(_.sbt.exists(f => f.outcome == WorkflowSbtValidation.Outcome.Succeeded ||
+      f.outcome == WorkflowSbtValidation.Outcome.AdmissionEmpty)).map(r =>
+      effect_(state.commit.map(_.identity).getOrElse("return") + ":" + r.identity, "dependency-validation"))
+    val publication = state.delivery.toVector.flatMap { delivery =>
+      delivery.publication.filter(_.status == "published").map(_ => effect_("ordinary-publication", "dependency-publication"))
+        .orElse(delivery.managedPublication.map(p => effect_(p.identity, "dependency-publication")))
+    }
+    Vector(effect_("return", "destination-return")) ++ semantic ++ review ++ commit ++ checks ++ publication
+  }
 
   def edgeC(policy: ManagedDevelopmentRuntime.Policy): Consequence[Edge] = for {
     _ <- validateC(policy.definition)

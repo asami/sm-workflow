@@ -53,7 +53,7 @@ import RepositorySyncManagedGitObservation as G
   *  version Oct. 28, 2026
   *  version Oct. 31, 2026
   *  version Oct. 29, 2026
-  * @version Nov. 28, 2026
+  * @version Nov. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeWorkContinuation {
@@ -440,7 +440,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       initial <- _initial_cursor_c(source)
       located <- _walk_c(source, initial, None, None, None, core, historyonly = true)
       result <- located match {
-        case Work(prepared) => _work_output_c(prepared, core)
+        case Work(prepared) => _work_output_c(prepared, core).map(_.copy(invocationMetrics = None))
         case Human(human, findings, cursor) =>
           _try_prefix_reconstruction_c(source, cursor.copy(from = source.current), input, core, Some(human)).flatMap {
             case Some(result) => Consequence.success(result)
@@ -858,7 +858,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       result <- if (!permitted) F.waitC(retained.current, "Assigned development chat waiting",
         "Another admitted request owns the active FIFO place; original Phase, work, history and repair counts are retained")
       else _advance_permitted_c(identity, retained, core)
-    } yield result
+    } yield result.copy(invocationMetrics = result.invocationMetrics.orElse(Some(Metrics.unknownInvocation(identity, "advance"))))
 
     private def _advance_permitted_c(identity: String, retained: F.Session, core: ActionCall.Core):
       Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = for {
@@ -2815,6 +2815,11 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                       Some(next.revision.value.toString), input.developmentOccurredAt))
                   resumed = cursor.copy(from = next, controller = state, documents = documents, deferredHuman = deferred,
                     operations = cursor.operations.copy(approvals = cursor.operations.approvals ++ approval),
+                    metricRequests = cursor.metricRequests :+ Comparison.NativeWork(input.work.stepIdentity,
+                      "HumanDecision", None, Some(answer.continuationId.value), Some("completed"),
+                      Some(Metrics.RouteFact(next.identity.value, answer.continuationId.value, "decision",
+                        next.revision.value, answer.resultReference.identity, "HumanDecision", "human",
+                        "selected", choice, input.work.stepIdentity)), semantic = false),
                     adoptedDeferral = adopteddeferral,
                     repairWindow = window,
                     developmentReconstructionAnswer = if (input.developmentReconstruction.nonEmpty)
@@ -2928,7 +2933,10 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                       metricRequests = cursor.metricRequests :+ GoalPhaseWorkComparison.NativeWork(
                         prepared.input.stepIdentity, prepared.input.kind, prepared.input.operatingProfile,
                         Some(value.completion.result.continuationId.value), Some(value.completion.result.result.value.outcome),
-                        value.completion.result.result.value.callerRouteObservation),
+                        value.completion.result.result.value.callerRouteObservation,
+                        ManagedDevelopmentBoundedWork.retainedMetricEffects(d, prepared.input,
+                          ContextReference(value.completion.result.continuationId.value, value.completion.result.expectedRevision.value),
+                          source.participantIdentity, value.completion.result.evidence.references, core)),
                       candidate = if (clear) None else cursor.candidate,
                       validation = if (clear) None else cursor.validation,
                       sourcehistoryfailedrepair = if (prepared.input.kind == "RepairStep" &&
@@ -3951,7 +3959,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
               cursor.controller, acknowledgement, Some(cursor.from), cursor.documentpolicy, N.managementPaths(cursor.findings),
               dependencyChain = Some(cursor.dependencyChain), hostRecovery = Some(permit),
               sourceAlignment = _source_alignment_permit(cursor))
-              .flatMap(_after_validation_c(source, cursor, _, core))
+              .flatMap(raw => _after_validation_c(source, cursor, raw, core).map(_invocation_validation(_, raw)))
       } yield result
       case O.Stage.Validation if cursor.prerequisiteWaitSource.exists(p => !p.complete) =>
         cursor.prerequisiteWaitSource.map(Consequence.success)
@@ -4027,7 +4035,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                     cursor.controller, acknowledgement, Some(cursor.from), cursor.documentpolicy, N.managementPaths(cursor.findings),
                     dependencyChain = Some(cursor.dependencyChain), existingArtifactAdoption = adoption.map(_.adoption).orElse(saved.fact.failure.artifactAdoption),
                     primaryRepairPublication = permit.successor, sourceAlignment = _source_alignment_permit(cursor)))
-                  .flatMap(_after_validation_c(source, cursor, _, core))
+                  .flatMap(raw => _after_validation_c(source, cursor, raw, core).map(_invocation_validation(_, raw)))
             }
           } yield result
         } yield result
@@ -4164,7 +4172,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
               s.direction.target.generation == cursor.controller.generation).flatMap(W.existingArtifactAdoption)),
           confirmedFailureSuccessor = cursor.primaryPublicationDirections.lastOption.filter(_.fact.choice == "AuthorizePrimaryPublicationOnce").map(B.primaryPermit),
           sourceAlignment = _source_alignment_permit(cursor))
-          .flatMap(_after_validation_c(source, cursor, _, core)))
+          .flatMap(raw => _after_validation_c(source, cursor, raw, core).map(_invocation_validation(_, raw))))
           .getOrElse(F.invalid("selected checks have no actual current candidate"))
       case O.Stage.Closing => if (d.closureInstallation.isEmpty)
         _wait_cursor_c(cursor, "Selected checks and review are retained; Step closure remains unavailable.")
@@ -4430,7 +4438,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       fallback: org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult,
       core: ActionCall.Core): Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] =
       F.sessionC(source.current.identity.value, d, definition, core).flatMap { current =>
-        if (current.current.revision.value > cursor.from.revision.value) _advance_session_c(current, core).map { result =>
+        val advanced = if (current.current.revision.value > cursor.from.revision.value) _advance_session_c(current, core).map { result =>
           fallback.validation.filter(v => v.evidenceRecording.nonEmpty || v.assessment.nonEmpty).fold(result) { original =>
             result.validation match {
               case Some(projected) if projected.sourceRevision == original.sourceRevision && projected.scopeIdentity == original.scopeIdentity =>
@@ -4442,7 +4450,30 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           }
         }
         else Consequence.success(NativeWorkflowOperationOutput.withFindingRecording(fallback, cursor.findings))
+        advanced.map { result =>
+          _project_validation_delta(source, current, result, fallback)
+        }
       }
+
+    private def _project_validation_delta(source: F.Session, current: F.Session,
+      result: org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult,
+      validationOutput: org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult):
+      org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult = {
+      val original = source.current
+      val latest = current.current
+      validationOutput.validation.fold(result) { validation =>
+        result.copy(invocationMetrics = Metrics.withInvocationValidationDelta(result.sessionId,
+          result.invocationMetrics, validation, latest.identity == original.identity,
+          original.revision.value, latest.revision.value, original.history.toVector, latest.history.toVector,
+          entry => entry.revision.value -> entry.causation.value))
+      }
+    }
+
+    private def _invocation_validation(output: org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult,
+      validationOutput: org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult):
+      org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult =
+      validationOutput.validation.fold(output)(validation => output.copy(invocationMetrics = Some(
+        Metrics.withInvocationValidation(output.sessionId, output.invocationMetrics, validation))))
 
     private def _after_validation_c(source: F.Session, cursor: Cursor,
       result: org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult,
@@ -4451,8 +4482,16 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           validation.outcome.contains("failed") && validation.checks.lastOption.exists(check =>
             Set("cancelled", "timed-out", "termination-unconfirmed")(check.termination) &&
               check.exitCode.isEmpty && check.sbt.exists(_.outcome == "incomplete"))))
-        Consequence.success(NativeWorkflowOperationOutput.withFindingRecording(result.copy(repairProgress =
-          Some(GoalPhaseRepairProgress.publicSnapshot(GoalPhaseRepairProgress.snapshot(cursor.controller)))), cursor.findings))
+        {
+          val fallback = NativeWorkflowOperationOutput.withFindingRecording(result.copy(repairProgress =
+            Some(GoalPhaseRepairProgress.publicSnapshot(GoalPhaseRepairProgress.snapshot(cursor.controller)))), cursor.findings)
+          // Metrics are passive: an unavailable read must not change this early control result.
+          val projected = try {
+            F.sessionC(source.current.identity.value, d, definition, core).toOption
+              .map(current => _project_validation_delta(source, current, fallback, result)).getOrElse(fallback)
+          } catch { case NonFatal(_) => fallback }
+          Consequence.success(projected)
+        }
       else for {
         repaired <- if (cursor.controller.stage != O.Stage.Validation || cursor.validation.nonEmpty || result.localPublication.isEmpty)
           Consequence.success(result -> false)
@@ -4515,7 +4554,10 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       _ <- _historical_freshness_c(plan, core)
       output <- NativeWorkflowOperationOutput.goalWorkRequestC(plan.work, core).map { result =>
         val motivation = _step_review_motivation(plan.input.kind, plan.stepReviewReason)
-        if (motivation.isEmpty) result else result.copy(message = result.message + motivation)
+        result.copy(message = result.message + motivation,
+          invocationMetrics = result.issuedWorkContext.map(context => Metrics.invocationWork(result.sessionId,
+            "advance", context.continuationId, plan.input.kind, plan.input.stepIdentity,
+            Some(plan.input.selectedPlan.repository), None)))
       }
     } yield output
 
@@ -4807,6 +4849,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         }
       }
       var admittedTriage = Option.empty[S.Request]
+      var admittedMetricsWork = Option.empty[(S.Request, String)]
       val codec = new WorkflowCompletionServiceOperation.Codec[S.Result] {
         val resultTypeIdentity = S.resultCodec.typeIdentity
         def decodeC(request: ProtocolRequest) = for {
@@ -4837,8 +4880,11 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           mode <- NativeWorkflowIssuedWorkContext.goalModeC(plan.input.kind)
           context <- NativeWorkflowIssuedWorkContext.fromIssuedC(plan.work, mode, S.inputCodec)
           _ <- IncrementalSbtDiagnosisRepair.admitInformationC(d, call, context, plan.input, submitted.result.value.diagnosticRepair)
-        } yield submitted.copy(result = TypedValue(S.resultCodec.typeIdentity,
-          submitted.result.value.copy(dependencyAdmission = admission)))
+        } yield {
+          admittedMetricsWork = Some(plan.input -> source.participantIdentity)
+          submitted.copy(result = TypedValue(S.resultCodec.typeIdentity,
+            submitted.result.value.copy(dependencyAdmission = admission)))
+        }
         def encodeC(resume: ContinuationRuntime.Resume) = F.invalid("result acknowledgement requires native committed completion")
         override def encodeAfterCommitC(resume: ContinuationRuntime.Resume, submitted: ContinuationResult[S.Result],
           completed: Option[InstanceRecord]): Consequence[OperationResponse] =
@@ -4848,7 +4894,20 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                 submitted.result.value, submitted.resultReference)
               case _ => Consequence.success(None)
             }
-          } yield NativeWorkflowOperationOutput.response(NativeWorkflowOperationOutput.accepted(submitted, record, journal)) }
+            accepted = NativeWorkflowOperationOutput.accepted(submitted, record, journal)
+            projected = accepted match {
+              case value: org.simplemodeling.textus.smworkflow.value.GoalPhaseWorkSubmissionResult =>
+                value.copy(invocationMetrics = admittedMetricsWork.map { case (work, participant) =>
+                  val original = ContextReference(submitted.continuationId.value, submitted.expectedRevision.value)
+                  val effects = core.toVector.flatMap(call => ManagedDevelopmentBoundedWork.retainedMetricEffects(
+                    d, work, original, participant, submitted.evidence.references, call))
+                  Metrics.invocationWork(record.identity.value, "submit", submitted.continuationId.value,
+                    work.kind, work.stepIdentity, Some(work.selectedPlan.repository), Some(submitted.result.value.outcome),
+                    submitted.result.value.callerRouteObservation, effects)
+                })
+              case other => other
+            }
+          } yield NativeWorkflowOperationOutput.response(projected) }
             .getOrElse(_uncertain("ordered result has no native committed state"))
       }
       val closing = new WorkflowCompletionServiceOperation.ClosingProgram[S.Result] {

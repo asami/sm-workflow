@@ -142,6 +142,7 @@ def native_field(value, name):
         "completionEvidence": "completion_evidence",
         "retainedWork": "retained_work",
         "retainedImport": "retained_import",
+        "invocationMetrics": "invocation_metrics",
     }[name]
     require(name not in value or wire_name not in value or value[name] == value[wire_name],
             "contradictory native field aliases: " + name)
@@ -771,6 +772,9 @@ def display_response(response, context, presentation="summary"):
         reference = native_field(response, field)
         if reference is not None:
             summary[field] = reference
+    invocation_metrics = native_field(response, "invocationMetrics")
+    if isinstance(invocation_metrics, dict):
+        summary["invocationMetrics"] = invocation_metrics
     state = response.get("state")
     if isinstance(state, dict):
         summary["state"] = {name: display_value(state[name]) for name in
@@ -883,9 +887,13 @@ def phase_completion_markdown(response, context):
         sections.append(table("Retained edits", ["Tool", "Count", "Coverage", "Reason"],
             [[field(t, name) for name in ("tool", "count", "coverage", "reason")]
              for t in rows(field(repairs, "tools")) if isinstance(t, dict)]))
-    counts = field(metrics, "selectionCounts")
-    if isinstance(counts, list):
-        sections.append(table("Selection and outcomes", ["Scope", "Unit", "Total", "Selected", "Excluded",
+    for title, counts in (
+        ("Selection and outcomes", field(metrics, "selectionCounts")),
+        ("Work opportunities by project and route", field(field(metrics, "workOpportunities"), "rows")),
+    ):
+        if not isinstance(counts, list):
+            continue
+        sections.append(table(title, ["Scope", "Unit", "Total", "Selected", "Excluded",
                             "Started", "Completed", "Failed", "Skipped", "Unknown", "Coverage", "Reason"],
             [[field(row, name) for name in ("identity", "unit", "total", "selected", "excluded", "started",
                                              "completed", "failed", "skipped", "unknown", "coverage", "reason")]

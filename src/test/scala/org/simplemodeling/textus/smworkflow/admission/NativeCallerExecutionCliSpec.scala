@@ -13,7 +13,7 @@ import NativeWorkflowCliFixture as F
   * Executor outcomes remain specification data, not installed provider evidence.
   * @since   Oct. 16, 2026
   *  version Oct. 25, 2026
-  * @version Nov. 28, 2026
+  * @version Nov. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -56,6 +56,8 @@ final class NativeCallerExecutionCliSpec extends AnyWordSpec with Matchers with 
       Then("the Request is correlated to the retained canonical task and its actual issued requirement has standard wire names")
       request.kind shouldBe "Request"
       request.sessionId shouldBe scenario.retrieve(task)
+      request.invocationMetrics.get.getString("operation") shouldBe Some("advance")
+      request.invocationMetrics.get.getString("phaseSession") shouldBe Some(started.sessionId)
       wire.hcursor.downField("issued_work_context").succeeded shouldBe true
       request.issuedWorkContext.get.executionRequirement.getString("reasoning_class") shouldBe Some("CodingProgrammingStandard")
       scenario.plan.steps.head.workClassification.get.review.kind shouldBe GoalPhaseWorkClassification.Kind.REVIEW
@@ -88,6 +90,8 @@ final class NativeCallerExecutionCliSpec extends AnyWordSpec with Matchers with 
       acknowledgement.outcome shouldBe "accepted"
       acknowledgement.message.trim should not be empty
       acknowledgement.sessionId shouldBe started.sessionId
+      acknowledgement.invocationMetrics.get.getString("operation") shouldBe Some("submit")
+      acknowledgement.invocationMetrics.get.getString("phaseSession") shouldBe Some(started.sessionId)
       _operations(scenario) shouldBe Vector("startGoalPhase", "advanceGoalPhase", "prepareExecution", "recordExecution", "submitGoalPhaseWorkResult")
       scenario.invocations.map(_.pid).distinct.size shouldBe scenario.invocations.size
       scenario.invocations.foreach(_.argv should contain("org.goldenport.cncf.CncfMain"))

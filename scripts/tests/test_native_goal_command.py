@@ -40,6 +40,18 @@ SPEC.loader.exec_module(CALLER)
 class NativeGoalCommandSpecification(unittest.TestCase):
     """Each leaf binds adjacent Given/When/Then to a frozen example and rule."""
 
+    def test_compact_presentation_preserves_invocation_rows(self):
+        metrics = {"phaseSession": "s", "operation": "advance", "coverage": "partial",
+                   "counts": [{"identity": "work:ReviewStep", "selected": 1, "completed": None}]}
+        response = {"kind": "Request", "session_id": "s", "invocation_metrics": metrics,
+                    "retained_work": {"read_operation": "read"}}
+        with patch.object(CALLER, "display_observation") as display:
+            CALLER.display_response(response, {"outerSessionId": "s", "responseReference": "/tmp/response.json"}, "summary")
+            self.assertEqual(metrics, display.call_args.args[0]["invocationMetrics"])
+        with patch.object(CALLER, "display_observation") as display:
+            CALLER.display_response(response, {"outerSessionId": "s", "responseReference": "/tmp/response.json"}, "detail")
+            self.assertEqual(response, display.call_args.args[0])
+
     def test_phase_terminal_metrics_presentation_uses_the_same_counts(self):
         context = {"operation": "org.example.GoalPhaseService.advanceGoalPhase",
                    "outerSessionId": "s", "targetSessionId": "s"}
@@ -128,12 +140,17 @@ class NativeGoalCommandSpecification(unittest.TestCase):
                "selected": 2, "excluded": 3, "started": None, "completed": None,
                "failed": None, "skipped": None, "unknown": None, "coverage": "partial",
                "reason": "same-pass subtotal"}
+        work = {"identity": "child:project:dependency:destination-return", "unit": "retained-effect",
+                "total": 1, "completed": 1, "coverage": "partial"}
         response = {"kind": "Terminal", "outcome": "completed", "session_id": "s",
-                    "completion": {"metrics": {"phase_session": "s", "selection_counts": [row]}}}
+                    "completion": {"metrics": {"phase_session": "s", "selection_counts": [row],
+                                               "work_opportunities": {"rows": [work]}}}}
         markdown = CALLER.phase_completion_markdown(response, context)
         self.assertIn("Selection and outcomes", markdown)
         self.assertIn("| validation:admission:cases | case | 5 | 2 | 3 |", markdown)
         self.assertIn("same-pass subtotal", markdown)
+        self.assertIn("Work opportunities by project and route", markdown)
+        self.assertIn("| child:project:dependency:destination-return | retained-effect | 1 |", markdown)
 
     def test_completion_renders_all_selection_rows_with_zero_and_unknown(self):
         session = "phase-fixture"

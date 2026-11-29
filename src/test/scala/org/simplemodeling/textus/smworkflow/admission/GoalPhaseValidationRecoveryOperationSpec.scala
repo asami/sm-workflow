@@ -34,7 +34,7 @@ import SplitPhaseExplicitPartitionFixture.take
   * @since   Oct. 20, 2026
   *  version Oct. 22, 2026
   *  version Oct. 25, 2026
-  * @version Nov. 28, 2026
+  * @version Nov. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 private[admission] trait GoalPhaseValidationRecoveryOperationFixture extends ThreeWorkflowManagedRepositoryFixture {
@@ -495,6 +495,7 @@ final class GoalPhaseValidationRecoveryOperationSpec extends AnyWordSpec with Gi
         |  IO.write(root.getParentFile / "cancel-ready.txt", "ready")
         |  Thread.sleep(60000L)
         |  Seq(generated)""".stripMargin))
+      var continueOnReopenedSession: Option[() => Unit] = None
       withRecoveryEpisode(root, initialize = true, sequential = true) { episode =>
         val identity = episode.start().sessionId
         val work = episode.advance(identity)
@@ -530,8 +531,35 @@ final class GoalPhaseValidationRecoveryOperationSpec extends AnyWordSpec with Gi
         current.history.take(before.history.size) shouldBe before.history
         workBase(current) shouldBe workBase(before)
         val source = current.history.find(_.currentProgression.contains(ProgressionReference("phase.Validation"))).get.revision.value.toString
+        val intent = episode.retained(identity, source, "check-intent-0").get
         val result = episode.retained(identity, source, "check-result-0").get
         val validation = episode.retained(identity, source, "validation").get
+        val newHistory = current.history.drop(before.history.size)
+        newHistory.filter(_.causation.value == "ordered-validation:check-intent-0").map(_.revision.value) shouldBe
+          Vector(intent.record.revision.value)
+        newHistory.filter(_.causation.value == "ordered-validation:check-result-0").map(_.revision.value) shouldBe
+          Vector(result.record.revision.value)
+        val metrics = io.circe.parser.parse(waiting.invocationMetrics.get.toJsonStringC.toOption.get).toOption.get.hcursor
+        val attempts = metrics.get[Vector[Json]]("validationAttempts").toOption.get
+        attempts.size shouldBe 1
+        val attempt = attempts.head.hcursor
+        attempt.get[String]("identity").toOption shouldBe Some(identity + ":validation-intent:" + intent.record.revision.value)
+        attempt.get[String]("check").toOption shouldBe Some("compile")
+        attempt.get[Int]("attempt").toOption shouldBe Some(0)
+        attempt.get[Long]("intentRevision").toOption shouldBe Some(intent.record.revision.value)
+        attempt.get[Long]("resultRevision").toOption shouldBe Some(result.record.revision.value)
+        attempt.get[Boolean]("processStarted").toOption shouldBe Some(true)
+        attempt.get[String]("outcome").toOption shouldBe Some("incomplete")
+        val rows = metrics.get[Vector[Json]]("counts").toOption.get.filter(
+          _.hcursor.get[String]("identity").toOption.contains("validation:invocation-attempt:compile"))
+        rows.size shouldBe 1
+        val count = rows.head.hcursor
+        count.get[Int]("selected").toOption shouldBe Some(1)
+        count.get[Int]("started").toOption shouldBe Some(1)
+        count.get[Int]("completed").toOption shouldBe Some(0)
+        count.get[Int]("failed").toOption shouldBe Some(0)
+        count.get[Int]("skipped").toOption shouldBe Some(0)
+        count.get[Int]("unknown").toOption shouldBe Some(1)
         val receipt = result.payload.receipts.head
         receipt.identity shouldBe "compile"
         receipt.termination shouldBe "cancelled"
@@ -545,7 +573,39 @@ final class GoalPhaseValidationRecoveryOperationSpec extends AnyWordSpec with Gi
         N.repairable(validation.payload) shouldBe false
         episode.retained(identity, source, "check-intent-1") shouldBe None
         compileExecutions(root).size shouldBe 1
+        continueOnReopenedSession = Some(() => withRecoveryEpisode(root, sequential = true) { reopened =>
+          val beforeLaterAdvance = reopened.current(identity)
+          beforeLaterAdvance.history shouldBe current.history
+          beforeLaterAdvance.history.exists(_.revision.value == intent.record.revision.value) shouldBe true
+          beforeLaterAdvance.history.exists(_.revision.value == result.record.revision.value) shouldBe true
+          When("the same persisted Session receives a later ordinary Advance with a fresh process driver")
+          val later = reopened.advance(identity)
+          val afterLaterAdvance = reopened.current(identity)
+          Then("the earlier attempt is absent from invocation metrics and its history and counts remain retained")
+          later.sessionId shouldBe identity
+          val laterMetrics = io.circe.parser.parse(later.invocationMetrics.get.toJsonStringC.toOption.get).toOption.get.hcursor
+          laterMetrics.get[Option[Vector[Json]]]("validationAttempts").toOption.get.getOrElse(Vector.empty) shouldBe empty
+          laterMetrics.get[Vector[Json]]("counts").toOption.get.filter(
+            _.hcursor.get[String]("identity").toOption.exists(_.startsWith("validation:invocation-attempt:"))) shouldBe empty
+          afterLaterAdvance.history.take(current.history.size) shouldBe current.history
+          afterLaterAdvance.history.drop(current.history.size).count(
+            _.causation.value.startsWith("ordered-validation:check-intent-")) shouldBe 0
+          afterLaterAdvance.history.drop(current.history.size).count(
+            _.causation.value.startsWith("ordered-validation:check-result-")) shouldBe 0
+          later.repairProgress shouldBe waiting.repairProgress
+          Vector("check-intent-0" -> intent, "check-result-0" -> result, "validation" -> validation).foreach {
+            (key, original) =>
+              val saved = reopened.retained(identity, source, key).get
+              saved.payload shouldBe original.payload
+              saved.record.identity shouldBe original.record.identity
+              saved.record.revision shouldBe original.record.revision
+              saved.record.history shouldBe original.record.history
+          }
+          reopened.retained(identity, source, "check-intent-1") shouldBe None
+          compileExecutions(root).size shouldBe 1
+        })
       }
+      continueOnReopenedSession.get.apply()
     }
 
     "retain cancelled timed-out and unconfirmed Compile captures at Decision without repair or another selected check" in {

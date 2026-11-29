@@ -6,7 +6,7 @@ import java.time.{Duration, Instant}
 /** Observational comparable cohorts, using retained records only. Unknown time,
   * usage and first-pass history remain unknown, never zero or a success claim.
   * @since   Nov.  2, 2026
-  * @version Nov. 27, 2026
+  * @version Nov. 29, 2026
   */
 private[smworkflow] object GoalPhaseWorkComparison {
   final case class Cohort(identity: String, unit: String, workClass: String, windowStart: Option[String],
@@ -28,7 +28,9 @@ private[smworkflow] object GoalPhaseWorkComparison {
   }
   final case class NativeWork(stepIdentity: Option[String], kind: String, profile: Option[GoalPhaseOperatingProfiles.Capture],
     continuationIdentity: Option[String] = None, outcome: Option[String] = None,
-    callerRouteObservation: Option[GoalPhasePhaseMetrics.RouteFact] = None)
+    callerRouteObservation: Option[GoalPhasePhaseMetrics.RouteFact] = None,
+    childEffects: Vector[GoalPhasePhaseMetrics.ChildEffect] = Vector.empty,
+    semantic: Boolean = true)
 
   final case class RepairEpisode(identity: String, scope: String, failedStage: String, failedCheck: String,
     attempts: Vector[String] = Vector.empty, applications: Vector[String] = Vector.empty,
@@ -156,7 +158,7 @@ private[smworkflow] object GoalPhaseWorkComparison {
   }
   def native(plan: GoalPhaseOrderedProgression.Plan, completed: Vector[GoalPhaseOrderedProgression.ClosedStep],
     requests: Vector[NativeWork], retained: Option[GoalPhaseRetainedObservations.Retained] = None): Vector[Work] = plan.steps.map { step =>
-    val records = requests.filter(_.stepIdentity.contains(step.identity))
+    val records = requests.filter(r => r.semantic && r.stepIdentity.contains(step.identity))
     val profiles = records.flatMap(_.profile).map(p => p.selection.identity + "@" + p.selection.revision +
       p.mappingRevision.map("/" + _).getOrElse("")).distinct
     val repaired = records.exists(_.kind == "RepairStep")

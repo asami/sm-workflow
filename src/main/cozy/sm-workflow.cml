@@ -477,6 +477,7 @@ OperationResult
 | retainedWork | WorkflowRetainedWorkReference | ? |
 | controlSummary | record | ? |
 | retainedMaterials | WorkflowRetainedFieldReference | * |
+| invocationMetrics | org.goldenport.record.Record | ? |
 
 ## GoalPhaseClosureRecoveryDescriptionInput
 
@@ -2726,6 +2727,7 @@ OperationResult
 | outcome | string | 1 |
 | message | string | 1 |
 | journalRecording | JournalRecordingState | ? |
+| invocationMetrics | org.goldenport.record.Record | ? |
 
 ## GoalPhaseFindingObservationSource
 
