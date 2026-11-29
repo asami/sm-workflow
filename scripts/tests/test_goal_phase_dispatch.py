@@ -4,6 +4,7 @@
 # ///
 """Deterministic adapter contracts; tool returns below are specification-owned."""
 import copy
+import concurrent.futures
 import importlib.util
 import json
 import os
@@ -78,6 +79,90 @@ class DispatchSpec(unittest.TestCase):
 
     def prepare(self, facts=None):
         return A.prepare(self.request, self.mapping, self.facts if facts is None else facts, ROOT, ROOT)
+
+    def test_subscription_capabilities_preserve_real_facts_without_discovery(self):
+        exchange = {'schema': 'codex.caller-tool-exchange.v1', 'directReply': {'actual': True}}
+        facts = [{'model': 'gpt-6.1-sol', 'effort': 'medium', 'availability': 'available', 'source': 'actual-tool'}]
+        attached = A.attach_subscription_capabilities(exchange, facts)
+        self.assertEqual(attached['capabilityObservations'], facts)
+        self.assertNotIn('capabilityObservations', exchange)
+        with self.assertRaises(ValueError):
+            A.attach_subscription_capabilities(attached, facts)
+        with self.assertRaises(ValueError):
+            A.attach_subscription_capabilities(exchange, [dict(facts[0], availability='assumed')])
+
+    def test_subscription_claim_consumption_is_exclusive_and_reopen_safe(self):
+        ack = {'schemaVersion': 'sm-workflow.strategic-claim-ack.v1', 'status': 'claimed',
+               'sessionId': 'session', 'strategyReference': 'sm-workflow-strategy-attempt:ref',
+               'attemptIdentity': 'work:strategic-design:44', 'sourceRevision': '40',
+               'pendingRevision': '41', 'claimRevision': '42', 'callerIdentity': 'caller',
+               'participantIdentity': 'participant', 'designInput': json.dumps({
+                   'schema': 'sm-workflow.subscription-design-input.v1', 'session': 'session',
+                   'attempt': 'work:strategic-design:44', 'context': {}, 'ownedPaths': [], 'mandatoryValidation': []})}
+        pending = {k: ack[k] for k in ('sessionId', 'strategyReference', 'attemptIdentity', 'sourceRevision', 'callerIdentity')}
+        pending.update(currentRevision='42', continuation='work', expectedRevision='44',
+                       model='gpt-6.1-sol', entitlement='codex-subscription')
+        weekly = dict(verified=True, eligible=True, reference='actual-usage', observedAt=100,
+                      resetAt=200, maximumAge=20, utilization=0.2, ceiling=0.8)
+        launch = dict(model='gpt-6.1-sol', task_name='fixture', message=ack['designInput'])
+        with tempfile.TemporaryDirectory() as directory:
+            def attempt():
+                try:
+                    return A.subscription_prepare(ack, pending, weekly, 110, launch, directory)
+                except ValueError:
+                    return None
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                results = list(pool.map(lambda _: attempt(), range(2)))
+            successes = [result for result in results if result is not None]
+            self.assertEqual(len(successes), 1)
+            record = Path(directory) / successes[0]['claimRecord']
+            self.assertEqual(record.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(json.loads(record.read_text())['state'], successes[0]['state'])
+            with self.assertRaisesRegex(ValueError, 'already exists'):
+                A.subscription_prepare(ack, pending, weekly, 110, launch, directory)
+            record.write_text('')
+            with self.assertRaisesRegex(ValueError, 'already exists'):
+                A.subscription_prepare(ack, pending, weekly, 110, launch, directory)
+            record.write_text('{partial')
+            with self.assertRaisesRegex(ValueError, 'already exists'):
+                A.subscription_prepare(ack, pending, weekly, 110, launch, directory)
+
+    def test_subscription_claim_dispatch_preserves_actual_return_and_refuses_reuse(self):
+        ack = {'schemaVersion': 'sm-workflow.strategic-claim-ack.v1', 'status': 'claimed',
+               'sessionId': 'session', 'strategyReference': 'sm-workflow-strategy-attempt:ref',
+               'attemptIdentity': 'work:strategic-design:44', 'sourceRevision': '40',
+               'pendingRevision': '41', 'claimRevision': '42', 'callerIdentity': 'caller',
+               'participantIdentity': 'participant', 'designInput': json.dumps({
+                   'schema': 'sm-workflow.subscription-design-input.v1', 'session': 'session',
+                   'attempt': 'work:strategic-design:44', 'context': {}, 'ownedPaths': [], 'mandatoryValidation': []})}
+        pending = {k: ack[k] for k in ('sessionId', 'strategyReference', 'attemptIdentity', 'sourceRevision', 'callerIdentity')}
+        pending.update(currentRevision='42', continuation='work', expectedRevision='44',
+                       model='gpt-6.1-sol', entitlement='codex-subscription')
+        weekly = dict(verified=True, eligible=True, reference='actual-usage', observedAt=100,
+                      resetAt=200, maximumAge=20, utilization=0.2, ceiling=0.8)
+        launch = dict(model='gpt-6.1-sol', task_name='fixture', message=ack['designInput'])
+        state = A.prepare_subscription_design(ack, pending, weekly, 110, launch, [])
+        with self.assertRaisesRegex(ValueError, 'already consumed'):
+            A.prepare_subscription_design(ack, pending, weekly, 110, launch, state['consumedClaims'])
+        for changed in (dict(pending, currentRevision='43'), dict(pending, sessionId='foreign'),
+                        dict(pending, strategyReference='sm-workflow-strategy-attempt:other')):
+            with self.assertRaises(ValueError):
+                A.prepare_subscription_design(ack, changed, weekly, 110, launch, [])
+        with self.assertRaises(ValueError):
+            A.prepare_subscription_design(ack, pending, weekly, 121, launch, [])
+        with self.assertRaises(ValueError):
+            A.prepare_subscription_design(dict(ack, status='already-claimed'), pending, weekly, 110, launch, [])
+        started = A.subscription_design_launched(state, launch, {'task_name': 'actual-worker'})
+        raw = '{"directive":"unchanged"}\n'
+        receipt = A.subscription_design_receipt(started, 'actual-worker', 'terminal-item', raw)
+        self.assertEqual(receipt['rawObservation']['directiveBytes'], raw)
+        self.assertIsNone(receipt['rawObservation']['observed'])
+        self.assertEqual(receipt['launchIdentity'], 'actual-worker')
+        self.assertEqual(A.subscription_design_receipt(started, 'actual-worker', 'terminal-item', None)['outcome'], 'unknown')
+        with self.assertRaises(ValueError):
+            A.subscription_design_receipt(started, 'other-worker', 'terminal-item', raw)
+        with self.assertRaises(ValueError):
+            A.subscription_design_launched(started, launch, {'task_name': 'second-worker'})
 
     def test_caller_route_observation_keeps_issued_snapshot_separate(self):
         request = copy.deepcopy(self.request)
@@ -682,6 +767,100 @@ class DispatchSpec(unittest.TestCase):
             A.resolve(state, self.facts)
         with self.assertRaises(ValueError):
             A.complete(state, 'other', {'outcome': 'completed'})
+
+    def test_owner_task_specification_binds_exact_executor_and_never_switches_model(self):
+        request = copy.deepcopy(self.request)
+        request.update(result_type='GoalPhaseWorkResult', session_id='fixture-session')
+        request['issued_work_context']['run_id'] = 'fixture-session'
+        request['work'].update(kind='ImplementStep', candidate={'head': 'head', 'tree': 'tree'},
+            step_identity='S1', selected_plan={'steps': [{'identity': 'S1', 'checks': ['compile', 'admission']}]})
+        request['issued_work_context']['execution_requirement'].update(review_required=False,
+            disposition={'placement': 'DELEGATED', 'independence': 'OPTIONAL', 'origin_context_identity': 'parent'})
+        directive = {'identity': 'directive', 'version': '1', 'provenance': 'original-source',
+            'applicability': {'diagnostic': 'diagnostic', 'semanticContext': 'scala', 'projectPolicy': 'policy',
+                              'toolVersion': '3', 'evidence': ['diagnostic']},
+            'reviewViewpoints': ['review'], 'executionInstructions': ['make bounded edit'], 'repairStrategy': 'repair',
+            'decomposition': ['one'], 'requiredContext': ['diagnostic'], 'expectedOutputs': ['result'],
+            'validationConditions': ['compile'], 'requiredCapabilities': ['coding']}
+        spec = {'candidate': {'head': 'head', 'tree': 'tree'}, 'directive': directive, 'origin': 'template',
+                'selectedModel': None, 'entitlement': None, 'uncertainty': [], 'applicabilityEvidence': ['diagnostic'],
+                'mandatoryValidation': ['compile', 'admission'],
+                'executor': {'model': 'gpt-6.1-terra', 'family': 'Terra', 'reference': 'owner-route'}}
+        request['issued_work_context']['context'] = {'taskSpecification': spec}
+        state = A.prepare(request, self.mapping, self.facts, ROOT, ROOT)
+        self.assertEqual(state['resolved']['candidate'], 'small')
+        self.assertEqual(state['attempts'], [])
+        self.assertEqual(state['launch']['model'], 'gpt-6.1-terra')
+        self.assertIn(json.dumps(spec, ensure_ascii=False, sort_keys=True, separators=(',', ':')), state['launch']['message'])
+        self.assertEqual(A.restore(state, request), state)
+        larger = copy.deepcopy(request)
+        larger_spec = larger['issued_work_context']['context']['taskSpecification']
+        larger_spec['directive']['executionInstructions'] = [
+            f'{index}: ' + '修' * 1400 for index in range(32)
+        ]
+        larger_state = A.prepare(larger, self.mapping, self.facts, ROOT, ROOT)
+        self.assertEqual(larger_state['taskSpecification'], larger_spec)
+        self.assertEqual(A.restore(larger_state, larger), larger_state)
+        rejection = {'kind': 'model-effort-unavailable', 'executionStarted': False, 'source': 'fixture'}
+        rejected = A.rejected(state, state['launch'], rejection, self.facts)
+        self.assertEqual(rejected['status'], 'UNAVAILABLE')
+        self.assertEqual([x['candidate'] for x in rejected['attempts']], ['small'])
+        self.assertEqual(A.restore(rejected, request), rejected)
+        unavailable = copy.deepcopy(self.facts)
+        for fact in unavailable:
+            if fact['model'] == 'gpt-6.1-terra' and fact['effort'] == 'medium':
+                fact['availability'] = 'unavailable'
+        self.assertEqual(A.prepare(request, self.mapping, unavailable, ROOT, ROOT)['status'], 'UNAVAILABLE')
+        repair = copy.deepcopy(request)
+        repair['work']['kind'] = 'RepairStep'
+        repair['work'].pop('candidate')
+        repair['work']['check_failure'] = {'validation': {'scope_identity': 'S1',
+            'candidate': {'head': 'head', 'tree': 'tree'}, 'outcome': 'repair-required'}}
+        self.assertEqual(A.prepare(repair, self.mapping, self.facts, ROOT, ROOT)['launch']['model'], 'gpt-6.1-terra')
+        for field in ('scope_identity', 'candidate'):
+            crossed = copy.deepcopy(repair)
+            crossed['work']['check_failure']['validation'][field] = 'other' if field == 'scope_identity' else {'head': 'old', 'tree': 'tree'}
+            with self.assertRaises(ValueError, msg=field):
+                A.prepare(crossed, self.mapping, self.facts, ROOT, ROOT)
+        direct = copy.deepcopy(repair)
+        direct['work']['candidate'] = {'head': 'head', 'tree': 'tree'}
+        direct['work']['check_failure']['validation']['candidate'] = {'head': 'old', 'tree': 'tree'}
+        self.assertEqual(A.prepare(direct, self.mapping, self.facts, ROOT, ROOT)['launch']['model'], 'gpt-6.1-terra')
+        direct['work']['candidate'] = {'head': 'wrong', 'tree': 'tree'}
+        with self.assertRaises(ValueError):
+            A.prepare(direct, self.mapping, self.facts, ROOT, ROOT)
+        sol = copy.deepcopy(request)
+        sol['issued_work_context']['context']['taskSpecification']['executor'] = {
+            'model': 'gpt-6.1-sol', 'family': 'Sol', 'reference': 'owner-sol'}
+        selected = A.prepare(sol, self.mapping, self.facts, ROOT, ROOT)
+        self.assertEqual(selected['resolved']['candidate'], 'sol-medium')
+        self.assertEqual(selected['launch']['model'], 'gpt-6.1-sol')
+        self.assertEqual(selected['attempts'], [])
+        observation = A.caller_route_observation(selected)['state']
+        self.assertEqual(observation['policy']['candidates'], ['sol-medium', 'difficult', 'hardest'])
+        self.assertEqual(observation['resolved']['candidate'], observation['policy']['candidates'][0])
+        self.assertEqual(selected['policy']['candidates'], self.request['work']['operating_profile']['dispatch']['candidates'])
+        excluded = A.caller_route_observation(rejected)['state']
+        self.assertEqual(excluded['policy']['candidates'], ['small'])
+        self.assertEqual([attempt['candidate'] for attempt in excluded['attempts']], ['small'])
+        tampered = copy.deepcopy(state)
+        tampered['taskSpecification']['directive']['provenance'] = 'other'
+        with self.assertRaises(ValueError):
+            A.restore(tampered, request)
+        tampered = copy.deepcopy(state)
+        tampered['launch']['message'] = 'different'
+        with self.assertRaises(ValueError):
+            A.restore(tampered, request)
+        for mutation in ('candidate', 'checks', 'unbound', 'instructions', 'unknown-model'):
+            invalid = copy.deepcopy(request)
+            value = invalid['issued_work_context']['context']['taskSpecification']
+            if mutation == 'candidate': value['candidate']['tree'] = 'other'
+            if mutation == 'checks': value['mandatoryValidation'] = ['admission', 'compile']
+            if mutation == 'unbound': value['executor'] = None
+            if mutation == 'instructions': value['directive']['executionInstructions'] = ['']
+            if mutation == 'unknown-model': value['executor']['model'] = 'gpt-6-terra'
+            with self.assertRaises(ValueError, msg=mutation):
+                A.prepare(invalid, self.mapping, self.facts, ROOT, ROOT)
 
     def test_nonavailability_failures_and_unknown_capability_never_fallback(self):
         state = self.prepare()

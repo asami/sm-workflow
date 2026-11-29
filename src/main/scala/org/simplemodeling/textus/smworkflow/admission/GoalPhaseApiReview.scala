@@ -1,6 +1,6 @@
 /**
  * @since   Nov. 21, 2026
- * @version Nov. 28, 2026
+ * @version Nov. 29, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -202,7 +202,83 @@ private[smworkflow] object GoalPhaseApiReview {
     }
   }
 
-  def operations(port: GoalPhaseNativeWorkContinuation.Port): Vector[spec.OperationDefinition] = Vector(new Operation(port))
+  def operations(port: GoalPhaseNativeWorkContinuation.Port): Vector[spec.OperationDefinition] =
+    Vector(new Operation(port))
+  def strategicObservationOperations(port: GoalPhaseNativeWorkContinuation.Port): Vector[spec.OperationDefinition] =
+    Vector(new StrategicObservationOperation(port), new StrategicClaimOperation(port), new WeeklyUsageOperation(port))
+  private final class WeeklyUsageOperation(port: GoalPhaseNativeWorkContinuation.Port) extends spec.OperationDefinition {
+    val specification = NativeWorkflowDescriptionMetadata.operation(
+      SmWorkflowComponent.GoalPhaseServiceService.RecordGoalPhaseWeeklyUsageOperation)
+    def createOperationRequest(request: Request): Consequence[OperationRequest] =
+      if (request == null || !request.service.contains("GoalPhaseService") || request.operation != "recordGoalPhaseWeeklyUsage")
+        Consequence.stateConflict("Weekly usage requires its exact owning operation")
+      else NativeWorkflowOperationInput.valueC[V.GoalPhaseWeeklyUsageInput](request, "input").flatMap { input =>
+        if (input != null && input.source != null && Vector(input.sessionId, input.sourceRevision, input.callerIdentity,
+          input.candidateHead, input.candidateTree, input.observedAt).forall(exact) && input.rawExchange != null &&
+          input.rawExchange.nonEmpty && input.rawExchange.length <= 512 * 1024)
+          Consequence.success(WeeklyUsageAction(request, input, port))
+        else Consequence.stateConflict("Weekly usage input is incomplete")
+      }
+  }
+  private final case class WeeklyUsageAction(request: Request, input: V.GoalPhaseWeeklyUsageInput,
+    port: GoalPhaseNativeWorkContinuation.Port) extends CommandAction {
+    override def commandExecutionMode = CommandExecutionMode.Sync
+    def createCall(c: ActionCall.Core): ActionCall = new ProcedureActionCall {
+      val core = c
+      def execute(): Consequence[OperationResponse] = for {
+        context <- NativeWorkflowSessionInput.contextC(core.executionContext, Some(input.sessionId))
+        result <- port.recordWeeklyUsageC(input, core.copy(executionContext = context))
+      } yield NativeWorkflowOperationOutput.response(result)
+    }
+  }
+  private final class StrategicClaimOperation(port: GoalPhaseNativeWorkContinuation.Port) extends spec.OperationDefinition {
+    val specification = NativeWorkflowDescriptionMetadata.operation(
+      SmWorkflowComponent.GoalPhaseServiceService.ClaimGoalPhaseStrategicAttemptOperation)
+    def createOperationRequest(request: Request): Consequence[OperationRequest] =
+      if (request == null || !request.service.contains("GoalPhaseService") || request.operation != "claimGoalPhaseStrategicAttempt")
+        Consequence.stateConflict("Strategic claim requires its exact owning operation")
+      else NativeWorkflowOperationInput.valueC[V.GoalPhaseStrategicClaimInput](request, "input").flatMap { input =>
+        if (input != null && Vector(input.sessionId, input.strategyReference, input.sourceRevision,
+          input.pendingRevision, input.attemptIdentity, input.callerIdentity).forall(exact))
+          Consequence.success(StrategicClaimAction(request, input, port))
+        else Consequence.stateConflict("Strategic claim input is incomplete")
+      }
+  }
+  private final case class StrategicClaimAction(request: Request, input: V.GoalPhaseStrategicClaimInput,
+    port: GoalPhaseNativeWorkContinuation.Port) extends CommandAction {
+    override def commandExecutionMode = CommandExecutionMode.Sync
+    def createCall(c: ActionCall.Core): ActionCall = new ProcedureActionCall {
+      val core = c
+      def execute(): Consequence[OperationResponse] = for {
+        context <- NativeWorkflowSessionInput.contextC(core.executionContext, Some(input.sessionId))
+        result <- port.claimStrategicAttemptC(input, core.copy(executionContext = context))
+      } yield NativeWorkflowOperationOutput.response(result)
+    }
+  }
+  private final class StrategicObservationOperation(port: GoalPhaseNativeWorkContinuation.Port) extends spec.OperationDefinition {
+    val specification = NativeWorkflowDescriptionMetadata.operation(
+      SmWorkflowComponent.GoalPhaseServiceService.ReportGoalPhaseStrategicObservationOperation)
+    def createOperationRequest(request: Request): Consequence[OperationRequest] =
+      if (request == null || !request.service.contains("GoalPhaseService") || request.operation != "reportGoalPhaseStrategicObservation")
+        Consequence.stateConflict("Strategic observation requires its exact owning operation")
+      else NativeWorkflowOperationInput.valueC[V.GoalPhaseStrategicObservationInput](request, "input").flatMap { input =>
+        if (input != null && Vector(input.sessionId, input.strategyReference, input.sourceRevision,
+          input.pendingRevision, input.attemptIdentity, input.observation).forall(exact))
+          Consequence.success(StrategicObservationAction(request, input, port))
+        else Consequence.stateConflict("Strategic observation input is incomplete")
+      }
+  }
+  private final case class StrategicObservationAction(request: Request, input: V.GoalPhaseStrategicObservationInput,
+    port: GoalPhaseNativeWorkContinuation.Port) extends CommandAction {
+    override def commandExecutionMode = CommandExecutionMode.Sync
+    def createCall(c: ActionCall.Core): ActionCall = new ProcedureActionCall {
+      val core = c
+      def execute(): Consequence[OperationResponse] = for {
+        context <- NativeWorkflowSessionInput.contextC(core.executionContext, Some(input.sessionId))
+        result <- port.reportStrategicObservationC(input, core.copy(executionContext = context))
+      } yield NativeWorkflowOperationOutput.response(result)
+    }
+  }
   private final class Operation(port: GoalPhaseNativeWorkContinuation.Port) extends spec.OperationDefinition {
     val specification = NativeWorkflowDescriptionMetadata.operation(SmWorkflowComponent.GoalPhaseServiceService.RunGoalPhaseApiReviewOperation)
     def createOperationRequest(request: Request): Consequence[OperationRequest] =
@@ -454,9 +530,10 @@ private[smworkflow] object GoalPhaseApiReview {
 
   /** An exact native work binding and one closed structured-output task. */
   final case class BoundedRecordTask(kind: String, attempt: String, continuation: String,
-    inputReference: String, prompt: String, schema: Record) {
+    inputReference: String, prompt: String, schema: Record, requestedModel: Option[String] = None) {
     def binding: Map[String, String] = Map("ai.task.contract" -> _bounded_contract, "ai.task.id" -> attempt,
-      "ai.task.continuation" -> continuation, "ai.task.input-reference" -> inputReference)
+      "ai.task.continuation" -> continuation, "ai.task.input-reference" -> inputReference) ++
+      (if (kind == "strategic-design") Map("ai.task.allowance-mode" -> "verified-daily") else Map.empty[String, String])
   }
 
   private val _compiler_position = {
@@ -500,6 +577,73 @@ private[smworkflow] object GoalPhaseApiReview {
       BoundedRecordTask("compiler-repair", attempt, continuation, validationResource, prompt, schema))
   }
 
+  private val _strategy_strings = Record.dataAuto("type" -> "array", "items" -> string)
+  private val _strategy_applicability = Record.dataAuto("type" -> "object", "additionalProperties" -> false,
+    "required" -> Vector("diagnostic", "semanticContext", "projectPolicy", "toolVersion", "evidence"),
+    "properties" -> Record.dataAuto("diagnostic" -> string, "semanticContext" -> string, "projectPolicy" -> string,
+      "toolVersion" -> string, "evidence" -> _strategy_strings))
+  private val _strategy_schema = Record.dataAuto("type" -> "object", "additionalProperties" -> false,
+    "required" -> Vector("identity", "version", "applicability", "reviewViewpoints", "executionInstructions",
+      "repairStrategy", "decomposition", "requiredContext", "expectedOutputs", "validationConditions", "requiredCapabilities"),
+    "properties" -> Record.dataAuto("identity" -> string, "version" -> string, "applicability" -> _strategy_applicability,
+      "reviewViewpoints" -> _strategy_strings, "executionInstructions" -> _strategy_strings, "repairStrategy" -> string,
+      "decomposition" -> _strategy_strings, "requiredContext" -> _strategy_strings, "expectedOutputs" -> _strategy_strings,
+      "validationConditions" -> _strategy_strings, "requiredCapabilities" -> _strategy_strings))
+
+  /** Construct a bounded Astra request only from the actual issued work and owner assessment.
+    * The caller must retain its one-attempt intent before using boundedRecord.
+    */
+  def strategicTask(request: GoalPhaseNativeWork.Request, assessment: GoalPhaseStrategicTaskDesign.IssuedAssessment,
+      attempt: String, continuation: String, inputReference: String, limit: Int): Option[BoundedRecordTask] = {
+    import GoalPhaseStrategicTaskDesign as S
+    import io.circe.generic.auto.*
+    import io.circe.syntax.*
+    val selected = S.selectIssued(request, assessment).toOption.contains(
+      S.IssuedResolution.Pending(S.Decision.Design("gpt-6-astra", "verified-free")))
+    val steps = Option(request).toVector.flatMap(r => Option(r.selectedPlan).toVector.flatMap(p =>
+      Option(p.steps).toVector.flatten.filter(step => step != null && r.stepIdentity != null && r.stepIdentity.contains(step.identity))))
+    if (!selected || steps.size != 1 || !Vector(attempt, continuation, inputReference).forall(exact) ||
+        limit <= 0 || limit > maximum) None
+    else {
+      val step = steps.head
+      val packet = Json.obj("context" -> assessment.context.asJson,
+        "ownedPaths" -> step.ownedPaths.asJson, "mandatoryValidation" -> step.checks.asJson,
+        "planIdentity" -> Json.fromString(request.selectedPlan.identity),
+        "planRevision" -> Json.fromString(request.selectedPlan.revision), "stepIdentity" -> Json.fromString(step.identity))
+      val prompt = "Design one bounded task directive from the supplied current strategy context. " +
+        "Do not use tools or external context. Preserve its scope, evidence and mandatory validation.\n" + packet.noSpaces
+      Option.when(prompt.getBytes(UTF_8).length <= limit)(BoundedRecordTask("strategic-design", attempt, continuation,
+        inputReference, prompt, _strategy_schema, Some("gpt-6-astra")))
+    }
+  }
+
+  /** Reconcile a completed, attributable response through the same issued selector.
+    * The caller remains responsible for retaining the original intent and result.
+    */
+  def strategicResponse(request: GoalPhaseNativeWork.Request, assessment: GoalPhaseStrategicTaskDesign.IssuedAssessment,
+      task: BoundedRecordTask, response: AiRecordResponse): Either[String, GoalPhaseStrategicTaskDesign.IssuedResolution] = {
+    import GoalPhaseStrategicTaskDesign as S
+    import S.given
+    for {
+      _ <- Either.cond(task != null && strategicTask(request, assessment, task.attempt, task.continuation,
+        task.inputReference, maximum).contains(task), (), "Strategy attempt differs from the issued request")
+      _ <- Either.cond(response != null && response.model.contains("gpt-6-astra") &&
+        response.metadata.get("ai.execution.provider").contains("openai") &&
+        response.metadata.get("ai.usage.reservation_basis").contains("verified-daily-reservation") &&
+        task.binding.forall { case (key, value) => response.metadata.get(key).contains(value) },
+        (), "Strategy response lacks its exact model or daily reservation")
+      raw <- response.record.toJsonStringC.toOption.toRight("Strategy response is not a record")
+      json <- io.circe.parser.parse(raw).left.map(_.message)
+      directive <- json.mapObject(_.add("provenance", Json.fromString(task.attempt))).as[S.Directive].left.map(_.message)
+      evidence = S.DesignEvidence(assessment.context, directive, "gpt-6-astra", "verified-free", task.attempt)
+      result <- S.selectIssued(request, assessment.copy(outcomes = assessment.outcomes.copy(astra = S.RouteOutcome.Received(evidence))))
+      bound <- result match {
+        case value: S.IssuedResolution.Bound => Right(value)
+        case _ => Left("Strategy response is not applicable to the issued work")
+      }
+    } yield bound
+  }
+
   enum BoundedRecordResult {
     case Completed(response: AiRecordResponse)
     case Blocked(reason: String)
@@ -515,8 +659,10 @@ private[smworkflow] object GoalPhaseApiReview {
   /** Call only after any required attempt intent has been retained by the caller. */
   def boundedRecord(runner: AiRunner, task: BoundedRecordTask,
     onDeclined: Conclusion => Unit = _ => (), onBlocked: Conclusion => Unit = _ => ())(using ExecutionContext): BoundedRecordResult = {
+    if (task.kind == "strategic-design" && !task.requestedModel.contains("gpt-6-astra"))
+      return BoundedRecordResult.Declined
     val binding = task.binding
-    _record_c(runner, task.prompt, task.schema, Some("openai"), binding + ("ai.task.kind" -> task.kind)) match {
+    _record_c(runner, task.prompt, task.schema, Some("openai"), binding + ("ai.task.kind" -> task.kind), task.requestedModel) match {
       case Consequence.Failure(conclusion) if _illegal_operation(conclusion).contains("ai.task.declined") =>
         onDeclined(conclusion)
         BoundedRecordResult.Declined
@@ -530,16 +676,19 @@ private[smworkflow] object GoalPhaseApiReview {
       case Consequence.Success(response) =>
         val model = response.model.filter(_safe_provider_fact)
         val provider = response.metadata.get("ai.execution.provider").filter(_safe_provider_fact)
+        val strategic = task.kind == "strategic-design"
         if (binding.forall { case (key, expected) => response.metadata.get(key).contains(expected) } &&
-            model.nonEmpty && provider.nonEmpty) BoundedRecordResult.Completed(response)
+            model.nonEmpty && provider.nonEmpty && (!strategic || (task.requestedModel.contains("gpt-6-astra") &&
+              model == task.requestedModel && provider.contains("openai") &&
+              response.metadata.get("ai.usage.reservation_basis").contains("verified-daily-reservation")))) BoundedRecordResult.Completed(response)
         else BoundedRecordResult.Unbound(model, provider, _provider_metadata(response.metadata, Map.empty, None))
     }
   }
 
   private def _record_c(runner: AiRunner, prompt: String, schema: Record, preference: Option[String],
-    metadata: Map[String, String])(using ExecutionContext): Consequence[AiRecordResponse] =
+    metadata: Map[String, String], requestedModel: Option[String] = None)(using ExecutionContext): Consequence[AiRecordResponse] =
     runner.generateRecord(AiRecordRequest(prompt, schema,
-      requirement = AiRunnerRequirement(provider = preference, purpose = Some("software-analysis"), tools = Vector.empty),
+      requirement = AiRunnerRequirement(provider = preference, model = requestedModel, purpose = Some("software-analysis"), tools = Vector.empty),
       metadata = metadata, properties = Vector(Property("ai.record.retry-limit", "0", None),
         Property("ai.record.capture-provider-http", "true", None))))
 

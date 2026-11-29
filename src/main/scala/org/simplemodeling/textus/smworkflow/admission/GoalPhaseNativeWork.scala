@@ -20,7 +20,7 @@ import GoalPhasePhaseMetrics.given
   * only after their actual native predecessor has been connected.
   * @since   Oct.  6, 2026
   *  version Oct. 29, 2026
-  * @version Nov. 28, 2026
+  * @version Nov. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeWork {
@@ -57,7 +57,8 @@ private[smworkflow] object GoalPhaseNativeWork {
     operatingProfile: Option[GoalPhaseOperatingProfiles.Capture] = None,
     publicationFailure: Option[PublicationFailureContext] = None,
     providerDecline: Option[GoalPhaseProviderTakeover.Decline] = None,
-    finiteContextAcquisition: Option[Boolean] = None)
+    finiteContextAcquisition: Option[Boolean] = None,
+    strategyContext: Option[GoalPhaseStrategicTaskDesign.IssuedContext] = None)
   // Findings and acceptance observations remain evidence, including during an
   // inventory-only Decision. They are not an additional Plan/effect instruction
   // and are not settled by appending files. Business changes use the complete
@@ -175,18 +176,19 @@ private[smworkflow] object GoalPhaseNativeWork {
   private given Encoder[GoalPhaseDocumentSource.Bound] = deriveEncoder
   private given Decoder[GoalPhaseDocumentSource.Bound] = deriveDecoder
   private given Encoder[Request] = deriveEncoder[Request].mapJson(_.mapObject(_.filter {
-    case ("operatingProfile" | "publicationFailure" | "providerDecline" | "finiteContextAcquisition", value) => !value.isNull
+    case ("operatingProfile" | "publicationFailure" | "providerDecline" | "finiteContextAcquisition" | "strategyContext", value) => !value.isNull
     case _ => true
   }))
   private val _request_decoder: Decoder[Request] = deriveDecoder
   private given Decoder[Request] = Decoder.instance { cursor =>
     if (Vector("checkFailure", "issues", "repairProgress", "purposeRepair", "releaseRepairContract", "triage", "diagnosticHistory", "operatingProfile", "publicationFailure",
-        "providerDecline", "finiteContextAcquisition").exists(key => cursor.downField(key).focus.exists(_.isNull)))
+        "providerDecline", "finiteContextAcquisition", "strategyContext").exists(key => cursor.downField(key).focus.exists(_.isNull)))
       Left(DecodingFailure("Check failure context must be absent or a valid object", cursor.history))
     else _request_decoder.tryDecode(cursor).flatMap { request =>
       def _invalid_(field: String): Decoder.Result[Request] =
         Left(DecodingFailure("Invalid retained check failure context [field=" + field + "]", cursor.history))
-      if (request.finiteContextAcquisition == null || !request.finiteContextAcquisition.forall(identity)) _invalid_("finiteContextAcquisition")
+      if (!GoalPhaseStrategicTaskDesign.issuedMatches(request)) _invalid_("strategyContext")
+      else if (request.finiteContextAcquisition == null || !request.finiteContextAcquisition.forall(identity)) _invalid_("finiteContextAcquisition")
       else if (!_publication_request_valid(request)) _invalid_("publicationFailure")
       else if (request.operatingProfile == null || !request.operatingProfile.forall(GoalPhaseOperatingProfiles.captureValid))
         _invalid_("operatingProfile")
@@ -537,7 +539,8 @@ private[smworkflow] object GoalPhaseNativeWork {
           val profile = if (value.operatingProfile.isEmpty) diagnosis.remove("operatingProfile") else diagnosis
           if (value.publicationFailure.isEmpty) profile.remove("publicationFailure") else profile
         }
-        Json.obj("schemaVersion" -> Json.fromString(if (value.finiteContextAcquisition.nonEmpty)
+        Json.obj("schemaVersion" -> Json.fromString(if (value.strategyContext.nonEmpty)
+          "sm-workflow.goal-phase-native-work-request.v8" else if (value.finiteContextAcquisition.nonEmpty)
           "sm-workflow.goal-phase-native-work-request.v7" else if (value.publicationFailure.nonEmpty)
           "sm-workflow.goal-phase-native-work-request.v6" else if (value.operatingProfile.nonEmpty)
           "sm-workflow.goal-phase-native-work-request.v5" else if (value.diagnosticHistory.nonEmpty)
@@ -553,14 +556,16 @@ private[smworkflow] object GoalPhaseNativeWork {
         profile = wire.hcursor.downField("payload").downField("operatingProfile").focus.nonEmpty
         publication = wire.hcursor.downField("payload").downField("publicationFailure").focus.nonEmpty
         finite = wire.hcursor.downField("payload").downField("finiteContextAcquisition").focus.nonEmpty
-        _ <- Either.cond((!finite && ((!publication && ((version == "sm-workflow.goal-phase-native-work-request.v2" && !marked && !diagnosis && !profile) ||
+        strategy = wire.hcursor.downField("payload").downField("strategyContext").focus.nonEmpty
+        _ <- Either.cond((!strategy && ((!finite && ((!publication && ((version == "sm-workflow.goal-phase-native-work-request.v2" && !marked && !diagnosis && !profile) ||
           (version == "sm-workflow.goal-phase-native-work-request.v3" && marked && !diagnosis && !profile) ||
           (version == "sm-workflow.goal-phase-native-work-request.v4" && diagnosis && !profile) ||
           (version == "sm-workflow.goal-phase-native-work-request.v5" && profile))) ||
           (version == "sm-workflow.goal-phase-native-work-request.v6" && publication))) ||
-          (version == "sm-workflow.goal-phase-native-work-request.v7" && finite), (), "native ordered request version or purpose contract differs")
+          (version == "sm-workflow.goal-phase-native-work-request.v7" && finite))) ||
+          (version == "sm-workflow.goal-phase-native-work-request.v8" && strategy), (), "native ordered request version or purpose contract differs")
         parsed <- wire.hcursor.get[Request]("payload").left.map(_.message)
-        _ <- if (!Set("sm-workflow.goal-phase-native-work-request.v5", "sm-workflow.goal-phase-native-work-request.v6", "sm-workflow.goal-phase-native-work-request.v7")(version) || encode(parsed) == wire)
+        _ <- if (!Set("sm-workflow.goal-phase-native-work-request.v5", "sm-workflow.goal-phase-native-work-request.v6", "sm-workflow.goal-phase-native-work-request.v7", "sm-workflow.goal-phase-native-work-request.v8")(version) || encode(parsed) == wire)
           Right(()) else Left("retained v5 work must preserve its exact canonical payload" +
             _structural_mismatch(encode(parsed), wire).fold("") { case (path, category) =>
               " [path=" + path + "; category=" + category + "]"

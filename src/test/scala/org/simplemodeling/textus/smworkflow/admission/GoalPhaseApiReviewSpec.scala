@@ -1,6 +1,6 @@
 /**
  * @since   Nov. 21, 2026
- * @version Nov. 28, 2026
+ * @version Nov. 29, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -385,6 +385,33 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
         val observed = nonstart.flatMap(GoalPhaseApiReview.boundedFailureEvidence).getOrElse(fail("Expected nonstart evidence"))
         observed.hcursor.downField("ai.usage.pre_dispatch_exhaustions").downArray.get[Boolean]("providerInvoked").toOption shouldBe Some(false)
       }
+
+      When("a retained strategic attempt requests the exact daily Astra route")
+      terminal = None
+      model = Some("gpt-6-astra")
+      metadata = Map("ai.task.contract" -> "textus-ai.bounded-task.v1", "ai.task.id" -> "strategy-attempt",
+        "ai.task.continuation" -> "strategy-continuation", "ai.task.input-reference" -> "work:strategy",
+        "ai.task.allowance-mode" -> "verified-daily", "ai.execution.provider" -> "openai", "ai.usage.reservation_basis" -> "verified-daily-reservation")
+      val strategy = GoalPhaseApiReview.BoundedRecordTask("strategic-design", "strategy-attempt", "strategy-continuation",
+        "work:strategy", "prompt", Record.dataAuto("type" -> "object"), Some("gpt-6-astra"))
+      GoalPhaseApiReview.boundedRecord(runner, strategy)(using execution)
+        .isInstanceOf[GoalPhaseApiReview.BoundedRecordResult.Completed] shouldBe true
+      captured.get.requirement.model shouldBe Some("gpt-6-astra")
+      captured.get.metadata("ai.task.kind") shouldBe "strategic-design"
+      captured.get.metadata("ai.task.allowance-mode") shouldBe "verified-daily"
+      val ordinary = GoalPhaseApiReview.BoundedRecordTask("independent-review", "review-attempt", "review-continuation",
+        "work:review", "prompt", Record.dataAuto("type" -> "object"))
+      ordinary.binding.contains("ai.task.allowance-mode") shouldBe false
+      metadata = metadata.updated("ai.usage.reservation_basis", "verified-promotional-credit-reservation")
+      GoalPhaseApiReview.boundedRecord(runner, strategy)(using execution)
+        .isInstanceOf[GoalPhaseApiReview.BoundedRecordResult.Unbound] shouldBe true
+      metadata = metadata - "ai.usage.reservation_basis"
+      GoalPhaseApiReview.boundedRecord(runner, strategy)(using execution)
+        .isInstanceOf[GoalPhaseApiReview.BoundedRecordResult.Unbound] shouldBe true
+      model = Some("different-model")
+      metadata = metadata.updated("ai.usage.reservation_basis", "verified-daily-reservation")
+      GoalPhaseApiReview.boundedRecord(runner, strategy)(using execution)
+        .isInstanceOf[GoalPhaseApiReview.BoundedRecordResult.Unbound] shouldBe true
 
       When("the producer reports a final failure or an uncertain dispatch")
       metadata = Map("ai.execution.provider" -> "openai", "ai.execution.model" -> "observed-model",

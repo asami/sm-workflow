@@ -15,7 +15,7 @@ import org.simplemodeling.textus.smworkflow.value as V
   * encoding owns the generic contracts; this view grants no execution authority.
   * @since   Oct. 14, 2026
   *  version Oct. 29, 2026
-  * @version Nov. 28, 2026
+  * @version Nov. 29, 2026
   */
 private[smworkflow] object NativeWorkflowIssuedWorkContext {
   enum Mode(val value: String) {
@@ -40,7 +40,10 @@ private[smworkflow] object NativeWorkflowIssuedWorkContext {
       else work.current match {
         case order: WorkflowContinuation.WorkOrder[?] =>
           if (order.request == null || order.request.input == null ||
-              order.request.input.exists(x => x == null || x.typeIdentity != inputCodec.typeIdentity))
+              order.request.input.exists(x => x == null || x.typeIdentity != inputCodec.typeIdentity || (x.value match {
+                case input: GoalPhaseNativeWork.Request => !GoalPhaseStrategicTaskDesign.issuedMatches(input)
+                case _ => false
+              })))
             Consequence.stateConflict("Issued work context has an absent or incompatible request input")
           else for {
             encoded <- WorkflowWorkOrderJsonV1.encodeC(work, inputCodec)
@@ -81,8 +84,15 @@ private[smworkflow] object NativeWorkflowIssuedWorkContext {
           "capabilityRequirements" -> GoalPhaseNativeMetadata.record(requirements.asJson))
         val acquisition = if (input.finiteContextAcquisition.contains(true))
           assessed ++ Record.data("contextAcquisitionMode" -> "finite-v1") else assessed
-        input.operatingProfile.fold(acquisition)(value =>
-          acquisition ++ Record.data("operatingProfile" -> GoalPhaseNativeMetadata.record(value.asJson)))
+        val strategy = input.strategyContext.filter(_ => GoalPhaseStrategicTaskDesign.issuedMatches(input)).fold(acquisition) { value =>
+          import GoalPhaseStrategicTaskDesign.given
+          val passive = acquisition ++ Record.data("strategyContext" ->
+            GoalPhaseNativeMetadata.record(value.copy(taskSpecification = None).asJson))
+          value.taskSpecification.fold(passive)(spec => passive ++ Record.data("taskSpecification" ->
+            GoalPhaseNativeMetadata.record(spec.asJson)))
+        }
+        input.operatingProfile.fold(strategy)(value =>
+          strategy ++ Record.data("operatingProfile" -> GoalPhaseNativeMetadata.record(value.asJson)))
       case Some(input: StandaloneFixExecution.Work) => input.operatingProfile.fold(context)(value =>
         context ++ Record.data("operatingProfile" -> GoalPhaseNativeMetadata.record(value.asJson)))
       case _ => context

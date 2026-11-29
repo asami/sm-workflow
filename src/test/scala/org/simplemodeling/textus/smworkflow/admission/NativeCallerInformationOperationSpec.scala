@@ -13,7 +13,8 @@ import org.simplemodeling.textus.smworkflow.value as V
 /** Supplied public-source examples are fixture observations, not actual operator
   * answers or proof of the real Session's interrupted process.
   * @since   Oct. 23, 2026
-  * @version Oct. 24, 2026
+  *  version Oct. 24, 2026
+  * @version Nov. 29, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
@@ -44,6 +45,61 @@ final class NativeCallerInformationOperationSpec extends AnyWordSpec with Matche
   }
 
   "Caller information through normal preparation Operations" should {
+    "retain a completed Codex usage invocation as partial without inventing its response" in {
+      withPreparation() { e =>
+        val request = _business[V.WorkflowCallerInformationRequest](e.invoke("prepareCallerInformation",
+          V.WorkflowCallerInformationPrepareInput(issued(), "codex-weekly-usage", _source, "fixture-caller").toRecord()))
+        def page(server: String, tool: String, status: String, extra: Vector[(String, Json)] = Vector.empty): String = {
+          val item = Json.obj((Vector("type" -> Json.fromString("mcpToolCall"), "id" -> Json.fromString(_source.itemId),
+            "server" -> Json.fromString(server), "tool" -> Json.fromString(tool),
+            "status" -> Json.fromString(status), "arguments" -> Json.obj()) ++ extra)*)
+          Json.obj("thread" -> Json.obj("id" -> Json.fromString(_source.threadId)),
+            "turns" -> Json.arr(Json.obj("id" -> Json.fromString(_source.turnId), "items" -> Json.arr(item)))).noSpaces
+        }
+        val raw = page("codex_app", "get_usage_limits", "completed")
+        val partial = _business[V.WorkflowCallerInformationResult](_returned(e, request, "partial", Some(raw)))
+        partial.outcome shouldBe "partial"
+        partial.rawObservation shouldBe Some(raw)
+        partial.terminalObservation shouldBe None
+        partial.sourceReference.identity shouldBe "codex:fixture-thread:fixture-turn:fixture-item"
+        _returned(e, request, "available", Some(raw)) shouldBe a[Consequence.Failure[?]]
+        val observedEpoch = java.time.Instant.parse(_now).getEpochSecond
+        val reply = Json.obj("ordinaryUsageAllowed" -> Json.True, "rateLimitsByLimitId" -> Json.obj(
+          "codex" -> Json.obj("limitId" -> Json.fromString("codex"), "spendControlReached" -> Json.False,
+            "primary" -> Json.obj("windowDurationMins" -> Json.fromInt(10080), "usedPercent" -> Json.fromInt(42),
+              "resetsAt" -> Json.fromLong(observedEpoch + 3600)))))
+        def exchange(caller: String, direct: Json, at: String = _now): String = Json.obj(
+          "schema" -> Json.fromString("codex.caller-tool-exchange.v1"),
+          "callerIdentity" -> Json.fromString(caller), "observedAt" -> Json.fromString(at),
+          "invocation" -> Json.obj("threadId" -> Json.fromString(_source.threadId),
+            "turnId" -> Json.fromString(_source.turnId), "itemId" -> Json.fromString(_source.itemId),
+            "server" -> Json.fromString("codex_app"), "tool" -> Json.fromString("get_usage_limits")),
+          "publicPage" -> io.circe.parser.parse(raw).toOption.get, "directReply" -> direct).noSpaces
+        val carrier = exchange("fixture-caller", reply)
+        val weekly = take(org.simplemodeling.textus.smworkflow.caller.NativeCallerInformation.weeklyUsageExchangeC(
+          _source, "fixture-caller", _now, carrier, 0.8, 120))
+        weekly.subscription.utilization shouldBe Some(0.42)
+        weekly.source.reference shouldBe "codex:fixture-thread:fixture-turn:fixture-item"
+        org.simplemodeling.textus.smworkflow.caller.NativeCallerInformation.weeklyUsageExchangeC(
+          _source, "other", _now, carrier, 0.8, 120) shouldBe a[Consequence.Failure[?]]
+        val available = _business[V.WorkflowCallerInformationResult](_returned(e, request, "available", Some(carrier)))
+        available.rawObservation shouldBe Some(carrier)
+        available.terminalObservation shouldBe None
+        _returned(e, request, "available", Some(exchange("other", reply))) shouldBe a[Consequence.Failure[?]]
+        _returned(e, request, "available", Some(exchange("fixture-caller", Json.obj()))) shouldBe a[Consequence.Failure[?]]
+        _returned(e, request, "available", Some(exchange("fixture-caller", reply, "2026-10-23T00:00:01Z"))) shouldBe a[Consequence.Failure[?]]
+        _returned(e, request, "partial", Some(page("other", "get_usage_limits", "completed"))) shouldBe a[Consequence.Failure[?]]
+        _returned(e, request, "partial", Some(page("codex_app", "other", "completed"))) shouldBe a[Consequence.Failure[?]]
+        _returned(e, request, "partial", Some(page("codex_app", "get_usage_limits", "running"))) shouldBe a[Consequence.Failure[?]]
+        _returned(e, request, "partial", Some(page("codex_app", "get_usage_limits", "completed",
+          Vector("result" -> Json.obj("ordinaryUsageAllowed" -> Json.True))))) shouldBe a[Consequence.Failure[?]]
+        _returned(e, request, "partial", Some(_page())) shouldBe a[Consequence.Failure[?]]
+        val unavailable = _business[V.WorkflowCallerInformationResult](_returned(e, request, "unavailable", None))
+        unavailable.outcome shouldBe "unavailable"
+        unavailable.rawObservation shouldBe None
+      }
+    }
+
     "retain failed terminal facts and the exact issued continuation on repeated return without semantic completion" in {
       withPreparation() { e =>
         Given("an actual-shaped issued scope and a selected existing caller source, without a provider or new executor")

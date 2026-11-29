@@ -258,6 +258,107 @@ def selected_request(value):
     return request
 
 
+def issued_task_specification(request):
+    """Validate an owner-issued bounded specification against its actual native work."""
+    issued = alias(request, 'issuedWorkContext', 'issued_work_context')
+    context = issued.get('context') if isinstance(issued, dict) else None
+    if context is None:
+        return None
+    if not isinstance(context, dict):
+        raise ValueError('Malformed issued work context')
+    present = 'taskSpecification' in context or 'task_specification' in context
+    if not present:
+        return None
+    specification = alias(context, 'taskSpecification', 'task_specification')
+    def text(value):
+        return (isinstance(value, str) and 0 < len(value) <= 4096 and value == value.strip()
+                and not any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in value))
+    def texts(value, nonempty=False):
+        return isinstance(value, list) and len(value) <= 128 and (not nonempty or bool(value)) and all(text(v) for v in value)
+    if not isinstance(specification, dict):
+        raise ValueError('Malformed issued task specification')
+    work = request.get('work')
+    candidate = specification.get('candidate')
+    if not isinstance(work, dict) or not isinstance(candidate, dict) or set(candidate) != {'head', 'tree'} or not all(text(candidate.get(k)) for k in ('head', 'tree')):
+        raise ValueError('Issued task specification candidate differs from actual work')
+    plan = alias(work, 'selectedPlan', 'selected_plan')
+    step_id = alias(work, 'stepIdentity', 'step_identity')
+    if not isinstance(plan, dict):
+        raise ValueError('Issued task specification requires the actual selected plan')
+    if step_id is None:
+        checks = alias(plan, 'phaseChecks', 'phase_checks')
+    else:
+        steps = plan.get('steps')
+        matches = [step for step in steps if isinstance(step, dict) and step.get('identity') == step_id] if isinstance(steps, list) else []
+        if len(matches) != 1:
+            raise ValueError('Issued task specification requires the exact plan step')
+        checks = matches[0].get('checks')
+    actual = work.get('candidate')
+    if actual is None and work.get('kind') == 'RepairStep' and step_id is not None:
+        failure = alias(work, 'checkFailure', 'check_failure')
+        validation = failure.get('validation') if isinstance(failure, dict) else None
+        if isinstance(validation, dict) and alias(validation, 'scopeIdentity', 'scope_identity') == step_id:
+            actual = validation.get('candidate')
+    if not isinstance(actual, dict) or actual != candidate:
+        raise ValueError('Issued task specification candidate differs from actual work')
+    mandatory = alias(specification, 'mandatoryValidation', 'mandatory_validation')
+    if not texts(checks, True) or mandatory != checks:
+        raise ValueError('Issued task specification must retain ordered mandatory checks')
+    directive = specification.get('directive')
+    if not isinstance(directive, dict):
+        raise ValueError('Malformed issued task directive')
+    for key in ('identity', 'version', 'provenance'):
+        if not text(directive.get(key)):
+            raise ValueError('Issued task directive lacks identity or provenance')
+    if not text(alias(directive, 'repairStrategy', 'repair_strategy')):
+        raise ValueError('Issued task directive requires a repair strategy')
+    for camel, snake in (('reviewViewpoints', 'review_viewpoints'), ('executionInstructions', 'execution_instructions'),
+                          ('decomposition', 'decomposition'), ('requiredContext', 'required_context'),
+                          ('expectedOutputs', 'expected_outputs'), ('validationConditions', 'validation_conditions'),
+                          ('requiredCapabilities', 'required_capabilities')):
+        if not texts(alias(directive, camel, snake), camel == 'validationConditions'):
+            raise ValueError('Malformed or unbounded issued task directive')
+    applicability = directive.get('applicability')
+    if (not isinstance(applicability, dict) or not all(text(alias(applicability, a, b)) for a, b in
+            (('diagnostic', 'diagnostic'), ('semanticContext', 'semantic_context'), ('projectPolicy', 'project_policy'), ('toolVersion', 'tool_version')))
+            or not texts(applicability.get('evidence'), True)):
+        raise ValueError('Malformed issued task applicability')
+    if specification.get('origin') not in ('template', 'ai-designed', 'prepared'):
+        raise ValueError('Unknown issued task provenance')
+    evidence = alias(specification, 'applicabilityEvidence', 'applicability_evidence')
+    if not texts(evidence, True) or evidence != applicability.get('evidence') or not texts(specification.get('uncertainty')):
+        raise ValueError('Malformed issued task evidence')
+    model = alias(specification, 'selectedModel', 'selected_model')
+    entitlement = specification.get('entitlement')
+    if specification['origin'] == 'ai-designed':
+        if not text(model) or not text(entitlement):
+            raise ValueError('AI-designed task requires its observed design attribution')
+    elif model is not None or entitlement is not None:
+        raise ValueError('Non-AI task cannot claim a design model or entitlement')
+    for camel, snake in (('templateReference', 'template_reference'),
+                         ('templateQualificationReference', 'template_qualification_reference')):
+        value = alias(specification, camel, snake)
+        if value is not None and not text(value):
+            raise ValueError('Malformed issued template reference')
+    executor = specification.get('executor')
+    if (not isinstance(executor, dict) or not all(text(executor.get(k)) for k in ('model', 'family', 'reference'))
+            or executor['family'] not in ('Terra', 'Sol')):
+        raise ValueError('Issued task specification requires a bound concrete executor')
+    return copy.deepcopy(specification)
+
+
+def task_candidates(state):
+    candidates = state['policy']['candidates']
+    specification = issued_task_specification(state['request'])
+    if specification is None:
+        return candidates
+    model = specification['executor']['model']
+    matching = [candidate for candidate in candidates if state['mapping']['assignments'][candidate]['model'] == model]
+    if not matching:
+        raise ValueError('Issued executor is absent from the captured finite policy')
+    return matching
+
+
 def prepare(request, mapping, capabilities, root=None, repository=None, request_artifact=None, supplied_review=None,
             bounded_api=None, retained_api_attempt=None, supplied_review_path=None):
     """Capabilities are caller-exposed facts, not guessed from this table."""
@@ -273,6 +374,7 @@ def prepare(request, mapping, capabilities, root=None, repository=None, request_
     if not capture or not capture.get('dispatch'):
         raise ValueError('No retained new dispatch policy; use the original legacy route')
     policy = capture['dispatch']
+    taskspec = issued_task_specification(request)
     requirement = alias(issued, 'executionRequirement', 'execution_requirement')
     disposition = requirement.get('disposition', {})
     if policy['revision'] != REVISION or mapping['revision'] != policy['revision']:
@@ -280,6 +382,8 @@ def prepare(request, mapping, capabilities, root=None, repository=None, request_
     if disposition.get('placement') != policy['placement']:
         raise ValueError('Logical policy contradicts issued disposition')
     if policy['placement'] == 'INLINE':
+        if taskspec is not None:
+            raise ValueError('Bound task specification requires delegated executor')
         if supplied_review is not None or retained_api_attempt is not None:
             raise ValueError('Supplied review requires delegated independent execution')
         if disposition.get('independence') == 'REQUIRED' or alias(requirement, 'reviewRequired', 'review_required'):
@@ -334,6 +438,8 @@ def prepare(request, mapping, capabilities, root=None, repository=None, request_
                                   supplied_review.get('limit'))
         if verified != supplied_review:
             raise ValueError('Supplied package differs from its issued review or measured bytes')
+    if taskspec is not None and bounded_api is not None:
+        raise ValueError('Bound executor cannot select a different review API')
     if bounded_api is not None and supplied_review is not None:
         if not isinstance(bounded_api, dict) or set(bounded_api) != {'attemptIdentity', 'packagePath'}:
             raise ValueError('Bounded API review requires the selected attempt identity and package path')
@@ -342,7 +448,7 @@ def prepare(request, mapping, capabilities, root=None, repository=None, request_
     api_route = mapping.get('suppliedReviewApi')
     if api_route not in (None, 'bounded'):
         raise ValueError('Unknown supplied review API policy in the caller mapping')
-    if (api_route == 'bounded' and supplied_review is not None
+    if (taskspec is None and api_route == 'bounded' and supplied_review is not None
             and supplied_review_path is not None and retained_api_attempt is None):
         # The identity belongs to the issued work, independent of where its
         # package bytes were retained. Changing a package is not a retry grant.
@@ -372,6 +478,8 @@ def prepare(request, mapping, capabilities, root=None, repository=None, request_
     state = dict(schema=SCHEMA, request=copy.deepcopy(request), mapping=copy.deepcopy(mapping),
                  policy=copy.deepcopy(policy), role=role, contract=contract, repository=repository,
                  requestArtifact=artifact, attempts=[], status='READY', launch=None)
+    if taskspec is not None:
+        state['taskSpecification'] = taskspec
     if supplied_review is not None:
         state['suppliedReview'] = copy.deepcopy(supplied_review)
     if handoff is not None:
@@ -420,7 +528,8 @@ def caller_route_observation(state):
     selected['request'] = compact_request
     roles = {'mechanical', 'small', 'sol-medium', 'ordinary', 'difficult', 'hardest'}
     if 'policy' in state:
-        candidates = state['policy'].get('candidates', [])
+        candidates = (task_candidates(state) if state.get('taskSpecification') is not None
+                      else state['policy'].get('candidates', []))
         if not isinstance(candidates, list) or len(candidates) > 16 or any(not isinstance(x, str) or x not in roles for x in candidates):
             raise ValueError('Invalid finite caller candidate selection')
         selected['policy'] = {'candidates': list(candidates)}
@@ -489,7 +598,7 @@ def resolve(state, capabilities):
     state = copy.deepcopy(state)
     if state['status'] != 'READY' or state.get('launch') is not None:
         raise ValueError('Started/uncertain work cannot be resolved again')
-    candidates = state['policy']['candidates']
+    candidates = task_candidates(state)
     for candidate in candidates[len(state['attempts']):]:
         concrete = state['mapping']['assignments'][candidate]
         facts = [c for c in capabilities if c.get('model') == concrete['model'] and c.get('effort') == concrete['effort']]
@@ -523,6 +632,14 @@ def resolve(state, capabilities):
             'Perform an independent read-only review using only the supplied package. '
             'Do not invoke tools, access repository or network, mutate anything, or submit the result. '
             'Return the typed semantic result required by the unchanged issued Request.')
+        if state.get('taskSpecification') is not None:
+            if state.get('suppliedReview'):
+                instructions = instructions.replace('using only the supplied package',
+                    'using only the supplied package and the issued TaskSpecification')
+                input_message = input_message.replace('Review only the complete supplied package below.',
+                    'Review only the complete supplied package and the issued TaskSpecification below.')
+            input_message += ('\n\nIssued bounded TaskSpecification (honor actual owned paths, root and mandatory checks):\n' +
+                              json.dumps(state['taskSpecification'], ensure_ascii=False, sort_keys=True, separators=(',', ':')))
         state['launch'] = dict(agent_type='default', fork_turns='none',
             task_name='sm_' + state['role'] + '_' + hashlib.sha256(continuation.encode('utf-8')).hexdigest()[:12],
             model=concrete['model'], reasoning_effort=concrete['effort'],
@@ -542,6 +659,161 @@ def launch_identity(result):
     if not identities or not all(isinstance(x, str) and x.strip() == x and x for x in identities) or len(set(identities)) != 1:
         raise ValueError('Missing or contradictory actual task_name/agent_id launch identities')
     return identities[0]
+
+
+def attach_subscription_capabilities(exchange, capabilities):
+    """Attach already returned caller capability facts; never query a model."""
+    if (not isinstance(exchange, dict) or exchange.get('schema') != 'codex.caller-tool-exchange.v1' or
+            not isinstance(capabilities, list) or not capabilities or len(capabilities) > 128):
+        raise ValueError('Actual weekly exchange and capability observations are required')
+    for fact in capabilities:
+        if (not isinstance(fact, dict) or set(fact) != {'model', 'effort', 'availability', 'source'} or
+                any(not isinstance(fact[k], str) or not fact[k].strip() or fact[k] != fact[k].strip()
+                    for k in fact) or fact['availability'] not in ('available', 'unavailable', 'unknown')):
+            raise ValueError('Capability observation is incomplete or unsupported')
+    result = copy.deepcopy(exchange)
+    if 'capabilityObservations' in result:
+        raise ValueError('Existing capability observations cannot be replaced')
+    result['capabilityObservations'] = copy.deepcopy(capabilities)
+    return result
+
+
+def prepare_subscription_design(ack, pending, weekly, now, launch, consumed_claims):
+    """Pure preparation from a fresh native claim and a current verified weekly observation.
+
+    The caller must retain the returned consumed-claim ledger atomically with this
+    state before launching. No provider, workflow, or process is invoked here.
+    """
+    keys = {'schemaVersion', 'status', 'sessionId', 'strategyReference', 'attemptIdentity',
+            'sourceRevision', 'pendingRevision', 'claimRevision', 'callerIdentity', 'participantIdentity', 'designInput'}
+    if not isinstance(ack, dict) or set(ack) != keys or any(not isinstance(ack[k], str) or not ack[k] for k in keys):
+        raise ValueError('A complete native claim acknowledgement is required')
+    if ack['schemaVersion'] != 'sm-workflow.strategic-claim-ack.v1' or ack['status'] != 'claimed':
+        raise ValueError('Claim acknowledgement is not fresh')
+    if not isinstance(pending, dict) or any(pending.get(k) != ack[k] for k in (
+            'sessionId', 'strategyReference', 'attemptIdentity', 'sourceRevision', 'callerIdentity')):
+        raise ValueError('Claim crosses the pending intent or caller')
+    if (pending.get('currentRevision') != ack['claimRevision'] or not ack['pendingRevision'].isdigit() or
+            not ack['claimRevision'].isdigit() or int(ack['claimRevision']) != int(ack['pendingRevision']) + 1 or
+            not ack['sourceRevision'].isdigit() or int(ack['pendingRevision']) != int(ack['sourceRevision']) + 1):
+        raise ValueError('Claim is stale or crosses its native frontier')
+    continuation = pending.get('continuation')
+    expected = pending.get('expectedRevision')
+    if (not isinstance(continuation, str) or not continuation or not isinstance(expected, str) or
+            not expected.isdigit() or int(expected) != int(ack['claimRevision']) + 2 or
+            ack['attemptIdentity'] != continuation + ':strategic-design:' + expected):
+        raise ValueError('Claim does not bind the prospective result identity')
+    if not isinstance(consumed_claims, list) or any(not isinstance(x, str) or not x for x in consumed_claims):
+        raise ValueError('Retained consumed-claim ledger is required')
+    claim_id = ack['strategyReference'] + '@' + ack['claimRevision']
+    if claim_id in consumed_claims:
+        raise ValueError('Claim was already consumed')
+    if (not isinstance(weekly, dict) or weekly.get('verified') is not True or weekly.get('eligible') is not True or
+            not isinstance(weekly.get('reference'), str) or not weekly['reference'] or
+            isinstance(now, bool) or not isinstance(now, int) or
+            any(isinstance(weekly.get(k), bool) or not isinstance(weekly.get(k), (int, float)) for k in
+                ('observedAt', 'resetAt', 'maximumAge', 'utilization', 'ceiling'))):
+        raise ValueError('An attributable verified weekly observation is required')
+    if not (0 <= now - weekly['observedAt'] <= weekly['maximumAge'] and now < weekly['resetAt'] and
+            0 <= weekly['utilization'] < weekly['ceiling'] <= 1):
+        raise ValueError('Weekly subscription observation is stale, exhausted or invalid')
+    try:
+        design = json.loads(ack['designInput'])
+    except (TypeError, ValueError) as error:
+        raise ValueError('Claim has no valid bounded design input') from error
+    if (not isinstance(design, dict) or design.get('schema') != 'sm-workflow.subscription-design-input.v1' or
+            design.get('session') != ack['sessionId'] or design.get('attempt') != ack['attemptIdentity'] or
+            not isinstance(launch, dict) or ack['designInput'] not in launch.get('message', '')):
+        raise ValueError('Launch must contain the exact current claimed design input')
+    model = pending.get('model')
+    if (not isinstance(model, str) or not re.fullmatch(r'gpt-[0-9]+(?:\.[0-9]+)?-sol', model) or
+            not isinstance(launch, dict) or launch.get('model') != model or
+            pending.get('entitlement') != 'codex-subscription'):
+        raise ValueError('A bound subscription Sol launch is required')
+    return {'schema': 'sm-workflow.subscription-design-dispatch.v1', 'status': 'PREPARED',
+            'claim': copy.deepcopy(ack), 'pending': copy.deepcopy(pending), 'weekly': copy.deepcopy(weekly),
+            'launch': copy.deepcopy(launch), 'consumedClaims': [*consumed_claims, claim_id]}
+
+
+def subscription_prepare(ack, pending, weekly, now, launch, evidence_directory):
+    """Durably consume a native claim before exposing its launch arguments.
+
+    An existing or partially written record is never retried. The supplied task
+    evidence directory must already exist; this does not spawn any process.
+    """
+    prepared = prepare_subscription_design(ack, pending, weekly, now, launch, [])
+    if not isinstance(evidence_directory, str) or not evidence_directory:
+        raise ValueError('An existing task evidence directory is required')
+    identity = {k: ack[k] for k in ('sessionId', 'strategyReference', 'attemptIdentity', 'claimRevision')}
+    digest = hashlib.sha256(json.dumps(identity, ensure_ascii=False, sort_keys=True,
+                                       separators=(',', ':')).encode('utf-8')).hexdigest()
+    filename = 'subscription-claim-' + digest + '.json'
+    directory_flags = os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0) | getattr(os, 'O_NOFOLLOW', 0)
+    directory_fd = os.open(evidence_directory, directory_flags)
+    try:
+        import stat
+        if not stat.S_ISDIR(os.fstat(directory_fd).st_mode):
+            raise ValueError('Task evidence location is not a directory')
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0)
+        try:
+            fd = os.open(filename, flags, 0o600, dir_fd=directory_fd)
+        except FileExistsError as e:
+            raise ValueError('Claim record already exists; launch cannot be repeated') from e
+        try:
+            os.fchmod(fd, 0o600)
+            data = json.dumps({'schema': 'sm-workflow.subscription-claim-consumption.v1',
+                'claimIdentity': identity, 'state': prepared}, ensure_ascii=False, sort_keys=True,
+                separators=(',', ':')).encode('utf-8')
+            if not data:
+                raise ValueError('Empty claim record')
+            view = memoryview(data)
+            while view:
+                count = os.write(fd, view)
+                if count <= 0:
+                    raise OSError('Incomplete claim record')
+                view = view[count:]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.fsync(directory_fd)
+    finally:
+        os.close(directory_fd)
+    return {'state': prepared, 'claimRecord': filename, 'claimDigest': digest,
+            'launch': copy.deepcopy(prepared['launch'])}
+
+
+def subscription_design_launched(state, arguments, result):
+    if state.get('schema') != 'sm-workflow.subscription-design-dispatch.v1' or state.get('status') != 'PREPARED' or arguments != state.get('launch'):
+        raise ValueError('Actual launch must match the single prepared claim')
+    worker = launch_identity(result)
+    returned = copy.deepcopy(state)
+    returned.update(status='STARTED', launchReturn=copy.deepcopy(result), executorIdentity=worker)
+    return returned
+
+
+def subscription_design_receipt(state, worker, terminal, directive_bytes, observed=None):
+    """Preserve the caller's real return; selected model is never an observation."""
+    if state.get('status') not in ('STARTED', 'UNCERTAIN') or worker != launch_identity(state.get('launchReturn')):
+        raise ValueError('Receipt requires the actual launched identity')
+    if not isinstance(terminal, str) or not terminal or (observed is not None and not isinstance(observed, dict)):
+        raise ValueError('A terminal reference and optional separate observation are required')
+    if directive_bytes is None:
+        outcome = 'unknown'
+    else:
+        if not isinstance(directive_bytes, str) or not directive_bytes:
+            raise ValueError('Directive must be the exact returned bytes as text')
+        try:
+            value = json.loads(directive_bytes)
+            outcome = 'completed' if isinstance(value, dict) else 'invalid'
+        except (ValueError, TypeError):
+            outcome = 'invalid'
+    ack, pending = state['claim'], state['pending']
+    return {'schema': 'sm-workflow.subscription-caller-receipt.v1', 'session': ack['sessionId'],
+            'continuation': pending['continuation'], 'expectedRevision': pending['expectedRevision'],
+            'attempt': ack['attemptIdentity'], 'callerIdentity': ack['callerIdentity'],
+            'launchIdentity': worker, 'terminalIdentity': terminal, 'outcome': outcome,
+            'rawObservation': {'launchReturn': copy.deepcopy(state['launchReturn']),
+                'directiveBytes': directive_bytes, 'observed': copy.deepcopy(observed)}}
 
 
 def launched(state, arguments, result):
@@ -860,10 +1132,14 @@ def restore(state, request):
     capture = alias(request['work'], 'operatingProfile', 'operating_profile')
     if not capture or state.get('policy') != capture.get('dispatch') or state['mapping']['revision'] != state['policy']['revision']:
         raise ValueError('Retained state contradicts its issued policy or mapping revision')
-    candidates = state['policy']['candidates']
+    specification = issued_task_specification(request)
+    if state.get('taskSpecification') != specification:
+        raise ValueError('Retained task specification differs from issued work')
+    candidates = task_candidates(state)
     prefix = state.get('attempts', [])
     if [a['candidate'] for a in prefix] != candidates[:len(prefix)] or any(
-            a.get('status') != 'UNAVAILABLE' or a.get('executionStarted') is not False for a in prefix):
+            a.get('status') != 'UNAVAILABLE' or a.get('executionStarted') is not False or
+            a.get('concrete') != state['mapping']['assignments'][a['candidate']] for a in prefix):
         raise ValueError('Retained fallback observations contradict the finite candidate prefix')
     if state.get('launch') is not None:
         resolved = state['resolved']
@@ -872,6 +1148,10 @@ def restore(state, request):
                 state['launch']['model'] != resolved['concrete']['model'] or \
                 state['launch']['reasoning_effort'] != resolved['concrete']['effort']:
             raise ValueError('Retained launch contradicts its concrete resolution')
+    if specification is not None and state.get('launch') is not None:
+        encoded = json.dumps(specification, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+        if encoded not in state['launch'].get('message', ''):
+            raise ValueError('Retained launch lacks its exact issued task specification')
     if state.get('launchReturn') is not None:
         identity = launch_identity(state['launchReturn'])
         if state.get('executorIdentity', identity) != identity:
@@ -891,7 +1171,7 @@ def dispatch(request, mapping, capabilities, launch, root=None, repository=None,
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=['prepare', 'review_package', 'assemble_review_package', 'launched', 'rejected', 'complete', 'uncertain', 'api_prepare', 'api_started', 'api_complete', 'api_uncertain', 'api_execution_evidence', 'inline_complete', 'execution_evidence', 'caller_route_observation', 'submission_with_caller_route', 'restore'])
+    parser.add_argument('operation', choices=['prepare', 'review_package', 'assemble_review_package', 'launched', 'rejected', 'complete', 'uncertain', 'api_prepare', 'api_started', 'api_complete', 'api_uncertain', 'api_execution_evidence', 'inline_complete', 'execution_evidence', 'caller_route_observation', 'submission_with_caller_route', 'restore', 'subscription_prepare', 'subscription_design_launched', 'subscription_design_receipt', 'attach_subscription_capabilities'])
     parser.add_argument('input', help='JSON object containing operation arguments; output is stdout only')
     args = parser.parse_args()
     values = json.loads(Path(args.input).read_text())

@@ -12,11 +12,12 @@ import org.simplemodeling.textus.smworkflow.value as V
 /** Passive caller observations reuse the original issued continuation. They do
   * not complete semantic work, authenticate Human consent or execute a command.
   * @since   Oct. 23, 2026
-  * @version Oct. 24, 2026
+  *  version Oct. 24, 2026
+  * @version Nov. 29, 2026
   * @author ASAMI, Tomoharu
   */
 private[smworkflow] object NativeCallerInformation {
-  private val _kinds = Set("execution-terminal", "human-message", "optional-usage")
+  private val _kinds = Set("execution-terminal", "human-message", "optional-usage", "codex-weekly-usage")
   private val _outcomes = Set("available", "partial", "unavailable")
 
   def prepareC(input: V.WorkflowCallerInformationPrepareInput): Consequence[V.WorkflowCallerInformationRequest] =
@@ -47,7 +48,9 @@ private[smworkflow] object NativeCallerInformation {
         case "unavailable" => if (observation.rawObservation.isEmpty) Consequence.success(Option.empty[String])
           else _invalid("unavailable must not claim source bytes")
         case "available" | "partial" => observation.rawObservation.filter(s => s != null && s.trim.nonEmpty && !s.contains('\u0000')).map { raw =>
-          _source_item_c(checked, raw).flatMap { item =>
+          val exchange = if (checked.kind == "codex-weekly-usage") _weekly_exchange(checked, raw, observation.observedAt) else None
+          val sourceRaw = exchange.map(_._1).getOrElse(raw)
+          _source_item_c(checked, sourceRaw).flatMap { item =>
             val terminal = checked.kind == "execution-terminal" &&
               Set("completed", "failed").contains(item.hcursor.get[String]("status").toOption.getOrElse("")) &&
               item.hcursor.get[Int]("exitCode").isRight &&
@@ -57,6 +60,9 @@ private[smworkflow] object NativeCallerInformation {
               case "execution-terminal" => terminal
               case "human-message" => item.hcursor.get[Vector[Json]]("content").toOption.exists(_.nonEmpty)
               case "optional-usage" => item.hcursor.downField("usage").focus.exists(!_.isNull)
+              // The public mcpToolCall currently exposes the invocation, not its
+              // response. A successful status alone is not a usage observation.
+              case "codex-weekly-usage" => exchange.exists(_._2)
             }
             if (observation.outcome == "available" && !supplied)
               _invalid("available requires the requested actual information; use partial or unavailable without inventing it")
@@ -69,6 +75,28 @@ private[smworkflow] object NativeCallerInformation {
     } yield V.WorkflowCallerInformationResult(checked, observation.outcome, reference, observation.observedAt,
       observation.rawObservation, terminal, observation.detail)
 
+  /** Validate an actual caller-retained account exchange without inventing an
+    * issued Work. This is attributable caller evidence, not authentication. */
+  def weeklyUsageExchangeC(source: V.WorkflowCodexSourceLocator, callerIdentity: String,
+      observedAt: String, raw: String, ceiling: Double, maximumAge: Long):
+      Consequence[org.simplemodeling.textus.smworkflow.admission.GoalPhaseStrategicTaskDesign.CodexSubscriptionObservation] = for {
+    _ <- if (_valid_source(source) && _exact(callerIdentity) && raw != null &&
+      scala.util.Try(Instant.parse(observedAt)).isSuccess) Consequence.unit
+      else _invalid("weekly exchange requires an exact caller, source and observation time")
+    request = V.WorkflowCallerInformationRequest(null, "codex-weekly-usage", source, callerIdentity)
+    exchange <- _weekly_exchange(request, raw, observedAt).filter(_._2).map(Consequence.success)
+      .getOrElse(_invalid("weekly exchange lacks the matching direct reply"))
+    _ <- _source_item_c(request, exchange._1)
+    carrier <- io.circe.parser.parse(raw).fold(e => _invalid(e.message), Consequence.success)
+    reply <- carrier.hcursor.downField("directReply").focus.map(Consequence.success)
+      .getOrElse(_invalid("weekly exchange has no direct reply"))
+    reference = "codex:" + source.threadId + ":" + source.turnId + ":" + source.itemId
+    result <- org.simplemodeling.textus.smworkflow.admission.GoalPhaseStrategicTaskDesign.subscriptionFromCodexUsage(
+      reply, Instant.parse(observedAt).getEpochSecond, ceiling, maximumAge,
+      org.simplemodeling.textus.smworkflow.admission.GoalPhaseStrategicTaskDesign.UsageObservationSource(reference, true))
+      .map(Consequence.success).getOrElse(_invalid("weekly exchange contains no valid weekly usage"))
+  } yield result
+
   private def _same_issued_c(current: V.WorkflowIssuedWorkContext, retained: V.WorkflowIssuedWorkContext): Consequence[Unit] = for {
     _ <- NativeWorkflowCallerExecution.validateIssuedC(current)
     left <- current.toRecord().toJsonStringC
@@ -80,9 +108,42 @@ private[smworkflow] object NativeCallerInformation {
   /** This is attributable public source, not an authenticated permission token.
     * The caller retains the actual tool exchange; runtime never fetches it again.
     */
-  private def _source_item_c(request: V.WorkflowCallerInformationRequest, raw: String): Consequence[Json] =
-    NativeCallerInformationSource.selectC(request.source,
-      if (request.kind == "human-message") "userMessage" else if (request.kind == "execution-terminal") "commandExecution" else "agentMessage", raw)
+  private def _source_item_c(request: V.WorkflowCallerInformationRequest, raw: String): Consequence[Json] = for {
+    item <- NativeCallerInformationSource.selectC(request.source,
+      if (request.kind == "human-message") "userMessage" else if (request.kind == "execution-terminal") "commandExecution"
+      else if (request.kind == "codex-weekly-usage") "mcpToolCall" else "agentMessage", raw)
+    _ <- if (request.kind != "codex-weekly-usage" || (
+      item.hcursor.get[String]("server").toOption.contains("codex_app") &&
+      item.hcursor.get[String]("tool").toOption.contains("get_usage_limits") &&
+      item.hcursor.get[String]("status").toOption.contains("completed") &&
+      !item.hcursor.downField("result").succeeded && !item.hcursor.downField("structuredContent").succeeded)) Consequence.unit
+      else _invalid("weekly usage requires the exact completed public Codex invocation without an unsupported response carrier")
+  } yield item
+
+  /** A caller-retained exchange attributes a direct reply to the selected public
+    * invocation. It is evidence from that caller, not an authorization token. */
+  private def _weekly_exchange(request: V.WorkflowCallerInformationRequest, raw: String,
+      observedAt: String): Option[(String, Boolean)] = {
+    val parsed = io.circe.parser.parse(raw).toOption
+    parsed.filter(_.hcursor.get[String]("schema").toOption.contains("codex.caller-tool-exchange.v1")).map { carrier =>
+      val c = carrier.hcursor
+      val locator = c.downField("invocation")
+      val matches = locator.get[String]("threadId").toOption.contains(request.source.threadId) &&
+        locator.get[String]("turnId").toOption.contains(request.source.turnId) &&
+        locator.get[String]("itemId").toOption.contains(request.source.itemId) &&
+        locator.get[String]("server").toOption.contains("codex_app") &&
+        locator.get[String]("tool").toOption.contains("get_usage_limits") &&
+        c.get[String]("callerIdentity").toOption.contains(request.callerIdentity) &&
+        c.get[String]("observedAt").toOption.contains(observedAt)
+      val page = c.downField("publicPage").focus.map(_.noSpaces).getOrElse("")
+      val validReply = c.downField("directReply").focus.exists { reply =>
+        val source = org.simplemodeling.textus.smworkflow.admission.GoalPhaseStrategicTaskDesign.UsageObservationSource("caller-exchange", true)
+        org.simplemodeling.textus.smworkflow.admission.GoalPhaseStrategicTaskDesign.subscriptionFromCodexUsage(
+          reply, Instant.parse(observedAt).getEpochSecond, 1.0, 0L, source).nonEmpty
+      }
+      (if (matches) page else "", validReply)
+    }
+  }
 
   private def _valid_source(value: V.WorkflowCodexSourceLocator): Boolean = value != null &&
     Vector(value.threadId, value.turnId, value.itemId).forall(s => _exact(s) && !s.contains(':'))

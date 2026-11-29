@@ -299,8 +299,8 @@ becomes available again.
 
 At admission, `textus-ai-core` refreshes daily allowance evidence on the first
 eligible request of a new UTC day or when the current evidence expires. Share
-the refreshed evidence by organization, model group and UTC day across
-processes, and keep the connection and policy in the existing host
+the refreshed evidence by organization, model group and UTC day across the
+user's processes. Keep the connection and policy in Textus AI's home
 configuration. Verify the current enrollment, eligible models, group limits
 and usage bounds before admitting a request. Reuse the shared reservation
 ledger where its coverage includes all relevant organization traffic. Use
@@ -310,6 +310,46 @@ bound. Treat an unavailable, incomplete or stale refresh as unknown allowance
 and leave OpenAI dispatch unavailable until verification succeeds. Preserve
 existing reservations and reconciliation history across a refresh and day
 rollover. Perform refresh on demand in the existing admission path.
+
+#### User-level daily allowance
+
+`textus-ai-core` owns the shared reservation ledger under the operating-system
+user's home directory and resolves it through the existing Textus AI home
+configuration. All Textus AI callers running under that user share the ledger
+across invocations, components, projects and worktrees. The ledger persists
+independently of each workflow database so those workflows retain their own
+Sessions and history. Resolve the owning user and home from the runtime
+environment so a working directory or caller-supplied identity cannot create
+another quota pool.
+
+Within the user's ledger, track reservations by OpenAI organization, model group
+and UTC day. Allow an optional daily token cap per user and group. That cap
+limits consumption without reserving a fixed share in advance. Use the existing
+reservation operation to admit a bounded request only when it fits both the
+organization allowance and any configured user cap. Serialize conflicting
+reservations in the store across processes. Settle measured usage, release
+unused capacity once and retain reservations while dispatch or usage is
+uncertain.
+
+Reuse Phase 25.1 request-sized reservations for this shared ledger. Qualify
+10,000 tokens as a configurable target for ordinary bounded source review and
+compiler repair, including the input bound, request overhead and the enforced
+completion limit. Derive each reservation from the actual serialized request
+and a verified model-specific sizing rule. Use a larger verified reservation
+when the task needs it and fits the applicable limits. Include representative
+payloads for both model groups to verify that fixed sizing overhead cannot
+close an entire otherwise eligible daily group for a small request.
+
+The provider allowance still applies to the whole OpenAI organization. If the
+same organization is used from several homes or through other tools,
+`textus-ai-core` must account for that traffic using the existing organization
+reconciliation path and a verified bound for concurrent or delayed usage. The
+same provider capacity may be admitted only once. An unknown balance leaves
+daily admission unavailable. Reaching a user cap returns a typed refusal for
+that user and group. Monthly selection still requires verified organization
+exhaustion and explicit monthly authorization. Return the group, reserved and
+settled usage, and refusal scope through the typed Textus AI result used in
+sm-workflow's execution evidence.
 
 `textus-ai-core` owns route selection, refresh, reservation and settlement.
 Admit a monthly invocation only
@@ -321,13 +361,19 @@ Missing, expired or insufficient credit leaves the monthly route unavailable.
 This route carries no authority for paid overage or automatic top-up.
 
 Keep common OpenAI connection and allowance settings in the existing Textus AI
-host configuration so projects can use the same policy. sm-workflow calls the
+user home configuration so projects can use the same policy. sm-workflow calls the
 provided feature, consumes typed admission/refusal and records the returned daily
 or monthly attribution, model and usage. Workflow task classification, review,
 repair and result Admission remain sm-workflow responsibilities.
 
 Qualify refresh, switching, shared accounting and refusal cases at the
 `textus-ai-core` producer using controlled transport and allowance fixtures.
+Exercise three installed sm-workflow processes with separate workflow stores
+under one home, plus another Textus AI consumer under that home. Verify the
+same allowance accounting for all four callers, organization limits during
+concurrent reservations, and isolation of caps between users. Use two
+independent homes in the same organization to cover external reconciliation
+and refusal when their combined use is uncertain.
 Phase 25.4 reuses attributable producer results and verifies the consumer call,
 returned route/refusal and unchanged Workflow behavior through the ordinary
 packaged command. Source configuration alone does not establish provision or
@@ -393,7 +439,8 @@ directive design costs, to decide when to start [Phase 25.5](phase-25.5.md).
 sm-workflow owns task semantics, context assessment, Workflow and Admission.
 `textus-ai-core` owns provider capability descriptors, generic execution and quota
 admission, including daily-evidence refresh and daily/monthly route selection,
-reservation and settlement. Phase 25.4 sm-workflow is a consumer of that new
+organization and user accounting, reservation and settlement.
+Phase 25.4 sm-workflow is a consumer of that new
 functionality. Reuse Phase 9 convergence and Take Over semantics, Phase 25.2
 metrics and Phase 25.3 allowance accounting. Do not duplicate Phase 26 server
 work or Phase 27 generalized routing. Planning does not start a Session.

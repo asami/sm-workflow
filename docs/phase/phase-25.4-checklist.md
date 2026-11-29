@@ -74,6 +74,24 @@
   reconciliation with Organization Usage when other traffic exists. Cover delayed or incomplete
   usage, unavailable verification and changed eligibility. Verify zero dispatch
   and zero monthly fallback until a valid daily decision can be made.
+- [ ] P254-07: Three ordinary sm-workflow invocations from separate working
+  directories and workflow stores, plus another Textus AI consumer, share
+  allowance accounting in the same user's home. With controlled transport,
+  verify that concurrent requests cannot over-reserve the user or organization limit,
+  settlement returns unused tokens once, and uncertain attempts retain their
+  reservations across restarts.
+- [ ] P254-07: Qualify a configurable 10,000-token reservation target for
+  ordinary review and compiler repair using Phase 25.1 sizing. Test both
+  eligible model groups with short and larger payloads, the enforced
+  completion limit and verified input overhead. A larger request can proceed
+  with a justified larger reservation when the organization and user limits
+  permit it.
+- [ ] P254-07: Verify shared capacity when a user cap is omitted and a typed
+  refusal when the user cap is reached. Cover two homes using the same
+  organization. Each cap applies to its owning user and all of that user's
+  consumers. External usage reduces organization headroom. With unknown
+  concurrent or delayed external usage, daily dispatch remains unavailable.
+  User-cap refusal alone never selects monthly credit.
 - [ ] P254-07: `textus-ai-core` verifies that a current, matching credit allocation
   can reserve the full bounded cost before dispatch. Cover missing, expired and
   insufficient credit, concurrent requests across groups and projects, actual

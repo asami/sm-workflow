@@ -21,7 +21,7 @@ import GoalPhaseDependencyValidation.given
   * Storage/process bootstrap has already been performed by the owning Subsystem.
   * @since   Oct.  7, 2026
   *  version Oct. 29, 2026
-  * @version Nov. 28, 2026
+  * @version Nov. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object ThreeWorkflowRuntimeParameters extends ThreeWorkflowLauncherAssembly.RuntimeCompositionDecoder {
@@ -117,6 +117,20 @@ private[smworkflow] object ThreeWorkflowRuntimeParameters extends ThreeWorkflowL
         .fold(e => Consequence.configurationInvalid(e.message), Consequence.success)
       case _ => Consequence.configurationInvalid("Validation repair caller-source requires its exact closed structured policy")
     })
+  val strategicWeeklyCeiling = ComponentParameterKey.optional("sm-workflow.goal-phase.strategy.weekly-ceiling",
+    ComponentParameterDecoder[Double] {
+      case ConfigurationValue.NumberValue(value) if value > 0 && value <= 1 => Consequence.success(value.toDouble)
+      case ConfigurationValue.StringValue(value) if scala.util.Try(BigDecimal(value)).toOption.exists(n => n > 0 && n <= 1) =>
+        Consequence.success(BigDecimal(value).toDouble)
+      case _ => Consequence.configurationInvalid("Strategic weekly ceiling must be greater than zero and at most one")
+    })
+  val strategicWeeklyMaximumAge = ComponentParameterKey.optional("sm-workflow.goal-phase.strategy.weekly-maximum-age-seconds",
+    ComponentParameterDecoder[Long] {
+      case ConfigurationValue.NumberValue(value) if value.isWhole && value.isValidLong && value > 0 => Consequence.success(value.toLong)
+      case ConfigurationValue.StringValue(value) if Option(value).exists(_.matches("[1-9][0-9]*")) &&
+          scala.util.Try(value.toLong).toOption.exists(_ > 0) => Consequence.success(value.toLong)
+      case _ => Consequence.configurationInvalid("Strategic weekly maximum age must be a positive whole number")
+    })
   val developmentObservation: ComponentParameterKey[DevelopmentOperationalView.Configuration] = ComponentParameterKey.optional(
     "sm-workflow.development-observation", ComponentParameterDecoder {
       case value: ConfigurationValue.ObjectValue => DevelopmentOperationalView.decodeConfigurationC(json(value))
@@ -130,11 +144,21 @@ private[smworkflow] object ThreeWorkflowRuntimeParameters extends ThreeWorkflowL
       GoalPhaseNativeExecution.declaration, GoalPhaseNativeExecution.logicalOrigin, GoalPhaseRetainedObservations.declaration, GoalPhaseOperatingProfiles.declaration, GoalPhaseOperatingProfiles.cost, GoalPhaseOperatingProfiles.quality, GoalPhaseOperatingProfiles.localExperiment, GoalPhaseDispatchPolicy.declaration, GoalPhaseAcceptanceBoundary.declaration, GoalPhaseFindingRecording.declaration,
       RepositorySyncNativeExecution.declaration, RepositorySyncDocumentInputs.declaration, RepositorySyncProgramImpact.declaration,
       RepositorySyncPurpose.declaration, RepositorySyncDirectoryList.declaration, SplitPhaseNativeExecution.declaration, DevelopmentJournal.declaration, CommonEvidence.declaration,
-      completionPolicy, plannedStepCommits, phaseFixCheck, validationRepairCallerSource, developmentObservation, GoalPhaseQualification.declaration, LocalPublicationRuntime.declaration, ManagedDevelopmentRuntime.declaration,
+      completionPolicy, plannedStepCommits, phaseFixCheck, validationRepairCallerSource, strategicWeeklyCeiling,
+      strategicWeeklyMaximumAge, developmentObservation, GoalPhaseQualification.declaration, LocalPublicationRuntime.declaration, ManagedDevelopmentRuntime.declaration,
       ManagedDevelopmentRepositorySync.mainIntegration, RepositorySyncPolicies.uncommittedPolicy, RepositorySyncPolicies.fixCheck, RepositorySyncLocalMain.mappings,
       CommitHygiene.declaration, CompletionRecords.declaration)
   lazy val factory = new SmWorkflowConfiguredComponentFactory(declarations, Vector.empty,
-    bindServicesC, ThreeWorkflowLauncherAssembly.publishedMcpOperations)
+    bindServicesC, ThreeWorkflowLauncherAssembly.publishedMcpOperations, enableNormalStrategicSource = true)
+
+  /** Trusted host composition may provide current caller-backed sources; ordinary
+    * configuration and model names alone never establish their observations. */
+  private[admission] def factoryWithStrategicSources(sources: GoalPhaseStrategicTaskDesign.HostSources):
+      org.goldenport.cncf.component.Component.BundleFactory = {
+    require(sources != null && sources.assessment != null && sources.receipt != null, "Strategic host sources are required")
+    new SmWorkflowConfiguredComponentFactory(declarations, Vector.empty, bindServicesC,
+      ThreeWorkflowLauncherAssembly.publishedMcpOperations, Some(sources))
+  }
 
   private[admission] def bindServicesC(creation: ComponentCreate, parameters: ComponentInitializationParameters,
     context: ExecutionContext): Consequence[Vector[org.goldenport.protocol.spec.ServiceDefinition]] =

@@ -15,13 +15,15 @@ import org.simplemodeling.textus.smworkflow.impl.SmWorkflowParticipantFactoryBas
   * Binding does not create process/storage drivers, caller identity or grants.
   * @since   Oct.  6, 2026
   *  version Oct.  8, 2026
-  * @version Nov. 21, 2026
+  * @version Nov. 29, 2026
   */
 private[smworkflow] final class SmWorkflowConfiguredComponentFactory(
   declarations: Vector[ComponentParameterKey[?]],
   routes: Vector[ComponentParameterPathRoute],
   bind: (ComponentCreate, ComponentInitializationParameters, ExecutionContext) => Consequence[Vector[ServiceDefinition]],
-  publishedMcpOperations: Set[String] = Set.empty
+  publishedMcpOperations: Set[String] = Set.empty,
+  strategicSources: Option[GoalPhaseStrategicTaskDesign.HostSources] = None,
+  enableNormalStrategicSource: Boolean = false
 ) extends Component.BundleFactory {
   def primaryFactory: Component.PrimaryComponentFactory = new Primary
   override def componentletFactories: Vector[Component.ComponentletFactory] = Vector.empty
@@ -35,10 +37,13 @@ private[smworkflow] final class SmWorkflowConfiguredComponentFactory(
     override def initializationParameterPathRoutes: Vector[ComponentParameterPathRoute] = routes
 
     override protected def create_Component(params: ComponentCreate): Component = {
-      require(params != null && declarations != null && routes != null && bind != null && publishedMcpOperations != null,
+      require(params != null && declarations != null && routes != null && bind != null && publishedMcpOperations != null &&
+        strategicSources != null && strategicSources.forall(value => value != null && value.assessment != null && value.receipt != null),
         "sm-workflow configured bundle factory is incomplete")
       val component = new ConfiguredComponent(params)
-      component.withPort(Component.Port.input(new AiRunnerSocketSet {}).orElse(component.port))
+      val sourcePort = strategicSources.map(value => Component.Port.input(value.assessment, value.receipt))
+        .getOrElse(Component.Port.empty)
+      component.withPort(sourcePort.orElse(Component.Port.input(new AiRunnerSocketSet {})).orElse(component.port))
     }
 
     override protected def create_Core(params: ComponentCreate, component: Component): Component.Core =
@@ -47,6 +52,17 @@ private[smworkflow] final class SmWorkflowConfiguredComponentFactory(
     override protected def initialize_component_c(component: Component, params: ComponentInit): Consequence[Component] =
       component match {
         case configured: ConfiguredComponent if params != null && params.initializationParameters != null =>
+          val normalSource = if (!enableNormalStrategicSource || strategicSources.nonEmpty) Consequence.success(None)
+            else for {
+              ceiling <- params.initializationParameters.resolve(ThreeWorkflowRuntimeParameters.strategicWeeklyCeiling)
+              age <- params.initializationParameters.resolve(ThreeWorkflowRuntimeParameters.strategicWeeklyMaximumAge)
+              source <- (ceiling.value, age.value) match {
+                case (None, None) => Consequence.success(None)
+                case (Some(c), Some(a)) => Consequence.success(Some(new GoalPhaseStrategicTaskDesign.NormalStrategicSource(c, a)))
+                case _ => Consequence.configurationInvalid("Strategic weekly ceiling and maximum age must be configured together")
+              }
+            } yield source
+          normalSource.flatMap { selectedSource =>
           bind(configured.creation, params.initializationParameters, component.logic.executionContext()).flatMap { services =>
             if (services == null || services.isEmpty || services.exists(_ == null))
               Consequence.configurationInvalid("sm-workflow configured service bundle is missing")
@@ -61,8 +77,13 @@ private[smworkflow] final class SmWorkflowConfiguredComponentFactory(
                 params.core.protocol.services.services ++ services))
               super.initialize_component_c(component, params.copy(core = params.core.copy(
                 protocol = protocol, protocolLogic = ProtocolLogic(protocol))))
-                .map(_.withMcpReadyOperations(publishedMcpOperations))
+                .map { initialized =>
+                  val withSource = selectedSource.fold(initialized)(source =>
+                    initialized.withPort(Component.Port.input(source).orElse(initialized.port)))
+                  withSource.withMcpReadyOperations(publishedMcpOperations)
+                }
             }
+          }
           }
         case _ => Consequence.configurationInvalid("sm-workflow configured component authority is missing")
       }

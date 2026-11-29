@@ -14,7 +14,7 @@ import org.simplemodeling.textus.smworkflow.SmWorkflowComponent
   * Parameter data selects storage/targets/policies, never independent authority ports.
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 24, 2026
+  * @version Nov. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object ThreeWorkflowLauncherAssembly {
@@ -101,7 +101,7 @@ private[smworkflow] object ThreeWorkflowLauncherAssembly {
     "ManagedDevelopmentService.verifyDevelopmentArtifact",
     "ManagedDevelopmentService.detachDevelopmentArtifact",
     "ManagedDevelopmentService.pruneDevelopmentArtifact",
-    "GoalPhaseService.runGoalPhaseApiReview",
+    "GoalPhaseService.runGoalPhaseApiReview", "GoalPhaseService.reportGoalPhaseStrategicObservation", "GoalPhaseService.claimGoalPhaseStrategicAttempt", "GoalPhaseService.recordGoalPhaseWeeklyUsage",
     "GoalPhaseService." + GoalPhaseCandidateRecovery.describeOperation,
     "GoalPhaseService." + GoalPhaseCandidateRecovery.recoveryOperation,
     "GoalPhaseService." + GoalPhaseSourceHistoryNormalization.describeOperation,
@@ -138,12 +138,13 @@ private[smworkflow] object ThreeWorkflowLauncherAssembly {
   }
 
   def factory(declarations: Vector[ComponentParameterKey[?]], routes: Vector[ComponentParameterPathRoute],
-    host: RuntimeCompositionDecoder): Component.BundleFactory = {
+    host: RuntimeCompositionDecoder,
+    strategicSources: Option[GoalPhaseStrategicTaskDesign.HostSources] = None): Component.BundleFactory = {
     require(host != null, "Three-workflow factory requires a trusted host decoder")
     new SmWorkflowConfiguredComponentFactory(declarations :+ DelegateTaskDeliveryService.captureReadDeclaration, routes, (creation, parameters, context) => for {
       selected <- host.decodeC(creation, parameters, context)
       services <- bindC(creation, selected)(using context)
-    } yield services, publishedMcpOperations)
+    } yield services, publishedMcpOperations, strategicSources)
   }
 
   def bindC(creation: ComponentCreate, host: RuntimeComposition)(using context: ExecutionContext): Consequence[Vector[ServiceDefinition]] =

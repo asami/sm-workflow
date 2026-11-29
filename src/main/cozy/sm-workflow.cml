@@ -2504,6 +2504,71 @@ OperationResult
 | initialPhaseRepair | WorkflowArtifactReference | ? |
 | stepTestReportRepair | WorkflowArtifactReference | ? |
 
+## GoalPhaseWeeklyUsageInput
+
+- input-kind :: COMMAND
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| sessionId | string | 1 |
+| sourceRevision | string | 1 |
+| callerIdentity | string | 1 |
+| candidateHead | string | 1 |
+| candidateTree | string | 1 |
+| source | WorkflowCodexSourceLocator | 1 |
+| observedAt | string | 1 |
+| rawExchange | string | 1 |
+
+## GoalPhaseStrategicClaimResult
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| schemaVersion | string | 1 |
+| status | string | 1 |
+| sessionId | string | 1 |
+| strategyReference | string | 1 |
+| attemptIdentity | string | 1 |
+| sourceRevision | string | 1 |
+| pendingRevision | string | 1 |
+| claimRevision | string | 1 |
+| callerIdentity | string | 1 |
+| participantIdentity | string | 1 |
+| designInput | string | 1 |
+
+## GoalPhaseStrategicClaimInput
+
+- input-kind :: COMMAND
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| sessionId | string | 1 |
+| strategyReference | string | 1 |
+| sourceRevision | string | 1 |
+| pendingRevision | string | 1 |
+| attemptIdentity | string | 1 |
+| callerIdentity | string | 1 |
+
+## GoalPhaseStrategicObservationInput
+
+- input-kind :: COMMAND
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| sessionId | string | 1 |
+| strategyReference | string | 1 |
+| sourceRevision | string | 1 |
+| pendingRevision | string | 1 |
+| attemptIdentity | string | 1 |
+| observation | string | 1 |
+
 ## GoalPhaseApiReviewInput
 
 - input-kind :: COMMAND
@@ -8117,6 +8182,90 @@ on = native-convergence-observed
 Own the selected Phase's entry, assigned semantic/Human completion, mechanical progression, explicit validation and Step closure recovery and independently directed remaining-Plan adoption. The normal factory publishes startGoalPhase, advanceGoalPhase, submitGoalPhaseWorkResult, submitGoalPhaseOrderedDecision, describeGoalPhaseValidationRecovery, recoverGoalPhaseValidation, describeGoalPhaseSourceHistoryRecovery, recoverGoalPhaseSourceHistory, describeGoalPhaseClosureRecovery, recoverGoalPhaseClosure, describeGoalPhaseRemainingPlan and adoptGoalPhaseRemainingPlan. Session context resolves pending work and native state; callers supply business inputs or requested results, not control envelopes or stages. Configured managed Step/Phase checks, review, closure and repository effects retain their owning authority. Other declarations are not additional normal public stages. Accepted review or a Human answer alone does not establish committed Step, Phase completion or release.
 
 ### OPERATION
+
+#### recordGoalPhaseWeeklyUsage
+
+##### DESCRIPTION
+
+Retain the actual caller-attributed weekly usage exchange at the exact current unsuspended ready ReviewStep or RepairStep frontier, origin and candidate. A later ordinary Advance assesses freshness under its host policy. The observation does not authorize or start an executor or establish model availability.
+
+##### TYPE
+
+COMMAND
+
+##### INPUT
+
+###### TYPE
+
+GoalPhaseWeeklyUsageInput
+
+##### PARAMETER
+
+| name | type | multiplicity |
+|------+------|--------------|
+| input | GoalPhaseWeeklyUsageInput | 1 |
+
+##### OUTPUT
+
+###### TYPE
+
+GoalPhaseAdvanceResult
+
+#### claimGoalPhaseStrategicAttempt
+
+##### DESCRIPTION
+
+Retain exactly one caller-attributed claim for the current subscription intent. Return the claim only after the atomic transition succeeds. This operation does not launch any worker; later reads do not issue another claim. The Session participant is checked by the owning native host.
+
+##### TYPE
+
+COMMAND
+
+##### INPUT
+
+###### TYPE
+
+GoalPhaseStrategicClaimInput
+
+##### PARAMETER
+
+| name | type | multiplicity |
+|------+------|--------------|
+| input | GoalPhaseStrategicClaimInput | 1 |
+
+##### OUTPUT
+
+###### TYPE
+
+GoalPhaseStrategicClaimResult
+
+#### reportGoalPhaseStrategicObservation
+
+##### DESCRIPTION
+
+Retain one caller-attributed observation against the exact pending subscription intent and native source. This does not verify launch, model, entitlement or directive and does not authorize execution, replay or acceptance.
+
+##### TYPE
+
+COMMAND
+
+##### INPUT
+
+###### TYPE
+
+GoalPhaseStrategicObservationInput
+
+##### PARAMETER
+
+| name | type | multiplicity |
+|------+------|--------------|
+| input | GoalPhaseStrategicObservationInput | 1 |
+
+##### OUTPUT
+
+###### TYPE
+
+GoalPhaseAdvanceResult
 
 #### runGoalPhaseApiReview
 
