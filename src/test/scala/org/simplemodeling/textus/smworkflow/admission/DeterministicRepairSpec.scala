@@ -27,7 +27,7 @@ import SplitPhaseExplicitPartitionFixture.take
 
 /** Executable specification for bounded diagnostic proposals.
   * @since   Nov. 22, 2026
-  * @version Nov. 27, 2026
+  * @version Nov. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -601,9 +601,17 @@ while True:
     }
   }
 
+  private def _repair_log_events(checkout: Path): Vector[Json] =
+    Files.readString(checkout.resolve("target/sm-workflow/logs/repair-events.jsonl")).linesIterator.map { line =>
+      parse(line).fold(error => fail(error.message), identity)
+    }.toVector
+
+  private def _repair_log_field(event: Json, key: String): String =
+    event.hcursor.get[String](key).fold(error => fail(error.message), identity)
+
   "The ordinary bounded compiler repair" should {
-    "apply a bound proposal once, hand off a known refusal, and keep uncertainty on the original attempt" in {
-      for (mode <- Vector("completed", "blocked", "declined", "rejected", "unbound")) {
+    "log a bound attempt live, apply an eligible proposal once, and preserve refusals or uncertainty" in {
+      for (mode <- Vector("completed", "blocked", "declined", "rejected", "failed", "unbound")) {
         Given("an isolated Phase, a real Compile check, and a fixture provider on the bounded runner socket")
         val parent = Files.createDirectories(Path.of("target/sm-workflow/work/bounded-compiler").toAbsolutePath)
         val root = Files.createTempDirectory(parent, mode + "-").toRealPath()
@@ -617,9 +625,14 @@ while True:
           input.repositoryIdentity, Vector(GoalPhaseOrderedProgression.Step("step-1", "Compile the isolated Scala source",
             Vector(_compiler_path), Vector.empty, Vector(check.identity))), Vector(check.identity), repairLimit = 4)
         val original = "object RepairExample { val value: Int = \"bad\" }\n"
-        val source = root.resolve("repository").resolve(_compiler_path)
+        val checkout = root.resolve("repository")
+        val source = checkout.resolve(_compiler_path)
         val providerid = ComponentId("org.example.BoundedCompilerFixture")
         var calls = 0
+        var requestbinding = Map.empty[String, String]
+        def _compiler_events_(attempt: String): Vector[Json] =
+          _repair_log_events(checkout).filter(event =>
+            _repair_log_field(event, "tool") == "openai" && _repair_log_field(event, "attempt") == attempt)
         val runner = new AiRunner {
           def generate(req: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] =
             Consequence.operationInvalid("Unexpected generate")
@@ -627,14 +640,30 @@ while True:
             Consequence.operationInvalid("Unexpected chat")
           def generateRecord(req: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] = {
             calls += 1
+            requestbinding = req.metadata
             req.metadata.get("ai.task.kind") shouldBe Some("compiler-repair")
             req.requirement.tools shouldBe empty
+            val events = _compiler_events_(req.metadata("ai.task.id"))
+            events.map(_repair_log_field(_, "event")) shouldBe Vector("selected", "dispatch")
+            events.map(_repair_log_field(_, "request")).distinct shouldBe Vector(req.metadata("ai.task.input-reference"))
             if (mode == "blocked") Consequence.operationIllegal("ai.cost-budget", "Fixture declined before dispatch")
             else if (mode == "declined") Consequence.operationIllegal("ai.task.declined", "Fixture has no eligible candidate")
+            else if (mode == "failed") {
+              val failure = Consequence.operationIllegal("ai.task.failed", "Fixture observed a failed provider response").conclusion
+              val evidence = Map("ai.execution.provider" -> "fixture-provider", "ai.provider.http.status" -> "429",
+                "ai.provider.http.request-id" -> "req_native_compiler_fixture")
+              Consequence.Failure(failure.copy(observation = failure.observation.copy(properties = evidence)))
+            }
             else {
-              val metadata = req.metadata ++ Map("ai.execution.provider" -> "fixture-provider", "ai.usage.total_tokens" -> "21",
-                "ai.usage.total_tokens_source" -> "observed", "ai.provider.http.request-id" -> "req_native_compiler_fixture")
-              val binding = if (mode == "unbound") metadata.updated("ai.task.id", "other-attempt") else metadata
+              val metadata = req.metadata ++ Map("ai.execution.provider" -> "fixture-provider",
+                "ai.usage.input_tokens" -> (if (mode == "rejected") "-8" else "8"),
+                "ai.usage.output_tokens" -> (if (mode == "rejected") "unreported" else "13"),
+                "ai.usage.total_tokens" -> "21", "ai.usage.input_tokens_source" -> "observed",
+                "ai.usage.output_tokens_source" -> "observed", "ai.usage.total_tokens_source" -> "observed",
+                "ai.provider.http.request-id" -> "req_native_compiler_fixture")
+              val binding = if (mode == "unbound")
+                metadata.updated("ai.task.id", "other-attempt").updated("openai.response_id", "fixture-unbound-response")
+              else metadata
               val output = _compiler_fixture_reply(req, crossSource = mode == "rejected")
               Consequence.success(AiRecordResponse(output, Some("fixture-model"), binding))
             }
@@ -688,20 +717,105 @@ while True:
           }
           _history_().count((cause: String) => (cause: String) == ("ordered-bounded-compiler:intent": String)) shouldBe 1
           _history_().count((cause: String) => (cause: String) == ("ordered-bounded-compiler:result": String)) shouldBe 1
+          val attempt = requestbinding("ai.task.id")
+          val log = _compiler_events_(attempt)
+          val request = requestbinding("ai.task.input-reference")
+          val order = log.map(_repair_log_field(_, "event"))
+          order shouldBe (Vector("selected", "dispatch", "result") ++
+            Option.when(mode == "completed")(Vector("adoption", "revalidation")).toVector.flatten)
+          log.map(_repair_log_field(_, "session")).distinct shouldBe Vector(started.sessionId)
+          log.map(_repair_log_field(_, "request")).distinct shouldBe Vector(request)
+          log.map(_repair_log_field(_, "checkout")).distinct shouldBe Vector(checkout.toString)
+          val loggedresult = log(2)
+          val expectedoutcome = if (mode == "unbound") "unknown" else mode
+          _repair_log_field(loggedresult, "reason") shouldBe expectedoutcome
+          _repair_log_field(loggedresult, "evidence") shouldBe (started.sessionId + ":bounded-compiler:" + attempt.split(":")(2) + ":result")
+          log.map(_.noSpaces).mkString should not include ("req_native_compiler_fixture")
+          log.map(_.noSpaces).mkString should not include (original.trim)
           if (mode == "completed") {
             second.work.map(_.kind) shouldBe Some("ReviewStep")
             Files.readString(source).linesIterator.toVector.lastOption shouldBe Some(original.trim.replace("\"bad\"", "42"))
             _history_().count((cause: String) => (cause: String) == (DeterministicRepair.applyIntentCause: String)) shouldBe 1
+            _repair_log_field(log(3), "reason") shouldBe "updated"
+            _repair_log_field(log(4), "reason") shouldBe "passed"
+            _repair_log_field(log(4), "candidate") should not be (_repair_log_field(loggedresult, "candidate"))
           } else {
             Files.readString(source).linesIterator.toVector.lastOption shouldBe Some(original.trim)
             _history_() should not contain (DeterministicRepair.applyIntentCause)
-            if (Set("blocked", "declined", "rejected")(mode)) second.work.map(_.kind) shouldBe Some("RepairStep")
+            if (Set("blocked", "declined", "rejected", "failed")(mode)) {
+              second.work.map(_.kind) shouldBe Some("RepairStep")
+              val assignment = _repair_log_events(checkout).filter(event =>
+                _repair_log_field(event, "tool") == "semantic-repair" && _repair_log_field(event, "request") == request)
+              assignment.map(_repair_log_field(_, "event")) shouldBe Vector("issued")
+              _repair_log_field(assignment.head, "evidence") should startWith (started.sessionId + ":ordered-repair:")
+            }
             else {
               first.kind shouldBe "Wait"
               second.kind shouldBe "Wait"
               second.work shouldBe None
             }
           }
+          When("the completion evidence is read twice through authenticated native replay")
+          val composition = take(ThreeWorkflowRuntimeParameters.decodeC(
+            ComponentCreate(owner, ComponentOrigin.Builtin), component.initializationParameters, actor))
+          val port = take(GoalPhaseNativeWorkContinuation.bindC(composition.goal, take(GoalPhaseRuntimeCatalog.loadC()).definition))
+          def _operations_(): GoalPhaseWorkComparison.NativeOperations = {
+            var operations = GoalPhaseWorkComparison.NativeOperations()
+            prepare(call => for {
+              catalog <- GoalPhaseRuntimeCatalog.loadC()
+              storage <- WorkflowComponentStorage.bindC(ComponentCreate(call.core.component.get.subsystem.get, ComponentOrigin.Builtin),
+                SmWorkflowComponent.componentId, composition.goal.configuration, Vector(catalog.definition),
+                composition.goal.instances, composition.goal.continuations)
+              reader <- storage.bindMechanicalC(GoalPhaseNativeRun.startOperation, GoalPhaseNativeRun.codec)
+              retained <- reader.loadRetainedC(GoalPhaseNativeRun.reference(started.sessionId))(using call.core.executionContext)
+                .flatMap(_.map(Consequence.success).getOrElse(Consequence.stateConflict("Specification Goal start is absent")))
+              session = GoalPhaseNativeRun.Session(storage, retained, retained.receipt.payload.value.participantIdentity, retained.current)
+              metrics <- port.completionOperationalEvidenceC(session, call.core, includeApprovalSpans = false)
+            } yield { operations = metrics._2; () })
+            operations
+          }
+          val operations = _operations_()
+          val reread = _operations_()
+          Then("only a confirmed provider execution counts as an AI repair attempt and no deterministic application is inferred")
+          val facts = operations.calls
+          facts.size shouldBe 1
+          reread.calls shouldBe facts
+          reread.episodes shouldBe operations.episodes
+          val fact = facts.head
+          Some(fact.invocation) shouldBe requestbinding.get("ai.task.id")
+          fact.continuation shouldBe requestbinding.get("ai.task.continuation")
+          fact.phaseSession shouldBe Some(started.sessionId)
+          val sourcerevision = fact.invocation.split(":")(2)
+          fact.source shouldBe (started.sessionId + ":bounded-compiler:" + sourcerevision + ":result")
+          fact.revision shouldBe (sourcerevision.toLong + 2)
+          fact.route shouldBe None
+          fact.mode shouldBe Some("compiler-repair")
+          fact.retry shouldBe None
+          fact.fallback shouldBe None
+          val completed = Set("completed", "rejected")(mode)
+          val confirmed = completed || mode == "failed"
+          val nonstart = mode match {
+            case "blocked" => Some("budget-refused")
+            case "declined" => Some("declined")
+            case _ => None
+          }
+          fact.execution shouldBe (if (confirmed) "confirmed" else if (nonstart.nonEmpty) "not-run" else "unknown")
+          fact.nonstartReason shouldBe nonstart
+          fact.outcome shouldBe (if (mode == "failed") Some("failed") else Option.when(completed)("completed"))
+          fact.provider shouldBe Option.when(confirmed)("fixture-provider")
+          fact.model shouldBe Option.when(completed)("fixture-model")
+          fact.input shouldBe Option.when(mode == "completed")(8L)
+          fact.output shouldBe Option.when(mode == "completed")(13L)
+          fact.total shouldBe Option.when(completed)(21L)
+          fact.inputSource shouldBe Option.when(mode == "completed")("observed")
+          fact.outputSource shouldBe Option.when(mode == "completed")("observed")
+          fact.totalSource shouldBe Option.when(completed)("observed")
+          val episode = operations.episodes.find(_.scope == "step-1").getOrElse(fail("Missing validation repair episode"))
+          episode.attempts shouldBe Option.when(confirmed)(attempt).toVector
+          episode.aiRepair shouldBe Option.when(confirmed)(true)
+          episode.applications shouldBe empty
+          calls shouldBe 1
+          _compiler_events_(attempt) shouldBe log
         }}
       }
     }
@@ -1083,13 +1197,27 @@ while True:
   }
 
   "Packaged Metals repair" should {
-    "repair real Scala 2 and 3 invalid imports and reject an ineligible action" in {
+    "log the Scala 3 dispatch while Metals runs, repair real Scala 2 and 3 imports, and reject an ineligible action" in {
+      Given("an isolated installed runtime and a Metals fixture that observes the Scala 3 log from inside codeAction")
       val car = Path.of(Files.readString(Path.of("target/sm-workflow/packaged-test-car.txt")).trim).toAbsolutePath.normalize
       val command = F.candidateCommand(car)
       val installed = F.PackagedInstalled(Path.of(command.headOption.getOrElse(fail("Candidate command is empty"))), car, Some(command(2)))
       Vector((false, "completed"), (true, "completed"), (false, "refactor"),
         (false, "source"), (false, "unavailable")).foreach { (scala3, mode) =>
-        val scenario = F.freshPackagedMetals(car, scala3, metalsServerSource, mode)
+        val inspectlog = scala3 && mode == "completed"
+        val server = if (inspectlog) metalsServerSource.replace("        if mode == \"timeout\":",
+          """        path = trace.parent / "repository" / "target/sm-workflow/logs/repair-events.jsonl"
+            |        events = [json.loads(line) for line in path.read_text().splitlines()]
+            |        metals = [event for event in events if event["tool"] == "metals"]
+            |        dispatches = [event for event in metals if event["event"] == "dispatch"]
+            |        if len(dispatches) != 1 or any(
+            |            event["event"] == "result" and event["attempt"] == dispatches[0]["attempt"]
+            |            for event in metals
+            |        ):
+            |            raise RuntimeError("Metals dispatch must be visible before the result")
+            |        log("runtime-log:dispatch-visible-before-result")
+            |        if mode == "timeout":""".stripMargin) else metalsServerSource
+        val scenario = F.freshPackagedMetals(car, scala3, server, mode)
         scenario.selectPackagedInstalled(installed)
         val prepared = scenario.prepareHostInput("prepareGoalStart", scenario.selectedGoalPreparationInput.toRecord())
         withClue(prepared.invocation.logs) { prepared.exitCode shouldBe 0 }
@@ -1114,15 +1242,33 @@ while True:
           "--result", NativeCallerExecutionFixture.json(result.toRecord()).noSpaces,
           "--resultReference", NativeCallerExecutionFixture.json(reference.toRecord()).noSpaces))
         submitted.business[V.GoalPhaseWorkSubmissionResult].accepted shouldBe true
+        When("ordinary Advance performs the eligible repair and its normal validation")
         val first = scenario.readGoalPhaseResult(scenario.advance(task))
         val finalResult = if (first.work.exists(_.kind == "ReviewStep") || first.work.exists(_.kind == "RepairStep")) first
           else scenario.readGoalPhaseResult(scenario.advance(task))
+        Then("the installed route retains the same live dispatch, actual outcome, file update, and validation")
         val trace = scenario.root.resolve("metals.trace")
         if (mode == "unavailable") Files.exists(trace) shouldBe false
         else Files.readString(trace) should include ("only:[\"quickfix\"]")
         if (mode == "completed") {
           finalResult.work.map(_.kind) shouldBe Some("ReviewStep")
           Files.readString(source) shouldBe "object RepairExample {}\n"
+          if (inspectlog) {
+            Files.readString(trace) should include ("runtime-log:dispatch-visible-before-result")
+            val checkout = Path.of(scenario.host.target.root)
+            val events = _repair_log_events(checkout).filter(event =>
+              _repair_log_field(event, "tool") == "metals" &&
+                Set("dispatch", "result", "adoption", "revalidation")(_repair_log_field(event, "event")))
+            events.map(_repair_log_field(_, "event")) shouldBe Vector("dispatch", "result", "adoption", "revalidation")
+            events.map(_repair_log_field(_, "session")).distinct shouldBe Vector(started.sessionId)
+            events.map(_repair_log_field(_, "checkout")).distinct shouldBe Vector(checkout.toString)
+            events.map(_repair_log_field(_, "attempt")).distinct.size shouldBe 1
+            events.map(_repair_log_field(_, "request")).distinct.size shouldBe 1
+            _repair_log_field(events(1), "reason") shouldBe "completed"
+            _repair_log_field(events(2), "reason") shouldBe "updated"
+            _repair_log_field(events(3), "reason") shouldBe "passed"
+            _repair_log_field(events(3), "candidate") should not be (_repair_log_field(events(1), "candidate"))
+          }
         } else {
           finalResult.work.map(_.kind) shouldBe Some("RepairStep")
           Files.readString(source) should include (invalid)

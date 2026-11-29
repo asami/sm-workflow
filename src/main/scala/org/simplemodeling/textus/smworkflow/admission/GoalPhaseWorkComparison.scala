@@ -6,7 +6,7 @@ import java.time.{Duration, Instant}
 /** Observational comparable cohorts, using retained records only. Unknown time,
   * usage and first-pass history remain unknown, never zero or a success claim.
   * @since   Nov.  2, 2026
-  * @version Nov. 27, 2026
+  * @version Nov. 28, 2026
   */
 private[smworkflow] object GoalPhaseWorkComparison {
   final case class Cohort(identity: String, unit: String, workClass: String, windowStart: Option[String],
@@ -51,7 +51,8 @@ private[smworkflow] object GoalPhaseWorkComparison {
     approvals: Vector[Approval] = Vector.empty, routes: Vector[RouteSwitch] = Vector.empty,
     validation: Vector[GoalPhasePhaseMetrics.ValidationObservation] = Vector.empty,
     toolPreviews: Vector[GoalPhaseNativeScalaCleanup.PreviewObservation] = Vector.empty,
-    toolDiagnostics: Vector[GoalPhasePhaseMetrics.DiagnosticObservation] = Vector.empty) {
+    toolDiagnostics: Vector[GoalPhasePhaseMetrics.DiagnosticObservation] = Vector.empty,
+    calls: Vector[GoalPhasePhaseMetrics.CallFact] = Vector.empty) {
     def inRepair(scope: String): Boolean = episodes.exists(e => e.scope == scope && e.resolution.isEmpty)
 
     def failure(identity: String, scope: String, stage: String, check: String): NativeOperations =

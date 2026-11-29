@@ -87,7 +87,7 @@ private[smworkflow] object BoundedWorkRuntime {
   * No Phase Start, Plan, Step acceptance, commit or private command driver.
   * @since   Oct. 26, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 27, 2026
+  * @version Nov. 29, 2026
   */
 private[smworkflow] object StandaloneFixNativeRun extends BoundedWorkNativeRun(false) {
   type Host = BoundedWorkRuntime.Host
@@ -431,10 +431,21 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
     _ <- GoalPhaseParticipantAdmission.admitC(participant, core.executionContext)
     _ <- if (requester || (input.repositoryIdentity == h.repository && input.ownedPaths.forall(p => h.paths.contains(p)))) Consequence.unit
       else invalid("Requested repository/paths exceed the configured host bindings")
-    selected <- if (requester) Consequence.success(Vector.empty[GoalPhaseNativeValidation.Check])
-      else if (delegation) DelegateTask.selectChecksC(input, h.checks) else Consequence.success(input.checks.flatMap(id => h.checks.find(_.identity == id)))
-    _ <- if (task) Consequence.unit else WorkflowRepairAssessment.standaloneSelectionC(input, selected)
-    initialState <- if (requester) DelegateTask.startRequesterC(input, participant) else S.startC(input, participant, selected)
+    initialState <- priorPayload.map(retained => Consequence.success(retained.state)).getOrElse {
+      if (requester) DelegateTask.startRequesterC(input, participant)
+      else for {
+        enabled <- WorkflowFixCheckPolicy.globalEnabledC(core)
+        lint = h.checks.filter(_.kind == WorkflowSbtValidation.Kind.FixCheck)
+        omitted = input.checks.filter(id => id == "fix-check" || lint.exists(_.identity == id))
+        suppression = Option.when(!enabled && (omitted.nonEmpty || input.scalaLint == "required"))(omitted)
+        effective = S.effectiveValidationInput(input, suppression)
+        available = if (enabled) h.checks else h.checks.filterNot(_.kind == WorkflowSbtValidation.Kind.FixCheck)
+        selected <- if (delegation) DelegateTask.selectChecksC(effective, available)
+          else Consequence.success(effective.checks.flatMap(id => available.find(_.identity == id)))
+        _ <- if (task) Consequence.unit else WorkflowRepairAssessment.standaloneSelectionC(effective, selected)
+        state <- S.startC(input, participant, selected, suppression)
+      } yield state
+    }
     admissionoperation = if (input.reviewOrigin.nonEmpty) reviewStartOperation else startOperation
     inputtype = if (input.reviewOrigin.nonEmpty) "StandaloneReviewFixInput" else entry + "Input"
     binding = ProfileStartAdmission.Binding(admissionoperation, definition.workflowIdentity, definition.workflowRevision, inputtype)
@@ -496,6 +507,8 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
   } yield view(retainedStart._1, retainedStart._2, if (prior.nonEmpty) "Retained" else "Started", if (prior.nonEmpty)
     "Redelivery retains the original native Session and actual frontier; ordinary Advance collects its work/result without a new Start"
     else if (requester) "Requester request retained; normal Advance collects dispatch and delivery observations"
+    else if (retainedStart._2.fixCheckSuppressedChecks.nonEmpty)
+      "Request retained with FixCheck suppressed by the workflow setting; normal Advance owns the remaining selected checks"
     else if (task) "Task request retained; normal Advance owns implementation and selected checks"
     else if (input.reviewOrigin.nonEmpty) "Original review findings retained; normal Advance owns bounded repair and selected checks"
     else "Standalone request retained; normal Advance owns the selected checks")
@@ -1112,6 +1125,14 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
         retained <- loadPayloadC(store, saved.identity.value, saved.revision.value, core)
         result <- _progress_c(h, definition, store, saved, retained, core, depth + 1)
       } yield result
+      case "Repair" if s.receipts.lastOption.exists(_.sbt.exists(facts =>
+          facts.kind == WorkflowSbtValidation.Kind.FixCheck && facts.outcome == WorkflowSbtValidation.Outcome.Failed)) =>
+        WorkflowFixCheckPolicy.globalEnabledC(core).flatMap {
+          case false => Consequence.success(view(record, s, "Wait",
+            "The actual FixCheck failure remains recorded. The workflow setting disabled new FixCheck repair."))
+          case true => _implementation_source_c(h, store, record, payload, core)
+            .flatMap(source => _issue_c(h, store, source._1, source._2, core))
+        }
       case "Repair" | "Implement" => for {
         source <- _implementation_source_c(h, store, record, payload, core)
         response <- _issue_c(h, store, source._1, source._2, core)

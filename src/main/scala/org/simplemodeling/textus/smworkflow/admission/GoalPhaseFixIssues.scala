@@ -13,7 +13,7 @@ import GoalPhaseOrderedProgression as O
   * Claims never replace fresh checks or independent review evidence.
   * @since   Oct. 18, 2026
   *  version Oct. 26, 2026
-  * @version Nov. 21, 2026
+  * @version Nov. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseFixIssues {
@@ -106,12 +106,12 @@ private[smworkflow] object GoalPhaseFixIssues {
       (observed(i) || (opened(i.identity) && result.findings.contains(i.summary))))
   } yield new AdoptedDeferral(review, result, successor, reference, conditions.toSet, selected)
 
-  private val _statuses = Set("OPEN", "DECLINED", "RESOLVED", "REOPENED")
+  private val _statuses = Set("OPEN", "DECLINED", "RESOLVED", "REOPENED", "DEFERRED")
   private val _repair = Set("FIXED", "UNRESOLVED", "DECLINED", "BLOCKED")
   private val _review = Set("RESOLVED", "RECURRING", "NOT_REVIEWED")
   private val _empty = State(Vector.empty, Vector.empty, None)
 
-  def unresolved(issue: Issue): Boolean = issue.status != "RESOLVED"
+  def unresolved(issue: Issue): Boolean = issue.status != "RESOLVED" && issue.status != "DEFERRED"
   def relevant(request: W.Request, issue: Issue): Boolean =
     (issue.repository == request.selectedPlan.repository ||
       (request.checkFailure.toVector.map(_.validation) ++ request.review.toVector.flatMap(_.dependencyValidations))
@@ -337,7 +337,7 @@ private[smworkflow] object GoalPhaseFixIssues {
           val summary = "Selected check " + check.identity + " (" + check.wireKind + ") failed with exit " + receipt.exitCode.get +
             (if (diagnostics.trim.isEmpty) "" else ": " + diagnostics)
           existing.fold(_new(prior, actualrepository, payload.step, "TEST", Some(source), summary, evidence))(issue =>
-            _update(prior, issue.copy(status = if (issue.status == "RESOLVED") "REOPENED" else issue.status,
+            _update(prior, issue.copy(status = if (!unresolved(issue)) "REOPENED" else issue.status,
               summary = summary, evidenceReference = evidence), evidence))
         } else prior
     }
@@ -345,6 +345,19 @@ private[smworkflow] object GoalPhaseFixIssues {
       _correspondence(next, repository, Some(payload.step)))
     _ <- validateC(measured)
   } yield if (previous.isEmpty && measured.issues.isEmpty) None else Some(measured)
+
+  private[admission] def deferFixCheckC(previous: Option[State], repository: String, step: String, check: String,
+    original: String, evidence: String): Consequence[State] = for {
+    state <- previous.map(Consequence.success).getOrElse(_invalid("Step FixCheck failure has no retained issue state"))
+    matching = state.issues.filter(issue => issue.repository == repository && issue.step == step &&
+      unresolved(issue) && issue.source == "TEST" && issue.sourceIdentity.contains("fix-check:" + check) &&
+      issue.evidenceReference == original)
+    _ <- _check(matching.size == 1 && _text(evidence), "Step FixCheck exclusion has no exact retained failed check issue")
+    updated = _update(state, matching.head.copy(status = "DEFERRED"), evidence)
+    measured = _movement_at(updated, state.history.size, repository, Some(step), evidence,
+      _correspondence(updated, repository, Some(step)))
+    _ <- validateC(measured)
+  } yield measured
 
   private def _new(state: State, repository: String, step: String, source: String,
     sourceIdentity: Option[String], summary: String, evidence: String): State = {

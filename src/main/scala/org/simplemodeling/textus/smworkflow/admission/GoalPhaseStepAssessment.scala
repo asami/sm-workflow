@@ -11,7 +11,7 @@ import GoalPhaseNativeValidation as N
   * No provider selection, effect authority or replacement validation engine.
   * @since   Oct. 23, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 21, 2026
+  * @version Nov. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseStepAssessment {
@@ -94,12 +94,13 @@ private[smworkflow] object GoalPhaseStepAssessment {
       else invalid("assessment requires the complete actual successful selected checks")
     selected = GoalPhaseQualification.originalPrimary(payload)
     receipts = payload.receipts.filter(r => selected.exists(_.identity == r.identity))
-    _ <- if (GoalPhaseNativeMetadata.declaredIdentities(selected) == step.checks &&
+    _ <- if (GoalPhaseNativeMetadata.declaredIdentities(selected) == controller.stepValidationChecks &&
         receipts.map(_.identity) == selected.map(_.identity)) Consequence.unit
       else invalid("assessment requires the exact primary Step checks and matching receipts")
     _ <- N.validateCarLintSelectionC(selected, Some(policy))
     ordinary = selected.zip(receipts).filterNot(_._1.carLint)
-    _ <- WorkflowRepairAssessment.checksC(policy.kind, policy.scalaLint, ordinary.map(_._1), ordinary.map(_._2))
+    scalalint = if (controller.stepFixCheckSuppression.nonEmpty) "off" else policy.scalaLint
+    _ <- WorkflowRepairAssessment.checksC(policy.kind, scalalint, ordinary.map(_._1), ordinary.map(_._2))
     signals = policy.scenarioInventory.map(GoalPhaseStepTriage.signals(changedPaths, _))
     immediate = policy.observations.exists(_.timing == "immediate") || signals.exists(_.missing.nonEmpty)
     branch = if (policy.detailedReview == "required" ||
@@ -111,7 +112,7 @@ private[smworkflow] object GoalPhaseStepAssessment {
       case "triage" => "Selected immediate semantic uncertainty requires bounded triage using the exact candidate and passed checks"
       case _ => "All selected checks passed with no unresolved immediate obligation; eligible Release observations remain unresolved"
     }
-  } yield Result(policy, payload.candidate, reference, step.checks, branch, reason,
+  } yield Result(policy, payload.candidate, reference, controller.stepValidationChecks, branch, reason,
     if (branch == "triage") "required" else "not-selected",
     if (branch == "detailed-review") "required" else "not-executed", scenarioSignals = signals)
 

@@ -675,6 +675,35 @@ review, closure, production Human provenance or Workflow acceptance.
 
 ### R11 — Defer a missing whole-Phase FixCheck before validation
 
+FixCheck is enabled when every applicable Boolean host setting is enabled.
+All settings default to `true`.
+
+| Setting | Scope |
+| --- | --- |
+| `sm-workflow.fix-check` | All sm-workflow-owned FixCheck sites, including standalone RepositorySync and bounded work |
+| `sm-workflow.goal-phase.fix-check-all` | The owning Phase's Steps, whole-Phase validation, and its RepositorySync child |
+| `sm-workflow.goal-phase.step.fix-check` | Step validation |
+| `sm-workflow.goal-phase.fix-check` | Whole-Phase validation |
+| `sm-workflow.repository-sync.fix-check` | RepositorySync validation |
+
+Each site uses its own setting together with the applicable master settings.
+For example, a disabled Phase master still defers that Phase's FixCheck when
+the workflow master is re-enabled. Independent RepositorySync uses the workflow
+master and its own setting. An executed Compile, ADMISSION, FULL, TestOnly,
+or CAR lint remains governed by its selected policy.
+
+At an unstarted Step candidate, the runtime records the exclusion before
+validation. The original Plan and previous receipts remain unchanged. Its
+remaining selected checks govern advancement and review. For a recorded
+FixCheck failure with no repair issued, ordinary Advance may defer the check
+when the checked source is still current. An issued repair first returns
+through its normal result path. When that result leaves only the exact
+FixCheck finding blocked, ordinary Advance records it as `DEFERRED`, carries
+the successful validation prefix forward, and continues with any remaining
+checks and review. The original failure and repair history remain visible.
+Changed or partially edited Step inputs require normal reconciliation before
+the retained validation can be reused.
+
 Set the Boolean host parameter `sm-workflow.goal-phase.fix-check` in the Phase
 host's `.textus/config.json`. Its default is `true`, which preserves the saved
 Phase check selection. With `false`, ordinary Advance at the original unissued

@@ -14,7 +14,7 @@ import GoalPhaseRuntimeRepairControl as R
   * It is neither a Phase Plan nor a second mechanical command runner.
   * @since   Oct. 26, 2026
   *  version Oct. 27, 2026
-  * @version Nov. 23, 2026
+  * @version Nov. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object StandaloneFixExecution {
@@ -58,7 +58,10 @@ private[smworkflow] object StandaloneFixExecution {
     reviewDispositions: Option[Vector[StandaloneReviewFix.Disposition]] = None,
     delivery: Option[DelegateTask.Delivery] = None,
     commitReconciliation: Option[CommitReconciliation] = None,
-    recoveredValidation: Option[StandaloneFixValidationRecovery.Direction] = None)
+    recoveredValidation: Option[StandaloneFixValidationRecovery.Direction] = None,
+    fixCheckSuppressedChecks: Option[Vector[String]] = None) {
+    def effectiveScalaLint: String = if (fixCheckSuppressedChecks.nonEmpty) "off" else input.scalaLint
+  }
   /** Full original work/context stays in its native issued record. Only the
     * completion and clarification needed by the successor reviewer accompany
     * this detail body; control responses still carry a retained-work reference.
@@ -99,7 +102,11 @@ private[smworkflow] object StandaloneFixExecution {
   given Decoder[Result] = deriveDecoder
   private given Encoder[R.Context] = deriveEncoder
   private given Decoder[R.Context] = deriveDecoder
-  given Encoder[State] = deriveEncoder[State].mapJson(_.mapObject(o => o.filter { case ("commit" | "commitExecution" | "projectionWarning" | "reviewDispositions" | "delivery" | "commitReconciliation" | "recoveredValidation", value) => !value.isNull; case _ => true }))
+  given Encoder[State] = deriveEncoder[State].mapJson(_.mapObject(o => o.filter {
+    case ("commit" | "commitExecution" | "projectionWarning" | "reviewDispositions" | "delivery" |
+        "commitReconciliation" | "recoveredValidation" | "fixCheckSuppressedChecks", value) => !value.isNull
+    case _ => true
+  }))
   given Decoder[State] = deriveDecoder
   private given Encoder[V.WorkflowRetainedWorkReference] = deriveEncoder
   private given Decoder[V.WorkflowRetainedWorkReference] = deriveDecoder
@@ -163,14 +170,27 @@ private[smworkflow] object StandaloneFixExecution {
   def deliveryPending(state: State): Boolean = state.input.submissionConditions.nonEmpty &&
     !(state.conditionReport.map(_.identity) == state.input.conditions && state.conditionReport.forall(_.satisfied))
 
-  def startC(input: Input, participant: String, selected: Vector[Check]): Consequence[State] = for {
+  def effectiveValidationInput(input: Input, suppressedChecks: Option[Vector[String]]): Input =
+    suppressedChecks.fold(input)(ids => input.copy(checks = input.checks.filterNot(ids.contains), scalaLint = "off"))
+
+  def startC(input: Input, participant: String, selected: Vector[Check],
+    fixCheckSuppressedChecks: Option[Vector[String]] = None): Consequence[State] = for {
     _ <- inputC(input)
-    _ <- input.delegation.fold(Consequence.unit)(_ => DelegateTask.checksC(input, selected))
-    _ <- if (text(participant) && selected != null && selected.forall(_ != null) && (if (input.delegation.nonEmpty) DelegateTask.selectedChecksValid(input, selected) else selected.map(_.identity) == input.checks) &&
-      selected.forall(c => c != null && c.ordinal > 0 && c.dependency.isEmpty)) Consequence.unit
+    _ <- if (fixCheckSuppressedChecks != null && fixCheckSuppressedChecks.forall(ids =>
+        ids != null && ids == input.checks.filter(ids.contains) && (ids.nonEmpty || input.scalaLint == "required")))
+      Consequence.unit else invalid("FixCheck suppression differs from its adopted input checks")
+    effective = effectiveValidationInput(input, fixCheckSuppressedChecks)
+    _ <- if (text(participant) && selected != null && selected.forall(c => c != null && c.ordinal > 0 && c.dependency.isEmpty) &&
+        (if (input.delegation.nonEmpty) DelegateTask.selectedChecksValid(effective, selected)
+          else selected.map(_.identity) == effective.checks) &&
+        (fixCheckSuppressedChecks.isEmpty || !selected.exists(_.kind == WorkflowSbtValidation.Kind.FixCheck)))
+      Consequence.unit
       else invalid("checks must resolve exactly to the admitted host bindings")
+    _ <- if (fixCheckSuppressedChecks.isEmpty || selected.nonEmpty) Consequence.unit
+      else invalid("The workflow FixCheck setting suppresses all selected checks")
+    _ <- input.delegation.fold(Consequence.unit)(_ => DelegateTask.checksC(effective, selected))
   } yield State(input, participant, if (input.task.nonEmpty) "Implement" else "Inspect", 1, selected, None, Vector.empty, 0, 0,
-    R.Context(R.version, input.repairLimit))
+    R.Context(R.version, input.repairLimit), fixCheckSuppressedChecks = fixCheckSuppressedChecks)
 
   def candidateC(state: State, candidate: Candidate): Consequence[State] =
     if (state == null || state.stage != "Inspect" || !validCandidate(candidate) ||
@@ -187,7 +207,7 @@ private[smworkflow] object StandaloneFixExecution {
     else if (!StandaloneReviewFix.attributionValid(state, candidate)) Consequence.success(state.copy(stage = "Human", candidate = Some(candidate),
       message = "Observed candidate differs from the exact original-finding change attribution; no successful disposition is recorded"))
     else if (state.candidate.contains(candidate) && state.receipts.size == state.selected.size &&
-        WorkflowRepairAssessment.checksC(state.input.kind, state.input.scalaLint, state.selected, state.receipts).isSuccess)
+        WorkflowRepairAssessment.checksC(state.input.kind, state.effectiveScalaLint, state.selected, state.receipts).isSuccess)
       Consequence.success(state.copy(stage = "Assess", pendingCheck = None,
         message = "Unchanged candidate retains its applicable complete successful check batch before assessment"))
     else Consequence.success(state.copy(stage = "Validate", candidate = Some(candidate), receipts = Vector.empty,
@@ -280,7 +300,7 @@ private[smworkflow] object StandaloneFixExecution {
       else invalid("assessment has no current candidate")
     _ <- inputC(state.input)
     _ <- if (state.recoveredValidation.nonEmpty) StandaloneFixValidationRecovery.assessC(state)
-      else WorkflowRepairAssessment.checksC(state.input.kind, state.input.scalaLint, state.selected, state.receipts)
+      else WorkflowRepairAssessment.checksC(state.input.kind, state.effectiveScalaLint, state.selected, state.receipts)
     _ <- StandaloneReviewFix.verifiedC(state)
     _ <- if (state.input.kind != "validation" || state.semanticReference.isEmpty) Consequence.unit
       else invalid("Validation-only qualification cannot accept a semantic source completion")

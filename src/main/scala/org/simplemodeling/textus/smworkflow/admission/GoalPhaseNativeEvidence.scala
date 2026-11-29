@@ -10,7 +10,7 @@ import org.simplemodeling.textus.smworkflow.value as V
   * extraction changes the original action outcome or repair accounting.
   * @since   Oct. 20, 2026
   *  version Oct. 25, 2026
-  * @version Nov. 21, 2026
+  * @version Nov. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeEvidence {
@@ -30,8 +30,9 @@ private[smworkflow] object GoalPhaseNativeEvidence {
   }
   def selected(payload: GoalPhaseNativeValidation.Payload, session: String, repository: String, phase: String): Option[Selected] =
     selectedAll(payload, session, repository, phase).headOption
-  def selectedAll(payload: GoalPhaseNativeValidation.Payload, session: String, repository: String, phase: String): Vector[Selected] = {
-    val selected = payload.receipts.zipWithIndex.filter { (r, i) =>
+  def selectedAll(payload: GoalPhaseNativeValidation.Payload, session: String, repository: String, phase: String,
+    carriedReceipts: Int = 0): Vector[Selected] = {
+    val selected = payload.receipts.zipWithIndex.drop(carriedReceipts).filter { (r, i) =>
       r.termination == "exited" && r.exitCode.nonEmpty && payload.selected.lift(i).exists(c =>
         c.identity == r.identity && !c.carLint &&
           (c.kind == WorkflowSbtValidation.Kind.Test || c.kind == WorkflowSbtValidation.Kind.TestOnly))
@@ -44,9 +45,9 @@ private[smworkflow] object GoalPhaseNativeEvidence {
     * Legacy Test stdout associations remain exactly the same.
     */
   def diagnosticSelections(payload: GoalPhaseNativeValidation.Payload, session: String,
-    repository: String, phase: String): Vector[Selected] = {
-    val legacy = selectedAll(payload, session, repository, phase)
-    val diagnostic = payload.receipts.zipWithIndex.flatMap { (receipt, index) =>
+    repository: String, phase: String, carriedReceipts: Int = 0): Vector[Selected] = {
+    val legacy = selectedAll(payload, session, repository, phase, carriedReceipts)
+    val diagnostic = payload.receipts.zipWithIndex.drop(carriedReceipts).flatMap { (receipt, index) =>
       payload.selected.lift(index).filter(c => c.identity == receipt.identity &&
         (receipt.carLint.exists(o => !o.passed) || receipt.sbt.exists(f => f.outcome == WorkflowSbtValidation.Outcome.Failed ||
           f.outcome == WorkflowSbtValidation.Outcome.Incomplete))).toVector.flatMap { _ =>
@@ -63,8 +64,8 @@ private[smworkflow] object GoalPhaseNativeEvidence {
     (legacy ++ diagnostic).distinctBy(_.source)
   }
   def recordC(d: GoalPhaseNativeRun.Declaration, core: ActionCall.Core, session: String,
-    payload: GoalPhaseNativeValidation.Payload): Consequence[Vector[V.EvidenceRecordingState]] = {
-    (d.evidencePolicy, diagnosticSelections(payload, session, d.input.repositoryIdentity, d.input.phaseIdentity)) match {
+    payload: GoalPhaseNativeValidation.Payload, carriedReceipts: Int = 0): Consequence[Vector[V.EvidenceRecordingState]] = {
+    (d.evidencePolicy, diagnosticSelections(payload, session, d.input.repositoryIdentity, d.input.phaseIdentity, carriedReceipts)) match {
       case (Some(p), outputs) if outputs.nonEmpty => outputs.foldLeft(Consequence.success(Vector.empty[V.EvidenceRecordingState])) { (acc, output) =>
         acc.flatMap { states =>
         val Selected(receipt, source) = output
@@ -84,7 +85,7 @@ private[smworkflow] object GoalPhaseNativeEvidence {
           V.EvidenceRecordingState("indeterminate", "Evidence producer interrupted; original check result retained", None, None, None)) }
         }
       }
-      case (Some(_), outputs) if outputs.isEmpty && payload.selected.exists(c =>
+      case (Some(_), outputs) if outputs.isEmpty && payload.selected.drop(carriedReceipts).exists(c =>
           c.kind == WorkflowSbtValidation.Kind.Test || c.kind == WorkflowSbtValidation.Kind.TestOnly) =>
         Consequence.success(Vector(V.EvidenceRecordingState("pending",
           "Selected Test has no completed released stdout; no archive effect", None, None, None)))

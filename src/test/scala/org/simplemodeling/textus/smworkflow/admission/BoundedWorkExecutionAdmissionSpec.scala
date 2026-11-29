@@ -1,7 +1,7 @@
 /**
  * @since   Oct. 26, 2026
  *  version Oct. 27, 2026
- * @version Nov. 23, 2026
+ * @version Nov. 29, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -123,6 +123,55 @@ final class BoundedWorkExecutionAdmissionSpec extends AnyWordSpec with GivenWhen
       checks.map(_.kind) shouldBe Vector(WorkflowSbtValidation.Kind.Compile, WorkflowSbtValidation.Kind.TestOnly,
         WorkflowSbtValidation.Kind.Test, WorkflowSbtValidation.Kind.FixCheck)
       StandardWorkflowRuntime.standardChecksC(Vector("arbitrary-suite")).isSuccess shouldBe false
+    }
+
+    "retain the original Task request while suppressing only its selected FixCheck" in {
+      Given("a Task that requests mandatory lint and a focused test at its original host ordinal")
+      val ids = Vector("compile", "fix-check", "test-only")
+      val input = _input("code", true).copy(checks = ids, scalaLint = "required")
+      val available = _take(StandardWorkflowRuntime.standardChecksC(ids))
+      val remaining = available.filterNot(_.kind == WorkflowSbtValidation.Kind.FixCheck)
+      When("the Task admits either the ordinary installed selection or the host's captured suppression")
+      val ordinary = _take(S.startC(input, "participant", available))
+      val suppressed = _take(S.startC(input, "participant", remaining, Some(Vector("fix-check"))))
+      Then("the retained request and other typed bindings are unchanged, while acceptance uses the effective lint policy")
+      suppressed.input shouldBe input
+      suppressed.selected.map(c => c.identity -> c.ordinal) shouldBe Vector("compile" -> 1, "test-only" -> 3)
+      suppressed.effectiveScalaLint shouldBe "off"
+      suppressed.asJson.as[S.State] shouldBe Right(suppressed)
+      ordinary.effectiveScalaLint shouldBe "required"
+      ordinary.asJson.hcursor.downField("fixCheckSuppressedChecks").succeeded shouldBe false
+      ordinary.asJson.as[S.State] shouldBe Right(ordinary)
+      S.startC(input, "participant", remaining).isSuccess shouldBe false
+    }
+
+    "keep the broad DelegateTask Full check when mandatory lint was suppressed" in {
+      Given("a destination with required implicit lint, focused tests and broad behavioral coverage")
+      val contract = DelegateTask.Contract("requester", "destination", "requester", "org.example.Component",
+        "destination", "broad", Vector("dispatch", "implement", "validate", "commit", "return", "adopt", "review"),
+        Vector.empty, Vector(ContextReference("adopted", "1")), None, Vector.empty, "Continue with the delivered sources")
+      val input = _input("code", true).copy(checks = Vector("compile", "test-only"), scalaLint = "required",
+        delegation = Some(contract))
+      val available = _take(StandardWorkflowRuntime.standardChecksC(Vector("compile", "test-only", "fix-check", "test")))
+      When("the host selects checks with and without the workflow-wide FixCheck setting")
+      val ordinary = _take(DelegateTask.selectChecksC(input, available))
+      val effective = S.effectiveValidationInput(input, Some(Vector.empty))
+      val suppressed = _take(DelegateTask.selectChecksC(effective, available.filterNot(_.kind == WorkflowSbtValidation.Kind.FixCheck)))
+      val state = _take(S.startC(input, "destination", suppressed, Some(Vector.empty)))
+      Then("both choices retain Compile and the focused and full tests, including the original Full ordinal")
+      ordinary.map(_.identity) shouldBe Vector("compile", "test-only", "fix-check", "test")
+      state.selected.map(c => c.identity -> c.ordinal) shouldBe Vector("compile" -> 1, "test-only" -> 2, "test" -> 4)
+      state.input shouldBe input
+      state.effectiveScalaLint shouldBe "off"
+    }
+
+    "refuse to treat a suppressed standalone lint-only qualification as a passing check" in {
+      Given("a validation-only request that selected no other checks")
+      val input = _input("validation", false).copy(checks = Vector("fix-check"), scalaLint = "required")
+      When("the global setting suppresses the sole selected check")
+      val result = S.startC(input, "participant", Vector.empty, Some(Vector("fix-check")))
+      Then("the fresh request refuses before any validation or success record")
+      result.isSuccess shouldBe false
     }
 
     "admit logical destinations without invented models while keeping standalone semantic and validation-only routes unchanged" in {

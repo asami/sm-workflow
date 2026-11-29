@@ -26,3 +26,10 @@ Plan: [Phase 7.2](phase-7.2.md).
 - [ ] Exercise both local-main and remote merge selection. FixCheck receives only Scala files whose program logic was combined or edited. Cover a clean merge that combines logic, an added or modified source carried through from one parent, and a proven ordinary comment or source-history-only change. A candidate with no eligible files skips FixCheck.
 - [ ] Through both build and RepositorySync, apply the same supported deterministic correction, bind the edit to the selected candidate and revalidate successfully. Verify that files outside the selected scope are untouched.
 - [ ] Through both routes, a remaining blocking diagnostic returns an error and retains its evidence. Verify that automatic repair stops and that a failing synchronization candidate produces no commit, push or retirement.
+
+## P72-05 — Merge test selection and review reuse
+
+- [ ] On the installed local-main and remote merge routes, reuse the P72-04 fixtures. Include a manually resolved ordinary-comment conflict whose entire candidate differs from a verified parent only in comments. Observe successful structural checks and zero additional FixCheck, Compile, product Test and AI review executions.
+- [ ] Include a comment-only conflict hunk accompanied by a logic or build-input change elsewhere, a tool directive, and an unavailable parent validation result. Verify selection against whole-candidate impact and applicable evidence in each case.
+- [ ] Replay the Phase 25.3 classification case on an isolated fixture: 20 inputs reclassified, four conflict resolutions already examined, candidate and parents unchanged. Confirm retained coverage suffices and acceptance issues zero additional tests or AI reviews, including after resume.
+- [ ] Exercise insufficient retained coverage, an unresolved semantic question and an edited candidate. Observe the missing check, the bounded review request or reassessment of the affected delta, respectively.

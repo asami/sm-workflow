@@ -12,7 +12,7 @@ import RepositorySyncNativeMergeValidation as V
   * An admission is neither a semantic review verdict nor Git effect authority.
   * @since   Oct. 24, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 19, 2026
+  * @version Nov. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object RepositorySyncMergeAssessment {
@@ -49,7 +49,13 @@ private[smworkflow] object RepositorySyncMergeAssessment {
   /** The pending-index paths relative to both parents identify actual overlap.
     * No baseline build or semantic-clean conclusion is inferred from them.
     */
-  def captureC(store: N.Store, source: N.Stage, policy: Policy): Consequence[Result] = for {
+  def captureC(store: N.Store, source: N.Stage, policy: Policy): Consequence[Result] =
+    _capture_c(store, source, _effective_policy(store, policy))
+
+  private def _effective_policy(store: N.Store, policy: Policy): Policy =
+    if (policy != null && store.original.fixCheckSuppressed.contains(true)) V.withoutFixCheckAssessment(policy) else policy
+
+  private def _capture_c(store: N.Store, source: N.Stage, policy: Policy): Consequence[Result] = for {
     _ <- validateC(policy)
     state <- source.payload.validation.map(Consequence.success)
       .getOrElse(N.invalid("merge assessment requires actual validation"))
@@ -97,8 +103,9 @@ private[smworkflow] object RepositorySyncMergeAssessment {
   } yield Result(policy, source.record.revision.value.toString, branch, reason + applicability, overlap, contracts, resolved)
 
   def admitC(store: N.Store, source: N.Stage, validation: V.Policy, namespace: String): Consequence[N.Stage] = for {
-    policy <- validation.assessment.map(Consequence.success)
+    configured <- validation.assessment.map(Consequence.success)
       .getOrElse(N.invalid("merge admission has no explicitly selected assessment policy"))
+    policy = _effective_policy(store, configured)
     retained <- store.loadC(N.candidateKey(namespace, "merge-admitted"))
     admitted <- retained match {
       case Some(saved) => for {

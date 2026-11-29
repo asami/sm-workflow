@@ -20,7 +20,7 @@ import GoalTaskNativeRun as N
 /** Explicit supplemental validation for an actual completed legacy Assess batch.
   * The normal native checkpoint owns persistence; ordinary Advance owns checks.
   * @since Nov.  7, 2026
-  * @version Nov. 18, 2026
+  * @version Nov. 29, 2026
   */
 private[smworkflow] object GoalTaskValidationContinuation {
   val purpose = "goal-task-validation-continuation"
@@ -61,7 +61,7 @@ private[smworkflow] object GoalTaskValidationContinuation {
       Option.when(!s.selected.exists(_.kind == WorkflowSbtValidation.Kind.Compile))("compile" -> WorkflowSbtValidation.Kind.Compile),
       Option.when(!s.selected.zip(s.receipts).exists((c, r) => c.kind == WorkflowSbtValidation.Kind.TestOnly &&
         r.sbt.flatMap(_.selection).exists(x => x.completedSuites > 0 && x.testsRun > 0)))("test-only" -> WorkflowSbtValidation.Kind.TestOnly),
-      Option.when(s.input.scalaLint == "required" && !s.selected.exists(_.kind == WorkflowSbtValidation.Kind.FixCheck))("fix-check" -> WorkflowSbtValidation.Kind.FixCheck)).flatten
+      Option.when(s.effectiveScalaLint == "required" && !s.selected.exists(_.kind == WorkflowSbtValidation.Kind.FixCheck))("fix-check" -> WorkflowSbtValidation.Kind.FixCheck)).flatten
     if (s.selected.size.toLong + kinds.size.toLong > Int.MaxValue.toLong) Vector.empty
     else kinds.zipWithIndex.map { case ((name, kind), i) =>
       GoalPhaseNativeValidation.Check("supplemental-" + name, (s.selected.size.toLong + i.toLong + 1L).toInt, kind)

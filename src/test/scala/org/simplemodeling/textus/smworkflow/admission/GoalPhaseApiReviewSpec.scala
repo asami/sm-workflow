@@ -129,6 +129,7 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
       val record = Record.dataAuto("outcome" -> "accept", "summary" -> "review", "findings" -> Vector.empty[String])
       val exhaustion = """[{"provider":"openai","model":"gpt-5.6-sol","modelGroup":"openai-daily-group-1","allocationProvenance":"operator-evidence-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","externalUsageProvenance":"external-evidence-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","externalUsageTokens":7,"providerInvoked":false}]"""
       exhaustion.length should be > 256
+      val astraexhaustion = exhaustion.replace("gpt-5.6-sol", "gpt-6-astra")
       val base = Consequence.operationIllegal("ai.task.uncertain", "fixture").conclusion
       for ((model, group) <- Vector("gpt-5.6-sol" -> "openai-daily-group-1", "gpt-5.6-terra" -> "openai-daily-group-2")) {
         val facts = Map("ai.execution.provider" -> "openai", "ai.execution.model" -> model,
@@ -154,6 +155,8 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
       }
       // Invalid, secret-bearing, crossed or oversized data cannot become retained evidence.
       for (bad <- Vector(exhaustion.replace("false", "true"), exhaustion.replace("gpt-5.6-sol", "gpt-5.6-terra"),
+        astraexhaustion.replace("openai-daily-group-1", "openai-daily-group-2"),
+        astraexhaustion.replace("gpt-6-astra", "gpt-6-astra-preview"),
         exhaustion.replace("operator-evidence", "sk-secret"), exhaustion.dropRight(1), "x" * 16385)) {
         val result = GoalPhaseApiReview.boundedRecordEvidence(AiRecordResponse(record, None,
           Map("ai.usage.pre_dispatch_exhaustions" -> bad)))
@@ -161,12 +164,18 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
       }
     }
     "attribute selected groups only to matching observed OpenAI models" in {
+      // Given OpenAI delivery facts for the exact supported models and various crossed or missing facts.
       val record = Record.dataAuto("outcome" -> "accept", "summary" -> "review", "findings" -> Vector.empty[String])
       val base = Map("ai.execution.provider" -> "openai", "ai.execution.model" -> "gpt-5.6-sol",
         "ai.usage.model_group" -> "openai-daily-group-1", "ai.usage.total_tokens" -> "9")
+      val astra = base.updated("ai.execution.model", "gpt-6-astra")
       val examples = Vector(
         (base, Some("gpt-5.6-sol"), Some("openai-daily-group-1")),
         (base.updated("ai.execution.model", "gpt-5.6-terra").updated("ai.usage.model_group", "openai-daily-group-2"), Some("gpt-5.6-terra"), Some("openai-daily-group-2")),
+        (astra, Some("gpt-6-astra"), Some("openai-daily-group-1")),
+        (astra, Some("gpt-5.6-sol"), None),
+        (astra.updated("ai.usage.model_group", "openai-daily-group-2"), Some("gpt-6-astra"), None),
+        (astra.updated("ai.execution.model", "gpt-6-astra-preview"), Some("gpt-6-astra-preview"), None),
         (base.updated("ai.usage.model_group", "openai-daily-group-2"), Some("gpt-5.6-sol"), None),
         (base - "ai.execution.model", Some("gpt-5.6-sol"), None),
         (base - "ai.execution.provider", Some("gpt-5.6-sol"), None),
@@ -174,9 +183,11 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
         (base, None, None),
         (base, Some("gpt-5.6-terra"), None))
       examples.foreach { case (facts, model, expected) =>
+        // When the review and the bounded observation project the same provider facts.
         val review = GoalPhaseApiReview.providerResult("attempt", "continuation", record, model, facts)
-        review.metadata.flatMap(_.getString("ai.usage.model_group")) shouldBe expected
         val evidence = GoalPhaseApiReview.boundedRecordEvidence(AiRecordResponse(record, model, facts)).get
+        // Then each projection retains a group only for a matching model and preserves measured usage.
+        review.metadata.flatMap(_.getString("ai.usage.model_group")) shouldBe expected
         evidence.hcursor.get[String]("ai.usage.model_group").toOption shouldBe expected
         evidence.hcursor.get[String]("ai.usage.total_tokens").toOption shouldBe Some("9")
       }
@@ -311,8 +322,9 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
       request.requirement.provider shouldBe Some("openai")
       request.requirement.tools shouldBe empty
       request.properties should contain (Property("ai.record.retry-limit", "0", None))
-      When("the ordinary bounded review receives either attributed OpenAI group")
-      for ((selectedmodel, group) <- Vector("gpt-5.6-sol" -> "openai-daily-group-1", "gpt-5.6-terra" -> "openai-daily-group-2")) {
+      When("the ordinary bounded review receives an attributed OpenAI group")
+      for ((selectedmodel, group) <- Vector("gpt-5.6-sol" -> "openai-daily-group-1",
+        "gpt-6-astra" -> "openai-daily-group-1", "gpt-5.6-terra" -> "openai-daily-group-2")) {
         model = Some(selectedmodel)
         metadata = metadata.updated("ai.usage.model_group", group).updated("ai.execution.model", selectedmodel)
         val selected = run(bounded)
@@ -344,7 +356,7 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
       When("the producer declines or refuses its allowance before dispatch")
       terminal = Some("ai.task.declined")
       metadata = matching.updated("ai.usage.pre_dispatch_exhaustions",
-        """[{"provider":"openai","model":"gpt-5.6-sol","modelGroup":"openai-daily-group-1","allocationProvenance":"allocation","externalUsageProvenance":"external","externalUsageTokens":7,"providerInvoked":false}]""")
+        """[{"provider":"openai","model":"gpt-6-astra","modelGroup":"openai-daily-group-1","allocationProvenance":"allocation","externalUsageProvenance":"external","externalUsageTokens":7,"providerInvoked":false}]""")
       val declined = run(bounded)
       declined.status shouldBe "DECLINED"
       val declinedfacts = declined.metadata.flatMap(_.toJsonStringC.toOption).flatMap(io.circe.parser.parse(_).toOption)
@@ -357,7 +369,10 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
       refused.result shouldBe None
       val refusedfacts = refused.metadata.flatMap(_.toJsonStringC.toOption).flatMap(io.circe.parser.parse(_).toOption)
         .getOrElse(fail("Expected bounded refusal evidence"))
-      refusedfacts.hcursor.downField("ai.usage.pre_dispatch_exhaustions").downArray.get[Boolean]("providerInvoked").toOption shouldBe Some(false)
+      val exhausted = refusedfacts.hcursor.downField("ai.usage.pre_dispatch_exhaustions").downArray
+      exhausted.get[String]("model").toOption shouldBe Some("gpt-6-astra")
+      exhausted.get[String]("modelGroup").toOption shouldBe Some("openai-daily-group-1")
+      exhausted.get[Boolean]("providerInvoked").toOption shouldBe Some(false)
 
       Then("the compiler path receives the original conclusion for each nonstart")
       val task = GoalPhaseApiReview.BoundedRecordTask("compiler-repair", "attempt", "continuation",

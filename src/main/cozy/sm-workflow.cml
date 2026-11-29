@@ -4274,6 +4274,16 @@ on = qualification-selected
 ##### TRANSITION
 
 to = Validation
+on = step-admission-current-candidate
+
+##### TRANSITION
+
+to = Validation
+on = step-fix-check-suppressed
+
+##### TRANSITION
+
+to = Validation
 on = prerequisite-publication-recovery
 
 ##### TRANSITION
@@ -4441,6 +4451,11 @@ to = Decision
 on = review-decision-needed
 
 #### Repair
+
+##### TRANSITION
+
+to = Validation
+on = step-fix-check-resumed
 
 ##### TRANSITION
 
@@ -4781,6 +4796,11 @@ on = phase-repository-closed
 
 ##### TRANSITION
 
+to = Validation
+on = step-fix-check-resumed
+
+##### TRANSITION
+
 to = Decision
 on = repair-policy-adopted
 
@@ -4888,6 +4908,11 @@ on = initial-phase-check-repair-admitted
 
 to = Repair
 on = step-test-report-repair-admitted
+
+##### TRANSITION
+
+to = Validation
+on = step-admission-report-reassessed
 
 ##### TRANSITION
 

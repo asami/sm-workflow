@@ -9,8 +9,7 @@ import org.simplemodeling.textus.smworkflow.value as V
 /** Field references to native retained state, selected without executing
   * any Workflow continuation. Small current business observations remain inline.
   * @since   Nov.  8, 2026
-  *  version Nov. 17, 2026
-  * @version Nov. 18, 2026
+  * @version Nov. 29, 2026
   */
 private[smworkflow] object WorkflowResponseMaterials {
   def referencesC(record: Record, call: ActionCall.Core): Consequence[Vector[V.WorkflowRetainedFieldReference]] = {
@@ -62,10 +61,22 @@ private[smworkflow] object WorkflowResponseMaterials {
         entry(_.causation.value.startsWith("standalone-state:")).map(saved =>
           reference(saved, identity + ":standalone-state:" + saved.revision.value, "bounded-state"))
       case ("GoalPhaseWorkflow", "validation") => for {
-        source <- value.getString("sourceRevision").filter(_.matches("[1-9][0-9]*")).map(Consequence.success)
+        source <- value.getString("sourceRevision").filter(_.matches("[1-9][0-9]*")).flatMap(_.toLongOption).map(Consequence.success)
           .getOrElse(invalid("validation has no exact native source revision"))
-        saved <- entry(e => e.revision.value > source.toLong && e.causation.value.startsWith("ordered-validation:"))
-      } yield reference(saved, identity + ":ordered-validation:" + source + ":" + saved.causation.value.stripPrefix("ordered-validation:"), "goal-validation")
+        selected <- current.history.reverse.find(e => e.revision.value > source && e.causation.value.startsWith("ordered-validation:")) match {
+          case Some(saved) => Consequence.success(saved -> saved.causation.value.stripPrefix("ordered-validation:"))
+          case None => entry(e => e.revision.value == source && e.suspension.isEmpty &&
+            e.currentProgression.exists(_.value == "phase.Validation") &&
+            GoalPhaseNativeValidation.isCarriedPrefix(e.causation.value)).map { saved =>
+            val key = if (saved.causation.value.startsWith(GoalPhaseNativeValidation.fixCheckResumeCause))
+              GoalPhaseNativeValidation.fixCheckResumeKey
+            else if (saved.causation.value.startsWith(GoalPhaseNativeValidation.resumeCause))
+              GoalPhaseNativeValidation.resumeKey else GoalPhaseNativeValidation.admissionReassessmentKey
+            saved -> key
+          }
+        }
+        (saved, key) = selected
+      } yield reference(saved, identity + ":ordered-validation:" + source + ":" + key, "goal-validation")
       case ("GoalPhaseWorkflow", "completion") =>
         current.history.find(_.causation.value == "ordered-local-completion:" + identity) match {
           case Some(saved) => Consequence.success(reference(saved, GoalPhasePostCompletionSync.reference(identity).identity, "goal-local-completion"))

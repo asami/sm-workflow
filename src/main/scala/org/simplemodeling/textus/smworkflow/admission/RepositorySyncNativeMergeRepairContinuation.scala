@@ -23,7 +23,7 @@ import RepositorySyncRepairBudgetContinuation as B
   * proposal admission; explicit Advance owns fixed effects and fresh review.
   * @since   Oct. 15, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 21, 2026
+  * @version Nov. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object RepositorySyncNativeMergeRepairContinuation {
@@ -57,6 +57,10 @@ private[smworkflow] object RepositorySyncNativeMergeRepairContinuation {
     validation: RepositorySyncNativeMergeValidation.Policy,
     review: RepositorySyncNativeMergeReviewContinuation.Port, convergence: Option[RepositorySyncNativeConvergence.AuthorityPort], acknowledgement: String => Consequence[Unit]) {
 
+    private def _validation_c(store: N.Store): Consequence[RepositorySyncNativeMergeValidation.Policy] =
+      if (store.original.fixCheckSuppressed.contains(true)) RepositorySyncNativeMergeValidation.withoutFixCheckC(validation)
+      else Consequence.success(validation)
+
     def advanceC(identity: String, core: ActionCall.Core): Consequence[org.simplemodeling.textus.smworkflow.value.RepositorySyncAdvanceResult] = for {
       raw <- sourceC(identity, core)
       correction <- RepositorySyncRepairScopeCorrection.selectedC(raw)
@@ -66,6 +70,14 @@ private[smworkflow] object RepositorySyncNativeMergeRepairContinuation {
       existing <- issued.loadC(_continuation_id(source))(using core.executionContext)
       native <- _native_completion_c(source.session.storage)
       retained <- native.loadRetainedC(_continuation_id(source))(using core.executionContext)
+      global <- WorkflowFixCheckPolicy.globalEnabledC(core)
+      fixcheckdisabled = !global || RepositorySyncPolicies.owningPhaseFixCheckSuppressed(core) ||
+        source.store.original.fixCheckSuppressed.contains(true)
+      fixcheckfailure = source.basis.validationFailure.exists(id =>
+        (source.basis.validated.payload.validation.toVector.flatMap(_.receipts) ++
+          source.basis.validated.payload.purposes.toVector.flatMap(_.receipts)).exists(receipt =>
+          receipt.identity == id && receipt.sbt.exists(fact =>
+            fact.kind == WorkflowSbtValidation.Kind.FixCheck && fact.outcome == WorkflowSbtValidation.Outcome.Failed)))
       output <- retained match {
         case Some(value) => for {
           work <- existing.map(Consequence.success).getOrElse(N.invalid("repair completion has no actual paired issue"))
@@ -80,15 +92,19 @@ private[smworkflow] object RepositorySyncNativeMergeRepairContinuation {
             "Actual native FIX proposal is admitted; the next owning Advance prepares and qualifies its new candidate in the next fixed slot",
             adopted.payload.stage)
             else if (result.result.value.decision == "repaired") for {
+            selectedvalidation <- _validation_c(source.store)
             pending <- RepositorySyncNativeMergeRepairMaterialization.advanceC(source.store, source.basis,
               input, result.result.value, next, selectedpolicy)
-            output <- RepositorySyncNativeProgression.pendingMergeC(source.store, pending, Some(validation), Some(review),
+            output <- RepositorySyncNativeProgression.pendingMergeC(source.store, pending, Some(selectedvalidation), Some(review),
               convergence, _namespace(source), Some(this))
           } yield output else Consequence.success(NativeWorkflowOperationOutput.repositoryWait(identity,
             RepositorySyncPurposeOwnership.decisionMessage(input, result.result.value.rationale), "RepairDecisionRequired"))
         } yield output
         case None => existing match {
           case Some(work) => NativeWorkflowOperationOutput.repositoryRepairRequestC(work)
+          case None if fixcheckdisabled && fixcheckfailure => Consequence.success(
+            NativeWorkflowOperationOutput.repositoryWait(identity,
+              "The actual FixCheck failure remains recorded. The host setting disabled new FixCheck repair.", "fix-check-deferred"))
           case None if source.correction.isEmpty && budget.exists(_.exhausted) => Consequence.success(NativeWorkflowOperationOutput.repositoryWait(identity,
             "Selected merge repair budget is exhausted; actual Human handling is required. No new repair or counter reset.", "native-repair-limit"))
           case None => for {
@@ -119,11 +135,12 @@ private[smworkflow] object RepositorySyncNativeMergeRepairContinuation {
         B.describeOperation, B.adoptionOperation)(core.action.request.operation))
         declaration.copy(evidencePolicy = None) else declaration
       store <- N.bindC(session, selecteddeclaration, core, acknowledgement)
+      selectedvalidation <- _validation_c(store)
       purpose <- store.currentPurposeC(session.started.current)
       saved <- purpose match {
         case Some(source) if source.payload.stage == "PurposeRepairRequired" &&
             source.payload.purposes.exists(_.interruption.nonEmpty) => for {
-          direction <- RepositorySyncPurposeTestInterruption.requireRepairC(store, session.started.current, source, validation)
+          direction <- RepositorySyncPurposeTestInterruption.requireRepairC(store, session.started.current, source, selectedvalidation)
           context <- RepositorySyncNativeMergeReview.capturePurposeC(store, source,
             RepositorySyncNativeMergeReview.Policy("purpose-check-origin-repair", 1))
           _ <- if (context.interruption.contains(RepositorySyncPurposeTestInterruption.proof(direction))) Consequence.unit
@@ -145,7 +162,7 @@ private[smworkflow] object RepositorySyncNativeMergeRepairContinuation {
           case _ => for {
 
           candidate <- store.currentMergeCandidateC(session.started.current)
-          failure <- RepositorySyncNativeMergeValidation.retainedFailureC(store, candidate.pending, validation, candidate.namespace)
+          failure <- RepositorySyncNativeMergeValidation.retainedFailureC(store, candidate.pending, selectedvalidation, candidate.namespace)
             .flatMap(_.map(Consequence.success).getOrElse(N.invalid("repair has no actual retained failed check or repair review")))
           next <- store.loadC(N.candidateKey(candidate.namespace, "validation-repair-required"))
             .flatMap(_.filter(_.payload == failure.payload.copy(stage = "ValidationRepairRequired"))
