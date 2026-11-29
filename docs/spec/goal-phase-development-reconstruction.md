@@ -88,6 +88,35 @@ to equal an old checkpoint; recording-only traversal uses retained native facts
 without live Git. Source, artifact, local publication and synchronization
 authority remain separate from this Step acceptance.
 
+## Reuse of a reassessed Step ADMISSION capture
+
+Ordinary Advance can re-evaluate the retained ADMISSION process output for its
+original Step and candidate after the corrected report interpreter is
+available. The runtime authenticates the original Compile and ADMISSION
+attempts and retains the original report, including `InvalidReport`. The
+reassessment is a new interpretation of saved output. It requires no current
+HEAD or index match and adds no process execution to the runtime log or
+completion metrics.
+
+The next ordinary Advance independently checks that the retained validation
+applies to the current Step candidate. If HEAD has advanced, the runtime
+requires typed proof of the later planning-only commits, unchanged effective
+requirements for the issued Step, and the same staged product and test
+content. It records that association at the current Validation frontier,
+with both the original source and the current candidate. Product, test,
+configuration, and acceptance changes or unavailable proof stop reuse.
+
+The same Advance dispatches the remaining selected checks after it saves the
+association. Each check retains its own intent, receipt and runtime log
+entries. If the call stops after saving the association, the next ordinary
+Advance resumes from that record and applies the normal rules for checks with
+retained or unresolved effects.
+Independent ReviewStep and normal local closure use the verified current
+candidate and recheck its applicability before acting. The original candidate,
+timed executions, Plan, accepted prefix and repair counts remain in history.
+Read-only traversal authenticates the retained association without consulting
+later workspace state.
+
 ## Business input
 
 `GoalPhaseDevelopmentReconstructionInput` contains exactly these required fields:

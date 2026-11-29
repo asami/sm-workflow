@@ -1,6 +1,6 @@
 /**
  * @since   Oct. 27, 2026
- * @version Nov. 27, 2026
+ * @version Nov. 29, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -275,8 +275,12 @@ private[smworkflow] object DelegateTask {
   def deliveryEffectsC(state: S.State): Consequence[Unit] = for {
     contract <- state.input.delegation.filter(c => valid(c) && c.role == "destination")
       .map(Consequence.success).getOrElse(invalid("delivery effects require an admitted destination contract"))
-    _ <- WorkflowRepairAssessment.checksC(state.input.kind, state.input.scalaLint, state.selected, state.receipts)
-    _ <- checksC(state.input, state.selected)
+    effective = S.effectiveValidationInput(state.input, state.fixCheckSuppressedChecks)
+    _ <- if (state.fixCheckSuppressedChecks.isEmpty || (selectedChecksValid(effective, state.selected) &&
+        !state.selected.exists(_.kind == WorkflowSbtValidation.Kind.FixCheck))) Consequence.unit
+      else invalid("delivery effects differ from the retained effective checks")
+    _ <- WorkflowRepairAssessment.checksC(effective.kind, effective.scalaLint, state.selected, state.receipts)
+    _ <- checksC(effective, state.selected)
     _ <- if ((!state.input.reviewRequired || state.reviewReference.nonEmpty) && S.committedResultValid(state)) Consequence.unit
       else invalid("delivery effects require the retained required review and accepted local commit")
     _ <- if (state.delivery.exists(d => _publication_ready(state, contract, state.commit.get, d))) Consequence.unit

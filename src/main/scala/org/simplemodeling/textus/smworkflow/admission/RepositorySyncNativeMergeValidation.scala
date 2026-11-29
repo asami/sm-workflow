@@ -22,7 +22,7 @@ import WorkflowManagedProcessExecution as E
   * accepts a caller's success claim or runs an unrecorded retained intent again.
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 28, 2026
+  * @version Nov. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object RepositorySyncNativeMergeValidation {
@@ -94,6 +94,18 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
       value <- _decoder(cursor)
       setup <- GoalPhaseNativeMetadata.optional[String](cursor, "setupRequired")
     } yield value.copy(setupRequired = setup))
+  }
+  private[admission] def withoutFixCheckAssessment(policy: RepositorySyncMergeAssessment.Policy): RepositorySyncMergeAssessment.Policy =
+    if (policy.scalaLint == "not-applicable") policy
+    else policy.copy(scalaLint = "not-applicable", lintReason = "FixCheck was disabled for this RepositorySync Session")
+
+  private[admission] def withoutFixCheckC(policy: Policy): Consequence[Policy] = {
+    val checks = policy.checks.filterNot(_.kind == WorkflowSbtValidation.Kind.FixCheck)
+    if (policy.mode == "required" && checks.isEmpty)
+      N.invalid("FixCheck was disabled and no other repository product validation is configured")
+    else Consequence.success(policy.copy(checks = checks,
+      assessment = policy.assessment.map(withoutFixCheckAssessment),
+      impact = policy.impact.flatMap(RepositorySyncProgramImpact.withoutFixCheck)))
   }
   final case class Receipt(identity: String, termination: String, exitCode: Option[Int], stdout: String, stderr: String,
     sbt: Option[WorkflowSbtValidation.Facts] = None,

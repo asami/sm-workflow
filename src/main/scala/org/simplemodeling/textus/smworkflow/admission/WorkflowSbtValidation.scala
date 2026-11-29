@@ -11,7 +11,7 @@ import org.goldenport.cncf.processexecution.*
 /** Actual typed SBT facts, without command or host-selection authority.
   * @since   Oct. 15, 2026
   *  version Oct. 25, 2026
-  * @version Nov. 27, 2026
+  * @version Nov. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object WorkflowSbtValidation {
@@ -212,7 +212,8 @@ private[smworkflow] object WorkflowSbtValidation {
 
   /** Reassess the retained native Admission report using the same CNCF reader
     * as initial selection. Historical omitted scope continues to mean Full. */
-  def scopeReceiptValid(facts: Option[Facts], process: Option[ProcessExecutionResult], expected: SbtTestScope): Boolean =
+  def scopeReceiptValid(facts: Option[Facts], process: Option[ProcessExecutionResult], expected: SbtTestScope,
+    allowHistoricalInvalidAdmission: Boolean = false): Boolean =
     if (expected == SbtTestScope.Full) facts.forall(_.effectiveTestScope == SbtTestScope.Full)
     else expected == SbtTestScope.Admission && facts.exists { value => value.effectiveTestScope == SbtTestScope.Admission && process.exists { observed =>
       val report = SbtAdmissionTestReport.assess(observed)
@@ -220,10 +221,28 @@ private[smworkflow] object WorkflowSbtValidation {
       rows == value.admissionCases.getOrElse(Vector.empty) && (value.outcome match {
         case Outcome.Succeeded => report.disposition.isEmpty
         case Outcome.AdmissionEmpty => verifiedEmptyAdmission(observed, report)
-        case Outcome.Unverified => report.disposition.exists(reason => value.reason.contains(reason.toString))
+        case Outcome.Unverified => report.disposition.exists(reason => value.reason.contains(reason.toString)) ||
+          (allowHistoricalInvalidAdmission && _reassessed_admission(value, observed, report).nonEmpty)
         case _ => true
       })
     } }
+
+  /** Strict reassessment of the same nonempty selected cases and complete capture. */
+  private[admission] def reassessAdmission(facts: Facts, process: ProcessExecutionResult): Option[Facts] =
+    if (process == null || !WorkflowSbtCapture.valid(process, facts)) None
+    else _reassessed_admission(facts, process, SbtAdmissionTestReport.assess(process))
+
+  private def _reassessed_admission(facts: Facts, process: ProcessExecutionResult,
+    report: SbtAdmissionTestReport): Option[Facts] = {
+    val rows = report.selected.map((suite, test) => AdmissionCase(suite, test))
+    Option.when(facts.valid && facts.effectiveTestScope == SbtTestScope.Admission &&
+      facts.outcome == Outcome.Unverified && facts.reason.contains(SbtTestSelectionFailure.InvalidReport.toString) &&
+      process.termination == ProcessExecutionTermination.Exited(0) &&
+      !process.stdout.truncated && !process.stderr.truncated && WorkflowSbtCapture.valid(process, facts) &&
+      report.disposition.isEmpty && rows.nonEmpty && facts.admissionCases.contains(rows) &&
+      facts.admissionInventory.forall(admissionInventory(process, report).contains))(
+      facts.copy(outcome = Outcome.Succeeded, reason = None)).filter(_.valid)
+  }
 
   private val _inventory_marker = "SM-WORKFLOW-ADMISSION-INVENTORY-V1 "
   private val _inventory_pattern = "SM-WORKFLOW-ADMISSION-INVENTORY-V1 (complete|partial) (0|[1-9][0-9]{0,8}) (0|[1-9][0-9]{0,8})".r

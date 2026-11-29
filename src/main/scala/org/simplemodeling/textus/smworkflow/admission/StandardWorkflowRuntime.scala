@@ -25,7 +25,7 @@ import org.simplemodeling.textus.smworkflow.value.{GoalPhaseDevelopmentReconstru
   * only when its Operation executes, within that call's ordinary storage/UoW.
   * @since   Oct. 27, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 28, 2026
+  * @version Nov. 29, 2026
   */
 private[smworkflow] object StandardWorkflowRuntime {
   private final case class Shared(persistence: GoalPhaseRuntimeParameters.Persistence,
@@ -255,9 +255,8 @@ private[smworkflow] object StandardWorkflowRuntime {
         StandardRepositorySyncIntent.owns(selected))) }.getOrElse(invalid("Session has no native RepositorySync Start context"))
     policies <- if (request.operation == "startRepositorySync") for {
       record <- NativeWorkflowOperationInput.recordC(request, "input")
-      selected <- RepositorySyncPolicies.batchSelection(core).fold(RepositorySyncPolicies.resolveC(parameters, record))(
-        Consequence.success)
-    } yield Some(selected) else Consequence.success(retained.flatMap(_.policies))
+      selected <- RepositorySyncPolicies.resolveC(parameters, record, RepositorySyncPolicies.batchSelection(core))
+    } yield Some(RepositorySyncPolicies.forOwningPhase(core, selected)) else Consequence.success(retained.flatMap(_.policies))
     participantSelection <- if (request.operation == "startRepositorySync" && policies.exists(selected =>
         RepositorySyncPolicies.route(selected, sourceTarget.localBranch, sourceTarget.remoteBranch) != "direct")) for {
       host <- RepositorySyncPurposeMaterializationContinuation.hostPlanC(sourceCall)
@@ -627,9 +626,14 @@ private[smworkflow] object StandardWorkflowRuntime {
       else Consequence.success(Option.empty[RepositorySyncDirectoryList.Member])
     target <- managed.map(m => Consequence.success(RepositoryGitRuntimePrograms.Target(Paths.get(m.root), m.localBranch,
       m.remote, m.remoteBranch, m.endpoint))).getOrElse(targetC(creation))
+    enabled <- if (retained.nonEmpty || (delegation && !destination)) Consequence.success(true)
+      else WorkflowFixCheckPolicy.globalEnabledC(parameters)
+    suppressed = retained.fold(!enabled)(_.state.fixCheckSuppressedChecks.nonEmpty)
     lintRequired = destination && retained.map(_.state.input.scalaLint == "required")
       .getOrElse(input.hcursor.get[String]("scalaLint").contains("required"))
     checks <- if (delegation && !destination) standardChecksC(checkIds, scopedTestOnly = true)
+      else if (suppressed) standardChecksC(checkIds, scopedTestOnly = destination)
+        .map(_.filterNot(_.kind == WorkflowSbtValidation.Kind.FixCheck))
       else boundedChecksC(checkIds, lintRequired, plan, target.root.toString, scopedTestOnly = destination)
     _ <- managed.fold(Consequence.unit)(m => ManagedDevelopmentBoundedWork.validationBindingsC(plan, m, checks))
     _ <- if (retained.forall(p => p.root == target.root.toString && p.branch == target.localBranch)) Consequence.unit

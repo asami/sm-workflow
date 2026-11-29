@@ -14,7 +14,7 @@ import RepositorySyncNativeProgressStore.*
   * caller, selects this installed route. A nonterminal result is not convergence.
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 21, 2026
+  * @version Nov. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object RepositorySyncNativeProgression {
@@ -29,17 +29,25 @@ private[smworkflow] object RepositorySyncNativeProgression {
     _advanceC(identity, declaration, definition, core, fetchAcknowledgement, acknowledgement, conflicts,
       validationPolicy.map(p => p.copy(dependencyInputs = RepositorySyncConsumedInputs.subject(core))), review, convergence, repair)
 
-  private def _advanceC(identity: String, declaration: Fetch.Declaration, definition: DefinitionBinding,
+  private def _advanceC(identity: String, configured: Fetch.Declaration, definition: DefinitionBinding,
     core: ActionCall.Core, fetchAcknowledgement: () => Consequence[Unit],
     acknowledgement: String => Consequence[Unit],
     conflicts: Option[RepositorySyncNativeConflictContinuation.Port] = None,
-    validationPolicy: Option[RepositorySyncNativeMergeValidation.Policy] = None,
+    configuredvalidation: Option[RepositorySyncNativeMergeValidation.Policy] = None,
     review: Option[RepositorySyncNativeMergeReviewContinuation.Port] = None,
     convergence: Option[RepositorySyncNativeConvergence.AuthorityPort] = None,
     repair: Option[RepositorySyncNativeMergeRepairContinuation.Port] = None): Consequence[org.simplemodeling.textus.smworkflow.value.RepositorySyncAdvanceResult] = for {
-    session <- Fetch.sessionC(identity, declaration, definition, core)
+    session <- Fetch.sessionC(identity, configured, definition, core)
     _ <- if (session.started.receipt.payload.value.dependencyBinding == RepositorySyncConsumedInputs.binding(core))
       Consequence.unit else invalid("RepositorySync Advance omitted the original dependency subject")
+    suppressed = session.started.receipt.payload.value.fixCheckSuppressed.contains(true)
+    validationPolicy <- if (suppressed) configuredvalidation.fold(
+      Consequence.success(Option.empty[RepositorySyncNativeMergeValidation.Policy]))(p =>
+      RepositorySyncNativeMergeValidation.withoutFixCheckC(p).map(Some(_)))
+      else Consequence.success(configuredvalidation)
+    declaration = if (suppressed) configured.copy(
+      purposePolicy = configured.purposePolicy.map(RepositorySyncPurpose.withoutFixCheck), purposeValidation = validationPolicy)
+      else configured
     remoteGate <- RepositorySyncLocalMain.remoteReadyC(session, declaration, core)
     policyGate <- if (remoteGate.isEmpty) RepositorySyncPolicyDecision.gateC(session, declaration, core)
       else Consequence.success(None)

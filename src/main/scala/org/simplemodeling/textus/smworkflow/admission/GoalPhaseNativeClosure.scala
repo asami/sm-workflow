@@ -23,8 +23,7 @@ import GoalPhasePartialCommitClosure as P
   * storage and an intent without a recorded result is never automatically rerun.
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
-  *  version Nov.  9, 2026
-  * @version Nov. 25, 2026
+  * @version Nov. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeClosure {
@@ -206,9 +205,10 @@ private[smworkflow] object GoalPhaseNativeClosure {
   def advanceC(session: F.Session, d: F.Declaration, core: ActionCall.Core,
     from: InstanceRecord, controller: O.State, acknowledge: String => Consequence[Unit],
     dependencyPreconditions: () => Consequence[Unit] = () => Consequence.unit,
-    candidate: Option[GoalPhaseNativeCandidate.Saved] = None): Consequence[Option[Saved]] = for {
+    candidate: Option[GoalPhaseNativeCandidate.Saved] = None,
+    beforeNewCommit: Option[(String, Vector[String]) => Consequence[Unit]] = None): Consequence[Option[Saved]] = for {
     _ <- dependencyPreconditions()
-    store <- _store_c(session, d, core, from, controller, acknowledge, dependencyPreconditions, candidate)
+    store <- _store_c(session, d, core, from, controller, acknowledge, dependencyPreconditions, candidate, beforeNewCommit)
     result <- store.loadC("committed")
     saved <- if (store.input.committedWork.nonEmpty) store.acceptExistingC(result) else result match {
       case Some(value) => store.completedC(value).map(Some(_))
@@ -258,7 +258,8 @@ private[smworkflow] object GoalPhaseNativeClosure {
             payload = Payload(store.input, store.ordinal, None, attempt, Some(check),
               if (check.findings.isEmpty) changes else Vector.empty, hygiene = Some(effective), records = prepared.flatMap(_.payload.records))
             checked <- store.saveC(_attempt_key("check-result", attempt), progress.record, "Closing", payload)
-            saved <- if (hygiene.outcome == "planned") advanceC(session, d, core, from, controller, acknowledge, dependencyPreconditions, candidate)
+            saved <- if (hygiene.outcome == "planned") advanceC(session, d, core, from, controller, acknowledge,
+                dependencyPreconditions, candidate, beforeNewCommit)
               else if (check.findings.nonEmpty) Consequence.success(Some(Saved(checked, payload, controller)))
               else store.commitC(checked, payload).map(Some(_))
           } yield saved
@@ -322,7 +323,8 @@ private[smworkflow] object GoalPhaseNativeClosure {
   private def _store_c(session: F.Session, d: F.Declaration, core: ActionCall.Core,
     from: InstanceRecord, controller: O.State, acknowledge: String => Consequence[Unit],
     dependencyPreconditions: () => Consequence[Unit] = () => Consequence.unit,
-    candidate: Option[GoalPhaseNativeCandidate.Saved] = None): Consequence[Store] = for {
+    candidate: Option[GoalPhaseNativeCandidate.Saved] = None,
+    beforenewcommit: Option[(String, Vector[String]) => Consequence[Unit]] = None): Consequence[Store] = for {
     input <- inputC(from, controller, candidate)
     configured <- d.closureInstallation.map(Consequence.success).getOrElse(F.invalid("Step closure installation is missing"))
     _ <- configured.validateC
@@ -341,12 +343,14 @@ private[smworkflow] object GoalPhaseNativeClosure {
       ":ordered-step-closure:" + from.revision.value + ":accepted-existing", "1"))(using core.executionContext)
     _ <- if (accepted.isEmpty || input.committedWork.nonEmpty) Consequence.unit
       else F.invalid("accepted-existing closure requires its exact supplemented candidate input")
-  } yield new Store(adapter, session, d, core, from, controller, installation, ordinal, input, acknowledge, dependencyPreconditions, candidate)
+  } yield new Store(adapter, session, d, core, from, controller, installation, ordinal, input, acknowledge,
+    dependencyPreconditions, candidate, beforenewcommit)
 
   private final class Store(adapter: WorkflowManagedMechanicalTransition[Payload], session: F.Session,
     d: F.Declaration, core: ActionCall.Core, from: InstanceRecord, controller: O.State,
     val installation: Installation, val ordinal: Int, val input: Input, acknowledge: String => Consequence[Unit],
-    dependencyPreconditions: () => Consequence[Unit], candidate: Option[GoalPhaseNativeCandidate.Saved]) {
+    dependencyPreconditions: () => Consequence[Unit], candidate: Option[GoalPhaseNativeCandidate.Saved],
+    beforenewcommit: Option[(String, Vector[String]) => Consequence[Unit]]) {
     private val _owned_paths = controller.plan.steps(controller.cursor).ownedPaths
     private def _existing_progress_c: Consequence[Unit] = for {
       selected <- candidate.map(Consequence.success).getOrElse(F.invalid("existing work has no exact supplemented candidate"))
@@ -457,6 +461,7 @@ private[smworkflow] object GoalPhaseNativeClosure {
             _ <- if (progress.record == from) Consequence.unit else F.invalid("completion policy cannot be added after an existing closure attempt")
             granted <- installation.authority.isGrantedC(core, input)
             _ <- if (granted) Consequence.unit else F.invalid("completion record preparation awaits existing Step authority")
+            _ <- beforenewcommit.fold(Consequence.unit)(_(input.candidate.tree, Vector.empty))
             plan <- CompletionRecords.captureC(core, input.instance, "step", input.step, input.candidate.tree,
               (controller.checksReceipt.toVector ++ controller.reviewEvidence.toVector ++ controller.stepAdmission.toVector.map(_.assessment.validationReference)).distinct,
               paths, _owned_paths, d.candidatePaths)
@@ -816,7 +821,8 @@ private[smworkflow] object GoalPhaseNativeClosure {
       index <- G.indexTreeC(core)
       differences <- _tree_changes_c(index)
       progress <- progressC
-      _ <- admitChangesC(progress.failed, differences)
+      admitted <- admitChangesC(progress.failed, differences)
+      _ <- beforenewcommit.fold(Consequence.unit)(_(index, admitted.map(_.path)))
       after <- G.observeC(core)
       afterindex <- G.indexTreeC(core)
       afterroot <- G.rootC(core)

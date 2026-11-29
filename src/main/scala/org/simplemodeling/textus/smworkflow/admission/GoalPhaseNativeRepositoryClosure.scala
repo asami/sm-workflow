@@ -31,7 +31,7 @@ import RepositorySyncManagedGitObservation as G
   * Neither a pasted Terminal nor Phase review acceptance grants remote effects.
   * @since   Oct.  6, 2026
   *  version Oct. 29, 2026
-  * @version Nov. 18, 2026
+  * @version Nov. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeRepositoryClosure {
@@ -164,10 +164,12 @@ private[smworkflow] object GoalPhaseNativeRepositoryClosure {
           case Some((intent, payload, fresh)) => for {
             _ <- if (fresh) invokeC[V.RepositorySyncStartResult](core, Fetch.startOperation.operation,
               List(Property("input", _child_start_input(installation), None),
-                Property("sessionId", payload.childSessionId, None))).map(_ => ())
+                Property("sessionId", payload.childSessionId, None)) ++
+                RepositorySyncPolicies.phaseProperties(d.phaseFixCheckAll)).map(_ => ())
               else Consequence.unit
             child <- invokeC[V.RepositorySyncAdvanceResult](core, Fetch.advanceOperation.operation,
-              List(Property("sessionId", payload.childSessionId, None)))
+              List(Property("sessionId", payload.childSessionId, None)) ++
+                RepositorySyncPolicies.phaseProperties(d.phaseFixCheckAll))
             wire <- if (child.kind != "Terminal") Consequence.success(
               NativeWorkflowOperationOutput.goalChild(from.identity.value, child))
               else for {

@@ -25,7 +25,7 @@ import WorkflowManagedProcessExecution as Process
   * Fetch and DB commits are separate effects: an uncertain call never retries.
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 17, 2026
+  * @version Nov. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object RepositorySyncManagedFetch {
@@ -62,9 +62,10 @@ private[smworkflow] object RepositorySyncManagedFetch {
     policies: Option[RepositorySyncPolicies.Selection] = None,
     localMain: Option[RepositorySyncLocalMain.Plan] = None,
     localMainSetup: Option[String] = None,
-    dependencyBinding: Option[RepositorySyncConsumedInputs.Binding] = None)
+    dependencyBinding: Option[RepositorySyncConsumedInputs.Binding] = None,
+    fixCheckSuppressed: Option[Boolean] = None)
   private given Encoder[Payload] = deriveEncoder[Payload].mapJson(_.mapObject(_.filter {
-    case ("policies" | "localMain" | "localMainSetup" | "dependencyBinding", value) => !value.isNull
+    case ("policies" | "localMain" | "localMainSetup" | "dependencyBinding" | "fixCheckSuppressed", value) => !value.isNull
     case _ => true
   }))
   private given Decoder[Payload] = deriveDecoder
@@ -99,6 +100,7 @@ private[smworkflow] object RepositorySyncManagedFetch {
       version <- wire.hcursor.get[String]("schemaVersion").left.map(_.message)
       _ <- Either.cond(version == schema, (), "Managed repository schema differs")
       payload <- wire.hcursor.get[Payload]("payload").left.map(_.message)
+      _ <- Either.cond(payload.fixCheckSuppressed.forall(identity), (), "Invalid retained FixCheck suppression")
     } yield payload
   }
 
@@ -148,11 +150,18 @@ private[smworkflow] object RepositorySyncManagedFetch {
     dependencyBinding = RepositorySyncConsumedInputs.binding(core)
     _ <- dependencyBinding.fold(Consequence.unit)(RepositorySyncConsumedInputs.checkBinding(_, identity.value,
       RepositorySyncDirectoryList.workspace(core, "sm-workflow-repository")))
+    globalenabled <- WorkflowFixCheckPolicy.globalEnabledC(core)
+    siteenabled <- declaration.policies match {
+      case Some(policy) => Consequence.success(policy.fixCheckEnabled)
+      case None => core.component.map(_.initializationParameters.resolve(RepositorySyncPolicies.fixCheck)
+        .map(_.value.getOrElse(true))).getOrElse(Consequence.success(true))
+    }
+    suppressed = !globalenabled || !siteenabled || RepositorySyncPolicies.owningPhaseFixCheckSuppressed(core)
     context = StartContext(selected.selectionId, selected.idempotencyKey, selected.participantIdentity,
       input.repositoryIdentity, input.localBranch, input.trackingRemote, input.trackingBranch,
       input.remoteEndpointIdentity, input.syncMode)
     payload = Payload("Started", Some(context), declaration.target.root.toString, None, None, None, None,
-      declaration.policies, declaration.localMain, declaration.localMainSetup, dependencyBinding)
+      declaration.policies, declaration.localMain, declaration.localMainSetup, dependencyBinding, Option.when(suppressed)(true))
     initial <- InstanceRecord(identity, definition, initialRevision, Lifecycle.NotStarted, None,
       CorrelationReference(selected.idempotencyKey), CausationReference("managed-start:" + identity.value),
       None, None, None, Vector.empty).validateC

@@ -19,7 +19,7 @@ import org.goldenport.protocol.operation.OperationResponse
   * uncertain effects before considering a later invocation.
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 26, 2026
+  * @version Nov. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object WorkflowManagedProcessExecution {
@@ -96,8 +96,7 @@ private[smworkflow] object WorkflowManagedProcessExecution {
     _ <- if (core != null && core.executionContext != null && kind != null && ordinal > 0) Consequence.unit
       else Consequence.stateConflict("Workflow repository validation selection is incomplete")
     workspace <- WorkspaceId.parseC("sm-workflow-repository-validation-" + ordinal)
-    lint <- if (kind == WorkflowSbtValidation.Kind.FixCheck) WorkflowScalaLintAction.prepareC(core, workspace.value, lintBase)
-      else Consequence.success(Option.empty[SbtLintInput])
+    lint <- _fix_check_lint_c(core, kind, workspace, lintBase, None)
     target <- RepositorySyncConsumedInputs.targetC(core, SbtTarget(workspace).copy(lintInput = lint))
     operation = kind match {
       case WorkflowSbtValidation.Kind.Compile => SbtOperation.Compile
@@ -171,9 +170,7 @@ private[smworkflow] object WorkflowManagedProcessExecution {
       else Consequence.stateConflict("Admission scope requires the typed Test operation")
     workspace <- WorkspaceId.parseC(workspaceIdentity.getOrElse("sm-workflow-repository-validation-" + ordinal))
     basetarget <- RepositorySyncConsumedInputs.targetC(core, SbtTarget(workspace, validationEstimate = estimate, testScope = testScope))
-    lint = if (kind == WorkflowSbtValidation.Kind.FixCheck)
-      WorkflowScalaLintAction.prepareC(core, workspace.value, lintBase, lintCandidateWorkspace)
-      else Consequence.success(Option.empty[SbtLintInput])
+    lint = _fix_check_lint_c(core, kind, workspace, lintBase, lintCandidateWorkspace)
     operation = validationOperation(kind)
     result <- lint match {
       case Consequence.Failure(reason) =>
@@ -188,6 +185,15 @@ private[smworkflow] object WorkflowManagedProcessExecution {
           execution.runSbtAttemptC(execution.prepareSbtAttempt(target, kind))).map(result => target -> result)
     }
   } yield result
+
+  private def _fix_check_lint_c(core: ActionCall.Core, kind: WorkflowSbtValidation.Kind,
+    workspace: WorkspaceId, base: Option[String], candidateworkspace: Option[String]): Consequence[Option[SbtLintInput]] =
+    if (kind != WorkflowSbtValidation.Kind.FixCheck) Consequence.success(None)
+    else WorkflowFixCheckPolicy.globalEnabledC(core).flatMap {
+      case true if !RepositorySyncPolicies.owningPhaseFixCheckSuppressed(core) =>
+        WorkflowScalaLintAction.prepareC(core, workspace.value, base, candidateworkspace)
+      case _ => Consequence.configurationInvalid("FixCheck is disabled by the sm-workflow host")
+    }
 
   def validationOperationAttemptC(core: ActionCall.Core, bound: B.BoundOperation,
     expectedWorkspaceRoot: Option[Path] = None): Consequence[SbtExecutionAttempt] = for {

@@ -1,6 +1,6 @@
 /**
  * @since   Nov. 24, 2026
- * @version Nov. 24, 2026
+ * @version Nov. 28, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -65,16 +65,19 @@ private[smworkflow] object WorkflowScalaToolProcess {
   def attemptC(core: ActionCall.Core, request: ProcessExecutionRequest): Consequence[Attempt] =
     _attempt_c(core, request, capability)
 
-  private def _attempt_c(core: ActionCall.Core, request: ProcessExecutionRequest, selected: String): Consequence[Attempt] =
+  private def _attempt_c(core: ActionCall.Core, request: ProcessExecutionRequest, selected: String,
+    ondispatch: () => Unit = () => ()): Consequence[Attempt] =
     if (Option(request).forall(value => value.capability.value != selected || value.arguments.nonEmpty ||
         value.workingDirectory.nonEmpty || value.inputFiles.nonEmpty || value.resourceTrees.nonEmpty || value.outputs.nonEmpty))
       Consequence.stateConflict("Scala formatter request crosses its fixed process recipe")
     else ProcessExecutionAdmission.resolveC(core.executionContext.scope, request) match {
       case Consequence.Failure(reason) => Consequence.success(Attempt.AdmissionRejected(reason))
-      case Consequence.Success(execution) => new Execution(core).runC(execution) match {
-        case Consequence.Success(result) => Consequence.success(Attempt.Observed(result))
-        case Consequence.Failure(reason) => Consequence.success(Attempt.Uncertain(reason))
-      }
+      case Consequence.Success(execution) =>
+        ondispatch()
+        new Execution(core).runC(execution) match {
+          case Consequence.Success(result) => Consequence.success(Attempt.Observed(result))
+          case Consequence.Failure(reason) => Consequence.success(Attempt.Uncertain(reason))
+        }
     }
 
   /** An observed preview remains separate from any candidate write. The hash
@@ -107,7 +110,8 @@ private[smworkflow] object WorkflowScalaToolProcess {
   /** The caller authenticates the effective selected rule and its supported
     * options. The companion runs only that fixed syntactic rule; it does not
     * run other project rules or infer SemanticDB availability. */
-  def scalafixC(core: ActionCall.Core, input: Input, rule: String, scalaVersion: String): Consequence[Preview] = for {
+  def scalafixC(core: ActionCall.Core, input: Input, rule: String, scalaVersion: String,
+    onDispatch: () => Unit = () => ()): Consequence[Preview] = for {
     _ <- if (_valid_input(input)) Consequence.unit
       else Consequence.stateConflict("Invalid Scalafix preview input")
     _ <- WorkspaceFilePath.parseC(input.path)
@@ -124,7 +128,7 @@ private[smworkflow] object WorkflowScalaToolProcess {
       stdinBytes = Some(_limit.toLong), stdoutBytes = Some(_limit.toLong), stderrBytes = Some(65536),
       argumentCount = Some(16), argumentBytes = Some(4096), artifactCount = Some(1), artifactBytes = Some(1),
       workAreaBytes = Some(4194304)))
-    outcome <- _attempt_c(core, request, scalafixCapability)
+    outcome <- _attempt_c(core, request, scalafixCapability, onDispatch)
     base = Preview(PreviewStatus.FormalFailure, input.path, _hash(data.toArray), "0.12.1", None, None, None, Some(rule))
   } yield outcome match {
     case Attempt.AdmissionRejected(reason) => base.copy(status = PreviewStatus.Unavailable, diagnostic = Some(reason.show.take(4096)))

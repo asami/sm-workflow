@@ -24,7 +24,7 @@ import GoalPhaseStepAssessment.given
 /** One native request opens independent review before any Step closure attempt.
   * A motivating report is prose, never a native review verdict or effect grant.
   * @since   Oct. 28, 2026
-  * @version Nov. 18, 2026
+  * @version Nov. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseStepReviewRequest {
@@ -39,7 +39,7 @@ private[smworkflow] object GoalPhaseStepReviewRequest {
     generation: Long, base: O.Snapshot, completed: Vector[O.ClosedStep], candidate: O.Snapshot,
     candidateRevision: String, candidateSourceRevision: String, validation: ContextReference,
     validationSourceRevision: String, admission: GoalPhaseStepAssessment.Admission,
-    repairProgress: GoalPhaseRepairProgress.Snapshot)
+    repairProgress: GoalPhaseRepairProgress.Snapshot, fixCheckSuppression: Option[Vector[String]] = None)
   object Target {
     given Encoder[Target] = deriveEncoder[Target].mapJson(_.deepDropNullValues)
     private val _decoder: Decoder[Target] = deriveDecoder
@@ -97,7 +97,7 @@ private[smworkflow] object GoalPhaseStepReviewRequest {
         validation.payload.receipts.size == validation.payload.selected.size &&
         GoalPhaseNativeValidation.successful(validation.payload.receipts, validation.payload.selected) &&
         GoalPhaseNativeMetadata.declaredIdentities(GoalPhaseQualification.originalPrimary(validation.payload)) ==
-          state.plan.steps(state.cursor).checks && validation.payload.assessment.exists(a =>
+          state.stepValidationChecks && validation.payload.assessment.exists(a =>
           a == admission.assessment || (a.branch == "triage" && admission.assessment.triageJudgment.nonEmpty &&
             GoalPhaseStepAssessment.triaged(a, admission.assessment.triageJudgment.get) == admission.assessment)) &&
         checks == source.from.identity.value + ":ordered-validation:" + validation.payload.sourceRevision + ":validation" &&
@@ -110,7 +110,7 @@ private[smworkflow] object GoalPhaseStepReviewRequest {
       source.from.revision.value.toString, source.from.causation.value, state.plan, step, state.generation,
       state.base, state.completed, snapshot, candidate.record.revision.value.toString, candidate.payload.sourceRevision,
       ContextReference(checks, validation.record.revision.value.toString), validation.payload.sourceRevision,
-      admission, GoalPhaseRepairProgress.snapshot(state))
+      admission, GoalPhaseRepairProgress.snapshot(state), state.stepFixCheckSuppression)
     _ <- if (_valid_target(target)) Consequence.unit else F.invalid("Step review target is incomplete")
   } yield target
 
@@ -215,7 +215,9 @@ private[smworkflow] object GoalPhaseStepReviewRequest {
       value.completed != null && value.completed.forall(O.validStepAcceptance) &&
       value.completed.map(_.step) == value.plan.steps.take(value.completed.size).map(_.identity) &&
       value.plan.steps.lift(value.completed.size).exists(s => s.identity == value.step &&
-        s.actionPolicy.contains(value.admission.assessment.policy) && s.checks == value.admission.assessment.checks) &&
+        s.actionPolicy.contains(value.admission.assessment.policy) &&
+        value.fixCheckSuppression.forall(omitted => s.checks.filter(omitted.contains) == omitted) &&
+        s.checks.filterNot(id => value.fixCheckSuppression.exists(_.contains(id))) == value.admission.assessment.checks) &&
       GoalPhaseStepAssessment.validAdmission(value.admission) && value.admission.assessment.policy.detailedReview == "conditional" &&
       value.admission.assessment.candidate == value.candidate && value.admission.assessment.validationReference == value.validation.identity &&
       value.admission.assessment.review == "not-executed" && GoalPhaseRepairProgress.validateC(value.repairProgress).isSuccess &&

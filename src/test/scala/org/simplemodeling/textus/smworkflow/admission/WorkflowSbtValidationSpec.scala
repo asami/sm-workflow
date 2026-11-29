@@ -14,7 +14,7 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Typed-result projection and admission, without launching a build.
   * @since   Oct. 15, 2026
   *  version Oct. 25, 2026
-  * @version Nov. 27, 2026
+  * @version Nov. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -35,6 +35,66 @@ final class WorkflowSbtValidationSpec extends AnyWordSpec with Matchers with Giv
       Vector.empty, 7L, "selected-sbt"), selection)
 
   "Actual typed SBT receipts" should {
+    "resume a known terminal FixCheck failure without refunding the reserved repair" in {
+      import GoalPhaseNativeValidation.{Check, Payload}
+      import GoalPhaseOrderedProgression as O
+      Given("a Step with a successful Compile and a known failed FixCheck receipt")
+      val base = O.Snapshot("a" * 40, "b" * 40)
+      val candidate = O.Snapshot(base.head, "c" * 40)
+      val ids = Vector("compile", "fix-check", "test")
+      val step = O.Step("step", "Make the product change", Vector("a.scala"), Vector.empty, ids)
+      val plan = O.Plan("plan", "1", "phase", "repository", Vector(step), Vector("test"), repairLimit = 2)
+      val started = take(O.startC(plan, base))
+      val implementation = started.next.asInstanceOf[O.Semantic]
+      val inspected = take(take(started.acceptC(O.SemanticCompleted(implementation.key, "Implementation ready")))
+        .acceptC(O.CandidateObserved(candidate)))
+      val selected = Vector(Check("compile", 1, Kind.Compile), Check("fix-check", 2, Kind.FixCheck), Check("test", 3, Kind.Test))
+      val compile = take(V.sbtReceiptC("compile", Kind.Compile, _result(SbtOperation.Compile)))
+      val failed = take(V.sbtReceiptC("fix-check", Kind.FixCheck, _result(SbtOperation.FixCheck,
+        ProcessExecutionTermination.Exited(1))))
+      val batch = Payload("1", "step", candidate, selected, Vector(compile, failed), Some("repair-required"))
+      val repair = take(GoalPhaseNativeValidation.observedStateC(inspected, batch, "failed-fix-check"))
+      When("the same controller resumes after the host disables the failed check")
+      val resumed = take(repair.resumeSuppressedStepFixCheckC(candidate, base, Vector("fix-check")))
+      Then("the independent review is still required and the original failure has no synthetic success")
+      GoalPhaseNativeValidation.failedOnlyFixCheck(batch) shouldBe true
+      resumed.stepValidationChecks shouldBe Vector("compile", "test")
+      resumed.stage shouldBe O.Stage.Validation
+      resumed.repairs shouldBe repair.repairs
+      resumed.ordinaryRepairs shouldBe repair.ordinaryRepairs
+      resumed.generation shouldBe repair.generation
+      resumed.stepReviewRequired shouldBe true
+      val lost = take(V.sbtReceiptC("fix-check", Kind.FixCheck,
+        _result(SbtOperation.FixCheck, ProcessExecutionTermination.TerminationUnconfirmed)))
+      GoalPhaseNativeValidation.failedOnlyFixCheck(batch.copy(receipts = Vector(compile, lost))) shouldBe false
+    }
+
+    "finish the native Step from the remaining successful checks after FixCheck was suppressed" in {
+      import GoalPhaseNativeValidation.{Check, Payload}
+      import GoalPhaseOrderedProgression as O
+      Given("the selected Plan, real-shaped Compile and Full receipts, and a recorded FixCheck exclusion")
+      val base = O.Snapshot("a" * 40, "b" * 40)
+      val candidate = O.Snapshot(base.head, "c" * 40)
+      val raw = Vector("compile", "fix-check", "test")
+      val step = O.Step("step", "Make the product change", Vector("a.scala"), Vector.empty, raw)
+      val plan = O.Plan("plan", "1", "phase", "repository", Vector(step), Vector("test"), repairLimit = 2)
+      val started = take(O.startC(plan, base))
+      val implementation = started.next.asInstanceOf[O.Semantic]
+      val inspected = take(take(started.acceptC(O.SemanticCompleted(implementation.key, "Implementation ready")))
+        .acceptC(O.CandidateObserved(candidate)))
+      val filtered = take(inspected.suppressStepFixCheckC(Vector("fix-check")))
+      val selected = Vector(Check("compile", 1, Kind.Compile), Check("test", 3, Kind.Test))
+      val receipts = Vector(take(V.sbtReceiptC("compile", Kind.Compile, _result(SbtOperation.Compile))),
+        take(V.sbtReceiptC("test", Kind.Test, _result(SbtOperation.Test))))
+      val successful = Payload("1", "step", candidate, selected, receipts, Some("passed"))
+      When("native validation evaluates the same receipts with and without the recorded exclusion")
+      val review = take(GoalPhaseNativeValidation.observedStateC(filtered, successful, "retained-validation"))
+      Then("the applicable candidate reaches review while missing required checks still reject the original selection")
+      review.stage shouldBe O.Stage.Review
+      review.plan.steps.head.checks shouldBe raw
+      GoalPhaseNativeValidation.observedStateC(inspected, successful, "retained-validation").isSuccess shouldBe false
+    }
+
     "emit Admission identities only for genuine ScalaTest success events" in {
       val fixture = new AdmissionReporterFixture
       val output = new java.io.ByteArrayOutputStream()
@@ -90,6 +150,69 @@ final class WorkflowSbtValidationSpec extends AnyWordSpec with Matchers with Giv
       val checks = take(StandardWorkflowRuntime.standardChecksC(Vector("compile", "test-admission", "test-only")))
       checks(1).effectiveTestScope shouldBe SbtTestScope.Admission
       take(StandardWorkflowRuntime.standardChecksC(Vector("test"))).head.effectiveTestScope shouldBe SbtTestScope.Full
+    }
+    "reassess matching retained Admission cases while preserving the Compile receipt and pending checks" in {
+      import GoalPhaseNativeValidation.{Check, Payload}
+      Given("a failed native validation prefix with an old InvalidReport for two equal-count Admission suites")
+      val cases = Vector(AdmissionCase("org.example.FirstSpec", "first case"),
+        AdmissionCase("org.example.SecondSpec", "second case"))
+      def _token_(value: String): String = java.util.Base64.getUrlEncoder.withoutPadding()
+        .encodeToString(value.getBytes(java.nio.charset.StandardCharsets.UTF_8))
+      val rows = cases.map(row => _token_(row.suite) + ":" + _token_(row.test))
+      val events = rows.map("CNCF-ADMISSION-V1 succeeded " + _)
+      val summary = Vector("[info] Total number of tests run: 1", "[info] Suites: completed 1, aborted 0",
+        "[info] Tests: succeeded 1, failed 0, canceled 0, ignored 0, pending 0", "[info] All tests passed.")
+      val output = (Vector("CNCF-ADMISSION-V1 selected " + rows.mkString(","), events.head) ++ summary ++
+        Vector(events.last) ++ summary :+ "CNCF-ADMISSION-V1 completed").mkString("\n")
+      val raw = _result(SbtOperation.Test)
+      val process = raw.processResult.copy(stdout = _capture(output), stderr = _capture("retained diagnostic\n"))
+      val historical = Facts(Kind.Test, Outcome.Unverified, None, Some("InvalidReport"),
+        testScope = Some("admission"), admissionCases = Some(cases))
+      val admission = V.Receipt("test-admission", "exited", Some(0), output, "retained diagnostic\n",
+        Some(historical), Some(process))
+      val compile = take(V.sbtReceiptC("compile", Kind.Compile, _result(SbtOperation.Compile)))
+      val selected = Vector(Check("compile", 1, Kind.Compile),
+        Check("test-admission", 2, Kind.Test, testScope = Some("admission")), Check("fix-check", 3, Kind.FixCheck))
+      val original = Payload("37", "S1", GoalPhaseOrderedProgression.Snapshot("a" * 40, "b" * 40),
+        selected, Vector(compile, admission), Some("failed"))
+      val wire = GoalPhaseNativeValidation.codec.encode(original)
+
+      When("the historical receipt is reopened and the same retained capture is reassessed")
+      val retained = GoalPhaseNativeValidation.codec.decode(wire).fold(fail(_), identity)
+      val reassessed = reassessAdmission(historical, process)
+      val successor = GoalPhaseNativeValidation.reassessedAdmissionPrefix(retained, "39").getOrElse(
+        fail("The complete retained Admission prefix should support a successor"))
+
+      Then("the original failure remains readable and only the separate successor accepts the retained report")
+      GoalPhaseNativeValidation.codec.encode(retained) shouldBe wire
+      retained.receipts.last.sbt shouldBe Some(historical)
+      GoalPhaseNativeValidation.successful(retained.receipts, selected) shouldBe false
+      reassessed shouldBe Some(historical.copy(outcome = Outcome.Succeeded, reason = None))
+      successor.copy(sourceRevision = "37", receipts = retained.receipts, outcome = Some("failed")) shouldBe retained
+      successor.sourceRevision shouldBe "39"
+      successor.outcome shouldBe None
+      successor.receipts.head.asJson.noSpaces shouldBe retained.receipts.head.asJson.noSpaces
+      successor.receipts.last shouldBe admission.copy(sbt = reassessed)
+      successor.selected.drop(successor.receipts.size) shouldBe Vector(selected.last)
+      GoalPhaseNativeValidation.successful(successor.receipts, selected) shouldBe true
+      SbtTestReassessment.assessFull(process) shouldBe Left(SbtTestSelectionFailure.InvalidReport)
+
+      When("the capture, historical selection or current validation frontier differs")
+      val foreign = _token_("org.example.ForeignSpec") + ":" + _token_("second case")
+      val alteredoutputs = Vector(output.replace(events.last, events.head), output.replace(events.last + "\n", ""),
+        output.replace(events.last, "CNCF-ADMISSION-V1 succeeded " + foreign))
+      val alteredprocesses = alteredoutputs.map(value => process.copy(stdout = _capture(value))) ++ Vector(
+        process.copy(stdout = process.stdout.copy(truncated = true)),
+        process.copy(stderr = process.stderr.copy(truncated = true)),
+        process.copy(termination = ProcessExecutionTermination.TerminationUnconfirmed))
+      val later = take(V.sbtReceiptC("fix-check", Kind.FixCheck, _result(SbtOperation.FixCheck)))
+
+      Then("reassessment refuses mismatches and never supersedes a later check result")
+      alteredprocesses.foreach(value => reassessAdmission(historical, value) shouldBe None)
+      reassessAdmission(historical.copy(admissionCases = Some(cases.take(1))), process) shouldBe None
+      reassessAdmission(historical.copy(reason = Some("InventoryMismatch")), process) shouldBe None
+      GoalPhaseNativeValidation.reassessedAdmissionPrefix(retained.copy(receipts = retained.receipts :+ later),
+        "39") shouldBe None
     }
     "retain only bounded same-pass Admission inventory from a complete capture" in {
       Given("one selected case and a separate same-pass inventory marker")

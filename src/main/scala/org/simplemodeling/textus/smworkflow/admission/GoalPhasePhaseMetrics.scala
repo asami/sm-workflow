@@ -15,7 +15,7 @@ import org.goldenport.record.Record
 /** Passive endpoint observations in the owning native records. Metrics never
   * select work, authorize an effect, acquire usage or change a close outcome.
   * @since   Oct. 29, 2026
-  * @version Nov. 27, 2026
+  * @version Nov. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhasePhaseMetrics {
@@ -473,12 +473,14 @@ private[smworkflow] object GoalPhasePhaseMetrics {
         .flatMap(_.completionOperationalEvidenceC(session, core)).toOption
     } catch { case NonFatal(_) => None }
     val (deterministic, operations) = observed.getOrElse(repairs(Vector.empty, Set.empty) -> C.NativeOperations())
+    val nativecalls = Option.when(operations.calls.nonEmpty)(calls(operations.calls))
     val end = capture(core, selected, source)
     summarize(session.current.identity.value, started.sourceMetrics, end, Vector.empty, started.operatingProfile)
       .copy(issuedProfiles = profiles.distinct, retainedObservations = d.retainedObservations,
         operationalTime = Some(operationalTime(started.sourceMetrics.map(_.observedAt), Some(end.observedAt), operations.spans)),
         deterministicRepairs = Some(deterministic), operations = Some(C.operational(operations, deterministic)),
-        selectionCounts = Some(withCallRows(selectionRows(validationCounts(operations.validation), Some(deterministic), operations.toolPreviews, operations.toolDiagnostics), None)))
+        calls = nativecalls,
+        selectionCounts = Some(withCallRows(selectionRows(validationCounts(operations.validation), Some(deterministic), operations.toolPreviews, operations.toolDiagnostics), nativecalls)))
   }
 
   /** Passive usage aggregation over already acquired attributable observations.

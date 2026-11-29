@@ -1,6 +1,6 @@
 /**
  * @since   Nov. 17, 2026
- * @version Nov. 28, 2026
+ * @version Nov. 29, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -61,6 +61,20 @@ private[smworkflow] object RepositorySyncPolicies {
       case value: BatchSelection => Some(value.selection)
       case _ => None
     })
+  private case object PhaseFixCheckOff extends RecordPresentable {
+    def toRecord(): Record = Record.data("fixCheck" -> false)
+  }
+  private val _phase_key = "sm-workflow.repository-sync.phase-fix-check"
+  private[admission] def phaseProperties(enabled: Boolean): List[Property] =
+    Option.when(!enabled)(Property(_phase_key, PhaseFixCheckOff, None)).toList
+  private[admission] def owningPhaseFixCheckSuppressed(core: ActionCall.Core): Boolean =
+    Option(core.action).exists(_.request.properties.exists(p => p.name == _phase_key && (p.value match {
+        case PhaseFixCheckOff => true
+        case _ => false
+      })))
+  private[admission] def forOwningPhase(core: ActionCall.Core, selection: Selection): Selection =
+    if (owningPhaseFixCheckSuppressed(core)) selection.copy(fixCheck = Some(false))
+    else selection
   def selectC(input: Record, configuredMain: Option[String], configuredDirty: Option[String]): Consequence[Selection] = for {
     _ <- if (input != null && !Vector("mainIntegration", "uncommittedPolicy").exists(name =>
         DevelopmentOperationalView.json(input).hcursor.downField(name).focus.exists(_.isNull))) Consequence.unit
@@ -70,12 +84,16 @@ private[smworkflow] object RepositorySyncPolicies {
     dirty <- input.getAny("uncommittedPolicy").map(decodeC("uncommittedPolicy", _, dirtyValues))
       .getOrElse(decodeC("uncommitted-policy", configuredDirty.getOrElse("auto-commit"), dirtyValues))
   } yield Selection(main, dirty)
-  def resolveC(parameters: ComponentInitializationParameters, input: Record): Consequence[Selection] = for {
-    main <- parameters.resolve(mainIntegration).map(_.value)
-    dirty <- parameters.resolve(uncommittedPolicy).map(_.value)
-    lint <- parameters.resolve(fixCheck).map(_.value)
-    selected <- selectC(input, main, dirty)
-  } yield selected.copy(fixCheck = lint)
+  def resolveC(parameters: ComponentInitializationParameters, input: Record,
+    batch: Option[Selection] = None): Consequence[Selection] = for {
+    selected <- batch.fold(for {
+      main <- parameters.resolve(mainIntegration).map(_.value)
+      dirty <- parameters.resolve(uncommittedPolicy).map(_.value)
+      lint <- parameters.resolve(fixCheck).map(_.value)
+      local <- selectC(input, main, dirty)
+    } yield local.copy(fixCheck = lint))(Consequence.success)
+    enabled <- WorkflowFixCheckPolicy.globalEnabledC(parameters)
+  } yield if (enabled) selected else selected.copy(fixCheck = Some(false))
 
   /** A remote non-main target keeps its own meaning. A request already on main
     * has one remote hop, so confirm has no distinct route effect to approve.

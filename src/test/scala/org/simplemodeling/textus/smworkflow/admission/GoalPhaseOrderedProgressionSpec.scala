@@ -12,7 +12,7 @@ import GoalPhaseOrderedProgression.*
  * Pure controller evidence, not native Git/SBT, permission, storage or CLI proof.
  * @since   Oct.  6, 2026
  *  version Oct. 28, 2026
- * @version Nov.  9, 2026
+ * @version Nov. 29, 2026
  * @author  ASAMI, Tomoharu
  */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -43,6 +43,29 @@ final class GoalPhaseOrderedProgressionSpec extends AnyWordSpec with Matchers wi
     val pending = take(accepted.acceptC(ClosureIntentSaved(accepted.candidate.get, "intent-" + id)))
     take(pending.acceptC(StepCommitObserved("intent-" + id,
       Commit(id, pending.candidate.get.head, tree))))
+  }
+
+  "A retained Step FixCheck exclusion" should {
+    "select the same Compile and tests through review while preserving the original Plan" in {
+      Given("a Step candidate with a Plan requiring Compile, FixCheck and a test")
+      val checks = Vector("compile", "fix-check", "test")
+      val selected = plan.copy(steps = plan.steps.updated(0, plan.steps.head.copy(checks = checks)))
+      val started = take(startC(selected, base))
+      val implemented = take(started.acceptC(SemanticCompleted(work(started), "Candidate is ready")))
+      val candidate = Snapshot(base.head, oid('c'))
+      val validating = take(implemented.acceptC(CandidateObserved(candidate)))
+      When("the host records the exclusion before any validation result")
+      val deferred = take(validating.suppressStepFixCheckC(Vector("fix-check")))
+      val review = take(deferred.acceptC(ChecksObserved(candidate, Vector("compile", "test"), "retained-checks", true)))
+      Then("the original Plan and selected candidate remain unchanged and both remaining checks are required")
+      validating.stepValidationChecks shouldBe checks
+      review.plan shouldBe selected
+      review.candidate shouldBe Some(candidate)
+      review.stepValidationChecks shouldBe Vector("compile", "test")
+      review.stage shouldBe Stage.Review
+      deferred.acceptC(ChecksObserved(candidate, Vector("compile"), "incomplete-checks", true)).isSuccess shouldBe false
+      review.suppressStepFixCheckC(Vector("fix-check")).isSuccess shouldBe false
+    }
   }
 
   "Acceptance of existing committed Step work" should {

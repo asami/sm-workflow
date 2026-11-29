@@ -1,6 +1,6 @@
 /**
  * @since   Nov. 17, 2026
- * @version Nov. 18, 2026
+ * @version Nov. 29, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -166,15 +166,15 @@ private[smworkflow] object GoalPhaseQualification {
       .getOrElse(F.invalid("No independent finite qualification inventory is configured"))
     selected <- configured(d, source.controller).map(Consequence.success)
       .getOrElse(F.invalid("No qualification inventory covers this exact Step or Phase"))
-    required <- GoalPhaseNativeValidation.selectedChecksC(d, source.controller.plan,
-      source.controller.plan.steps.lift(source.controller.cursor).map(_.identity))
-    _ <- combinedC(required, selected.checks, selected.executionOrder)
+    required <- _required_c(source, d)
+    order = _effective_order(source.controller, selected)
+    _ <- combinedC(required, selected.checks, order)
     candidate <- source.candidate.payload.candidate.map(Consequence.success).getOrElse(F.invalid("Qualification candidate is absent"))
     host <- hostC(core)
     t = Target(source.from.identity.value, source.from.definition.workflowIdentity.value,
       source.from.definition.workflowRevision.value, source.session.participantIdentity, source.from.revision.value,
       source.controller.plan.identity, source.controller.plan.revision, scope(source.controller), source.controller.generation,
-      candidate, source.candidate.record.revision.value, policy.identity, policy.revision, host.noSpaces, required, selected.checks, selected.executionOrder)
+      candidate, source.candidate.record.revision.value, policy.identity, policy.revision, host.noSpaces, required, selected.checks, order)
     _ <- if (targetValid(t)) Consequence.unit else F.invalid("Qualification target is invalid")
   } yield t
 
@@ -209,8 +209,7 @@ private[smworkflow] object GoalPhaseQualification {
         source.controller.stage.toString == validationStage(source.controller) &&
         noConsumption(source.candidate.payload) && triageCompatible(source.controller) && targetValid(captured)) Consequence.unit
       else F.invalid("Historical qualification requires its active unsuspended exact Validation source")
-    required <- GoalPhaseNativeValidation.selectedChecksC(d, source.controller.plan,
-      source.controller.plan.steps.lift(source.controller.cursor).map(_.identity))
+    required <- _required_c(source, d)
     _ <- combinedC(required, captured.supplemental, captured.executionOrder)
     candidate <- source.candidate.payload.candidate.map(Consequence.success).getOrElse(F.invalid("Historical qualification candidate is absent"))
   } yield Target(source.from.identity.value, source.from.definition.workflowIdentity.value,
@@ -218,6 +217,18 @@ private[smworkflow] object GoalPhaseQualification {
     source.controller.plan.identity, source.controller.plan.revision, scope(source.controller), source.controller.generation,
     candidate, source.candidate.record.revision.value, captured.policyIdentity, captured.policyRevision,
     captured.hostPlan, required, captured.supplemental, captured.executionOrder)
+
+  private def _required_c(source: Source, d: F.Declaration): Consequence[Vector[Check]] =
+    GoalPhaseNativeValidation.selectedChecksC(d, source.controller.plan,
+      source.controller.plan.steps.lift(source.controller.cursor).map(_.identity),
+      source.controller.phaseFixCheckDeferral.nonEmpty, source.controller.stepFixCheckSuppression,
+      source.controller.phaseFixCheckOmitted)
+
+  private def _effective_order(state: O.State, selected: Scope): Option[Vector[String]] = {
+    val omitted = if (state.phaseFixCheckDeferral.nonEmpty) state.phaseFixCheckOmitted
+      else state.stepFixCheckSuppression.getOrElse(Vector.empty)
+    selected.executionOrder.map(_.filterNot(omitted.contains))
+  }
 
   def retainedC(source: Source, d: F.Declaration, core: ActionCall.Core, historyOnly: Boolean = false): Consequence[Saved] = for {
     adapter <- source.session.storage.bindMechanicalC(F.advanceOperation, codec)
@@ -267,7 +278,8 @@ private[smworkflow] object GoalPhaseQualification {
 
   def satisfied(d: F.Declaration, state: O.State, payload: Option[GoalPhaseNativeValidation.Payload]): Boolean =
     configured(d, state).forall { selected => payload.exists(p => p.outcome.contains("passed") &&
-      p.qualification.exists(q => q.target.supplemental == selected.checks && q.target.executionOrder == selected.executionOrder && q.target.scope == scope(state) &&
+      p.qualification.exists(q => q.target.supplemental == selected.checks &&
+        q.target.executionOrder == _effective_order(state, selected) && q.target.scope == scope(state) &&
         q.target.generation == state.generation && state.candidate.contains(q.target.candidate) &&
         d.qualificationPolicy.exists(policy => policy.identity == q.target.policyIdentity && policy.revision == q.target.policyRevision)) &&
       GoalPhaseNativeValidation.successful(p.receipts, p.selected)) }

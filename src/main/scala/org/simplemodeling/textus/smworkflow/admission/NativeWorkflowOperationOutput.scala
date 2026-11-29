@@ -6,6 +6,7 @@ import io.circe.syntax.*
 import IncrementalSbtDiagnosisRepair.given
 import org.goldenport.Consequence
 import org.goldenport.cncf.action.ActionCall
+import org.goldenport.cncf.processexecution.SbtTestScope
 import org.goldenport.cncf.workflow.{WorkflowInstancePersistence, ContextReference}
 import org.goldenport.cncf.workflow.WorkflowProtocolV1.{ContinuationResult, WorkflowInteraction, WorkflowContinuation}
 import org.goldenport.protocol.operation.OperationResponse
@@ -16,7 +17,7 @@ import org.simplemodeling.textus.smworkflow.value as V
   * outcome. No extra store read, result verifier or transport envelope.
   * @since   Oct. 12, 2026
   *  version Oct. 29, 2026
-  * @version Nov. 26, 2026
+  * @version Nov. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object NativeWorkflowOperationOutput {
@@ -73,8 +74,31 @@ private[smworkflow] object NativeWorkflowOperationOutput {
       payload.metadata.map(batch => GoalPhaseNativeMetadata.record(batch.asJson)), Vector.empty,
       dependencyValidation = GoalPhaseNativeDependencyValidation.publicView(payload),
       assessment = payload.assessment.map(a => GoalPhaseNativeMetadata.record(a.asJson)), assessmentJournal = None,
-      diagnostics = IncrementalSbtFailureDiagnosis.selected(payload).map(d => GoalPhaseNativeMetadata.record(d.asJson)),
+      diagnostics = IncrementalSbtFailureDiagnosis.selected(payload).map(d => GoalPhaseNativeMetadata.record(d.asJson)) ++
+        payload.admissionReuse.map(reuse => GoalPhaseNativeMetadata.record(Json.obj(
+          "kind" -> Json.fromString("retained-admission-prefix"),
+          "originalCandidate" -> Json.obj("head" -> Json.fromString(reuse.originalCandidate.head),
+            "tree" -> Json.fromString(reuse.originalCandidate.tree)),
+          "originalValidationSourceRevision" -> Json.fromString(reuse.originalRevision),
+          "reassessmentRevision" -> Json.fromString(reuse.reassessmentRevision),
+          "carriedCheckIdentities" -> Json.fromValues(_carried_admission_checks(payload).map(Json.fromString))))) ++
+        payload.fixCheckResumption.map(fact => GoalPhaseNativeMetadata.record(Json.obj(
+          "kind" -> Json.fromString("retained-fix-check-deferral"),
+          "omittedCheckIdentity" -> Json.fromString(fact.omitted),
+          "failedRevision" -> Json.fromString(fact.failedRevision),
+          "originalValidationSourceRevision" -> Json.fromString(fact.validationSourceRevision)))),
       qualification = payload.qualification.map(q => GoalPhaseNativeMetadata.record(GoalPhaseQualification.codec.encode(q))))
+  }
+
+  private[admission] def goalAdmissionReuseSummary(payload: GoalPhaseNativeValidation.Payload): Option[String] =
+    payload.admissionReuse.map(reuse => "Retained checks " + _carried_admission_checks(payload).mkString(", ") +
+      " ran on HEAD " + reuse.originalCandidate.head + " and index tree " + reuse.originalCandidate.tree +
+      " at validation source revision " + reuse.originalRevision + ". The original ADMISSION report was InvalidReport. " +
+      "Revision " + reuse.reassessmentRevision + " reassessed its saved output for reuse on the current candidate.")
+
+  private def _carried_admission_checks(payload: GoalPhaseNativeValidation.Payload): Vector[String] = {
+    val terminal = payload.selected.indexWhere(_.effectiveTestScope == SbtTestScope.Admission)
+    payload.receipts.take(terminal + 1).map(_.identity)
   }
 
   def goalWorkRequestC(work: WorkflowInteraction[GoalPhaseNativeWork.Request, Nothing], core: ActionCall.Core): Consequence[V.GoalPhaseAdvanceResult] = for {
