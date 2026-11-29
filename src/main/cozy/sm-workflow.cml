@@ -16399,7 +16399,8 @@ GoalTaskRepairContinuationDescriptionResult
 
 ##### DESCRIPTION
 
-Describe exact additional owned paths for the same unclaimed implementation or Repair. Only initial implementation may select an explicit submission-condition subset; Repair retains its timing plan, failed checks, history and allowance. With supplementManagedInventory true, describe literal additions for a pending managed local worktree implementation with project-private local JAR delivery, using the retained parent approval and authorization boundary. The complete target requires Human selection, and condition timing stays as adopted. Passive description changes no Session or effect.
+Describe exact additional owned paths for the same unclaimed implementation or Repair. Only initial implementation may select an explicit submission-condition subset. Repair retains its timing plan, failed checks, history and allowance. With supplementManagedInventory true, describe literal additions for a pending managed local worktree implementation with project-private local JAR delivery. Condition timing stays as adopted.
+The description returns ready when an accepted Human approval on the current successor parent assignment covers this amendment and the requester still awaits the same destination. Other eligible descriptions return decision-required and require an independent Human selection. Description changes no Session or effect.
 
 ##### TYPE
 
@@ -16427,8 +16428,9 @@ DelegateTaskScopeCorrectionView
 
 ##### DESCRIPTION
 
-Admit an exact independently selected same-purpose scope correction. Retain the immutable old issue and all results, base and repair counts; retire it through managed supersession. Only ordinary Advance issues the amended work. Unknown external effects remain unknown.
-Supply exactly one of input or inputResource; the Resource form reads the complete selected correction from an authorized local file when retained check captures exceed CLI argument limits.
+Admit the exact described same-purpose scope correction using its independent Human selection when the description returns decision-required. For a ready managed successor, use the current parent approval in the target as reference, its identity as selectionId, and oldContinuationId as idempotencyKey. Confirm any external worker dispatched for the old destination issue has ended before applying the correction.
+Managed supersession retires the immutable old issue and retains all results, base and repair counts. Only ordinary Advance issues the amended work. Unknown external effects remain unknown.
+Supply exactly one of input or inputResource. The Resource form reads the complete correction from an authorized local file when retained check captures exceed CLI argument limits.
 
 ##### TYPE
 

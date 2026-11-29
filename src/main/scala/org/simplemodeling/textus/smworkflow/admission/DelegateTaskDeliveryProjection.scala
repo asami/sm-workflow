@@ -41,19 +41,21 @@ private[smworkflow] object DelegateTaskDeliveryProjection {
 
   private[admission] def correctedC(input: S.Input, checkpoint: Checkpoint): Consequence[S.Input] =
     DelegateTaskScopeCorrection.correctedInputC(input, checkpoint.target.additionalOwnedPaths,
-      checkpoint.target.submissionConditions).map { selected =>
-      if (checkpoint.target.additionalOwnedPaths.isEmpty || selected.sourceReferences.contains(checkpoint.reference)) selected
-      else selected.copy(sourceReferences = selected.sourceReferences :+ checkpoint.reference)
-    }
+      checkpoint.target.submissionConditions).map(selected => _restore_(selected, _correction_references_(checkpoint)))
+
+  private def _correction_references_(checkpoint: Checkpoint): Vector[ContextReference] =
+    if (checkpoint.target.additionalOwnedPaths.isEmpty) Vector.empty
+    else Vector(checkpoint.reference) ++ checkpoint.target.managedSuccessor.map(_.work)
+
+  private def _restore_(input: S.Input, references: Vector[ContextReference]): S.Input =
+    input.copy(sourceReferences = references.foldLeft(input.sourceReferences) { (prior, reference) =>
+      if (prior.contains(reference)) prior else prior :+ reference
+    })
 
   /** This pure reconciliation is called only after every checkpoint has been
     * read and authenticated through the native supersession owner below.
     */
   private[admission] def reconcileC(actual: S.Input, checkpoints: Vector[Checkpoint]): Consequence[S.Input] = {
-    def restore(input: S.Input, references: Vector[ContextReference]): S.Input =
-      input.copy(sourceReferences = references.foldLeft(input.sourceReferences) { (prior, reference) =>
-        if (prior.contains(reference)) prior else prior :+ reference
-      })
     checkpoints.headOption match {
       case None => S.inputC(actual).map(_ => actual)
       case Some(first) => for {
@@ -61,13 +63,13 @@ private[smworkflow] object DelegateTaskDeliveryProjection {
           case (prior, checkpoint) => for {
             previous <- prior
             (expected, references) = previous
-            _ <- if (restore(checkpoint.target.business.state.input, references) == expected)
+            _ <- if (_restore_(checkpoint.target.business.state.input, references) == expected)
               Consequence.unit else invalid("correction input does not continue the exact ordered admitted input")
             next <- correctedC(expected, checkpoint)
-          } yield next -> (references ++ Option.when(checkpoint.target.additionalOwnedPaths.nonEmpty)(checkpoint.reference)).distinct
+          } yield next -> (references ++ _correction_references_(checkpoint)).distinct
         }
         (expected, references) = accumulated
-        _ <- if (restore(actual, references) == expected) Consequence.unit
+        _ <- if (_restore_(actual, references) == expected) Consequence.unit
           else invalid("delivery differs by more than missing genuine correction references")
         _ <- S.inputC(expected)
       } yield expected

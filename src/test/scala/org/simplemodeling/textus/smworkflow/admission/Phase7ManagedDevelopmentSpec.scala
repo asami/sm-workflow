@@ -1491,6 +1491,12 @@ allowedKinds = ["text"]
     ConnectedFixture.exercise(root, "RouteSubtree", managedInventory = Some(leavePending))
   }
 
+  private[admission] def exerciseManagedApprovalSuccessor(leavePending: Boolean): Unit = {
+    val root = Files.createTempDirectory(Files.createDirectories(Path.of("target/phase7-managed-development").toAbsolutePath),
+      "managed-approval-successor-").toRealPath()
+    ConnectedFixture.exercise(root, "RouteSubtree", managedApprovalSuccessor = Some(leavePending))
+  }
+
   private[admission] def exerciseManagedConsumerVerificationRecovery(leavePending: Boolean): Path = {
     val root = Files.createTempDirectory(Files.createDirectories(Path.of("target/phase7-managed-development").toAbsolutePath),
       "consumer-recovery-").toRealPath()
@@ -1716,6 +1722,138 @@ allowedKinds = ["text"]
             .filterNot(capability =>
               (scenario == "DirtyPostCommit" && capability == "managed-b-scoped-publish") ||
               (scenario == "ConsumerRecoveryDenied" && capability == "sm-workflow-repository-compile")).asJson))))
+    }
+
+    private def _exercise_approval_successor(root: Path, leavepending: Boolean, parentsession: String,
+      parentwork: V.WorkflowArtifactReference, parentcontext: V.WorkflowIssuedWorkContext,
+      original: GoalPhaseDependencyScope.Proposal, requester: String, session: String, initial: V.DelegateTaskView,
+      invoke: (String, String, List[Property]) => Consequence[OperationResponse],
+      prepare: (Setup => Consequence[Unit]) => Unit): Unit = {
+      def _input_(operation: String, value: Any) = invoke("DelegateTaskService", operation, List(Property("input", value, None)))
+      def _advance_(identity: String) = read_value[V.DelegateTaskView](take(invoke("DelegateTaskService",
+        "advanceDelegateTask", List(Property("sessionId", identity, None)))))
+      def _advance_parent_() = read_value[V.GoalPhaseAdvanceResult](take(invoke("GoalPhaseService",
+        "advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(parentsession))))
+      def _record_(identity: String, parent: Boolean = false): InstanceRecord = {
+        var result = Option.empty[InstanceRecord]
+        prepare { call =>
+          (if (parent) call.goalCurrentC(InstanceIdentity(identity)) else call.delegateCurrentC(InstanceIdentity(identity)))
+            .map(saved => { result = Some(saved); () })
+        }
+        result.get
+      }
+      def _canonical_(record: InstanceRecord) = take(WorkflowInstanceRecordJsonV1.encodeC(record))
+
+      Given("the requester has dispatched to the exact native destination whose first Implement has no execution effects")
+      val oldissue = initial.issuedWorkContext.get
+      val olddestination = _record_(session)
+      val oldrequester = _record_(requester)
+      val oldparent = _record_(parentsession, parent = true)
+      val before = DelegateTaskRequesterRoutingFixture.state(initial)
+      before.semanticReference shouldBe None
+      before.receipts shouldBe Vector.empty
+      val added = Vector("src/test/scala/ProductCheck.scala")
+      val paths = original.paths ++ added
+      val approvedfollowup = "src/test/scala/example/ProviderSpec.scala"
+      val approvedpaths = paths :+ approvedfollowup
+      val fresh = original.copy(identity = "managed-approved-successor", revision = "2",
+        usageContract = ContextReference("current-selected-usage", "2"), paths = approvedpaths,
+        dependentWork = Vector(ContextReference(parentwork.identity, parentwork.revision)),
+        authorizationBoundary = original.authorizationBoundary.map(_.copy(
+          purpose = ContextReference("current-approved-purpose", "2"), exactPaths = Some(approvedpaths))))
+      val semantic = V.GoalPhaseWorkResult("decision-needed", "SPECIFICATION-OWNED approval for the current provider inventory",
+        Vector.empty, None, None, None, None, None, Some(GoalPhaseNativeMetadata.record(fresh.asJson)), None, None,
+        dependencyValidation = None, diagnosticRepair = None)
+      val semanticreference = V.WorkflowArtifactReference("successor-route-proposal", "1")
+      val executedevidence = V.WorkflowExecutionEvidence(Vector(semanticreference), Some("specification-route-implementer"),
+        None, Some(V.WorkflowExecutionObservation("INLINE", BoundedWorkExecutionAdmissionFixture.origin.current.contextIdentity,
+          BoundedWorkExecutionAdmissionFixture.origin.current.contextIdentity, BoundedWorkExecutionAdmissionFixture.profile.identity)))
+      read_value[V.GoalPhaseWorkSubmissionResult](take(invoke("GoalPhaseService", "submitGoalPhaseWorkResult", List(
+        Property("sessionId", parentsession, None), Property("issuedWorkContext", parentcontext, None),
+        Property("result", semantic, None), Property("resultReference", semanticreference, None),
+        Property("executionEvidence", executedevidence, None))))).accepted shouldBe true
+      val human = _advance_parent_().human.get
+      val description = V.DelegateTaskScopeCorrectionDescriptionInput(session, oldissue.continuationId, added, Vector.empty, Some(true))
+      _input_("describeDelegateTaskScopeCorrection", description).isSuccess shouldBe false
+
+      When("the parent admits the enlarged literal inventory and issues its current assignment")
+      val answer = V.GoalPhaseOrderedDecisionAnswer(DependencyDevelopmentDelivery.subtree,
+        "SPECIFICATION-OWNED Human selects the current local inventory for this delivery")
+      val approval = V.WorkflowArtifactReference("successor-route-human", "1")
+      val evidence = V.WorkflowExecutionEvidence(Vector(approval), Some("participant"), None, None)
+      prepare { call => for {
+        prepared <- org.simplemodeling.textus.smworkflow.preparation.NativeHumanDecisionPreparation.goalC(
+          human.humanDecisionContext.get, answer, approval, evidence, "participant", "normal-development-host",
+          call.executionContext.clock.instant().minusSeconds(60))
+        _ <- call.createC("host_evidence", prepared.recordIdentity, prepared.record)
+      } yield () }
+      read_value[V.GoalPhaseOrderedDecisionSubmissionResult](take(invoke("GoalPhaseService", "submitGoalPhaseOrderedDecision", List(
+        Property("sessionId", parentsession, None), Property("answer", answer, None), Property("resultReference", approval, None),
+        Property("executionEvidence", evidence, None))))).accepted shouldBe true
+      val resumed = _advance_parent_()
+      resumed.kind shouldBe "Request"
+      resumed.issuedWorkContext.get.continuationId should not be parentwork.identity
+      val newparent = _record_(parentsession, parent = true)
+      Then("the current parent receipt is a successor and the original requester and destination stay pending")
+      newparent.history.take(oldparent.history.size) shouldBe oldparent.history
+      _canonical_(_record_(session)) shouldBe _canonical_(olddestination)
+      _canonical_(_record_(requester)) shouldBe _canonical_(oldrequester)
+
+      if (leavepending) {
+        val locator = Json.obj("root" -> root.toString.asJson, "parentSessionId" -> parentsession.asJson,
+          "requesterSessionId" -> requester.asJson, "destinationSessionId" -> session.asJson,
+          "exactOldContinuationId" -> oldissue.continuationId.asJson, "additionalPaths" -> added.asJson,
+          "participant" -> "participant".asJson, "componentInstance" -> "default".asJson,
+          "assemblyDescriptor" -> root.resolve(".textus/assembly.yaml").toString.asJson,
+          "testDescriptor" -> root.resolve(".textus/test.yaml").toString.asJson,
+          "descriptionInput" -> DevelopmentOperationalView.json(description.toRecord()))
+        Files.writeString(root.resolve("managed-approval-successor-fixture.json"), locator.spaces2)
+      } else {
+        Given("the original delivery and concrete current Human approval, with a distinct current purpose revision")
+        _input_("describeDelegateTaskScopeCorrection",
+          description.copy(additionalOwnedPaths = Vector("build.sbt"))).isSuccess shouldBe false
+        val described = read_value[V.DelegateTaskScopeCorrectionView](take(_input_("describeDelegateTaskScopeCorrection", description)))
+        described.outcome shouldBe "ready"
+        val target = take(DelegateTaskScopeCorrection.targetC(described.target))
+        val issued = resumed.issuedWorkContext.get
+        target.managedSuccessor.map(_.work) shouldBe Some(ContextReference(issued.continuationId, issued.expectedRevision))
+        target.managedInventory.map(_.approval) shouldBe Some(ContextReference(approval.identity, approval.revision))
+        val correction = V.DelegateTaskScopeCorrectionInput(session, oldissue.continuationId, described.target,
+          approval.identity, "participant", oldissue.continuationId, approval)
+        _input_("correctDelegateTaskScope", correction.copy(reference = V.WorkflowArtifactReference("old-approval", "1")))
+          .isSuccess shouldBe false
+        _input_("correctDelegateTaskScope", correction.copy(sessionId = requester)).isSuccess shouldBe false
+        _advance_(session).issuedWorkContext shouldBe initial.issuedWorkContext
+
+        When("the destination applies the described existing approval and takes ordinary Advance")
+        read_value[V.DelegateTaskScopeCorrectionView](take(_input_("correctDelegateTaskScope", correction))).outcome shouldBe
+          "corrected-awaiting-advance"
+        val successor = _advance_(session)
+        Then("the same destination issues exactly one amended Implement and keeps the old work and authority receipts")
+        successor.sessionId shouldBe initial.sessionId
+        successor.kind shouldBe "Request"
+        successor.issuedWorkContext.get.continuationId should not be oldissue.continuationId
+        val after = DelegateTaskRequesterRoutingFixture.state(successor)
+        after.input.ownedPaths shouldBe paths
+        after.input.delegation shouldBe before.input.delegation
+        val approvalreference = ContextReference(approval.identity, approval.revision)
+        val workreference = ContextReference(issued.continuationId, issued.expectedRevision)
+        after.input.sourceReferences shouldBe before.input.sourceReferences ++ Vector(approvalreference, workreference)
+        take(DelegateTaskDeliveryProjection.reconcileC(after.input.copy(sourceReferences = before.input.sourceReferences),
+          Vector(DelegateTaskScopeCorrection.Checkpoint(target, approvalreference)))) shouldBe after.input
+        after.copy(input = before.input) shouldBe before
+        val continued = _record_(session)
+        continued.history.take(olddestination.history.size) shouldBe olddestination.history
+        read_value[V.DelegateTaskScopeCorrectionView](take(_input_("correctDelegateTaskScope", correction))).outcome shouldBe "already-corrected"
+        _advance_(session).issuedWorkContext shouldBe successor.issuedWorkContext
+        val followup = description.copy(oldContinuationId = successor.issuedWorkContext.get.continuationId,
+          additionalOwnedPaths = Vector(approvedfollowup))
+        read_value[V.DelegateTaskScopeCorrectionView](take(_input_("describeDelegateTaskScopeCorrection", followup))).outcome shouldBe
+          "decision-required"
+        _canonical_(_record_(session)) shouldBe _canonical_(continued)
+        _canonical_(_record_(requester)) shouldBe _canonical_(oldrequester)
+        _canonical_(_record_(parentsession, parent = true)) shouldBe _canonical_(newparent)
+      }
     }
 
     private def _exercise_inventory(root: Path, leavepending: Boolean, parentsession: String,
@@ -2063,7 +2201,8 @@ allowedKinds = ["text"]
     }
 
     def exercise(root: Path, mode: String = "Connected", managedInventory: Option[Boolean] = None,
-      consumerRecovery: Option[Boolean] = None, completionReply: Boolean = false, localReceiptRecovery: Boolean = false): Unit = {
+      consumerRecovery: Option[Boolean] = None, completionReply: Boolean = false, localReceiptRecovery: Boolean = false,
+      managedApprovalSuccessor: Option[Boolean] = None): Unit = {
       val machine = mode == "RouteMachineLocal"
       val offerededge = if (machine) _machine_edge(root) else connectedEdge
       offerededge.machineLocalJar.foreach(jar => Files.createDirectories(Path.of(jar.consumerJar).getParent))
@@ -2113,7 +2252,8 @@ allowedKinds = ["text"]
         "sm-workflow.managed-development" -> selectedPolicy.asJson.noSpaces, "textus.subsystem.storage.plan" -> storage.noSpaces) ++
         completionParameters ++ publicationparameters
       _with_runtime_(root, mode, Some(settings), hostparameters,
-        componentInstance = if (machine || managedInventory.nonEmpty || consumerRecovery.nonEmpty || localReceiptRecovery) "default" else "repository-spec") { (owner, component, actor, prepare) =>
+        componentInstance = if (machine || managedInventory.nonEmpty || consumerRecovery.nonEmpty || localReceiptRecovery ||
+          managedApprovalSuccessor.nonEmpty) "default" else "repository-spec") { (owner, component, actor, prepare) =>
         prepare(call => call.setupC(_setup_commands_(root, mode).size, scenario = mode).flatMap(_ =>
           call.setupC(_setup_commands_(root.resolve("b"), mode).size, Some(root.resolve("b")), mode)).flatMap(_ =>
           call.setupC(_setup_commands_(root.resolve("other"), mode).size, Some(root.resolve("other")), mode)).flatMap(_ =>
@@ -2218,11 +2358,12 @@ allowedKinds = ["text"]
             offerededge.consumer, offerededge.provider, ContextReference("selected-usage", "1"),
             if (machine) "Produce the machine-local provider correction for this exact consumer"
             else "Produce the scoped provider correction for this exact consumer",
-            Vector(providerpath), Vector("Preserve the required consumer API"),
+            Vector(providerpath), Vector(if (managedApprovalSuccessor.nonEmpty) "behavior" else "Preserve the required consumer API"),
             Vector(ContextReference(source.get.identity, source.get.revision)), Vector.empty,
             Some(GoalPhaseDependencyScope.AuthorizationBoundary(GoalPhaseDependencyScope.authorizationSchema,
               ContextReference(plan.identity, plan.revision),
-              Vector("edit-source", "validate", "independent-review", "publish-local"), Vector.empty)))
+              Vector("edit-source", "validate", "independent-review", "publish-local"), Vector.empty,
+              Option.when(managedApprovalSuccessor.nonEmpty)(Vector(providerpath)))))
           val semantic = V.GoalPhaseWorkResult("decision-needed", "SPECIFICATION-OWNED managed dependency proposal",
             Vector.empty, None, None, None, None, None, Some(GoalPhaseNativeMetadata.record(proposal.asJson)), None, None,
             dependencyValidation = None, diagnosticRepair = None)
@@ -2362,7 +2503,10 @@ allowedKinds = ["text"]
             val queued = Option.when(!machine)(read_value[V.DelegateTaskView](take(start(_destination_("route-second"), "route-second"))))
             val work = advance(first.sessionId)
             work.kind shouldBe "Request"
-            if (managedInventory.nonEmpty) {
+            if (managedApprovalSuccessor.nonEmpty) {
+              _exercise_approval_successor(root, managedApprovalSuccessor.get, a.sessionId, source.get, resumed.issuedWorkContext.get,
+                proposal, requester.sessionId, first.sessionId, work, invoke, prepare)
+            } else if (managedInventory.nonEmpty) {
               _exercise_inventory(root, managedInventory.get, a.sessionId, source.get, resumed.issuedWorkContext.get, reference,
                 proposal.authorizationBoundary.get.purpose, first.sessionId, queued.get.sessionId, work, invoke, prepare)
             } else if (machine) {

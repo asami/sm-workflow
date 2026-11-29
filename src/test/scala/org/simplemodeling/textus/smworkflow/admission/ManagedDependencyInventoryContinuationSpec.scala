@@ -18,5 +18,13 @@ final class ManagedDependencyInventoryContinuationSpec extends AnyWordSpec {
     "retain a separate pending destination for old and new installed runtimes" in {
       (new Phase7ManagedDevelopmentSpec).exerciseManagedDependencyInventory(leavePending = true)
     }
+
+    "continue an existing delivery with the current approved parent assignment" in {
+      (new Phase7ManagedDevelopmentSpec).exerciseManagedApprovalSuccessor(leavePending = false)
+    }
+
+    "retain a pending approval successor for old and new installed runtimes" in {
+      (new Phase7ManagedDevelopmentSpec).exerciseManagedApprovalSuccessor(leavePending = true)
+    }
   }
 }

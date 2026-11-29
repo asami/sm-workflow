@@ -21,6 +21,7 @@ import org.simplemodeling.textus.smworkflow.{SmWorkflowComponent, value as V}
 import BoundedWorkRuntime.*
 import BoundedWorkRuntime.given
 import GoalPhaseDependencyInventoryContinuation.ManagedInventory
+import GoalPhaseDependencyValidation.{ManagedCapture, given}
 import StandaloneFixExecution as S
 import S.given
 
@@ -39,9 +40,10 @@ private[smworkflow] object DelegateTaskScopeCorrection extends ScopeCorrectionNa
   final case class Target(componentInstance: String, sessionId: String, participant: String,
     frontierRevision: Long, oldContinuationId: String, frontier: Json, issued: Json,
     business: Payload, continuationRevision: String, additionalOwnedPaths: Vector[String],
-    submissionConditions: Option[Vector[String]] = None, managedInventory: Option[ManagedInventory] = None)
+    submissionConditions: Option[Vector[String]] = None, managedInventory: Option[ManagedInventory] = None,
+    managedSuccessor: Option[ManagedCapture] = None)
   given Encoder[Target] = deriveEncoder[Target].mapJson(_.mapObject(_.filter {
-    case ("submissionConditions" | "managedInventory", value) => !value.isNull
+    case ("submissionConditions" | "managedInventory" | "managedSuccessor", value) => !value.isNull
     case _ => true
   }))
   given Decoder[Target] = deriveDecoder
@@ -131,9 +133,14 @@ private[smworkflow] abstract class ScopeCorrectionNativeOwner(
         Vector(target.componentInstance, target.sessionId, target.participant, target.oldContinuationId,
           target.continuationRevision).forall(s => s != null && s.nonEmpty && s.trim == s) &&
         target.frontier.isObject && target.issued.isObject && target.business.state.participant == target.participant &&
+        target.managedSuccessor.forall(successor => target.managedInventory.exists(_.parentWork == successor.work) &&
+          target.business.managedDependency.exists(retained => retained.work != successor.work &&
+            retained.session == successor.session && retained.step == successor.step &&
+            retained.componentInstance == successor.componentInstance && retained.participant == successor.participant &&
+            retained.edge == successor.edge)) &&
         target.managedInventory.forall(inventory => N.entry == "DelegateTask" &&
           target.business.state.stage == "Implement" && target.submissionConditions.isEmpty &&
-          target.business.managedDependency.exists(_.work == inventory.parentWork) &&
+          target.managedSuccessor.orElse(target.business.managedDependency).exists(_.work == inventory.parentWork) &&
           target.additionalOwnedPaths == inventory.additionalPaths))
       Consequence.unit else N.invalid("Scope target is incomplete or contains unsupported data")
     _ <- correctedInputC(target.business.state.input, target.additionalOwnedPaths, target.submissionConditions)
@@ -201,14 +208,15 @@ private[smworkflow] abstract class ScopeCorrectionNativeOwner(
     _ <- correctedInputC(payload.state.input, additional, submission)
     _ <- if (additional.forall(h.paths.contains)) Consequence.unit
       else N.invalid("Added paths exceed the configured host ownership")
-    inventory <- if (supplemental)
-      ManagedDevelopmentBoundedWork.supplementalScopeCorrectionC(h, payload, additional, core).map(Some(_))
+    correction <- if (supplemental)
+      ManagedDevelopmentBoundedWork.inventoryCorrectionC(h, storage, definition, session, payload, additional, core).map(Some(_))
       else ManagedDevelopmentBoundedWork.admitScopeCorrectionC(h, payload.managedDependency, additional, core)
-        .map(_ => Option.empty[ManagedInventory])
+        .map(_ => Option.empty[ManagedDevelopmentBoundedWork.InventoryCorrection])
     frontier <- WorkflowInstanceRecordJsonV1.encodeC(pending.current).flatMap(_parse_c)
     issued <- WorkflowWorkOrderJsonV1.encodeC(pending.issued, N.inputCodec).flatMap(_parse_c)
   } yield Observation(Target(core.component.get.core.instanceId.canonicalKey, session, payload.state.participant,
-    pending.current.revision.value, old, frontier, issued, payload, pending.entityRevision.value.toString, additional, submission, inventory),
+    pending.current.revision.value, old, frontier, issued, payload, pending.entityRevision.value.toString, additional, submission,
+    correction.map(_.inventory), correction.flatMap(_.successor)),
     pending.current, pending.entityRevision)
 
   private def _extension_authority_c(storage: WorkflowComponentStorage, observed: Observation,
@@ -284,11 +292,9 @@ private[smworkflow] abstract class ScopeCorrectionNativeOwner(
     * recorded original input is never replaced or stripped of provenance.
     */
   private[admission] def projectedInputC(saved: Checkpoint): Consequence[S.Input] =
-    correctedInputC(saved.target.business.state.input, saved.target.additionalOwnedPaths, saved.target.submissionConditions)
-      .map { input =>
-        if (preserveOriginalSources || saved.target.additionalOwnedPaths.isEmpty || input.sourceReferences.contains(saved.reference)) input
-        else input.copy(sourceReferences = input.sourceReferences :+ saved.reference)
-      }
+    if (preserveOriginalSources)
+      correctedInputC(saved.target.business.state.input, saved.target.additionalOwnedPaths, saved.target.submissionConditions)
+    else DelegateTaskDeliveryProjection.correctedC(saved.target.business.state.input, saved)
 
   /** Prove the legacy GoalTask input through actual managed supersessions.
     * Only the already loaded native history supplies receipt addresses. A later
@@ -365,9 +371,10 @@ private[smworkflow] abstract class ScopeCorrectionNativeOwner(
     _ <- GoalPhaseParticipantAdmission.admitC(saved.target.participant, core.executionContext)
     original = saved.target.business
     _ <- saved.target.managedInventory.fold(Consequence.unit) { expected => for {
-      observed <- ManagedDevelopmentBoundedWork.supplementalScopeCorrectionC(h, original,
-        saved.target.additionalOwnedPaths, core)
-      _ <- if (expected == observed) Consequence.unit else N.invalid("Supplemental managed inventory changed before Advance")
+      observed <- ManagedDevelopmentBoundedWork.inventoryCorrectionC(h, storage, current.definition,
+        saved.target.sessionId, original, saved.target.additionalOwnedPaths, core)
+      _ <- if (expected == observed.inventory && saved.target.managedSuccessor == observed.successor)
+        Consequence.unit else N.invalid("Supplemental managed inventory changed before Advance")
     } yield () }
     input <- projectedInputC(saved)
     _ <- if (input.ownedPaths.forall(h.paths.contains)) Consequence.unit else N.invalid("Corrected host ownership changed")
@@ -388,7 +395,8 @@ private[smworkflow] abstract class ScopeCorrectionNativeOwner(
       }
     })
     next <- N.saveC(h, storage, current, original.copy(state = state, unrelated = unrelated,
-      supplementalOwnedPaths = supplemental), core)
+      supplementalOwnedPaths = supplemental,
+      managedDependency = saved.target.managedSuccessor.orElse(original.managedDependency)), core)
   } yield next
 
   def operations(h: Host, definition: DefinitionBinding,
@@ -482,23 +490,31 @@ private[smworkflow] abstract class ScopeCorrectionNativeOwner(
                     .flatMap(_ => _output_c(saved.receipt.payload.target, "already-corrected"))
                 case Some(_) => N.invalid("Description differs from the retained scope correction")
                 case None => _observe_c(h, storage, definition, session, old, additional, submission, supplemental, selected)
-                  .flatMap(value => _output_c(value.target, "decision-required"))
+                  .flatMap(value => _output_c(value.target,
+                    if (value.target.managedSuccessor.nonEmpty) "ready" else "decision-required"))
               }
             case Left(value) => for {
               expected <- targetC(value.target)
               normalized <- selectionInputC(value)
-              chosen <- selections.loadForCallC(value.selectionId, selected)
-              port = new ProfileStartAdmission.SelectionPort {
-                def loadC(id: String) = if (id == value.selectionId) Consequence.success(chosen)
-                  else N.invalid("Scope selection crosses its recorded identity")
-              }
               _ <- GoalPhaseParticipantAdmission.admitC(value.participant, context)
-              _ <- ProfileStartAdmission.admitC(ProfileStartAdmission.Binding(operation,
-                definition.workflowIdentity, definition.workflowRevision, inputType), TypedValue(inputType, normalized),
-                value.selectionId, value.participant, value.idempotencyKey, port)
-              _ <- if (chosen.flatMap(_.selectedInput).exists(v => v.typeIdentity == inputType && v.value == normalized))
-                Consequence.unit else N.invalid("Actual Human selection does not bind the complete correction")
               reference = ContextReference(value.reference.identity, value.reference.revision)
+              _ <- if (expected.managedSuccessor.nonEmpty) {
+                if (expected.managedInventory.exists(_.approval == reference) &&
+                    value.selectionId == reference.identity && value.idempotencyKey == old)
+                  Consequence.unit
+                else N.invalid("Managed successor must cite the current parent approval and exact destination issue")
+              } else for {
+                chosen <- selections.loadForCallC(value.selectionId, selected)
+                port = new ProfileStartAdmission.SelectionPort {
+                  def loadC(id: String) = if (id == value.selectionId) Consequence.success(chosen)
+                    else N.invalid("Scope selection crosses its recorded identity")
+                }
+                _ <- ProfileStartAdmission.admitC(ProfileStartAdmission.Binding(operation,
+                  definition.workflowIdentity, definition.workflowRevision, inputType), TypedValue(inputType, normalized),
+                  value.selectionId, value.participant, value.idempotencyKey, port)
+                _ <- if (chosen.flatMap(_.selectedInput).exists(v => v.typeIdentity == inputType && v.value == normalized))
+                  Consequence.unit else N.invalid("Actual Human selection does not bind the complete correction")
+              } yield ()
               response <- retained match {
                 case Some(saved) if saved.receipt.payload == Checkpoint(expected, reference) => _output_c(expected, "already-corrected")
                 case Some(_) => N.invalid("Repeated correction differs from its committed target")
@@ -520,10 +536,13 @@ private[smworkflow] abstract class ScopeCorrectionNativeOwner(
   }
   private def _output_c(target: Target, outcome: String): Consequence[OperationResponse] = for {
     input <- correctedInputC(target.business.state.input, target.additionalOwnedPaths, target.submissionConditions)
-  } yield response(target, outcome,
-    "Original issue and partial work are retained. External effects remain unchanged and unknown effects remain UNKNOWN. " +
-      "All condition identities remain adopted; later acceptance conditions remain pending. Correction executes no work; ordinary Advance issues the amended same-purpose request.",
-    input.ownedPaths)
+    message = if (outcome == "ready" && target.managedSuccessor.nonEmpty)
+      "The current parent approval covers this amendment. If an external worker received the old destination issue, " +
+        "confirm it has ended. Use correctDelegateTaskScope with the described target, " +
+        "managedInventory.approval as reference, its identity as selectionId, and oldContinuationId as idempotencyKey."
+    else "Original issue and partial work are retained. External effects remain unchanged and unknown effects remain UNKNOWN. " +
+      "All condition identities remain adopted; later acceptance conditions remain pending. Correction executes no work; ordinary Advance issues the amended same-purpose request."
+  } yield response(target, outcome, message, input.ownedPaths)
 }
 
 /** Stable GoalTask owner; wire DTOs are translated only at the boundary. */

@@ -524,6 +524,27 @@ issue, accepted results and repair accounting. A stale or crossed association
 requires a current description and genuine selection for that target. Timing-only
 corrections use the ordinary bounded contract.
 
+When the same parent Step has issued a new assignment under an accepted Human
+local worktree approval, the supplemental description can return `ready`.
+It authenticates the current parent assignment and approved conditions,
+operations, and literal paths. The original requester must still await the
+same destination, and the destination must hold an available, unclaimed
+implementation issue before any result or execution effect. The original
+request, requester, destination, and prior assignment remain in history.
+If an external worker received the original destination issue, confirm it has
+ended before applying the correction.
+
+For this description, submit `correctDelegateTaskScope` with the returned
+`target`, destination `sessionId`, original `oldContinuationId`, and existing
+`participant`. Use `managedInventory.approval` from the target as `reference`,
+its identity as `selectionId`, and the original `oldContinuationId` as
+`idempotencyKey`. The operation uses the actual accepted parent approval.
+The usual `advanceDelegateTask` issues the updated implementation in the
+same destination Session. The requester retains its dispatch and collects the
+completed destination through the existing delivery path. The amended input
+retains the current parent WorkOrder and approval references so a subsequent
+scope correction can authenticate the same parent.
+
 This route uses the registered local JAR publication program even when the edge
 also declares a source project. Source-project build integration and separate
 effects remain with their existing owners.

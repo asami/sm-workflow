@@ -28,6 +28,8 @@ private[smworkflow] object ManagedDevelopmentBoundedWork {
   val bindLocalResult = "bind-local-result"
 
   final case class Captured(capture: ManagedCapture, route: Option[D.Route])
+  final case class InventoryCorrection(inventory: GoalPhaseDependencyInventoryContinuation.ManagedInventory,
+    successor: Option[ManagedCapture])
 
   def edgeC(policy: ManagedDevelopmentRuntime.Policy): Consequence[Edge] = for {
     _ <- validateC(policy.definition)
@@ -351,10 +353,107 @@ private[smworkflow] object ManagedDevelopmentBoundedWork {
     _ <- _admit_publication_c(h, policy, edge, input)
     // The checkpoint already owns B's admitted inventory, including paths from
     // previous corrections. Only fresh B Starts are bounded by A's initial paths.
-    _ <- _admit_selected_route_c(h, policy, input, work, route, Some(payload.root -> payload.branch), core,
+    admission = work.decisionContext.flatMap(_.decisionReference).filter(input.sourceReferences.contains).fold(input) { approval =>
+      input.copy(delegation = input.delegation.map(contract =>
+        contract.copy(authorizationReferences = (contract.authorizationReferences :+ approval).distinct)))
+    }
+    _ <- _admit_selected_route_c(h, policy, admission, work, route, Some(payload.root -> payload.branch), core,
       checkinventory = false)
     inventory <- GoalPhaseDependencyInventoryContinuation.supplementalManagedInventoryC(work, capture.work, additional)
   } yield inventory
+
+  /** A fresh approved parent assignment can continue an already delivered
+    * request. The old work locator survives as provenance on the old B issue.
+    */
+  def inventoryCorrectionC(h: Host, storage: WorkflowComponentStorage, definition: DefinitionBinding,
+    session: String, payload: BoundedWorkRuntime.Payload, additional: Vector[String],
+    core: ActionCall.Core): Consequence[InventoryCorrection] = for {
+    retained <- payload.managedDependency.map(Consequence.success)
+      .getOrElse(invalid("Supplemental inventory requires B's retained managed requester"))
+    parent <- goalStorageC(h, core)
+    instances <- parent.bindInstancesC()(using core.executionContext)
+    current <- instances.loadC(InstanceIdentity(retained.session))(using core.executionContext)
+      .flatMap(_.map(Consequence.success).getOrElse(invalid("Managed parent Session is absent")))
+    reference = current.suspension.map(suspension =>
+      ContextReference(suspension.continuationIdentity.value, current.revision.value.toString))
+    result <- reference match {
+      case Some(successor) if successor != retained.work =>
+        _successor_inventory_c(h, storage, definition, session, payload, additional, parent, retained, successor, core)
+      case _ => supplementalScopeCorrectionC(h, payload, additional, core).map(InventoryCorrection(_, None))
+    }
+  } yield result
+
+  private def _successor_inventory_c(h: Host, storage: WorkflowComponentStorage, definition: DefinitionBinding,
+    session: String, payload: BoundedWorkRuntime.Payload, additional: Vector[String], parent: WorkflowComponentStorage,
+    retained: ManagedCapture, reference: ContextReference, core: ActionCall.Core): Consequence[InventoryCorrection] = for {
+    contract <- payload.state.input.delegation.filter(c => DelegateTask.valid(c) && c.role == "destination")
+      .map(Consequence.success).getOrElse(invalid("Managed successor requires its admitted destination contract"))
+    state = payload.state
+    input = state.input
+    policy <- h.managedDevelopment.map(Consequence.success)
+      .getOrElse(invalid("Managed successor requires the registered provider"))
+    edge <- edgeC(policy)
+    _ <- if (edge == retained.edge && edge.localJar && edge.machineLocalJar.isEmpty &&
+      session == DelegateTask.sessionIdentity(input) && payload.root == h.root && payload.branch == h.branch &&
+      input.repositoryIdentity == h.repository && state.participant == retained.participant)
+      Consequence.unit else invalid("Managed successor crosses the registered destination, participant or source")
+    _ <- if (state.stage == "Implement" && state.semanticReference.isEmpty && state.candidate.isEmpty &&
+      state.pendingCheck.isEmpty && state.receipts.isEmpty && state.commit.isEmpty && state.commitExecution.isEmpty &&
+      state.delivery.isEmpty && payload.validationCaptureReservation.isEmpty)
+      Consequence.unit else invalid("Managed successor requires implementation before a result or execution effect")
+    orders <- parent.bindIssuedC(F.completionOperation, A.inputCodec)
+    issued <- orders.loadC(ContinuationIdentity(reference.identity))(using core.executionContext)
+      .flatMap(_.map(Consequence.success).getOrElse(invalid("Current managed parent WorkOrder is unavailable")))
+    captured <- captureIssuedC(h, parent, edge, reference, issued, core)
+    (successor, work) = captured
+    _ <- if (successor.componentInstance == retained.componentInstance && successor.participant == retained.participant &&
+      successor.session == retained.session && successor.step == retained.step)
+      Consequence.unit else invalid("Managed successor crosses the owning parent Session, participant or Step")
+    context <- work.decisionContext.filter(_.choice == D.subtree).map(Consequence.success)
+      .getOrElse(invalid("Current managed assignment has no Human local worktree approval"))
+    route <- context.deliveryRoute.filter(r => r.edge == edge && r.mode == D.subtree &&
+      payload.dependencyDelivery.contains(r.binding)).map(Consequence.success)
+      .getOrElse(invalid("Current managed approval selects a different delivery"))
+    approved <- context.requestingResult.dependencyProposal.map(Consequence.success)
+      .getOrElse(invalid("Current managed approval has no dependency proposal"))
+    _ <- GoalPhaseDependencyScope.validateProposalC(approved)
+    proposal = context.inventoryContinuation.map(_.proposal).getOrElse(approved)
+    inventory <- GoalPhaseDependencyInventoryContinuation.supplementalManagedInventoryC(work, reference, additional)
+    paths = input.ownedPaths ++ additional
+    _ <- if (proposal.acceptance == input.conditions &&
+      proposal.authorizationBoundary.exists(boundary =>
+        Set("edit-source", "validate", "independent-review", "publish-local").subsetOf(boundary.permittedOperations.toSet) &&
+        paths.forall(path => proposal.paths.contains(path) && boundary.exactPaths.forall(_.contains(path)) &&
+          !boundary.excludedPaths.exists(excluded => S.owned(path, Vector(excluded)) || S.owned(excluded, Vector(path))))))
+      Consequence.unit else invalid("Current managed approval does not cover the destination's conditions, operations or literal paths")
+    _ <- _admit_publication_c(h, policy, edge, input)
+    _ <- _admit_selected_route_c(h, policy, input.copy(ownedPaths = paths,
+      delegation = Some(contract.copy(authorizationReferences = (contract.authorizationReferences :+ inventory.approval).distinct))),
+      work, route, Some(payload.root -> payload.branch), core)
+    _ <- _awaiting_managed_requester_c(storage, definition, session, payload, retained, contract, core)
+  } yield InventoryCorrection(inventory, Some(successor))
+
+  private def _awaiting_managed_requester_c(storage: WorkflowComponentStorage, definition: DefinitionBinding,
+    session: String, payload: BoundedWorkRuntime.Payload, retained: ManagedCapture, contract: DelegateTask.Contract,
+    core: ActionCall.Core): Consequence[Unit] = for {
+    instances <- storage.bindInstancesC()(using core.executionContext)
+    expected = contract.copy(role = "requester")
+    identity = DelegateTask.sessionIdentity(payload.state.input.copy(delegation = Some(expected)))
+    current <- instances.loadC(InstanceIdentity(identity))(using core.executionContext)
+      .flatMap(_.map(Consequence.success).getOrElse(invalid("Existing managed requester Session is absent")))
+    _ <- if (current.definition == definition && current.lifecycle == Lifecycle.Active && current.suspension.isEmpty)
+      Consequence.unit else invalid("Existing managed requester is not awaiting the local delivery")
+    requester <- DelegateTaskNativeRun.loadPayloadC(storage, identity, current.revision.value, core)
+    _ <- if (requester.state.participant == payload.state.participant &&
+      requester.state.input.delegation.contains(expected) && requester.state.stage == "AwaitResult" &&
+      requester.managedDependency.forall(capture => capture.session == retained.session && capture.step == retained.step &&
+        capture.componentInstance == retained.componentInstance && capture.edge == retained.edge) &&
+      requester.state.delivery.exists(d => d.destinationSessionId.contains(session) &&
+        d.observations.exists(o => o.event == "dispatch-observed" && o.destinationSessionId.contains(session)) &&
+        !d.observations.exists(o => Set("defer", "result-received", "adopt")(o.event)) &&
+        d.returned.isEmpty && d.artifactSelection.isEmpty))
+      Consequence.unit else invalid("Existing requester does not retain an outstanding dispatch to this destination")
+  } yield ()
 
   private def _requester_work_c(host: Host, capture: ManagedCapture, core: ActionCall.Core):
       Consequence[(WorkflowComponentStorage, WorkflowInteraction[A.Request, Nothing])] = for {
