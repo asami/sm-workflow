@@ -40,7 +40,7 @@ has a user-approved formal local release with comparison work carried to Phase 2
 | Order | Group | Phases |
 | --- | --- | --- |
 | 1–5 | Immediate AI-cost reductions and Scala comparison follow-up | [25](phase-25.md) (OpenAI Task API, locally released) → [28.1](phase-28.1.md) (Metals and deterministic Scala fixes, locally released) → [25.1](phase-25.1.md) (OpenAI daily allowance sizing and settlement) → [25.2](phase-25.2.md) (completion metrics and short Step validation through CNCF) → [28.2](phase-28.2.md) (strict Scala comparison migration) |
-| 6–13 | OpenAI routing, AI task design and instruction reuse, worktree retirement, validation, convergence, and stabilization | [25.3](phase-25.3.md) (ordinary OpenAI routing and dual daily allowances) → [25.4](phase-25.4.md) (strategic judgement, task design, and operational validation of 25.3) → [7.2](phase-7.2.md) (temporary dependency worktree retirement) → [18](phase-18.md) (tool-neutral validation and Flutter) → [25.5](phase-25.5.md) (hierarchical instruction generation and caching) → [23](phase-23.md) (strategic convergence) → [22](phase-22.md) (runtime stabilization) → [29](phase-29.md) (Scala lint quality) |
+| 6–13 | OpenAI routing, AI task design and instruction reuse, worktree retirement, validation, convergence, and stabilization | [25.3](phase-25.3.md) (ordinary OpenAI routing and dual daily allowances) → [25.4](phase-25.4.md) (strategic judgement, task design, and operational validation of 25.3) → [7.2](phase-7.2.md) (temporary dependency worktree retirement) → [18](phase-18.md) (tool-neutral validation and Flutter) → [23](phase-23.md) (strategic convergence) → [25.5](phase-25.5.md) (hierarchical instruction generation and caching) → [22](phase-22.md) (runtime stabilization) → [29](phase-29.md) (Scala lint quality) |
 | 14–17 | Development support | [17](phase-17.md) (Task and Standalone Fix) → [21](phase-21.md) (recursive repository catch-up) → [15](phase-15.md) (workspace operations) → [14](phase-14.md) (investigation) |
 | 18–21 | AI measurement and provider expansion | [13](phase-13.md) (usage baseline) → [26](phase-26.md) (shared-server, two-CLI baseline) → [27](phase-27.md) (capability/cost-aware routing) → [20](phase-20.md) (Phase-total usage) |
 
@@ -50,9 +50,10 @@ next and use its ordinary development work for
 Phase 7.2 follows Phase 25.4. See the
 [routing decision](../journal/2026/11/2026-11-27-phase-25.3-ordinary-openai-routing.md).
 
-Scheduling update — 2026-11-30: [Phase 25.5](phase-25.5.md) follows Flutter
-delivery in [Phase 18](phase-18.md) and precedes [Phase 23](phase-23.md).
-Phase 25.4 observations inform the initial template priorities for Phase 25.5.
+Scheduling update — 2026-11-30: [Phase 23](phase-23.md) follows Flutter delivery
+in [Phase 18](phase-18.md). [Phase 25.5](phase-25.5.md) follows Phase 23 and
+precedes [Phase 22](phase-22.md). Use observations from Phases 25.4 and 23 to
+prioritize reusable instructions without reusing case-specific judgments.
 
 [Phase 28.3](phase-28.3.md) follows up Phase 28.2 on equality diagnostics in
 ordinary Scala builds. Proposed slot: after Phase 7.2 and before Phase 18,
@@ -754,7 +755,7 @@ in Phase 6, using the corrected runtime contract.
 | [20: Phase Completion AI Consumption Summary](phase-20.md) | Aggregate attributable usage across one Phase execution, including repair and closure | Depends on accepted Phase 13 measurement; [checklist](phase-20-checklist.md); planned, not started |
 | [21: Recursive Repository Catch-up](phase-21.md) | Existing local repository/worktree and registered dependency catch-up from remote/local main; fast-forward, explicit rebase/merge and resumable Human decisions | Restores former P13-01–06 as P21-01–06; scheduled between Phases 17 and 15; [checklist](phase-21-checklist.md); no implicit push/publication |
 | [8: Runtime extensions and practical closure](phase-8.md) | Resolve necessary Phase 2 carryover and observed operational problems, including [work classification](phase-8.md#work-classification-in-practice--selected-for-phase-8), [review handoffs](phase-8.md#review-handoff-between-assignments) and [completion reports](phase-8.md#completion-reports-for-consumers) | FORMAL local release closed 2026-11-19; additional validation/review NOT RUN — USER-APPROVED; residuals in Phase 22; next 8.1 |
-| [22: Runtime stabilization and difficult continuations](phase-22.md) | Phase 8 residual reconstruction, ordering/history robustness, extended assurance, remaining unverified requirements and native management reconciliation | Scheduled after Phase 23; [checklist](phase-22-checklist.md); not a retrospective Phase 8 gate |
+| [22: Runtime stabilization and difficult continuations](phase-22.md) | Phase 8 residual reconstruction, ordering/history robustness, extended assurance, remaining unverified requirements and native management reconciliation | Scheduled after Phase 25.5; [checklist](phase-22-checklist.md); not a retrospective Phase 8 gate |
 | [24: Context Packaging and practical API-credit use](phase-24.md) | Deterministic bounded context, existing textus-ai/OpenAI connection, ordinary acceptance, bounded agent handoff and no-paid-overage setup | [Formal local release](phase-24.md#formal-local-release--2026-11-22) on 2026-11-22; operational qualification follows the release; [checklist](phase-24-checklist.md) |
 | [25: textus-ai Task API and provider expansion](phase-25.md) | Reusable task contract, capability/quota-aware provider selection and selected additional-provider integration | Immediately after 28, followed by 28.1; [checklist](phase-25-checklist.md) |
 | [25.1: OpenAI daily allowance reservation and settlement](phase-25.1.md) | Request-sized reservations for code review and bounded bug fixes, followed by settlement that returns unused tokens | After 28.1 and before 25.2; [checklist](phase-25.1-checklist.md) |

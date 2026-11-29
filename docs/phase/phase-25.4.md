@@ -314,7 +314,7 @@ opportunity or incomplete evidence explicitly.
 
 Use recurring work and directive design costs observed here to prioritize the
 initial templates for [Phase 25.5](phase-25.5.md), scheduled after
-[Phase 18 Flutter delivery](phase-18.md).
+[Phase 23 strategic convergence](phase-23.md).
 
 ## Ownership and boundaries
 

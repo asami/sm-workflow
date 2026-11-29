@@ -2,7 +2,7 @@
 
 Status: planned; execution not started
 Planned: 2026-11-25 (Asia/Tokyo)
-Scheduled: after [Phase 18 Flutter delivery](phase-18.md) and before [Phase 23](phase-23.md) in the [current roadmap](README.md#adopted-development-priority--2026-11-24).
+Scheduled: after [Phase 23 strategic convergence](phase-23.md) and before [Phase 22](phase-22.md) in the [current roadmap](README.md#adopted-development-priority--2026-11-24).
 Depends on: Phase 25.4 strategic judgement and typed Task Specification
 Checklist: [Phase 25.5 acceptance](phase-25.5-checklist.md)
 
@@ -11,7 +11,9 @@ Checklist: [Phase 25.5 acceptance](phase-25.5-checklist.md)
 Amortize advanced strategic inference across repeated tasks by generating
 and caching scoped instructions from versioned templates. Terra-class models
 remain the main bounded execution capability. Reuse is context-aware, not
-unconditional replay of a previous task prompt.
+unconditional replay of a previous task prompt. Use Phase 25.4 and Phase 23
+observations to prioritize reusable instructions. Reuse instructions, not
+case-specific judgments.
 
 ## Delivery
 
