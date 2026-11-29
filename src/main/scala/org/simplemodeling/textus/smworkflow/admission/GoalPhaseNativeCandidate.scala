@@ -25,7 +25,7 @@ import GoalPhaseDependencyValidation.given
   * An intent without its actual recorded result is retained, never replayed.
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 24, 2026
+  * @version Nov. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeCandidate {
@@ -431,6 +431,8 @@ private[smworkflow] object GoalPhaseNativeCandidate {
     complete <- store.loadC("candidate")
     selected <- complete match {
       case Some(value) => store.completedC(value)
+      case None if candidateObservation.exists(_.stagePrelaunch.nonEmpty) =>
+        _recover_primary_stage_c(store, candidateObservation.get)
       case None if wholePhaseCandidateRecovery.nonEmpty => _recover_whole_observation_c(store, wholePhaseCandidateRecovery.get)
       case None if store.initialSourceOrigin.nonEmpty => _initial_source_candidate_c(store)
       case None => candidateObservation match {
@@ -554,7 +556,40 @@ private[smworkflow] object GoalPhaseNativeCandidate {
       organized, store.controller, store.scopeIdentity, store.inspectionStage, history, store.acknowledgeC, trackcleanup)
     formatted <- if (toolcleanup) GoalPhaseNativeScalaCleanup.formatC(store.session, store.d, store.core, store.from,
       normalized, store.scopeIdentity, historypaths, preflight, history) else Consequence.success(normalized)
-    staged <- selected.payload.selectedPaths.zipWithIndex.foldLeft(Consequence.success(selected.copy(record = formatted))) {
+    staged <- _stage_primary_c(store, selected.copy(record = formatted), parent)
+    candidate <- _capture_after_staging_c(store, staged, parent, historical)
+  } yield candidate
+
+  private def _recover_primary_stage_c(store: Store,
+    target: GoalPhaseCandidateRecovery.RecoveryTarget): Consequence[Saved] = for {
+    prelaunch <- target.stagePrelaunch.map(Consequence.success)
+      .getOrElse(F.invalid("First primary stage recovery has no admitted target"))
+    _ <- if (GoalPhaseCandidateRecovery.validTarget(target) && GoalPhaseStagePrelaunchRecovery.authorized(prelaunch) &&
+        !store.whole && store.primaryRepair.isEmpty && store.session.current == store.from &&
+        store.scopeIdentity == target.inspection.step && store.d.candidatePaths == target.candidatePaths &&
+        GoalPhaseCandidateRecovery.controllerSnapshot(store.controller) == target.controller &&
+        store.from.identity.value == target.sessionId && store.session.participantIdentity == target.participant &&
+        store.from.definition.workflowIdentity.value == target.definitionIdentity &&
+        store.from.definition.workflowRevision.value == target.definitionRevision &&
+        store.from.revision.value == target.frontierRevision.toLong + 1 &&
+        store.from.causation.value == "ordered-candidate-recovery:" + target.sourceRevision &&
+        store.dependencyAdmission == target.inspection.dependencyAdmission &&
+        store.dependencySourceDirection == target.inspection.dependencySourceDirection &&
+        store.dependencySourceScope == target.inspection.dependencySourceScope) Consequence.unit
+      else F.invalid("First primary stage recovery crosses its admitted native inspection or ownership")
+    parent <- B.parentC(store.base, target.inspection.continuation)
+    actual <- GoalPhaseStagePrelaunchRecovery.observeC(store.core, target.root, target.branch, parent,
+      target.inspection.selectedPaths)
+    _ <- if (actual == (prelaunch.repository -> prelaunch.files)) Consequence.unit
+      else F.invalid("First primary stage recovery source changed after independent admission")
+    payload = target.inspection.copy(sourceRevision = store.from.revision.value.toString)
+    selected <- store.saveC("inspection", store.from, payload)
+    staged <- _stage_primary_c(store, selected, parent)
+    result <- _capture_after_staging_c(store, staged, parent, false)
+  } yield result
+
+  private def _stage_primary_c(store: Store, selected: Saved, parent: O.Snapshot): Consequence[Saved] =
+    selected.payload.selectedPaths.zipWithIndex.foldLeft(Consequence.success(selected)) {
       case (prior, (path, index)) => prior.flatMap { current =>
         if (current.payload.stagedPaths.size != index) Consequence.success(current)
         else for {
@@ -565,10 +600,17 @@ private[smworkflow] object GoalPhaseNativeCandidate {
             store.d.candidatePaths, store.ownedPaths, current.payload.selectedPaths, observed.dirty,
             saved.fact.failure.excludedDirty, path))) store.acknowledgeC("goal-candidate-observed:" + path)
             else for {
-              actual <- if (store.d.candidatePaths.contains(path))
-                E.stageGoalCandidateC(store.core, store.d.candidatePaths.indexOf(path) + 1)
-                else if (store.primaryRepair.nonEmpty) primaryRepairSelectionC(store.d.candidatePaths, path).flatMap(selected =>
-                  E.executeSelectedGitC(store.core, GitOperation.StageSelectedAll(selected.identity), selected, "sm-workflow-repository"))
+              ordinal <- Consequence.success(store.d.candidatePaths.indexOf(path) + 1)
+              actual <- if (ordinal > 0) {
+                E.stageGoalCandidateC(store.core, ordinal, path) match {
+                  case failed @ Consequence.Failure(reason) if index == 0 && !store.whole &&
+                      store.primaryRepair.isEmpty && E.firstStageProgramUnavailable(reason) =>
+                    GoalPhaseStagePrelaunchRecovery.recordC(store.session, store.d, store.core, store.from,
+                      prepared.record, "goal-path-" + ordinal, reason.displayMessage).flatMap(_ => failed)
+                  case result => result
+                }
+              } else if (store.primaryRepair.nonEmpty) primaryRepairSelectionC(store.d.candidatePaths, path).flatMap(selection =>
+                  E.executeSelectedGitC(store.core, GitOperation.StageSelectedAll(selection.identity), selection, "sm-workflow-repository"))
                 else F.invalid("Candidate refined staging requires its actual retained primary repair")
               _ <- store.acknowledgeC("goal-candidate-executed:" + path)
               _ <- actual.valueC
@@ -576,15 +618,17 @@ private[smworkflow] object GoalPhaseNativeCandidate {
           recorded <- store.saveC("stage-result-" + index, prepared.record,
             current.payload.copy(stagedPaths = current.payload.stagedPaths :+ path))
           _ <- store.acknowledgeC("goal-candidate-recorded:" + path)
-          saved = recorded
-        } yield saved
+        } yield recorded
       }
     }
-    legacyDependency <- if (store.primaryRepair.nonEmpty) Consequence.success(staged)
+
+  private def _capture_after_staging_c(store: Store, staged: Saved, parent: O.Snapshot,
+    historical: Boolean): Consequence[Saved] = for {
+    legacy <- if (store.primaryRepair.nonEmpty) Consequence.success(staged)
       else GoalPhaseNativeDependencyValidation.captureC(store.core, store.controller, staged,
         store.loadC, store.saveC, store.acknowledgeC, store.dependencyChain)
-    dependency <- if (historical) Consequence.success(legacyDependency)
-      else GoalPhaseDependencySourceRevision.captureC(store.core, store.controller, legacyDependency,
+    dependency <- if (historical) Consequence.success(legacy)
+      else GoalPhaseDependencySourceRevision.captureC(store.core, store.controller, legacy,
         store.loadC, store.saveC, store.acknowledgeC, store.dependencyChain)
     prepared <- if (store.whole && store.controller.releaseRepairActive) _release_hygiene_c(store, dependency, parent)
       else Consequence.success(dependency)

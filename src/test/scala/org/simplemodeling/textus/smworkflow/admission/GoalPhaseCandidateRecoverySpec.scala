@@ -16,12 +16,14 @@ import org.simplemodeling.textus.smworkflow.value as V
 import GoalPhaseCandidateRecovery as R
 import GoalPhaseOrderedProgression as O
 import GoalPhaseNativeCandidate as C
+import GoalPhaseStagePrelaunchRecovery as S
+import GoalPhaseCandidateObservationContinuation as K
 import SplitPhaseExplicitPartitionFixture.take
 
 /** Pure contract and passive preparation evidence; these inputs grant no real Human authority.
   * @since   Oct. 22, 2026
   *  version Oct. 27, 2026
-  * @version Nov. 19, 2026
+  * @version Nov. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -96,6 +98,53 @@ final class GoalPhaseCandidateRecoverySpec extends AnyWordSpec with NativeGoalSo
     }
     original.copy(inspection = inspection, stagingPrefix = stages, dependencyPrefix = prefix,
       frontierRevision = (original.frontierRevision.toLong + count).toString)
+  }
+
+  "A first primary stage intent and independent historical observation" should {
+    "require exact positive no-launch evidence for the matching old invocation" in {
+      Given("HC3-02-STAGE-PRELAUNCH-R1: the complete source-history prefix and a first stage intent without any result")
+      val original = _target
+      val paths = original.inspection.selectedPaths
+      val parent = original.controller.tip
+      val stages = original.stagingPrefix
+      val snapshot = K.RepositorySnapshot(original.root, original.branch, parent.head, parent.tree,
+        paths.map(K.Dirty(" ", "M", _, None)), parent.tree)
+      val stage = S.Target(stages.head.intentIdentity, stages.head.intentRecordRevision, "goal-path-1",
+        snapshot, paths.map(S.WorktreeFile(_, Some("eA=="))), None, None)
+      val target = original.copy(frontierRevision = stage.intentRecordRevision, stagingPrefix = Vector.empty,
+        oldObservationOutcome = "not-attempted", oldObservationTermination = "not-applicable", stagePrelaunch = Some(stage))
+      val invocation = ContextReference("fixture-original-launcher-call", "2")
+      val observation = S.HistoricalObservation(invocation, stage.intentIdentity, stage.intentRecordRevision,
+        stage.selection, "StageSelectedAll", S.policy, gitChildStarted = false, stagingEffects = false)
+      val answer = V.GoalPhaseCandidateRecoveryAnswer(S.choice, "Independent fixture observed this invocation stop before launch")
+      val execution = _execution.copy(references = _execution.references :+
+        V.WorkflowArtifactReference(invocation.identity, invocation.revision))
+      def _prepare_(observed: S.Target, evidence: V.WorkflowExecutionEvidence) =
+        P.prepareC(_public_description(target.copy(stagePrelaunch = Some(observed))), answer, _reference,
+          evidence, "participant", "fixture-attester", _now)
+
+      When("trusted preparation binds the historical observation to the actual complete target and separate invocation")
+      Then("typed no-launch admits the choice, while absence or absence of the separate reference refuses")
+      R.choicesFor(target) shouldBe Vector(S.choice, "Defer")
+      R.observationAllowed(target) shouldBe false
+      val observed = stage.copy(historicalObservation = Some(observation))
+      _prepare_(observed, execution).isSuccess shouldBe true
+      _prepare_(stage, execution).isSuccess shouldBe false
+      _prepare_(observed, _execution).isSuccess shouldBe false
+
+      Given("a crossed intent, changed index, a child process, effects, or an unrecognized operation")
+      val rejected = Table("invalid stage observation",
+        observed.copy(historicalObservation = Some(observation.copy(intentIdentity = stage.intentIdentity + "-other"))),
+        observed.copy(repository = snapshot.copy(indexTree = "a" * 40)),
+        observed.copy(historicalObservation = Some(observation.copy(gitChildStarted = true))),
+        observed.copy(historicalObservation = Some(observation.copy(stagingEffects = true))),
+        observed.copy(historicalObservation = Some(observation.copy(operation = "UNKNOWN"))))
+      When("a simulated issuer presents each invalid observation")
+      Then("none satisfies the typed target contract")
+      forAll(rejected) { value =>
+        R.validTarget(target.copy(stagePrelaunch = Some(value))) shouldBe false
+      }
+    }
   }
 
   "Dependency candidate recovery and passive Human preparation" should {

@@ -1502,7 +1502,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       target <- GoalPhaseCandidateRecovery.currentTargetC(source, d, core, from, cursor.controller,
         cursor.documentpolicy, N.managementPaths(cursor.findings), cursor.completedCandidates)
     } yield org.simplemodeling.textus.smworkflow.value.GoalPhaseCandidateRecoveryDescriptionResult(identity,
-      "decision-required", GoalPhaseCandidateRecovery.message, core.component.get.core.instanceId.canonicalKey,
+      "decision-required", if (target.stagePrelaunch.nonEmpty) GoalPhaseStagePrelaunchRecovery.message else GoalPhaseCandidateRecovery.message,
+      core.component.get.core.instanceId.canonicalKey,
       GoalPhaseCandidateRecovery.targetRecord(target), GoalPhaseCandidateRecovery.choicesFor(target), GoalPhaseCandidateRecovery.recoveryOperation)
 
     def recoverCandidateC(input: org.simplemodeling.textus.smworkflow.value.GoalPhaseCandidateRecoveryInput,
@@ -1512,15 +1513,21 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       (source, cursor, from) = located
       actual <- GoalPhaseCandidateRecovery.currentTargetC(source, d, core, from, cursor.controller,
         cursor.documentpolicy, N.managementPaths(cursor.findings), cursor.completedCandidates)
-      _ <- if (supplied == actual) Consequence.unit else F.invalid("candidate recovery crosses its exact current target")
-      _ <- GoalPhaseCandidateRecovery.admitC(d, core, actual, input, source.participantIdentity)
-      _ <- if (input.choice == "Defer") Consequence.unit else if (GoalPhaseCandidateRecovery.choicesFor(actual).contains(input.choice))
-        GoalPhaseCandidateRecovery.appendC(source, d, core, from, actual,
+      observed = supplied.copy(stagePrelaunch = supplied.stagePrelaunch.map(_.copy(historicalObservation = None)))
+      _ <- if (observed == actual) Consequence.unit else F.invalid("candidate recovery crosses its exact current target")
+      _ <- GoalPhaseCandidateRecovery.admitC(d, core, supplied, input, source.participantIdentity)
+      _ <- if (input.choice == "Defer") Consequence.unit else if (GoalPhaseCandidateRecovery.choicesFor(supplied).contains(input.choice))
+        GoalPhaseCandidateRecovery.appendC(source, d, core, from, supplied,
           ContextReference(input.reference.identity, input.reference.revision), input.rationale, cursor.controller, input.choice)
         else F.invalid("candidate recovery choice is undeclared")
     } yield org.simplemodeling.textus.smworkflow.value.GoalPhaseCandidateRecoveryResult(input.sessionId, true,
-      if (input.choice == "Defer") "deferred" else if (input.choice == "ReviseWork") "revision-work-authorized" else "new-observation-authorized",
-      if (input.choice == "Defer") "Human deferred candidate recovery. The old observation remains unknown; no new observation is granted."
+      if (input.choice == "Defer") "deferred" else if (input.choice == "ReviseWork") "revision-work-authorized"
+      else if (input.choice == GoalPhaseStagePrelaunchRecovery.choice) "new-primary-stage-authorized" else "new-observation-authorized",
+      if (input.choice == GoalPhaseStagePrelaunchRecovery.choice)
+        "Independent direction was appended. A separate Advance can start the verified unexecuted first primary stage in a new native preparation."
+      else if (input.choice == "Defer" && supplied.stagePrelaunch.nonEmpty)
+        "Human deferred first primary stage recovery. Its original intent remains retained."
+      else if (input.choice == "Defer") "Human deferred candidate recovery. The old observation remains unknown; no new observation is granted."
       else if (input.choice == "ReviseWork") "Independent same-Step revision direction was appended; all unknown effects and counters remain retained."
       else "Independent Human direction was appended. The old observation remains UNKNOWN with termination unconfirmed; one later ordinary Advance may perform only a new remaining candidate observation.")
 
@@ -1587,7 +1594,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       located <- _walk_c(source, initial, None, None, None, core, historyonly = true)
       cursor <- located match {
         case Paused(value, _, false) if value.controller.stage == O.Stage.InspectCandidate &&
-            value.candidateObservation.nonEmpty && value.candidate.isEmpty && value.validation.isEmpty => Consequence.success(value)
+            value.candidateObservation.exists(_.stagePrelaunch.isEmpty) && value.candidate.isEmpty &&
+            value.validation.isEmpty => Consequence.success(value)
         case _ => F.invalid("candidate observation continuation requires an independently authorized observation with its final unresolved intent")
       }
       directionRevision = cursor.candidateObservationContinuation.map(_.frontierRevision)
@@ -3311,6 +3319,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                 "Original whole-Phase inspection has a partial or UNKNOWN result; a separate independent Human whole-Phase recovery direction is required.")
             }
           } yield next
+          case None if cursor.candidateObservation.exists(_.stagePrelaunch.nonEmpty) =>
+            _paused_c(source, cursor, "The separately authorized primary staging successor is unresolved. Its intent is never replayed.")
           case None if cursor.candidateObservation.nonEmpty => for {
             continuation <- GoalPhaseCandidateObservationContinuation.retainedC(source, d, core, cursor.from,
               cursor.controller, cursor.candidateObservation.get, cursor.candidateObservationContinuation)

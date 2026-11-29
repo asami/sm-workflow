@@ -235,7 +235,11 @@ An unchanged source comment requires no File write. Current typed status proving
 already indexed identical selected content records a fresh observation instead
 of executing `StageSelectedAll` again; a correctly staged deletion qualifies.
 Actual unstaged/untracked changes still require normal selected staging. Missing
-results never become permission to replay an effect intent.
+results never become permission to replay an effect intent. A first primary
+stage proven to have stopped before launch uses the existing native
+[candidate recovery operations](goal-phase-candidate-recovery.md#r5--first-primary-stage-rejected-before-launch).
+They bind the proven refusal and current scoped repository observations to one
+new ordinary candidate attempt in the same Session.
 
 ## Retained dependency source authority
 
