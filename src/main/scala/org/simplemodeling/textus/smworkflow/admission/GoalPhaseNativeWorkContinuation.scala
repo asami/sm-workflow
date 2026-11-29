@@ -465,12 +465,15 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           else _wait_cursor_c(cursor, "The current repair reservation/stop remains its existing boundary; collect or resume it through ordinary Advance.")
         case Frontier(cursor) => _reconstruct_development_c(source, _development_frontier(source, cursor), input, core, Vector.empty)
         case Paused(cursor, reason, _) if cursor.nativeProgramRepair.nonEmpty => _wait_cursor_c(cursor, reason)
-        case Paused(cursor, reason, _) => _try_prefix_reconstruction_c(source, cursor, input, core).flatMap {
-          case Some(result) => Consequence.success(result)
-          case None => _reconstruct_development_c(source, cursor, input, core,
-            Vector("Remaining native action is unresolved: " + reason +
-              " Retain the original UNKNOWN; observe or reconcile through its existing owner before any replay."))
-        }
+        case Paused(cursor, reason, _) =>
+          if (cursor.candidateObservation.exists(_.stagePrelaunch.nonEmpty))
+            _reconstruct_development_c(source, cursor, input, core, Vector.empty, completedStaging = true)
+          else _try_prefix_reconstruction_c(source, cursor, input, core).flatMap {
+            case Some(result) => Consequence.success(result)
+            case None => _reconstruct_development_c(source, cursor, input, core,
+              Vector("Remaining native action is unresolved: " + reason +
+                " Retain the original UNKNOWN; observe or reconcile through its existing owner before any replay."))
+          }
       }
     } yield result
 
@@ -485,7 +488,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
 
     private def _reconstruct_development_c(source: F.Session, cursor: Cursor,
       input: org.simplemodeling.textus.smworkflow.value.GoalPhaseDevelopmentReconstructionInput,
-      core: ActionCall.Core, uncertainty: Vector[String]):
+      core: ActionCall.Core, uncertainty: Vector[String], completedStaging: Boolean = false):
       Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = for {
       _ <- if (cursor.from == source.current && cursor.from.suspension.isEmpty) Consequence.unit
         else F.invalid("Collect the actual pending work or Human decision before development reconstruction")
@@ -512,13 +515,18 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       } yield result
       else for {
         observed <- X.observeC(d, core)
+        staged <- if (completedStaging) _staged_reconstruction_c(source, cursor, observed, core,
+          observeInputs = true).map(Some(_)) else Consequence.success(Option.empty[X.StagedPrimary])
+        _ <- if (staged.isEmpty || documents.captured.plan == cursor.controller.plan) Consequence.unit
+          else F.invalid("completed staging reconstruction requires the same admitted Plan")
         target = cursor.dependencySourceDirection.filter(_.target.initialOrigin.nonEmpty).map(_.target.generation)
-        assessment = X.assess(cursor.controller, documents.captured.plan, d.candidatePaths,
+        originalassessment = X.assess(cursor.controller, documents.captured.plan, d.candidatePaths,
           d.validationPolicy.toVector.flatMap(_.checks.map(_.identity)),
           d.phaseValidationPolicy.toVector.flatMap(_.checks.map(_.identity)), observed,
           cursor.controller.candidate, unstarted, target, uncertainty ++
             cursor.controller.closureIntent.toVector.map(identity => "Unresolved native closure intent " + identity +
               "; a requirements choice cannot authorize commit, publication or push replay."))
+        assessment = if (staged.nonEmpty) originalassessment.copy(freshCapture = true) else originalassessment
         _ <- X.requireReconstructibleC(assessment)
         prelaunch = cursor.validation.filter(saved => saved.record == cursor.from &&
           GoalPhaseNativeValidation.completedPrelaunchRejectionPrefix(saved))
@@ -537,7 +545,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
               ContextReference(saved.record.identity.value, saved.record.revision.value.toString)),
             cursor.validation.map(saved => ContextReference(saved.record.identity.value, saved.record.revision.value.toString)),
             d.candidatePaths,
-            cursor.developmentReconstruction.map(X.contextReference)))
+            cursor.developmentReconstruction.map(X.contextReference), stagedPrimary = staged))
           _ <- if (assessment.reasons.isEmpty || cursor.lastresult.nonEmpty) Consequence.unit
             else F.invalid("Reconstruction uncertainty has no genuine retained semantic result for its ordered Human context")
           saved <- X.saveC(source, cursor.from, cursor.controller, d, core, payload)
@@ -545,11 +553,37 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           output <- if (assessment.reasons.nonEmpty) {
             val current = source.copy(current = saved.record)
             _human_source_c(current, selected).flatMap(human => _human_output_c(human, selected.findings, core))
-          } else _wait_cursor_c(selected,
+          } else if (staged.nonEmpty) _wait_cursor_c(selected,
+            "Completed primary staging is retained. Adopt the current committed dependency through the existing canonical dependency source operation, then Advance.")
+          else _wait_cursor_c(selected,
             "Current development selection retained in this Session. Use a separate ordinary Advance for remaining native work, checks, independent review and closure.")
         } yield output
       } yield result
     } yield result
+
+    private def _staged_reconstruction_c(source: F.Session, cursor: Cursor, observed: X.Observation,
+      core: ActionCall.Core, observeInputs: Boolean = false): Consequence[X.StagedPrimary] = for {
+      target <- cursor.candidateObservation.filter(_.stagePrelaunch.nonEmpty).map(Consequence.success)
+        .getOrElse(F.invalid("completed staging reconstruction has no admitted recovery"))
+      _ <- if (cursor.controller.stage == O.Stage.InspectCandidate &&
+          cursor.candidate.isEmpty && cursor.validation.isEmpty &&
+          cursor.dependencyAdmission == target.inspection.dependencyAdmission &&
+          cursor.dependencySourceDirection.isEmpty && target.candidatePaths == d.candidatePaths &&
+          target.controller == GoalPhaseCandidateRecovery.controllerSnapshot(cursor.controller)) Consequence.unit
+        else F.invalid("completed staging reconstruction crosses the Step, ownership or dependency")
+      last <- GoalPhaseCandidateRecovery.completedStageSuccessorC(source, core, cursor.from, target)
+      parent <- GoalPhaseNativeCandidateBoundary.parentC(cursor.controller.tipSnapshot, last.continuation)
+      primary = X.StagedPrimary(last.stagedPaths)
+      _ <- if (target.root == observed.root && target.branch == observed.branch &&
+          parent == O.Snapshot(observed.head, observed.tree) &&
+          X.validStagedPrimary(primary, observed, d.candidatePaths)) Consequence.unit
+        else F.invalid("observed primary index has unsupported or out-of-scope changes")
+      _ <- if (observeInputs) target.stagePrelaunch.map(prelaunch =>
+        GoalPhaseStagePrelaunchRecovery.verifyCompletedSourceC(core, prelaunch, observed).flatMap(_ =>
+          X.observeC(d, core).flatMap(current => if (current == observed) Consequence.unit
+            else F.invalid("primary index changed while observing its staged inputs"))))
+        .getOrElse(F.invalid("completed staging lost its authorized input evidence")) else Consequence.unit
+    } yield primary
 
     private def _prelaunch_reconstruction_c(core: ActionCall.Core, cursor: Cursor, candidate: O.Snapshot,
       proposed: O.Plan, observed: X.Observation, assessment: X.Assessment): Consequence[Unit] = {
@@ -1525,7 +1559,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       target <- GoalPhaseCandidateRecovery.currentTargetC(source, d, core, from, cursor.controller,
         cursor.documentpolicy, N.managementPaths(cursor.findings), cursor.completedCandidates)
     } yield org.simplemodeling.textus.smworkflow.value.GoalPhaseCandidateRecoveryDescriptionResult(identity,
-      "decision-required", GoalPhaseCandidateRecovery.message, core.component.get.core.instanceId.canonicalKey,
+      "decision-required", if (target.stagePrelaunch.nonEmpty) GoalPhaseStagePrelaunchRecovery.message else GoalPhaseCandidateRecovery.message,
+      core.component.get.core.instanceId.canonicalKey,
       GoalPhaseCandidateRecovery.targetRecord(target), GoalPhaseCandidateRecovery.choicesFor(target), GoalPhaseCandidateRecovery.recoveryOperation)
 
     def recoverCandidateC(input: org.simplemodeling.textus.smworkflow.value.GoalPhaseCandidateRecoveryInput,
@@ -1535,15 +1570,21 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       (source, cursor, from) = located
       actual <- GoalPhaseCandidateRecovery.currentTargetC(source, d, core, from, cursor.controller,
         cursor.documentpolicy, N.managementPaths(cursor.findings), cursor.completedCandidates)
-      _ <- if (supplied == actual) Consequence.unit else F.invalid("candidate recovery crosses its exact current target")
-      _ <- GoalPhaseCandidateRecovery.admitC(d, core, actual, input, source.participantIdentity)
-      _ <- if (input.choice == "Defer") Consequence.unit else if (GoalPhaseCandidateRecovery.choicesFor(actual).contains(input.choice))
-        GoalPhaseCandidateRecovery.appendC(source, d, core, from, actual,
+      observed = supplied.copy(stagePrelaunch = supplied.stagePrelaunch.map(_.copy(historicalObservation = None)))
+      _ <- if (observed == actual) Consequence.unit else F.invalid("candidate recovery crosses its exact current target")
+      _ <- GoalPhaseCandidateRecovery.admitC(d, core, supplied, input, source.participantIdentity)
+      _ <- if (input.choice == "Defer") Consequence.unit else if (GoalPhaseCandidateRecovery.choicesFor(supplied).contains(input.choice))
+        GoalPhaseCandidateRecovery.appendC(source, d, core, from, supplied,
           ContextReference(input.reference.identity, input.reference.revision), input.rationale, cursor.controller, input.choice)
         else F.invalid("candidate recovery choice is undeclared")
     } yield org.simplemodeling.textus.smworkflow.value.GoalPhaseCandidateRecoveryResult(input.sessionId, true,
-      if (input.choice == "Defer") "deferred" else if (input.choice == "ReviseWork") "revision-work-authorized" else "new-observation-authorized",
-      if (input.choice == "Defer") "Human deferred candidate recovery. The old observation remains unknown; no new observation is granted."
+      if (input.choice == "Defer") "deferred" else if (input.choice == "ReviseWork") "revision-work-authorized"
+      else if (input.choice == GoalPhaseStagePrelaunchRecovery.choice) "new-primary-stage-authorized" else "new-observation-authorized",
+      if (input.choice == GoalPhaseStagePrelaunchRecovery.choice)
+        "Independent direction was appended. A separate Advance can start the verified unexecuted first primary stage in a new native preparation."
+      else if (input.choice == "Defer" && supplied.stagePrelaunch.nonEmpty)
+        "Human deferred first primary stage recovery. Its original intent remains retained."
+      else if (input.choice == "Defer") "Human deferred candidate recovery. The old observation remains unknown; no new observation is granted."
       else if (input.choice == "ReviseWork") "Independent same-Step revision direction was appended; all unknown effects and counters remain retained."
       else "Independent Human direction was appended. The old observation remains UNKNOWN with termination unconfirmed; one later ordinary Advance may perform only a new remaining candidate observation.")
 
@@ -1610,7 +1651,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       located <- _walk_c(source, initial, None, None, None, core, historyonly = true)
       cursor <- located match {
         case Paused(value, _, false) if value.controller.stage == O.Stage.InspectCandidate &&
-            value.candidateObservation.nonEmpty && value.candidate.isEmpty && value.validation.isEmpty => Consequence.success(value)
+            value.candidateObservation.exists(_.stagePrelaunch.isEmpty) && value.candidate.isEmpty &&
+            value.validation.isEmpty => Consequence.success(value)
         case _ => F.invalid("candidate observation continuation requires an independently authorized observation with its final unresolved intent")
       }
       directionRevision = cursor.candidateObservationContinuation.map(_.frontierRevision)
@@ -2422,6 +2464,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           actualanswer = prior.developmentReconstructionAnswer.filter(answer =>
             Set("AdoptDevelopmentReconstruction", "KeepCurrentRequirements")(answer._1))
           saved <- X.retainedC(source, predecessor, prior.controller, core, actualanswer, superseded)
+          _ <- saved.payload.stagedPrimary.fold(Consequence.unit)(primary =>
+            nextport._staged_reconstruction_c(source, prior, saved.payload.observation, core).flatMap(actual =>
+              if (actual == primary) Consequence.unit else F.invalid("completed staging reconstruction changed the retained paths")))
           _ <- saved.payload.prefixSelection match {
             case None => if (superseded.isEmpty) Consequence.unit
               else F.invalid("legacy common reconstruction cannot supersede an unanswered Human")
@@ -3358,6 +3403,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                 "Original whole-Phase inspection has a partial or UNKNOWN result; a separate independent Human whole-Phase recovery direction is required.")
             }
           } yield next
+          case None if cursor.candidateObservation.exists(_.stagePrelaunch.nonEmpty) =>
+            _paused_c(source, cursor, "The separately authorized primary staging successor is unresolved. Its intent is never replayed.")
           case None if cursor.candidateObservation.nonEmpty => for {
             continuation <- GoalPhaseCandidateObservationContinuation.retainedC(source, d, core, cursor.from,
               cursor.controller, cursor.candidateObservation.get, cursor.candidateObservationContinuation)
@@ -4214,7 +4261,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         else _general_repair_c(source, cursor, core, _ordinary_fallback_)
       case O.Stage.Implementation | O.Stage.Triage | O.Stage.PhaseReview => _semantic_frontier_c(source, cursor, core)
       case O.Stage.InspectCandidate | O.Stage.PhaseInspection =>
-        if (cursor.sourceHistoryAutomatic.nonEmpty) for {
+        if (cursor.developmentReconstruction.exists(saved => saved.record == cursor.from && saved.payload.stagedPrimary.nonEmpty))
+          _wait_cursor_c(cursor, "Use the existing canonical dependency source adoption before continuing validation from the staged index.")
+        else if (cursor.sourceHistoryAutomatic.nonEmpty) for {
           selected <- cursor.sourceHistoryAutomatic.map(Consequence.success)
             .getOrElse(F.invalid("automatic source history selection is absent"))
           observed <- T.reconcileC(source, d, core, selected, acknowledgement)

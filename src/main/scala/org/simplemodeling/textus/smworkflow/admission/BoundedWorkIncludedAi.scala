@@ -88,7 +88,7 @@ private[admission] object BoundedWorkIncludedAi {
   private final case class Prepared(prompt: String, files: Map[String, String], origin: String)
   private final case class Skip(reason: Reason, limitBytes: Option[Int] = None, observedBytes: Option[Long] = None)
   private final case class Execution(owner: BoundedWorkNativeRun, host: Host, storage: WorkflowComponentStorage,
-    core: ActionCall.Core, fallback: (InstanceRecord, Payload) => Consequence[V.StandaloneFixView])
+    core: ActionCall.Core, fallback: (InstanceRecord, Payload, Option[String]) => Consequence[V.StandaloneFixView])
 
   private val _string = Record.dataAuto("type" -> "string")
   private val _strings = Record.dataAuto("type" -> "array", "items" -> _string)
@@ -116,7 +116,7 @@ private[admission] object BoundedWorkIncludedAi {
 
   def routeC(owner: BoundedWorkNativeRun, host: Host, storage: WorkflowComponentStorage, record: InstanceRecord,
     payload: Payload, core: ActionCall.Core,
-    fallback: (InstanceRecord, Payload) => Consequence[V.StandaloneFixView]): Consequence[V.StandaloneFixView] = {
+    fallback: (InstanceRecord, Payload, Option[String]) => Consequence[V.StandaloneFixView]): Consequence[V.StandaloneFixView] = {
     val plan = Execution(owner, host, storage, core, fallback)
     val boundary = _boundary(record, payload)
     payload.includedAi match {
@@ -125,10 +125,24 @@ private[admission] object BoundedWorkIncludedAi {
         else _fallback_c(plan, record, payload, attempt.copy(status = Status.Rejected,
           reason = Reason.CandidateChanged, reply = None))
       case Some(attempt) if _same_boundary(attempt.boundary, boundary) =>
-        interruption(owner, record, payload).fold(fallback(record, payload))(Consequence.success)
+        interruption(owner, record, payload).fold(fallback(record, payload, None))(Consequence.success)
+      case _ if _retained_repair(record, payload) =>
+        // This Repair consumes the exact admitted business checkpoint.
+        // Retain the no-send reason on its WorkOrder without advancing that checkpoint.
+        fallback(record, payload, Some(_message(Attempt(boundary, Status.NoSend, Reason.ScopeUnsupported))))
       case _ => _start_c(plan, record, payload, boundary)
     }
   }
+
+  private def _retained_repair(record: InstanceRecord, payload: Payload): Boolean =
+    payload.state.stage == "Repair" && (payload.delegateRepairContinuation.nonEmpty ||
+      GoalTaskRepairContinuation.hasScopedDirection(payload) ||
+      payload.repairContinuation.exists(_.target.hcursor.get[Long]("frontierRevision").contains(record.revision.value - 1L)) ||
+      payload.delegateSemanticContinuation.exists { direction =>
+        val source = direction.target.hcursor.downField("original").downField("resultReference")
+        payload.state.semanticReference.exists(reference => source.get[String]("identity").contains(reference.identity) &&
+          source.get[String]("revision").contains(reference.revision))
+      })
 
   private def _boundary(record: InstanceRecord, payload: Payload): Boundary = {
     val state = payload.state
@@ -171,7 +185,6 @@ private[admission] object BoundedWorkIncludedAi {
     }
     if (state.candidate.isEmpty) Some(Reason.IncompleteContext)
     else if (input.reviewOrigin.nonEmpty || reevaluation || payload.supersededWork.nonEmpty ||
-      (repair && (payload.delegateRepairContinuation.nonEmpty || GoalTaskRepairContinuation.hasScopedDirection(payload))) ||
       (repair && (input.kind != "code" || state.receipts.lastOption.exists(_.sbt.exists(facts =>
         facts.kind == WorkflowSbtValidation.Kind.FixCheck && facts.outcome == WorkflowSbtValidation.Outcome.Failed)))))
       Some(Reason.ScopeUnsupported)
@@ -599,7 +612,7 @@ private[admission] object BoundedWorkIncludedAi {
   private def _fallback_c(plan: Execution, record: InstanceRecord, payload: Payload,
     attempt: Attempt): Consequence[V.StandaloneFixView] = {
     val selected = payload.copy(state = payload.state.copy(message = _message(attempt)), includedAi = Some(attempt))
-    plan.owner.saveC(plan.host, plan.storage, record, selected, plan.core).flatMap(saved => plan.fallback(saved, selected))
+    plan.owner.saveC(plan.host, plan.storage, record, selected, plan.core).flatMap(saved => plan.fallback(saved, selected, None))
   }
 
   private def _message(attempt: Attempt): String = {

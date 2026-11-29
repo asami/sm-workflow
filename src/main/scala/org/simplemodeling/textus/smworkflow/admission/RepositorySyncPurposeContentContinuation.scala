@@ -18,7 +18,7 @@ import RepositorySyncPurpose.given
 
 /** Append-only supersession of an unanswered purpose inventory.
   * @since Nov. 3, 2026
-  * @version Nov. 3, 2026
+  * @version Nov. 29, 2026
   */
 private[smworkflow] object RepositorySyncPurposeContentContinuation {
   val policy = "sm-workflow.repository-sync-purpose-content-continuation.v1"
@@ -246,8 +246,14 @@ private[smworkflow] object RepositorySyncPurposeContentContinuation {
     inventory <- existing match {
       case Some(value) if value.payload.purposeContent.contains(saved.direction) && value.payload.purposes.exists(_.request == target.current) => Consequence.success(value)
       case Some(_) => N.invalid("fresh purpose inventory conflicts with adopted direction")
-      case None => store.saveC(inventoryKey(target), "purpose-content-refreshed", current,
-        store.payload("PurposeInventory", observed).copy(purposes = Some(P.Progress(target.current)), purposeContent = Some(saved.direction)))
+      case None => for {
+        original <- store.currentPurposeInventoryC(current).flatMap(_.map(Consequence.success)
+          .getOrElse(N.invalid("original Purpose inventory is absent")))
+        batch = original.payload.purposes.flatMap(_.batchAdmission)
+        refreshed <- store.saveC(inventoryKey(target), "purpose-content-refreshed", current,
+          store.payload("PurposeInventory", observed).copy(purposes = Some(P.Progress(target.current,
+            batchAdmission = batch)), purposeContent = Some(saved.direction)))
+      } yield refreshed
     }
   } yield inventory
   private[admission] def coreComponent(core: ActionCall.Core): String = core.component.get.core.instanceId.canonicalKey

@@ -18,7 +18,7 @@ import WorkflowManagedProcessExecution as E
 /** Purpose proposals consume genuine work records and native content facts.
   * Neither grouping nor an old record establishes candidate acceptance.
   * @since   Oct. 28, 2026
-  * @version Nov. 28, 2026
+  * @version Nov. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object RepositorySyncPurpose {
@@ -101,6 +101,12 @@ private[smworkflow] object RepositorySyncPurpose {
     if (cursor.downField("priorCandidate").focus.exists(_.isNull))
       Left(io.circe.DecodingFailure("Purpose prior candidate cannot be explicitly null", cursor.history))
     else _candidate_decoder(cursor))
+  final case class BatchAdmission(check: Option[RepositorySyncNativeMergeValidation.Check] = None,
+    receipt: Option[RepositorySyncNativeMergeValidation.Receipt] = None, rejection: Option[String] = None)
+  object BatchAdmission {
+    given Encoder[BatchAdmission] = io.circe.generic.semiauto.deriveEncoder
+    given Decoder[BatchAdmission] = io.circe.generic.semiauto.deriveDecoder
+  }
   final case class Progress(request: Request, plan: Option[Result] = None, cursor: Int = 0, attempt: Int = 0, slotCursor: Int = 0, baselineTree: Option[String] = None,
     candidate: Option[Candidate] = None, receipts: Vector[RepositorySyncNativeMergeValidation.Receipt] = Vector.empty,
     assessment: Option[GoalPhaseStepAssessment.Result] = None, commits: Vector[String] = Vector.empty,
@@ -110,7 +116,8 @@ private[smworkflow] object RepositorySyncPurpose {
     preparationNamespace: Option[String] = None, sessionWorkspace: Option[SessionWorkspace] = None,
     ordinaryGroups: Map[String, RepositorySyncProgramImpact.Group] = Map.empty,
     managedWorkspace: Option[RepositorySyncPurposeWorkspace.Binding] = None,
-    interruption: Option[RepositorySyncPurposeTestInterruption.Direction] = None)
+    interruption: Option[RepositorySyncPurposeTestInterruption.Direction] = None,
+    batchAdmission: Option[BatchAdmission] = None)
 
   /** Immutable failed progress and the original repository observation. The
     * virtual candidate tree deliberately differs from the original index. */
@@ -182,8 +189,9 @@ private[smworkflow] object RepositorySyncPurpose {
     "sessionWorkspace" -> value.sessionWorkspace.asJson,
     "ordinaryGroups" -> value.ordinaryGroups.asJson,
     "managedWorkspace" -> value.managedWorkspace.asJson,
-    "interruption" -> value.interruption.asJson)).mapJson(_.mapObject(_.filter {
-    case ("hostContinuation" | "ownership" | "projectedWorktree" | "preparationNamespace" | "sessionWorkspace" | "managedWorkspace" | "interruption", value) => !value.isNull
+    "interruption" -> value.interruption.asJson,
+    "batchAdmission" -> value.batchAdmission.asJson)).mapJson(_.mapObject(_.filter {
+    case ("hostContinuation" | "ownership" | "projectedWorktree" | "preparationNamespace" | "sessionWorkspace" | "managedWorkspace" | "interruption" | "batchAdmission", value) => !value.isNull
     case ("ordinaryGroups", value) => value != Json.obj()
     case _ => true
   }))
@@ -210,10 +218,11 @@ private[smworkflow] object RepositorySyncPurpose {
     ordinaryGroups <- cursor.get[Map[String, RepositorySyncProgramImpact.Group]]("ordinaryGroups")
     managedWorkspace <- cursor.get[Option[RepositorySyncPurposeWorkspace.Binding]]("managedWorkspace")
     interruption <- cursor.get[Option[RepositorySyncPurposeTestInterruption.Direction]]("interruption")
-  } yield Progress(request, plan, position, attempt, slotCursor, baselineTree, candidate, receipts, assessment, commits, selection, review, reusable, effects, hostContinuation, ownership, projectedWorktree, preparationNamespace, sessionWorkspace, ordinaryGroups, managedWorkspace, interruption))
+    batchAdmission <- cursor.get[Option[BatchAdmission]]("batchAdmission")
+  } yield Progress(request, plan, position, attempt, slotCursor, baselineTree, candidate, receipts, assessment, commits, selection, review, reusable, effects, hostContinuation, ownership, projectedWorktree, preparationNamespace, sessionWorkspace, ordinaryGroups, managedWorkspace, interruption, batchAdmission))
   given Decoder[Progress] = Decoder.instance(cursor =>
     if (Vector("hostContinuation", "ownership", "projectedWorktree", "preparationNamespace", "sessionWorkspace",
-        "managedWorkspace", "interruption").exists(name => cursor.downField(name).focus.exists(_.isNull)))
+        "managedWorkspace", "interruption", "batchAdmission").exists(name => cursor.downField(name).focus.exists(_.isNull)))
       Left(io.circe.DecodingFailure("Purpose optional continuation/projection cannot be explicitly null", cursor.history))
     else _progress_decoder.decodeJson(if (cursor.downField("ordinaryGroups").focus.isEmpty)
       cursor.value.mapObject(_.add("ordinaryGroups", Json.obj())) else cursor.value).flatMap(value =>

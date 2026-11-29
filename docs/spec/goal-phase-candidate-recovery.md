@@ -1,12 +1,12 @@
-# GoalPhase complete-staging candidate recovery
+# GoalPhase selected candidate recovery
 
 For a failure of the separately authorized new observation, see
 [candidate observation continuation](goal-phase-candidate-observation-continuation.md).
-That is a fresh independent Human boundary; this original recovery remains once-only.
+Both recovery boundaries keep their attempts separate.
 
 Date: 2026-10-23 (Asia/Tokyo)
 
-## R1 — Exact original frontier
+## R1 — Exact original frontier after completed staging
 
 `GoalPhaseService.describeGoalPhaseCandidateRecovery(sessionId)` reads native
 storage and current configuration only. Eligibility requires the original,
@@ -59,8 +59,8 @@ result, in namespace `ordered-candidate-recovery:<original-source>`.
 `Implementation` with a new semantic generation. It retains the original base,
 completed Steps and repair counters. A separate ordinary Advance issues fresh
 same-Step work; it does not replay the accepted implementation Submit.
-Describe and recover perform no
-Git, File or SBT effects. Stale and duplicate directions refuse. Source-history,
+The complete-staging Describe and Recover read retained records and do not run
+Git, File or SBT. Stale and duplicate directions refuse. Source-history,
 validation and closure recovery retain their existing contracts.
 
 Reading an already accepted canonical Direction may reconstruct its captured
@@ -107,6 +107,55 @@ intent pauses without replay or another same-source authorization. A failed new
 attempt preserves its own intent and the old uncertainty. Original history and
 stage identities, receipts, accepted work, Plan/base and repair counters remain.
 
+## R5 — First primary stage rejected before launch
+
+Ordinary GoalPhase passes the registered selection ID and its exact admitted
+path to typed Git. An explicit runtime definition can use its existing
+repository Git family for that path when no fixed stage program exists. CNCF
+still resolves the program and checks the selection against the repository
+grant. A fixed selected program retains its existing scope.
+
+The original proposed source must still be a selected-Step `InspectCandidate`
+with its actual inspection and complete preceding source-history receipts.
+There must be a first primary `stage-intent-0` and no successful stage, candidate,
+dependency effect or observation. On a new first-stage attempt, the exact typed
+CNCF argument-policy refusal for `git.execution.program-definition` with
+`actual=unavailable` records a separate negative fact. The failed operation
+remains visible and the original stage result stays absent.
+
+The candidate recovery Describe exposes `stagePrelaunch` on the existing
+target when the frontier and observations are eligible. It uses typed Git to
+read the actual root, branch, HEAD and index tree, and reads exact selected
+worktree bytes through the managed File capability. The whole index must match
+the admitted parent's tree. Unrelated ordinary unstaged changes do not become
+part of the recovery. The Git IndexTree operation may update Git objects or its
+index cache. A missing, unsupported or contradictory observation refuses
+recovery.
+
+For an older receipt with no typed negative fact, the independent evidence
+issuer examines the original invocation and verifies the actual nonlaunch.
+The target supplied for preparation and adoption adds the typed
+`stagePrelaunch.historicalObservation` record. It carries `invocation`
+(identity and revision), `intentIdentity`, `intentRecordRevision`, `selection`,
+`operation=StageSelectedAll`, `policy=git.execution.program-definition`,
+`gitChildStarted=false` and `stagingEffects=false`. The issuer supplies the
+original invocation as a separate execution evidence reference. The existing
+CandidateRecovery evidence port authenticates the complete adopted target with
+this observation, the answer, and the matching participant. A clean index,
+a generic failure or UNKNOWN, a prose diagnostic, and consent alone provide
+no historical proof.
+
+`AuthorizeStageAfterPrelaunchRejection` admits one new recovery direction in
+the same Session. An ordinary Advance checks the admitted parent index and
+selected worktree bytes again before entering normal primary candidate capture
+under the direction's new native namespace. It uses the already retained source
+history and continues through the normal dependency capture, validation and
+review. The original intent, failure, source history, accepted implementation,
+Plan, approvals and repair counters stay attached to their existing records.
+Missing results after the new attempt leave a pause. Any changed byte,
+contradictory launch outcome, partial effect or later frontier requires the
+applicable ordinary resolution for that state. `Defer` saves no direction.
+
 ## Executable evidence
 
 `GoalPhaseCandidateRecoverySpec` covers target codec/provenance and passive Human
@@ -119,8 +168,16 @@ checks/review, and nonreplay after a new observation intent. Further examples
 refuse changed history policy, changed saved history text and an
 unrelated staged file without rewriting completed facts. The optional
 `smworkflow.spec.installedCommand` scenario pins the external installed executable
-for Goal and preparation operations. All repositories and state belong to the
-fixture. Test-owned Human responses are not production consent or real-Session
+for Goal and preparation operations. On a fresh explicit host, it traces actual
+Git arguments for eight sparse paths in a fourteen-entry declaration through
+the granted repository Git family, and observes ordinary Compile then Test.
+It covers same-Session advance after a new exact negative fact. With
+`smworkflow.spec.legacyInstalledCommand` set to a pinned pre-fix launcher, it
+also observes that launcher's actual rejection before Git staging, rejects
+changed selected bytes before admission, and proves continuation with the
+historical evidence in the same fixture Session. The pure specification
+rejects crossed intent, changed index and contradictory observations. All
+repositories and state belong to the fixture. Test-owned Human responses are not production consent or real-Session
 recovery authority. Parent validation and independent review remain required.
 
 `P116-CONT-01-CANDIDATE` extends the existing completed-effects example. At the

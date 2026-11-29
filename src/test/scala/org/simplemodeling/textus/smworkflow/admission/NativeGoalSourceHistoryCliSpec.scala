@@ -17,7 +17,7 @@ import NativeWorkflowCliFixture as F
   * Semantic edits are controlled fixture input, not genuine AI or acceptance evidence.
   * @since   Oct. 17, 2026
   *  version Oct. 25, 2026
-  * @version Nov. 19, 2026
+  * @version Nov. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 private[admission] trait NativeGoalSourceHistoryCliFixture extends Matchers with GivenWhenThen { this: AnyWordSpec =>
@@ -27,6 +27,8 @@ private[admission] trait NativeGoalSourceHistoryCliFixture extends Matchers with
   val styleKey = "sm-workflow.source.history.style"
   val ruleKey = "sm-workflow.source.history.rule"
   val historyFormatter = DateTimeFormatter.ofPattern("MMM. ppd, uuuu", Locale.forLanguageTag("en-US"))
+  private val _ai_runtime_component_declaration =
+    "  - namespace: org.simplemodeling.textus\n    id: AiRuntime\n    version: 0.2.3-SNAPSHOT\n"
   private val _document = Json.obj(
     "schemaVersion" -> Json.fromString("sm-workflow.source-history-rule.v1"),
     "identity" -> Json.fromString("native-cli-external-goldenport-v1"),
@@ -59,10 +61,20 @@ private[admission] trait NativeGoalSourceHistoryCliFixture extends Matchers with
   def fileBytes(path: Path): Vector[Byte] = Files.readAllBytes(path).toVector
   def indexBytes(scenario: F.Scenario): Vector[Byte] = fileBytes(Path.of(scenario.host.target.root).resolve(".git/index"))
   def implemented(name: String, settings: Map[String, Json], text: String = changedText,
-    command: Option[(F.Scenario, String, Vector[String]) => F.Result] = None): Implemented = {
-    Given("a fresh isolated Phase 1, one owned Scala source, external common settings and ordinary Test policy")
-    val scenario = F.fresh(name, sbtRepair = Some(TypedSbtHostPlanFixture.normalExecutable), sourceHistory = true)
-    configure(scenario, settings)
+    command: Option[(F.Scenario, String, Vector[String]) => F.Result] = None,
+    declaredPaths: Vector[String] = Vector(sourcePath), additionalEdits: Vector[String] = Vector.empty): Implemented = {
+    Given("a fresh isolated Phase 1, an owned Scala source, external common settings and ordinary Test policy")
+    val scenario = F.fresh(name, sbtRepair = Some(TypedSbtHostPlanFixture.normalExecutable), sourceHistory = true,
+      selectedGoalPaths = Some(declaredPaths))
+    val dependencies = sys.props.get("smworkflow.spec.aiRuntimeCar").map { value =>
+      val path = Path.of(value)
+      require(path.isAbsolute && Files.isRegularFile(path), "Select an existing absolute AiRuntime CAR")
+      val assembly = scenario.root.resolve(".textus/assembly.yaml")
+      val descriptor = Files.readString(assembly)
+      Files.writeString(assembly, descriptor.replace("\nsecurity:\n", s"\n${_ai_runtime_component_declaration}security:\n"))
+      "textus.component.file" -> Json.fromString(path.toString)
+    }
+    configure(scenario, settings ++ dependencies)
     val task = scenario.ownTask("source-history-task")
     val source = Path.of(scenario.host.target.root).resolve(sourcePath)
     def _call_(operation: String, arguments: Vector[String]): F.Result = command match {
@@ -77,9 +89,9 @@ private[admission] trait NativeGoalSourceHistoryCliFixture extends Matchers with
     scenario.host.goal.input.phaseIdentity shouldBe "1"
     scenario.host.goal.input.repositoryIdentity shouldBe "smwf-p61-cli-source-history"
     scenario.host.repository.input.repositoryIdentity shouldBe scenario.host.goal.input.repositoryIdentity
-    scenario.host.goal.candidatePaths shouldBe Vector(sourcePath)
+    scenario.host.goal.candidatePaths shouldBe declaredPaths
     scenario.plan.steps.map(_.identity) shouldBe Vector("step-1")
-    scenario.plan.steps.head.ownedPaths shouldBe Vector(sourcePath)
+    scenario.plan.steps.head.ownedPaths shouldBe declaredPaths
     scenario.plan.steps.head.checks shouldBe Vector("test")
     request.kind shouldBe "Request"
     request.sessionId shouldBe started.sessionId
@@ -92,6 +104,8 @@ private[admission] trait NativeGoalSourceHistoryCliFixture extends Matchers with
     Given("the issued implementation and fixture-authored semantic code without any claimed check or review evidence")
     When("the fixture writes the compiled value and a separate normal Submit completes only semantic work")
     Files.writeString(source, text, UTF_8)
+    additionalEdits.foreach(path => Files.writeString(Path.of(scenario.host.target.root).resolve(path),
+      "Specification-owned addition\n", UTF_8))
     val result = V.GoalPhaseWorkResult("completed", "Fixture-owned semantic edit of HistoryExample value", Vector.empty, None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None)
     val reference = V.WorkflowArtifactReference("fixture-cli-source-history-implementation", "1")
     val submitted = _call_(request.submitOperation.get,
@@ -106,6 +120,26 @@ private[admission] trait NativeGoalSourceHistoryCliFixture extends Matchers with
     fileBytes(source) shouldBe text.getBytes(UTF_8).toVector
     executions(scenario) shouldBe empty
     Implemented(scenario, task, request, source)
+  }
+
+  protected def withLegacyRuntime[A](scenario: F.Scenario)(invoke: => A): A = {
+    if (!sys.props.contains("smworkflow.spec.aiRuntimeCar")) invoke
+    else {
+      val assembly = scenario.root.resolve(".textus/assembly.yaml")
+      val config = scenario.root.resolve(".textus/config.json")
+      val descriptor = Files.readString(assembly)
+      val configuration = Files.readString(config)
+      val legacy = parse(configuration).fold(error => throw new AssertionError(error.message), identity)
+        .mapObject(_.remove("textus.component.file"))
+      try {
+        Files.writeString(assembly, descriptor.replace(_ai_runtime_component_declaration, ""))
+        Files.writeString(config, legacy.noSpaces)
+        invoke
+      } finally {
+        Files.writeString(assembly, descriptor)
+        Files.writeString(config, configuration)
+      }
+    }
   }
   def advance(fixture: Implemented, properties: Vector[String] = Vector.empty): F.Result = {
     val testhome = Files.createDirectories(fixture.scenario.root.resolve("test-home"))
@@ -149,12 +183,20 @@ private[admission] trait NativeGoalSourceHistoryCliFixture extends Matchers with
     pids should not contain result.invocation.pid
     fixture.scenario.invocations.map(_.pid).distinct.size shouldBe fixture.scenario.invocations.size
     fixture.scenario.invocations.foreach { invocation =>
-      sys.props.get("smworkflow.spec.installedCommand") match {
-        case Some(executable) if invocation.argv.headOption.contains(executable) =>
-          invocation.argv.take(4) shouldBe Vector(executable, "--runtime-root", fixture.scenario.root.toString, "command")
-        case _ => invocation.argv should contain("org.goldenport.cncf.CncfMain")
+      sys.props.get("smworkflow.spec.legacyInstalledCommand").filter(invocation.argv.headOption.contains) match {
+        case Some(executable) =>
+          invocation.argv shouldBe Vector(executable,
+            "org.simplemodeling.textus.SmWorkflow.GoalPhaseService.advanceGoalPhase",
+            "--textus.assembly.descriptor=" + fixture.scenario.root.resolve(".textus/assembly.yaml"),
+            "--sessionId", fixture.request.sessionId, "--json")
+        case None =>
+          sys.props.get("smworkflow.spec.installedCommand") match {
+            case Some(executable) if invocation.argv.headOption.contains(executable) =>
+              invocation.argv.take(4) shouldBe Vector(executable, "--runtime-root", fixture.scenario.root.toString, "command")
+            case _ => invocation.argv should contain("org.goldenport.cncf.CncfMain")
+          }
+          invocation.argv should contain("command")
       }
-      invocation.argv should contain("command")
       invocation.pid should not be ProcessHandle.current().pid()
     }
     review

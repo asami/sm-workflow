@@ -34,6 +34,7 @@ private[smworkflow] object GoalPhaseDevelopmentReconstruction {
   val choices = Vector("AdoptDevelopmentReconstruction", "KeepCurrentRequirements", "Defer", "Cancel")
   val schema = "sm-workflow.goal-phase-development-reconstruction.v1"
   val prefixSchema = "sm-workflow.goal-phase-development-reconstruction.v2"
+  val stagedSchema = "sm-workflow.goal-phase-development-reconstruction.v3"
   val prefixVersion = "sm-workflow.source-history-prefix-selection.v1"
   private val _namespace = ":ordered-development-reconstruction:"
 
@@ -73,6 +74,7 @@ private[smworkflow] object GoalPhaseDevelopmentReconstruction {
   /** Transient native provenance, scoped to exactly one new candidate generation. */
   final case class PrefixReuse(target: GoalPhaseSourceHistoryRecovery.RecoveryTarget, selection: PrefixSelection,
     plan: O.Plan, generation: Long, base: O.Snapshot)
+  final case class StagedPrimary(paths: Vector[String])
   final case class Payload(sessionId: String, fromRevision: String, participant: String,
     componentInstance: String, definition: ContextReference, documents: Documents,
     observation: Observation, assessment: Assessment, rationale: String,
@@ -80,7 +82,8 @@ private[smworkflow] object GoalPhaseDevelopmentReconstruction {
     candidateReference: Option[ContextReference], validationReference: Option[ContextReference],
     candidatePaths: Vector[String],
     previousSelection: Option[ContextReference] = None, humanAnswer: Option[ContextReference] = None,
-    prefixSelection: Option[PrefixSelection] = None)
+    prefixSelection: Option[PrefixSelection] = None,
+    stagedPrimary: Option[StagedPrimary] = None)
   final case class Saved(record: InstanceRecord, controller: O.State, payload: Payload)
 
   def choicesFor(value: Payload): Vector[String] =
@@ -93,15 +96,16 @@ private[smworkflow] object GoalPhaseDevelopmentReconstruction {
   val codec = new WorkflowResultJsonV1.PayloadCodec[Payload] {
     val typeIdentity = "GoalPhaseDevelopmentReconstructionRecord"
     def encode(value: Payload): Json = Json.obj("schemaVersion" ->
-      (if (value.prefixSelection.nonEmpty) prefixSchema else schema).asJson,
+      (if (value.stagedPrimary.nonEmpty) stagedSchema
+        else if (value.prefixSelection.nonEmpty) prefixSchema else schema).asJson,
       "payload" -> value.asJson.mapObject(_.filter { case (key, nested) =>
         !Set("sourceTargetGeneration", "semanticResult", "candidateReference", "validationReference",
-          "previousSelection", "humanAnswer", "prefixSelection")(key) || !nested.isNull
+          "previousSelection", "humanAnswer", "prefixSelection", "stagedPrimary")(key) || !nested.isNull
       }))
     def decode(value: Json): Either[String, Payload] = for {
       wire <- Option(value).toRight("development reconstruction is absent")
       _ <- Either.cond(wire.asObject.exists(_.keys.toSet == Set("schemaVersion", "payload")) &&
-        wire.hcursor.get[String]("schemaVersion").exists(Set(schema, prefixSchema)), (), "development reconstruction schema differs")
+        wire.hcursor.get[String]("schemaVersion").exists(Set(schema, prefixSchema, stagedSchema)), (), "development reconstruction schema differs")
       payload <- wire.hcursor.get[Payload]("payload").left.map(_.message)
       _ <- Either.cond(valid(payload) && encode(payload) == wire, (), "development reconstruction is malformed or has unknown fields")
     } yield payload
@@ -283,9 +287,11 @@ private[smworkflow] object GoalPhaseDevelopmentReconstruction {
       proof.oldGeneration == controller.generation && payload.humanAnswer.isEmpty &&
       (proof.supersededQuestion.nonEmpty == (controller.stage == O.Stage.Decision))),
       "prefix selection crosses its actual generation or technical Decision")
+    _ <- _check(payload.stagedPrimary.isEmpty || (selected == controller.plan && controller.stage == O.Stage.InspectCandidate),
+      "completed staging reconstruction must preserve its current Step and Plan")
     state <- controller.reconstructDevelopmentC(selected, selection.freshCapture,
       payload.sourceTargetGeneration, reasons, adoptDecision = actualAnswer.nonEmpty,
-      technicalReassessment = payload.prefixSelection.nonEmpty)
+      technicalReassessment = payload.prefixSelection.nonEmpty || payload.stagedPrimary.nonEmpty)
     _ <- _check(payload.prefixSelection.forall(_.newGeneration == state.generation),
       "prefix selection did not produce its recorded fresh generation")
   } yield state
@@ -389,9 +395,23 @@ private[smworkflow] object GoalPhaseDevelopmentReconstruction {
       value.humanAnswer.isEmpty && value.assessment.reasons.isEmpty && value.assessment.freshCapture && !value.assessment.retainEvidence &&
       proof.supersededQuestion.forall(question => question.pendingRevision == value.fromRevision &&
         question.identity.startsWith(value.sessionId + ":ordered-human:"))) &&
+    value.stagedPrimary != null && value.stagedPrimary.forall(primary =>
+      value.prefixSelection.isEmpty && value.humanAnswer.isEmpty && value.semanticResult.nonEmpty &&
+        value.candidateReference.isEmpty && value.validationReference.isEmpty &&
+        value.assessment.reasons.isEmpty && value.assessment.freshCapture && !value.assessment.retainEvidence &&
+        validStagedPrimary(primary, value.observation, value.candidatePaths)) &&
     Vector(value.semanticResult, value.candidateReference, value.validationReference,
       value.previousSelection, value.humanAnswer).forall(value => value != null && value.forall(reference =>
       reference != null && _exact(reference.identity) && _exact(reference.revision)))
+
+  private[admission] def validStagedPrimary(primary: StagedPrimary, observed: Observation,
+    candidatePaths: Vector[String]): Boolean =
+    primary != null && primary.paths != null && primary.paths.nonEmpty &&
+      primary.paths.distinct == primary.paths && primary.paths.forall(candidatePaths.contains) &&
+      observed.indexTree != observed.tree && observed.dirty.nonEmpty && observed.dirty.forall(path =>
+        path.worktree == " " && path.index.length == 1 && "MADRCT".contains(path.index) &&
+          primary.paths.exists(GoalPhaseNativeCandidateBoundary.covers(_, path.path)) &&
+          path.renamedFrom.forall(from => primary.paths.exists(GoalPhaseNativeCandidateBoundary.covers(_, from))))
 
   def validPrefixSelection(value: PrefixSelection): Boolean = value != null && value.version == prefixVersion &&
     Vector(value.direction, value.failedResult).forall(reference => reference != null && _exact(reference.identity) && reference.revision == "1") &&

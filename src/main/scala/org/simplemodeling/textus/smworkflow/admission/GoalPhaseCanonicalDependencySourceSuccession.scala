@@ -96,8 +96,10 @@ private[smworkflow] object GoalPhaseCanonicalDependencySourceSuccession {
       v.record.identity == payload.sessionId && _revision(payload.fromRevision) &&
         BigInt(v.record.revision) == BigInt(payload.fromRevision) + 1 &&
         payload.assessment.reasons.isEmpty && payload.semanticResult.exists(R.referenceValid) &&
-        payload.observation.dirty.isEmpty && _root(payload.observation.root) &&
-        payload.observation.tree == payload.observation.indexTree
+        _root(payload.observation.root) && (payload.stagedPrimary match {
+          case None => payload.observation.dirty.isEmpty && payload.observation.tree == payload.observation.indexTree
+          case Some(primary) => X.validStagedPrimary(primary, payload.observation, payload.candidatePaths)
+        })
     }
   /** The opaque owner encoding survives public Record conversion verbatim. */
   final case class HistoricalPublicationFailure(repair: ContextReference, fact: A.Fact)

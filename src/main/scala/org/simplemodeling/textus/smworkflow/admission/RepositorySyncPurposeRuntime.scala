@@ -15,7 +15,7 @@ import WorkflowManagedProcessExecution as E
   * Missing results are never replayed. Original worktree content is never staged,
   * reset, stashed or used as the candidate's product-check workspace.
   * @since   Oct. 28, 2026
-  * @version Nov. 26, 2026
+  * @version Nov. 29, 2026
   */
 private[smworkflow] object RepositorySyncPurposeRuntime {
   type Finish = (N.Stage, G.Observed) => Consequence[V.RepositorySyncAdvanceResult]
@@ -32,8 +32,9 @@ private[smworkflow] object RepositorySyncPurposeRuntime {
     review: Option[RepositorySyncNativeMergeReviewContinuation.Port], finish: Finish): Consequence[V.RepositorySyncAdvanceResult] = for {
     source <- if (!selected(current)) for {
       input <- P.captureC(store, observed)
+      batch = Option.when(P.slots(store.declaration.purposePolicy, store.context.repositoryIdentity).isEmpty)(P.BatchAdmission())
       inventory <- store.saveC("purpose-inventory", "purpose-inventory", current,
-        store.payload("PurposeInventory", observed).copy(purposes = Some(P.Progress(input))))
+        store.payload("PurposeInventory", observed).copy(purposes = Some(P.Progress(input, batchAdmission = batch))))
     } yield inventory else if (current.currentProgression.contains(ProgressionReference("sync.PurposeInventory")) ||
         (current.currentProgression.contains(ProgressionReference("sync.PurposeGrouped")) &&
           !current.causation.value.startsWith("native-repository:")))
@@ -96,10 +97,13 @@ private[smworkflow] object RepositorySyncPurposeRuntime {
       _ <- store.scopeC(observed)
       output <- if (observed.dirty.nonEmpty) _wait_("Accepted purpose commits are retained; excluded/ongoing work remains: " +
         RepositorySyncDirtyInventory.fromStatus(observed.dirty).description)
-        else for {
-          clean <- _save_("complete", "FetchAdmitted", source, progress)
-          output <- finish(clean, observed)
-        } yield output
+        else _batch_admission_c(store, source, observed).flatMap {
+          case Left(wait) => Consequence.success(wait)
+          case Right(accepted) => for {
+            clean <- _save_("complete", "FetchAdmitted", accepted, accepted.payload.purposes.get)
+            output <- finish(clean, observed)
+          } yield output
+        }
     } yield output
     val group = RepositorySyncPurposeOwnership.effectiveGroup(progress, groups(progress.cursor))
     val slot = RepositorySyncPurpose.slot(store.declaration.purposePolicy, store.context.repositoryIdentity, progress)
@@ -245,22 +249,35 @@ private[smworkflow] object RepositorySyncPurposeRuntime {
         assessment = RepositorySyncDocumentInputs.Assessment(changed,
           consumed, unknown, Vector.empty,
           if (document) "Actual candidate paths are declared non-consumed documents" else "Actual candidate consumed inputs require covered product validation")
-        chosen <- if (document) Consequence.success(RepositorySyncProgramImpact.Selection("DOCUMENT", assessment.reason, Vector.empty, Vector.empty) -> Map.empty[String, C.Receipt])
-          else policy.flatMap(_.impact).map(p => RepositorySyncProgramImpact.reuseForTreeC(store, candidate.tree, p,
-            RepositorySyncProgramImpact.select(p, assessment))).getOrElse(N.invalid("purpose program impact has no declared coverage; no FULL or acceptance is inferred"))
-        _ <- if (chosen._1.checks.forall(check => selected.checks.exists(actual => actual.identity == check.identity && actual.kind == check.kind &&
+        choice <- if (document) Consequence.success((RepositorySyncProgramImpact.Selection("DOCUMENT", assessment.reason,
+          Vector.empty, Vector.empty), Map.empty[String, C.Receipt], progress.batchAdmission))
+          else policy.flatMap(_.impact).map { impact =>
+            val ordinary = RepositorySyncProgramImpact.select(impact, assessment)
+            for {
+              deferred <- progress.batchAdmission match {
+                case None => Consequence.success(ordinary -> Option.empty[P.BatchAdmission])
+                case Some(batch) => batchChecksC(ordinary, selected, impact.checks, batch).map {
+                  case (checks, admission) => checks -> Some(admission)
+                }
+              }
+              chosen <- RepositorySyncProgramImpact.reuseForTreeC(store, candidate.tree, impact, deferred._1)
+            } yield (chosen._1, chosen._2, deferred._2)
+          }.getOrElse(N.invalid("purpose program impact has no declared coverage; no FULL or acceptance is inferred"))
+        chosen = choice._1
+        _ <- if (chosen.checks.forall(check => selected.checks.exists(actual => actual.identity == check.identity && actual.kind == check.kind &&
           actual.effectiveTestScope == check.effectiveTestScope)) &&
           selected.actionPolicy.kind == (if (document) "documentation" else "code")) Consequence.unit
           else N.invalid("purpose candidate checks or assessment kind differ from the fixed slot contract")
-        intent <- _save_("structural-intent", "PurposeChecking", source, progress.copy(selection = Some(chosen._1)))
+        prepared = progress.copy(selection = Some(chosen), batchAdmission = choice._3)
+        intent <- _save_("structural-intent", "PurposeChecking", source, prepared)
         result <- E.executeGitC(scoped, GitOperation.CheckPendingIndex(parent), selected.workspace)
         receipt <- C.receiptC("index-local", result.processResult)
         output <- if (result.outcome != GitExecutionOutcome.Succeeded || receipt.exitCode != Some(0))
           _failed_c(store, intent, prefix + "-structural-result", result, "Actual purpose structural check failed or is unknown")
           else for {
             checked <- _save_("structural", "PurposeMaterialized", intent,
-              progress.copy(selection = Some(chosen._1), receipts = Vector(receipt), reusable = chosen._2.values.toVector))
-            output <- _checks_c(store, checked, selected, chosen._2, policy, authority, review, finish)
+              prepared.copy(receipts = Vector(receipt), reusable = choice._2.values.toVector))
+            output <- _checks_c(store, checked, selected, choice._2, policy, authority, review, finish)
           } yield output
       } yield output
       case "PurposeChecked" =>
@@ -306,6 +323,71 @@ private[smworkflow] object RepositorySyncPurposeRuntime {
         } yield output
       case "PurposeUnfinished" => _wait_("Retained purpose effect failed or is unknown; collect its actual result through the owning recovery route before new effects. Source work and candidate are preserved.")
       case _ => _wait_("Retained resultless purpose intent is not replayed; native effect collection is required.", "purpose-effect-unknown")
+    }
+  }
+
+  private[admission] def batchChecksC(selection: RepositorySyncProgramImpact.Selection, slot: P.Slot,
+    available: Vector[C.Check], batch: P.BatchAdmission): Consequence[(RepositorySyncProgramImpact.Selection, P.BatchAdmission)] = {
+    val compile = (selection.checks ++ slot.checks).find(_.kind == WorkflowSbtValidation.Kind.Compile)
+    val lint = selection.checks.filter(_.kind == WorkflowSbtValidation.Kind.FixCheck)
+    val test = batch.check.orElse(available.find(check => check.kind == WorkflowSbtValidation.Kind.Test &&
+      check.setupRequired.isEmpty && check.metadata.isEmpty && check.invocation.isEmpty && !check.ordinaryDiscovery)
+      .map(_.copy(testScope = Some("admission"))))
+    if (compile.isEmpty)
+      Consequence.configurationInvalid("Purpose commits require a declared Compile before installation")
+    else if (test.isEmpty)
+      Consequence.configurationInvalid("Purpose commits require a registered Test for the final ADMISSION check")
+    else Consequence.success(selection.copy(depth = "FOCUSED", checks = compile.toVector ++ lint,
+      reason = "Compile before the Purpose commit. ADMISSION follows the batch.") ->
+      batch.copy(check = test))
+  }
+
+  private def _batch_admission_c(store: N.Store, source: N.Stage, observed: G.Observed):
+      Consequence[Either[V.RepositorySyncAdvanceResult, N.Stage]] = {
+    val progress = source.payload.purposes.get
+    def _wait_(message: String, condition: String) = Consequence.success(Left(
+      NativeWorkflowOperationOutput.repositoryWait(store.identity, message, condition)))
+    progress.batchAdmission.flatMap(_.check) match {
+      case None => Consequence.success(Right(source))
+      case Some(_) if !progress.commits.lastOption.contains(observed.head) =>
+        _wait_("The local tip changed after the Purpose commits. ADMISSION cannot validate that batch.", "purpose-admission-source-changed")
+      case Some(check) => source.payload.stage match {
+        case "PurposeAdmissionChecking" =>
+          _wait_("The final ADMISSION result is unknown. The local commits are retained.", "purpose-admission-unknown")
+        case "PurposeAdmissionChecked" =>
+          progress.batchAdmission.flatMap(_.rejection) match {
+            case Some(reason) => _wait_("The final ADMISSION could not start: " + reason, "purpose-admission-setup-required")
+            case None if source.payload.before.tree == observed.tree && progress.batchAdmission.flatMap(_.receipt).exists(receipt =>
+                C.productSuccessful(receipt, check) || C.emptyAdmission(receipt)) => Consequence.success(Right(source))
+            case None => _wait_("The final ADMISSION check did not pass. The local commits are retained.", "purpose-admission-failed")
+          }
+        case "PurposeInstalled" => for {
+          intent <- store.saveC("purpose-admission-intent", "purpose-progress", source.record,
+            source.payload.copy(stage = "PurposeAdmissionChecking", before = observed))
+          attempted <- E.repositoryValidationAttemptC(store.core, check.ordinal, check.kind,
+            Some(check.workspaceIdentity), expectedWorkspaceRoot = Some(java.nio.file.Path.of(progress.request.root)),
+            testScope = check.effectiveTestScope)
+          result <- attempted match {
+            case SbtExecutionAttempt.Observed(actual) => for {
+              receipt <- C.sbtReceiptC(check.identity, check.kind, actual)
+              retained = progress.copy(batchAdmission = progress.batchAdmission.map(_.copy(receipt = Some(receipt))))
+              completed <- store.saveC("purpose-admission-checked", "purpose-progress", intent.record,
+                intent.payload.copy(stage = "PurposeAdmissionChecked", purposes = Some(retained)))
+              current <- G.observeC(store.core)
+              selected <- if (current.dirty.nonEmpty || current.branch != observed.branch)
+                _wait_("The checkout changed during final ADMISSION. The local commits are retained.", "purpose-admission-source-changed")
+              else _batch_admission_c(store, completed, current)
+            } yield selected
+            case SbtExecutionAttempt.AdmissionRejected(_, _, conclusion) =>
+              val rejected = progress.copy(batchAdmission = progress.batchAdmission.map(_.copy(rejection = Some(conclusion.show))))
+              store.saveC("purpose-admission-checked", "purpose-progress", intent.record,
+                intent.payload.copy(stage = "PurposeAdmissionChecked", purposes = Some(rejected)))
+                .flatMap(retained => _batch_admission_c(store, retained, observed))
+            case _ => _wait_("The final ADMISSION result is unknown. The local commits are retained.", "purpose-admission-unknown")
+          }
+        } yield result
+        case _ => N.invalid("Purpose ADMISSION has no completed local commit batch")
+      }
     }
   }
 
@@ -379,7 +461,8 @@ private[smworkflow] object RepositorySyncPurposeRuntime {
         GoalPhaseOrderedProgression.Snapshot(progress.candidate.get.parent, progress.candidate.get.tree),
         store.reference(prefix + "-assessment").identity, progress.receipts.head,
         selected.map(check => GoalPhaseNativeValidation.Check(check.identity, check.ordinal, check.kind, testScope = check.testScope)), progress.receipts.drop(1),
-        ordinaryFull = progress.sessionWorkspace.nonEmpty && progress.selection.exists(_.depth == "FULL"))
+        ordinaryFull = progress.sessionWorkspace.nonEmpty && progress.selection.exists(_.depth == "FULL"),
+        batchCompile = progress.batchAdmission.nonEmpty)
       priorReview <- if (assessment.branch == "admit") Consequence.success(Option.empty[org.goldenport.cncf.workflow.ContextReference])
         else policy.flatMap(_.impact).map(p => RepositorySyncProgramImpact.reusableReviewC(store, progress.candidate.get.tree, p))
           .getOrElse(Consequence.success(Option.empty[org.goldenport.cncf.workflow.ContextReference]))

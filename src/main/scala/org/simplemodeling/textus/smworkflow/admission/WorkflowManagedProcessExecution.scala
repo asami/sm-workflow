@@ -2,7 +2,7 @@ package org.simplemodeling.textus.smworkflow.admission
 
 import java.nio.file.Path
 import io.circe.Json
-import org.goldenport.Consequence
+import org.goldenport.{Conclusion, Consequence}
 import org.goldenport.ConsequenceT
 import cats.free.Free
 import org.goldenport.cncf.action.{ActionCall, ProcedureActionCall}
@@ -10,6 +10,7 @@ import org.goldenport.cncf.processexecution.*
 import org.goldenport.cncf.workspace.{WorkspaceId, SessionCandidateWorkspaceSelection}
 import org.goldenport.cncf.unitofwork.{ExecUowM, UnitOfWorkOp}
 import org.goldenport.cncf.validation.ValidationOperationBindingV1 as B
+import org.goldenport.observation.Descriptor
 import org.goldenport.protocol.operation.OperationResponse
 
 /** Typed Git/SBT intents. Runtime scope owns executable, fixed target,
@@ -82,6 +83,28 @@ private[smworkflow] object WorkflowManagedProcessExecution {
     selection <- GitSelectionId.parseC("goal-path-" + ordinal)
     result <- executeGitC(core, GitOperation.StageSelectedAll(selection))
   } yield result
+
+  /** Pass the already admitted literal candidate path for both runtime compositions. */
+  def stageGoalCandidateC(core: ActionCall.Core, ordinal: Int, path: String): Consequence[GitExecutionResult[Unit]] = for {
+    _ <- if (ordinal > 0) Consequence.unit else Consequence.stateConflict("Workflow Git semantic selection requires a positive ordinal")
+    identity <- GitSelectionId.parseC("goal-path-" + ordinal)
+    selected <- GitPath.parseC(path)
+    result <- executeSelectedGitC(core, GitOperation.StageSelectedAll(identity),
+      GitSelectionParameters(identity, Vector(selected), None),
+      RepositorySyncDirectoryList.workspace(core, "sm-workflow-repository"))
+  } yield result
+
+  /** Only CNCF's exact program-definition policy failure proves this stage never launched. */
+  def firstStageProgramUnavailable(conclusion: Conclusion): Boolean = {
+    val expected = Consequence.argumentPolicyViolation[Unit]("git", GoalPhaseStagePrelaunchRecovery.policy,
+      "one definition for the same admitted binding, operation and selection", "unavailable").conclusion
+    def _facets_(value: Conclusion) = value.observation.cause.descriptor.facets.filterNot {
+      case _: Descriptor.Facet.SrcPos => true
+      case _ => false
+    }
+    conclusion.previous.isEmpty && conclusion.observation.taxonomy == expected.observation.taxonomy &&
+      conclusion.observation.cause.kind == expected.observation.cause.kind && _facets_(conclusion) == _facets_(expected)
+  }
 
   private def _ordinal_c(ordinal: Int, maximum: Int): Consequence[Unit] =
     if (ordinal > 0 && ordinal <= maximum) Consequence.unit

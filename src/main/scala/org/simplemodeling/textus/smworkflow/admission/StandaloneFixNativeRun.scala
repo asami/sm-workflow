@@ -1175,7 +1175,7 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
   private def _route_included_ai_c(h: Host, store: WorkflowComponentStorage, from: InstanceRecord, payload: Payload,
     core: ActionCall.Core): Consequence[V.StandaloneFixView] =
     BoundedWorkIncludedAi.routeC(this, h, store, from, payload, core,
-      (record, selected) => _issue_c(h, store, record, selected, core))
+      (record, selected, noSend) => _issue_c(h, store, record, selected, core, noSend))
 
   private def captureC(h: Host, payload: Payload, core: ActionCall.Core, remainingOnly: Boolean = false): Consequence[Either[String, S.Candidate]] = for {
     native <- G.inspectC(core)
@@ -1518,7 +1518,7 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
     }
   }
   private def _issue_c(h: Host, store: WorkflowComponentStorage, from: InstanceRecord, payload: Payload,
-    core: ActionCall.Core): Consequence[V.StandaloneFixView] = for {
+    core: ActionCall.Core, noSend: Option[String] = None): Consequence[V.StandaloneFixView] = for {
     _ <- payload.supersededWork.fold(Consequence.unit)(old =>
       GoalTaskMalformedIssuedWorkRecovery.correctionCurrentC(h, store, old, from.identity.value, core))
     _ <- if (Set("Implement", "Repair")(payload.state.stage)) Consequence.unit
@@ -1566,7 +1566,7 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
       ContinuationRequest(continuation.runId, continuation.continuationId, continuation.expectedRevision, required.identity,
         required.operation, Some(TypedValue(inputCodec.typeIdentity, work)), required.resultType, bundle,
         required.metadata.completionContract, required.metadata.evidenceContract, completionOperation),
-      requirement, MinimalPresentation(entry + " " + work.kind, payload.state.input.objective)))
+      requirement, MinimalPresentation(entry + " " + work.kind, payload.state.input.objective, reason = noSend)))
     selected <- if (task) _bind_fresh_task_c(interaction, h)
       else GoalPhaseNativeExecution.bindIssuedC(interaction, h.profiles, h.origin)
     issued <- store.bindIssuedC(completionOperation, inputCodec)
@@ -1661,7 +1661,8 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
         if (work.kind == "Review") NativeWorkflowIssuedWorkContext.Mode.Review else NativeWorkflowIssuedWorkContext.Mode.Implementation, inputCodec)
       review <- NativeReviewContext.standaloneC(core, actual)
       raw <- recordC(work.copy(state = hydrated).asJson)
-    } yield view(record, hydrated, "Request", hydrated.message).copy(work = Some(raw), issuedWorkContext = Some(context),
+    } yield view(record, hydrated, "Request", order.presentation.reason.fold(hydrated.message)(reason =>
+      hydrated.message + " " + reason)).copy(work = Some(raw), issuedWorkContext = Some(context),
       submitOperation = Some(completionOperation.operation), submitSessionId = Some(record.identity.value), resultType = Some(resultCodec.typeIdentity), reviewContext = review)
     case _ => invalid("Native pending continuation is not standalone semantic work")
   }

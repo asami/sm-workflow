@@ -23,12 +23,13 @@ import GoalPhaseNativeCandidate as C
 import GoalPhaseNativeSourceHistory as H
 import GoalPhaseDependencyValidation as D
 import D.given
+import GoalPhaseStagePrelaunchRecovery as P
 
 /** Independent Human direction for one new observation after fully recorded staging.
   * Old process settlement remains unknown; no completed effect is replayed.
   * @since   Oct. 22, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 19, 2026
+  * @version Nov. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseCandidateRecovery {
@@ -38,6 +39,7 @@ private[smworkflow] object GoalPhaseCandidateRecovery {
   val choices = Vector("AuthorizeNewObservation", "Defer")
   def choicesFor(target: RecoveryTarget): Vector[String] =
     if (!validTarget(target)) Vector.empty
+    else if (target.stagePrelaunch.nonEmpty) Vector(P.choice, "Defer")
     else if (observationAllowed(target))
       if (target.controller.generation < Long.MaxValue) Vector("AuthorizeNewObservation", "ReviseWork", "Defer") else choices
     else if (target.controller.generation < Long.MaxValue) Vector("ReviseWork", "Defer")
@@ -108,10 +110,11 @@ private[smworkflow] object GoalPhaseCandidateRecovery {
     inspection: C.Payload, historySelection: WorkflowSourceHistoryRule.Selection,
     historyPrefix: Vector[HistoryPair], stagingPrefix: Vector[StagePair],
     oldObservationOutcome: String, oldObservationTermination: String,
-    dependencyPrefix: Vector[DependencyFact] = Vector.empty)
+    dependencyPrefix: Vector[DependencyFact] = Vector.empty, stagePrelaunch: Option[P.Target] = None)
   object RecoveryTarget {
     given Encoder[RecoveryTarget] = deriveEncoder[RecoveryTarget].mapJson(_.mapObject(_.filter {
       case ("dependencyPrefix", value) => !value.asArray.exists(_.isEmpty)
+      case ("stagePrelaunch", value) => !value.isNull
       case _ => true
     }))
     private val _decoder: Decoder[RecoveryTarget] = deriveDecoder
@@ -123,7 +126,9 @@ private[smworkflow] object GoalPhaseCandidateRecovery {
           "participant", "sourceRevision", "frontierRevision", "root", "branch", "candidatePaths", "managementPaths",
           "inspectionIdentity", "inspectionRevision", "inspectionRecordRevision", "inspection", "historySelection",
           "historyPrefix", "stagingPrefix", "oldObservationOutcome", "oldObservationTermination") ++
-          c.downField("dependencyPrefix").focus.map(_ => "dependencyPrefix")) && validTarget(t)) Right(t)
+          c.downField("dependencyPrefix").focus.map(_ => "dependencyPrefix") ++
+          c.downField("stagePrelaunch").focus.map(_ => "stagePrelaunch")) &&
+          !c.downField("stagePrelaunch").focus.exists(_.isNull) && validTarget(t)) Right(t)
         else Left(DecodingFailure("Candidate recovery target fields or dependency prefix differ", c.history)))
     }
   }
@@ -155,7 +160,11 @@ private[smworkflow] object GoalPhaseCandidateRecovery {
     } yield p.mapObject(_.add("intent", intent.asJson).add("result", result.asJson)))
     dependency <- _public_members(history, "dependencyPrefix", true)(p =>
       _public_candidate_fields(p, Vector("payload")))
-    target <- decodeTarget(dependency.mapObject(_.add("controller", controller.asJson)
+    prelaunch <- dependency.hcursor.downField("stagePrelaunch").focus match {
+      case None => Right(dependency)
+      case Some(value) => P.publicTarget(value).map(selected => dependency.mapObject(_.add("stagePrelaunch", selected)))
+    }
+    target <- decodeTarget(prelaunch.mapObject(_.add("controller", controller.asJson)
       .add("inspection", inspection.asJson)))
     _ <- exactPublicFragment(wire, target.asJson)
   } yield target
@@ -256,7 +265,8 @@ private[smworkflow] object GoalPhaseCandidateRecovery {
     t.historySelection != null && t.historySelection.rule != null &&
     WorkflowSourceHistoryRule.selectionC(t.historySelection.style, t.historySelection.rule).isSuccess &&
     t.historyPrefix != null && t.historyPrefix.size <= 65536 && t.stagingPrefix != null &&
-    t.stagingPrefix.size == t.inspection.selectedPaths.size &&
+    t.stagePrelaunch != null &&
+    (if (t.stagePrelaunch.nonEmpty) t.stagingPrefix.isEmpty else t.stagingPrefix.size == t.inspection.selectedPaths.size) &&
     t.historyPrefix.forall(p => p != null && p.intent != null) &&
     t.historyPrefix.map(_.intent.path).distinct.size == t.historyPrefix.size &&
     t.historyPrefix.zipWithIndex.forall { (p, i) =>
@@ -280,21 +290,41 @@ private[smworkflow] object GoalPhaseCandidateRecovery {
         BigInt(p.resultRecordRevision) == BigInt(p.intentRecordRevision) + 1 &&
         p.intent == t.inspection.copy(stagedPaths = t.inspection.selectedPaths.take(i)) &&
         p.result == t.inspection.copy(stagedPaths = t.inspection.selectedPaths.take(i + 1))
-    } && dependencyPrefixValid(t) && BigInt(t.frontierRevision) == BigInt(t.sourceRevision) + 1 + BigInt(t.historyPrefix.size) * 2 + BigInt(t.stagingPrefix.size) * 2 + BigInt(t.dependencyPrefix.size) &&
-    BigInt(t.frontierRevision) < BigInt(Long.MaxValue) - 2 &&
-    t.oldObservationOutcome == "UNKNOWN" && t.oldObservationTermination == "termination-unconfirmed"
+    } && BigInt(t.frontierRevision) < BigInt(Long.MaxValue) - 2 && (t.stagePrelaunch match {
+      case None => dependencyPrefixValid(t) && BigInt(t.frontierRevision) ==
+        BigInt(t.sourceRevision) + 1 + BigInt(t.historyPrefix.size) * 2 +
+          BigInt(t.stagingPrefix.size) * 2 + BigInt(t.dependencyPrefix.size) &&
+        t.oldObservationOutcome == "UNKNOWN" && t.oldObservationTermination == "termination-unconfirmed"
+      case Some(stage) =>
+        val ordinal = t.candidatePaths.indexOf(t.inspection.selectedPaths.head) + 1
+        val next = BigInt(t.inspectionRecordRevision) + BigInt(t.historyPrefix.size) * 2 + 1
+        t.dependencyPrefix != null && t.dependencyPrefix.isEmpty && ordinal > 0 &&
+          t.inspection.primaryPublicationRepair.isEmpty && t.inspection.dependencyStaged.isEmpty &&
+          t.inspection.dependency.isEmpty && t.inspection.dependencyOrigin.isEmpty &&
+          t.inspection.dependencySourceStages.isEmpty && t.inspection.dependencySourceCapture.isEmpty &&
+          t.inspection.dependencySourceGuard.isEmpty &&
+          GoalPhaseNativeCandidateBoundary.parentC(t.controller.tip, t.inspection.continuation).toOption.exists(parent =>
+            P.valid(stage, t.root, t.branch, parent, t.inspection.selectedPaths)) &&
+          stage.intentIdentity == _identity(t, "stage-intent-0") && stage.selection == "goal-path-" + ordinal &&
+          BigInt(stage.intentRecordRevision) == next && t.frontierRevision ==
+            stage.rejectionRecordRevision.getOrElse(stage.intentRecordRevision) &&
+          t.oldObservationOutcome == "not-attempted" && t.oldObservationTermination == "not-applicable"
+    })
 
   def preparedPayload(target: RecoveryTarget): C.Payload = {
-    val payload = target.dependencyPrefix.lastOption.map(_.payload).getOrElse(target.stagingPrefix.last.result)
+    val payload = target.dependencyPrefix.lastOption.map(_.payload).orElse(target.stagingPrefix.lastOption.map(_.result))
+      .getOrElse(target.inspection)
     if (payload.dependency.nonEmpty && payload.dependencyOrigin.isEmpty)
       payload.copy(dependencyOrigin = Some(D.CandidateOrigin(target.sourceRevision, target.sourceRevision,
         target.dependencyPrefix.last.recordRevision))) else payload
   }
-  def observationAllowed(target: RecoveryTarget): Boolean = {
-    val payload = preparedPayload(target)
-    payload.dependencySourceDirection.isEmpty && payload.dependencyAdmission.forall(a => payload.dependencyStaged == a.binding.paths &&
-      !target.dependencyPrefix.lastOption.exists(_.key.startsWith("dependency-stage-intent-")))
-  }
+  def observationAllowed(target: RecoveryTarget): Boolean =
+    target.stagePrelaunch.isEmpty && {
+      val payload = preparedPayload(target)
+      payload.dependencySourceDirection.isEmpty && payload.dependencyAdmission.forall(a =>
+        payload.dependencyStaged == a.binding.paths &&
+          !target.dependencyPrefix.lastOption.exists(_.key.startsWith("dependency-stage-intent-")))
+    }
   def remainingSubject(payload: C.Payload): String =
     if (payload.dependencySourceDirection.nonEmpty || payload.dependencyAdmission.nonEmpty && payload.dependency.isEmpty) "dependency" else "primary"
 
@@ -334,7 +364,7 @@ private[smworkflow] object GoalPhaseCandidateRecovery {
   def bindingC(component: String, target: RecoveryTarget, choice: String, rationale: String,
     participant: String, reference: ContextReference): Consequence[Json] =
     if (!_exact(component) || !validTarget(target) || !choicesFor(target).contains(choice) || !_text(rationale) ||
-        participant != target.participant || reference == null || !_exact(reference.identity) || !_exact(reference.revision))
+        (choice == P.choice && !target.stagePrelaunch.exists(P.authorized)) || participant != target.participant || reference == null || !_exact(reference.identity) || !_exact(reference.revision))
       _invalid("Human binding requires the exact target, choice, rationale, participant and reference")
     else Consequence.success(Json.obj("componentInstance" -> component.asJson, "candidateRecovery" -> Json.obj(
       "target" -> target.asJson, "answer" -> Json.obj("choice" -> choice.asJson, "rationale" -> rationale.asJson,
@@ -387,7 +417,8 @@ private[smworkflow] object GoalPhaseCandidateRecovery {
       _ <- Either.cond(legacy || schema == "sm-workflow.goal-phase-candidate-recovery.v2", (), "Candidate recovery schema differs")
       direction <- (if (legacy) payload.mapObject(_.add("choice", "AuthorizeNewObservation".asJson)) else payload).as[Direction].left.map(_.message)
       _ <- Either.cond(validTarget(direction.target) && choicesFor(direction.target).contains(direction.choice) &&
-        direction.choice != "Defer" && (!legacy || direction.target.inspection.dependencyAdmission.isEmpty) && direction.reference != null &&
+        direction.choice != "Defer" && (!legacy || direction.target.inspection.dependencyAdmission.isEmpty) &&
+        (direction.choice != P.choice || direction.target.stagePrelaunch.exists(P.authorized)) && direction.reference != null &&
         _exact(direction.reference.identity) && _exact(direction.reference.revision) &&
         direction.participant == direction.target.participant && _text(direction.rationale), (), "Candidate recovery direction is invalid")
     } yield direction
@@ -407,7 +438,8 @@ private[smworkflow] object GoalPhaseCandidateRecovery {
   } yield target
 
   private def _target_c(session: F.Session, d: F.Declaration, core: ActionCall.Core, from: InstanceRecord,
-    controller: O.State, documentPolicy: Option[GoalPhaseDocumentProgress.Policy], recordingPaths: Vector[String]): Consequence[RecoveryTarget] = for {
+    controller: O.State, documentPolicy: Option[GoalPhaseDocumentProgress.Policy], recordingPaths: Vector[String],
+    captured: Option[P.Target] = None): Consequence[RecoveryTarget] = for {
     _ <- if (controller.stage == O.Stage.InspectCandidate && controller.cursor < controller.plan.steps.size &&
         from.suspension.isEmpty && from.currentProgression.contains(ProgressionReference("phase.InspectCandidate")) &&
         !from.causation.value.startsWith("ordered-candidate:") &&
@@ -423,30 +455,86 @@ private[smworkflow] object GoalPhaseCandidateRecovery {
     inspectionrecord <- adjacentC(session.current, from, inspected._1, "ordered-candidate:inspection")
     selection <- WorkflowSourceHistoryParameters.resolveC(core.executionContext)
     history <- historyPrefixC(session, core, from, inspectionrecord)
-    staged <- inspected._2.selectedPaths.zipWithIndex.foldLeft(Consequence.success((history._1, Vector.empty[StagePair]))) {
-      case (prior, (path, index)) => for {
-        previous <- prior
-        intent <- _load_c(adapter, core, from, "stage-intent-" + index)
-        intentrecord <- adjacentC(session.current, previous._1, intent._1, "ordered-candidate:stage-intent-" + index)
-        result <- _load_c(adapter, core, from, "stage-result-" + index)
-        resultrecord <- adjacentC(session.current, intentrecord, result._1, "ordered-candidate:stage-result-" + index)
-      } yield (resultrecord, previous._2 :+ StagePair(index, _native_reference(from, "stage-intent-" + index).identity, "1",
-        intentrecord.revision.value.toString, _native_reference(from, "stage-result-" + index).identity, "1",
-        resultrecord.revision.value.toString, intent._2, result._2))
-    }
-    dependency <- dependencyPrefixC(session, core, from, staged._1)
     candidate <- adapter.loadRetainedC(_native_reference(from, "candidate"))(using core.executionContext)
     observation <- adapter.loadRetainedC(_native_reference(from, "observation-intent"))(using core.executionContext)
     _ <- if (candidate.isEmpty && observation.isEmpty) Consequence.unit else _invalid("candidate or observation intent already exists")
+    firstresult <- adapter.loadRetainedC(_native_reference(from, "stage-result-0"))(using core.executionContext)
+    prepared <- if (firstresult.nonEmpty) for {
+      staged <- inspected._2.selectedPaths.zipWithIndex.foldLeft(Consequence.success((history._1, Vector.empty[StagePair]))) {
+        case (prior, (path, index)) => for {
+          previous <- prior
+          intent <- _load_c(adapter, core, from, "stage-intent-" + index)
+          intentrecord <- adjacentC(session.current, previous._1, intent._1, "ordered-candidate:stage-intent-" + index)
+          result <- _load_c(adapter, core, from, "stage-result-" + index)
+          resultrecord <- adjacentC(session.current, intentrecord, result._1, "ordered-candidate:stage-result-" + index)
+        } yield (resultrecord, previous._2 :+ StagePair(index, _native_reference(from, "stage-intent-" + index).identity, "1",
+          intentrecord.revision.value.toString, _native_reference(from, "stage-result-" + index).identity, "1",
+          resultrecord.revision.value.toString, intent._2, result._2))
+      }
+      dependency <- dependencyPrefixC(session, core, from, staged._1)
+    } yield (dependency._1.revision.value.toString, staged._2, dependency._2,
+      Option.empty[P.Target], "UNKNOWN", "termination-unconfirmed")
+    else for {
+      path <- inspected._2.selectedPaths.headOption.map(Consequence.success)
+        .getOrElse(_invalid("first primary stage selected no path"))
+      ordinal <- Consequence.success(d.candidatePaths.indexOf(path) + 1)
+      _ <- if (ordinal > 0 && inspected._2.primaryPublicationRepair.isEmpty) Consequence.unit
+        else _invalid("first primary stage has no exact declaration")
+      intent <- _load_c(adapter, core, from, "stage-intent-0")
+      intentrecord <- adjacentC(session.current, history._1, intent._1, "ordered-candidate:stage-intent-0")
+      _ <- if (intent._2 == inspected._2) Consequence.unit
+        else _invalid("first primary stage intent crosses its original inspection")
+      selected <- Consequence.success("goal-path-" + ordinal)
+      rejected <- P.retainedC(session, core, from, intentrecord, selected)
+      frontier = rejected.getOrElse(intentrecord)
+      parent <- GoalPhaseNativeCandidateBoundary.parentC(controller.tipSnapshot, inspected._2.continuation)
+      recorded <- captured match {
+        case Some(stage) => Consequence.success(stage.repository -> stage.files)
+        case None => P.observeC(core, d.target.root.toString, d.target.localBranch, parent, inspected._2.selectedPaths)
+      }
+      stage = P.Target(P.intentIdentity(from), intentrecord.revision.value.toString, selected, recorded._1, recorded._2,
+        rejected.map(_.revision.value.toString), captured.flatMap(_.historicalObservation))
+    } yield (frontier.revision.value.toString, Vector.empty[StagePair], Vector.empty[DependencyFact],
+      Some(stage), "not-attempted", "not-applicable")
     target = RecoveryTarget(from.identity.value, controllerSnapshot(controller), from.definition.workflowIdentity.value,
       from.definition.workflowRevision.value, session.participantIdentity, from.revision.value.toString,
-      dependency._1.revision.value.toString, d.target.root.toString, d.target.localBranch, d.candidatePaths,
+      prepared._1, d.target.root.toString, d.target.localBranch, d.candidatePaths,
       (documentPolicy.toVector.flatMap(_.paths) ++ recordingPaths).distinct,
       _native_reference(from, "inspection").identity, "1", inspectionrecord.revision.value.toString,
-      inspected._2, selection, history._2, staged._2, "UNKNOWN", "termination-unconfirmed", dependency._2)
+      inspected._2, selection, history._2, prepared._2, prepared._5, prepared._6, prepared._3, prepared._4)
     _ <- if (target.controller.base == session.started.receipt.payload.value.base && validTarget(target)) Consequence.unit
       else _invalid("saved inspection, full controller, history or staging prefix is crossed or incomplete")
   } yield target
+
+  private[admission] def completedStageSuccessorC(session: F.Session, core: ActionCall.Core,
+    frontier: InstanceRecord, target: RecoveryTarget): Consequence[C.Payload] = for {
+    _ <- if (validTarget(target) && target.stagePrelaunch.exists(P.authorized) &&
+        target.inspection.selectedPaths.nonEmpty && target.inspection.dependencyAdmission.nonEmpty &&
+        target.inspection.dependencySourceDirection.isEmpty && frontier.identity.value == target.sessionId)
+      Consequence.unit else _invalid("completed staging requires its admitted primary recovery and standing dependency")
+    direction <- GoalPhaseNativeHistory.prefixC(frontier, InstanceRevision(target.frontierRevision.toLong + 1))
+    _ <- if (direction.causation.value == "ordered-candidate-recovery:" + target.sourceRevision) Consequence.unit
+      else _invalid("staging direction is absent from the actual history")
+    adapter <- session.storage.bindMechanicalC(F.advanceOperation, C.codec)
+    inspection <- _load_c(adapter, core, direction, "inspection")
+    record <- adjacentC(frontier, direction, inspection._1, "ordered-candidate:inspection")
+    payload = target.inspection.copy(sourceRevision = direction.revision.value.toString)
+    _ <- if (inspection._2 == payload) Consequence.unit else _invalid("successor inspection differs from the authorized staging")
+    last <- payload.selectedPaths.zipWithIndex.foldLeft(Consequence.success(record -> payload)) {
+      case (prior, (path, index)) => for {
+        previous <- prior
+        intent <- _load_c(adapter, core, direction, "stage-intent-" + index)
+        prepared <- adjacentC(frontier, previous._1, intent._1, "ordered-candidate:stage-intent-" + index)
+        result <- _load_c(adapter, core, direction, "stage-result-" + index)
+        staged <- adjacentC(frontier, prepared, result._1, "ordered-candidate:stage-result-" + index)
+        expected = previous._2.copy(stagedPaths = previous._2.stagedPaths :+ path)
+        _ <- if (intent._2 == previous._2 && result._2 == expected) Consequence.unit
+          else _invalid("staging intent or result differs from the admitted path")
+      } yield (staged, expected)
+    }
+    _ <- if (last._1 == frontier) Consequence.unit
+      else _invalid("staging is not the last completed action; a later effect cannot be replayed")
+  } yield last._2
 
   def dependencyPrefixC(session: F.Session, core: ActionCall.Core, source: InstanceRecord,
     previous: InstanceRecord): Consequence[(InstanceRecord, Vector[DependencyFact])] = for {
@@ -519,7 +607,8 @@ private[smworkflow] object GoalPhaseCandidateRecovery {
   final case class Resumed(record: InstanceRecord, target: RecoveryTarget, controller: O.State, choice: String,
     directionReference: ContextReference)
   def directionStateC(controller: O.State, from: InstanceRecord, direction: Direction): Consequence[O.State] =
-    if (direction.choice == "AuthorizeNewObservation" && observationAllowed(direction.target)) Consequence.success(controller)
+    if (direction.choice == P.choice && direction.target.stagePrelaunch.exists(P.authorized)) Consequence.success(controller)
+    else if (direction.choice == "AuthorizeNewObservation" && observationAllowed(direction.target)) Consequence.success(controller)
     else if (direction.choice == "ReviseWork" && choicesFor(direction.target).contains("ReviseWork"))
       controller.acceptC(O.CandidateWorkRevisionAdmitted(ContextReference(_reference(from).identity, "1"), direction.rationale))
     else _invalid("choice does not match the exact remaining observation subject")
@@ -535,7 +624,7 @@ private[smworkflow] object GoalPhaseCandidateRecovery {
         d.candidatePaths.forall(RepositorySyncNativeConflictInput.relative)) Consequence.unit
       else _invalid("retained direction requires an append-only candidate path declaration")
     actual <- _target_c(session, d.copy(candidatePaths = captured.candidatePaths), core, from, controller,
-      documentpolicy, recordingpaths)
+      documentpolicy, recordingpaths, captured.stagePrelaunch)
     _ <- if (actual == captured) Consequence.unit else _invalid("retained direction differs from its complete captured target")
   } yield actual
 
@@ -599,7 +688,7 @@ private[smworkflow] object GoalPhaseCandidateRecovery {
           NativeWorkflowResourceInput.readC(source, reference => WorkflowArtifactBudget.readTextC(core, reference,
             Some(java.nio.charset.StandardCharsets.UTF_8))).flatMap(recoveryInputC).flatMap { value =>
             if (value == null || !_exact(value.sessionId) || value.reference == null ||
-                !Vector("AuthorizeNewObservation", "ReviseWork", "Defer").contains(value.choice) ||
+                !Vector("AuthorizeNewObservation", "ReviseWork", "Defer", P.choice).contains(value.choice) ||
                 !_text(value.rationale) || !_exact(value.reference.identity) || !_exact(value.reference.revision))
               _invalid("input requires an explicit Human direction and reference")
             else Consequence.success(Some(value))

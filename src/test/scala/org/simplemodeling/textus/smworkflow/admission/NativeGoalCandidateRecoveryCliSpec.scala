@@ -13,7 +13,7 @@ import org.goldenport.Consequence
 import org.goldenport.protocol.Request
 import org.goldenport.record.RecordPresentable
 import org.goldenport.cncf.processexecution.GitOperationKind
-import org.goldenport.cncf.workflow.{WorkflowInstanceRecordJsonV1, WorkflowMechanicalTransition, WorkflowMechanicalTransitionJsonV1}
+import org.goldenport.cncf.workflow.{ContextReference, WorkflowInstanceRecordJsonV1, WorkflowMechanicalTransition, WorkflowMechanicalTransitionJsonV1}
 import org.goldenport.cncf.workflow.WorkflowInstancePersistence.*
 import org.goldenport.cncf.workflow.WorkflowResultJsonV1.PayloadCodec
 import org.scalatest.wordspec.AnyWordSpec
@@ -22,6 +22,7 @@ import org.simplemodeling.textus.smworkflow.value as V
 import GoalPhaseCandidateRecovery as R
 import GoalPhaseCandidateObservationContinuation as K
 import GoalPhaseNativeCandidate as C
+import GoalPhaseStagePrelaunchRecovery as P
 import NativeWorkflowCliFixture as F
 import SplitPhaseExplicitPartitionFixture.take
 
@@ -30,7 +31,7 @@ import SplitPhaseExplicitPartitionFixture.take
   * No private row is seeded or changed; all Human input is specification-owned.
   * @since   Oct. 22, 2026
   *  version Oct. 27, 2026
-  * @version Nov. 19, 2026
+  * @version Nov. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -179,26 +180,36 @@ final class NativeGoalCandidateRecoveryCliSpec extends AnyWordSpec with NativeGo
         _.startsWith(fixture.request.sessionId + ":ordered-candidate:")))).sorted
 
   private def _prepare(fixture: Implemented, described: F.Result, description: V.GoalPhaseCandidateRecoveryDescriptionResult,
-    choice: String, identity: String): V.GoalPhaseCandidateRecoveryInput = {
+    choice: String, identity: String,
+    historical: Option[P.HistoricalObservation] = None): V.GoalPhaseCandidateRecoveryInput = {
     val directory = Files.createTempDirectory(fixture.scenario.root, "candidate-human-")
     val reference = V.WorkflowArtifactReference(identity, "1")
     val rationale = if (choice == "ReviseWork")
       "Independent fixture Human requests new same-Step semantic revision with every old UNKNOWN termination-unconfirmed effect retained"
+      else if (choice == P.choice) "Independent fixture Human approves a new stage after the observed original nonlaunch"
       else "Independent fixture Human accepts one new observation with old UNKNOWN termination-unconfirmed retained"
     val answer = V.GoalPhaseCandidateRecoveryAnswer(choice, rationale)
-    val execution = V.WorkflowExecutionEvidence(Vector(reference), Some("participant"), None, None)
+    val references = Vector(reference) ++ historical.map(observed =>
+      V.WorkflowArtifactReference(observed.invocation.identity, observed.invocation.revision))
+    val execution = V.WorkflowExecutionEvidence(references, Some("participant"), None, None)
     def _file_(name: String, value: RecordPresentable): String = {
       val path = directory.resolve(name + ".json")
       Files.writeString(path, _json(value))
       path.toUri.toASCIIString
     }
-    val input = V.WorkflowEvidencePreparationInput("GoalPhase", "candidate-recovery", described.invocation.stdout.toUri.toASCIIString,
+    val selected = historical.fold(description) { observed =>
+      val target = take(R.targetC(description.target))
+      description.copy(target = R.targetRecord(target.copy(stagePrelaunch =
+        target.stagePrelaunch.map(_.copy(historicalObservation = Some(observed))))))
+    }
+    val request = if (historical.isEmpty) described.invocation.stdout.toUri.toASCIIString else _file_("description", selected)
+    val input = V.WorkflowEvidencePreparationInput("GoalPhase", "candidate-recovery", request,
       _file_("answer", answer), _file_("reference", reference), _file_("execution", execution),
       "normal-development-host", "2026-10-07T00:00:00Z", "entity:smworkflow.cli.host_evidence", Some("participant"))
     val prepared = _call(fixture.scenario, "NativeWorkflowPreparationService", "prepareEvidence", Vector("--input", _json(input)))
     prepared.exitCode shouldBe 0
     fixture.scenario.selectPreparedImport(prepared)
-    V.GoalPhaseCandidateRecoveryInput(fixture.request.sessionId, description.target, choice, answer.rationale, reference)
+    V.GoalPhaseCandidateRecoveryInput(fixture.request.sessionId, selected.target, choice, answer.rationale, reference)
   }
 
   /** Select a large business Plan before native Start, then reach a genuine
@@ -445,6 +456,99 @@ final class NativeGoalCandidateRecoveryCliSpec extends AnyWordSpec with NativeGo
     Files.writeString(config, current.mapObject(_.add(key, Json.fromString(plan.mapObject(_.add("grants", Json.fromValues(grants))).noSpaces))).noSpaces)
     before
   }
+  private def _configure_primary_stage(scenario: F.Scenario, family: Boolean,
+    logging: Option[(Path, Path)] = None, compileBeforeTest: Boolean = false): Unit = {
+    val config = scenario.root.resolve(".textus/config.json")
+    val current = parse(Files.readString(config)).toOption.get
+    val key = "textus.subsystem.process-execution.plan"
+    val plan = parse(current.hcursor.get[String](key).toOption.get).toOption.get
+    val programs = plan.hcursor.get[Vector[Json]]("gitPrograms").toOption.get
+    val (removed, remaining) = programs.partition(program =>
+      program.hcursor.get[String]("operation").contains(GitOperationKind.StageSelectedAll.wireName) ||
+        family && program.hcursor.get[String]("selectionId").toOption.isEmpty)
+    val removedcapabilities = removed.flatMap(_.hcursor.get[String]("capability").toOption)
+    val executable = logging.fold("/usr/bin/git")(_._1.toString)
+    val environment = Json.obj("PATH" -> "/usr/bin:/bin".asJson)
+    val retained = remaining.map { program =>
+      if (logging.isEmpty) program
+      else program.mapObject(_.add("gitExecutable", executable.asJson).add("environment", environment))
+    }
+    val capability = "fixture-goal-repository-git"
+    val target = scenario.host.target
+    val repository = Json.obj("target" -> TypedGitHostPlanFixture.workspace.asJson,
+      "capability" -> capability.asJson, "identity" -> scenario.host.goal.input.repositoryIdentity.asJson,
+      "gitExecutable" -> executable.asJson, "localBranch" -> target.localBranch.asJson,
+      "remote" -> target.remote.asJson, "remoteBranch" -> target.remoteBranch.asJson,
+      "endpoint" -> target.endpoint.asJson,
+      "commitIdentity" -> Json.obj("name" -> "Workflow Fixture".asJson, "email" -> "workflow@example.invalid".asJson),
+      "limits" -> TypedGitHostPlanFixture.limits, "environment" -> environment)
+    val compile = Option.when(compileBeforeTest)(TypedSbtHostPlanFixture.plan(scenario.root,
+      TypedSbtHostPlanFixture.normalExecutable, Vector(2), operation = org.goldenport.cncf.processexecution.SbtOperation.Compile))
+    def _array_(value: Json, name: String): Vector[Json] = value.hcursor.get[Vector[Json]](name).toOption.get
+    val extracapabilities = compile.toVector.flatMap(value => _array_(value, "sbtPrograms"))
+      .map(_.hcursor.get[String]("capability").toOption.get)
+    val grants = _array_(plan, "grants").map { grant =>
+      val capabilities = grant.hcursor.get[Vector[String]]("capabilities").toOption.get.filterNot(removedcapabilities.contains)
+      grant.mapObject(_.add("capabilities", (capabilities ++ Option.when(family)(capability) ++ extracapabilities).asJson))
+    }
+    val fixed = plan.mapObject { fields =>
+      Vector("sbtPrograms", "workspaces", "workspaceGrants").foldLeft(
+        fields.add("gitPrograms", retained.asJson).add("grants", grants.asJson)) { (values, name) =>
+        values.add(name, (_array_(plan, name) ++ compile.toVector.flatMap(_array_(_, name))).asJson)
+      }
+    }
+    val configured = if (family) fixed.mapObject(_.add("schema", "cncf.runtime-process-execution.v5".asJson)
+      .add("gitRepositories", Vector(repository).asJson)) else fixed
+    Files.writeString(config, current.mapObject(_.add(key, Json.fromString(configured.noSpaces))).noSpaces)
+  }
+  private def _select_compile_and_test(scenario: F.Scenario, owned: Vector[String]): Unit = {
+    val checks = Vector("compile", "test")
+    val plan = scenario.plan.copy(steps = scenario.plan.steps.map(_.copy(ownedPaths = owned, checks = checks)))
+    val goal = scenario.host.goal
+    val validation = goal.stepValidation.copy(checks =
+      GoalPhaseNativeValidation.Check("compile", 2, WorkflowSbtValidation.Kind.Compile) +: goal.stepValidation.checks)
+    val host = scenario.host.copy(goal = goal.copy(stepValidation = validation))
+    Files.writeString(scenario.root.resolve("goal-plan.json"), plan.asJson.noSpaces)
+    val file = scenario.root.resolve(".textus/config.json")
+    val configured = parse(Files.readString(file)).toOption.get
+    Files.writeString(file, configured.mapObject(_.remove("textus.import.data.file")
+      .add("sm-workflow.runtime.definition", Json.fromString(ThreeWorkflowRuntimeParameters.encode(host).noSpaces))
+      .add("textus.resource.url.file.roots", scenario.root.toString.asJson)).noSpaces)
+    val selected = _call(scenario, "NativeWorkflowPreparationService", "prepareGoalStart",
+      Vector("--input", _json(scenario.selectedGoalPreparationInput)))
+    withClue(selected.boundedDiagnostic) { selected.exitCode shouldBe 0 }
+    scenario.selectPreparedImport(selected)
+  }
+
+  private def _stage_logging(scenario: F.Scenario): (Path, Path) = {
+    val executable = scenario.root.resolve("observe-fixture-git")
+    val log = scenario.root.resolve("fixture-git-stage-argv.tsv")
+    Files.writeString(executable, """#!/bin/sh
+      |set -eu
+      |log="${0%/*}/fixture-git-stage-argv.tsv"
+      |for argument in "$@"; do
+      |  if [ "$argument" = add ]; then
+      |    { printf '%s' "$PWD"; printf '\t%s' "$@"; printf '\n'; } >> "$log"
+      |    break
+      |  fi
+      |done
+      |exec /usr/bin/git "$@"
+      |""".stripMargin, UTF_8)
+    Files.setPosixFilePermissions(executable, java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"))
+    executable -> log
+  }
+
+  private def _stage_arguments(log: Path): Vector[Vector[String]] =
+    if (Files.isRegularFile(log)) Files.readString(log).linesIterator.map(_.split("\t", -1).toVector).toVector
+    else Vector.empty
+
+  private def _legacy_first_stage(fixture: Implemented, executable: Path): F.Result =
+    withLegacyRuntime(fixture.scenario) {
+      fixture.scenario.callInstalled(executable, "GoalPhaseService", "advanceGoalPhase",
+        Vector("--sessionId", fixture.request.sessionId),
+        assemblyDescriptor = Some(fixture.scenario.root.resolve(".textus/assembly.yaml")))
+    }
+
   /** Read exact staged entries while allowing legitimate Git index cache maintenance. */
   private def _index_entries(fixture: Implemented): Vector[Byte] = {
     val directory = Files.createTempDirectory(fixture.scenario.root, "candidate-index-")
@@ -1478,12 +1582,231 @@ final class NativeGoalCandidateRecoveryCliSpec extends AnyWordSpec with NativeGo
       _interrupt(partial, "goal-candidate-prepared:" + sourcePath)
       val partialrecord = _current(partial)
       When("candidate recovery is requested and ordinary Advance repeats")
-      _describe(partial).exitCode should not be 0
+      val described = _describe(partial).business[V.GoalPhaseCandidateRecoveryDescriptionResult]
       _advance(partial).business[V.GoalPhaseAdvanceResult].kind shouldBe "Wait"
-      Then("unknown staging remains outside this recovery boundary")
+      Then("the passive target offers evidence intake and cannot itself authorize unknown staging")
+      val partialtarget = take(R.targetC(described.target))
+      partialtarget.stagePrelaunch.get.rejectionRecordRevision shouldBe None
+      partialtarget.stagePrelaunch.get.historicalObservation shouldBe None
+      R.bindingC(described.componentInstance, partialtarget, P.choice, "Explain interrupted staging", partialtarget.participant,
+        org.goldenport.cncf.workflow.ContextReference("fixture-no-proof", "1")).isSuccess shouldBe false
       partialrecord.causation.value shouldBe "ordered-candidate:stage-intent-0"
       _current(partial) shouldBe partialrecord
       executions(partial.scenario) shouldBe empty
+    }
+  }
+
+  "Native GoalPhase primary stage program selection" should {
+    "narrow an admitted repository Git family to the eight sparse paths in a fresh explicit-host Session" in {
+      Given("HC3-02-STAGE-PRELAUNCH-R1: fourteen declared paths and an admitted repository Git family without fixed staging programs")
+      val declared = Vector(sourcePath) ++ (2 to 14).map(index => f"candidate-$index%02d.txt")
+      val selected = Vector(1, 5, 8, 9, 10, 11, 12, 13).map(ordinal => declared(ordinal - 1))
+      val unowned = declared(1)
+      val fixture = implemented("candidate-explicit-family-stage", enabledSettings,
+        command = Some((scenario, operation, arguments) => {
+          if (operation == "startGoalPhase") {
+            _configure_primary_stage(scenario, family = true, logging = Some(_stage_logging(scenario)), compileBeforeTest = true)
+            _select_compile_and_test(scenario, selected)
+          }
+          _call(scenario, "GoalPhaseService", operation, arguments)
+        }), declaredPaths = declared, additionalEdits = selected.tail :+ unowned)
+      When("ordinary Advance captures the sparse selected source in the fresh Session")
+      val result = fixture.scenario.readGoalPhaseResult(_advance(fixture))
+      Then("each registered selected path reaches actual Git once in the bound workspace before ordinary validation")
+      result.sessionId shouldBe fixture.request.sessionId
+      result.work.get.kind shouldBe "ReviewStep"
+      val review = result.work.get.review.get
+      review.changedPaths.sorted shouldBe selected.sorted
+      review.checks.map(check => (check.identity, check.sbt.map(_.kind), check.exitCode)) shouldBe
+        Vector(("compile", Some("compile"), Some(0)), ("test", Some("test"), Some(0)))
+      val calls = _stage_arguments(fixture.scenario.root.resolve("fixture-git-stage-argv.tsv"))
+      calls.size shouldBe selected.size
+      calls.foreach { argv =>
+        Path.of(argv.head).toRealPath() shouldBe Path.of(fixture.scenario.host.target.root).toRealPath()
+        val selectedargv = argv.dropWhile(_ != "--literal-pathspecs")
+        selectedargv.take(4) shouldBe Vector("--literal-pathspecs", "add", "--all", "--")
+        selectedargv.size shouldBe 5
+      }
+      calls.flatMap(_.dropWhile(_ != "--").drop(1)).sorted shouldBe selected.sorted
+      new String(_index_entries(fixture).toArray, UTF_8) should not include (unowned)
+      val causes = _current(fixture).history.map(_.causation.value)
+      val stages = selected.indices.map(index => "ordered-candidate:stage-result-" + index).toVector
+      causes.filter(_.startsWith("ordered-candidate:stage-result-")) shouldBe stages
+      val check = causes.indexWhere(_.startsWith("ordered-validation:check-intent-"))
+      causes.indexOf(stages.last) should be < check
+      executions(fixture.scenario).size shouldBe 1
+    }
+
+    "retain a typed first-stage refusal and stage once under a new direction before ordinary validation" in {
+      Given("HC3-02-STAGE-PRELAUNCH-R1: a normal semantic Submit and a host missing the selected primary staging program")
+      val fixture = _implemented("candidate-first-stage-refusal")
+      val logging = _stage_logging(fixture.scenario)
+      val index = _index_entries(fixture)
+      val semantic = _current(fixture)
+      _configure_primary_stage(fixture.scenario, family = false, logging = Some(logging))
+      When("ordinary Advance encounters the missing program before launching Git staging")
+      _advance(fixture).exitCode should not be 0
+      val refusal = _current(fixture)
+      Then("the original intent retains an exact negative fact and the index and semantic records remain")
+      refusal.causation.value shouldBe P.cause
+      refusal.history.take(semantic.history.size) shouldBe semantic.history
+      _index_entries(fixture) shouldBe index
+      _stage_arguments(logging._2) shouldBe empty
+      executions(fixture.scenario) shouldBe empty
+
+      Given("the same runtime now has the granted repository family and a trusted independent fixture decision")
+      _configure_primary_stage(fixture.scenario, family = true, logging = Some(logging))
+      val described = _describe(fixture)
+      val description = described.business[V.GoalPhaseCandidateRecoveryDescriptionResult]
+      val target = take(R.targetC(description.target))
+      target.stagePrelaunch.get.rejectionRecordRevision shouldBe Some(refusal.revision.value.toString)
+      val intent = _raw_receipt_bytes(fixture, target.stagePrelaunch.get.intentIdentity)
+      intent.size shouldBe 1
+      val admission = _prepare(fixture, described, description, P.choice, "fixture-first-stage-resume")
+      _recover(fixture, admission).business[V.GoalPhaseCandidateRecoveryResult].accepted shouldBe true
+      When("a separate ordinary Advance consumes that direction")
+      val result = _advance(fixture)
+      Then("one new stage leads to ordinary Review with the original refusal, intent and Session preserved")
+      assertReview(fixture, result)
+      val progressed = _current(fixture)
+      progressed.history.take(refusal.history.size) shouldBe refusal.history
+      progressed.history.count(_.causation.value == "ordered-candidate:stage-result-0") shouldBe 1
+      _raw_receipt_bytes(fixture, target.stagePrelaunch.get.intentIdentity) shouldBe intent
+      val stages = _stage_arguments(logging._2)
+      stages.map(_.last) shouldBe Vector(sourcePath)
+      val checks = executions(fixture.scenario)
+      checks.size shouldBe 1
+
+      Given("the ordinary ReviewStep has been issued without a submitted review")
+      When("ordinary Advance runs again before independent Review")
+      val repeated = fixture.scenario.readGoalPhaseResult(_advance(fixture))
+      Then("it presents the same Session and review work without repeating staging or Test")
+      repeated.sessionId shouldBe fixture.request.sessionId
+      repeated.work.get.kind shouldBe "ReviewStep"
+      _current(fixture) shouldBe progressed
+      _stage_arguments(logging._2) shouldBe stages
+      executions(fixture.scenario) shouldBe checks
+    }
+
+    "wait after the new first stage runs without its result and never reapply the old direction" in {
+      Given("HC3-02-STAGE-PRELAUNCH-R1: a genuine original typed refusal with a separately authorized new stage")
+      val fixture = _implemented("candidate-new-stage-interruption")
+      val logging = _stage_logging(fixture.scenario)
+      val initial = _index_entries(fixture)
+      _configure_primary_stage(fixture.scenario, family = false, logging = Some(logging))
+      _advance(fixture).exitCode should not be 0
+      val refusal = _current(fixture)
+      refusal.causation.value shouldBe P.cause
+      _stage_arguments(logging._2) shouldBe empty
+      _index_entries(fixture) shouldBe initial
+      _configure_primary_stage(fixture.scenario, family = true, logging = Some(logging))
+      val described = _describe(fixture)
+      val description = described.business[V.GoalPhaseCandidateRecoveryDescriptionResult]
+      val original = take(R.targetC(description.target)).stagePrelaunch.get
+      original.rejectionRecordRevision shouldBe Some(refusal.revision.value.toString)
+      val oldbytes = _raw_receipt_bytes(fixture, original.intentIdentity)
+      oldbytes.size shouldBe 1
+      val admission = _prepare(fixture, described, description, P.choice, "fixture-new-stage-interruption")
+      _recover(fixture, admission).business[V.GoalPhaseCandidateRecoveryResult].accepted shouldBe true
+      val direction = _current(fixture)
+
+      When("ordinary Advance runs the authorized new Git stage and is interrupted before recording its result")
+      _interrupt(fixture, "goal-candidate-executed:" + sourcePath)
+      val interrupted = _current(fixture)
+      Then("both intents survive with one actual stage effect, no success receipt and no validation")
+      interrupted.history.take(direction.history.size) shouldBe direction.history
+      interrupted.causation.value shouldBe "ordered-candidate:stage-intent-0"
+      interrupted.history.count(_.causation.value == "ordered-candidate:stage-intent-0") shouldBe 2
+      interrupted.history.exists(_.causation.value == "ordered-candidate:stage-result-0") shouldBe false
+      val fresh = _receipt(fixture, direction.revision.value.toString, "stage-intent-0", C.codec)
+      fresh.reference.identity should not be original.intentIdentity
+      fresh.next shouldBe interrupted
+      val freshbytes = _raw_receipt_bytes(fixture, fresh.reference.identity)
+      freshbytes.size shouldBe 1
+      val stages = _stage_arguments(logging._2)
+      stages.map(_.last) shouldBe Vector(sourcePath)
+      val staged = _index_entries(fixture)
+      staged should not be initial
+      executions(fixture.scenario) shouldBe empty
+
+      Given("the effect of the new stage is still missing its native result")
+      When("ordinary Advance repeats and the same original recovery is submitted again")
+      (1 to 2).foreach { _ =>
+        val waiting = _advance(fixture).business[V.GoalPhaseAdvanceResult]
+        waiting.sessionId shouldBe fixture.request.sessionId
+        waiting.kind shouldBe "Wait"
+      }
+      _recover(fixture, admission).exitCode should not be 0
+      Then("the original and fresh receipts and actual Git effects remain exactly as observed")
+      _current(fixture) shouldBe interrupted
+      _raw_receipt_bytes(fixture, original.intentIdentity) shouldBe oldbytes
+      _raw_receipt_bytes(fixture, fresh.reference.identity) shouldBe freshbytes
+      _stage_arguments(logging._2) shouldBe stages
+      _index_entries(fixture) shouldBe staged
+      executions(fixture.scenario) shouldBe empty
+    }
+  }
+
+  "Native GoalPhase historical first-stage recovery from the pinned pre-fix launcher" should {
+    "continue the same Session from an independently observed original CNCF nonlaunch" in {
+      Given("HC3-02-STAGE-PRELAUNCH-R1: a fixture-owned Session and pinned command predating the new typed negative receipt")
+      val executable = Path.of(sys.props.getOrElse("smworkflow.spec.legacyInstalledCommand",
+        cancel("Select the pinned pre-fix launcher to qualify a genuine historical invocation")))
+      val fixture = _implemented("candidate-legacy-prelaunch")
+      val logging = _stage_logging(fixture.scenario)
+      val index = _index_entries(fixture)
+      val semantic = _current(fixture)
+      _configure_primary_stage(fixture.scenario, family = false, logging = Some(logging))
+      When("the pinned pre-fix command actually attempts primary stage admission without a matching program")
+      val refused = _legacy_first_stage(fixture, executable)
+      Then("the original invocation reports CNCF program unavailability before Git staging, leaving only its intent")
+      refused.exitCode should not be 0
+      val diagnostic = Files.readString(refused.invocation.stdout) + Files.readString(refused.invocation.stderr)
+      withClue(refused.boundedDiagnostic) {
+        diagnostic should include(P.policy)
+        diagnostic should include("unavailable")
+      }
+      val old = _current(fixture)
+      old.causation.value shouldBe "ordered-candidate:stage-intent-0"
+      old.history.take(semantic.history.size) shouldBe semantic.history
+      _stage_arguments(logging._2) shouldBe empty
+      _index_entries(fixture) shouldBe index
+      executions(fixture.scenario) shouldBe empty
+
+      Given("the same fixture has restored repository Git capability and authentic separate invocation evidence")
+      _configure_primary_stage(fixture.scenario, family = true, logging = Some(logging))
+      val described = _describe(fixture)
+      val description = described.business[V.GoalPhaseCandidateRecoveryDescriptionResult]
+      val retained = take(R.targetC(description.target)).stagePrelaunch.get
+      retained.rejectionRecordRevision shouldBe None
+      retained.historicalObservation shouldBe None
+      val invocation = ContextReference(refused.invocation.stderr.toUri.toASCIIString, "1")
+      val observation = P.HistoricalObservation(invocation, retained.intentIdentity, retained.intentRecordRevision,
+        retained.selection, "StageSelectedAll", P.policy, gitChildStarted = false, stagingEffects = false)
+      val admission = _prepare(fixture, described, description, P.choice, "fixture-legacy-first-stage",
+        historical = Some(observation))
+      val prior = _raw_receipt_bytes(fixture, retained.intentIdentity)
+      prior.size shouldBe 1
+      val bytes = fileBytes(fixture.source)
+      When("the approved selected bytes change before admission")
+      Files.writeString(fixture.source, "Unapproved fixture worktree contents\n")
+      _recover(fixture, admission).exitCode should not be 0
+      Then("the legacy frontier, original intent and no-launch outcome remain unresolved")
+      _current(fixture) shouldBe old
+      _raw_receipt_bytes(fixture, retained.intentIdentity) shouldBe prior
+      _stage_arguments(logging._2) shouldBe empty
+
+      Given("the exact observed selected bytes have been restored")
+      Files.write(fixture.source, bytes.toArray)
+      _recover(fixture, admission).business[V.GoalPhaseCandidateRecoveryResult].accepted shouldBe true
+      When("ordinary Advance consumes the historical direction")
+      val result = _advance(fixture)
+      Then("one new primary stage precedes ordinary validation while the old Session and intent survive")
+      assertReview(fixture, result)
+      _current(fixture).history.take(old.history.size) shouldBe old.history
+      _raw_receipt_bytes(fixture, retained.intentIdentity) shouldBe prior
+      _stage_arguments(logging._2).map(_.last) shouldBe Vector(sourcePath)
+      executions(fixture.scenario).size shouldBe 1
     }
   }
 

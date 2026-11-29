@@ -10,7 +10,7 @@ import RepositorySyncPurpose as P
 
 /** Resolves only the existing host's unique admitted candidate policy.
   * @since   Nov. 17, 2026
-  * @version Nov. 17, 2026
+  * @version Nov. 29, 2026
   */
 private[smworkflow] object RepositorySyncSessionWorkspace {
   def resolveC(store: N.Store, progress: P.Progress, policy: Option[V.Policy]): Consequence[P.SessionWorkspace] = for {
@@ -54,13 +54,24 @@ private[smworkflow] object RepositorySyncSessionWorkspace {
     // The merge owner already distinguishes declared document exemptions from
     // missing program coverage. Use that same rule before allocating a slot:
     // supplying the ordinary prerequisite can then resume PurposePrepared.
-    _ <- V.setupReason(selectedPolicy, inputs).fold(Consequence.unit)(N.invalid[Unit])
+    reason = if (progress.batchAdmission.nonEmpty && !document)
+      selectedPolicy.setupRequired.orElse(Option.when(selectedPolicy.impact.isEmpty)("Ordinary project coverage is unavailable"))
+      else V.setupReason(selectedPolicy, inputs)
+    _ <- reason.fold(Consequence.unit)(N.invalid[Unit])
     assessment <- selectedPolicy.assessment.map(Consequence.success)
       .getOrElse(N.invalid("Ordinary repository assessment policy is unavailable"))
     action = GoalPhaseStepAssessment.Policy("repository-sync-purpose", if (document) "documentation" else "code",
       assessment.detailedReview, if (assessment.scalaLint == "required") "required" else "off", "off", Vector.empty)
     _ <- GoalPhaseStepAssessment.validatePurposePolicyC(action)
-    slot = P.Slot(alias, selectedPolicy.checks, action)
+    checks = selectedPolicy.checks
+    compile = if (progress.batchAdmission.nonEmpty && !document && !checks.exists(_.kind == WorkflowSbtValidation.Kind.Compile))
+      plan.hcursor.get[Vector[io.circe.Json]]("sbtPrograms").toOption.toVector.flatten.filter(row =>
+        row.hcursor.get[String]("target").contains(alias) && row.hcursor.get[String]("operation").contains("compile")) match {
+        case Vector(_) => Vector(V.Check("purpose-compile", 1, WorkflowSbtValidation.Kind.Compile, Some(alias)))
+        case _ => Vector.empty
+      }
+      else Vector.empty
+    slot = P.Slot(alias, checks ++ compile, action)
     result = P.SessionWorkspace(component, source, parent, alias, store.identity,
       RepositorySyncPurposeRuntime.allocationIdentity(progress), slot)
     _ <- SessionCandidateWorkspaceReference.fromRecordC(record(result))

@@ -135,11 +135,11 @@ invalid intermediate states, keep the inseparable changes together and record wh
 
 Reuse attributable Task/Step/Finding/Journal reasons and prior acceptance first;
 known coherent purposes need no fresh AI classification. For each group, reuse the
-ordinary Step-equivalent validation and conditional review contract, and commit in
-dependency order with a purpose-bearing message. Reuse applicable successful checks;
-add no blanket FULL or review just for grouping or crossing into synchronization.
-For that repository, complete admitted purpose commits before merge/fast-forward/
-push; read-only target resolution and fetch may occur earlier. A commit or check
+structural checks, compilation for code and conditional review. Commit in dependency
+order with a purpose-bearing message, then run one `ADMISSION` Test for the combined
+code changes on the clean checkout. Reuse applicable compile evidence. Complete
+the batch before merge, fast-forward or push. Read-only target resolution and
+fetch may occur earlier. A commit or check
 failure retains earlier successful commits and unfinished groups. A later sync
 failure reports local preparation success separately; resume without recommitting.
 If excluded work prevents normal integration, preserve it and return that specific
