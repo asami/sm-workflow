@@ -241,6 +241,32 @@ stage proven to have stopped before launch uses the existing native
 They bind the proven refusal and current scoped repository observations to one
 new ordinary candidate attempt in the same Session.
 
+### Completed primary staging before dependency capture
+
+If that authorized attempt completes every primary stage and stops before any
+dependency or candidate intent, common reconstruction may retain the already
+staged primary index with the same Plan. It reads the actual staging direction,
+inspection and ordered intent/result pairs. The selected files must still
+match the bytes authorized for staging, with no unstaged changes in that
+selection. A missing result, later intent, different parent, replaced staged
+content or changes outside the staged path selection refuse this route.
+Compare the two inventories by unique literal path. Git may reorder its
+status entries after staging. The recorded staging order remains intact.
+The frontier uses reconstruction schema
+`sm-workflow.goal-phase-development-reconstruction.v3` and retains the selected
+paths and current primary observation. Older records retain their encodings.
+
+Select the current committed dependency through the existing canonical source
+description and adoption operations. The normal binding, dependency ancestry,
+approvals, committed source, publication provenance and independent source
+selection apply. Reusing completed primary staging does not qualify an artifact
+or change which checks are required. A separate ordinary Advance uses the
+retained primary index, captures the chosen committed dependency, then enters
+normal validation. It records no new primary stages and does not reissue the
+accepted implementation. The original failure, history, completed Steps and
+repair accounting remain. Drift or an unresolved effect after the new selection
+pauses instead of re-executing it.
+
 ## Retained dependency source authority
 
 Original source dependency Direction, consumption, approvals, native lineage,

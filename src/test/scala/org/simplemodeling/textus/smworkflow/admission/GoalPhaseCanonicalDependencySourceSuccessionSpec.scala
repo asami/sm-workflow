@@ -556,6 +556,79 @@ final class GoalPhaseCanonicalDependencySourceSuccessionSpec extends AnyWordSpec
     (selected, frontier, target)
   }
   "Reconstructed inspection source selection" should {
+    "match authorized primary paths when staging changes Git status order" in {
+      Given("a tracked source followed by a newly added document in the original Git status")
+      import GoalPhaseCandidateObservationContinuation.Dirty
+      import GoalPhaseStagePrelaunchRecovery as Staging
+      val source = "src/fixture.scala"
+      val document = "docs/fixture.md"
+      val authorized = Vector(Staging.WorktreeFile(source, Some("c291cmNl")),
+        Staging.WorktreeFile(document, Some("ZG9jdW1lbnQ=")))
+
+      When("the staged Git status lists the added document before the modified source")
+      val added = Dirty("A", " ", document, None)
+      val modified = Dirty("M", " ", source, None)
+      val observed = Vector(added, modified)
+
+      Then("both literal paths match without changing the recorded input order")
+      Staging.completedPathsMatch(observed, authorized) shouldBe true
+      Staging.completedPathsMatch(Vector(added, added), authorized) shouldBe false
+      Staging.completedPathsMatch(observed.take(1), authorized) shouldBe false
+      Staging.completedPathsMatch(Vector(added.copy(path = "docs/unowned.md"), modified), authorized) shouldBe false
+      Staging.completedPathsMatch(Vector(added.copy(index = "R", renamedFrom = Some("docs/old.md")), modified),
+        authorized) shouldBe false
+    }
+
+    "keep one fully staged primary index eligible for committed dependency selection" in {
+      Given("completed primary staging, a retained accepted result and a declared committed dependency successor")
+      import GoalPhaseDevelopmentReconstruction as X
+      import GoalPhaseCandidateObservationContinuation.Dirty
+      val (current, frontier, target) = _inspection_fixture
+      val path = current.plan.steps(current.cursor).ownedPaths.head
+      val observed = frontier.reconstruction.observation.copy(indexTree = "c" * 40,
+        dirty = Vector(Dirty("M", " ", path, None)))
+      val payload = frontier.reconstruction.copy(observation = observed, stagedPrimary = Some(X.StagedPrimary(Vector(path))))
+      val staged = frontier.copy(reconstruction = payload)
+      val selected = target.copy(canonicalOrigin = target.canonicalOrigin.map(_.copy(inspectionFrontier = Some(staged))))
+
+      When("the source revision target carries the recorded index rather than the old clean checkpoint")
+      val next = take(current.adoptCanonicalDependencySourceC(F.direction.directive))
+      val wire = X.codec.encode(payload)
+
+      Then("the staged index remains a candidate input and the existing authority, prefix and accounting are retained")
+      C.inspectionFrontierValid(staged) shouldBe true
+      R.targetValid(selected) shouldBe true
+      take(R.targetC(GoalPhaseNativeMetadata.record(selected.asJson))) shouldBe selected
+      X.codec.decode(wire) shouldBe Right(payload)
+      wire.hcursor.get[String]("schemaVersion") shouldBe Right(X.stagedSchema)
+      next.stage shouldBe O.Stage.InspectCandidate
+      next.completed shouldBe current.completed
+      next.candidate shouldBe None
+      GoalPhaseRepairProgress.snapshot(next) shouldBe GoalPhaseRepairProgress.snapshot(current)
+    }
+
+    "refuse unfinished or crossed primary staging even with a valid committed dependency proposal" in {
+      Given("a dependency successor and the current selected primary Step")
+      import GoalPhaseDevelopmentReconstruction as X
+      import GoalPhaseCandidateObservationContinuation.Dirty
+      val (current, frontier, _) = _inspection_fixture
+      val path = current.plan.steps(current.cursor).ownedPaths.head
+      val payload = frontier.reconstruction
+      val observed = payload.observation.copy(indexTree = "c" * 40,
+        dirty = Vector(Dirty("M", " ", path, None)))
+      val staged = payload.copy(observation = observed, stagedPrimary = Some(X.StagedPrimary(Vector(path))))
+
+      When("the proposed checkpoint carries partial staging, crossed paths, or uncertainty about a later effect")
+      val crossed = Vector(
+        staged.copy(observation = observed.copy(dirty = Vector(Dirty("M", "M", path, None)))),
+        staged.copy(observation = observed.copy(dirty = Vector(Dirty("M", " ", "external.scala", None)))),
+        staged.copy(observation = observed.copy(indexTree = observed.tree)),
+        staged.copy(assessment = staged.assessment.copy(uncertainEffects = Vector("A dependent effect may have started"))))
+
+      Then("no incompatible observation supplies a reconstruction frontier")
+      crossed.foreach(value => C.inspectionFrontierValid(frontier.copy(reconstruction = value)) shouldBe false)
+    }
+
     "preserve accepted Repair and prefix while selecting one source generation before candidate capture" in {
       Given("an accepted current Repair and clean nonacceptance checkpoint selected by native reconstruction")
       val (current, frontier, target) = _inspection_fixture

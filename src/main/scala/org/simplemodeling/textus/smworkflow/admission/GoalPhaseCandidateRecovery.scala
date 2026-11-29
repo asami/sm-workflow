@@ -506,6 +506,36 @@ private[smworkflow] object GoalPhaseCandidateRecovery {
       else _invalid("saved inspection, full controller, history or staging prefix is crossed or incomplete")
   } yield target
 
+  private[admission] def completedStageSuccessorC(session: F.Session, core: ActionCall.Core,
+    frontier: InstanceRecord, target: RecoveryTarget): Consequence[C.Payload] = for {
+    _ <- if (validTarget(target) && target.stagePrelaunch.exists(P.authorized) &&
+        target.inspection.selectedPaths.nonEmpty && target.inspection.dependencyAdmission.nonEmpty &&
+        target.inspection.dependencySourceDirection.isEmpty && frontier.identity.value == target.sessionId)
+      Consequence.unit else _invalid("completed staging requires its admitted primary recovery and standing dependency")
+    direction <- GoalPhaseNativeHistory.prefixC(frontier, InstanceRevision(target.frontierRevision.toLong + 1))
+    _ <- if (direction.causation.value == "ordered-candidate-recovery:" + target.sourceRevision) Consequence.unit
+      else _invalid("staging direction is absent from the actual history")
+    adapter <- session.storage.bindMechanicalC(F.advanceOperation, C.codec)
+    inspection <- _load_c(adapter, core, direction, "inspection")
+    record <- adjacentC(frontier, direction, inspection._1, "ordered-candidate:inspection")
+    payload = target.inspection.copy(sourceRevision = direction.revision.value.toString)
+    _ <- if (inspection._2 == payload) Consequence.unit else _invalid("successor inspection differs from the authorized staging")
+    last <- payload.selectedPaths.zipWithIndex.foldLeft(Consequence.success(record -> payload)) {
+      case (prior, (path, index)) => for {
+        previous <- prior
+        intent <- _load_c(adapter, core, direction, "stage-intent-" + index)
+        prepared <- adjacentC(frontier, previous._1, intent._1, "ordered-candidate:stage-intent-" + index)
+        result <- _load_c(adapter, core, direction, "stage-result-" + index)
+        staged <- adjacentC(frontier, prepared, result._1, "ordered-candidate:stage-result-" + index)
+        expected = previous._2.copy(stagedPaths = previous._2.stagedPaths :+ path)
+        _ <- if (intent._2 == previous._2 && result._2 == expected) Consequence.unit
+          else _invalid("staging intent or result differs from the admitted path")
+      } yield (staged, expected)
+    }
+    _ <- if (last._1 == frontier) Consequence.unit
+      else _invalid("staging is not the last completed action; a later effect cannot be replayed")
+  } yield last._2
+
   def dependencyPrefixC(session: F.Session, core: ActionCall.Core, source: InstanceRecord,
     previous: InstanceRecord): Consequence[(InstanceRecord, Vector[DependencyFact])] = for {
     adapter <- session.storage.bindMechanicalC(F.advanceOperation, C.codec)

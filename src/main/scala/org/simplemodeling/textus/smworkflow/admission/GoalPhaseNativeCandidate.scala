@@ -429,12 +429,16 @@ private[smworkflow] object GoalPhaseNativeCandidate {
       dependencySourceScope = dependencySourceScope, primaryRepair = primaryRepair,
       reconstructionPrefixReuse = reconstructionPrefixReuse, repairWindow = repairWindow)
     complete <- store.loadC("candidate")
+    reconstructed = _reconstructed_staging(store.dependencySourceDirection, store.from)
     selected <- complete match {
       case Some(value) => store.completedC(value)
       case None if candidateObservation.exists(_.stagePrelaunch.nonEmpty) =>
         _recover_primary_stage_c(store, candidateObservation.get)
       case None if wholePhaseCandidateRecovery.nonEmpty => _recover_whole_observation_c(store, wholePhaseCandidateRecovery.get)
       case None if store.initialSourceOrigin.nonEmpty => _initial_source_candidate_c(store)
+      case None if reconstructed.nonEmpty =>
+        reconstructed.map(_reconstructed_staged_candidate_c(store, _))
+          .getOrElse(F.invalid("reconstructed staging is missing"))
       case None => candidateObservation match {
         case Some(target) => _recover_observation_c(store, target, candidateObservationContinuation)
         case None => _inspect_c(store)
@@ -453,6 +457,48 @@ private[smworkflow] object GoalPhaseNativeCandidate {
       else selected.payload.hygiene.map(h => "Commit hygiene mode=" + h.mode + ": " + h.diagnostic).getOrElse(
         "A native candidate effect has no recorded completed candidate. Its uncertainty is retained; no automatic replay is granted."))
   } yield wire
+
+  private def _reconstructed_staging(direction: Option[GoalPhaseDependencySourceRevision.Direction],
+    from: InstanceRecord): Option[GoalPhaseDevelopmentReconstruction.Payload] =
+    direction.filter(value => value.target.generation < Long.MaxValue &&
+      value.target.sourceRevision.toLongOption.contains(from.revision.value - 1))
+      .flatMap(_.target.canonicalOrigin.flatMap(_.inspectionFrontier))
+      .map(_.reconstruction).filter(_.stagedPrimary.nonEmpty)
+
+  private def _reconstructed_staged_candidate_c(store: Store,
+    reconstruction: GoalPhaseDevelopmentReconstruction.Payload): Consequence[Saved] = for {
+    direction <- store.dependencySourceDirection.map(Consequence.success)
+      .getOrElse(F.invalid("completed staging requires the current canonical dependency Direction"))
+    primary <- reconstruction.stagedPrimary.map(Consequence.success)
+      .getOrElse(F.invalid("completed staging reconstruction is absent"))
+    _ <- if (!store.whole && store.dependencyAdmission.isEmpty && store.primaryRepair.isEmpty &&
+        direction.target.proposal.mode == "committed" && store.controller.generation == direction.target.generation + 1 &&
+        store.controller.plan == direction.target.plan && store.d.candidatePaths == reconstruction.candidatePaths &&
+        primary.paths.forall(store.ownedPaths.contains)) Consequence.unit
+      else F.invalid("current staged candidate crosses the selected Plan, paths or committed dependency")
+    existing <- store.loadC("reconstructed-primary-staging")
+    _ <- if (existing.isEmpty) Consequence.unit
+      else F.invalid("reconstructed candidate has retained progress without a complete observation")
+    observed <- GoalPhaseDevelopmentReconstruction.observeC(store.d, store.core)
+    _ <- if (observed == reconstruction.observation) Consequence.unit
+      else F.invalid("primary source changed after completed staging reconstruction")
+    actual <- store.inspectC
+    continuation <- B.continuationC(store.core, store.base, actual)
+    parent <- B.parentC(store.base, continuation)
+    _ <- if (parent == O.Snapshot(observed.head, observed.tree)) Consequence.unit
+      else F.invalid("reconstructed primary candidate changed its observed parent")
+    _ <- GoalPhaseDependencySourceRevision.beforeInspectionC(store.core, direction,
+      store.controller.generation, store.dependencySourceScope)
+    previous = Payload(store.from.revision.value.toString, store.scopeIdentity,
+      primary.paths, primary.paths, None, Vector.empty, None, continuation,
+      dependencySourceDirection = Some(direction), dependencySourceScope = store.dependencySourceScope)
+    linked <- store.saveC("reconstructed-primary-staging", store.from, previous)
+    captured <- GoalPhaseDependencySourceRevision.captureC(store.core, store.controller, linked,
+      store.loadC, store.saveC, store.acknowledgeC, store.dependencyChain)
+    result <- _observe_c(store, captured, parent, Some(observed.indexTree), Some(
+      GoalPhaseCandidateObservationContinuation.RepositorySnapshot(observed.root, observed.branch,
+        observed.head, observed.tree, observed.dirty, observed.indexTree)))
+  } yield result
 
   /** An exact new Human target selects the current index. This records a
     * provenance relation, not new successes for old normalization/staging. */
@@ -1105,7 +1151,7 @@ private[smworkflow] object GoalPhaseNativeCandidate {
       if (value.record.currentProgression.contains(ProgressionReference("phase." + validationStage)) &&
           value.payload.candidate.exists(snapshot => B.parentC(base, value.payload.continuation).toOption.exists(_.head == snapshot.head)) && value.payload.diff.nonEmpty &&
           value.payload.stagedPaths == value.payload.selectedPaths && pathsOwned(value.payload.changedPaths))
-        _retained_initial_effects_c(value).flatMap(_ =>
+        _retained_reconstructed_staging_c(value).flatMap(_ => _retained_initial_effects_c(value)).flatMap(_ =>
         (if (value.payload.primaryPublicationRepair.nonEmpty) reusedCaptureC(value.payload).flatMap { _ =>
           if (primaryRepair.exists(saved => GoalPhasePrerequisitePrimaryRepair.currentSourceSuccessorValid(
               saved.fact.failure.candidate, value.payload, Some(controller.generation))))
@@ -1116,6 +1162,22 @@ private[smworkflow] object GoalPhaseNativeCandidate {
             GoalPhaseDependencySourceRevision.retainedCaptureC(value, loadC))).flatMap(_ =>
           observedStateC(controller, value.payload, documentPolicy, recordingPaths)).map(_ => value))
       else F.invalid("retained candidate is not its actual native Validation successor")
+    private def _retained_reconstructed_staging_c(value: Saved): Consequence[Unit] =
+      _reconstructed_staging(value.payload.dependencySourceDirection, from).fold(Consequence.unit) { reconstruction => for {
+        linked <- loadC("reconstructed-primary-staging").flatMap(_.map(Consequence.success)
+          .getOrElse(F.invalid("reconstructed candidate lost its completed staging relation")))
+        first <- loadC("dependency-source-inspection").flatMap(_.map(Consequence.success)
+          .getOrElse(F.invalid("reconstructed candidate lost its dependency inspection")))
+        observed = reconstruction.observation
+        _ <- if (linked.record.revision == from.revision.next && linked.record.history.dropRight(1) == from.history &&
+            linked.record.causation.value == "ordered-candidate:reconstructed-primary-staging" &&
+            first.record.revision == linked.record.revision.next && first.record.history.dropRight(1) == linked.record.history &&
+            first.payload.copy(dependencySourceGuard = None) == linked.payload &&
+            reconstruction.stagedPrimary.exists(_.paths == value.payload.selectedPaths) &&
+            linked.payload.selectedPaths == value.payload.selectedPaths && linked.payload.stagedPaths == value.payload.stagedPaths &&
+            value.payload.candidate.contains(O.Snapshot(observed.head, observed.indexTree))) Consequence.unit
+          else F.invalid("reconstructed staging relation crosses the retained primary index or native history")
+      } yield () }
     private def _retained_initial_effects_c(value: Saved): Consequence[Unit] = value.payload.initialSourceEffects match {
       case None => Consequence.unit
       case Some(reference) => for {

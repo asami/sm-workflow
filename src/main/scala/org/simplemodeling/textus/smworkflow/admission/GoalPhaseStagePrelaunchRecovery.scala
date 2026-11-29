@@ -169,6 +169,28 @@ private[smworkflow] object GoalPhaseStagePrelaunchRecovery {
       else _invalid("First primary stage repository or index changed during observation")
   } yield (snapshot, files)
 
+  /** Before a new source selection, the staged primary still corresponds to
+    * the original independently authorized inputs. The old receipt is read
+    * as evidence and no stage or worktree write is performed. */
+  private[admission] def verifyCompletedSourceC(core: ActionCall.Core, target: Target,
+    observed: GoalPhaseDevelopmentReconstruction.Observation): Consequence[Unit] = for {
+    _ <- if (completedPathsMatch(observed.dirty, target.files)) Consequence.unit
+      else _invalid("staged primary path inventory differs from the authorized inputs")
+    workspace <- WorkspaceId.parseC(RepositorySyncDirectoryList.workspace(core, "sm-workflow-repository"))
+    _ <- target.files.foldLeft(Consequence.unit) { (prior, expected) => prior.flatMap { _ => for {
+      path <- WorkspaceFilePath.parseC(expected.path)
+      read <- WorkflowFileExecution.readBytesC(core, FileTarget(workspace), path, FileRepresentation.Identity)
+      _ <- if (read.bytes.map(value => java.util.Base64.getEncoder.encodeToString(value.toArray)) == expected.bytes)
+        Consequence.unit else _invalid("staged primary input changed after the authorized staging")
+    } yield () }}
+  } yield ()
+
+  private[admission] def completedPathsMatch(observed: Vector[Snapshot.Dirty], authorized: Vector[WorktreeFile]): Boolean = {
+    val paths = observed.map(_.path).toSet
+    observed.size == authorized.size && paths.size == observed.size &&
+      observed.forall(_.renamedFrom.isEmpty) && paths == authorized.map(_.path).toSet
+  }
+
   private def _selected_snapshot(root: String, value: G.Observed, index: String,
     selected: Vector[String]): Snapshot.RepositorySnapshot =
     Snapshot.snapshot(root, value.copy(dirty = value.dirty.filter(B.touches(_, selected))), index)
