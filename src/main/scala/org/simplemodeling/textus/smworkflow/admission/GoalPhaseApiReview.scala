@@ -315,13 +315,18 @@ private[smworkflow] object GoalPhaseApiReview {
   private def _safe_provenance(value: String): Boolean =
     Option(value).exists(_.matches("[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}") && !value.toLowerCase.contains("sk-"))
 
+  private def _matches_daily_model_group(model: String, group: String): Boolean =
+    group match {
+      case "openai-daily-group-1" => "gpt-5.6-sol".equals(model) || "gpt-6-astra".equals(model)
+      case "openai-daily-group-2" => "gpt-5.6-terra".equals(model)
+      case _ => false
+    }
+
   private def _allowance_facts(values: Map[String, String], selectedModel: Option[String]): Vector[(String, Json)] = {
     val groupAttributable = for {
       observed <- values.get("ai.execution.model") if values.get("ai.execution.provider").contains("openai")
       selected <- selectedModel if selected == observed
-      group <- values.get("ai.usage.model_group") if
-        (selected == "gpt-5.6-sol" && group == "openai-daily-group-1") ||
-        (selected == "gpt-5.6-terra" && group == "openai-daily-group-2")
+      group <- values.get("ai.usage.model_group") if _matches_daily_model_group(selected, group)
     } yield group
     val ordinary = _allowance_keys.flatMap { key =>
       values.get(key).filter { value =>
@@ -343,7 +348,7 @@ private[smworkflow] object GoalPhaseApiReview {
               provider <- cursor.get[String]("provider").toOption if provider == "openai"
               model <- cursor.get[String]("model").toOption
               group <- cursor.get[String]("modelGroup").toOption
-              if (model == "gpt-5.6-sol" && group == "openai-daily-group-1") || (model == "gpt-5.6-terra" && group == "openai-daily-group-2")
+              if _matches_daily_model_group(model, group)
               allocation <- cursor.get[String]("allocationProvenance").toOption if _safe_provenance(allocation)
               external <- cursor.get[String]("externalUsageProvenance").toOption if _safe_provenance(external)
               tokens <- cursor.get[Long]("externalUsageTokens").toOption if tokens >= 0

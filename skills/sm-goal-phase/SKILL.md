@@ -758,8 +758,20 @@ work, candidate, diff, checks and complete supplied files. To assemble the
 files offline, use `assemble_review_package` with the admitted repository,
 included paths, exclusions with reasons and the completeness judgment. It reads
 the issued candidate tree, which can differ from both HEAD and the live
-checkout. Retain the original Request and local provenance. Use the ordinary
-capable reviewer when the package is declined or completeness is unconfirmed.
+checkout. Retain the original Request and local provenance.
+
+When the selected adapter supports `source_ranges`, prefer compact context
+when sufficient. Use `paths` for necessary whole files and ranges with `path`,
+`first_line` and `last_line` for inclusive 1-based excerpts. Keep the whole
+issued diff and the issued acceptance and check evidence. Include the source,
+tests, contracts and any generated context needed to judge the issued review,
+including behavior beyond the changed hunks. If a whole-file attempt declines
+solely for size (`files-too-large` or `package-too-large`), retain the refusal
+and try compact assembly before dispatch when the candidate and sufficient
+context can be established. With a whole-file-only adapter, use its ordinary
+whole-file preparation. Use the ordinary capable reviewer if the final assembly
+is declined or completeness is unconfirmed, and retain the actual outcome and
+reason. For an already dispatched review, continue from its retained outcome.
 
 A READY package can be passed as `supplied_review` to ordinary dispatch.
 Offline assembly returns it as `suppliedReview`. For
