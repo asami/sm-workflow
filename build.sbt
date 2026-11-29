@@ -596,7 +596,12 @@ lazy val root: Project = project
           val runs = selected.map { suite =>
             val execution = Def.valueStrict(LabelledTests.execute(Seq(suite), frameworks, loader, config, log,
               properties = Seq("-C", "org.simplemodeling.textus.smworkflow.testing.AdmissionSuccessReporter"), fork = forkTests))
-            Def.task { resultLogger.run(log, execution.value, "Test / testAdmission") }
+            Def.task {
+              val result = execution.value
+              // Identify equal-count summaries as results from distinct suites.
+              log.info(s"${suite.definition.name}:")
+              resultLogger.run(log, result, "Test / testAdmission")
+            }
           }
           val done = Def.task { log.info("CNCF-ADMISSION-V1 completed") }
           val run = Def.sequential(runs :+ done)
