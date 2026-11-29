@@ -19,7 +19,7 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Actual selected facts, not policy metadata or re-encoded body certificates.
   * @since   Oct.  8, 2026
   *  version Oct. 24, 2026
-  * @version Nov. 26, 2026
+  * @version Nov. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -48,6 +48,33 @@ final class RepositorySyncNativeValidationApplicabilitySpec extends AnyWordSpec 
       Some(take(GitObjectId.parseC(after * 40))), "M", take(GitPath.parseC(path)))
   private def _source_inputs(paths: Vector[String]) = RepositorySyncDocumentInputs.Assessment(paths, paths,
     Vector.empty, Vector.empty, "Known source inputs")
+
+  "Validation before synchronizing newly committed Purposes" should {
+    "compile each Purpose and carry one Admission Test forward to the committed batch" in {
+      Given("two code Purposes with a broad Test, a focused TestOnly and required lint in their declared checks")
+      val compile = V.Check("compile", 1, WorkflowSbtValidation.Kind.Compile)
+      val test = V.Check("test", 2, WorkflowSbtValidation.Kind.Test)
+      val focused = V.Check("focused", 3, WorkflowSbtValidation.Kind.TestOnly)
+      val lint = V.Check("lint", 4, WorkflowSbtValidation.Kind.FixCheck)
+      val checks = Vector(compile, test, focused, lint)
+      val action = GoalPhaseStepAssessment.Policy("purpose", "code", "conditional", "required", "off", Vector.empty)
+      val slot = RepositorySyncPurpose.Slot("candidate", checks, action)
+      val selected = RepositorySyncProgramImpact.Selection("FULL", "Broad declared checks", checks, Vector.empty)
+      When("both Purposes select their local checks and the runtime moves from the final installed commit to synchronization")
+      val (first, batch) = take(RepositorySyncPurposeRuntime.batchChecksC(selected, slot, checks,
+        RepositorySyncPurpose.BatchAdmission()))
+      val (second, continued) = take(RepositorySyncPurposeRuntime.batchChecksC(selected, slot, checks, batch))
+      val lifecycle = domain.statemachine.RepositorySyncBoundaryLifecycle
+      Then("both candidates compile with their lint, and the one shared typed Test uses Admission after installation")
+      first.checks shouldBe Vector(compile, lint)
+      second.checks shouldBe first.checks
+      batch.check.map(_.effectiveTestScope) shouldBe Some(SbtTestScope.Admission)
+      continued shouldBe batch
+      lifecycle.permits("PurposeInstalled", "purpose-progress", "PurposeAdmissionChecking") shouldBe true
+      lifecycle.permits("PurposeAdmissionChecking", "purpose-progress", "FetchAdmitted") shouldBe false
+      lifecycle.permits("PurposeAdmissionChecked", "purpose-progress", "FetchAdmitted") shouldBe true
+    }
+  }
 
   "Shared native merge scope" should {
     "select Admission for separate files carried from either parent in either merge stage" in {

@@ -116,12 +116,19 @@ text reviews. Missing relevant information must remain visible.
    grouping rule. One purpose may span files; one file may contain several
    purposes. If splitting produces invalid intermediate states, propose a
    coherent combined unit with its reason.
-3. Reuse the existing Step-equivalent acceptance/commit route for each unit:
-   applicable compile/focused checks and conditional review, with 6.8 hygiene and
-   recovery. Preserve applicable successful evidence instead of retesting it.
-4. Commit units in dependency order with purpose-bearing messages, then join
-   the same clean synchronization route. No second blanket validation/review is
-   added merely because the work crosses the dirty-to-clean boundary.
+3. Compile each code Purpose before its commit. Keep the applicable structural,
+   lint and conditional review requirements and reuse applicable compile results.
+   Declared non-consumed documents need their structural checks only.
+4. After committing the selected Purposes in dependency order, run one typed
+   `ADMISSION` Test on the resulting clean checkout if the batch contained code
+   Purposes. A valid empty admission selection completes this check. Failure or
+   an unknown result keeps the local commits and stops before integration or
+   push. A successful batch joins the existing clean synchronization route,
+   where validation of an actual merge follows the merge rules above.
+
+New Sessions using automatic candidate workspaces select this batch policy.
+Retained Sessions and explicitly configured fixed Purpose slots keep their
+selected validation contract.
 
 The user sync request covers intended work in its declared scope; unknown intent
 or another task's ongoing edits require classification and, if unresolved, a

@@ -30,7 +30,7 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Real local candidates use host V7 admission or V8 initialization and native UoW effects.
   * These isolated fixtures do not qualify an installed consumer configuration.
   * @since   Nov. 12, 2026
-  * @version Nov. 19, 2026
+  * @version Nov. 29, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
@@ -42,6 +42,7 @@ final class RepositorySyncSessionCandidateWorkspaceSpec extends AnyWordSpec with
   private val _product = C.Check("ordinary-product", 2, WorkflowSbtValidation.Kind.TestOnly)
   private val _checks = Vector(_compile, _product)
   private val _suite = "candidatefixture.ProductCheckSpec"
+  private val _batch_suite = "org.simplemodeling.textus.smworkflow.fixture.BatchAdmissionSpec"
   private val _inputs = Vector("value.txt", "src", "build.sbt", "project")
   private val _coverage = RepositorySyncProgramImpact.Policy(_checks.map(check =>
     RepositorySyncProgramImpact.Coverage(check, Vector("value.txt"), _inputs,
@@ -70,7 +71,7 @@ final class RepositorySyncSessionCandidateWorkspaceSpec extends AnyWordSpec with
       .map(row => row.mapObject(fields => fields.add("target", _alias.asJson)
         .add("identity", ("candidate-" + fields("operation").get.asString.get).asJson)
         .add("capability", ("candidate-" + fields("operation").get.asString.get).asJson)))
-    val ordinary = Set("DeclarationRead", "ValidationReconstruction")(scenario)
+    val ordinary = Set("DeclarationRead", "ValidationReconstruction", "BatchAdmission")(scenario)
     val sourceprograms = Vector(
       TypedSbtHostPlanFixture.plan(root, TypedSbtHostPlanFixture.normalExecutable, Vector(1), operation = SbtOperation.Compile),
       TypedSbtHostPlanFixture.plan(root, TypedSbtHostPlanFixture.normalExecutable, Vector(2),
@@ -161,10 +162,39 @@ final class RepositorySyncSessionCandidateWorkspaceSpec extends AnyWordSpec with
       |""".stripMargin)
     Files.writeString(repository.resolve("value.txt"), "incorrect\n")
     Files.writeString(repository.resolve("docs/purpose.md"), "original document\n")
+    if (scenario == "BatchAdmission") {
+      TypedSbtHostPlanFixture.buildMetadata(root, classOf[RepositorySyncSessionCandidateWorkspaceSpec])
+      val build = repository.resolve("build.sbt")
+      Files.writeString(build, Files.readString(build).replace(classOf[RepositorySyncSessionCandidateWorkspaceSpec].getName, _batch_suite))
+      Files.writeString(repository.resolve("src/test/scala/ProductCheck.scala"), """package org.simplemodeling.textus.smworkflow.fixture
+        |
+        |import candidatefixture.Value
+        |final class BatchAdmissionDeclaration
+        |    extends org.simplemodeling.textus.smworkflow.testing.AdmissionTestDeclaration
+        |
+        |@org.goldenport.cncf.validation.annotation.ValidationSpecification(declaration = classOf[BatchAdmissionDeclaration])
+        |final class BatchAdmissionSpec extends org.scalatest.wordspec.AnyWordSpec
+        |    with org.scalatest.matchers.should.Matchers with org.scalatest.GivenWhenThen {
+        |  "the committed repository" should {
+        |    "contain both accepted Purpose changes" in {
+        |      Given("the final repository and its compiled source")
+        |      val root = java.nio.file.Path.of("")
+        |      When("ADMISSION reads both local changes together")
+        |      val value = java.nio.file.Files.readString(root.resolve("value.txt"))
+        |      Then("the runtime value agrees with the change in compiled code")
+        |      value shouldBe Value.expected
+        |      Value.expected shouldBe "batch value\n"
+        |    }
+        |  }
+        |}
+        |""".stripMargin)
+      TypedSbtHostPlanFixture.appendAdmissionTask(repository)
+    }
   }
   override protected def _setup_commands_(root: Path, scenario: String): Vector[Vector[String]] = {
     val paths = Vector("docs/purpose.md", "src/main/scala/candidatefixture/Value.scala") ++
-      Option.when(scenario == "DeclarationRead")("project.yaml")
+      Option.when(scenario == "DeclarationRead")("project.yaml") ++
+      Option.when(scenario == "BatchAdmission")("project/LabelledTests.scala")
     super._setup_commands_(root, "Equal").patch(2, Vector(Vector("-C", root.resolve("repository").toString,
       "add", "--") ++ paths), 0)
   }
@@ -202,6 +232,73 @@ final class RepositorySyncSessionCandidateWorkspaceSpec extends AnyWordSpec with
   }
 
   "Session-owned Purpose candidate workspace" should {
+    "test the committed Purpose batch once before native synchronization" in {
+      Given("two code Purposes and real managed Compile and Test programs for a clean automatic batch")
+      val root = _root("batch-admission")
+      val repository = root.resolve("repository")
+      val source = "src/main/scala/candidatefixture/Value.scala"
+      val code = "package candidatefixture\nobject Value { val expected = \"batch value\\n\" }\n"
+      val value = "batch value\n"
+      val test = _product.copy(kind = WorkflowSbtValidation.Kind.Test)
+      val policy = RepositorySyncProgramImpact.Policy(Vector(_compile, test).map(check =>
+        RepositorySyncProgramImpact.Coverage(check, Vector("value.txt", "src"), _inputs, "Actual fixture code and runtime inputs")),
+        Vector(_compile, test), Vector("build.sbt", "project"), "Ordinary program coverage", Vector.empty)
+      val settings = _parameters(root) + (RepositorySyncProgramImpact.declaration.name -> policy.asJson.noSpaces)
+      _with_runtime_(root, "BatchAdmission", hostParameters = settings) { (owner, component, actor, prepare) =>
+        prepare(_.setupC(_setup_commands_(root, "BatchAdmission").size))
+        Files.writeString(repository.resolve(source), code)
+        Files.writeString(repository.resolve("value.txt"), value)
+        def _invoke_[A: org.goldenport.convert.ValueReader](operation: String, properties: List[Property]): A =
+          read_value[A](take(owner.executeOperationResponseInContext(Request.of(component = component.name,
+            service = "RepositorySyncService", operation = operation, properties = properties), actor)))
+        val input = Property("input", Record.data("syncMode" -> "FULL_STATE"), None)
+        val issued = _invoke_[V.RepositoryDirectoryBatchResult](RepositorySyncDirectoryList.syncOperation, List(input))
+        val child = InstanceIdentity(issued.repositories.head.sessionId)
+        var retained = Option.empty[WorkflowInteraction[P.Request, Nothing]]
+        prepare(_.repositoryWorkC(child, RepositorySyncPurposeContinuation.completionOperation, P.inputCodec)
+          .map(work => { retained = Some(work); () }))
+        When("the actual grouping and ordinary batch continuation commit both selected Purposes")
+        val work = retained.get
+        val request = work.current.asInstanceOf[WorkflowContinuation.WorkOrder[P.Request]].request
+        val groups = Vector(
+          P.Group("code", "Update the compiled value", "Update compiled value", Vector.empty,
+            Vector(P.Content(source, Some(code))), Vector.empty, "The source change compiles independently"),
+          P.Group("value", "Update the runtime value", "Update runtime value", Vector("code"),
+            Vector(P.Content("value.txt", Some(value))), Vector.empty, "The runtime value follows the code change"))
+        val proposal = P.Result("resolved", "Two ordered code Purposes", groups, Vector.empty)
+        val reference = ContextReference("batch-admission-author", "1")
+        val reply = ContinuationResult(work.handle, request.runId, request.continuationId, request.expectedRevision,
+          request.context.snapshot, TypedValue(request.resultType.get.value, proposal), reference, Vector.empty,
+          ExecutionEvidence(Vector(reference), Some("batch-admission-specification")))
+        _invoke_[V.RepositorySyncConflictSubmissionResult]("submitRepositoryPurposeResult",
+          take(NativeWorkflowOperationInputFixture.submissionC(reply))).accepted shouldBe true
+        val continuation = List(Property("sessionId", issued.sessionId, None), input)
+        val result = _invoke_[V.RepositoryDirectoryBatchResult](RepositorySyncDirectoryList.syncOperation, continuation)
+        Then("both commits compile and the only behavioral invocation tests the final committed checkout before push")
+        withClue(result.toString) { result.outcome shouldBe "Completed" }
+        val commands = root.resolve("sbt-command-lines.txt")
+        Files.readString(commands).linesIterator.filter(Set("compile", "test", "testAdmission")).toVector shouldBe
+          Vector("compile", "compile", "testAdmission")
+        prepare(call => for {
+          saved <- call.nativeStageC(ThreeWorkflowNormalHostFixture.definition(root).repository.input, child, root,
+            "purpose-admission-checked")
+          current <- call.currentC(child)
+        } yield {
+          val stage = saved.get
+          val progress = stage.payload.purposes.get
+          progress.commits should have size 2
+          progress.commits.last shouldBe stage.payload.before.head
+          val admission = progress.batchAdmission.get
+          C.productSuccessful(admission.receipt.get, admission.check.get) shouldBe true
+          current.history.lastIndexWhere(_.currentProgression.contains(ProgressionReference("sync.PurposeInstalled"))) should be <
+            current.history.indexWhere(_.currentProgression.contains(ProgressionReference("sync.PurposeAdmissionChecked")))
+          ()
+        })
+        _invoke_[V.RepositoryDirectoryBatchResult](RepositorySyncDirectoryList.syncOperation, continuation) shouldBe result
+        Files.readString(commands).linesIterator.count(_ == "testAdmission") shouldBe 1
+      }
+    }
+
     "report each declaration read failure and resume the same prepared candidate" in {
       Given("ordinary Compile and Test bindings and a Purpose candidate that needs project declaration discovery")
       val root = _root("declaration-read")

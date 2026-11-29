@@ -6238,6 +6238,10 @@ subject-type = RepositorySyncPolicyDecisionRequest
 
 ##### PurposeInstalled
 
+##### PurposeAdmissionChecking
+
+##### PurposeAdmissionChecked
+
 ##### PurposeRepairRequired
 
 ##### PurposeUnfinished
@@ -6416,6 +6420,16 @@ when = sync.PurposeInstalling, conflict.Retained, nativeReview.Retained, nativeR
 
 state = PurposeInstalled
 when = sync.PurposeInstalled, conflict.Retained, nativeReview.Retained, nativeRepair.Retained, humanConflict.Retained, policyDecision.Retained, purpose.Retained
+
+##### purpose-admission-checking
+
+state = PurposeAdmissionChecking
+when = sync.PurposeAdmissionChecking, conflict.Retained, nativeReview.Retained, nativeRepair.Retained, humanConflict.Retained, policyDecision.Retained, purpose.Retained
+
+##### purpose-admission-checked
+
+state = PurposeAdmissionChecked
+when = sync.PurposeAdmissionChecked, conflict.Retained, nativeReview.Retained, nativeRepair.Retained, humanConflict.Retained, policyDecision.Retained, purpose.Retained
 
 ##### purpose-repairrequired
 
@@ -7917,6 +7931,25 @@ on = source-contribution-prepared
 
 to = PurposePreparing
 on = purpose-progress
+
+##### TRANSITION
+
+to = FetchAdmitted
+on = purpose-progress
+
+##### TRANSITION
+
+to = PurposeAdmissionChecking
+on = purpose-progress
+
+#### PurposeAdmissionChecking
+
+##### TRANSITION
+
+to = PurposeAdmissionChecked
+on = purpose-progress
+
+#### PurposeAdmissionChecked
 
 ##### TRANSITION
 

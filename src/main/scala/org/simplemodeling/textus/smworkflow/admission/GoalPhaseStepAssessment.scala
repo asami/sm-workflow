@@ -123,12 +123,14 @@ private[smworkflow] object GoalPhaseStepAssessment {
   def assessPurposeC(policy: Policy, candidate: O.Snapshot, reference: String,
     structural: RepositorySyncNativeMergeValidation.Receipt,
     selected: Vector[GoalPhaseNativeValidation.Check],
-    receipts: Vector[RepositorySyncNativeMergeValidation.Receipt], ordinaryFull: Boolean = false): Consequence[Result] = for {
+    receipts: Vector[RepositorySyncNativeMergeValidation.Receipt], ordinaryFull: Boolean = false,
+    batchCompile: Boolean = false): Consequence[Result] = for {
     _ <- if (policyShape(policy) && policy.carLint == "off" && text(reference) && structural != null &&
         structural.termination == "exited" && structural.exitCode.contains(0) &&
         org.goldenport.cncf.processexecution.GitIndexCheck.parseStoredC(0, structural.stdout, structural.stderr).isSuccess)
       Consequence.unit else invalid("purpose assessment requires its actual structural receipt and selected policy")
     _ <- if (policy.kind == "documentation" && selected.isEmpty && receipts.isEmpty) Consequence.unit
+      else if (policy.kind == "code" && batchCompile) WorkflowRepairAssessment.purposeCompileChecksC(policy.scalaLint, selected, receipts)
       else if (policy.kind == "code" && receipts.exists(_.group.nonEmpty)) {
         val complete = selected.nonEmpty && selected.map(_.identity) == receipts.map(_.identity) &&
           selected.zip(receipts).forall((check, receipt) => RepositorySyncNativeMergeValidation.productSuccessful(receipt, check.kind))
