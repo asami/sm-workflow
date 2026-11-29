@@ -32,7 +32,7 @@ import GoalPhaseCanonicalCheckConsumption as Q
   * commits precede each external effect. Unknown results are not replayed.
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 29, 2026
+  * @version Nov. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeValidation {
@@ -302,7 +302,7 @@ private[smworkflow] object GoalPhaseNativeValidation {
     dependencyChain: Option[GoalPhaseNativeWorkContinuation.DependencyChain] = None,
     historyOnly: Boolean = false): Consequence[Option[Saved]] = for {
     store <- _store_c(session, d, core, candidate, controller, _ => Consequence.unit, from, documentPolicy, recordingPaths,
-      dependencyChain, historyonly = historyOnly)
+      dependencyChain, StorePurpose.ReadRetained, historyonly = historyOnly)
     retained <- store.loadC("validation")
     actual <- retained.fold(if (allowRepairDirection)
       store.pendingRepairSelectionC(if (historyOnly) Some(session.current) else None) else store.pendingSelectionC)(x => store.completedC(x).map(Some(_)))
@@ -794,7 +794,7 @@ private[smworkflow] object GoalPhaseNativeValidation {
     dirty.filter(B.touches(_, owned)).forall(change => selected.contains(change.path))
 
   private enum StorePurpose {
-    case Execution, UnstartedPrimaryPublication
+    case Execution, ReadRetained, UnstartedPrimaryPublication
   }
 
   private def _store_c(session: F.Session, d: F.Declaration, core: ActionCall.Core,
@@ -819,10 +819,13 @@ private[smworkflow] object GoalPhaseNativeValidation {
     _ <- documentpolicy.fold(Consequence.unit)(_.validateC(controller.plan, d.candidatePaths))
     _ <- GoalPhaseNativeFindingRecording.validatePathsC(recordingpaths, controller.plan, d.candidatePaths)
     step = if (whole) None else Some(controller.plan.steps(controller.cursor).identity)
-    required <- selectedChecksC(d, controller.plan, step, controller.phaseFixCheckDeferral.nonEmpty,
-      controller.stepFixCheckSuppression, controller.phaseFixCheckOmitted)
-    qualification <- GoalPhaseQualification.forValidationC(session, d, core, candidate, controller, from.getOrElse(candidate.record), historyonly)
-    primary <- qualification.fold(Consequence.success(required))(q => GoalPhaseQualification.combinedC(required, q.target.supplemental, q.target.executionOrder))
+    qualification <- GoalPhaseQualification.forValidationC(session, d, core, candidate, controller,
+      from.getOrElse(candidate.record), historyOnly = historyonly || purpose == StorePurpose.ReadRetained)
+    primary <- qualification match {
+      case Some(q) => Consequence.success(GoalPhaseQualification.orderedChecks(q.target))
+      case None => selectedChecksC(d, controller.plan, step, controller.phaseFixCheckDeferral.nonEmpty,
+        controller.stepFixCheckSuppression, controller.phaseFixCheckOmitted)
+    }
     consumptionbase <- admittedSourceConsumptionC(candidate.payload.dependencySourceCapture, dependencychain)
     phasecapture = if (whole) dependencychain.flatMap(_.activePhaseCapture) else None
     historical = whole && dependencychain.exists(_.historicalPhase.nonEmpty)
@@ -872,7 +875,7 @@ private[smworkflow] object GoalPhaseNativeValidation {
           F.invalid("A retained Step validation prefix already ran before its continuation")
         else requireUnstartedPrerequisiteC(key => _load_c(adapter, session, core, frontier, key).map(_.nonEmpty), selected.size)
           .map(_ => Option.empty[Q.Basis] -> consumptionbase)
-      case StorePurpose.Execution => for {
+      case StorePurpose.Execution | StorePurpose.ReadRetained => for {
         retainedbindings <- Vector("selection", "check-intent-0", "check-result-0", "validation")
           .foldLeft(Consequence.success(Vector.empty[Option[GoalPhaseDependencySourceRevision.ConsumptionRecord]])) { (prior, key) => for {
             values <- prior
@@ -960,7 +963,7 @@ private[smworkflow] object GoalPhaseNativeValidation {
       None, acknowledgement, documentpolicy, recordingpaths, dependencychain, basis)
     actual <- purpose match {
       case StorePurpose.UnstartedPrimaryPublication => Consequence.success(store)
-      case StorePurpose.Execution => for {
+      case StorePurpose.Execution | StorePurpose.ReadRetained => for {
         retained <- store.loadC("selection")
         value <- retained match {
           case Some(saved) => store.retainedSelectionC(saved)

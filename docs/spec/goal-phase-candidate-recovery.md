@@ -107,7 +107,7 @@ intent pauses without replay or another same-source authorization. A failed new
 attempt preserves its own intent and the old uncertainty. Original history and
 stage identities, receipts, accepted work, Plan/base and repair counters remain.
 
-## R5 — First primary stage rejected before launch
+## R5 — Primary stage rejected before launch
 
 Ordinary GoalPhase passes the registered selection ID and its exact admitted
 path to typed Git. An explicit runtime definition can use its existing
@@ -117,8 +117,9 @@ grant. A fixed selected program retains its existing scope.
 
 The original proposed source must still be a selected-Step `InspectCandidate`
 with its actual inspection and complete preceding source-history receipts.
-There must be a first primary `stage-intent-0` and no successful stage, candidate,
-dependency effect or observation. On a new first-stage attempt, the exact typed
+The retained stages must form a completed ordered prefix followed by its next
+primary staging intent. Candidate, dependency and observation effects must still
+be absent. The exact typed
 CNCF argument-policy refusal for `git.execution.program-definition` with
 `actual=unavailable` records a separate negative fact. The failed operation
 remains visible and the original stage result stays absent.
@@ -126,8 +127,9 @@ remains visible and the original stage result stays absent.
 The candidate recovery Describe exposes `stagePrelaunch` on the existing
 target when the frontier and observations are eligible. It uses typed Git to
 read the actual root, branch, HEAD and index tree, and reads exact selected
-worktree bytes through the managed File capability. The whole index must match
-the admitted parent's tree. Unrelated ordinary unstaged changes do not become
+worktree bytes through the managed File capability. The admitted parent's index
+can differ only by the successfully staged prefix, whose paths must still match
+the worktree. The remaining selected paths must still be unstaged. Unrelated ordinary unstaged changes do not become
 part of the recovery. The Git IndexTree operation may update Git objects or its
 index cache. A missing, unsupported or contradictory observation refuses
 recovery.
@@ -138,7 +140,7 @@ The target supplied for preparation and adoption adds the typed
 `stagePrelaunch.historicalObservation` record. It carries `invocation`
 (identity and revision), `intentIdentity`, `intentRecordRevision`, `selection`,
 `operation=StageSelectedAll`, `policy=git.execution.program-definition`,
-`gitChildStarted=false` and `stagingEffects=false`. The issuer supplies the
+`gitChildStarted=false` and `stagingEffects=false` for that exact intent. The issuer supplies the
 original invocation as a separate execution evidence reference. The existing
 CandidateRecovery evidence port authenticates the complete adopted target with
 this observation, the answer, and the matching participant. A clean index,
@@ -146,15 +148,40 @@ a generic failure or UNKNOWN, a prose diagnostic, and consent alone provide
 no historical proof.
 
 `AuthorizeStageAfterPrelaunchRejection` admits one new recovery direction in
-the same Session. An ordinary Advance checks the admitted parent index and
-selected worktree bytes again before entering normal primary candidate capture
-under the direction's new native namespace. It uses the already retained source
+the same Session. An ordinary Advance checks the admitted index and selected
+worktree bytes again before entering normal primary candidate capture under the
+direction's new native namespace. It carries the already staged prefix and starts
+only the remaining paths. It uses the already retained source
 history and continues through the normal dependency capture, validation and
 review. The original intent, failure, source history, accepted implementation,
 Plan, approvals and repair counters stay attached to their existing records.
 Missing results after the new attempt leave a pause. Any changed byte,
 contradictory launch outcome, partial effect or later frontier requires the
 applicable ordinary resolution for that state. `Defer` saves no direction.
+
+## Continue ordinary local staging from the current index
+
+Ordinary `Advance` can reconcile an interrupted primary staging operation in
+the same accepted Step. The retained inspection supplies the selected paths.
+The workflow uses the current parent, exact selected paths, index and worktree
+status to distinguish already indexed changes from remaining work. Managed Git
+and File reads compare the index blob with the worktree bytes or confirm both
+sides of an indexed deletion. A dirty
+index outside the selected paths, inconsistent staged and unstaged changes,
+an index writer holding Git's lock, or missing current staging authority stops
+the continuation. Other preparation effects retain their existing recovery
+rules. The normal Phase execution owner remains responsible for ending any
+previous launcher before issuing the next invocation.
+
+CNCF admits all remaining selected stage programs before a new effect intent.
+For fresh ordinary staging the same preflight runs before native candidate
+preparation. The workflow records the observed prefix on the current frontier
+and uses new stage receipt identities for the remaining work. The ordinary
+native transition guard and Git index locking apply. Already indexed selections
+are observed without running Git add. Original receipts and unresolved intents
+remain unchanged. Eligible continuation needs the existing Step authority and
+does not issue another Human decision. Candidate capture and required new
+validation follow the ordinary path.
 
 ## Executable evidence
 

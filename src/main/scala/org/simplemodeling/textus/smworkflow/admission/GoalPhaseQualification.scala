@@ -1,6 +1,6 @@
 /**
  * @since   Nov. 17, 2026
- * @version Nov. 29, 2026
+ * @version Nov. 30, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -203,20 +203,18 @@ private[smworkflow] object GoalPhaseQualification {
   } yield V.GoalPhaseQualificationSelectionResult(input.sessionId, true, "selected",
     "Exact qualification inventory and execution order retained; separate ordinary Advance owns execution. No process authority was granted.")
 
-  private def _historical_target_c(source: Source, d: F.Declaration, captured: Target): Consequence[Target] = for {
+  private def _historical_target_c(source: Source, captured: Target): Consequence[Target] = for {
     _ <- if (source != null && source.from.lifecycle == Lifecycle.Active && source.from.suspension.isEmpty &&
         source.from.currentProgression.contains(ProgressionReference("phase." + validationStage(source.controller))) &&
         source.controller.stage.toString == validationStage(source.controller) &&
         noConsumption(source.candidate.payload) && triageCompatible(source.controller) && targetValid(captured)) Consequence.unit
       else F.invalid("Historical qualification requires its active unsuspended exact Validation source")
-    required <- _required_c(source, d)
-    _ <- combinedC(required, captured.supplemental, captured.executionOrder)
     candidate <- source.candidate.payload.candidate.map(Consequence.success).getOrElse(F.invalid("Historical qualification candidate is absent"))
   } yield Target(source.from.identity.value, source.from.definition.workflowIdentity.value,
     source.from.definition.workflowRevision.value, source.session.participantIdentity, source.from.revision.value,
     source.controller.plan.identity, source.controller.plan.revision, scope(source.controller), source.controller.generation,
     candidate, source.candidate.record.revision.value, captured.policyIdentity, captured.policyRevision,
-    captured.hostPlan, required, captured.supplemental, captured.executionOrder)
+    captured.hostPlan, captured.required, captured.supplemental, captured.executionOrder)
 
   private def _required_c(source: Source, d: F.Declaration): Consequence[Vector[Check]] =
     GoalPhaseNativeValidation.selectedChecksC(d, source.controller.plan,
@@ -234,7 +232,7 @@ private[smworkflow] object GoalPhaseQualification {
     adapter <- source.session.storage.bindMechanicalC(F.advanceOperation, codec)
     retained <- adapter.loadRetainedC(reference(source.from))(using core.executionContext).flatMap(
       _.map(Consequence.success).getOrElse(F.invalid("Qualification history has no retained selection")))
-    t <- if (historyOnly) _historical_target_c(source, d, retained.receipt.payload.value.target) else targetC(source, d, core)
+    t <- if (historyOnly) _historical_target_c(source, retained.receipt.payload.value.target) else targetC(source, d, core)
     saved = retained.receipt.next
     actual <- GoalPhaseNativeHistory.prefixC(source.session.current, saved.revision)
     expected <- source.from.appendC(source.from.revision,

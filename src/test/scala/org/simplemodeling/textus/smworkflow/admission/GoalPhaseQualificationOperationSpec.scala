@@ -1,6 +1,6 @@
 /**
  * @since   Nov. 17, 2026
- * @version Nov. 18, 2026
+ * @version Nov. 30, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -411,6 +411,8 @@ final class GoalPhaseQualificationOperationSpec extends AnyWordSpec with GivenWh
       var identity = ""
       var selected = Option.empty[V.GoalPhaseQualificationSelectionInput]
       var selectionRevision = 0L
+      var completedChecks = Vector.empty[String]
+      var completedReview = Option.empty[V.WorkflowIssuedWorkContext]
       withRecoveryEpisode(root, initialize = true, qualificationPolicy = Some(inventory)) { e =>
         Given("an issued implementation under a finite independently configured suffix with original limit ten")
         identity = e.start().sessionId
@@ -476,11 +478,22 @@ final class GoalPhaseQualificationOperationSpec extends AnyWordSpec with GivenWh
         native.selected.map(_.identity) shouldBe Vector("compile", suffix.identity)
         val pids = executions(root)
         pids.size shouldBe 2
+        completedChecks = pids
+        completedReview = review.issuedWorkContext
         e.advance(identity).work.get.kind shouldBe "ReviewStep"
         executions(root) shouldBe pids
         select(e, selected.get).isSuccess shouldBe false
         review.work.get.selectedPlan.steps.head.checks shouldBe Vector("compile")
         review.repairProgress.get.limit shouldBe 10
+      }
+      withRecoveryEpisode(root, admission = "missing-program", qualificationPolicy = None) { e =>
+        Given("a completed qualification and a current host with a different inventory and process plan")
+        When("ordinary Advance reads the already issued review in the same Session")
+        val review = e.advance(identity)
+        Then("it retains the actual saved qualification and does not start the old checks")
+        review.issuedWorkContext shouldBe completedReview
+        review.work.get.review.get.checks.map(_.identity) shouldBe Vector("compile", suffix.identity)
+        executions(root) shouldBe completedChecks
       }
     }
 

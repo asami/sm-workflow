@@ -57,7 +57,7 @@ import RepositorySyncManagedGitObservation as G
   *  version Oct. 28, 2026
   *  version Oct. 31, 2026
   *  version Oct. 29, 2026
-  * @version Nov. 29, 2026
+  * @version Nov. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeWorkContinuation {
@@ -963,6 +963,16 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         case Frontier(cursor) if cursor.controller.stage == O.Stage.Implementation &&
             cursor.controller.repairDirective.exists(_.reason.startsWith("Human-requested reconciliation: ")) =>
           _dispatch_c(retained, cursor, core)
+        case Paused(cursor, reason, false) if cursor.controller.stage == O.Stage.InspectCandidate &&
+            cursor.inspectionSource.nonEmpty && cursor.candidateObservation.isEmpty &&
+            GoalPhaseNativeCandidate.isCurrentStagingFrontier(retained.current) =>
+          GoalPhaseNativeCandidate.resumeCurrentStagingC(retained, d, core, cursor.inspectionSource.get,
+            cursor.controller, acknowledgement, cursor.documentpolicy, N.managementPaths(cursor.findings),
+            cursor.completedCandidates).flatMap {
+            case Some(saved) => F.waitC(saved.record, "Current selected staging retained", "Continue ordinary validation")
+              .flatMap(_after_native_c(retained, cursor, _, core))
+            case None => _wait_cursor_c(cursor, reason)
+          }
         case Work(plan) if plan.input.kind == "ImplementStep" &&
             plan.input.repairDirective.exists(_.reason.startsWith("Human-requested reconciliation: ")) =>
           _work_output_c(plan, core)
@@ -1581,9 +1591,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       if (input.choice == "Defer") "deferred" else if (input.choice == "ReviseWork") "revision-work-authorized"
       else if (input.choice == GoalPhaseStagePrelaunchRecovery.choice) "new-primary-stage-authorized" else "new-observation-authorized",
       if (input.choice == GoalPhaseStagePrelaunchRecovery.choice)
-        "Independent direction was appended. A separate Advance can start the verified unexecuted first primary stage in a new native preparation."
+        "Independent direction was appended. A separate Advance can resume the verified unexecuted primary stage and remaining preparation."
       else if (input.choice == "Defer" && supplied.stagePrelaunch.nonEmpty)
-        "Human deferred first primary stage recovery. Its original intent remains retained."
+        "Human deferred primary staging recovery. Its original intent remains retained."
       else if (input.choice == "Defer") "Human deferred candidate recovery. The old observation remains unknown; no new observation is granted."
       else if (input.choice == "ReviseWork") "Independent same-Step revision direction was appended; all unknown effects and counters remain retained."
       else "Independent Human direction was appended. The old observation remains UNKNOWN with termination unconfirmed; one later ordinary Advance may perform only a new remaining candidate observation.")
@@ -2693,7 +2703,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         case Some(entry) if entry.causation.value.startsWith("ordered-qualification-selected:") => for {
           candidate <- cursor.candidate.map(Consequence.success).getOrElse(F.invalid("Qualification history has no native candidate"))
           retained <- GoalPhaseQualification.retainedC(GoalPhaseQualification.Source(source, cursor.from, cursor.controller, candidate), d, core,
-            historyOnly = historyonly)
+            historyOnly = true)
           result <- _walk_c(source, cursor.copy(from = retained.record), soughtwork, soughthuman, soughtrecording, core, historyonly)
         } yield result
         case Some(entry) if Set("ordered-journal-findings-intent", "ordered-journal-findings-result")(entry.causation.value) => for {

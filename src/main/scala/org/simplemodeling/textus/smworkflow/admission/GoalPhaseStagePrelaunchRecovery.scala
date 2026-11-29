@@ -16,18 +16,17 @@ import GoalPhaseNativeRun as F
 import GoalPhaseOrderedProgression as O
 import RepositorySyncManagedGitObservation as G
 
-/** Authorizes a new first primary staging attempt after independently established
-  * nonlaunch. The original candidate intent and any negative receipt stay in history.
+/** Authorizes the remaining primary staging after independently established
+  * nonlaunch. The completed prefix and the original intent stay in history.
   * @since   Nov. 29, 2026
-  * @version Nov. 29, 2026
+  * @version Nov. 30, 2026
   */
 private[smworkflow] object GoalPhaseStagePrelaunchRecovery {
   val choice = "AuthorizeStageAfterPrelaunchRejection"
   val policy = "git.execution.program-definition"
-  val cause = "ordered-candidate:stage-prelaunch-rejection-0"
-  val message = "The first primary stage has no successful result. AuthorizeStageAfterPrelaunchRejection requires an exact " +
+  val message = "A selected primary stage has no successful result. AuthorizeStageAfterPrelaunchRejection requires an exact " +
     "native program-definition refusal or independently attested historical nonlaunch with no Git child or staging effects. " +
-    "A separate ordinary Advance performs new candidate preparation on the approved source. Unknown effects are not retried."
+    "A separate ordinary Advance stages only the remaining paths on the approved source. Unknown effects are not retried."
 
   final case class WorktreeFile(path: String, bytes: Option[String])
   object WorktreeFile {
@@ -92,35 +91,38 @@ private[smworkflow] object GoalPhaseStagePrelaunchRecovery {
           rejection, "Malformed first primary stage refusal"))
   }
 
-  def intentIdentity(source: InstanceRecord): String =
-    source.identity.value + ":ordered-candidate:" + source.revision.value + ":stage-intent-0"
+  private def _cause(index: Int): String = "ordered-candidate:stage-prelaunch-rejection-" + index
+  val cause: String = _cause(0)
 
-  private def _reference(source: InstanceRecord): WorkflowMechanicalTransition.Reference =
+  def intentIdentity(source: InstanceRecord, index: Int): String =
+    source.identity.value + ":ordered-candidate:" + source.revision.value + ":stage-intent-" + index
+
+  private def _reference(source: InstanceRecord, index: Int): WorkflowMechanicalTransition.Reference =
     WorkflowMechanicalTransition.Reference(source.identity.value + ":ordered-candidate:" + source.revision.value +
-      ":stage-prelaunch-rejection-0", "1")
+      ":stage-prelaunch-rejection-" + index, "1")
 
   def recordC(session: F.Session, declaration: F.Declaration, core: ActionCall.Core, source: InstanceRecord,
-    intent: InstanceRecord, selection: String, diagnostic: String): Consequence[Unit] = for {
+    intent: InstanceRecord, index: Int, selection: String, diagnostic: String): Consequence[Unit] = for {
     adapter <- session.storage.bindMechanicalC(F.advanceOperation, _codec)
-    refusal = Rejection(intentIdentity(source), intent.revision.value.toString, selection, policy, diagnostic)
+    refusal = Rejection(intentIdentity(source, index), intent.revision.value.toString, selection, policy, diagnostic)
     _ <- _codec.decode(_codec.encode(refusal)).fold(_invalid, _ => Consequence.unit)
-    _ <- adapter.executeC(WorkflowMechanicalTransition.Intent(declaration.configuration, _reference(source),
-      intent, intent.revision, F.history(intent, "phase.InspectCandidate", cause), TypedValue(_codec.typeIdentity, refusal)),
+    _ <- adapter.executeC(WorkflowMechanicalTransition.Intent(declaration.configuration, _reference(source, index),
+      intent, intent.revision, F.history(intent, "phase.InspectCandidate", _cause(index)), TypedValue(_codec.typeIdentity, refusal)),
       ConsequenceT.pure[[X] =>> org.goldenport.cncf.Program[UnitOfWorkOp, X], Unit](()))(using core.executionContext)
   } yield ()
 
   def retainedC(session: F.Session, core: ActionCall.Core, source: InstanceRecord, intent: InstanceRecord,
-    selection: String): Consequence[Option[InstanceRecord]] = for {
+    index: Int, selection: String): Consequence[Option[InstanceRecord]] = for {
     adapter <- session.storage.bindMechanicalC(F.advanceOperation, _codec)
-    retained <- adapter.loadRetainedC(_reference(source))(using core.executionContext)
+    retained <- adapter.loadRetainedC(_reference(source, index))(using core.executionContext)
     result <- retained match {
       case None => Consequence.success(Option.empty[InstanceRecord])
       case Some(value) => for {
         refusal <- _codec.decode(_codec.encode(value.receipt.payload.value)).fold(_invalid, Consequence.success)
-        _ <- if (refusal.intentIdentity == intentIdentity(source) && refusal.intentRecordRevision == intent.revision.value.toString &&
+        _ <- if (refusal.intentIdentity == intentIdentity(source, index) && refusal.intentRecordRevision == intent.revision.value.toString &&
             refusal.selection == selection) Consequence.unit
           else _invalid("Retained first primary stage refusal crosses its intent or selection")
-        next <- GoalPhaseCandidateRecovery.adjacentC(session.current, intent, value.receipt.next, cause)
+        next <- GoalPhaseCandidateRecovery.adjacentC(session.current, intent, value.receipt.next, _cause(index))
       } yield Some(next)
     }
   } yield result
@@ -128,35 +130,35 @@ private[smworkflow] object GoalPhaseStagePrelaunchRecovery {
   def authorized(target: Target): Boolean =
     target.rejectionRecordRevision.nonEmpty || target.historicalObservation.exists(_historical_matches(target, _))
 
-  def valid(target: Target, root: String, branch: String, parent: O.Snapshot, selected: Vector[String]): Boolean =
+  def valid(target: Target, root: String, branch: String, parent: O.Snapshot, selected: Vector[String], staged: Vector[String]): Boolean =
     target != null && _exact(target.intentIdentity) && _revision(target.intentRecordRevision) && _exact(target.selection) &&
       target.rejectionRecordRevision != null && target.rejectionRecordRevision.forall(rev =>
         _revision(rev) && BigInt(rev) == BigInt(target.intentRecordRevision) + 1) &&
       target.historicalObservation != null &&
       target.historicalObservation.forall(observed =>
         target.rejectionRecordRevision.isEmpty && _historical_matches(target, observed)) &&
-      _snapshot_valid(target.repository, root, branch, parent, selected) && target.files != null &&
+      _snapshot_valid(target.repository, root, branch, parent, selected, staged) && target.files != null &&
       target.files.forall(file => file != null && file.bytes != null && file.bytes.forall(_bytes_valid)) &&
       target.files.map(_.path) == target.repository.dirty.map(_.path) &&
       target.files.zip(target.repository.dirty).forall((file, dirty) =>
-        file.bytes.isEmpty == (dirty.worktree == "D")) &&
+        file.bytes.isEmpty == _deleted(dirty)) &&
       target.files.flatMap(_.bytes).map(_.length.toLong).sum <= _maximum_encoded_bytes
 
   def observeC(core: ActionCall.Core, root: String, branch: String, parent: O.Snapshot,
-    selected: Vector[String]): Consequence[(Snapshot.RepositorySnapshot, Vector[WorktreeFile])] = for {
+    selected: Vector[String], staged: Vector[String]): Consequence[(Snapshot.RepositorySnapshot, Vector[WorktreeFile])] = for {
     repository <- G.rootC(core)
     observed <- G.observeC(core)
     index <- G.indexTreeC(core)
     snapshot = _selected_snapshot(repository, observed, index, selected)
     _ <- if (B.scopedDirty(observed.dirty, selected, staged = false) &&
-      _snapshot_valid(snapshot, root, branch, parent, selected)) Consequence.unit
-      else _invalid("First primary stage recovery requires its exact parent index and admissible selected worktree")
+      _snapshot_valid(snapshot, root, branch, parent, selected, staged)) Consequence.unit
+      else _invalid("Primary stage recovery requires the actual parent, completed indexed prefix and admissible unstaged remainder")
     workspace <- WorkspaceId.parseC(RepositorySyncDirectoryList.workspace(core, "sm-workflow-repository"))
     files <- snapshot.dirty.foldLeft(Consequence.success(Vector.empty[WorktreeFile])) { (previous, dirty) => for {
       values <- previous
       path <- WorkspaceFilePath.parseC(dirty.path)
       read <- WorkflowFileExecution.readBytesC(core, FileTarget(workspace), path, FileRepresentation.Identity)
-      _ <- if ((dirty.worktree == "D") == read.bytes.isEmpty) Consequence.unit
+      _ <- if (_deleted(dirty) == read.bytes.isEmpty) Consequence.unit
         else _invalid("First primary stage worktree changed during content observation")
       bytes = read.bytes.map(value => java.util.Base64.getEncoder.encodeToString(value.toArray))
       _ <- if (values.flatMap(_.bytes).map(_.length.toLong).sum + bytes.fold(0L)(_.length.toLong) <= _maximum_encoded_bytes)
@@ -196,16 +198,19 @@ private[smworkflow] object GoalPhaseStagePrelaunchRecovery {
     Snapshot.snapshot(root, value.copy(dirty = value.dirty.filter(B.touches(_, selected))), index)
 
   private val _maximum_encoded_bytes = 16777216L
+  private def _deleted(value: Snapshot.Dirty): Boolean = value.worktree == "D" || value.index == "D"
 
   private def _snapshot_valid(value: Snapshot.RepositorySnapshot, root: String, branch: String,
-    parent: O.Snapshot, selected: Vector[String]): Boolean =
+    parent: O.Snapshot, selected: Vector[String], staged: Vector[String]): Boolean =
     value != null && value.root == root && value.branch == branch && value.head == parent.head &&
-      value.tree == parent.tree && value.indexTree == parent.tree && value.dirty != null &&
+      value.tree == parent.tree && value.indexTree != null && value.indexTree.matches("(?:[0-9a-f]{40}|[0-9a-f]{64})") &&
+      (value.indexTree == parent.tree) == staged.isEmpty && selected.startsWith(staged) && value.dirty != null &&
       value.dirty.forall(dirty => dirty != null && RepositorySyncNativeConflictInput.relative(dirty.path)) &&
       B.pathsOwned(value.dirty.map(_.path), selected) &&
       selected.forall(path => value.dirty.exists(dirty => B.covers(path, dirty.path))) &&
       value.dirty.forall(dirty => dirty.renamedFrom.isEmpty &&
-        ((dirty.index == " " && Set("M", "D", "T")(dirty.worktree)) ||
+        (if (staged.exists(B.covers(_, dirty.path))) dirty.worktree == " " && Set("M", "A", "D", "T")(dirty.index)
+         else (dirty.index == " " && Set("M", "D", "T")(dirty.worktree)) ||
           (dirty.index == "?" && dirty.worktree == "?")))
 
   private def _historical_matches(target: Target, observed: HistoricalObservation): Boolean =

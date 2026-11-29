@@ -8,7 +8,7 @@ import org.goldenport.{Consequence, ConsequenceT}
 import org.goldenport.cncf.action.ActionCall
 import org.goldenport.cncf.processexecution.{GitExecutionPreflight, GitObjectId, GitOperation, GitPath, GitSelectionId, GitSelectionParameters, GitTarget}
 import org.goldenport.cncf.unitofwork.UnitOfWorkOp
-import org.goldenport.cncf.workspace.{WorkspaceFilePath, WorkspaceId}
+import org.goldenport.cncf.workspace.{FileRepresentation, FileTarget, WorkspaceFilePath, WorkspaceId}
 import org.goldenport.cncf.workflow.*
 import org.goldenport.cncf.workflow.WorkflowInstancePersistence.*
 import org.goldenport.cncf.workflow.WorkflowProtocolV1.TypedValue
@@ -25,7 +25,7 @@ import GoalPhaseDependencyValidation.given
   * An intent without its actual recorded result is retained, never replayed.
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 29, 2026
+  * @version Nov. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeCandidate {
@@ -282,6 +282,106 @@ private[smworkflow] object GoalPhaseNativeCandidate {
     path != null && dirty != null && dirty.filter(entry => _covers(path, entry.path) ||
       entry.renamedFrom.exists(_covers(path, _))).forall(entry =>
       entry.worktree == ' ' && entry.index != '?' && !entry.unmerged)
+
+  /** A retained stage frontier identifies the selected work, without establishing an old effect outcome. */
+  private def _stage_prefix_size(frontier: InstanceRecord): Option[Int] = {
+    val native = "ordered-candidate:"
+    val cause = frontier.causation.value.stripPrefix(native)
+    val stage = if (cause.startsWith(_current_staging_key))
+      cause.stripPrefix(_current_staging_key).dropWhile(_.isDigit).stripPrefix("-") else cause
+    Vector("stage-intent-" -> 0, "stage-prelaunch-rejection-" -> 0, "stage-result-" -> 1, "indexed-" -> 0).flatMap {
+      (key, offset) =>
+        Option.when(frontier.causation.value.startsWith(native) && stage.startsWith(key))(stage.stripPrefix(key))
+          .flatMap(_.toIntOption)
+          .filter(n => n >= 0 && n < Int.MaxValue).map(_ + offset)
+    }.headOption
+  }
+
+  private val _current_staging_key = "current-staging-"
+
+  def isCurrentStagingFrontier(record: InstanceRecord): Boolean = _stage_prefix_size(record).nonEmpty
+
+  def resumeCurrentStagingC(session: F.Session, d: F.Declaration, core: ActionCall.Core,
+    from: InstanceRecord, controller: O.State, acknowledgement: String => Consequence[Unit],
+    documentPolicy: Option[GoalPhaseDocumentProgress.Policy], recordingPaths: Vector[String],
+    completedCandidates: Vector[Payload]): Consequence[Option[Saved]] =
+    _stage_prefix_size(session.current) match {
+      case Some(prefix) if controller.stage == O.Stage.InspectCandidate && !controller.releaseRepairActive &&
+          session.current.suspension.isEmpty => for {
+        adapter <- session.storage.bindMechanicalC(F.advanceOperation, codec)
+        store = new Store(adapter, session, from, controller, d, core, acknowledgement, documentPolicy,
+          recordingPaths, completedCandidates)
+        inspected <- store.loadC("inspection")
+        saved <- inspected match {
+          case Some(value) if value.payload.selectedPaths.nonEmpty &&
+              (prefix < value.payload.selectedPaths.size || prefix == value.payload.selectedPaths.size &&
+                session.current.causation.value.startsWith("ordered-candidate:" + _current_staging_key)) &&
+              value.payload.dependencyAdmission.isEmpty &&
+              value.payload.dependencySourceDirection.isEmpty && value.payload.primaryPublicationRepair.isEmpty =>
+            _resume_current_staging_c(store, value, prefix).map(Some(_))
+          case _ => Consequence.success(None)
+        }
+      } yield saved
+      case _ => Consequence.success(None)
+    }
+
+  private def _resume_current_staging_c(store: Store, inspected: Saved, prefix: Int): Consequence[Saved] = for {
+    parent <- B.parentC(store.base, inspected.payload.continuation)
+    paths = inspected.payload.selectedPaths
+    observed <- store.inspectPinnedC(parent)
+    indexed <- _current_indexed_c(observed.dirty, paths, prefix)
+    tree <- G.indexTreeC(store.core)
+    _ <- _verify_indexed_bytes_c(store.core, parent, tree, indexed)
+    _ <- _preflight_staging_c(store, paths.filterNot(indexed.contains))
+    after <- store.inspectPinnedC(parent)
+    aftertree <- G.indexTreeC(store.core)
+    _ <- if (after == observed && aftertree == tree) Consequence.unit
+      else F.invalid("Selected source or index changed during current staging admission")
+    // The original intent/result keys stay untouched. Only a winner for this exact frontier can run effects.
+    observedprefix = paths.takeWhile(indexed.contains)
+    namespace = _current_staging_key + store.session.current.revision.value + "-"
+    saved <- store.saveC(namespace + "indexed-" + observedprefix.size,
+      store.session.current, inspected.payload.copy(stagedPaths = observedprefix))
+    staged <- _stage_primary_c(store, saved, parent, namespace, indexed.toSet)
+    candidate <- _capture_after_staging_c(store, staged, parent, false)
+  } yield candidate
+
+  private def _current_indexed_c(dirty: Vector[G.DirtyPath], paths: Vector[String], prefix: Int): Consequence[Vector[String]] = {
+    val selected = dirty.filter(B.touches(_, paths))
+    val indexed = selected.filter(p => "MADT".contains(p.index) && p.worktree == ' ').map(_.path)
+    def _unstaged_(path: G.DirtyPath): Boolean =
+      (path.index == ' ' && "MDT".contains(path.worktree)) || (path.index == '?' && path.worktree == '?')
+    if (B.scopedDirty(dirty, paths, false) && selected.map(_.path).sorted == paths.sorted &&
+        selected.forall(p => p.renamedFrom.isEmpty && (indexed.contains(p.path) || _unstaged_(p))) &&
+        paths.take(prefix).forall(indexed.contains)) Consequence.success(indexed)
+    else F.invalid("Current staging requires the selected paths, indexed prefix, and an unmixed worktree and index")
+  }
+
+  private def _preflight_staging_c(store: Store, paths: Vector[String]): Consequence[Unit] =
+    paths.foldLeft(Consequence.unit)((prior, path) => prior.flatMap(_ =>
+      E.preflightGoalCandidateStageC(store.core, store.d.candidatePaths.indexOf(path) + 1, path)))
+
+  private def _verify_indexed_bytes_c(core: ActionCall.Core, parent: O.Snapshot, tree: String,
+    paths: Vector[String]): Consequence[Unit] = if (paths.isEmpty) Consequence.unit else for {
+    base <- GitObjectId.parseC(parent.head)
+    index <- GitObjectId.parseC(tree)
+    changes <- E.executeGitC(core, GitOperation.TreeChanges(base, index)).flatMap(_.valueC)
+    bypath = changes.groupBy(_.path.value)
+    workspace <- WorkspaceId.parseC(RepositorySyncDirectoryList.workspace(core, "sm-workflow-repository"))
+    _ <- paths.foldLeft(Consequence.unit) { (previous, path) => previous.flatMap { _ => for {
+      file <- WorkspaceFilePath.parseC(path)
+      actual <- WorkflowFileExecution.readBytesC(core, FileTarget(workspace), file, FileRepresentation.Identity)
+      _ <- bypath.getOrElse(path, Vector.empty) match {
+        case Vector(change) if Set("100644", "100755")(change.newMode) && change.newBlob.nonEmpty =>
+          E.executeGitC(core, GitOperation.BlobContent(change.newBlob.get)).flatMap(_.valueC).flatMap(blob =>
+            if (actual.bytes.contains(blob.bytes)) Consequence.unit
+            else F.invalid("Indexed bytes differ from the current selected file: " + path))
+        case Vector(change) if change.newMode == "000000" && change.newBlob.isEmpty && actual.bytes.isEmpty =>
+          Consequence.unit
+        case _ => F.invalid("Cannot establish current indexed file bytes or deletion: " + path)
+      }
+    } yield () }}
+  } yield ()
 
   def ownershipC(session: F.Session, d: F.Declaration, core: ActionCall.Core, controller: O.State): Consequence[Unit] = for {
     actual <- G.observeC(core)
@@ -563,6 +663,7 @@ private[smworkflow] object GoalPhaseNativeCandidate {
     else store.d.candidatePaths.filter(p => store.ownedPaths.contains(p) &&
       actual.dirty.exists(x => store.selectionCovers(p, x.path) || x.renamedFrom.exists(store.selectionCovers(p, _)))))
     _ <- if (store.primaryRepair.nonEmpty) primaryRepairPreflightC(store.core, store.d.candidatePaths, paths)
+      else if (!store.whole) _preflight_staging_c(store, paths)
       else Consequence.unit
     reused <- store.reusePrefixC
     continuation <- B.continuationC(store.core, store.base, actual)
@@ -624,23 +725,30 @@ private[smworkflow] object GoalPhaseNativeCandidate {
         store.dependencySourceScope == target.inspection.dependencySourceScope) Consequence.unit
       else F.invalid("First primary stage recovery crosses its admitted native inspection or ownership")
     parent <- B.parentC(store.base, target.inspection.continuation)
+    prepared = GoalPhaseCandidateRecovery.preparedPayload(target)
     actual <- GoalPhaseStagePrelaunchRecovery.observeC(store.core, target.root, target.branch, parent,
-      target.inspection.selectedPaths)
+      prepared.selectedPaths, prepared.stagedPaths)
     _ <- if (actual == (prelaunch.repository -> prelaunch.files)) Consequence.unit
       else F.invalid("First primary stage recovery source changed after independent admission")
-    payload = target.inspection.copy(sourceRevision = store.from.revision.value.toString)
+    payload = prepared.copy(sourceRevision = store.from.revision.value.toString)
     selected <- store.saveC("inspection", store.from, payload)
     staged <- _stage_primary_c(store, selected, parent)
     result <- _capture_after_staging_c(store, staged, parent, false)
   } yield result
 
-  private def _stage_primary_c(store: Store, selected: Saved, parent: O.Snapshot): Consequence[Saved] =
+  private def _stage_primary_c(store: Store, selected: Saved, parent: O.Snapshot, namespace: String = "",
+    indexed: Set[String] = Set.empty): Consequence[Saved] =
     selected.payload.selectedPaths.zipWithIndex.foldLeft(Consequence.success(selected)) {
       case (prior, (path, index)) => prior.flatMap { current =>
         if (current.payload.stagedPaths.size != index) Consequence.success(current)
         else for {
           observed <- store.inspectPinnedC(parent)
-          prepared <- store.saveC("stage-intent-" + index, current.record, current.payload)
+          _ <- if (namespace.isEmpty) Consequence.unit
+            else _current_indexed_c(observed.dirty, current.payload.selectedPaths, index).flatMap { actual =>
+              if (actual.toSet == (indexed ++ current.payload.stagedPaths)) Consequence.unit
+              else F.invalid("Selected index changed during current staging")
+            }
+          prepared <- store.saveC(namespace + "stage-intent-" + index, current.record, current.payload)
           _ <- store.acknowledgeC("goal-candidate-prepared:" + path)
           _ <- if (alreadyIndexed(path, observed.dirty) || store.primaryRepair.exists(saved => GoalPhasePrerequisitePrimaryRepair.stagedRemovalObserved(
             store.d.candidatePaths, store.ownedPaths, current.payload.selectedPaths, observed.dirty,
@@ -649,10 +757,10 @@ private[smworkflow] object GoalPhaseNativeCandidate {
               ordinal <- Consequence.success(store.d.candidatePaths.indexOf(path) + 1)
               actual <- if (ordinal > 0) {
                 E.stageGoalCandidateC(store.core, ordinal, path) match {
-                  case failed @ Consequence.Failure(reason) if index == 0 && !store.whole &&
+                  case failed @ Consequence.Failure(reason) if namespace.isEmpty && !store.whole &&
                       store.primaryRepair.isEmpty && E.firstStageProgramUnavailable(reason) =>
                     GoalPhaseStagePrelaunchRecovery.recordC(store.session, store.d, store.core, store.from,
-                      prepared.record, "goal-path-" + ordinal, reason.displayMessage).flatMap(_ => failed)
+                      prepared.record, index, "goal-path-" + ordinal, reason.displayMessage).flatMap(_ => failed)
                   case result => result
                 }
               } else if (store.primaryRepair.nonEmpty) primaryRepairSelectionC(store.d.candidatePaths, path).flatMap(selection =>
@@ -661,7 +769,7 @@ private[smworkflow] object GoalPhaseNativeCandidate {
               _ <- store.acknowledgeC("goal-candidate-executed:" + path)
               _ <- actual.valueC
             } yield ()
-          recorded <- store.saveC("stage-result-" + index, prepared.record,
+          recorded <- store.saveC(namespace + "stage-result-" + index, prepared.record,
             current.payload.copy(stagedPaths = current.payload.stagedPaths :+ path))
           _ <- store.acknowledgeC("goal-candidate-recorded:" + path)
         } yield recorded

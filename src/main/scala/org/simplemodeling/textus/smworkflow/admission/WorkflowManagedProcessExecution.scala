@@ -20,7 +20,7 @@ import org.goldenport.protocol.operation.OperationResponse
   * uncertain effects before considering a later invocation.
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 29, 2026
+  * @version Nov. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object WorkflowManagedProcessExecution {
@@ -85,14 +85,22 @@ private[smworkflow] object WorkflowManagedProcessExecution {
   } yield result
 
   /** Pass the already admitted literal candidate path for both runtime compositions. */
-  def stageGoalCandidateC(core: ActionCall.Core, ordinal: Int, path: String): Consequence[GitExecutionResult[Unit]] = for {
+  def stageGoalCandidateC(core: ActionCall.Core, ordinal: Int, path: String): Consequence[GitExecutionResult[Unit]] =
+    _goal_stage_c(core, ordinal, path).flatMap { (target, operation) =>
+      executeSelectedGitC(core, operation, target.selection.get, target.workspaceId.value)
+    }
+
+  def preflightGoalCandidateStageC(core: ActionCall.Core, ordinal: Int, path: String): Consequence[Unit] =
+    _goal_stage_c(core, ordinal, path).flatMap((target, operation) =>
+      GitExecutionPreflight.validateC(core.executionContext, target, operation))
+
+  private def _goal_stage_c(core: ActionCall.Core, ordinal: Int, path: String): Consequence[(GitTarget, GitOperation[Unit])] = for {
     _ <- if (ordinal > 0) Consequence.unit else Consequence.stateConflict("Workflow Git semantic selection requires a positive ordinal")
     identity <- GitSelectionId.parseC("goal-path-" + ordinal)
     selected <- GitPath.parseC(path)
-    result <- executeSelectedGitC(core, GitOperation.StageSelectedAll(identity),
-      GitSelectionParameters(identity, Vector(selected), None),
-      RepositorySyncDirectoryList.workspace(core, "sm-workflow-repository"))
-  } yield result
+    workspace <- WorkspaceId.parseC(RepositorySyncDirectoryList.workspace(core, "sm-workflow-repository"))
+  } yield (GitTarget(workspace, Some(GitSelectionParameters(identity, Vector(selected), None))),
+    GitOperation.StageSelectedAll(identity))
 
   /** Only CNCF's exact program-definition policy failure proves this stage never launched. */
   def firstStageProgramUnavailable(conclusion: Conclusion): Boolean = {
