@@ -40,16 +40,19 @@ has a user-approved formal local release with comparison work carried to Phase 2
 | Order | Group | Phases |
 | --- | --- | --- |
 | 1–5 | Immediate AI-cost reductions and Scala comparison follow-up | [25](phase-25.md) (OpenAI Task API, locally released) → [28.1](phase-28.1.md) (Metals and deterministic Scala fixes, locally released) → [25.1](phase-25.1.md) (OpenAI daily allowance sizing and settlement) → [25.2](phase-25.2.md) (completion metrics and short Step validation through CNCF) → [28.2](phase-28.2.md) (strict Scala comparison migration) |
-| 6–12 | OpenAI routing, AI task design, worktree retirement, validation, convergence, and stabilization | [25.3](phase-25.3.md) (ordinary OpenAI routing and dual daily allowances) → [25.4](phase-25.4.md) (strategic judgement, task design, and operational validation of 25.3) → [7.2](phase-7.2.md) (temporary dependency worktree retirement) → [18](phase-18.md) (tool-neutral validation and Flutter) → [23](phase-23.md) (strategic convergence) → [22](phase-22.md) (runtime stabilization) → [29](phase-29.md) (Scala lint quality) |
-| 13–16 | Development support | [17](phase-17.md) (Task and Standalone Fix) → [21](phase-21.md) (recursive repository catch-up) → [15](phase-15.md) (workspace operations) → [14](phase-14.md) (investigation) |
-| 17–20 | AI measurement and provider expansion | [13](phase-13.md) (usage baseline) → [26](phase-26.md) (shared-server, two-CLI baseline) → [27](phase-27.md) (capability/cost-aware routing) → [20](phase-20.md) (Phase-total usage) |
+| 6–13 | OpenAI routing, AI task design and instruction reuse, worktree retirement, validation, convergence, and stabilization | [25.3](phase-25.3.md) (ordinary OpenAI routing and dual daily allowances) → [25.4](phase-25.4.md) (strategic judgement, task design, and operational validation of 25.3) → [7.2](phase-7.2.md) (temporary dependency worktree retirement) → [18](phase-18.md) (tool-neutral validation and Flutter) → [25.5](phase-25.5.md) (hierarchical instruction generation and caching) → [23](phase-23.md) (strategic convergence) → [22](phase-22.md) (runtime stabilization) → [29](phase-29.md) (Scala lint quality) |
+| 14–17 | Development support | [17](phase-17.md) (Task and Standalone Fix) → [21](phase-21.md) (recursive repository catch-up) → [15](phase-15.md) (workspace operations) → [14](phase-14.md) (investigation) |
+| 18–21 | AI measurement and provider expansion | [13](phase-13.md) (usage baseline) → [26](phase-26.md) (shared-server, two-CLI baseline) → [27](phase-27.md) (capability/cost-aware routing) → [20](phase-20.md) (Phase-total usage) |
 
 Scheduling update — 2026-11-27: Phase 25.3 follows Phase 28.2. Run Phase 25.4
 next and use its ordinary development work for
 [operational validation of Phase 25.3](phase-25.4.md#operational-validation-of-phase-253).
-Phase 7.2 follows Phase 25.4. Use the observed results to decide when to start
-[Phase 25.5](phase-25.5.md), whose delivery slot is open. See the
+Phase 7.2 follows Phase 25.4. See the
 [routing decision](../journal/2026/11/2026-11-27-phase-25.3-ordinary-openai-routing.md).
+
+Scheduling update — 2026-11-30: [Phase 25.5](phase-25.5.md) follows Flutter
+delivery in [Phase 18](phase-18.md) and precedes [Phase 23](phase-23.md).
+Phase 25.4 observations inform the initial template priorities for Phase 25.5.
 
 [Phase 28.3](phase-28.3.md) follows up Phase 28.2 on equality diagnostics in
 ordinary Scala builds. Proposed slot: after Phase 7.2 and before Phase 18,

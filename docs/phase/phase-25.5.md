@@ -2,7 +2,7 @@
 
 Status: planned; execution not started
 Planned: 2026-11-25 (Asia/Tokyo)
-Scheduled: decide the delivery slot after observing [Phase 25.4 development](phase-25.4.md#operational-validation-of-phase-253).
+Scheduled: after [Phase 18 Flutter delivery](phase-18.md) and before [Phase 23](phase-23.md) in the [current roadmap](README.md#adopted-development-priority--2026-11-24).
 Depends on: Phase 25.4 strategic judgement and typed Task Specification
 Checklist: [Phase 25.5 acceptance](phase-25.5-checklist.md)
 

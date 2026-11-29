@@ -312,8 +312,9 @@ ineligibility, fallback, or uncertainty. Use the observed classification and
 context cases in P254-01, P254-02 and P254-04. Report cases with no live
 opportunity or incomplete evidence explicitly.
 
-Use these observations, including recurring work suitable for reuse and
-directive design costs, to decide when to start [Phase 25.5](phase-25.5.md).
+Use recurring work and directive design costs observed here to prioritize the
+initial templates for [Phase 25.5](phase-25.5.md), scheduled after
+[Phase 18 Flutter delivery](phase-18.md).
 
 ## Ownership and boundaries
 
