@@ -22,6 +22,49 @@ private[smworkflow] object GoalPhaseOperatingProfiles {
   val localExperimentName = "local-experiment"
   val optInNames = Set("cost", "quality", localExperimentName)
   val registered = optInNames + standard
+  // Optimization intent is distinct from executor/model selection and grants no effects.
+  enum OptimizationLevel { case Unspecified, Baseline, Standard, Aggressive }
+  enum OptimizationOrigin { case Unspecified, Config }
+  enum OptimizationMechanism { case QualifiedReuse, BoundedOptimization, ProactivePreparation }
+  private def wire[A](pairs: Vector[(String, A)]): io.circe.Codec[A] = io.circe.Codec.from(
+    io.circe.Decoder.decodeString.emap(value => pairs.find(_._1 == value).map(_._2).toRight("unknown value: " + value)),
+    io.circe.Encoder.encodeString.contramap(value => pairs.find(_._2 == value).get._1))
+  given io.circe.Codec[OptimizationLevel] = wire(Vector(
+    "unspecified" -> OptimizationLevel.Unspecified, "baseline" -> OptimizationLevel.Baseline,
+    "standard" -> OptimizationLevel.Standard, "aggressive" -> OptimizationLevel.Aggressive))
+  given io.circe.Codec[OptimizationOrigin] = wire(Vector(
+    "unspecified" -> OptimizationOrigin.Unspecified, "config" -> OptimizationOrigin.Config))
+  given io.circe.Codec[OptimizationMechanism] = wire(Vector(
+    "qualified-reuse" -> OptimizationMechanism.QualifiedReuse,
+    "bounded-optimization" -> OptimizationMechanism.BoundedOptimization,
+    "proactive-preparation" -> OptimizationMechanism.ProactivePreparation))
+  final case class Optimization(identity: OptimizationLevel, revision: Int, source: OptimizationOrigin,
+    eligibleMechanisms: Vector[OptimizationMechanism], availableMechanisms: Vector[OptimizationMechanism],
+    unavailableMechanisms: Vector[OptimizationMechanism]) derives Codec.AsObject
+  def optimizationValid(value: Optimization): Boolean = value != null && value.identity != null &&
+    value == optimization(value.identity)
+  def optimization(identity: OptimizationLevel): Optimization = {
+    import OptimizationLevel.*
+    import OptimizationMechanism.*
+    val eligible = identity match {
+      case Unspecified | Baseline => Vector.empty
+      case Standard => Vector(QualifiedReuse, BoundedOptimization)
+      case Aggressive => Vector(QualifiedReuse, BoundedOptimization, ProactivePreparation)
+    }
+    Optimization(identity, 1, if (identity == Unspecified) OptimizationOrigin.Unspecified else OptimizationOrigin.Config,
+      eligible, Vector.empty, eligible)
+  }
+  val optimizationDeclaration: ComponentParameterKey[OptimizationLevel] = ComponentParameterKey.optional(
+    "sm-workflow.goal-phase.optimization-profile", ComponentParameterDecoder {
+      case ConfigurationValue.StringValue("baseline") => Consequence.success(OptimizationLevel.Baseline)
+      case ConfigurationValue.StringValue("standard") => Consequence.success(OptimizationLevel.Standard)
+      case ConfigurationValue.StringValue("aggressive") => Consequence.success(OptimizationLevel.Aggressive)
+      case _ => invalid("optimization profile must be baseline, standard, or aggressive")
+    })
+  def configuredOptimizationC(parameters: ComponentInitializationParameters): Consequence[Option[Optimization]] =
+    if (parameters == null) invalid("Component initialization parameters are absent")
+    else parameters.resolve(optimizationDeclaration).map(_.value.map(optimization))
+
   final case class Selection(identity: String, revision: String, source: String) derives Codec.AsObject
   final case class Concrete(identity: String, provider: String, model: String, controls: Map[String, String]) derives Codec.AsObject
   final case class Capture(selection: Selection, reasoningClass: Option[String], mappingIdentity: Option[String],
@@ -30,11 +73,12 @@ private[smworkflow] object GoalPhaseOperatingProfiles {
     providerTakeover: Option[GoalPhaseProviderTakeover.Evidence] = None,
     dispatchDecision: Option[WorkflowAiDispatch.Decision] = None,
     fallbackDecision: Option[WorkflowAiDispatch.Decision] = None,
-    workScope: Option[WorkflowAiDispatch.Scope] = None)
+    workScope: Option[WorkflowAiDispatch.Scope] = None,
+    optimizationProfile: Option[Optimization] = None)
   object Capture {
     private val _decoder = deriveDecoder[Capture]
     given Codec.AsObject[Capture] = Codec.AsObject.from(io.circe.Decoder.instance(cursor =>
-      if (Vector("dispatch", "providerTakeover", "dispatchDecision", "fallbackDecision", "workScope").exists(key => cursor.downField(key).focus.contains(Json.Null)))
+      if (Vector("dispatch", "providerTakeover", "dispatchDecision", "fallbackDecision", "workScope", "optimizationProfile").exists(key => cursor.downField(key).focus.contains(Json.Null)))
         Left(io.circe.DecodingFailure("Dispatch and takeover must be absent or retained records", cursor.history))
       else _decoder(cursor)),
       deriveEncoder[Capture].mapJsonObject(_.filter { case (_, value) => !value.isNull }))
@@ -80,7 +124,7 @@ private[smworkflow] object GoalPhaseOperatingProfiles {
   val cost = _mapping("cost")
   val quality = _mapping("quality")
   val localExperiment = _mapping(localExperimentName)
-  val declarations: Vector[ComponentParameterKey[?]] = Vector(declaration, cost, quality, localExperiment,
+  val declarations: Vector[ComponentParameterKey[?]] = Vector(declaration, cost, quality, localExperiment, optimizationDeclaration,
     GoalPhaseDispatchPolicy.declaration, GoalPhaseNativeExecution.logicalOrigin, GoalPhaseRetainedObservations.declaration)
 
   def configuredC(parameters: ComponentInitializationParameters): Consequence[Option[String]] =
@@ -160,7 +204,8 @@ private[smworkflow] object GoalPhaseOperatingProfiles {
     */
   def bindFreshC(work: WorkflowInteraction[GoalPhaseNativeWork.Request, Nothing], d: GoalPhaseNativeRun.Declaration,
     start: Option[Selection], isolateContext: Boolean = false,
-    failureHistory: Vector[GoalPhaseProviderTakeover.Failure] = Vector.empty):
+    failureHistory: Vector[GoalPhaseProviderTakeover.Failure] = Vector.empty,
+    optimizationProfile: Option[Optimization] = None):
     Consequence[WorkflowInteraction[GoalPhaseNativeWork.Request, Nothing]] = for {
     order <- Option(work).map(_.current) match {
       case Some(value: WorkflowContinuation.WorkOrder[GoalPhaseNativeWork.Request]) => Consequence.success(value)
@@ -172,7 +217,9 @@ private[smworkflow] object GoalPhaseOperatingProfiles {
       else invalid("already issued work must retain its profile and disposition")
     resolved <- captureFreshC(context(d), input.kind, GoalPhaseDispatchPolicy.classification(input),
       order.requirement, start, isolateContext)
-    profile = resolved._2
+    _ <- if (optimizationProfile != null && optimizationProfile.forall(optimizationValid)) Consequence.unit
+      else invalid("saved optimization profile is invalid")
+    profile = resolved._2.copy(optimizationProfile = Some(optimizationProfile.getOrElse(optimization(OptimizationLevel.Unspecified))))
     takeover = if (input.kind == "RepairStep" && input.stepIdentity.nonEmpty && failureHistory.nonEmpty)
       profile.dispatch.map(GoalPhaseProviderTakeover.select(_, failureHistory)) else None
     afterValidation = takeover.fold(profile) { case (dispatch, evidence) =>
@@ -240,6 +287,7 @@ private[smworkflow] object GoalPhaseOperatingProfiles {
 
   // Logical dispatch preserves optional classification; concrete mappings require it.
   def captureValid(value: Capture): Boolean = value != null && selectionValid(value.selection) &&
+    value.optimizationProfile != null && value.optimizationProfile.forall(optimizationValid) &&
     value.dispatch != null && value.dispatch.forall(GoalPhaseDispatchPolicy.valid) &&
     value.providerTakeover != null &&
     value.dispatchDecision != null && value.dispatchDecision.forall(decision =>

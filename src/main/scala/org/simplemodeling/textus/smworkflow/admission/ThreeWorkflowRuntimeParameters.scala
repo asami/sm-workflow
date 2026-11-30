@@ -148,7 +148,7 @@ private[smworkflow] object ThreeWorkflowRuntimeParameters extends ThreeWorkflowL
     })
   val declarations: Vector[ComponentParameterKey[?]] =
     GoalPhaseRuntimeParameters.declarations ++ Vector(definition, WorkflowExecutionProfileParameters.declaration,
-      GoalPhaseNativeExecution.declaration, GoalPhaseNativeExecution.logicalOrigin, GoalPhaseRetainedObservations.declaration, GoalPhaseOperatingProfiles.declaration, GoalPhaseOperatingProfiles.cost, GoalPhaseOperatingProfiles.quality, GoalPhaseOperatingProfiles.localExperiment, GoalPhaseDispatchPolicy.declaration, GoalPhaseAcceptanceBoundary.declaration, GoalPhaseFindingRecording.declaration,
+      GoalPhaseNativeExecution.declaration, GoalPhaseNativeExecution.logicalOrigin, GoalPhaseRetainedObservations.declaration, GoalPhaseOperatingProfiles.declaration, GoalPhaseOperatingProfiles.optimizationDeclaration, GoalPhaseOperatingProfiles.cost, GoalPhaseOperatingProfiles.quality, GoalPhaseOperatingProfiles.localExperiment, GoalPhaseDispatchPolicy.declaration, GoalPhaseAcceptanceBoundary.declaration, GoalPhaseFindingRecording.declaration,
       RepositorySyncNativeExecution.declaration, RepositorySyncDocumentInputs.declaration, RepositorySyncProgramImpact.declaration,
       RepositorySyncPurpose.declaration, RepositorySyncDirectoryList.declaration, SplitPhaseNativeExecution.declaration, DevelopmentJournal.declaration, CommonEvidence.declaration,
       WorkflowAiThinkingPolicy._declaration, aiRoutingPolicy, completionPolicy, plannedStepCommits, phaseFixCheck,
@@ -203,6 +203,7 @@ private[smworkflow] object ThreeWorkflowRuntimeParameters extends ThreeWorkflowL
       executionprofiles <- WorkflowExecutionProfileParameters.resolveC(parameters)
       executionorigin <- GoalPhaseNativeExecution.resolveOriginC(parameters)
       operatingprofile <- GoalPhaseOperatingProfiles.configuredC(parameters)
+      optimizationprofile <- GoalPhaseOperatingProfiles.configuredOptimizationC(parameters)
       operatingmappings <- GoalPhaseOperatingProfiles.mappingsC(parameters)
       dispatchpolicy <- parameters.resolve(GoalPhaseDispatchPolicy.declaration).map(_.value)
       logicalorigin <- parameters.resolve(GoalPhaseNativeExecution.logicalOrigin).map(_.value)
@@ -257,7 +258,7 @@ private[smworkflow] object ThreeWorkflowRuntimeParameters extends ThreeWorkflowL
         settings.goal.phaseDependencyValidation, operatingprofile, operatingmappings,
         None,
         Some(GoalPhasePrerequisitePublicationRecovery.Installation(ports.prerequisitePublicationRecovery,
-          Some(ports.prerequisitePublicationObservation))), dispatchPolicy = dispatchpolicy,
+          Some(ports.prerequisitePublicationObservation))), dispatchPolicy = dispatchpolicy, optimizationProfile = optimizationprofile,
         logicalOrigin = logicalorigin, retainedObservations = retainedobservations,
         qualificationPolicy = qualification, managedDevelopment = managedDevelopment, plannedStepCommits = stepcommits,
         phaseFixCheck = phasefixcheck)

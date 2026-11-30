@@ -5685,7 +5685,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     private def _capture_assigned_c(plan: Prepared, history: Vector[GoalPhaseProviderTakeover.Failure]):
         Consequence[Prepared] = for {
       work <- GoalPhaseOperatingProfiles.bindFreshC(plan.work, d, plan.source.started.receipt.payload.value.operatingProfile,
-        isolateContext = plan.input.kind == "TriageStep", failureHistory = history)
+        isolateContext = plan.input.kind == "TriageStep", failureHistory = history,
+        optimizationProfile = plan.source.started.receipt.payload.value.optimizationProfile)
       captured = work.current.asInstanceOf[WorkflowContinuation.WorkOrder[S.Request]].request.input.get.value
     } yield plan.copy(work = work, input = captured)
 

@@ -656,3 +656,20 @@ commit, publication or semantic work add to those counts. A message that the
 assigned chat finished establishes receipt alone. Multiple references to the
 same effect do not add counts. Missing or unresolvable records leave coverage
 partial.
+
+### Goal Phase optimization intent
+
+The optional trusted Start configuration `sm-workflow.goal-phase.optimization-profile`
+accepts `baseline`, `standard`, or `aggressive`. It is separate from executor
+profiles, model and reasoning settings. Omission is unspecified, including for
+historical Starts; it is not an implicit baseline choice. A new Start retains the
+versioned choice and issued child work carries that retained value even if host
+configuration subsequently changes. A different choice requires a new Start.
+
+Version 1 records eligibility only: baseline has no optional mechanisms; standard
+is eligible for qualified reuse and bounded optimization; aggressive also admits
+proactive preparation as a policy candidate. No profile-specific optional mechanism
+is currently qualified as effective by this record. In particular, Phase 25.5
+optional template and cache behavior is not available merely because a profile is
+selected. The profile changes no required check, capability, Admission, retry,
+authorization, spending constraint, or model choice.

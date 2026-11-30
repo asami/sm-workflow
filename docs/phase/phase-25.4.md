@@ -644,3 +644,10 @@ Phase 25.4 sm-workflow is a consumer of that new
 functionality. Reuse Phase 9 convergence and Take Over semantics, Phase 25.2
 metrics and Phase 25.3 allowance accounting. Do not duplicate Phase 26 server
 work or Phase 27 generalized routing. Planning does not start a Session.
+
+P254-08 implementation note: the trusted Start property
+`sm-workflow.goal-phase.optimization-profile` accepts `baseline`, `standard`, or
+`aggressive`. A retained selection is independent of model selection. The initial
+version records eligible optional mechanisms and marks them unqualified; it does
+not claim that Phase 25.5 template or cache behavior is available. Omission stays
+unspecified. Verification and Phase acceptance remain separate.
