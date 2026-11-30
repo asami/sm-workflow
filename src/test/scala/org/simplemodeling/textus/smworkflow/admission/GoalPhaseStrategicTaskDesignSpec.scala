@@ -1,6 +1,6 @@
 /**
  * @since   Nov. 29, 2026
- * @version Nov. 29, 2026
+ * @version Nov. 30, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -102,7 +102,7 @@ final class GoalPhaseStrategicTaskDesignSpec extends AnyWordSpec with Matchers w
       And("the normal WorkOrder projection exposes the same bound specification at top level")
       val handle = WorkflowHandle(SmWorkflowComponent.componentId, WorkflowDefinitionIdentity("FixtureWorkflow"),
         WorkflowDefinitionRevision("fixture-v1"), InstanceIdentity("instance-1"))
-      val context = ContextBundle("fixture", Vector.empty, Vector.empty, ContextSnapshot("v1", None, None, None))
+      val context = ContextBundle("fixture", Vector.empty, Vector.empty, ContextSnapshot("fixture-v1", None, None, None))
       val native = ContinuationRequest(StateMachineRunIdentity("run-1"), ContinuationIdentity("work-1"),
         StateMachineRevision("7"), StateMachineRequiredOperationIdentity("fixture"),
         StateMachineOperationIdentity("FixtureService", "perform"), Some(TypedValue(codec.typeIdentity, attached)),
@@ -346,6 +346,23 @@ final class GoalPhaseStrategicTaskDesignSpec extends AnyWordSpec with Matchers w
       When("the bounded transport returns a known non-dispatch or an uncertain result")
       val declined = strategicAttemptResult(initial, assessment, GoalPhaseApiReview.BoundedRecordResult.Declined).toOption.get
       val unknown = strategicAttemptResult(initial, assessment, GoalPhaseApiReview.BoundedRecordResult.Unbound(None, None, None)).toOption.get
+      val routeEvidence = Json.obj(
+        "ai.task.contract" -> Json.fromString("textus-ai.generic-dispatch.v1"),
+        "ai.task.id" -> Json.fromString(initial.intent.attempt),
+        "ai.task.disposition" -> Json.fromString("api-uncertain"),
+        "ai.task.reason" -> Json.fromString("daily timeout"),
+        "ai.task.route_attempts" -> Json.fromString(Json.obj(
+          "schema_version" -> Json.fromString("textus-ai.route-attempts.v1"),
+          "request_id" -> Json.fromString(initial.intent.attempt),
+          "work_identity" -> Json.fromString(initial.intent.continuation),
+          "attempts" -> Json.arr()).noSpaces))
+      val routeUnknown = strategicAttemptResult(initial, assessment,
+        GoalPhaseApiReview.BoundedRecordResult.Unbound(None, None, None), Some(routeEvidence)).toOption.get
+      routeUnknown.result.get.evidence shouldBe Some(routeEvidence)
+      strategicAttemptCodec.decode(strategicAttemptCodec.encode(routeUnknown)) shouldBe Right(routeUnknown)
+      canFollowAstra(routeUnknown, subscriptionIntent) shouldBe false
+      strategicAttemptResult(initial, assessment, GoalPhaseApiReview.BoundedRecordResult.Unbound(None, None, None),
+        Some(routeEvidence.mapObject(_.add("ai.task.id", Json.fromString("crossed"))))).isLeft shouldBe true
       canFollowAstra(declined, subscriptionIntent) shouldBe true
       canFollowAstra(unknown, subscriptionIntent) shouldBe false
       canFollowAstra(declined, subscriptionIntent.copy(intent = subscriptionIntent.intent.copy(candidate = Candidate("other", "tree")))) shouldBe false
@@ -375,7 +392,7 @@ final class GoalPhaseStrategicTaskDesignSpec extends AnyWordSpec with Matchers w
         .toOption.get.result.get.disposition shouldBe "unknown"
       val solIntent = SubscriptionDesignIntent("session", "actual-work", "43",
         "actual-work:strategic-design:43", subscriptionIntent.intent.inputReference, "gpt-6.1-sol", _context, initial.intent.issuedInput)
-      val solEvidence = DesignEvidence(_context, _directive, "gpt-6.1-sol", "codex-subscription", "launch")
+      val solEvidence = DesignEvidence(_context, _directive.copy(provenance = "launch"), "gpt-6.1-sol", "codex-subscription", "launch")
       val solReceipt = SubscriptionDesignReceipt("session", "actual-work", "43", solIntent.attempt,
         "launch", Some("gpt-6.1-sol"), Some("codex-subscription"), "completed", Some(solEvidence))
       subscriptionReceipt(solIntent, solReceipt) shouldBe RouteOutcome.Received(solEvidence)
@@ -408,12 +425,14 @@ final class GoalPhaseStrategicTaskDesignSpec extends AnyWordSpec with Matchers w
 
     "bind a repair task to its admitted retained failed-check candidate" in {
       Given("a RepairStep with no direct candidate and a retained failure for that exact step")
-      val snapshot = GoalPhaseOrderedProgression.Snapshot("head", "tree")
+      val snapshot = GoalPhaseOrderedProgression.Snapshot("a" * 40, "b" * 40)
+      val retainedCandidate = Candidate(snapshot.head, snapshot.tree)
       val plan = GoalPhaseOrderedProgression.Plan("plan", "3", "25.4", "repo",
         Vector(GoalPhaseOrderedProgression.Step("S1", "work", Vector("src/a"), Vector.empty, Vector("focused"))), Vector("full"))
       val bytes = "failed".getBytes(java.nio.charset.StandardCharsets.UTF_8).toVector
       val capture = ProcessExecutionCapture(bytes, bytes.size, false)
-      val process = ProcessExecutionResult(ProcessExecutionTermination.Exited(1), capture, capture, Vector.empty, 5, "fixture")
+      val empty = ProcessExecutionCapture(Vector.empty, 0, false)
+      val process = ProcessExecutionResult(ProcessExecutionTermination.Exited(1), capture, empty, Vector.empty, 5, "fixture")
       val receipt = RepositorySyncNativeMergeValidation.Receipt("focused", "exited", Some(1), "failed", "",
         Some(WorkflowSbtValidation.Facts(WorkflowSbtValidation.Kind.TestOnly, WorkflowSbtValidation.Outcome.Failed, None, None)), Some(process))
       val validation = GoalPhaseNativeValidation.Payload("12", "S1", snapshot,
@@ -422,15 +441,15 @@ final class GoalPhaseStrategicTaskDesignSpec extends AnyWordSpec with Matchers w
       val request = GoalPhaseNativeWork.Request("session", "42", "RepairStep", Some("S1"), 1, "repair", plan,
         GoalPhaseOrderedProgression.Snapshot("base", "base-tree"), Vector.empty, None, None, None, checkFailure = Some(failure))
       val passive = request.copy(strategyContext = captureIssued(request))
-      val specification = TaskSpecification(_candidate, _directive, "template", None, None, Vector.empty,
+      val specification = TaskSpecification(retainedCandidate, _directive, "template", None, None, Vector.empty,
         Vector("diagnostic"), Vector("focused"), executor = Some(ExecutorSelection("gpt-6.1-terra", ExecutorFamily.Terra, "route")))
       When("the owner attaches the matching specification")
       val attached = attachIssued(passive, Decision.Execute(specification)).toOption.get
       Then("the strategy sees the retained validation candidate before and after its decision")
-      attached.strategyContext.get.candidate shouldBe Some(_candidate)
+      attached.strategyContext.get.candidate shouldBe Some(retainedCandidate)
       GoalPhaseNativeWork.inputCodec.decode(GoalPhaseNativeWork.inputCodec.encode(attached)) shouldBe Right(attached)
       GoalPhaseNativeWork.inputCodec.decode(GoalPhaseNativeWork.inputCodec.encode(passive)) shouldBe Right(passive)
-      passive.strategyContext.get.candidate shouldBe Some(_candidate)
+      passive.strategyContext.get.candidate shouldBe Some(retainedCandidate)
       And("crossed scope, crossed candidate and duplicate step are rejected")
       attachIssued(request.copy(checkFailure = Some(failure.copy(validation = validation.copy(step = "other")))),
         Decision.Execute(specification)).isLeft shouldBe true

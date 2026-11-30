@@ -6,6 +6,7 @@ import io.circe.syntax.*
 import IncrementalSbtDiagnosisRepair.given
 import org.goldenport.Consequence
 import org.goldenport.cncf.action.ActionCall
+import org.goldenport.cncf.processexecution.SbtTestScope
 import org.goldenport.cncf.workflow.{WorkflowInstancePersistence, ContextReference}
 import org.goldenport.cncf.workflow.WorkflowProtocolV1.{ContinuationResult, WorkflowInteraction, WorkflowContinuation}
 import org.goldenport.protocol.operation.OperationResponse
@@ -16,7 +17,7 @@ import org.simplemodeling.textus.smworkflow.value as V
   * outcome. No extra store read, result verifier or transport envelope.
   * @since   Oct. 12, 2026
   *  version Oct. 29, 2026
-  * @version Nov. 29, 2026
+  * @version Nov. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object NativeWorkflowOperationOutput {
@@ -77,18 +78,23 @@ private[smworkflow] object NativeWorkflowOperationOutput {
       qualification = payload.qualification.map(q => GoalPhaseNativeMetadata.record(GoalPhaseQualification.codec.encode(q))))
   }
 
-  def goalWorkRequestC(work: WorkflowInteraction[GoalPhaseNativeWork.Request, Nothing], core: ActionCall.Core): Consequence[V.GoalPhaseAdvanceResult] = for {
-    value <- workInputC(work)
-    _ <- if (value != null) Consequence.unit else Consequence.stateConflict("Issued Goal work has no business input")
-    progress <- GoalPhaseRepairProgress.publicOptionC(value.repairProgress)
-    mode <- NativeWorkflowIssuedWorkContext.goalModeC(value.kind)
-    issuedContext <- NativeWorkflowIssuedWorkContext.fromIssuedC(work, mode, GoalPhaseNativeWork.inputCodec)
-    reviewContext <- NativeReviewContext.goalC(core, work)
-    observed = value.review.toVector.flatMap(_.checks) ++
-      value.triage.toVector.flatMap(_.checks) ++ value.checkFailure.toVector.flatMap(_.validation.receipts)
-    purpose = if (observed.exists(RepositorySyncNativeMergeValidation.emptyAdmission)) value.purpose + " ADMISSION対象0件"
-      else value.purpose
-  } yield V.GoalPhaseAdvanceResult(work.handle.instanceIdentity.value, "Request", purpose,
+  def goalWorkRequestC(work: WorkflowInteraction[GoalPhaseNativeWork.Request, Nothing], core: ActionCall.Core): Consequence[V.GoalPhaseAdvanceResult] =
+    if (GoalPhaseNativeWorkContinuation.programRepairSelected(work))
+      Consequence.success(goalWait(work.handle.instanceIdentity.value,
+        "The owning runtime is processing the included OpenAI repair.", "included-repair"))
+    else for {
+      value <- workInputC(work)
+      _ <- if (value != null) Consequence.unit else Consequence.stateConflict("Issued Goal work has no business input")
+      progress <- GoalPhaseRepairProgress.publicOptionC(value.repairProgress)
+      mode <- NativeWorkflowIssuedWorkContext.goalModeC(value.kind)
+      issuedContext <- NativeWorkflowIssuedWorkContext.fromIssuedC(work, mode, GoalPhaseNativeWork.inputCodec)
+      reviewContext <- NativeReviewContext.goalC(core, work)
+      observed = value.review.toVector.flatMap(_.checks) ++
+        value.triage.toVector.flatMap(_.checks) ++ value.checkFailure.toVector.flatMap(_.validation.receipts)
+      purpose = if (observed.exists(RepositorySyncNativeMergeValidation.emptyAdmission)) value.purpose + " ADMISSION対象0件"
+        else value.purpose
+      message = if (Set("RepairStep", "ReviewStep", "ReviewPhase")(value.kind)) _work_message(work, purpose) else purpose
+    } yield V.GoalPhaseAdvanceResult(work.handle.instanceIdentity.value, "Request", message,
       Some(GoalPhaseNativeRun.completionOperation.operation), Some(work.handle.instanceIdentity.value), Some("GoalPhaseWorkResult"),
       None, None, Some(goalWork(value, reviewContext)), None, None, None, None, None, None, Some(issuedContext), None, None, progress, None, None, None, None, Vector.empty, None)
 
@@ -221,7 +227,11 @@ private[smworkflow] object NativeWorkflowOperationOutput {
         Some("RepositorySyncConflictResult"), None, None, Some(repositoryConflict(value)), None, None, None, Some(issuedContext), None, None, None, None, None, Vector.empty)
 
   def repositoryReviewRequestC(work: WorkflowInteraction[RepositorySyncNativeMergeReview.Request, Nothing], core: ActionCall.Core):
-    Consequence[V.RepositorySyncAdvanceResult] = for {
+    Consequence[V.RepositorySyncAdvanceResult] =
+    if (RepositorySyncNativeMergeReviewContinuation.providerSelected(work))
+      Consequence.success(repositoryWait(work.handle.instanceIdentity.value,
+        "The owning runtime is processing the included OpenAI review.", "included-review"))
+    else for {
     value <- workInputC(work)
     issuedContext <- NativeWorkflowIssuedWorkContext.fromIssuedC(work,
       if (value.judgmentMode == "triage") NativeWorkflowIssuedWorkContext.Mode.Analysis else NativeWorkflowIssuedWorkContext.Mode.Review,
@@ -237,14 +247,18 @@ private[smworkflow] object NativeWorkflowOperationOutput {
       value.localDiff, value.remoteDiff, value.validationMode, value.validationReason, value.selectedChecks, receipts, Some(reviewContext),
       if (value.judgmentMode == "triage") Some("triage") else None, value.uncertainties, value.priorReview.map(p => GoalPhaseNativeMetadata.record(
         RepositorySyncNativeMergeReview.inputCodec.encode(value).hcursor.downField("payload").downField("priorReview").focus.get)))
-  } yield V.RepositorySyncAdvanceResult(work.handle.instanceIdentity.value, "Request",
+  } yield V.RepositorySyncAdvanceResult(work.handle.instanceIdentity.value, "Request", _work_message(work,
     if (value.judgmentMode == "triage") "Independently triage only the captured merge uncertainties; return clean, suspicious or decline without review findings."
-      else "Independently review the selected merge.",
+      else "Independently review the selected merge."),
     Some(RepositorySyncNativeMergeReviewContinuation.completionOperation.operation), Some(work.handle.instanceIdentity.value),
     Some("RepositorySyncNativeMergeReviewResult"), None, None, None, Some(view), None, None, Some(issuedContext), None, None, None, None, None, Vector.empty)
 
   def repositoryRepairRequestC(work: WorkflowInteraction[RepositorySyncNativeMergeRepair.Request, Nothing]):
-    Consequence[V.RepositorySyncAdvanceResult] = for {
+    Consequence[V.RepositorySyncAdvanceResult] =
+    if (RepositorySyncNativeMergeRepairContinuation.providerSelected(work))
+      Consequence.success(repositoryWait(work.handle.instanceIdentity.value,
+        "The owning runtime is processing the included OpenAI repair.", "included-repair"))
+    else for {
     value <- workInputC(work)
     issuedContext <- NativeWorkflowIssuedWorkContext.fromIssuedC(work, NativeWorkflowIssuedWorkContext.Mode.Implementation,
       RepositorySyncNativeMergeRepair.inputCodec)
@@ -259,16 +273,23 @@ private[smworkflow] object NativeWorkflowOperationOutput {
       review.remoteDiff, review.validationMode, review.validationReason, review.selectedChecks, receipts),
       value.findings.map(f => V.RepositorySyncNativeMergeReviewFinding(f.identity, f.affectedPaths, f.rationale)),
       value.files.map(f => V.RepositorySyncNativeMergeRepairFile(f.path, f.text)), value.validationFailure)
-  } yield V.RepositorySyncAdvanceResult(work.handle.instanceIdentity.value, "Request",
+  } yield V.RepositorySyncAdvanceResult(work.handle.instanceIdentity.value, "Request", _work_message(work,
     if (value.review.interruption.nonEmpty) "The original Purpose Test ended with UNKNOWN product effects. Repair only the assigned files for the interrupted check and preserve any later-owner obligations."
       else if (RepositorySyncPurposeOwnership.work(value).nonEmpty) "Repair the failed current candidate and return exact later-owner integrated text through purposeContinuation; preserve each later intent or return precise decision-needed for actual semantic/Human resolution."
       else if (value.validationFailure.nonEmpty) "Repair only the actual failed selected merge check within the assigned files."
-      else "Repair only the assigned native merge findings.",
+      else "Repair only the assigned native merge findings."),
     Some(RepositorySyncNativeMergeRepairContinuation.completionOperation.operation), Some(work.handle.instanceIdentity.value),
     Some("RepositorySyncNativeMergeRepairResult"), None, None, None, None, None, None, Some(issuedContext), Some(input), None,
     RepositorySyncPurposeOwnership.work(value).map(GoalPhaseNativeMetadata.record), None,
     value.review.interruption.map(proof => GoalPhaseNativeMetadata.record(Json.obj("purposeTestInterruption" -> proof.asJson))),
     Vector.empty)
+
+  private def _work_message[A](work: WorkflowInteraction[A, Nothing], message: String): String = work.current match {
+    case order: WorkflowContinuation.WorkOrder[A] =>
+      order.presentation.reason.filter(reason => reason.nonEmpty && !message.contains(reason))
+        .fold(message)(reason => message + " " + reason)
+    case _ => message
+  }
 
   def repositoryHumanC(question: WorkflowInteraction[RepositorySyncHumanConflict.Input, Nothing], core: ActionCall.Core):
     Consequence[V.RepositorySyncAdvanceResult] = for {

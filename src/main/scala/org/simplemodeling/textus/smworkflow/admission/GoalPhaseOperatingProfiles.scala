@@ -13,7 +13,7 @@ import org.goldenport.protocol.Request
   * Standard borrows the existing mapping. Opt-in mappings are host declarations,
   * never a model table, observed availability or permission to execute.
   * @since   Oct. 29, 2026
-  * @version Nov. 21, 2026
+  * @version Nov. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseOperatingProfiles {
@@ -27,11 +27,14 @@ private[smworkflow] object GoalPhaseOperatingProfiles {
   final case class Capture(selection: Selection, reasoningClass: Option[String], mappingIdentity: Option[String],
     mappingRevision: Option[String], configured: Option[Concrete], selected: Option[Concrete], fallback: Option[Concrete] = None,
     dispatch: Option[GoalPhaseDispatchPolicy.Capture] = None,
-    providerTakeover: Option[GoalPhaseProviderTakeover.Evidence] = None)
+    providerTakeover: Option[GoalPhaseProviderTakeover.Evidence] = None,
+    dispatchDecision: Option[WorkflowAiDispatch.Decision] = None,
+    fallbackDecision: Option[WorkflowAiDispatch.Decision] = None,
+    workScope: Option[WorkflowAiDispatch.Scope] = None)
   object Capture {
     private val _decoder = deriveDecoder[Capture]
     given Codec.AsObject[Capture] = Codec.AsObject.from(io.circe.Decoder.instance(cursor =>
-      if (Vector("dispatch", "providerTakeover").exists(key => cursor.downField(key).focus.contains(Json.Null)))
+      if (Vector("dispatch", "providerTakeover", "dispatchDecision", "fallbackDecision", "workScope").exists(key => cursor.downField(key).focus.contains(Json.Null)))
         Left(io.circe.DecodingFailure("Dispatch and takeover must be absent or retained records", cursor.history))
       else _decoder(cursor)),
       deriveEncoder[Capture].mapJsonObject(_.filter { case (_, value) => !value.isNull }))
@@ -173,13 +176,23 @@ private[smworkflow] object GoalPhaseOperatingProfiles {
     takeover = if (input.kind == "RepairStep" && input.stepIdentity.nonEmpty && failureHistory.nonEmpty)
       profile.dispatch.map(GoalPhaseProviderTakeover.select(_, failureHistory)) else None
     afterValidation = takeover.fold(profile) { case (dispatch, evidence) =>
-      profile.copy(dispatch = Some(dispatch), providerTakeover = evidence)
+      profile.copy(dispatch = Some(dispatch), providerTakeover = evidence,
+        dispatchDecision = profile.dispatchDecision.flatMap(_ => WorkflowAiDispatch.standardDecision(dispatch)), fallbackDecision = None)
     }
     _ <- if (input.providerDecline.forall(_ => profile.dispatch.exists(_.placement == "DELEGATED"))) Consequence.unit
       else invalid("Declined Step requires its retained delegated continuation capability")
     selected = input.providerDecline.fold(afterValidation)(route =>
-      afterValidation.copy(dispatch = Some(route.successor), providerTakeover = None))
-    captured = input.copy(operatingProfile = Some(selected))
+      afterValidation.copy(dispatch = Some(route.successor), providerTakeover = None,
+        dispatchDecision = afterValidation.dispatchDecision.flatMap(_ => WorkflowAiDispatch.standardDecision(route.successor)), fallbackDecision = None))
+    step = input.stepIdentity.flatMap(id => input.selectedPlan.steps.find(_.identity == id))
+    conditions = input.selectedPlan.effectiveAcceptance.map(_.conditions.map(c => c.identity + ": " + c.description))
+      .orElse(input.selectedPlan.acceptance.map(_.conditions.map(c => c.identity + ": " + c.description))).getOrElse(Vector.empty)
+    kind <- WorkflowAiThinkingPolicy.WorkKind.readC(input.kind)
+    scope = WorkflowAiDispatch.Scope(order.request.continuationId.value, kind, input.purpose, input.candidate.map(_.tree),
+      conditions ++ step.toVector.flatMap(_.checks), Vector(input.selectedPlan.identity + "@" + input.selectedPlan.revision,
+        input.instanceIdentity + "@" + input.sourceRevision) ++ input.checksReceipt.toVector,
+      "GoalPhaseWorkResult", Some(input.originalBase.head), step.toVector.flatMap(_.ownedPaths))
+    captured = input.copy(operatingProfile = Some(selected.copy(workScope = Option.when(selected.dispatchDecision.nonEmpty)(scope))))
   } yield work.copy(current = order.copy(requirement = resolved._1,
     request = order.request.copy(input = order.request.input.map(_.copy(value = captured)))))
 
@@ -221,13 +234,19 @@ private[smworkflow] object GoalPhaseOperatingProfiles {
     } else Consequence.success(Option.empty[WorkflowConcreteExecutionProfile])
     capture = Capture(execution.selection, requirement.reasoningClass.map(_.value),
       if (logical.nonEmpty) Some("caller-standard") else execution.profiles.map(_.identity),
-      logical.map(_.revision).orElse(execution.profiles.map(_.revision)), configured.map(_concrete), resolved._2.map(_concrete), fallback.map(_concrete), logical)
+      logical.map(_.revision).orElse(execution.profiles.map(_.revision)), configured.map(_concrete), resolved._2.map(_concrete), fallback.map(_concrete), logical,
+      dispatchDecision = logical.flatMap(WorkflowAiDispatch.standardDecision))
   } yield resolved._1 -> capture
 
   // Logical dispatch preserves optional classification; concrete mappings require it.
   def captureValid(value: Capture): Boolean = value != null && selectionValid(value.selection) &&
     value.dispatch != null && value.dispatch.forall(GoalPhaseDispatchPolicy.valid) &&
     value.providerTakeover != null &&
+    value.dispatchDecision != null && value.dispatchDecision.forall(decision =>
+      value.dispatch.exists(WorkflowAiDispatch.decisionValid(_, decision))) &&
+    value.workScope != null && value.fallbackDecision != null && value.fallbackDecision.forall(decision =>
+      value.dispatchDecision.exists(_.transport == "api") && value.dispatch.exists(policy =>
+        WorkflowAiDispatch.standardDecision(policy).contains(decision))) &&
     value.providerTakeover.forall(evidence => value.dispatch.exists(GoalPhaseProviderTakeover.valid(evidence, _))) &&
     value.reasoningClass != null && value.reasoningClass.forall(_name) && value.mappingIdentity != null &&
     value.mappingRevision != null && value.configured != null && value.selected != null &&
@@ -243,6 +262,8 @@ private[smworkflow] object GoalPhaseOperatingProfiles {
     capture.flatMap(_.selected) match {
       case None if capture.flatMap(_.dispatch).nonEmpty =>
         if (evidence != null && evidence.execution.exists(o => capture.get.dispatch.get.candidates.contains(o.profileIdentity) &&
+            capture.get.dispatchDecision.forall(d => d.transport == "codex" && o.profileIdentity == d.role &&
+              evidence.modelIdentity.forall(_ == d.model)) &&
             capture.get.providerTakeover.forall(t => o.executorContextIdentity != t.departedExecutor &&
               !evidence.references.exists(r => r.identity == t.departedResult && r.revision == t.departedResultRevision))))
           Consequence.unit

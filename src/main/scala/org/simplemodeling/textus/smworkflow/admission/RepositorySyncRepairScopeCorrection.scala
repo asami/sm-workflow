@@ -25,7 +25,7 @@ import RepositorySyncRepairInventory.given
 /** Automatic file qualification and separate prior-worker lifecycle direction.
   * Native supersession retains the original issue and its UNKNOWN effects.
   * @since   Nov.  3, 2026
-  * @version Nov.  6, 2026
+  * @version Nov. 30, 2026
   */
 private[smworkflow] object RepositorySyncRepairScopeCorrection {
   val purpose = "repository-sync-repair-scope-correction"
@@ -460,6 +460,8 @@ private[smworkflow] object RepositorySyncRepairScopeCorrection {
     old = originalIdentity(source)
     pending <- adapter.inspectC(ContinuationIdentity(old), InstanceIdentity(identity))(using core.executionContext)
       .flatMap(_.map(Consequence.success).getOrElse(N.invalid("actual original pending repair issue is absent")))
+    _ <- if (!R.providerSelected(pending.issued)) Consequence.unit
+      else N.invalid("repair scope correction requires an ordinary semantic assignment")
     _ <- if (pending.current == source.session.started.current &&
         pending.continuation.status == ContinuationRuntimePersistence.Status.Available && pending.continuation.claimId.isEmpty &&
         pending.entityRevision.value == 1L) Consequence.unit

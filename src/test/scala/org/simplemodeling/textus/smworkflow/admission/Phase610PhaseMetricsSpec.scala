@@ -20,7 +20,7 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Real managed current-workspace acquisition plus retained-native completion
   * and passive caller-resource fixtures. Numeric fixtures are not live usage.
   * @since   Oct. 29, 2026
-  * @version Nov. 29, 2026
+  * @version Nov. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -341,6 +341,48 @@ final class Phase610PhaseMetricsSpec extends AnyWordSpec with Matchers with Give
       totals.totals.find(_.category == "build-test").get.millis shouldBe Some(1500L)
       totals.totals.find(_.category == "human-wait").get.millis shouldBe Some(1000L)
       totals.totals.find(_.category == "human-wait").get.incompleteSpans shouldBe 1
+    }
+  }
+
+  "Comparable work economics" should {
+    "project attributable retained cost facts with failed attempts into the accepted work cohort" in {
+      import GoalPhaseWorkComparison as C
+      val cohort = C.Cohort("cohort", "Step", "coding", None, _at, "tree")
+      val work = Vector(C.Work("step", "Step", "coding", "accepted", Some(false), Some(_at), Some(_at),
+        Vector.empty, Vector("failed", "accepted")))
+      val failed = _usage("failed").copy(retainedCost = Some(M.RetainedCost("USD", BigDecimal(2),
+        "measured", "failed-receipt")))
+      val accepted = _usage("accepted").copy(retainedCost = Some(M.RetainedCost("USD", BigDecimal(4),
+        "estimated", "estimate-receipt")))
+      val summary = C.project(_session, cohort, work, Vector(failed, accepted))
+      summary.cost.flatMap(_.perAccepted) shouldBe Some(BigDecimal(6))
+      summary.cost.flatMap(_.measured) shouldBe Some(BigDecimal(2))
+      summary.cost.flatMap(_.estimated) shouldBe Some(BigDecimal(4))
+      C.project(_session, cohort, work, Vector(failed, accepted.copy(retainedCost = None)))
+        .cost.flatMap(_.perAccepted) shouldBe None
+    }
+    "include failed attempts and amortized design while retaining missing evidence" in {
+      import GoalPhaseWorkComparison as C
+      val facts = Vector(
+        C.CostFact("design", "design-attempt", "USD", Some(BigDecimal(8)), "measured", Some(4), reusableDesign = true),
+        C.CostFact("failed", "failed-attempt", "USD", Some(BigDecimal(2)), "measured", None),
+        C.CostFact("accepted", "accepted-attempt", "USD", Some(BigDecimal(4)), "estimated", None))
+      val ids = facts.map(_.execution).toSet
+      val result = C.compareCost("USD", ids, 1, facts, completeEvidence = true)
+      result.measured shouldBe Some(BigDecimal(4))
+      result.estimated shouldBe Some(BigDecimal(4))
+      result.perAccepted shouldBe Some(BigDecimal(8))
+      C.compareCost("USD", ids + "missing", 1, facts, completeEvidence = true).perAccepted shouldBe None
+      C.compareCost("USD", ids, 1, facts, completeEvidence = false).perAccepted shouldBe None
+      C.compareCost("USD", ids, 1, facts :+ facts.head.copy(amount = Some(BigDecimal(9))),
+        completeEvidence = true).perAccepted shouldBe None
+      val overlapping = facts :+ C.CostFact("estimated-failed", "failed-attempt", "USD",
+        Some(BigDecimal(3)), "estimated", None)
+      val comparison = C.compareCost("USD", ids, 1, overlapping, completeEvidence = true)
+      comparison.measured shouldBe Some(BigDecimal(4))
+      comparison.estimated shouldBe Some(BigDecimal(7))
+      comparison.perAccepted shouldBe None
+      comparison.limitations should not be empty
     }
   }
 

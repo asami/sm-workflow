@@ -1,5 +1,8 @@
 package org.simplemodeling.textus.smworkflow.admission
 
+import java.net.{URLDecoder, URLEncoder}
+import java.nio.charset.StandardCharsets.UTF_8
+import scala.util.Try
 import io.circe.{Decoder, Encoder, Json}
 import io.circe.generic.auto.*
 import io.circe.generic.semiauto.{deriveDecoder, deriveEncoder}
@@ -23,8 +26,7 @@ import RepositorySyncPurpose as P
 /** Explicit finite Human allowance over the original cumulative repair history.
   * Adoption is passive; ordinary Advance owns the next paired repair issue.
   * @since   Nov.  4, 2026
-  *  version Nov.  4, 2026
-  * @version Nov.  6, 2026
+  * @version Nov. 30, 2026
   */
 private[smworkflow] object RepositorySyncRepairBudgetContinuation {
   val purpose = "repository-sync-repair-budget-continuation"
@@ -33,6 +35,8 @@ private[smworkflow] object RepositorySyncRepairBudgetContinuation {
   val adoptionOperation = "adoptRepositorySyncRepairBudgetContinuation"
   val choices = Vector("ContinueRepairs", "Defer")
   private val _stage = "RepairBudgetContinuationAdmitted"
+  private val _provider_history_prefix = "native-included-work:"
+  private val _provider_kind = "repository-repair"
   private val _message = "The actual finite repair allowance is exhausted. An independent Human may grant a positive finite additional allowance for this exact failed candidate. Original limits, used repairs, failed receipts and earlier commits remain history. Adoption stores direction only; run separate ordinary Advance. Defer writes nothing."
 
   final case class Budget(originalLimit: Int, effectiveLimit: Int, usedIdentities: Vector[String]) {
@@ -216,6 +220,8 @@ private[smworkflow] object RepositorySyncRepairBudgetContinuation {
       budget <- prior
       next <- if (entry.causation.value.startsWith(RepositorySyncRepairScopeCorrection.resumeCause))
         RepositorySyncRepairScopeCorrection.authenticateHistoryC(store, current, entry).map(_ => budget)
+      else if (entry.causation.value.startsWith(_provider_history_prefix))
+        _provider_history_c(store, current, entry).map(_ => budget)
       else for {
       _ <- if (entry.causation.value.startsWith(prefix)) Consequence.unit else N.invalid("repair budget stage has no native adoption reference")
       saved <- store.scoped("").loadC(entry.causation.value.stripPrefix("native-repository:" + store.identity + ":"))
@@ -248,6 +254,82 @@ private[smworkflow] object RepositorySyncRepairBudgetContinuation {
         Consequence.success(budget.copy(usedIdentities = used))
       else N.invalid("repair budget cumulative identities were reset or malformed")
     }
+  }
+
+  private def _provider_history_c(store: N.Store, current: InstanceRecord, entry: HistoryEntry): Consequence[Unit] = {
+    val key = entry.causation.value
+    val prefix = _provider_history_prefix + URLEncoder.encode(store.identity, UTF_8) + ":" + _provider_kind + ":"
+    for {
+      selected <- if (!key.startsWith(prefix)) N.invalid("repair budget stage has foreign provider history")
+        else key.stripPrefix(prefix).split(":", -1).toVector match {
+          case Vector(encoded, boundary) if encoded.nonEmpty && (boundary == "intent" || boundary == "result") =>
+            Try(URLDecoder.decode(encoded, UTF_8)).toOption.map(Consequence.success)
+              .getOrElse(N.invalid("repair budget provider continuation is malformed")).map(_ -> boundary)
+          case _ => N.invalid("repair budget provider history has no exact intent or result reference")
+        }
+      (continuation, boundary) = selected
+      attempt <- NativeIncludedWorkAttempt.retainedC(store.storage, F.advanceOperation, store.core, current,
+        _provider_kind, continuation).flatMap(_.map(Consequence.success)
+        .getOrElse(N.invalid("repair budget provider history has no retained exact attempt")))
+      binding = attempt.binding
+      offset = if (boundary == "intent") 1 else 2
+      _ <- if (key == NativeIncludedWorkAttempt.identity(binding) + ":" + boundary &&
+          entry.revision.value == binding.sourceRevision + offset &&
+          (boundary == "intent" || (attempt.outcome.nonEmpty && attempt.record.revision == entry.revision))) Consequence.unit
+        else N.invalid("repair budget provider history crosses its actual attempt checkpoint")
+      frontier <- GoalPhaseNativeHistory.prefixC(current, InstanceRevision(binding.sourceRevision))
+      input <- M.inputCodec.decode(binding.input).fold(N.invalid, Consequence.success)
+      _ <- if (M.inputCodec.encode(input) == binding.input && input.review.instanceIdentity == store.identity &&
+          input.review.indexTree == binding.candidate && input.files.nonEmpty && frontier.suspension.isEmpty &&
+          frontier.currentProgression.contains(ProgressionReference("sync." + _stage))) Consequence.unit
+        else N.invalid("repair budget provider history crosses its exact repair input or candidate")
+      _ <- if (frontier.causation.value.startsWith(RepositorySyncRepairScopeCorrection.resumeCause))
+        _provider_scope_c(store, current, frontier, continuation, input)
+        else _provider_budget_c(store, current, frontier, continuation, input)
+    } yield ()
+  }
+
+  private def _provider_scope_c(store: N.Store, current: InstanceRecord, frontier: InstanceRecord,
+    continuation: String, input: M.Request): Consequence[Unit] = for {
+    entry <- frontier.history.lastOption.map(Consequence.success).getOrElse(N.invalid("provider repair scope frontier is absent"))
+    correction <- RepositorySyncRepairScopeCorrection.authenticateHistoryC(store, current, entry)
+    target = correction.direction.target
+    _ <- if (continuation == target.oldContinuationId + ":scope:" + correction.revision.value &&
+        input.review.indexTree == target.candidateTree && input.review.validatedRevision == target.failureRevision &&
+        input.review.localTip == target.localTip && input.review.remoteTip == target.remoteTip &&
+        input.review.checks.lastOption.contains(target.failedCheck) && input.validationFailure.contains(target.failedCheck.identity) &&
+        input.findings.isEmpty && input.files.map(_.path) == correction.direction.paths &&
+        target.inventory.forall(input.admittedInventory.contains)) Consequence.unit
+      else N.invalid("repair budget provider input crosses its retained scope correction")
+  } yield ()
+
+  private def _provider_budget_c(store: N.Store, current: InstanceRecord, frontier: InstanceRecord,
+    continuation: String, input: M.Request): Consequence[Unit] = {
+    val prefix = "native-repository:" + store.identity + ":"
+    for {
+      _ <- if (frontier.causation.value.startsWith(prefix + "repair-budget-")) Consequence.unit
+        else N.invalid("provider repair requires its exact native budget grant or scope correction")
+      saved <- store.scoped("").loadC(frontier.causation.value.stripPrefix(prefix))
+        .flatMap(_.map(Consequence.success).getOrElse(N.invalid("provider repair budget grant is absent")))
+      direction <- saved.payload.repairBudget.map(Consequence.success).getOrElse(N.invalid("provider repair budget grant lacks its direction"))
+      target = direction.target
+      review = input.review.copy(localDiff = target.review.localDiff, remoteDiff = target.review.remoteDiff,
+        priorReview = target.review.priorReview)
+      _ <- if (saved.record == frontier && continuation == store.identity + ":native-repair:" + target.sourceRevision &&
+          review == target.review && input.validationFailure == target.failedCheck.map(_.identity) &&
+          input.admittedInventory.forall(_.sourceRevision == target.sourceRevision) && input.files.map(_.path).forall(path =>
+            review.changedPaths.contains(path) || input.admittedInventory.exists(_.paths.contains(path)))) Consequence.unit
+        else N.invalid("repair budget provider input crosses its granted failed candidate or scope")
+      _ <- if (target.failedCheck.isEmpty) for {
+        source <- _prefix_c(current, target.sourceRevision)
+        failed <- _failed_source_c(store, source, target)
+        review <- RepositorySyncNativeMergeReviewContinuation.savedOriginalC(store, source, failed)
+          .flatMap(_.map(Consequence.success).getOrElse(N.invalid("provider repair lacks its original review findings")))
+        findings = review.result.result.value.findings
+        _ <- if (input.findings == findings && input.files.map(_.path) == findings.flatMap(_.affectedPaths).distinct.sorted)
+          Consequence.unit else N.invalid("provider repair files differ from its retained review findings")
+      } yield () else if (input.findings.isEmpty) Consequence.unit else N.invalid("provider repair check has foreign review findings")
+    } yield ()
   }
 
   private def _failed_source_c(store: N.Store, frontier: InstanceRecord, target: Target): Consequence[N.Stage] = for {
@@ -313,10 +395,14 @@ private[smworkflow] object RepositorySyncRepairBudgetContinuation {
            boundary.continuationIdentity.value == originalIdentity + ":scope:" + revision.value &&
            boundary.expectedRevision == current.revision)))
 
-  def admittedFrontierC(source: R.Source): Consequence[Boolean] =
-    if (!source.session.started.current.currentProgression.contains(ProgressionReference("sync." + _stage))) Consequence.success(false)
+  def admittedFrontierC(source: R.Source): Consequence[Boolean] = admittedFrontierC(source, source.session.started.current)
+
+  def admittedFrontierC(source: R.Source, frontier: InstanceRecord): Consequence[Boolean] = for {
+    actual <- GoalPhaseNativeHistory.prefixC(source.session.started.current, frontier.revision)
+    _ <- if (actual == frontier) Consequence.unit else N.invalid("repair budget frontier crosses the actual native source")
+    admitted <- if (!frontier.currentProgression.contains(ProgressionReference("sync." + _stage))) Consequence.success(false)
     else for {
-      entry <- source.session.started.current.history.reverse.find(entry => entry.suspension.isEmpty &&
+      entry <- frontier.history.reverse.find(entry => entry.suspension.isEmpty &&
         entry.currentProgression.contains(ProgressionReference("sync." + _stage)) &&
         entry.causation.value.startsWith("native-repository:" + source.store.identity + ":repair-budget-"))
         .map(Consequence.success).getOrElse(N.invalid("current budget marker has no native adoption history"))
@@ -326,7 +412,7 @@ private[smworkflow] object RepositorySyncRepairBudgetContinuation {
       target = direction.target
       _ <- budgetC(source, target.originalLimit)
       correction <- RepositorySyncRepairScopeCorrection.selectedC(source)
-      current = source.session.started.current
+      current = frontier
       _ <- if (target.sourceRevision == source.basis.next.revision.value.toString &&
           target.sourceCause == source.basis.next.causation.value && target.failedRevision == source.basis.validated.record.revision.value.toString &&
           target.review == source.basis.input.copy(localDiff = target.review.localDiff, remoteDiff = target.review.remoteDiff,
@@ -338,6 +424,7 @@ private[smworkflow] object RepositorySyncRepairBudgetContinuation {
               RepositorySyncRepairScopeCorrection.originalIdentity(source)))))
         Consequence.unit else N.invalid("current budget marker crosses the actual repair assignment")
     } yield true
+  } yield admitted
 
   private final case class Observation(source: R.Source, target: Target)
   private def _observe_c(identity: String, port: R.Port, core: ActionCall.Core): Consequence[Observation] = for {

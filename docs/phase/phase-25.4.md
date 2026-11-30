@@ -289,13 +289,13 @@ unrelated Phase 25.4 work wait for the feature.
 The following are producer requirements for `textus-ai-core`, extending its
 two-group OpenAI support delivered for sm-workflow Phase 25.3. sm-workflow
 supplies the bounded review/repair request and consumes the typed outcome.
-Keep the daily-group selection, reservation and reset behavior. Consider monthly
-credit only after every eligible daily route
-for the request is confirmed exhausted under its configured margin. Apply
-the same capability and model-policy checks to the monthly route. Unknown or
-stale usage, ineligibility, reservation errors and uncertain dispatch do not
-establish exhaustion. Return to daily priority when verified daily capacity
-becomes available again.
+Keep the daily-group selection, reservation and reset behavior. Within this
+Phase's AI routing policy, consider monthly credit after the daily routes are
+exhausted, unavailable, or produce no usable result by the deadline. Apply the
+same capability and model-policy checks to the monthly route and independently
+verify its credit and reservation. Distinguish daily exhaustion, stale evidence,
+ineligibility, reservation refusal and uncertain dispatch. Return to daily
+priority when verified daily capacity becomes available again.
 
 At admission, `textus-ai-core` refreshes daily allowance evidence on the first
 eligible request of a new UTC day or when the current evidence expires. Share
@@ -346,8 +346,9 @@ same organization is used from several homes or through other tools,
 reconciliation path and a verified bound for concurrent or delayed usage. The
 same provider capacity may be admitted only once. An unknown balance leaves
 daily admission unavailable. Reaching a user cap returns a typed refusal for
-that user and group. Monthly selection still requires verified organization
-exhaustion and explicit monthly authorization. Return the group, reserved and
+that user and group. Monthly selection requires the Phase routing policy and
+independent verification and reservation of eligible complimentary credit.
+Return the group, reserved and
 settled usage, and refusal scope through the typed Textus AI result used in
 sm-workflow's execution evidence.
 
@@ -379,6 +380,205 @@ returned route/refusal and unchanged Workflow behavior through the ordinary
 packaged command. Source configuration alone does not establish provision or
 consumer activation; retain the selected producer artifact/version and actual
 integration result. This planning update neither implements nor releases it.
+
+#### One runtime entry point for classified AI work
+
+By Phase closure, every sm-workflow AI invocation passes through one runtime
+admission and dispatch interface. Inventory the call sites, including task
+design, implementation, review, re-review and repair. Each caller supplies a
+bounded unit of work with its purpose, required judgment, scope, acceptance
+criteria, independence and evidence. sm-workflow classifies its own work and
+translates it into generic AI requirements, including required reasoning, tools,
+context access, budget and output schema. Pass those requirements through one
+textus-ai-core entry point for route, model and reasoning-effort selection.
+textus-ai-core can execute an eligible API request or return a typed decision
+with the reason, model and effort for caller execution. sm-workflow uses the
+existing Continuation Protocol to issue that Codex work for the same scope.
+Provider allowance accounting stays in textus-ai-core.
+
+The sm-workflow Component configuration can map a workflow work kind to an
+abstract thinking model in `sm-workflow.ai.thinking-models`.
+The configuration keys and values use the wire names of the work-kind and
+abstract thinking-model enums. The abstract models are `lightweight-thinking`,
+`standard-thinking`, `independent-technical-review`,
+`bounded-source-correction`, and `strategic-design`.
+
+```json
+{
+  "sm-workflow.ai.thinking-models": {
+    "ReviewStep": "independent-technical-review",
+    "RepairStep": "bounded-source-correction",
+    "strategic-design": "strategic-design"
+  }
+}
+```
+
+Configure a corresponding Textus AI binding for each abstract model used by the
+workflow. The following example binds `independent-technical-review`.
+
+```json
+{
+  "textus.ai.thinking-models.independent-technical-review.execution-class": "advanced-thinking",
+  "textus.ai.thinking-models.independent-technical-review.codex.model": "gpt-6.1-sol",
+  "textus.ai.thinking-models.independent-technical-review.codex.effort": "high"
+}
+```
+
+The Textus AI binding may specify `api.model` when the abstract model mandates
+one concrete API model. An omitted `api.model` leaves model selection to the
+eligible provider routes and their existing allowance policy. Configure both
+Codex fields together for abstract models that may return a Codex decision.
+Keep the same abstract model name when replacing its Textus AI bindings.
+The workflow retains the concrete model and effort returned for that request
+and uses that decision when resuming the issued work.
+The work-specific mapping takes precedence over a generic mapping such as
+`independent-review`. When the mapping is configured, an unmapped work kind
+fails with a configuration error.
+Retain the unit identity, classification, selection reason, execution and
+result so ordinary Advance can be traced end to end. Qualify one shared
+policy change across review and repair, and exercise differently classified
+units from the same task to demonstrate distinct intended selections.
+
+Make the complete AI flow readable from two production methods. The sm-workflow
+method shows where classification, generic translation, the Textus AI call,
+and the Continuation Protocol response meet. The textus-ai-core method shows
+how context, reasoning, model constraints and budget lead to an API result,
+caller execution, or a recorded refusal or uncertain result. Both methods
+may call helpers for encoding, transport and evidence handling. All current
+AI work enters through those methods, including re-review, compiler and
+FixCheck repair, and the Task, DelegateTask and RepositorySync paths.
+Historical decoding cannot initiate a new invocation on its own.
+
+Emit verification events at those two method boundaries using the same
+correlation identity. sm-workflow records the work kind, classification,
+selected continuation and result admission. textus-ai-core records the
+selected route, provider/model and effort, decision reason, packet size and
+token count when measured, and the actual reservation, usage, settlement and
+dispatch outcome when available. Use the retained typed decision and receipt
+as the source for command output and Phase metrics. Several events can
+describe one invocation; they count as one logical work item. A retained
+readback reports the existing result and does not create another attempt.
+
+The shared entry point takes the generic request and an OpenAI input encoder.
+The encoder materializes the same request's content when OpenAI is an eligible
+candidate. It returns the typed input as a `Consequence`. The entry point
+composes encoding with input validation and preserves the failure reason when
+the input cannot be supplied before dispatch. Append stage context to the
+original `Conclusion` chain at encoding and preparation boundaries, so the
+caller can read the original causes in order.
+Bind that input to the same work and result schema. textus-ai-core constructs
+the provider request and measures and counts the actual input before reservation
+and submission. The encoder has no provider call, reservation or route selection
+authority. The single textus-ai-core method receives the request, returns
+caller execution directly when that route is appropriate, or invokes the encoder
+and tries the eligible API routes in the Phase order below. If they produce no
+usable result, the method returns caller execution for the same work when an
+eligible caller is available. Each uncertain inference attempt retains its
+reason, available receipt and accounting state. The continuation issues one
+Codex execution without resending the API request.
+An encoding failure retains its original Consequence and occurs before submission.
+For Codex with checkout access, the caller uses the generic request's concise
+instructions and readable, revision-pinned references. For the
+API, encode the relevant content in a compact, self-contained request within
+the selected route's limits. Deduplicate overlapping excerpts, omit redundant
+transport metadata and measure the complete serialized request. Compare its
+bytes and model input tokens with the unoptimized encoding of the same work
+when model counting is available. Preserve the task purpose, required
+inputs, scope and expected result in both encodings. Record missing context
+before dispatch. Apply this contract to every AI work kind and qualify it
+with a non-review request as well as the review case below.
+
+#### Review inputs for API and Codex
+
+P254-07 implements and qualifies both delivery paths before Phase closure.
+Bind each review once to the base, candidate tree, affected paths, acceptance
+criteria and validation evidence. During ordinary Advance, sm-workflow retains
+the textus-ai-core decision and its reason. Omitting a caller mapping field
+must not bypass the runtime decision.
+
+- For an API review, send the content needed to judge each criterion. Include
+  an added file's full diff once; use the relevant ranges of unchanged files
+  and retain full context wherever the decision requires it. Measure the final
+  serialized packet against the current 512 KiB limit. If it still exceeds
+  the limit, retain the size, uncovered material and disposition under the
+  authorized routing policy. An oversized packet alone grants no fallback.
+- For Codex with checkout access, send the purpose, questions, expected result
+  and revision-pinned references. The reviewer reads the candidate, comparison
+  base and evidence from those references. Record any inaccessible input as
+  missing coverage. Referenced file sizes do not consume the API packet limit.
+
+Use P254-06 capture 364 (ordered-review 1449) for isolated qualification.
+It records a 606,012-byte lower bound, including 131,146 bytes of duplicated
+added files, against 524,288 bytes. Record the actual final API size, coverage
+by criterion and observed runtime outcomes for both routes on that candidate.
+An offline full-source replay retained all 29 owned paths through the issued
+diff and complementary candidate lines. The two added files were wholly
+covered by the diff. The caller-format packet was 2,210,884 bytes and declined
+before dispatch (zero tokens reserved). This is a conservative baseline.
+For the criterion-scoped native replay, map each criterion to retained ranges
+and checks before measuring the final serialized packet. Keep 524,288 bytes
+as the hard ceiling. Within it, count the actual complete model input including
+instructions and framing, add the enforced output-token limit and check model
+capacity and available allowance before dispatch. Record packet bytes, model,
+input count, output cap, required reservation, actual reservation and outcome.
+When a gate declines before counting, record the count as unavailable.
+
+#### API repair candidate and file scope
+
+Reproduce the `scope-unavailable` refusal recorded for P254-06 repair 1365
+and P254-07 repair 1788. Identify the failing candidate, checkout, or
+owned-file check and retain its specific reason in the ordinary response and
+when reading back the issued work.
+
+Correct false refusals for the exact candidate and existing owned files. Use
+an offline provider fixture on the ordinary repair path to verify that an
+eligible request reaches API dispatch, its proposed change is admitted within
+scope, and the usual validation follows. Verify that a changed candidate, a
+mismatched checkout, and paths outside the owned scope still prevent API
+dispatch and file writes.
+
+#### Mac mini local API models
+
+Use this order for eligible typed AI work in Phase 25.4: local Ollama API,
+OpenAI API with verified daily complimentary tokens, OpenAI API with verified
+monthly complimentary credit, then Codex. Evaluate API eligibility for every
+classified AI request, including classification, extraction, scoped analysis
+and task-instruction generation. Keep each work kind's typed result, model
+suitability, reasoning, independence and validation requirements. Deterministic
+mechanics stay with their existing runtime operations. Connect the Mac mini's
+`gpt-oss:20b` and `qwen3.5:4b` through the existing Textus AI loopback Ollama
+structured-record path (`/api/chat`) and the shared entry point. Configure
+each host's model inventory, eligible work and execution settings explicitly.
+The Mac mini operating profile uses only `gpt-oss:20b` for bounded review
+or repair with `think=low` where supported. The MacBook Air profile uses
+only `qwen3.5:4b` for small typed classification or extraction with
+`think=false`. Qualify both single-model profiles with host-local fixtures.
+Keep both installed models available on the Mini for isolated capability
+tests. Broader Qwen eligibility requires its own qualification. After the Mini's
+local review or repair attempt yields no admissible result, prefer an eligible
+Terra model in the verified 10M-token OpenAI daily pool. The task's capability
+and reasoning requirements still apply. Record route, actual model, elapsed time,
+available usage, refusal or failure reason, and result admission in the ordinary
+and retained responses. Count attempts, successful responses and admitted results
+by provider and model, including how often work reaches the 10M-token pool.
+Keep local usage separate from OpenAI
+allowance accounting. Textus AI reserves and settles OpenAI usage. Use monthly
+credit only when matching current complimentary credit can be verified and
+reserved before dispatch. Paid credits and overage are excluded.
+
+When bounded, tool-free inference yields no usable attributable result by
+its deadline, move to the next eligible route without resending the original
+attempt. Retain the prior disposition, actual timeout or transport error,
+and any reservation and settlement state. Only the active attempt can
+contribute a result for admission or application. Reconcile late results for
+accounting only. Reconcile any uncertain file application or other workflow
+effect against the current candidate before dispatching replacement work.
+Keep the existing scoped result admission and mandatory validation.
+
+Use the ordinary packaged workflow with controlled transport and allowance
+fixtures to qualify the route order, both registered model bindings,
+conclusive failures, timeouts and late responses. Reuse the local Ollama
+smoke as connectivity evidence. No additional cloud probe is required.
 
 ### P254-08 — Human-selected optimization profile
 

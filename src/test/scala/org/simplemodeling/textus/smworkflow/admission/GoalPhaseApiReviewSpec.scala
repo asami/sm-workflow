@@ -1,6 +1,6 @@
 /**
  * @since   Nov. 21, 2026
- * @version Nov. 29, 2026
+ * @version Nov. 30, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -397,6 +397,8 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
       GoalPhaseApiReview.boundedRecord(runner, strategy)(using execution)
         .isInstanceOf[GoalPhaseApiReview.BoundedRecordResult.Completed] shouldBe true
       captured.get.requirement.model shouldBe Some("gpt-6-astra")
+      GoalPhaseApiReview.boundedRecord(runner, strategy.copy(executionClass = Some("advanced-thinking")))(using execution)
+      captured.get.requirement.executionClass.map(_.id) shouldBe Some("advanced-thinking")
       captured.get.metadata("ai.task.kind") shouldBe "strategic-design"
       captured.get.metadata("ai.task.allowance-mode") shouldBe "verified-daily"
       val ordinary = GoalPhaseApiReview.BoundedRecordTask("independent-review", "review-attempt", "review-continuation",

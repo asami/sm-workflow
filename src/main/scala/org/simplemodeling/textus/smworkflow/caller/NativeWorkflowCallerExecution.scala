@@ -15,7 +15,7 @@ import WorkflowExecutionHarness as H
   * completion supplies observations only; normal Submit owns semantic admission.
   * @since   Oct. 16, 2026
   *  version Oct. 29, 2026
-  * @version Nov.  2, 2026
+  * @version Nov. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 object NativeWorkflowCallerExecution {
@@ -56,11 +56,21 @@ object NativeWorkflowCallerExecution {
     reference <- _reference_c(issued)
     requirement <- _json_c(issued.executionRequirement)
     capture <- _capture_c(issued)
-    _ <- if (capture.flatMap(_.dispatch).isEmpty) Consequence.unit
+    _ <- if (capture.flatMap(_.dispatch).isEmpty || capture.flatMap(_.dispatchDecision).nonEmpty) Consequence.unit
       else Consequence.stateConflict("Retained logical dispatch requires the versioned goal-phase-dispatch caller adapter; legacy harness resolution is forbidden")
+    _ <- if (capture.flatMap(_.dispatchDecision).nonEmpty && capture.flatMap(_.reasoningClass).isEmpty)
+      Consequence.stateConflict("Native caller cannot represent the retained dispatch: CNCF execution mapping requires a reasoning class")
+      else Consequence.unit
     retained <- capture.filter(_.configured.nonEmpty).map(GoalPhaseOperatingProfiles.retainedMappingC)
       .getOrElse(Consequence.success(mapping))
     session <- H.prepareIssuedJsonC(reference, requirement, origin, retained)
+    _ <- capture.flatMap(_.dispatchDecision).fold(Consequence.unit) { decision =>
+      if (decision.transport == "codex" && session.primary.identity == decision.role &&
+          session.primary.provider == decision.transport && session.primary.model == decision.model &&
+          session.primary.controls.get("effort").contains(decision.effort) && session.alternate.isEmpty)
+        Consequence.unit
+      else Consequence.stateConflict("Caller execution session differs from the retained runtime dispatch decision")
+    }
     _ <- capture.filter(_.selected.nonEmpty).fold(Consequence.unit)(GoalPhaseOperatingProfiles.admitCallerSessionC(_, session))
   } yield new Prepared(issued, session)
 
@@ -76,6 +86,13 @@ object NativeWorkflowCallerExecution {
       requirement <- _json_c(issued.executionRequirement)
       checked <- H.decodeIssuedRequirementC(requirement)
       capture <- _capture_c(issued)
+      _ <- capture.flatMap(_.dispatchDecision).fold(Consequence.unit) { decision =>
+        if (decision.transport == "codex" && session.primary.identity == decision.role &&
+            session.primary.provider == decision.transport && session.primary.model == decision.model &&
+            session.primary.controls.get("effort").contains(decision.effort) && session.alternate.isEmpty)
+          Consequence.unit
+        else Consequence.stateConflict("Restored caller session differs from the retained runtime dispatch decision")
+      }
       _ <- capture.filter(_.selected.nonEmpty).fold(Consequence.unit)(GoalPhaseOperatingProfiles.admitCallerSessionC(_, session))
       _ <- if (checked == session.requirement) Consequence.unit
         else Consequence.stateConflict("Restored caller execution session contradicts its issued execution requirement")
@@ -92,7 +109,8 @@ object NativeWorkflowCallerExecution {
         case None => Consequence.success(None)
         case Some(value) =>
           val normalized = Vector("reasoningClass" -> "reasoning_class", "mappingIdentity" -> "mapping_identity",
-            "mappingRevision" -> "mapping_revision").foldLeft[Either[String, Json]](Right(value)) {
+            "mappingRevision" -> "mapping_revision", "dispatchDecision" -> "dispatch_decision",
+            "fallbackDecision" -> "fallback_decision", "workScope" -> "work_scope").foldLeft[Either[String, Json]](Right(value)) {
             case (prior, (name, wire)) => prior.flatMap { json =>
               val a = json.hcursor.downField(name).focus
               val b = json.hcursor.downField(wire).focus
@@ -100,10 +118,68 @@ object NativeWorkflowCallerExecution {
               else Right(json.mapObject(fields => b.fold(fields)(v => fields.remove(wire).add(name, v))))
             }
           }
-          normalized.flatMap(_.as[GoalPhaseOperatingProfiles.Capture].left.map(_.message)).fold(
+          val scoped = normalized.flatMap { json =>
+            json.hcursor.downField("workScope").focus match {
+              case None => Right(json)
+              case Some(scope) =>
+                Vector("resultType" -> "result_type", "requiredPaths" -> "required_paths")
+                  .foldLeft[Either[String, Json]](Right(scope)) { case (prior, (name, wire)) => prior.flatMap { current =>
+                    val left = current.hcursor.downField(name).focus
+                    val right = current.hcursor.downField(wire).focus
+                    if (left.nonEmpty && right.nonEmpty && left != right) Left("Caller scope has contradictory " + name)
+                    else Right(current.mapObject(fields => right.fold(fields)(v => fields.remove(wire).add(name, v))))
+                  }}.map(value => json.mapObject(_.add("workScope", value)))
+            }
+          }
+          val decisions = scoped.flatMap { json =>
+            Vector("dispatchDecision", "fallbackDecision").foldLeft[Either[String, Json]](Right(json)) {
+              case (prior, key) => prior.flatMap { current => current.hcursor.downField(key).focus match {
+                case None => Right(current)
+                case Some(decision) =>
+                  val left = decision.hcursor.downField("executionClass").focus
+                  val right = decision.hcursor.downField("execution_class").focus
+                  if (left.nonEmpty && right.nonEmpty && left != right) Left("Caller decision has contradictory execution class")
+                  else Right(current.mapObject(_.add(key, decision.mapObject(fields =>
+                    right.fold(fields)(v => fields.remove("execution_class").add("executionClass", v))))))
+              }}
+            }
+          }
+          decisions.flatMap(normalizePublicControls).flatMap(_.as[GoalPhaseOperatingProfiles.Capture].left.map(_.message)).fold(
             Consequence.stateConflict(_), capture =>
               if (GoalPhaseOperatingProfiles.captureValid(capture)) Consequence.success(Some(capture))
               else Consequence.stateConflict("Caller operating profile capture is invalid"))
+      }
+    }
+
+  /** New public projections encode opaque names as entries; historical objects
+    * remain readable with their retained keys. Mixed or malformed encodings fail. */
+  private[smworkflow] def normalizePublicControls(profile: Json): Either[String, Json] =
+    Vector("configured", "selected", "fallback").foldLeft[Either[String, Json]](Right(profile)) {
+      case (prior, key) => prior.flatMap { current =>
+        current.hcursor.downField(key).focus match {
+          case None => Right(current)
+          case Some(value) if value.isNull => Right(current)
+          case Some(value) => value.asObject.toRight("Caller concrete profile must be an object").flatMap { fields =>
+            if (fields.contains("controlsEntries") || fields.contains("controls_entries"))
+              Left("Caller concrete profile has conflicting control representations")
+            else fields("controls") match {
+              case Some(controls) if controls.isObject => Right(current) // retained legacy wire
+              case Some(controls) => controls.asArray.toRight("Caller controls must be an object or name/value entries").flatMap { rows =>
+                rows.foldLeft[Either[String, Vector[(String, Json)]]](Right(Vector.empty)) { (result, row) => for {
+                  entries <- result
+                  obj <- row.asObject.toRight("Caller control entry must be an object")
+                  _ <- Either.cond(obj.keys.toSet == Set("name", "value"), (), "Caller control entry requires only name and value")
+                  name <- obj("name").flatMap(_.asString).filter(_exact).toRight("Caller control name is invalid")
+                  text <- obj("value").flatMap(_.asString).toRight("Caller control value must be a string")
+                  _ <- Either.cond(!entries.exists(_._1 == name), (), "Duplicate caller control name")
+                } yield entries :+ (name -> Json.fromString(text)) }.map { entries =>
+                  current.mapObject(_.add(key, Json.fromJsonObject(fields.add("controls", Json.obj(entries*)))))
+                }
+              }
+              case None => Left("Caller concrete profile has no controls")
+            }
+          }
+        }
       }
     }
 

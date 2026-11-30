@@ -13,7 +13,7 @@ import GoalPhaseOrderedProgression as O
   * Claims never replace fresh checks or independent review evidence.
   * @since   Oct. 18, 2026
   *  version Oct. 26, 2026
-  * @version Nov. 21, 2026
+  * @version Nov. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseFixIssues {
@@ -106,12 +106,12 @@ private[smworkflow] object GoalPhaseFixIssues {
       (observed(i) || (opened(i.identity) && result.findings.contains(i.summary))))
   } yield new AdoptedDeferral(review, result, successor, reference, conditions.toSet, selected)
 
-  private val _statuses = Set("OPEN", "DECLINED", "RESOLVED", "REOPENED")
+  private val _statuses = Set("OPEN", "DECLINED", "RESOLVED", "REOPENED", "DEFERRED")
   private val _repair = Set("FIXED", "UNRESOLVED", "DECLINED", "BLOCKED")
   private val _review = Set("RESOLVED", "RECURRING", "NOT_REVIEWED")
   private val _empty = State(Vector.empty, Vector.empty, None)
 
-  def unresolved(issue: Issue): Boolean = issue.status != "RESOLVED"
+  def unresolved(issue: Issue): Boolean = issue.status != "RESOLVED" && issue.status != "DEFERRED"
   def relevant(request: W.Request, issue: Issue): Boolean =
     (issue.repository == request.selectedPlan.repository ||
       (request.checkFailure.toVector.map(_.validation) ++ request.review.toVector.flatMap(_.dependencyValidations))
@@ -161,6 +161,41 @@ private[smworkflow] object GoalPhaseFixIssues {
       entries.map(_.issueIdentity).distinct.size == entries.size), "invalid issue report")
   def validateReportOptionC(value: Option[Report]): Consequence[Unit] =
     if (value == null) _invalid("issue report option is null") else value.fold(Consequence.unit)(validateReportC)
+
+  /** Project an already-returned Step review onto its original issue boundary.
+    * The caller must retain the original review and use ordinary admission.
+    */
+  def correctRetainedReviewScopeC(request: W.Request, raw: W.Result, evidence: String): Consequence[Option[W.Result]] =
+    if (request == null || raw == null) _invalid("missing retained review")
+    else if (request.kind != "ReviewStep") Consequence.success(None)
+    else for {
+      _ <- _check(request.selectedPlan != null && request.stepIdentity != null && request.stepIdentity.exists(_text),
+        "missing retained Step review boundary")
+      _ <- validateOptionC(request.issues)
+      _ <- validateReportOptionC(raw.issueReport)
+      issues = request.issues.toVector.flatMap(_.issues)
+      known = issues.map(issue => issue.identity -> issue).toMap
+      applicable = issues.filter(relevant(request, _)).map(_.identity).toSet
+      result <- raw.issueReport match {
+        case Some(report) =>
+          val (kept, extras) = report.dispositions.partition(entry => applicable(entry.issueIdentity))
+          if (extras.isEmpty) Consequence.success(None)
+          else for {
+            _ <- _check(report.deferredIssues.isEmpty && request.completed != null &&
+              request.completed.forall(_ != null) && request.selectedPlan.steps != null &&
+              request.selectedPlan.steps.forall(_ != null), "retained review correction has an invalid completed Step boundary")
+            completedsteps = request.completed.map(_.step).toSet intersect request.selectedPlan.steps.map(_.identity).toSet
+            _ <- _check(extras.forall(entry => (entry.disposition == "RESOLVED" || entry.disposition == "NOT_REVIEWED") &&
+              entry.findingOrdinal.isEmpty && known.get(entry.issueIdentity).exists(issue =>
+                issue.repository == request.selectedPlan.repository && issue.source == "REVIEW" &&
+                  issue.status == "RESOLVED" && !request.stepIdentity.contains(issue.step) && completedsteps(issue.step))),
+              "retained review correction requires unattributed dispositions for already resolved earlier Step REVIEW issues")
+            corrected = raw.copy(issueReport = Some(report.copy(dispositions = kept)))
+            _ <- completedC(request, corrected, evidence)
+          } yield Some(corrected)
+        case None => Consequence.success(None)
+      }
+    } yield result
 
   /** Shared by native admission and the sole actual-completion traversal. */
   def completedC(request: W.Request, result: W.Result, evidence: String,
@@ -337,7 +372,7 @@ private[smworkflow] object GoalPhaseFixIssues {
           val summary = "Selected check " + check.identity + " (" + check.wireKind + ") failed with exit " + receipt.exitCode.get +
             (if (diagnostics.trim.isEmpty) "" else ": " + diagnostics)
           existing.fold(_new(prior, actualrepository, payload.step, "TEST", Some(source), summary, evidence))(issue =>
-            _update(prior, issue.copy(status = if (issue.status == "RESOLVED") "REOPENED" else issue.status,
+            _update(prior, issue.copy(status = if (!unresolved(issue)) "REOPENED" else issue.status,
               summary = summary, evidenceReference = evidence), evidence))
         } else prior
     }
@@ -345,6 +380,19 @@ private[smworkflow] object GoalPhaseFixIssues {
       _correspondence(next, repository, Some(payload.step)))
     _ <- validateC(measured)
   } yield if (previous.isEmpty && measured.issues.isEmpty) None else Some(measured)
+
+  private[admission] def deferFixCheckC(previous: Option[State], repository: String, step: String, check: String,
+    original: String, evidence: String): Consequence[State] = for {
+    state <- previous.map(Consequence.success).getOrElse(_invalid("Step FixCheck failure has no retained issue state"))
+    matching = state.issues.filter(issue => issue.repository == repository && issue.step == step &&
+      unresolved(issue) && issue.source == "TEST" && issue.sourceIdentity.contains("fix-check:" + check) &&
+      issue.evidenceReference == original)
+    _ <- _check(matching.size == 1 && _text(evidence), "Step FixCheck exclusion has no exact retained failed check issue")
+    updated = _update(state, matching.head.copy(status = "DEFERRED"), evidence)
+    measured = _movement_at(updated, state.history.size, repository, Some(step), evidence,
+      _correspondence(updated, repository, Some(step)))
+    _ <- validateC(measured)
+  } yield measured
 
   private def _new(state: State, repository: String, step: String, source: String,
     sourceIdentity: Option[String], summary: String, evidence: String): State = {

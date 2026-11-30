@@ -21,7 +21,7 @@ import GoalPhaseDependencyValidation.given
   * Storage/process bootstrap has already been performed by the owning Subsystem.
   * @since   Oct.  7, 2026
   *  version Oct. 29, 2026
-  * @version Nov. 29, 2026
+  * @version Nov. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object ThreeWorkflowRuntimeParameters extends ThreeWorkflowLauncherAssembly.RuntimeCompositionDecoder {
@@ -101,6 +101,13 @@ private[smworkflow] object ThreeWorkflowRuntimeParameters extends ThreeWorkflowL
         Consequence.success(value)
       case _ => Consequence.configurationInvalid("GoalPhase completion policy is unsupported")
     })
+  enum AiRoutingPolicy { case LocalComplimentaryPriority }
+  val aiRoutingPolicy = ComponentParameterKey.optional("sm-workflow.ai.routing-policy",
+    ComponentParameterDecoder[AiRoutingPolicy] {
+      case ConfigurationValue.StringValue("local-complimentary-priority") =>
+        Consequence.success(AiRoutingPolicy.LocalComplimentaryPriority)
+      case _ => Consequence.configurationInvalid("AI routing policy is unsupported")
+    })
   val plannedStepCommits = ComponentParameterKey.optional("sm-workflow.goal-phase.planned-step-commits",
     ComponentParameterDecoder[Boolean] {
       case ConfigurationValue.BooleanValue(value) => Consequence.success(value)
@@ -144,7 +151,8 @@ private[smworkflow] object ThreeWorkflowRuntimeParameters extends ThreeWorkflowL
       GoalPhaseNativeExecution.declaration, GoalPhaseNativeExecution.logicalOrigin, GoalPhaseRetainedObservations.declaration, GoalPhaseOperatingProfiles.declaration, GoalPhaseOperatingProfiles.cost, GoalPhaseOperatingProfiles.quality, GoalPhaseOperatingProfiles.localExperiment, GoalPhaseDispatchPolicy.declaration, GoalPhaseAcceptanceBoundary.declaration, GoalPhaseFindingRecording.declaration,
       RepositorySyncNativeExecution.declaration, RepositorySyncDocumentInputs.declaration, RepositorySyncProgramImpact.declaration,
       RepositorySyncPurpose.declaration, RepositorySyncDirectoryList.declaration, SplitPhaseNativeExecution.declaration, DevelopmentJournal.declaration, CommonEvidence.declaration,
-      completionPolicy, plannedStepCommits, phaseFixCheck, validationRepairCallerSource, strategicWeeklyCeiling,
+      WorkflowAiThinkingPolicy._declaration, aiRoutingPolicy, completionPolicy, plannedStepCommits, phaseFixCheck,
+      validationRepairCallerSource, strategicWeeklyCeiling,
       strategicWeeklyMaximumAge, developmentObservation, GoalPhaseQualification.declaration, LocalPublicationRuntime.declaration, ManagedDevelopmentRuntime.declaration,
       ManagedDevelopmentRepositorySync.mainIntegration, RepositorySyncPolicies.uncommittedPolicy, RepositorySyncPolicies.fixCheck, RepositorySyncLocalMain.mappings,
       CommitHygiene.declaration, CompletionRecords.declaration)

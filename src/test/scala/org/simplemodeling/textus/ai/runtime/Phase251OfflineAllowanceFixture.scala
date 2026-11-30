@@ -1,18 +1,18 @@
 /**
  * @since   Nov. 25, 2026
- * @version Nov. 24, 2026
+ * @version Nov. 30, 2026
  */
 package org.simplemodeling.textus.ai.runtime
 
 import java.net.URI
-import java.time.{Instant, ZoneOffset}
+import java.time.{Instant, LocalDate, ZoneOffset}
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
 import io.circe.Json
 import org.goldenport.Consequence
 import org.goldenport.cncf.context.ExecutionContext
 import org.goldenport.cncf.spi.ai.runner.{AiChatRequest, AiChatResponse, AiGenerateRequest, AiGenerateResponse, AiRecordRequest, AiRecordResponse, AiRunner}
-import org.simplemodeling.textus.ai.provider.openai.{OpenAiBoundedTaskInvoker, OpenAiLedgerBackedAllowance, OpenAiRequestSizingVerifier, OpenAiRuntimeConfig}
+import org.simplemodeling.textus.ai.provider.openai.{OpenAiBoundedTaskInvoker, OpenAiCreditGrant, OpenAiCreditGrantVerifier, OpenAiGroupAllocationVerifier, OpenAiLedgerBackedAllowance, OpenAiRequestSizingVerifier, OpenAiRuntimeConfig}
 
 /** Synthetic transport and verified synthetic sizing; never constructs a network driver. */
 object Phase251OfflineAllowanceFixture {
@@ -74,8 +74,82 @@ object Phase251OfflineAllowanceFixture {
     val authority = OpenAiLedgerBackedAllowance.parse(allocationJson, config).map(allocation =>
       OpenAiLedgerBackedAllowance.create(config, allocation, context,
         sizingVerifier = Option.when(sizingVerified)(verifier)))
+    val scoped = config.copy(organization = Some("org-fixture"), project = Some("proj-fixture"))
+    val dailyAllocation = OpenAiLedgerBackedAllowance.parse(allocationJson, scoped)
+    val monthlyAllocation = OpenAiLedgerBackedAllowance.parseComplimentaryCredit(allocationJson, scoped)
+    val groupVerifier = new OpenAiGroupAllocationVerifier {
+      def verify(organization: String, project: String, model: String, modelPool: String,
+          day: LocalDate, limitTokens: Long, externalTokens: Long, validFrom: Instant, expiresAt: Instant,
+          allocationProvenance: String, externalProvenance: String, inputTokenCeiling: Long,
+          maxOutputTokens: Int): Boolean = dailyAllocation.exists { a =>
+        organization == "org-fixture" && project == "proj-fixture" && model == config.model &&
+          modelPool == "openai-daily-group-2" && a.organization == organization && a.project == project &&
+          a.model == model && a.modelPool == modelPool && externalTokens == 0L &&
+          externalProvenance == "fixture-zero-external" && inputTokenCeiling == a.inputLimit &&
+          maxOutputTokens == a.outputLimit && a.daily.exists(d => java.util.Objects.equals(d.day, day) && d.limit == limitTokens &&
+            java.util.Objects.equals(d.window.from, validFrom) && java.util.Objects.equals(d.window.until, expiresAt) &&
+            d.window.provenance == "fixture-evidence" && allocationProvenance == d.window.provenance)
+      }
+    }
+    val creditVerifier = new OpenAiCreditGrantVerifier {
+      def verify(g: OpenAiCreditGrant): Boolean = monthlyAllocation.exists(a => a.credit.exists(c =>
+        g.allocationId == "credit-fixture" && g.allocationId == c.id &&
+        g.request.scope.organization == "org-fixture" && java.util.Objects.equals(g.validFrom, c.window.from) &&
+        java.util.Objects.equals(g.expiresAt, c.window.until) && g.allocationMicrounits == c.limit &&
+        g.requestMicrounits == a.fullCostMicros && g.allocationProvenance == "fixture-evidence" &&
+        g.allocationProvenance == c.window.provenance))
+    }
+    val dailyBinding = new AiBoundedRecordBinding {
+      val limits = AiBoundedRecordLimits(10000L, 0L, 65536)
+      def prepare(request: AiTaskRequest, deadline: AiTaskDeadline)(using ExecutionContext)
+          : Consequence[(Vector[AiTaskCandidate], AiTaskInvoker)] = {
+        val entries = dailyAllocation.toVector.flatMap { a =>
+          val group = OpenAiLedgerBackedAllowance.Group(a, 0L, "fixture-zero-external")
+          val member = OpenAiLedgerBackedAllowance.routeMembers(Vector(group), request, context, groupVerifier).head
+          val verified = new OpenAiLedgerBackedAllowance(scoped, a, context, 10,
+            Option.when(sizingVerified)(verifier), Some(member))
+          verified.assess(request, deadline.endNanos).map(c =>
+            (c, group, new OpenAiBoundedTaskInvoker(verified, post, 1048576, Some(deadline))))
+        }
+        val invoker = new AiTaskInvoker {
+          private def entry(c: AiTaskCandidate) = entries.find(e => java.util.Objects.equals(e._1, c))
+          def preflight(r: AiTaskRequest, c: AiTaskCandidate): Either[String, AiTaskInvocationCapability] =
+            entry(c).toRight("Candidate unavailable").flatMap(_._3.preflight(r, c))
+          def invoke(r: AiTaskRequest, c: AiTaskCandidate): AiTaskDispatch = entry(c).get._3.invoke(r, c)
+          override private[ai] def dispatchAfterPreflight(r: AiTaskRequest, c: AiTaskCandidate,
+              d: AiTaskDeadline): AiTaskDispatch = {
+            val e = entry(c).get
+            val g = e._2
+            d.selectGroup(AiTaskGroupEvidence(g.allocation.modelPool, g.allocation.daily.get.window.provenance,
+              g.externalProvenance, g.externalTokens))
+            e._3.dispatchAfterPreflight(r, c, d)
+          }
+        }
+        Consequence.success(entries.map(_._1) -> invoker)
+      }
+    }
+    val monthlyBinding = new AiBoundedRecordBinding {
+      val limits = AiBoundedRecordLimits(10000L, 0L, 65536)
+      override private[ai] def enforcesComplimentaryMonthlyReservation: Boolean = true
+      def prepare(request: AiTaskRequest, deadline: AiTaskDeadline)(using ExecutionContext)
+          : Consequence[(Vector[AiTaskCandidate], AiTaskInvoker)] = {
+        val selected = monthlyAllocation.map(a => OpenAiLedgerBackedAllowance.create(scoped, a, context,
+          sizingVerifier = Option.when(sizingVerified)(verifier), creditEvidenceVerifier = Some(creditVerifier)))
+        selected match {
+          case Some(value) => Consequence.success(value.assess(request, deadline.endNanos).toVector ->
+            new OpenAiBoundedTaskInvoker(value, post, 1048576, Some(deadline)))
+          case None => Consequence.success(Vector.empty[AiTaskCandidate] -> new AiTaskInvoker {
+            def preflight(r: AiTaskRequest, c: AiTaskCandidate): Either[String, AiTaskInvocationCapability] = Left("No verified credit")
+            def invoke(r: AiTaskRequest, c: AiTaskCandidate): AiTaskDispatch = throw new IllegalStateException("Unavailable fixture invoker called")
+          })
+        }
+      }
+    }
     val binding = new AiBoundedRecordBinding {
       val limits = AiBoundedRecordLimits(10000L, 0L, 65536)
+      override private[ai] def genericRoutes = Some(Vector(
+        AiGenericRoute(AiGenericRouteKind.VerifiedDaily, dailyBinding, "openai", 10000L),
+        AiGenericRoute(AiGenericRouteKind.VerifiedComplimentaryMonthly, monthlyBinding, "openai", 10000L)))
       def prepare(request: AiTaskRequest, deadline: AiTaskDeadline)(using ExecutionContext)
           : Consequence[(Vector[AiTaskCandidate], AiTaskInvoker)] = {
         authority match {
@@ -97,7 +171,9 @@ object Phase251OfflineAllowanceFixture {
       def chat(req: AiChatRequest)(using ExecutionContext): Consequence[AiChatResponse] =
         Consequence.operationInvalid("Unexpected chat")
       def generateRecord(req: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] =
-        AiBoundedRecordProtocol.runC(req, binding).map { response => responses.add(response); response }
+        (if (req.metadata.get("ai.task.contract").contains("textus-ai.generic-dispatch.v1"))
+          AiGenericRecordProtocol.runC(req, Some(binding))
+        else AiBoundedRecordProtocol.runC(req, binding)).map { response => responses.add(response); response }
     }
   }
 }

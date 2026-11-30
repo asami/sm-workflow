@@ -15,7 +15,7 @@ import org.goldenport.record.Record
 /** Passive endpoint observations in the owning native records. Metrics never
   * select work, authorize an effect, acquire usage or change a close outcome.
   * @since   Oct. 29, 2026
-  * @version Nov. 29, 2026
+  * @version Nov. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhasePhaseMetrics {
@@ -28,12 +28,14 @@ private[smworkflow] object GoalPhasePhaseMetrics {
   /** A retained observation, never a model/AI estimate. coveredExecutions is an
     * explicit producer inclusion contract; absent inclusion knowledge is unsafe.
     */
+  final case class RetainedCost(currency: String, amount: BigDecimal, basis: String, sourceReference: String,
+    allocation: Option[Int] = None, reusableDesign: Boolean = false)
   final case class UsageObservation(identity: String, revision: Long, phaseSession: String,
     execution: String, destination: String, role: String, model: Option[String],
     intervalStart: String, intervalEnd: String, inputTokens: Option[Long], outputTokens: Option[Long],
     cachedInputTokens: Option[Long] = None, reasoningOutputTokens: Option[Long] = None,
     inclusion: String = "unknown", coveredExecutions: Vector[String] = Vector.empty,
-    coverage: String = "partial", status: String = "unknown")
+    coverage: String = "partial", status: String = "unknown", retainedCost: Option[RetainedCost] = None)
   final case class Usage(destination: String, coverage: String, reason: String,
     inputTokens: Option[Long], outputTokens: Option[Long], cachedInputTokens: Option[Long],
     reasoningOutputTokens: Option[Long], totalTokens: Option[Long], observations: Vector[UsageObservation],
@@ -578,7 +580,10 @@ private[smworkflow] object GoalPhasePhaseMetrics {
   given Decoder[Scope] = deriveDecoder
   given Encoder[Endpoint] = deriveEncoder
   given Decoder[Endpoint] = deriveDecoder
-  given Encoder[UsageObservation] = deriveEncoder
+  given Encoder[RetainedCost] = deriveEncoder
+  given Decoder[RetainedCost] = deriveDecoder
+  given Encoder[UsageObservation] = deriveEncoder[UsageObservation].mapJson(_.mapObject(
+    _.filter { case (key, value) => key != "retainedCost" || !value.isNull }))
   given Decoder[UsageObservation] = deriveDecoder
   given Encoder[Usage] = deriveEncoder
   given Decoder[Usage] = deriveDecoder

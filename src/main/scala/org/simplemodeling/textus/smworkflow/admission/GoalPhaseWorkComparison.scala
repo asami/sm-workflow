@@ -6,7 +6,7 @@ import java.time.{Duration, Instant}
 /** Observational comparable cohorts, using retained records only. Unknown time,
   * usage and first-pass history remain unknown, never zero or a success claim.
   * @since   Nov.  2, 2026
-  * @version Nov. 29, 2026
+  * @version Nov. 30, 2026
   */
 private[smworkflow] object GoalPhaseWorkComparison {
   final case class Cohort(identity: String, unit: String, workClass: String, windowStart: Option[String],
@@ -18,7 +18,7 @@ private[smworkflow] object GoalPhaseWorkComparison {
   final case class Summary(cohort: Cohort, outcomes: Map[String, Int], terminal: Int, pending: Int,
     eventualSuccess: Int, firstPassSuccess: Int, unknownFirstPass: Int, eventualRate: Option[BigDecimal],
     firstPassRate: Option[BigDecimal], times: Vector[Time], profiles: Vector[String], mixed: Vector[String],
-    usage: Vector[GoalPhasePhaseMetrics.Usage], limitations: Vector[String])
+    usage: Vector[GoalPhasePhaseMetrics.Usage], limitations: Vector[String], cost: Option[CostComparison] = None)
   object Summary {
     import io.circe.{Encoder, Decoder}
     import io.circe.generic.semiauto.{deriveDecoder, deriveEncoder}
@@ -26,6 +26,45 @@ private[smworkflow] object GoalPhaseWorkComparison {
     given Encoder[Summary] = deriveEncoder
     given Decoder[Summary] = deriveDecoder
   }
+  /** Cost facts are separately attributed to every attempt, including failures.
+    * A reusable design cost is divided only by an explicitly observed allocation.
+    * Unknown amounts and conflicting observations never become zero. */
+  final case class CostFact(identity: String, execution: String, currency: String,
+    amount: Option[BigDecimal], basis: String, allocation: Option[Int], reusableDesign: Boolean = false) derives Codec.AsObject
+  final case class CostComparison(currency: String, measured: Option[BigDecimal], estimated: Option[BigDecimal],
+    perAccepted: Option[BigDecimal], accepted: Int, limitations: Vector[String]) derives Codec.AsObject
+
+  def compareCost(currency: String, expectedExecutions: Set[String], accepted: Int,
+    facts: Vector[CostFact], completeEvidence: Boolean): CostComparison = {
+    require(currency != null && currency.trim.nonEmpty && expectedExecutions != null && accepted >= 0 && facts != null)
+    val selected = facts.filter(f => f != null && expectedExecutions(f.execution))
+    val groups = selected.groupBy(_.identity)
+    val conflicts = groups.values.exists(_.distinct.size != 1)
+    val unique = groups.values.filter(_.distinct.size == 1).map(_.head).toVector
+    val covered = unique.map(_.execution).toSet
+    val valid = unique.forall(f => f.identity != null && f.identity.trim.nonEmpty && f.currency == currency &&
+      f.amount != null && f.amount.exists(_ >= 0) && Set("measured", "estimated")(f.basis) &&
+      f.allocation != null && f.allocation.forall(_ > 0) &&
+      (!f.reusableDesign || f.allocation.nonEmpty))
+    val complete = completeEvidence && !conflicts && valid && covered == expectedExecutions && expectedExecutions.nonEmpty
+    def total(basis: String): BigDecimal = unique.filter(_.basis == basis).map { f =>
+      f.amount.get / BigDecimal(f.allocation.getOrElse(1))
+    }.sum
+    val measured = Option.when(complete && unique.exists(_.basis == "measured"))(total("measured"))
+    val estimated = Option.when(complete && unique.exists(_.basis == "estimated"))(total("estimated"))
+    // A measured and an estimated amount for the same execution can describe
+    // the same charge. They are alternative observations, not additive costs.
+    // Without an item-level attribution contract, do not invent a combined rate.
+    val overlappingBases = unique.groupBy(_.execution).values.exists { observations =>
+      observations.map(_.basis).toSet == Set("measured", "estimated")
+    }
+    CostComparison(currency, measured, estimated,
+      Option.when(complete && !overlappingBases && accepted > 0)((total("measured") + total("estimated")) / accepted), accepted,
+      if (!complete) Vector("Cost attribution is incomplete, inconsistent, or unavailable")
+      else if (overlappingBases) Vector("Measured and estimated costs overlap on an execution; combined cost is unavailable")
+      else Vector.empty)
+  }
+
   final case class NativeWork(stepIdentity: Option[String], kind: String, profile: Option[GoalPhaseOperatingProfiles.Capture],
     continuationIdentity: Option[String] = None, outcome: Option[String] = None,
     callerRouteObservation: Option[GoalPhasePhaseMetrics.RouteFact] = None,
@@ -145,6 +184,16 @@ private[smworkflow] object GoalPhaseWorkComparison {
       Time(w.identity, completion, elapsed, if (completion.nonEmpty) "Accepted terminal completion, including recorded waits and repairs"
         else if (elapsed.nonEmpty) "Elapsed unsuccessful/open work; no completion claimed" else "Original timestamps unavailable or incompatible")
     }
+    val costObservations = resources.filter(_.phaseSession == session).flatMap { observation =>
+      Option(observation.retainedCost).flatten.filter(cost => cost != null && cost.sourceReference != null &&
+        cost.sourceReference.trim.nonEmpty).map { cost =>
+        CostFact(observation.identity, observation.execution, cost.currency, Option(cost.amount), cost.basis,
+          cost.allocation, cost.reusableDesign)
+      }
+    }
+    val currencies = costObservations.flatMap(f => Option(f.currency).filter(_.trim.nonEmpty)).distinct
+    val cost = if (currencies.size == 1 && ids.nonEmpty) Some(compareCost(currencies.head, ids, accepted,
+      costObservations, completeEvidence = overlapping.isEmpty)) else None
     Summary(cohort, selected.groupMapReduce(_.outcome)(_ => 1)(_ + _), terminal.size, selected.count(_.outcome == "pending"),
       accepted, first, unknown, Option.when(terminal.nonEmpty)(BigDecimal(accepted) / terminal.size),
       Option.when(terminal.nonEmpty && unknown == 0)(BigDecimal(first) / terminal.size), times,
@@ -154,7 +203,7 @@ private[smworkflow] object GoalPhaseWorkComparison {
         Option.when(unknown > 0)("First-pass history is incomplete; rate unavailable") ++
         Option.when(conflicts.nonEmpty)("Contradictory repeated work records excluded: " + conflicts.mkString(",")) ++
         Option.when(missing.nonEmpty)("Referenced executions have no retained usage: " + missing.toVector.sorted.mkString(",")) ++
-        Option.when(overlapping.nonEmpty)("Cross-cohort execution attribution excluded: " + overlapping.toVector.sorted.mkString(",")))
+        Option.when(overlapping.nonEmpty)("Cross-cohort execution attribution excluded: " + overlapping.toVector.sorted.mkString(",")), cost)
   }
   def native(plan: GoalPhaseOrderedProgression.Plan, completed: Vector[GoalPhaseOrderedProgression.ClosedStep],
     requests: Vector[NativeWork], retained: Option[GoalPhaseRetainedObservations.Retained] = None): Vector[Work] = plan.steps.map { step =>

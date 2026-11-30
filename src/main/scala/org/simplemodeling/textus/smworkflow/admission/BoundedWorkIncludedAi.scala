@@ -1,0 +1,688 @@
+package org.simplemodeling.textus.smworkflow.admission
+
+import io.circe.{Decoder, Encoder, Json}
+import io.circe.generic.semiauto.{deriveDecoder, deriveEncoder}
+import io.circe.syntax.*
+import java.nio.charset.StandardCharsets.UTF_8
+import org.goldenport.Consequence
+import org.goldenport.cncf.action.ActionCall
+import org.goldenport.cncf.spi.ai.runner.{AiRecordResponse, AiRunner}
+import org.goldenport.cncf.workflow.{ContextReference, WorkflowComponentStorage, WorkflowMechanicalTransition}
+import org.goldenport.cncf.workflow.WorkflowInstancePersistence.{InstanceRecord, Lifecycle}
+import org.goldenport.cncf.workflow.WorkflowProtocolV1.{ExecutionIndependence, ExecutionPlacement}
+import org.goldenport.cncf.workspace.*
+import org.goldenport.record.Record
+import org.simplemodeling.textus.smworkflow.value as V
+import scala.util.control.NonFatal
+import BoundedWorkRuntime.{Host, Payload}
+import GoalPhaseApiReview.BoundedRecordTask
+import StandaloneFixExecution as S
+import S.given
+
+/** The bounded Task owner retains the provider and file intents before either effect.
+  * @since   Nov. 29, 2026
+  * @version Nov. 30, 2026
+  */
+private[admission] object BoundedWorkIncludedAi {
+  enum Status {
+    case ProviderIntent, Returned, NoSend, Refused, Rejected, Failed, Uncertain, WriteIntent, Conflict, Accepted
+  }
+
+  enum Reason(val code: String) {
+    case ProviderSelected extends Reason("provider-selected")
+    case RunnerUnavailable extends Reason("typed-dispatch-runner-unavailable")
+    case RequiredRunnerUnavailable extends Reason("required-ai-routing-runner-unavailable")
+    case InvalidRoutingPolicy extends Reason("invalid-ai-routing-policy")
+    case ScopeUnsupported extends Reason("scope-unsupported")
+    case IndependentReviewUnavailable extends Reason("independent-review-unavailable")
+    case RepairReviewRequired extends Reason("repair-independent-review-required")
+    case RepairScopeUnavailable extends Reason("repair-write-scope-unavailable")
+    case IncompleteContext extends Reason("complete-context-unavailable")
+    case ReferenceContextUnavailable extends Reason("reference-context-unavailable")
+    case Oversize extends Reason("context-oversize")
+    case AllowanceExhausted extends Reason("allowance-exhausted")
+    case NoVerifiedAllowance extends Reason("no-verified-allowance")
+    case ProviderDeclined extends Reason("provider-declined")
+    case ProviderBlocked extends Reason("provider-policy-blocked")
+    case ProviderFailed extends Reason("provider-terminal-failure")
+    case ProviderUncertain extends Reason("provider-result-unconfirmed")
+    case ProviderUnbound extends Reason("provider-result-unbound")
+    case ProviderContextIncomplete extends Reason("provider-context-incomplete")
+    case InvalidResult extends Reason("provider-result-rejected")
+    case ExternalReviewRequired extends Reason("external-review-decision-required")
+    case CandidateChanged extends Reason("candidate-no-longer-matches")
+    case PatchSelected extends Reason("scoped-patch-selected")
+    case WriteConflict extends Reason("scoped-patch-conflict")
+    case ResultAccepted extends Reason("result-accepted")
+  }
+
+  final case class Boundary(session: String, scope: S.Input, stage: String, participant: String,
+    root: String, branch: String, head: String, tree: Option[String], generation: Long, sourceRevision: Long,
+    semanticReference: Option[ContextReference], reviewReference: Option[ContextReference],
+    checks: Vector[String])
+  final case class Patch(path: String, replacement: String)
+  final case class Reply(result: S.Result, worker: String, patch: Option[Patch])
+  final case class Attempt(boundary: Boundary, status: Status, reason: Reason,
+    origin: Option[String] = None, evidence: Option[Json] = None, reply: Option[Reply] = None,
+    limitBytes: Option[Int] = None, observedBytes: Option[Long] = None, resultRevision: Long = 0L,
+    dispatchDecision: Option[WorkflowAiDispatch.Decision] = None) {
+    def identity: String = boundary.session + ":bounded-included-ai:" + boundary.stage + ":" + boundary.sourceRevision
+    def inputReference: String = boundary.session + ":standalone-state:" + boundary.sourceRevision
+    def resultReference: ContextReference = ContextReference(boundary.session + ":standalone-state:" + resultRevision, "1")
+  }
+
+  private given Encoder[Status] = Encoder.encodeString.contramap(_.toString)
+  private given Decoder[Status] = Decoder.decodeString.emap(value =>
+    Status.values.find(_.toString == value).toRight("Unknown included AI attempt status"))
+  private given Encoder[Reason] = Encoder.encodeString.contramap(_.code)
+  private given Decoder[Reason] = Decoder.decodeString.emap(value =>
+    Reason.values.find(_.code == value).toRight("Unknown included AI attempt reason"))
+  private given Encoder[ContextReference] = deriveEncoder
+  private given Decoder[ContextReference] = deriveDecoder
+  private given Encoder[Boundary] = deriveEncoder
+  private given Decoder[Boundary] = deriveDecoder
+  private given Encoder[Patch] = deriveEncoder
+  private given Decoder[Patch] = deriveDecoder
+  private given Encoder[Reply] = deriveEncoder
+  private given Decoder[Reply] = deriveDecoder
+  given Encoder[Attempt] = deriveEncoder
+  given Decoder[Attempt] = deriveDecoder
+
+  private final case class Prepared(prompt: String, files: Map[String, String], origin: String)
+  private final case class Skip(reason: Reason, limitBytes: Option[Int] = None, observedBytes: Option[Long] = None)
+  private final case class Execution(owner: BoundedWorkNativeRun, host: Host, storage: WorkflowComponentStorage,
+    core: ActionCall.Core, fallback: (InstanceRecord, Payload) => Consequence[V.StandaloneFixView])
+
+  private val _string = Record.dataAuto("type" -> "string")
+  private val _strings = Record.dataAuto("type" -> "array", "items" -> _string)
+  private val _condition = Record.dataAuto("type" -> "object", "additionalProperties" -> false,
+    "required" -> Vector("identity", "satisfied", "detail"),
+    "properties" -> Record.dataAuto("identity" -> _string, "satisfied" -> Record.dataAuto("type" -> "boolean"), "detail" -> _string))
+  private val _verdictfields = Vector("outcome", "summary", "findings", "conditions", "unresolvedQuestions")
+
+  private def _schema(repair: Boolean): Record = {
+    val outcomes = if (repair) Vector("completed", "insufficient-context")
+      else Vector("accept", "repair", "decision-needed", "insufficient-context")
+    val common = Vector("outcome" -> Record.dataAuto("type" -> "string", "enum" -> outcomes), "summary" -> _string,
+      "findings" -> _strings, "conditions" -> Record.dataAuto("type" -> "array", "items" -> _condition), "unresolvedQuestions" -> _strings)
+    val fields = if (repair) common ++ Vector("path" -> _string, "replacement" -> _string) else common
+    Record.dataAuto("type" -> "object", "additionalProperties" -> false, "required" -> Vector("outcome", "summary"),
+      "properties" -> Record.dataAuto(fields*))
+  }
+  private val _review_schema = _schema(false)
+  private val _repair_schema = _schema(true)
+
+  /** Source refresh cannot move a provider or file intent to a different candidate. */
+  def interruption(owner: BoundedWorkNativeRun, record: InstanceRecord, payload: Payload): Option[V.StandaloneFixView] =
+    payload.includedAi.filter(attempt => Set(Status.ProviderIntent, Status.Uncertain, Status.WriteIntent, Status.Conflict)(attempt.status))
+      .map(attempt => owner.view(record, payload.state, "Wait", _message(attempt)))
+
+  def routeC(owner: BoundedWorkNativeRun, host: Host, storage: WorkflowComponentStorage, record: InstanceRecord,
+    payload: Payload, core: ActionCall.Core,
+    fallback: (InstanceRecord, Payload) => Consequence[V.StandaloneFixView]): Consequence[V.StandaloneFixView] = {
+    val plan = Execution(owner, host, storage, core, fallback)
+    val boundary = _boundary(record, payload)
+    payload.includedAi match {
+      case Some(attempt) if attempt.status == Status.Returned =>
+        if (_same_boundary(attempt.boundary, boundary)) _complete_c(plan, record, payload, attempt)
+        else _fallback_c(plan, record, payload, attempt.copy(status = Status.Rejected,
+          reason = Reason.CandidateChanged, reply = None))
+      case Some(attempt) if _same_boundary(attempt.boundary, boundary) =>
+        interruption(owner, record, payload).fold(fallback(record, payload))(Consequence.success)
+      case _ => _start_c(plan, record, payload, boundary)
+    }
+  }
+
+  private def _boundary(record: InstanceRecord, payload: Payload): Boundary = {
+    val state = payload.state
+    Boundary(record.identity.value, state.input, state.stage, state.participant, payload.root, payload.branch,
+      payload.baseHead, state.candidate.map(_.tree), state.generation, record.revision.value, state.semanticReference,
+      state.reviewReference, state.receipts.map(_.identity))
+  }
+
+  private def _same_boundary(retained: Boundary, current: Boundary): Boolean =
+    retained.sourceRevision <= current.sourceRevision && retained.copy(sourceRevision = current.sourceRevision) == current
+
+  private def _start_c(plan: Execution, record: InstanceRecord, payload: Payload, boundary: Boundary):
+      Consequence[V.StandaloneFixView] = {
+    val repair = boundary.stage == "Repair"
+    val selection = WorkflowAiDispatch.selectTypedRunner(plan.core)
+    val runner = selection.toOption.map(_._1)
+    val usingPhase = selection.toOption.exists(_._2)
+    val unavailable = selection.left.toOption match {
+      case Some(WorkflowAiDispatch.RunnerRefusal.RequiredUnavailable) => Reason.RequiredRunnerUnavailable
+      case Some(WorkflowAiDispatch.RunnerRefusal.InvalidPolicy) => Reason.InvalidRoutingPolicy
+      case _ => Reason.RunnerUnavailable
+    }
+    val eligibility = _ineligible(plan, payload, repair)
+    val decision = _decision(payload, repair, runner.nonEmpty, eligibility.isEmpty && boundary.tree.nonEmpty)
+    val initial = Attempt(boundary, Status.ProviderIntent, Reason.ProviderSelected, dispatchDecision = decision)
+    val prepared = eligibility.orElse(Option.when(decision.isEmpty)(unavailable)) match {
+      case Some(reason) => Consequence.success[Either[Skip, Prepared]](Left(Skip(reason)))
+      case None => _prepare_c(plan, record, payload, repair).recoverWith(_ =>
+        Consequence.success(Left(Skip(Reason.IncompleteContext))))
+    }
+    prepared.flatMap {
+      case Left(skip) => _fallback_c(plan, record, payload, initial.copy(status = Status.NoSend, reason = skip.reason,
+        limitBytes = skip.limitBytes, observedBytes = skip.observedBytes))
+      case Right(packagevalue) => runner match {
+        case Some(provider) => for {
+          limit <- GoalPhaseApiReview.packageLimitC(plan.core)
+          encoded = _encode_bounded(boundary, initial, packagevalue.prompt, limit)
+          result <- encoded match {
+            case Left(reason) => _fallback_c(plan, record, payload, initial.copy(status = Status.NoSend,
+              reason = if (reason.contains("exceeds limit")) Reason.Oversize else Reason.IncompleteContext))
+            case Right(prompt) => _dispatch_c(plan, record, payload, initial.copy(origin = Some(packagevalue.origin)),
+              packagevalue.copy(prompt = prompt), provider, repair, usingPhase)
+          }
+        } yield result
+        case None => _fallback_c(plan, record, payload, initial.copy(status = Status.NoSend, reason = unavailable))
+      }
+    }
+  }
+
+  private def _encode_bounded(boundary: Boundary, attempt: Attempt, prompt: String, limit: Int): Either[String, String] = {
+    val input = boundary.scope
+    for {
+      decision <- attempt.dispatchDecision.toRight("Shared dispatch decision is unavailable")
+      kind <- WorkflowAiThinkingPolicy.WorkKind.fromWire(boundary.stage)
+      policy = GoalPhaseDispatchPolicy.Capture(GoalPhaseDispatchPolicy.revision, decision.role,
+        GoalPhaseDispatchPolicy.chain(decision.role), "DELEGATED", None, GoalPhaseDispatchPolicy.defaultEdges)
+      scope = WorkflowAiDispatch.Scope(attempt.identity, kind, input.objective, boundary.tree,
+        input.conditions ++ input.checks, input.sourceReferences.map(r => r.identity + "@" + r.revision), "StandaloneFixResult")
+      work = WorkflowAiDispatch.UnitOfWork(scope, policy, Vector.empty, Vector(prompt))
+      encoded <- WorkflowAiDispatch.encode(work, WorkflowAiDispatch.Route(decision.transport, decision.model, decision.effort),
+        limit, _ => false)
+    } yield encoded.packet.noSpaces
+  }
+
+  private def _decision(payload: Payload, repair: Boolean, capability: Boolean, contextAvailable: Boolean): Option[WorkflowAiDispatch.Decision] = {
+    val stage = if (repair) "Repair" else "Review"
+    val input = payload.state.input
+    for {
+      requirement <- StandaloneFixNativeRun.executionRequirementC(input, stage).toOption
+      classification = input.workClassification.flatMap(_ => StandaloneFixNativeRun._classification_c(input, stage).toOption)
+      decision <- WorkflowAiDispatch.includedClassifiedDecision(
+        if (repair) WorkflowAiThinkingPolicy.WorkKind.Repair else WorkflowAiThinkingPolicy.WorkKind.Review, classification,
+        requirement, capability, independent = true, contextAvailable = contextAvailable)
+    } yield decision
+  }
+
+  private def _ineligible(plan: Execution, payload: Payload, repair: Boolean): Option[Reason] = {
+    val state = payload.state
+    val input = state.input
+    val reevaluation = !repair && payload.delegateReviewContinuation.exists { direction =>
+      val original = direction.target.hcursor.downField("original").downField("resultReference")
+      state.reviewReference.exists(reference => original.get[String]("identity").contains(reference.identity) &&
+        original.get[String]("revision").contains(reference.revision))
+    }
+    if (state.candidate.isEmpty) Some(Reason.IncompleteContext)
+    else if (input.reviewOrigin.nonEmpty || reevaluation || payload.supersededWork.nonEmpty ||
+      (repair && (payload.delegateRepairContinuation.nonEmpty || GoalTaskRepairContinuation.hasScopedDirection(payload))) ||
+      (repair && (input.kind != "code" || state.receipts.lastOption.exists(_.sbt.exists(facts =>
+        facts.kind == WorkflowSbtValidation.Kind.FixCheck && facts.outcome == WorkflowSbtValidation.Outcome.Failed)))))
+      Some(Reason.ScopeUnsupported)
+    else if (input.delegation.exists(value => value.role != "destination" || !value.permittedOperations.contains("review") ||
+      (repair && !value.permittedOperations.contains("implement"))))
+      Some(Reason.RepairScopeUnavailable)
+    else if (plan.host.review.isEmpty) Some(Reason.IndependentReviewUnavailable)
+    else if (repair && !(input.reviewRequired || (input.task.nonEmpty && input.delegation.isEmpty) ||
+      state.priorReview.exists(_.outcome == "repair")))
+      Some(Reason.RepairReviewRequired)
+    else None
+  }
+
+  private def _origin_c(plan: Execution, state: S.State): Consequence[Option[String]] = {
+    val input = state.input
+    (for {
+      context <- plan.owner._operating_context_c(plan.host)
+      classification <- plan.owner._classification_c(input, "Review")
+      requirement <- plan.owner.executionRequirementC(input, "Review")
+      selected <- GoalPhaseOperatingProfiles.captureFreshC(context, "Review", Some(classification),
+        requirement, None, isolateContext = true)
+    } yield selected._1.disposition.filter(value => value.placement == ExecutionPlacement.Delegated &&
+      value.independence == ExecutionIndependence.Required).map(_.originContextIdentity))
+      .recoverWith(_ => Consequence.success(None))
+  }
+
+  private def _prepare_c(plan: Execution, record: InstanceRecord, payload: Payload,
+    repair: Boolean): Consequence[Either[Skip, Prepared]] = for {
+    origin <- _origin_c(plan, payload.state)
+    prepared <- (origin, payload.state.candidate, _check_evidence(payload.state, repair)) match {
+      case (None, _, _) => Consequence.success(Left(Skip(Reason.IndependentReviewUnavailable)))
+      case (Some(context), Some(candidate), Some(checks)) => for {
+        _ <- plan.owner.freshC(payload, plan.core)
+        limit <- GoalPhaseApiReview.packageLimitC(plan.core)
+        references <- _reference_context_c(plan, record, payload)
+        pack <- references match {
+          case None => Consequence.success(Left(Skip(Reason.ReferenceContextUnavailable)))
+          case Some(observations) => for {
+            files <- if (repair) _repair_files_c(plan, payload, candidate) else Consequence.success(Vector.empty)
+            result <- if (repair && files.isEmpty) Consequence.success(Left(Skip(Reason.RepairScopeUnavailable)))
+              else _packet_c(plan.core, payload.state, candidate, files, context, checks, observations, limit, repair)
+          } yield result
+        }
+      } yield pack
+      case _ => Consequence.success(Left(Skip(Reason.IncompleteContext)))
+    }
+  } yield prepared
+
+  private def _reference_context_c(plan: Execution, record: InstanceRecord,
+    payload: Payload): Consequence[Option[Vector[Json]]] = {
+    val state = payload.state
+    (for {
+      managed <- _managed_provenance_c(plan, record, payload)
+      references = (state.input.sourceReferences ++ state.evidenceReferences).distinct.filterNot(managed.contains)
+      included <- references.foldLeft(Consequence.success(Option(Vector.empty[Json]))) { (prior, reference) =>
+        prior.flatMap {
+          case None => Consequence.success(None)
+          case Some(observations) => _reference_observation_c(plan, record, payload, reference)
+            .map(_.map(observations :+ _))
+        }
+      }
+    } yield included).recoverWith(_ => Consequence.success(None))
+  }
+
+  private def _managed_provenance_c(plan: Execution, record: InstanceRecord,
+    payload: Payload): Consequence[Set[ContextReference]] = payload.managedDependency match {
+    case Some(active) if plan.owner.delegation =>
+      val started = record.history.take(2).map(_.causation.value)
+      if (started != Vector("standalone-started", "standalone-state:2")) Consequence.success(Set.empty)
+      else for {
+        first <- _checkpoint_c(plan, record, payload, 2L)
+        corrected <- DelegateTaskDeliveryProjection.checkpointsC(plan.storage, record, record, payload, plan.core, 2L)
+      } yield first.flatMap(_.managedDependency).fold(Set.empty[ContextReference]) { initial =>
+        val lineage = corrected.map(_._1)
+        val admitted = lineage.flatMap(_.target.business.managedDependency)
+        if (admitted.lastOption.getOrElse(initial) == active) {
+          val adjustments = lineage.filter(_.target.additionalOwnedPaths.nonEmpty)
+          (Vector(initial.work) ++ adjustments.map(_.reference) ++ admitted.map(_.work)).toSet
+        } else Set.empty
+      }
+    case _ => Consequence.success(Set.empty)
+  }
+
+  // Only a compact native checkpoint may attest a retained reference here.
+  // Reading a client-supplied link or an archived process body is a different operation.
+  private def _checkpoint_c(plan: Execution, record: InstanceRecord, payload: Payload,
+    revision: Long): Consequence[Option[Payload]] = for {
+    port <- plan.storage.bindMechanicalC(plan.owner.advanceOperation, plan.owner.stateCodec)
+    reference = WorkflowMechanicalTransition.Reference(record.identity.value + ":standalone-state:" + revision, "1")
+    retained <- port.loadRetainedC(reference)(using plan.core.executionContext)
+  } yield retained.filter { value =>
+    val owner = value.receipt.next
+    val saved = value.receipt.payload.value
+    owner.identity == record.identity && owner.definition == record.definition && owner.revision.value == revision &&
+      owner.history == record.history.take(owner.history.size) && saved.root == payload.root && saved.branch == payload.branch &&
+      saved.state.participant == payload.state.participant
+  }.map(_.receipt.payload.value)
+
+  private def _reference_observation_c(plan: Execution, record: InstanceRecord, payload: Payload,
+    reference: ContextReference): Consequence[Option[Json]] = {
+    val prefix = record.identity.value + ":standalone-state:"
+    if (reference.revision != "1" || !payload.state.evidenceReferences.contains(reference)) Consequence.success(None)
+    else if (reference.identity.startsWith(prefix)) reference.identity.stripPrefix(prefix).toLongOption match {
+      case Some(revision) if revision > 0 && revision <= record.revision.value =>
+        _checkpoint_c(plan, record, payload, revision).map(_.flatMap(_.includedAi)
+          .filter(attempt => attempt.status == Status.Returned && attempt.resultReference == reference &&
+            attempt.boundary.session == record.identity.value && attempt.reply.nonEmpty)
+          .map(attempt => Json.obj("stage" -> attempt.boundary.stage.asJson, "outcome" -> "returned".asJson)))
+      case _ => Consequence.success(None)
+    } else _archived_observation_c(plan, record, payload, reference)
+  }
+
+  private def _archived_observation_c(plan: Execution, record: InstanceRecord, payload: Payload,
+    reference: ContextReference): Consequence[Option[Json]] = plan.host.evidence match {
+    case Some(policy) if CommonEvidence.validIdentity(reference.identity) =>
+      CommonEvidence.loadedC(CommonEvidence.storage(plan.core, policy), reference.identity).flatMap {
+        case Some((allocation, _)) if allocation.host == policy.hostIdentity && allocation.workspace == policy.workspaceIdentity =>
+          val source = allocation.source
+          val prefix = record.identity.value + ":standalone:" + source.output + ":"
+          val revision = source.reference.identity.stripPrefix(prefix).toLongOption.filter(value =>
+            source.reference.revision == "1" && source.reference.identity == prefix + value && value > 0 &&
+              value <= record.revision.value && source.session == record.identity.value &&
+              source.repository == plan.host.repository && source.phase == plan.owner.wire && source.step.isEmpty)
+          revision match {
+            case Some(value) => _observed_source_c(plan, record, payload, reference, source, value)
+            case None => Consequence.success(None)
+          }
+        case _ => Consequence.success(None)
+      }
+    case _ => Consequence.success(None)
+  }
+
+  private def _observed_source_c(plan: Execution, record: InstanceRecord, payload: Payload, reference: ContextReference,
+    source: CommonEvidence.Source, revision: Long): Consequence[Option[Json]] = {
+    val semantic = Set("semantic-Implement", "semantic-Repair", "semantic-Review")(source.output)
+    def _observation_c_(saved: Payload): Consequence[Boolean] = {
+      val state = saved.state
+      if (!state.evidenceReferences.contains(reference)) Consequence.success(false)
+      else if (semantic) Consequence.success {
+        if (source.output == "semantic-Review") state.reviewReference.nonEmpty && Set("passed", "failed")(source.actionOutcome)
+        else state.semanticReference.nonEmpty && source.actionOutcome == "passed"
+      } else {
+        val observed = for {
+          receipt <- state.receipts.lastOption.filter(_.identity == source.output)
+          check <- state.selected.find(_.identity == source.output)
+        } yield receipt -> check
+        observed match {
+          case None => Consequence.success(false)
+          case Some((receipt, check)) =>
+            val selected = state.copy(receipts = Vector(receipt))
+            plan.owner.hydrateStateC(selected, record.identity.value, plan.core, Some(saved)).map(_.receipts.exists { actual =>
+              if (source.actionOutcome == "passed") RepositorySyncNativeMergeValidation.productSuccessful(actual, check.kind)
+              else source.actionOutcome == "failed" && actual.termination == "exited" && actual.exitCode.exists(_ != 0) &&
+                actual.sbt.exists(facts => facts.kind == check.kind && facts.outcome == WorkflowSbtValidation.Outcome.Failed)
+            })
+        }
+      }
+    }
+    val latest = if (revision < record.revision.value) revision + 1 else revision
+    _checkpoint_c(plan, record, payload, latest).flatMap(_.fold(Consequence.success(false))(_observation_c_)).flatMap {
+      case false if semantic && latest != revision =>
+        _checkpoint_c(plan, record, payload, revision).flatMap(_.fold(Consequence.success(false))(_observation_c_))
+      case matched => Consequence.success(matched)
+    }.map(matches => Option.when(matches)(Json.obj("output" -> source.output.asJson, "outcome" -> source.actionOutcome.asJson)))
+  }
+
+  private def _check_evidence(state: S.State, repair: Boolean): Option[Vector[Json]] = {
+    val checks = state.receipts.zip(state.selected)
+    val prior = state.priorReview.exists(_.outcome == "repair")
+    val exact = state.receipts.nonEmpty && checks.size == state.receipts.size &&
+      checks.forall((receipt, check) => receipt.identity == check.identity && receipt.sbt.exists(_.kind == check.kind))
+    if (!exact || state.pendingCheck.nonEmpty || state.priorReview.nonEmpty != state.priorReviewCandidate.nonEmpty ||
+      state.priorReviewCandidate.exists(old => !state.candidate.exists(_.head == old.head))) None
+    else {
+      val observed = checks.map { (receipt, check) =>
+        val success = RepositorySyncNativeMergeValidation.productSuccessful(receipt, check.kind)
+        val failure = if (!success && repair && receipt.termination == "exited" && receipt.exitCode.exists(_ != 0) &&
+          receipt.sbt.exists(_.outcome == WorkflowSbtValidation.Outcome.Failed)) receipt.processObservation
+            .filter(result => !result.stdout.truncated && !result.stderr.truncated)
+            .map(result => WorkflowSbtCapture.text(result.stdout) -> WorkflowSbtCapture.text(result.stderr))
+            .filter((out, err) => out.textStatus == "complete" && err.textStatus == "complete" &&
+              (out.value.nonEmpty || err.value.nonEmpty))
+        else None
+        Option.when(success || failure.nonEmpty) {
+          val base = Json.obj("identity" -> receipt.identity.asJson, "facts" -> receipt.sbt.asJson,
+            "termination" -> receipt.termination.asJson, "exitCode" -> receipt.exitCode.asJson)
+          failure.fold(base) { (out, err) => base.mapObject(_.add("stdout", out.value.asJson).add("stderr", err.value.asJson)) }
+        }
+      }
+      val complete = if (repair) prior || checks.lastOption.exists((receipt, check) =>
+        !RepositorySyncNativeMergeValidation.productSuccessful(receipt, check.kind))
+      else checks.size == state.selected.size
+      Option.when(complete && observed.forall(_.nonEmpty))(observed.flatten)
+    }
+  }
+
+  private def _repair_files_c(plan: Execution, payload: Payload, candidate: S.Candidate):
+      Consequence[Vector[(String, String)]] = {
+    val paths = (candidate.paths ++ payload.state.input.ownedPaths).distinct.filter(_write_allowed(plan.host, payload, _))
+    if (paths.isEmpty) Consequence.success(Vector.empty)
+    else GoalPhaseNativeReviewPackage.completeFilesC(plan.core, candidate.tree, paths)
+  }
+
+  private def _write_allowed(host: Host, payload: Payload, path: String): Boolean =
+    path.endsWith(".scala") && S.permitted(path, payload.state.input) && S.owned(path, host.paths) &&
+      BoundedWorkRuntime.managedInventoryAllows(payload, path)
+
+  private def _packet_c(core: ActionCall.Core, state: S.State, candidate: S.Candidate,
+    patchable: Vector[(String, String)], origin: String, checks: Vector[Json], observations: Vector[Json], limit: Int,
+    repair: Boolean): Consequence[Either[Skip, Prepared]] = {
+    val instructions = if (repair)
+      "Propose a correction only for the retained failures or findings. Use only the supplied source and evidence. " +
+        "For completed, return path and complete replacement source for exactly one listed patchable file, with " +
+        "findings, conditions and unresolvedQuestions. Validation has not run on the proposed source; do not claim otherwise."
+    else "Independently review the exact supplied candidate and validation facts. Keep earlier settled scope; " +
+      "for a re-review compare the original and current diffs and assess the retained findings and affected meaning. " +
+      "For a verdict return findings, conditions and unresolvedQuestions. Do not claim any unobserved checks."
+    val prefix = instructions + " Return every condition in its original order and keep deferred conditions false. " +
+      "When the supplied evidence is insufficient, return outcome insufficient-context and a summary.\n"
+    val packagevalue = Json.obj("objective" -> state.input.objective.asJson,
+      "conditions" -> state.input.conditions.asJson, "submissionConditions" -> state.input.submissionConditions.asJson,
+      "candidate" -> candidate.asJson, "checks" -> checks.asJson, "findings" -> state.findings.asJson,
+      "conditionReport" -> state.conditionReport.asJson, "unresolvedQuestions" -> state.unresolvedQuestions.asJson,
+      "retainedObservations" -> observations.asJson,
+      "priorReview" -> state.priorReview.asJson, "priorCandidate" -> state.priorReviewCandidate.asJson,
+      "patchable" -> _files(patchable), "files" -> Json.arr())
+    val base = _bytes(prefix + packagevalue.noSpaces)
+    if (base > limit) Consequence.success(Left(Skip(Reason.Oversize, Some(limit), Some(base))))
+    else {
+      val required = state.input.ownedPaths.filter(path => path.split('/').lastOption.exists(_.contains('.')))
+      GoalPhaseNativeReviewPackage.measuredMaterialC(core, candidate.tree, candidate.paths, candidate.diff,
+        limit - base.toInt + 2, required).map { material =>
+        material.files match {
+          case None if material.minimumBytes.nonEmpty =>
+            Left(Skip(Reason.Oversize, Some(limit), material.minimumBytes.map(_ + base - 2)))
+          case None => Left(Skip(Reason.IncompleteContext))
+          case Some(files) =>
+            val prompt = prefix + packagevalue.mapObject(_.add("files", _files(files))).noSpaces
+            val measured = _bytes(prompt)
+            if (measured <= limit) Right(Prepared(prompt, patchable.toMap, origin))
+            else Left(Skip(Reason.Oversize, Some(limit), Some(measured)))
+        }
+      }
+    }
+  }
+
+  private def _files(values: Vector[(String, String)]): Json =
+    Json.fromValues(values.map((path, content) => Json.obj("name" -> path.asJson, "content" -> content.asJson)))
+
+  private def _bytes(value: String): Long = value.getBytes(UTF_8).length.toLong
+
+  private def _dispatch_c(plan: Execution, record: InstanceRecord, payload: Payload, initial: Attempt,
+    prepared: Prepared, runner: AiRunner, repair: Boolean, phaseRouting: Boolean): Consequence[V.StandaloneFixView] = for {
+    _ <- if (initial.dispatchDecision == _decision(payload, repair, capability = true, contextAvailable = true))
+      Consequence.unit else Consequence.stateConflict("Included AI dispatch has no matching retained policy decision")
+    _ <- plan.owner.freshC(payload, plan.core)
+    intended <- plan.owner.saveC(plan.host, plan.storage, record, payload.copy(includedAi = Some(initial)), plan.core)
+    task = BoundedRecordTask(if (repair) "program-repair" else "independent-review", initial.identity,
+      initial.identity + ":continuation", initial.inputReference, prepared.prompt,
+      if (repair) _repair_schema else _review_schema, requestedModel = initial.dispatchDecision.map(_.model),
+      includedOnly = true, executionClass = initial.dispatchDecision.flatMap(_.executionClass))
+    outcome = _invoke_phase(plan, payload, initial, prepared, runner, task, repair, phaseRouting)
+      .copy(resultRevision = intended.revision.next.value)
+    next <- outcome.status match {
+      case Status.Refused | Status.Rejected | Status.Failed => _fallback_c(plan, intended, payload, outcome)
+      case _ => for {
+        saved <- plan.owner.saveC(plan.host, plan.storage, intended, payload.copy(includedAi = Some(outcome)), plan.core)
+        result <- if (outcome.status == Status.Returned) _complete_c(plan, saved, payload, outcome)
+          else Consequence.success(plan.owner.view(saved, payload.state, "Wait", _message(outcome)))
+      } yield result
+    }
+  } yield next
+
+  private def _invoke_phase(plan: Execution, payload: Payload, initial: Attempt, prepared: Prepared,
+    runner: AiRunner, task: BoundedRecordTask, repair: Boolean, phaseRouting: Boolean): Attempt = try {
+    val decision = initial.dispatchDecision.get
+    val input = initial.boundary.scope
+    val kind = if (repair) WorkflowAiThinkingPolicy.WorkKind.ProgramRepair else WorkflowAiThinkingPolicy.WorkKind.IndependentReview
+    val scope = WorkflowAiDispatch.Scope(initial.identity, kind,
+      input.objective, initial.boundary.tree, input.conditions ++ input.checks,
+      input.sourceReferences.map(r => r.identity + "@" + r.revision), "StandaloneFixResult")
+    val work = WorkflowAiDispatch.GenericWork(scope, task.continuation, task.schema, None,
+      decision.executionClass.getOrElse("standard-work"), 86400000L, 0L, 65536,
+      WorkflowAiDispatch.reviewMaximumBytes, requestedModel = if (phaseRouting) WorkflowAiDispatch.phaseRequestedModel(decision) else Some(decision.model),
+      phaseRoutingCapability = Option.when(phaseRouting)(WorkflowAiDispatch.phaseRoutingCapability),
+      workKind = Option.when(phaseRouting)(kind))
+    WorkflowAiDispatch.dispatchRetainedC(runner, work, () => Consequence.success(task.prompt), plan.core)(using plan.core.executionContext) match {
+      case Consequence.Success(value) =>
+        val evidence = Json.obj(value.metadata.toVector.map { case (key, item) => key -> Json.fromString(item) }*)
+        value.disposition match {
+          case WorkflowAiDispatch.Disposition.ApiCompleted => _returned(payload, initial, prepared,
+            AiRecordResponse(value.record, value.model.map(_.wire), value.metadata), repair, phaseRouting = phaseRouting)
+          case WorkflowAiDispatch.Disposition.Unavailable | WorkflowAiDispatch.Disposition.ApiDeclined =>
+            val reason = value.reason.map(_.wire).orElse(value.metadata.get("ai.usage.allowance_refusal")) match {
+              case Some("known-exhausted") => Reason.AllowanceExhausted
+              case Some("no-verified-candidate") => Reason.NoVerifiedAllowance
+              case _ => Reason.ProviderDeclined
+            }
+            initial.copy(status = Status.Refused, reason = reason, evidence = Some(evidence))
+          case WorkflowAiDispatch.Disposition.ApiFailed => initial.copy(status = Status.Failed, reason = Reason.ProviderFailed, evidence = Some(evidence))
+          case _ => initial.copy(status = Status.Uncertain, reason = Reason.ProviderUncertain, evidence = Some(evidence))
+        }
+      case Consequence.Failure(conclusion) => initial.copy(status = Status.Uncertain, reason = Reason.ProviderUncertain,
+        evidence = Some(WorkflowAiDispatch.conclusionEvidence(conclusion)))
+    }
+  } catch { case NonFatal(_) => initial.copy(status = Status.Uncertain, reason = Reason.ProviderUncertain) }
+
+  private def _returned(payload: Payload, initial: Attempt, prepared: Prepared,
+    response: AiRecordResponse, repair: Boolean, phaseRouting: Boolean = false): Attempt = {
+    val evidence = if (phaseRouting) Some(Json.obj(response.metadata.toVector.map { case (key, value) =>
+      key -> Json.fromString(value) }*)) else GoalPhaseApiReview.boundedRecordEvidence(response)
+    val legacyWorker = evidence.flatMap { facts =>
+      facts.hcursor.get[String]("openai.response_id").toOption
+        .orElse(facts.hcursor.downField("providerHttp").get[String]("requestId").toOption)
+    }.filter(id => id.nonEmpty && !id.exists(_.isControl)).map("openai:" + _)
+    val worker = if (!phaseRouting) legacyWorker else {
+      val provider = response.metadata.get("ai.execution.provider")
+      val direct = response.metadata.get("ai.provider.http.request-id").filter(id => id.nonEmpty && !id.exists(_.isControl))
+      val active = response.metadata.get("ai.task.route_attempts").flatMap(io.circe.parser.parse(_).toOption)
+        .flatMap(_.hcursor.get[String]("active_attempt_id").toOption).filter(id => id.nonEmpty && !id.exists(_.isControl))
+      if (!WorkflowAiDispatch.phaseReceiptValid(response.metadata, initial.identity, initial.identity + ":continuation", response.model)) None
+      else provider match {
+        case Some("ollama") => direct.orElse(active).map("ollama:" + _)
+        case Some("openai") => direct.map("openai:" + _).orElse(legacyWorker)
+        case _ => None
+      }
+    }
+    val witnessed = initial.copy(evidence = evidence)
+    worker match {
+      case None => witnessed.copy(status = Status.Uncertain, reason = Reason.ProviderUnbound)
+      case Some(identity) if prepared.origin == identity || payload.implementationWorker.contains(identity) ||
+          payload.implementationWorkers.getOrElse(Vector.empty).contains(identity) =>
+        witnessed.copy(status = Status.Rejected, reason = Reason.IndependentReviewUnavailable)
+      case Some(identity) =>
+        val raw = response.record.toJsonStringC.toOption.flatMap(io.circe.parser.parse(_).toOption)
+        raw.flatMap(_.hcursor.get[String]("outcome").toOption) match {
+          case Some("insufficient-context") => witnessed.copy(status = Status.Rejected, reason = Reason.ProviderContextIncomplete)
+          case Some("decision-needed") => witnessed.copy(status = Status.Rejected, reason = Reason.ExternalReviewRequired)
+          case _ if repair && raw.flatMap(_.hcursor.get[String]("path").toOption).exists(path => !prepared.files.contains(path)) =>
+            witnessed.copy(status = Status.Rejected, reason = Reason.RepairScopeUnavailable)
+          case _ => raw.flatMap(_reply(_, identity, repair, prepared.files)) match {
+            case None => witnessed.copy(status = Status.Rejected, reason = Reason.InvalidResult)
+            case Some(reply) => witnessed.copy(status = Status.Returned, reply = Some(reply))
+          }
+        }
+    }
+  }
+
+  private def _reply(json: Json, worker: String, repair: Boolean, files: Map[String, String]): Option[Reply] = for {
+    fields <- json.asObject
+    expected = if (repair) _verdictfields.toSet ++ Set("path", "replacement") else _verdictfields.toSet
+    if fields.keys.toSet == expected
+    result <- Json.fromJsonObject(fields.remove("path").remove("replacement")).as[S.Result].toOption
+    if (if (repair) result.outcome == "completed" else Set("accept", "repair")(result.outcome))
+    patch <- if (repair) (for {
+      path <- json.hcursor.get[String]("path").toOption
+      before <- files.get(path)
+      replacement <- json.hcursor.get[String]("replacement").toOption
+      if replacement.nonEmpty && replacement != before && !replacement.contains('\u0000') &&
+        new String(replacement.getBytes(UTF_8), UTF_8) == replacement
+    } yield Some(Patch(path, replacement))) else Some(None)
+  } yield Reply(result, worker, patch)
+
+  private def _complete_c(plan: Execution, record: InstanceRecord, payload: Payload,
+    attempt: Attempt): Consequence[V.StandaloneFixView] = attempt.reply match {
+    case Some(reply) if attempt.resultRevision > attempt.boundary.sourceRevision && attempt.resultRevision <= record.revision.value =>
+      val work = S.Work(record.identity.value, attempt.boundary.sourceRevision.toString, payload.state.stage, payload.state)
+      val current = plan.owner.freshC(payload, plan.core)
+      if (!current.isSuccess) _fallback_c(plan, record, payload,
+        attempt.copy(status = Status.Rejected, reason = Reason.CandidateChanged, reply = None))
+      else S.completedC(work, reply.result, attempt.resultReference) match {
+        case Consequence.Failure(_) => _fallback_c(plan, record, payload,
+          attempt.copy(status = Status.Rejected, reason = Reason.InvalidResult, reply = None))
+        case Consequence.Success(next) => reply.patch match {
+          case None => _accept_c(plan, record, payload, attempt, reply, next)
+          case Some(patch) if S.submissionSatisfied(payload.state, reply.result.conditions) &&
+            reply.result.unresolvedQuestions.isEmpty => _apply_c(plan, record, payload, attempt, reply, patch, next)
+          case _ => _fallback_c(plan, record, payload,
+            attempt.copy(status = Status.Rejected, reason = Reason.InvalidResult, reply = None))
+        }
+      }
+    case _ => plan.owner.invalid("Retained included AI result has no typed reply at the recorded checkpoint")
+  }
+
+  private def _apply_c(plan: Execution, record: InstanceRecord, payload: Payload, attempt: Attempt,
+    reply: Reply, patch: Patch, next: S.State): Consequence[V.StandaloneFixView] = for {
+    selected <- payload.state.candidate match {
+      case Some(candidate) if _write_allowed(plan.host, payload, patch.path) =>
+        GoalPhaseNativeReviewPackage.completeFilesC(plan.core, candidate.tree, Vector(patch.path))
+          .map(_.headOption.map(_._2)).recoverWith(_ => Consequence.success(None))
+      case _ => Consequence.success(None)
+    }
+    result <- selected match {
+      case None => _fallback_c(plan, record, payload,
+        attempt.copy(status = Status.Rejected, reason = Reason.RepairScopeUnavailable, reply = None))
+      case Some(expected) => for {
+        _ <- plan.owner.freshC(payload, plan.core)
+        workspace <- WorkspaceId.parseC(RepositorySyncDirectoryList.workspace(plan.core, "sm-workflow-repository"))
+        path <- WorkspaceFilePath.parseC(patch.path)
+        intent = attempt.copy(status = Status.WriteIntent, reason = Reason.PatchSelected)
+        intended <- plan.owner.saveC(plan.host, plan.storage, record, payload.copy(includedAi = Some(intent)), plan.core)
+        following <- WorkflowFileExecution.writeTextC(plan.core, FileTarget(workspace), path,
+          patch.replacement, FileWriteMode.UpdateExisting(expected)) match {
+          case Consequence.Success(written) => written.outcome match {
+            case FileWriteOutcome.Updated => _admit_write_c(plan, payload, patch, workspace, path)
+              .flatMap(_ => _accept_c(plan, intended, payload, attempt, reply, next))
+              .recoverWith(_ => Consequence.success(plan.owner.view(intended, payload.state, "Wait", _message(intent))))
+            case FileWriteOutcome.Conflict(_) => for {
+              saved <- plan.owner.saveC(plan.host, plan.storage, intended, payload.copy(includedAi = Some(
+                intent.copy(status = Status.Conflict, reason = Reason.WriteConflict))), plan.core)
+            } yield plan.owner.view(saved, payload.state, "Wait",
+              _message(intent.copy(status = Status.Conflict, reason = Reason.WriteConflict)))
+            case _ => Consequence.success(plan.owner.view(intended, payload.state, "Wait", _message(intent)))
+          }
+          case Consequence.Failure(_) => Consequence.success(plan.owner.view(intended, payload.state, "Wait", _message(intent)))
+        }
+      } yield following
+    }
+  } yield result
+
+  private def _admit_write_c(plan: Execution, payload: Payload, patch: Patch, workspace: WorkspaceId,
+    path: WorkspaceFilePath): Consequence[Unit] = for {
+    _ <- plan.owner.implementationFreshC(payload, plan.core)
+    captured <- WorkflowFileExecution.readTextC(plan.core, FileTarget(workspace), path)
+    actual <- RepositorySyncManagedGitObservation.observeC(plan.core)
+    tree <- RepositorySyncManagedGitObservation.indexTreeC(plan.core)
+    _ <- if (captured.text.contains(patch.replacement) && payload.state.candidate.exists(_.tree == tree) &&
+      actual.dirty.filter(change => change.worktree != ' ' && S.owned(change.path, payload.state.input.ownedPaths))
+        .map(_.path) == Vector(patch.path)) Consequence.unit
+      else plan.owner.invalid("Applied program repair could not be distinguished from concurrent source changes")
+  } yield ()
+
+  private def _accept_c(plan: Execution, record: InstanceRecord, payload: Payload, attempt: Attempt,
+    reply: Reply, next: S.State): Consequence[V.StandaloneFixView] = for {
+    references <- plan.owner.recordSemanticEvidenceC(plan.host, plan.core, record.identity.value,
+      record.revision.next.value, attempt.boundary.stage, reply.result)
+    accepted = attempt.copy(status = Status.Accepted, reason = Reason.ResultAccepted, reply = None)
+    savedstate = next.copy(evidenceReferences = (next.evidenceReferences ++ references :+ attempt.resultReference).distinct)
+    selected = payload.copy(state = savedstate, includedAi = Some(accepted), supersededWork = None)
+    observed = if (reply.patch.isEmpty) selected else selected.copy(implementationWorker = Some(reply.worker),
+      implementationWorkers = Some((payload.implementationWorkers.getOrElse(Vector.empty) :+ reply.worker).distinct))
+    saved <- plan.owner.saveC(plan.host, plan.storage, record, observed, plan.core)
+  } yield plan.owner.view(saved, savedstate, if (saved.lifecycle == Lifecycle.Completed) "Terminal" else "Progress",
+    _message(accepted))
+
+  private def _fallback_c(plan: Execution, record: InstanceRecord, payload: Payload,
+    attempt: Attempt): Consequence[V.StandaloneFixView] = {
+    val selected = payload.copy(state = payload.state.copy(message = _message(attempt)), includedAi = Some(attempt))
+    plan.owner.saveC(plan.host, plan.storage, record, selected, plan.core).flatMap(saved => plan.fallback(saved, selected))
+  }
+
+  private def _message(attempt: Attempt): String = {
+    val action = attempt.status match {
+      case Status.ProviderIntent | Status.Uncertain => "Provider outcome unknown; no additional assignment"
+      case Status.WriteIntent | Status.Conflict => "Patch installation unresolved; no additional assignment"
+      case Status.NoSend | Status.Refused => "Provider not dispatched; Codex selected"
+      case Status.Rejected | Status.Failed => "Provider ended without an admissible result; Codex selected"
+      case Status.Returned => "Provider result recorded"
+      case Status.Accepted => "Provider result admitted; ordinary Advance owns remaining work"
+    }
+    val size = attempt.limitBytes.map(limit => ", limit=" + limit + " bytes" +
+      attempt.observedBytes.fold("")(observed => ", observed lower bound=" + observed + " bytes")).getOrElse("")
+    val usage = attempt.evidence.toVector.flatMap(GoalPhaseApiReview.boundedUsageSummary)
+    attempt.boundary.stage + " " + action + " (" + attempt.reason.code + size +
+      usage.map(", " + _).mkString + ")"
+  }
+}

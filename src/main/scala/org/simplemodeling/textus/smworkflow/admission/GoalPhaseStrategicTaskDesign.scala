@@ -1,6 +1,6 @@
 /**
  * @since   Nov. 29, 2026
- * @version Nov. 29, 2026
+ * @version Nov. 30, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -748,15 +748,43 @@ private[smworkflow] object GoalPhaseStrategicTaskDesign {
           }
         } else result.boundInput.isEmpty) &&
         (result.disposition match {
-          case "completed" | "invalid" => result.evidence.contains(Json.obj(
-            "model" -> Json.fromString(intent.model), "reservationBasis" -> Json.fromString("verified-daily-reservation")))
+          case "completed" | "invalid" => result.evidence.exists { evidence =>
+            val legacy = Json.obj("model" -> Json.fromString(intent.model),
+              "reservationBasis" -> Json.fromString("verified-daily-reservation"))
+            evidence == legacy || (evidence.asObject.exists(_.keys.toSet == Set("model", "reservationBasis", "routeAttempts")) &&
+              evidence.hcursor.get[String]("model").contains(intent.model) &&
+              evidence.hcursor.get[String]("reservationBasis").contains("verified-daily-reservation") &&
+              evidence.hcursor.get[String]("routeAttempts").toOption.exists { attempts =>
+                WorkflowAiDispatch.phaseReceiptValid(Map("ai.task.route_attempts" -> attempts,
+                  "ai.execution.provider" -> "openai", "ai.execution.model" -> intent.model,
+                  "ai.usage.reservation_basis" -> "verified-daily-reservation"),
+                  intent.attempt, intent.continuation, Some(intent.model))
+              })
+          }
           case "no-dispatch" => result.evidence.exists(e => e.hcursor.get[String]("reason").toOption
-            .exists(Set("declined", "ai.input-budget", "ai.cost-budget")))
-          case "unknown" => result.evidence.isEmpty || (intent.allowance == "codex-subscription" &&
+            .exists(Set("declined", "ai.input-budget", "ai.cost-budget")) &&
+            e.hcursor.downField("routeEvidence").focus.forall(_strategic_route_evidence(intent, _)))
+          case "unknown" => result.evidence.isEmpty || result.evidence.exists(_strategic_route_evidence(intent, _)) || (intent.allowance == "codex-subscription" &&
             result.evidence.exists(_subscription_receipt_bound(intent, _)))
           case _ => false
         })
     }
+  }
+
+  private def _strategic_route_evidence(intent: StrategicAttemptIntent, evidence: Json): Boolean = {
+    val cursor = evidence.hcursor
+    val raw = cursor.get[String]("ai.task.route_attempts").toOption
+    cursor.get[String]("ai.task.contract").contains("textus-ai.generic-dispatch.v1") &&
+      cursor.get[String]("ai.task.id").contains(intent.attempt) &&
+      cursor.get[String]("ai.task.disposition").toOption.exists(Set("unavailable", "api-declined", "api-failed", "api-uncertain")) &&
+      raw.forall(value => io.circe.parser.parse(value).toOption.exists { json =>
+        val c = json.hcursor
+        c.get[String]("schema_version").contains("textus-ai.route-attempts.v1") &&
+          c.get[String]("request_id").contains(intent.attempt) &&
+          c.get[String]("work_identity").contains(intent.continuation) &&
+          c.get[Option[String]]("active_attempt_id").toOption.flatten.isEmpty &&
+          c.get[Vector[Json]]("attempts").isRight
+      })
   }
 
   private def _valid_subscription_result(intent: StrategicAttemptIntent, input: Option[GoalPhaseNativeWork.Request],
@@ -852,30 +880,29 @@ private[smworkflow] object GoalPhaseStrategicTaskDesign {
 
   /** Turn one actual bounded outcome into a retained result; unknown never authorizes retry. */
   def strategicAttemptResult(intent: StrategicAttempt, assessment: IssuedAssessment,
-      output: GoalPhaseApiReview.BoundedRecordResult): Either[String, StrategicAttempt] = for {
+      output: GoalPhaseApiReview.BoundedRecordResult, routeEvidence: Option[Json] = None): Either[String, StrategicAttempt] = for {
     _ <- Either.cond(_attempt_valid(intent) && intent.result.isEmpty, (), "An unconsumed strategy intent is required")
     request <- GoalPhaseNativeWork.inputCodec.decode(intent.intent.issuedInput)
     task <- GoalPhaseApiReview.strategicTask(request, assessment, intent.intent.attempt, intent.intent.continuation,
       intent.intent.inputReference, 512 * 1024).toRight("Strategy assessment differs from the intent")
     recorded = output match {
       case GoalPhaseApiReview.BoundedRecordResult.Completed(response) =>
-        val attributable = response != null && response.model.contains("gpt-6-astra") &&
-          response.metadata.get("ai.execution.provider").contains("openai") &&
-          response.metadata.get("ai.usage.reservation_basis").contains("verified-daily-reservation") &&
-          task.binding.forall { case (key, value) => response.metadata.get(key).contains(value) }
+        val attributable = response != null && GoalPhaseApiReview.strategicBindingValid(task, response)
         if (!attributable) StrategicAttemptResult("unknown", None, None)
         else GoalPhaseApiReview.strategicResponse(request, assessment, task, response) match {
           case Right(IssuedResolution.Bound(bound)) => StrategicAttemptResult("completed",
-            Some(GoalPhaseNativeWork.inputCodec.encode(bound)), Some(Json.obj(
-              "model" -> Json.fromString("gpt-6-astra"), "reservationBasis" -> Json.fromString("verified-daily-reservation"))))
-          case _ => StrategicAttemptResult("invalid", None, Some(Json.obj(
-            "model" -> Json.fromString("gpt-6-astra"), "reservationBasis" -> Json.fromString("verified-daily-reservation"))))
+            Some(GoalPhaseNativeWork.inputCodec.encode(bound)), Some(Json.obj((Vector("model" -> Json.fromString("gpt-6-astra"),
+              "reservationBasis" -> Json.fromString("verified-daily-reservation")) ++
+              response.metadata.get("ai.task.route_attempts").map("routeAttempts" -> Json.fromString(_)))*)))
+          case _ => StrategicAttemptResult("invalid", None, Some(Json.obj((Vector("model" -> Json.fromString("gpt-6-astra"),
+            "reservationBasis" -> Json.fromString("verified-daily-reservation")) ++
+            response.metadata.get("ai.task.route_attempts").map("routeAttempts" -> Json.fromString(_)))*)))
         }
       case GoalPhaseApiReview.BoundedRecordResult.Declined => StrategicAttemptResult("no-dispatch", None,
-        Some(Json.obj("reason" -> Json.fromString("declined"))))
+        Some(Json.obj((Vector("reason" -> Json.fromString("declined")) ++ routeEvidence.map("routeEvidence" -> _))*)))
       case GoalPhaseApiReview.BoundedRecordResult.Blocked(reason) if Set("ai.input-budget", "ai.cost-budget")(reason) =>
         StrategicAttemptResult("no-dispatch", None, Some(Json.obj("reason" -> Json.fromString(reason))))
-      case _ => StrategicAttemptResult("unknown", None, None)
+      case _ => StrategicAttemptResult("unknown", None, routeEvidence)
     }
     result = intent.copy(result = Some(recorded))
     _ <- Either.cond(_attempt_valid(result), (), "Strategy result crosses its retained intent")

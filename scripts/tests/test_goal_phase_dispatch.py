@@ -80,6 +80,48 @@ class DispatchSpec(unittest.TestCase):
     def prepare(self, facts=None):
         return A.prepare(self.request, self.mapping, self.facts if facts is None else facts, ROOT, ROOT)
 
+    def test_retained_runtime_decision_controls_route_and_prevents_fallback(self):
+        self.request['work']['kind'] = 'ImplementStep'
+        self.request['work']['purpose'] = 'Implement the issued work'
+        profile = self.request['work']['operating_profile']
+        profile['dispatch_decision'] = dict(transport='codex', role='mechanical',
+            model='gpt-6-luna', effort='medium', reason='runtime choice')
+        head = subprocess.check_output(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'], text=True).strip()
+        self.request['work']['original_base'] = {'head': head}
+        self.request['work']['step_identity'] = 'fixture-step'
+        self.request['work']['selected_plan'] = {'steps': [{'identity': 'fixture-step', 'owned_paths': ['src']}]}
+        profile['work_scope'] = dict(identity='fixture:work:1', kind='ImplementStep',
+            purpose='Implement the issued work', base=head, candidate=None,
+            acceptance=['fixture acceptance'], evidence=['fixture evidence'], resultType='GoalPhaseWorkResult',
+            requiredPaths=['src'])
+        with tempfile.TemporaryDirectory() as directory:
+            artifact = Path(directory) / 'request.json'
+            def prepare(facts):
+                artifact.write_text(json.dumps(self.request), encoding='utf-8')
+                return A.prepare(self.request, self.mapping, facts, ROOT, ROOT, request_artifact=str(artifact))
+            selected = prepare(self.facts)
+            self.assertEqual(selected['resolved']['candidate'], 'mechanical')
+            self.assertEqual(selected['launch']['model'], 'gpt-6-luna')
+            self.assertIn(head, selected['launch']['message'])
+            facts = copy.deepcopy(self.facts)
+            facts[0]['availability'] = 'unavailable'
+            refused = prepare(facts)
+            self.assertEqual(refused['status'], 'UNAVAILABLE')
+            self.assertIsNone(refused.get('launch'))
+            profile['dispatch_decision']['model'] = 'different'
+            with self.assertRaisesRegex(ValueError, 'contradicts'):
+                prepare(self.facts)
+            profile['dispatch_decision']['source'] = 'textus-ai'
+            profile['dispatch_decision']['model'] = 'configured-executor'
+            profile['dispatch_decision']['effort'] = 'high'
+            configured = dict(model='configured-executor', effort='high', availability='available',
+                              source='fixture-capability')
+            rerouted = prepare(self.facts + [configured])
+            self.assertEqual(rerouted['launch']['model'], 'configured-executor')
+            self.assertEqual(rerouted['resolved']['candidate'], 'mechanical')
+            self.assertEqual(self.mapping['assignments']['mechanical']['model'], 'gpt-6-luna')
+            self.assertEqual(A.restore(rerouted, self.request)['launch'], rerouted['launch'])
+
     def test_subscription_capabilities_preserve_real_facts_without_discovery(self):
         exchange = {'schema': 'codex.caller-tool-exchange.v1', 'directReply': {'actual': True}}
         facts = [{'model': 'gpt-6.1-sol', 'effort': 'medium', 'availability': 'available', 'source': 'actual-tool'}]

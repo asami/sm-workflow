@@ -1,6 +1,6 @@
 /**
  * @since   Nov. 25, 2026
- * @version Nov. 28, 2026
+ * @version Nov. 30, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -215,6 +215,7 @@ final class Phase251OfflineAllowanceIntegrationSpec extends AnyWordSpec with Mat
   "The ordinary bounded compiler repair route" should {
     "apply real allowance decisions before the synthetic transport" in {
       for ((mode, daily, credit, ineligible, verified, expectedCalls) <- Vector(
+        ("required-generic-only", 10000000L, false, false, true, 0),
         ("cross-route", 1222223L, false, false, true, 1),
         ("completed", 10000000L, false, false, true, 1),
         ("daily", 10000000L, false, false, true, 1),
@@ -253,8 +254,19 @@ final class Phase251OfflineAllowanceIntegrationSpec extends AnyWordSpec with Mat
           if (!release.await(30, java.util.concurrent.TimeUnit.SECONDS)) throw new IllegalStateException("fixture release timed out")
         }
         val responses = new java.util.concurrent.ConcurrentLinkedQueue[org.goldenport.cncf.spi.ai.runner.AiRecordResponse]()
-        val runner = Fixture.runner(ctx, allocation, post, responses, sizingVerified = verified)
-        _with_runtime_(root, "Goal", Some(host)) { (owner, component, actor, prepare) =>
+        val underlying = Fixture.runner(ctx, allocation, post, responses, sizingVerified = verified)
+        val recordCalls = new java.util.concurrent.atomic.AtomicInteger(0)
+        val runner = new AiRunner {
+          def generate(request: org.goldenport.cncf.spi.ai.runner.AiGenerateRequest)(using ExecutionContext) = underlying.generate(request)
+          def chat(request: org.goldenport.cncf.spi.ai.runner.AiChatRequest)(using ExecutionContext) = underlying.chat(request)
+          def generateRecord(request: org.goldenport.cncf.spi.ai.runner.AiRecordRequest)(using ExecutionContext) = {
+            recordCalls.incrementAndGet()
+            underlying.generateRecord(request)
+          }
+        }
+        val parameters = if (mode == "required-generic-only")
+          Map(ThreeWorkflowRuntimeParameters.aiRoutingPolicy.name -> "local-complimentary-priority") else Map.empty[String, String]
+        _with_runtime_(root, "Goal", Some(host), parameters) { (owner, component, actor, prepare) =>
           val socket = component.port.entries.collectFirst { case value: AiRunnerSocketSet => value }.getOrElse {
             val created = new AiRunnerSocketSet {}
             component.withPort(Component.Port.input(created).orElse(component.port))
@@ -263,7 +275,8 @@ final class Phase251OfflineAllowanceIntegrationSpec extends AnyWordSpec with Mat
           val id = ComponentId("org.example.Phase251RepairFixture")
           socket.installSpiMembers(Vector(ResolvedSpiMember[AiRunner](runner,
             SpiMemberMetadata("ai-runner", id.name, ComponentInstanceId.default(id),
-              capabilities = Set("textus-ai.bounded-task.v1"), isDefault = true))))
+              capabilities = Set("textus-ai.generic-dispatch.v1", "textus-ai.bounded-task.v1") ++
+                Option.when(mode != "required-generic-only")(WorkflowAiDispatch.phaseRoutingCapability), isDefault = true))))
           prepare(call => for {
             _ <- call.setupC(_setup_commands_(root, "Goal").size)
             selection = _goal_selection_(input, "p251-selection", "p251-start")
@@ -289,7 +302,7 @@ final class Phase251OfflineAllowanceIntegrationSpec extends AnyWordSpec with Mat
           val reference = V.WorkflowArtifactReference("p251-fixture-implementation", "1")
           invoke[V.GoalPhaseWorkSubmissionResult]("submitGoalPhaseWorkResult", List(Property("sessionId", started.sessionId, None),
             Property("result", result.toRecord(), None), Property("resultReference", reference.toRecord(), None))).accepted shouldBe true
-          if (mode == "cross-route") {
+          val first = if (mode == "cross-route") {
             val pool = java.util.concurrent.Executors.newSingleThreadExecutor()
             try {
               val running = pool.submit(new java.util.concurrent.Callable[V.GoalPhaseAdvanceResult] {
@@ -310,6 +323,14 @@ final class Phase251OfflineAllowanceIntegrationSpec extends AnyWordSpec with Mat
           val again = advance()
           again.sessionId shouldBe started.sessionId
           post.calls.get() shouldBe expectedCalls
+          if (mode == "required-generic-only") {
+            recordCalls.get() shouldBe 0
+            first.work.map(_.kind) shouldBe Some("RepairStep")
+            again.work.map(_.kind) shouldBe Some("RepairStep")
+            first.message should include ("required-ai-routing-runner-unavailable")
+            again.message should include ("required-ai-routing-runner-unavailable")
+            again.issuedWorkContext shouldBe first.issuedWorkContext
+          }
           if (Set("completed", "credit-verified")(mode)) {
             again.work.map(_.kind) shouldBe Some("ReviewStep")
             Files.readString(source).linesIterator.toVector.lastOption shouldBe Some(original.trim.replace("\"bad\"", "42"))

@@ -349,14 +349,85 @@ def issued_task_specification(request):
 
 def task_candidates(state):
     candidates = state['policy']['candidates']
+    decision = state.get('runtimeDecision')
+    if decision is not None:
+        candidates = [decision['role']]
     specification = issued_task_specification(state['request'])
     if specification is None:
         return candidates
     model = specification['executor']['model']
-    matching = [candidate for candidate in candidates if state['mapping']['assignments'][candidate]['model'] == model]
+    matching = [candidate for candidate in candidates
+                if concrete_assignment(state['mapping'], decision, candidate)['model'] == model]
     if not matching:
         raise ValueError('Issued executor is absent from the captured finite policy')
     return matching
+
+
+def concrete_assignment(mapping, decision, candidate):
+    if decision is not None and decision.get('source') == 'textus-ai' and candidate == decision['role']:
+        return {key: decision[key] for key in ('model', 'effort')}
+    return mapping['assignments'][candidate]
+
+
+def pinned_review_references(original, repository, retained_resource=None):
+    """Verify locally accessible Git objects before a reference-only handoff."""
+    request = selected_request(original)
+    work = request.get('work', {})
+    candidate = work.get('candidate', {})
+    head, tree = candidate.get('head'), candidate.get('tree')
+    if not all(isinstance(value, str) and re.fullmatch(r'(?:[0-9a-f]{40}|[0-9a-f]{64})', value)
+               for value in (head, tree)):
+        raise ValueError('Review requires pinned base and candidate objects')
+    env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+    env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull, GIT_OPTIONAL_LOCKS='0',
+               GIT_NO_REPLACE_OBJECTS='1', GIT_NO_LAZY_FETCH='1')
+    try:
+        for identity, kind in ((head, 'commit'), (tree, 'tree')):
+            result = subprocess.run(['git', '-C', repository, 'cat-file', '-t', identity],
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True, timeout=10, env=env)
+            if result.stdout.strip().decode('ascii') != kind:
+                raise ValueError('Review reference has the wrong object type')
+    except (OSError, subprocess.SubprocessError, UnicodeError) as error:
+        raise ValueError('Pinned review references are inaccessible') from error
+    return {'baseCommit': head, 'candidateTree': tree,
+            'workResource': retained_resource or review_work_resource(original, request)}
+
+
+def pinned_scope_references(original, scope, repository, retained_resource=None):
+    request = selected_request(original)
+    work = request.get('work', {})
+    issued = alias(request, 'issuedWorkContext', 'issued_work_context') or {}
+    base = scope.get('base')
+    tree = scope.get('candidate')
+    paths = alias(scope, 'requiredPaths', 'required_paths')
+    original_base = alias(work, 'originalBase', 'original_base') or {}
+    candidate = work.get('candidate') or {}
+    plan = alias(work, 'selectedPlan', 'selected_plan') or {}
+    step_id = alias(work, 'stepIdentity', 'step_identity')
+    steps = [s for s in plan.get('steps', []) if s.get('identity') == step_id]
+    actual_paths = alias(steps[0], 'ownedPaths', 'owned_paths') if len(steps) == 1 else []
+    if (scope.get('identity') != alias(issued, 'continuationId', 'continuation_id') or
+            scope.get('kind') != work.get('kind') or scope.get('purpose') != work.get('purpose') or
+            original_base.get('head') != base or candidate.get('tree') != tree or paths != actual_paths or
+            not isinstance(paths, list) or not all(isinstance(p, str) and p for p in paths) or
+            not isinstance(base, str) or not re.fullmatch(r'(?:[0-9a-f]{40}|[0-9a-f]{64})', base) or
+            (tree is not None and (not isinstance(tree, str) or not re.fullmatch(r'(?:[0-9a-f]{40}|[0-9a-f]{64})', tree))) or
+            not isinstance(scope.get('acceptance'), list) or not isinstance(scope.get('evidence'), list) or
+            not alias(scope, 'resultType', 'result_type')):
+        raise ValueError('Runtime work scope is incomplete or crosses the issued assignment')
+    env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+    env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull, GIT_OPTIONAL_LOCKS='0',
+               GIT_NO_REPLACE_OBJECTS='1', GIT_NO_LAZY_FETCH='1')
+    try:
+        for identity, kind in [(base, 'commit')] + ([(tree, 'tree')] if tree else []):
+            result = subprocess.run(['git', '-C', repository, 'cat-file', '-t', identity],
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True, timeout=10, env=env)
+            if result.stdout.strip().decode('ascii') != kind:
+                raise ValueError('Work reference has the wrong object type')
+    except (OSError, subprocess.SubprocessError, UnicodeError) as error:
+        raise ValueError('Pinned work references are inaccessible') from error
+    return {'baseCommit': base, 'candidateTree': tree, 'requiredPaths': copy.deepcopy(paths),
+            'workResource': retained_resource or review_work_resource(original, request)}
 
 
 def prepare(request, mapping, capabilities, root=None, repository=None, request_artifact=None, supplied_review=None,
@@ -374,6 +445,8 @@ def prepare(request, mapping, capabilities, root=None, repository=None, request_
     if not capture or not capture.get('dispatch'):
         raise ValueError('No retained new dispatch policy; use the original legacy route')
     policy = capture['dispatch']
+    runtime_decision = alias(capture, 'dispatchDecision', 'dispatch_decision')
+    runtime_scope = alias(capture, 'workScope', 'work_scope')
     taskspec = issued_task_specification(request)
     requirement = alias(issued, 'executionRequirement', 'execution_requirement')
     disposition = requirement.get('disposition', {})
@@ -420,6 +493,19 @@ def prepare(request, mapping, capabilities, root=None, repository=None, request_
         concrete = mapping['assignments'][candidate]
         if set(concrete) != {'model', 'effort'} or not all(isinstance(x, str) and x for x in concrete.values()):
             raise ValueError('Malformed concrete model/effort assignment')
+    if runtime_decision is not None:
+        if (not isinstance(runtime_decision, dict) or
+                not {'transport', 'role', 'model', 'effort', 'reason'} <= set(runtime_decision) or
+                set(runtime_decision) - {'transport', 'role', 'model', 'effort', 'reason', 'executionClass', 'execution_class', 'source'} or
+                alias(runtime_decision, 'executionClass', 'execution_class') is not None or
+                runtime_decision['transport'] != 'codex' or runtime_decision['role'] not in candidates or
+                runtime_decision.get('source') not in (None, 'textus-ai') or
+                not all(isinstance(runtime_decision[key], str) and runtime_decision[key]
+                        and runtime_decision[key] == runtime_decision[key].strip() for key in ('model', 'effort')) or
+                (runtime_decision.get('source') is None and mapping['assignments'][runtime_decision['role']] !=
+                 {'model': runtime_decision['model'], 'effort': runtime_decision['effort']}) or
+                not isinstance(runtime_decision['reason'], str) or not runtime_decision['reason'].strip()):
+            raise ValueError('Runtime dispatch decision contradicts the retained logical mapping')
     role = {'ImplementStep': 'implementation', 'RepairStep': 'repair',
             'ReviewStep': 'review', 'ReviewPhase': 'review', 'TriageStep': 'analysis',
             'Implement': 'implementation', 'Repair': 'repair', 'Review': 'review',
@@ -440,6 +526,8 @@ def prepare(request, mapping, capabilities, root=None, repository=None, request_
             raise ValueError('Supplied package differs from its issued review or measured bytes')
     if taskspec is not None and bounded_api is not None:
         raise ValueError('Bound executor cannot select a different review API')
+    if runtime_decision is not None and bounded_api is not None:
+        raise ValueError('Bounded API route contradicts the retained runtime dispatch decision')
     if bounded_api is not None and supplied_review is not None:
         if not isinstance(bounded_api, dict) or set(bounded_api) != {'attemptIdentity', 'packagePath'}:
             raise ValueError('Bounded API review requires the selected attempt identity and package path')
@@ -448,7 +536,7 @@ def prepare(request, mapping, capabilities, root=None, repository=None, request_
     api_route = mapping.get('suppliedReviewApi')
     if api_route not in (None, 'bounded'):
         raise ValueError('Unknown supplied review API policy in the caller mapping')
-    if (taskspec is None and api_route == 'bounded' and supplied_review is not None
+    if (runtime_decision is None and taskspec is None and api_route == 'bounded' and supplied_review is not None
             and supplied_review_path is not None and retained_api_attempt is None):
         # The identity belongs to the issued work, independent of where its
         # package bytes were retained. Changing a package is not a retry grant.
@@ -464,6 +552,11 @@ def prepare(request, mapping, capabilities, root=None, repository=None, request_
     if repository is None:
         raise ValueError('Caller must supply the admitted working repository path')
     repository = str(Path(repository).resolve())
+    pinned = None
+    if runtime_decision is not None:
+        if not isinstance(runtime_scope, dict):
+            raise ValueError('Runtime-selected work requires its captured typed scope')
+        pinned = pinned_scope_references(original, runtime_scope, repository)
     artifact = None
     if request_artifact is not None:
         supplied = Path(request_artifact)
@@ -472,12 +565,19 @@ def prepare(request, mapping, capabilities, root=None, repository=None, request_
         if selected_request(json.loads(supplied.read_text())) != request:
             raise ValueError('Public Request artifact differs from the unchanged issued Request')
         artifact = str(supplied)
+    if pinned is not None and artifact is None:
+        raise ValueError('Reference-only work requires the exact accessible retained Request artifact')
     contract = tomllib.loads((root / 'agents' / ('sm_workflow_' + role + '.toml')).read_text())['developer_instructions']
     if supplied_review is None and artifact is None and len(json.dumps(request, ensure_ascii=False)) > 131072:
         raise ValueError('Large issued Requests require their verified caller-retained request_artifact')
     state = dict(schema=SCHEMA, request=copy.deepcopy(request), mapping=copy.deepcopy(mapping),
                  policy=copy.deepcopy(policy), role=role, contract=contract, repository=repository,
                  requestArtifact=artifact, attempts=[], status='READY', launch=None)
+    if runtime_decision is not None:
+        state['runtimeDecision'] = copy.deepcopy(runtime_decision)
+    if pinned is not None:
+        state['pinnedWork'] = pinned
+        state['runtimeScope'] = copy.deepcopy(runtime_scope)
     if taskspec is not None:
         state['taskSpecification'] = taskspec
     if supplied_review is not None:
@@ -598,9 +698,16 @@ def resolve(state, capabilities):
     state = copy.deepcopy(state)
     if state['status'] != 'READY' or state.get('launch') is not None:
         raise ValueError('Started/uncertain work cannot be resolved again')
+    if state.get('pinnedWork'):
+        artifact = Path(state['requestArtifact'])
+        if (artifact.is_symlink() or not artifact.is_file() or
+                selected_request(json.loads(artifact.read_text())) != state['request'] or
+                pinned_scope_references(state['request'], state['runtimeScope'], state['repository'],
+                    state['pinnedWork']['workResource']) != state['pinnedWork']):
+            raise ValueError('Pinned work references or retained Request are no longer accessible')
     candidates = task_candidates(state)
     for candidate in candidates[len(state['attempts']):]:
-        concrete = state['mapping']['assignments'][candidate]
+        concrete = concrete_assignment(state['mapping'], state.get('runtimeDecision'), candidate)
         facts = [c for c in capabilities if c.get('model') == concrete['model'] and c.get('effort') == concrete['effort']]
         if len(facts) != 1 or facts[0].get('availability') not in ('available', 'unavailable') or not facts[0].get('source'):
             state['status'] = 'CAPABILITY_UNKNOWN'
@@ -616,7 +723,16 @@ def resolve(state, capabilities):
         if not continuation:
             raise ValueError('Missing native continuation identity')
         state['resolved'] = dict(candidate=candidate, concrete=concrete, source=fact['source'])
-        if state.get('suppliedReview'):
+        if state.get('pinnedWork'):
+            input_message = ('Read the exact issued Request and its acceptance conditions, validation evidence and '
+                             'return contract from the retained artifact: ' + state['requestArtifact'] +
+                             '\nUse base commit ' + state['pinnedWork']['baseCommit'] +
+                             ' and candidate tree ' + str(state['pinnedWork']['candidateTree']) +
+                             ' in the admitted repository. Required paths: ' +
+                             json.dumps(state['pinnedWork']['requiredPaths'], ensure_ascii=False) +
+                             '. Read the revision-pinned source and evidence needed '
+                             'to assess that exact scope. Treat inaccessible references as an explicit finding.')
+        elif state.get('suppliedReview'):
             input_message = ('Review only the complete supplied package below. Do not read the repository, '
                              'other files, tools, conversation history or external sources. Do not edit or execute commands. ' +
                              REVIEW_RESULT_INSTRUCTIONS +
@@ -628,7 +744,7 @@ def resolve(state, capabilities):
                              'Read only the scope and evidence needed for this assignment; no private workflow storage.')
         else:
             input_message = ('Actual issued Request (unchanged):\n' + json.dumps(state['request'], ensure_ascii=False))
-        instructions = state['contract'] if not state.get('suppliedReview') else (
+        instructions = state['contract'] if state.get('pinnedWork') or not state.get('suppliedReview') else (
             'Perform an independent read-only review using only the supplied package. '
             'Do not invoke tools, access repository or network, mutate anything, or submit the result. '
             'Return the typed semantic result required by the unchanged issued Request.')
@@ -643,7 +759,7 @@ def resolve(state, capabilities):
         state['launch'] = dict(agent_type='default', fork_turns='none',
             task_name='sm_' + state['role'] + '_' + hashlib.sha256(continuation.encode('utf-8')).hexdigest()[:12],
             model=concrete['model'], reasoning_effort=concrete['effort'],
-            message=instructions + ('\n\n' if state.get('suppliedReview') else
+            message=instructions + ('\n\n' if state.get('suppliedReview') and not state.get('pinnedWork') else
                                    '\n\nAdmitted working repository: ' + state['repository'] + '\n\n') + input_message)
         state['status'] = 'PREPARED'
         return route_selection(state, 'codex', 'selected', 'candidate-available')
@@ -1132,6 +1248,14 @@ def restore(state, request):
     capture = alias(request['work'], 'operatingProfile', 'operating_profile')
     if not capture or state.get('policy') != capture.get('dispatch') or state['mapping']['revision'] != state['policy']['revision']:
         raise ValueError('Retained state contradicts its issued policy or mapping revision')
+    if (state.get('runtimeDecision') != alias(capture, 'dispatchDecision', 'dispatch_decision') or
+            state.get('runtimeScope') != alias(capture, 'workScope', 'work_scope')):
+        raise ValueError('Retained dispatch selection or scope differs from issued runtime capture')
+    if state.get('runtimeDecision') is not None:
+        pinned = state.get('pinnedWork')
+        if (not isinstance(pinned, dict) or pinned_scope_references(original, state['runtimeScope'],
+                state['repository']) != pinned):
+            raise ValueError('Retained pinned work differs from its issued runtime capture')
     specification = issued_task_specification(request)
     if state.get('taskSpecification') != specification:
         raise ValueError('Retained task specification differs from issued work')
@@ -1139,12 +1263,12 @@ def restore(state, request):
     prefix = state.get('attempts', [])
     if [a['candidate'] for a in prefix] != candidates[:len(prefix)] or any(
             a.get('status') != 'UNAVAILABLE' or a.get('executionStarted') is not False or
-            a.get('concrete') != state['mapping']['assignments'][a['candidate']] for a in prefix):
+            a.get('concrete') != concrete_assignment(state['mapping'], state.get('runtimeDecision'), a['candidate']) for a in prefix):
         raise ValueError('Retained fallback observations contradict the finite candidate prefix')
     if state.get('launch') is not None:
         resolved = state['resolved']
         if len(prefix) >= len(candidates) or resolved['candidate'] != candidates[len(prefix)] or \
-                resolved['concrete'] != state['mapping']['assignments'][resolved['candidate']] or \
+                resolved['concrete'] != concrete_assignment(state['mapping'], state.get('runtimeDecision'), resolved['candidate']) or \
                 state['launch']['model'] != resolved['concrete']['model'] or \
                 state['launch']['reasoning_effort'] != resolved['concrete']['effort']:
             raise ValueError('Retained launch contradicts its concrete resolution')

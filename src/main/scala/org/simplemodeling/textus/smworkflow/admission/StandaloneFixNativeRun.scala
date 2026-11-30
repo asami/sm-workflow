@@ -59,7 +59,8 @@ private[smworkflow] object BoundedWorkRuntime {
     dependencyDelivery: Option[DependencyDevelopmentDelivery.Binding] = None,
     queueActivated: Option[String] = None,
     supplementalOwnedPaths: Option[Vector[String]] = None,
-    deliveryContinuations: Option[Vector[DelegateTaskDeliveryContinuation.Admission]] = None)
+    deliveryContinuations: Option[Vector[DelegateTaskDeliveryContinuation.Admission]] = None,
+    includedAi: Option[BoundedWorkIncludedAi.Attempt] = None)
   private given Encoder[DelegateTaskCandidateContinuation.Checkpoint] = deriveEncoder
   private given Decoder[DelegateTaskCandidateContinuation.Checkpoint] = deriveDecoder
   private given Encoder[EstimatedValidationExecution.Compilation] = deriveEncoder
@@ -71,7 +72,7 @@ private[smworkflow] object BoundedWorkRuntime {
         "validationCompilations" | "candidateContinuation" | "repairContinuation" | "delegateRepairContinuation" |
         "delegateSemanticContinuation" | "delegateReviewContinuation" | "validationContinuation" | "validationRecovery" |
         "validationCaptureReservation" | "managedDependency" | "requestReconstruction" | "dependencyDelivery" |
-        "queueActivated" | "supplementalOwnedPaths" | "deliveryContinuations", value) => !value.isNull
+        "queueActivated" | "supplementalOwnedPaths" | "deliveryContinuations" | "includedAi", value) => !value.isNull
     case _ => true
   }))
   given Decoder[Payload] = deriveDecoder
@@ -87,7 +88,7 @@ private[smworkflow] object BoundedWorkRuntime {
   * No Phase Start, Plan, Step acceptance, commit or private command driver.
   * @since   Oct. 26, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 27, 2026
+  * @version Nov. 30, 2026
   */
 private[smworkflow] object StandaloneFixNativeRun extends BoundedWorkNativeRun(false) {
   type Host = BoundedWorkRuntime.Host
@@ -863,6 +864,11 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
 
   private def _progress_c(h: Host, definition: DefinitionBinding, store: WorkflowComponentStorage,
     record: InstanceRecord, payload: Payload, core: ActionCall.Core, depth: Int): Consequence[V.StandaloneFixView] =
+    BoundedWorkIncludedAi.interruption(this, record, payload).fold(
+      _progress_observed_c(h, definition, store, record, payload, core, depth))(Consequence.success)
+
+  private def _progress_observed_c(h: Host, definition: DefinitionBinding, store: WorkflowComponentStorage,
+    record: InstanceRecord, payload: Payload, core: ActionCall.Core, depth: Int): Consequence[V.StandaloneFixView] =
     if (depth == 0 && Set("Validate", "Assess", "Review", "AdmissionBlocked", "CommitReady")(payload.state.stage)) for {
       source <- _implementation_source_c(h, store, record, payload, core)
       tree <- G.indexTreeC(core)
@@ -1112,11 +1118,16 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
         retained <- loadPayloadC(store, saved.identity.value, saved.revision.value, core)
         result <- _progress_c(h, definition, store, saved, retained, core, depth + 1)
       } yield result
-      case "Repair" | "Implement" => for {
+      case "Repair" => for {
+        source <- _implementation_source_c(h, store, record, payload, core)
+        response <- _route_included_ai_c(h, store, source._1, source._2, core)
+      } yield response
+      case "Implement" => for {
         source <- _implementation_source_c(h, store, record, payload, core)
         response <- _issue_c(h, store, source._1, source._2, core)
       } yield response
-      case "Review" | "DeliveryAcceptance" => _issue_c(h, store, record, payload, core)
+      case "Review" => _route_included_ai_c(h, store, record, payload, core)
+      case "DeliveryAcceptance" => _issue_c(h, store, record, payload, core)
       case "RecordsReady" if task => recordsC(h, store, record, payload, core)
       case "NoChange" if task && recordPaths(h, payload).nonEmpty && payload.records.isEmpty => commitC(h, store, record, payload, core)
       case "CommitReady" => commitC(h, store, record, payload, core)
@@ -1140,6 +1151,10 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
           "Original source, results and counters remain retained; resolve this state before executing effects.")
     }
   }
+  private def _route_included_ai_c(h: Host, store: WorkflowComponentStorage, from: InstanceRecord, payload: Payload,
+    core: ActionCall.Core): Consequence[V.StandaloneFixView] =
+    BoundedWorkIncludedAi.routeC(this, h, store, from, payload, core,
+      (record, selected) => _issue_c(h, store, record, selected, core))
 
   private def captureC(h: Host, payload: Payload, core: ActionCall.Core, remainingOnly: Boolean = false): Consequence[Either[String, S.Candidate]] = for {
     native <- G.inspectC(core)
