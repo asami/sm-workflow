@@ -20,7 +20,8 @@ import GoalPhasePhaseMetrics.given
   * only after their actual native predecessor has been connected.
   * @since   Oct.  6, 2026
   *  version Oct. 29, 2026
-  * @version Nov. 27, 2026
+  *  version Nov. 27, 2026
+  * @version Dec.  1, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeWork {
@@ -453,7 +454,7 @@ private[smworkflow] object GoalPhaseNativeWork {
           admitCheckFailureContextC(value).isSuccess && value.initialPhaseRepair.exists(reference =>
             reference.identity.startsWith(request.instanceIdentity + ":ordered-initial-phase-check-repair:")) &&
           value.validation.step == "phase:" + request.selectedPlan.phase && {
-            val selected = GoalPhaseNativeMetadata.declaredIdentities(GoalPhaseQualification.originalPrimary(value.validation))
+            val selected = GoalPhaseQualification.requiredIdentities(value.validation)
             val planned = request.selectedPlan.phaseChecks
             // Native continuation authenticates the admission and any saved deferral.
             selected.nonEmpty && (planned.startsWith(selected) ||

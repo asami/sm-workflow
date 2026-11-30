@@ -1,6 +1,7 @@
 /**
  * @since   Nov. 17, 2026
- * @version Nov. 30, 2026
+ *  version Nov. 30, 2026
+ * @version Dec.  1, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -25,6 +26,7 @@ import org.simplemodeling.textus.smworkflow.{SmWorkflowComponent, value as V}
 import GoalPhaseNativeRun as F
 import GoalPhaseOrderedProgression as O
 import GoalPhaseNativeValidation.Check
+import GoalPhaseReleaseFocusedTests as R
 
 /** Finite host-owned qualification inventory. Selection records no authority or
   * successful check; ordinary Advance executes the exact combined selection.
@@ -39,7 +41,9 @@ private[smworkflow] object GoalPhaseQualification {
     participant: String, frontierRevision: Long, planIdentity: String, planRevision: String,
     scope: String, generation: Long, candidate: O.Snapshot, candidateRevision: Long,
     policyIdentity: String, policyRevision: String, hostPlan: String, required: Vector[Check], supplemental: Vector[Check],
-    executionOrder: Option[Vector[String]] = None)
+    executionOrder: Option[Vector[String]] = None, priorReleaseFull: Option[R.PriorFull] = None) {
+    def executedRequired: Vector[Check] = required.filterNot(check => priorReleaseFull.exists(_.check == check.identity))
+  }
   final case class Selection(target: Target)
   final case class Source(session: F.Session, from: InstanceRecord, controller: O.State,
     candidate: GoalPhaseNativeCandidate.Saved)
@@ -51,7 +55,8 @@ private[smworkflow] object GoalPhaseQualification {
   given Decoder[Scope] = deriveDecoder
   given Encoder[Policy] = deriveEncoder
   given Decoder[Policy] = deriveDecoder
-  given Encoder[Target] = deriveEncoder[Target].mapJson(omitAbsentOrder)
+  given Encoder[Target] = deriveEncoder[Target].mapJson(value => omitAbsentOrder(value).mapObject(fields =>
+    if (fields("priorReleaseFull").exists(_.isNull)) fields.remove("priorReleaseFull") else fields))
   given Decoder[Target] = deriveDecoder
   given Encoder[Selection] = deriveEncoder
   given Decoder[Selection] = deriveDecoder
@@ -92,9 +97,10 @@ private[smworkflow] object GoalPhaseQualification {
     candidate.dependencySourceDirection.isEmpty && candidate.dependencySourceGuard.isEmpty &&
     candidate.dependencySourceStages.isEmpty && candidate.dependencySourceCapture.isEmpty && candidate.dependencySourceScope.isEmpty
   def combinedC(required: Vector[Check], supplemental: Vector[Check],
-    executionOrder: Option[Vector[String]] = None): Consequence[Vector[Check]] = {
+    executionOrder: Option[Vector[String]] = None, allowSupplementalOnly: Boolean = false): Consequence[Vector[Check]] = {
     val combined = Option(required).getOrElse(Vector.empty) ++ Option(supplemental).getOrElse(Vector.empty)
-    val valid = required != null && required.nonEmpty && required.forall(c => c != null && c.metadata.isEmpty) &&
+    val valid = required != null && (required.nonEmpty || allowSupplementalOnly) &&
+      required.forall(c => c != null && c.metadata.isEmpty) &&
       checksValid(supplemental) && GoalPhaseNativeValidation.Policy("combined-qualification", 1, combined).validateC.isSuccess &&
       orderShapeValid(executionOrder)
     if (!valid) F.invalid("Qualification order crosses original check identities, ordinals or typed TestOnly bindings")
@@ -115,7 +121,7 @@ private[smworkflow] object GoalPhaseQualification {
   // All callers validating a Target use this captured sequence, including
   // historical prefixes. Current configuration never rewrites receipt order.
   def orderedChecks(t: Target): Vector[Check] = {
-    val combined = t.required ++ t.supplemental
+    val combined = t.executedRequired ++ t.supplemental
     t.executionOrder.fold(combined)(ids => ids.flatMap(id => combined.find(_.identity == id)))
   }
   def targetValid(t: Target): Boolean = t != null &&
@@ -124,7 +130,11 @@ private[smworkflow] object GoalPhaseQualification {
     t.frontierRevision < Long.MaxValue && t.generation > 0 && t.candidateRevision > 0 &&
     t.candidateRevision <= t.frontierRevision && t.candidate != null &&
     Vector(t.candidate.head, t.candidate.tree).forall(s => s != null && s.matches("(?:[0-9a-f]{40}|[0-9a-f]{64})")) &&
-    t.hostPlan != null && io.circe.parser.parse(t.hostPlan).toOption.exists(_.asObject.exists(_.nonEmpty)) && t.required != null && combinedC(t.required, t.supplemental, t.executionOrder).isSuccess
+    t.hostPlan != null && io.circe.parser.parse(t.hostPlan).toOption.exists(_.asObject.exists(_.nonEmpty)) && t.required != null &&
+    (if (R.automatic(t))
+      t.policyRevision == "1" && t.priorReleaseFull != null && R.captured(t).nonEmpty &&
+        combinedC(t.executedRequired, t.supplemental, t.executionOrder, allowSupplementalOnly = t.priorReleaseFull.nonEmpty).isSuccess
+    else t.priorReleaseFull == None && combinedC(t.required, t.supplemental, t.executionOrder).isSuccess)
 
   val codec: WorkflowResultJsonV1.PayloadCodec[Selection] = new WorkflowResultJsonV1.PayloadCodec[Selection] {
     val typeIdentity = "GoalPhaseQualificationSelection"
@@ -193,15 +203,51 @@ private[smworkflow] object GoalPhaseQualification {
         input.checkIdentities.toVector == actual.supplemental.map(_.identity)) Consequence.unit
       else F.invalid("Qualification selection crosses its target, inventory, order or original required checks")
     _ <- GoalPhaseNativeValidation.qualificationUnstartedC(source.session, d, core, source.candidate, source.controller, source.from)
+    _ <- _append_c(source, d, core, actual)
+  } yield V.GoalPhaseQualificationSelectionResult(input.sessionId, true, "selected",
+    "Exact qualification inventory and execution order retained; separate ordinary Advance owns execution. No process authority was granted.")
+
+  private def _append_c(source: Source, d: F.Declaration, core: ActionCall.Core, target: Target): Consequence[Unit] = for {
     _ <- if (domain.statemachine.GoalPhaseRunLifecycle.permits(validationStage(source.controller),
         "qualification-selected", validationStage(source.controller))) Consequence.unit else F.invalid("Qualification transition is absent from CML")
     adapter <- source.session.storage.bindMechanicalC(F.advanceOperation, codec)
     _ <- adapter.executeC(WorkflowMechanicalTransition.Intent(d.configuration, reference(source.from), source.from,
       source.from.revision, F.history(source.from, "phase." + validationStage(source.controller), cause(source.from)),
-      TypedValue(codec.typeIdentity, Selection(actual))),
+      TypedValue(codec.typeIdentity, Selection(target))),
       ConsequenceT.pure[[X] =>> org.goldenport.cncf.Program[UnitOfWorkOp, X], Unit](()))(using core.executionContext)
-  } yield V.GoalPhaseQualificationSelectionResult(input.sessionId, true, "selected",
-    "Exact qualification inventory and execution order retained; separate ordinary Advance owns execution. No process authority was granted.")
+  } yield ()
+
+  private[admission] def automaticReleaseC(source: Source, d: F.Declaration, core: ActionCall.Core,
+    previous: Option[GoalPhaseNativeValidation.Saved],
+    dependencies: GoalPhaseNativeWorkContinuation.DependencyChain): Consequence[R.Resolution] = {
+    val state = source.controller
+    if (state.stage != O.Stage.PhaseValidation || !state.releaseRepairActive ||
+        source.from != source.session.current || source.from.suspension.nonEmpty ||
+        source.from.causation.value.startsWith("ordered-qualification-selected:") ||
+        configured(d, state).nonEmpty || d.phaseDependencyValidation.nonEmpty || dependencies.acceptedSources.nonEmpty ||
+        source.candidate.payload.stagedPaths.isEmpty ||
+        !noConsumption(source.candidate.payload)) Consequence.success(R.Resolution.Ordinary)
+    else for {
+      required <- _required_c(source, d)
+      selection <- if (required.exists(_.metadata.nonEmpty)) Consequence.success(R.Resolution.Ordinary)
+        else R.resolveC(source, d, core, required, previous)
+      _ <- selection match {
+        case R.Resolution.Focused(focused, prior) => for {
+          candidate <- source.candidate.payload.candidate.map(Consequence.success)
+            .getOrElse(F.invalid("Release TestOnly candidate is absent"))
+          target = Target(source.from.identity.value, source.from.definition.workflowIdentity.value,
+            source.from.definition.workflowRevision.value, source.session.participantIdentity, source.from.revision.value,
+            state.plan.identity, state.plan.revision, scope(state), state.generation, candidate,
+            source.candidate.record.revision.value, R.policyIdentity, "1", focused.capture,
+            required, focused.programs.map(_.check), Some(focused.order), prior)
+          _ <- if (targetValid(target)) Consequence.unit else F.invalid("Release TestOnly selection is invalid")
+          _ <- GoalPhaseNativeValidation.qualificationUnstartedC(source.session, d, core, source.candidate, state, source.from)
+          _ <- _append_c(source, d, core, target)
+        } yield ()
+        case _ => Consequence.unit
+      }
+    } yield selection
+  }
 
   private def _historical_target_c(source: Source, captured: Target): Consequence[Target] = for {
     _ <- if (source != null && source.from.lifecycle == Lifecycle.Active && source.from.suspension.isEmpty &&
@@ -214,7 +260,7 @@ private[smworkflow] object GoalPhaseQualification {
     source.from.definition.workflowRevision.value, source.session.participantIdentity, source.from.revision.value,
     source.controller.plan.identity, source.controller.plan.revision, scope(source.controller), source.controller.generation,
     candidate, source.candidate.record.revision.value, captured.policyIdentity, captured.policyRevision,
-    captured.hostPlan, captured.required, captured.supplemental, captured.executionOrder)
+    captured.hostPlan, captured.required, captured.supplemental, captured.executionOrder, captured.priorReleaseFull)
 
   private def _required_c(source: Source, d: F.Declaration): Consequence[Vector[Check]] =
     GoalPhaseNativeValidation.selectedChecksC(d, source.controller.plan,
@@ -232,7 +278,14 @@ private[smworkflow] object GoalPhaseQualification {
     adapter <- source.session.storage.bindMechanicalC(F.advanceOperation, codec)
     retained <- adapter.loadRetainedC(reference(source.from))(using core.executionContext).flatMap(
       _.map(Consequence.success).getOrElse(F.invalid("Qualification history has no retained selection")))
-    t <- if (historyOnly) _historical_target_c(source, retained.receipt.payload.value.target) else targetC(source, d, core)
+    captured = retained.receipt.payload.value.target
+    _ <- if (!R.automatic(captured) || (source.controller.releaseRepairActive &&
+        source.controller.stage == O.Stage.PhaseValidation)) Consequence.unit
+      else F.invalid("Automatic TestOnly selection crosses its Release repair")
+    t <- if (historyOnly || R.automatic(captured))
+      _historical_target_c(source, captured) else targetC(source, d, core)
+    _ <- captured.priorReleaseFull.fold(Consequence.unit)(GoalPhaseNativeValidation.retainedReleaseFullC(
+      source.session, core, source.from, captured.required, captured.scope, _))
     saved = retained.receipt.next
     actual <- GoalPhaseNativeHistory.prefixC(source.session.current, saved.revision)
     expected <- source.from.appendC(source.from.revision,
@@ -258,6 +311,9 @@ private[smworkflow] object GoalPhaseQualification {
     val primary = payload.selected.filter(_.dependency.isEmpty)
     payload.qualification.fold(primary)(q => primary.filter(c => q.target.required.exists(_.identity == c.hostIdentity.getOrElse(c.identity))))
   }
+  def requiredIdentities(payload: GoalPhaseNativeValidation.Payload): Vector[String] =
+    payload.qualification.filter(_.target.priorReleaseFull.nonEmpty)
+      .fold(GoalPhaseNativeMetadata.declaredIdentities(originalPrimary(payload)))(_.target.required.map(_.identity))
   def payloadValid(payload: GoalPhaseNativeValidation.Payload): Boolean = payload.qualification != null &&
     payload.qualification.forall { q =>
       q != null && targetValid(q.target) && payload.selected != null && {

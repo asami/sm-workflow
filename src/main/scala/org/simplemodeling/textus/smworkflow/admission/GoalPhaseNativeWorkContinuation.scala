@@ -57,7 +57,8 @@ import RepositorySyncManagedGitObservation as G
   *  version Oct. 28, 2026
   *  version Oct. 31, 2026
   *  version Oct. 29, 2026
-  * @version Nov. 30, 2026
+  *  version Nov. 30, 2026
+  * @version Dec.  1, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeWorkContinuation {
@@ -366,6 +367,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     lastresult: Option[(S.Request, ContinuationResult[S.Result])],
     decisioncontext: Option[S.DecisionContext], progress: Option[P.Projection] = None,
     documentpolicy: Option[P.Policy] = None, issues: Option[GoalPhaseFixIssues.State] = None,
+    lastReleaseFull: Option[GoalPhaseNativeValidation.Saved] = None,
     findings: N.State = N.State(), recordingCandidate: Option[C.Saved] = None,
     adoptedDeferral: Option[GoalPhaseFixIssues.AdoptedDeferral] = None,
     priorReviews: Vector[GoalPhaseNativeReview.Prior] = Vector.empty,
@@ -3620,7 +3622,13 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                     GoalPhaseNativeValidation.successful(value.payload.receipts, value.payload.selected)
                   observation.copy(validation = Option.when(passed)(reference))
                 }
-                result <- _walk_c(source, cursor.copy(from = record, controller = state,
+                full = Option.when(cursor.controller.stage == O.Stage.PhaseValidation &&
+                  value.payload.receipts.zip(value.payload.selected).exists { (receipt, check) =>
+                    !check.carLint && check.kind == WorkflowSbtValidation.Kind.Test &&
+                      receipt.sbt.exists(_.effectiveTestScope ==
+                        org.goldenport.cncf.processexecution.SbtTestScope.Full)
+                  })(value.copy(record = record)).orElse(cursor.lastReleaseFull)
+                result <- _walk_c(source, cursor.copy(from = record, controller = state, lastReleaseFull = full,
                   validation = Some(value.copy(record = record)), issues = issues, providerFailures = failures,
                   operations = _validation_operations(cursor, value, reference), metricRepairCandidate = metric),
                   soughtwork, soughthuman, soughtrecording, core, historyonly)
@@ -4597,6 +4605,20 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         case Some(saved) => _run_validation_c(source.copy(current = saved.validation.record),
           cursor.copy(from = saved.validation.record, controller = saved.controller, candidate = Some(saved.candidate),
             validation = Some(saved.validation)), core, saved.candidate)
+        case None if cursor.validation.isEmpty =>
+          GoalPhaseQualification.automaticReleaseC(GoalPhaseQualification.Source(source, cursor.from,
+            cursor.controller, candidate), d, core, cursor.lastReleaseFull, cursor.dependencyChain).flatMap {
+            case GoalPhaseReleaseFocusedTests.Resolution.Ordinary => _run_validation_c(source, cursor, core, candidate)
+            case GoalPhaseReleaseFocusedTests.Resolution.Missing(suites) =>
+              _wait_cursor_c(cursor, "Release TestOnly needs a fixed program for the changed suites: " + suites.mkString(", "))
+            case GoalPhaseReleaseFocusedTests.Resolution.TooManyPrograms(count) =>
+              _wait_cursor_c(cursor, s"Release TestOnly needs $count separate programs, above the 16-program limit. Split the repair or use an authorized qualification selection.")
+            case GoalPhaseReleaseFocusedTests.Resolution.Focused(_, prior) =>
+              _wait_cursor_c(cursor, if (prior.nonEmpty)
+                "Release TestOnly selected using the stored FULL coverage for unaffected suites."
+              else "Release TestOnly selected before the remaining Phase checks.")
+                .flatMap(_after_native_c(source, cursor, _, core))
+          }
         case None => _run_validation_c(source, cursor, core, candidate)
       }
     } yield result

@@ -31,12 +31,11 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Isolated real Git/Compile/Test and public native Operations. Optional installed
   * selection uses the same fixture, with no production Human/provider claim.
   * @since   Oct. 27, 2026
-  * @version Nov.  6, 2026
+  *  version Nov.  6, 2026
+  * @version Dec.  1, 2026
   * @author  ASAMI, Tomoharu
   */
-@org.goldenport.cncf.validation.annotation.ValidationSpecification(
-  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
-final class NativeGoalPhaseRepairInventoryCliSpec extends AnyWordSpec with GivenWhenThen
+private[admission] abstract class GoalPhaseRepairInventoryCliFixture extends AnyWordSpec with GivenWhenThen
     with GoalPhaseKnownFailedPhaseValidationFixture {
   private val _product = "src/test/scala/ProductCheck.scala"
   private val _historypaths = Vector("src/test/scala/ReleaseHistoryMissing.scala", "src/test/scala/ReleaseHistorySuffix.scala")
@@ -44,6 +43,30 @@ final class NativeGoalPhaseRepairInventoryCliSpec extends AnyWordSpec with Given
   private val _coding = C.Classification(C.Kind.CODING, C.Complexity.STANDARD, C.Domain.PROGRAMMING, C.Footprint.SMALL)
   private val _review = _coding.copy(kind = C.Kind.REVIEW)
   private val _assignment = C.Assignment(_coding, _coding, _review)
+  protected val focusedSuite = "fixture.KnownFailedProductSpec"
+  protected val focusedSource = "src/test/scala/fixture/KnownFailedProductSpec.scala"
+  protected val mixedSource = "src/main/scala/CompileConsumer.scala"
+  protected def focusedFixture(root: Path): Boolean = root.getFileName.toString.startsWith("phase-inventory-focused")
+  override protected def _prepare_sbt_build_(root: Path, scenario: String): Unit = {
+    super._prepare_sbt_build_(root, scenario)
+    val target = root.resolve("repository").resolve(focusedSource)
+    if (focusedFixture(root) && !Files.exists(target)) {
+      val original = root.resolve("repository").resolve(_product)
+      Files.createDirectories(target.getParent)
+      Files.writeString(target, "package fixture\n\nprivate[fixture] object SharedFixture { val unchanged = true }\n\n" +
+        Files.readString(original))
+      Files.writeString(original, "// The fixture suite is in fixture/KnownFailedProductSpec.scala.\n")
+      val product = root.resolve("repository").resolve(mixedSource)
+      Files.writeString(product, Files.readString(product).replace("object CompileConsumer { val value = 42 }",
+        "object CompileConsumer {\n  val value = 42\n}"))
+    }
+  }
+  override protected def _setup_commands_(root: Path, scenario: String): Vector[Vector[String]] = {
+    val commands = super._setup_commands_(root, scenario)
+    if (!focusedFixture(root)) commands
+    else commands.patch(commands.indexWhere(_.contains("commit")), Vector(Vector("-C",
+      root.resolve("repository").toString, "--literal-pathspecs", "add", "--", focusedSource, mixedSource)), 0)
+  }
   override protected def _recovery_plan: O.Plan = {
     val original = super._recovery_plan
     original.copy(steps = original.steps.map(_.copy(workClassification = Some(_assignment))),
@@ -55,7 +78,8 @@ final class NativeGoalPhaseRepairInventoryCliSpec extends AnyWordSpec with Given
     val original = super.recoveryHost(root)
     val directory = Option.when(root.getFileName.toString.startsWith("phase-inventory-directory"))("new-tests").toVector
     val history = if (root.getFileName.toString.startsWith("phase-inventory-release-history")) _historypaths else Vector.empty
-    original.copy(goal = original.goal.copy(candidatePaths = Vector("value.txt", _product) ++ directory ++ history,
+    val focused = if (focusedFixture(root)) Vector(focusedSource, mixedSource) else Vector.empty
+    original.copy(goal = original.goal.copy(candidatePaths = Vector("value.txt", _product) ++ directory ++ history ++ focused,
       closure = original.goal.closure.copy(programs = Vector(GoalPhaseNativeClosure.StepProgram("step-1", 1),
         GoalPhaseNativeClosure.StepProgram(GoalPhaseNativeReleaseClosure.programIdentity, 2)))))
   }
@@ -69,21 +93,24 @@ final class NativeGoalPhaseRepairInventoryCliSpec extends AnyWordSpec with Given
     val test = TypedSbtHostPlanFixture.plan(root, TypedSbtHostPlanFixture.normalExecutable, Vector(2),
       executionTimeoutMillis = 1200000L, operation = SbtOperation.Test)
     def array(value: Json, key: String): Vector[Json] = value.hcursor.get[Vector[Json]](key).toOption.get
-    val programs = array(compile, "sbtPrograms") ++ array(test, "sbtPrograms")
+    val focus = Option.when(focusedFixture(root))(TypedSbtHostPlanFixture.plan(root, TypedSbtHostPlanFixture.normalExecutable,
+      Vector(3), executionTimeoutMillis = 1200000L, operation = SbtOperation.TestOnly, testClasses = Vector(focusedSuite))).toVector
+    val validation = Vector(test) ++ focus
+    val programs = array(compile, "sbtPrograms") ++ validation.flatMap(array(_, "sbtPrograms"))
     compile.mapObject(_.add("sbtPrograms", Json.fromValues(programs))
-      .add("workspaces", Json.fromValues(array(compile, "workspaces") ++ array(test, "workspaces")))
-      .add("workspaceGrants", Json.fromValues(array(compile, "workspaceGrants") ++ array(test, "workspaceGrants")))
+      .add("workspaces", Json.fromValues(array(compile, "workspaces") ++ validation.flatMap(array(_, "workspaces"))))
+      .add("workspaceGrants", Json.fromValues(array(compile, "workspaceGrants") ++ validation.flatMap(array(_, "workspaceGrants"))))
       .add("grants", Json.arr(Json.obj("componentId" -> SmWorkflowComponent.componentId.name.asJson,
         "capabilities" -> Json.fromValues((array(compile, "gitPrograms") ++ programs)
           .map(_.hcursor.downField("capability").focus.get))))))
   }
-  private def _json(value: RecordPresentable): String = take(value.toRecord().toJsonStringC)
-  private def _read(path: Path): Json = parse(Files.readString(path)).toOption.get
-  private def _result(outcome: String, proposal: Option[GoalPhasePlanRevision.Proposal] = None): V.GoalPhaseWorkResult =
+  protected def _json(value: RecordPresentable): String = take(value.toRecord().toJsonStringC)
+  protected def _read(path: Path): Json = parse(Files.readString(path)).toOption.get
+  protected def _result(outcome: String, proposal: Option[GoalPhasePlanRevision.Proposal] = None): V.GoalPhaseWorkResult =
     V.GoalPhaseWorkResult(outcome, "SPECIFICATION-OWNED exact Phase repair result", Vector.empty,
       None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None)
       .copy(planRevision = GoalPhasePlanRevision.publicProposal(proposal))
-  private def _issued_result(issued: V.GoalPhaseAdvanceResult, result: V.GoalPhaseWorkResult): V.GoalPhaseWorkResult = {
+  protected def _issued_result(issued: V.GoalPhaseAdvanceResult, result: V.GoalPhaseWorkResult): V.GoalPhaseWorkResult = {
     val work = issued.work.get
     if (work.kind != "RepairStep") result
     else {
@@ -108,7 +135,7 @@ final class NativeGoalPhaseRepairInventoryCliSpec extends AnyWordSpec with Given
     }
   }
 
-  private final class Cli(val root: Path, val session: String) {
+  protected final class Cli(val root: Path, val session: String) {
     private var _ordinal = 0
     private val _deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(40)
     def call(service: String, operation: String, args: Vector[String]): F.Result = {
@@ -239,9 +266,9 @@ final class NativeGoalPhaseRepairInventoryCliSpec extends AnyWordSpec with Given
     }
   }
 
-  private final case class Episode(root: Path, cli: Cli, original: V.GoalPhaseAdvanceResult, repair: V.GoalPhaseAdvanceResult,
+  protected final case class Episode(root: Path, cli: Cli, original: V.GoalPhaseAdvanceResult, repair: V.GoalPhaseAdvanceResult,
     closedtip: String, history: InstanceRecord)
-  private def _episode(name: String, integratedReviewRepair: Boolean = false): Episode = {
+  protected def _episode(name: String, integratedReviewRepair: Boolean = false): Episode = {
     val root = newKnownRoot(name)
     var session = ""
     var original = Option.empty[V.GoalPhaseAdvanceResult]
@@ -253,7 +280,8 @@ final class NativeGoalPhaseRepairInventoryCliSpec extends AnyWordSpec with Given
     }
     val config = root.resolve(".textus/config.json")
     val settings = _read(_primary.resolve("examples/source-history/goldenport-config.json")).asObject.get
-    Files.writeString(config, _read(config).mapObject(fields => settings.toVector.foldLeft(fields)((saved, entry) => saved.add(entry._1, entry._2))).noSpaces)
+    if (!focusedFixture(root))
+      Files.writeString(config, _read(config).mapObject(fields => settings.toVector.foldLeft(fields)((saved, entry) => saved.add(entry._1, entry._2))).noSpaces)
     if (sys.props.contains("smworkflow.spec.installedCommand")) Files.writeString(config, Vector(1, 2).foldLeft(_read(config))((value, ordinal) =>
       value.mapObject(_.add("cncf.sbt.runtime-binding.sm-workflow-repository-validation-" + ordinal, "installed".asJson))).noSpaces)
     val cli = new Cli(root, session)
@@ -273,10 +301,10 @@ final class NativeGoalPhaseRepairInventoryCliSpec extends AnyWordSpec with Given
     inKnownEpisode(root, componentInstance = "default")(episode => history = Some(episode.current(session)))
     Episode(root, cli, original.get, repair, cli.git(Vector("rev-parse", "HEAD")), history.get)
   }
-  private def _proposal: GoalPhasePlanRevision.Proposal = GoalPhasePlanRevision.Proposal("phase-inventory", "1",
+  protected def _proposal: GoalPhasePlanRevision.Proposal = GoalPhasePlanRevision.Proposal("phase-inventory", "1",
     "The product check itself must be corrected inside the assigned Phase repair",
     _recovery_plan.copy(revision = "inventory-2", phaseRepairInventory = Vector(_product)))
-  private def _bounded_target(target: K.Target): Unit = {
+  protected def _bounded_target(target: K.Target): Unit = {
     target.schemaVersion shouldBe "sm-workflow.phase-repair-inventory.v2"
     val record = K.targetRecord(target)
     take(record.toJsonStringC).getBytes(java.nio.charset.StandardCharsets.UTF_8).length should be < (64 * 1024)
@@ -284,7 +312,14 @@ final class NativeGoalPhaseRepairInventoryCliSpec extends AnyWordSpec with Given
     Vector("semanticRequest", "semanticResult", "pendingPrefix", "deferredAnswer").foreach(field =>
       target.asJson.hcursor.downField(field).succeeded shouldBe false)
   }
+}
 
+@org.goldenport.cncf.validation.annotation.ValidationSpecification(
+  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
+final class NativeGoalPhaseRepairInventoryCliSpec extends GoalPhaseRepairInventoryCliFixture {
+  private val _product = "src/test/scala/ProductCheck.scala"
+  private val _historypaths = Vector("src/test/scala/ReleaseHistoryMissing.scala", "src/test/scala/ReleaseHistorySuffix.scala")
+  private val _review = C.Classification(C.Kind.REVIEW, C.Complexity.STANDARD, C.Domain.PROGRAMMING, C.Footprint.SMALL)
   "E3 automatic inventory continuation" should afterWord(
     "in spec:goal-phase-repair-inventory-continuation, example:E3, rules:R2,R3,R6, phase:P99-INVENTORY-01") {
     "admit the actual typed proposal without a Human then perform fresh checks independent review and actual release commit" in {
@@ -386,7 +421,6 @@ final class NativeGoalPhaseRepairInventoryCliSpec extends AnyWordSpec with Given
       phaseExecutions(episode.root).size shouldBe 2
     }
   }
-
   "SHR-RELEASE-01 incomplete Release history" should afterWord(
     "in spec:goal-phase-source-history-recovery, example:E8, rules:SHR-RELEASE-01, phase:common-repair") {
     "observe only the missing comment and validate the same Release without replaying its successful prefix" in {

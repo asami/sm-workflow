@@ -32,7 +32,8 @@ import GoalPhaseCanonicalCheckConsumption as Q
   * commits precede each external effect. Unknown results are not replayed.
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 30, 2026
+  *  version Nov. 30, 2026
+  * @version Dec.  1, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeValidation {
@@ -1075,6 +1076,20 @@ private[smworkflow] object GoalPhaseNativeValidation {
       } yield Some(Saved(value.receipt.next, value.receipt.payload.value))
     }
 
+  private[admission] def retainedReleaseFullC(session: F.Session, core: ActionCall.Core,
+    current: InstanceRecord, required: Vector[Check], scope: String,
+    proof: GoalPhaseReleaseFocusedTests.PriorFull): Consequence[Unit] = for {
+    original <- GoalPhaseNativeHistory.prefixC(current, InstanceRevision(proof.sourceRevision))
+    _ <- if (original.currentProgression.contains(ProgressionReference("phase.PhaseValidation")) &&
+        original.suspension.isEmpty) Consequence.unit else F.invalid("Retained FULL source is outside Phase validation")
+    adapter <- session.storage.bindMechanicalC(F.advanceOperation, codec)
+    saved <- _load_c(adapter, session, core, original, "validation").flatMap(
+      _.map(Consequence.success).getOrElse(F.invalid("Retained FULL outcome is absent")))
+    _ <- if (saved.record.revision.value < current.revision.value &&
+        GoalPhaseReleaseFocusedTests.priorFull(saved, required, scope).contains(proof))
+      Consequence.unit else F.invalid("Release TestOnly coverage crosses its original FULL outcome or failed suites")
+  } yield ()
+
   private def _carried_slots_empty_c(adapter: WorkflowManagedMechanicalTransition[Payload], session: F.Session,
     core: ActionCall.Core, frontier: InstanceRecord, carried: Int): Consequence[Unit] = {
     val keys = Vector("selection") ++ (0 until carried).flatMap(index =>
@@ -1137,7 +1152,8 @@ private[smworkflow] object GoalPhaseNativeValidation {
           if (check.kind == WorkflowSbtValidation.Kind.FixCheck && disabled.nonEmpty)
             Consequence.configurationInvalid("FixCheck is disabled by " + disabled.get +
               "; the retained check selection and earlier results remain available")
-          else store.preconditionsC
+          else store.preconditionsC.flatMap(_ =>
+            GoalPhaseReleaseFocusedTests.beforeCheckC(store.d, store.core, store.initial.qualification, check))
         },
         store.saveC, store.acknowledgeC,
         selected => {
@@ -2044,7 +2060,7 @@ private[smworkflow] object GoalPhaseNativeValidation {
     else {
       val required = if (controller.cursor == controller.plan.steps.size) controller.phaseValidationChecks
         else controller.stepValidationChecks
-      val declared = N.declaredIdentities(GoalPhaseQualification.originalPrimary(payload))
+      val declared = GoalPhaseQualification.requiredIdentities(payload)
       val full = declared == required
       val failurecoverage = full || (declared.nonEmpty && declared == required.take(declared.size) &&
         payload.selected.forall(c => c.metadata.isEmpty && c.hostIdentity.isEmpty && c.operation.isEmpty) && _returned_failure(payload))
@@ -2105,7 +2121,7 @@ private[smworkflow] object GoalPhaseNativeValidation {
     Vector(payload.candidate.head, payload.candidate.tree).forall(value => value != null && value.matches("(?:[0-9a-f]{40}|[0-9a-f]{64})")) &&
     payload.selected != null && payload.selected.nonEmpty && payload.selected.forall(c => c != null && c.scopeValid) &&
     N.validateRuntimeC(payload.selected, payload.metadata, _authenticated_checks(payload)).isSuccess &&
-    payload.receipts != null && payload.stopped != null &&
+    payload.receipts != null && payload.stopped != null && GoalPhaseReleaseFocusedTests.receiptsMatch(payload) &&
     N.validateBuildReceiptsC(payload.selected, payload.metadata, payload.receipts).isSuccess &&
     payload.dependency != null && payload.dependency.forall(GoalPhaseDependencyValidation.captureValid) &&
     payload.dependencySource != null && payload.dependencySource.forall(GoalPhaseDependencySourceRevision.captureValid) &&

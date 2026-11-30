@@ -11,7 +11,8 @@ import scala.util.control.NonFatal
 /** Pure interpretation of caller-supplied declarative source-history data.
   * @since   Oct. 17, 2026
   *  version Oct. 22, 2026
-  * @version Nov. 22, 2026
+  *  version Nov. 22, 2026
+  * @version Dec.  1, 2026
   */
 private[smworkflow] object WorkflowSourceHistoryRule {
   final case class Input(path: String, text: String, updatedOn: LocalDate,
@@ -122,6 +123,76 @@ private[smworkflow] object WorkflowSourceHistoryRule {
     computed.fold(_invalid, Consequence.success)
   }
 
+  /** Compare the code around lexically recognized comment spans, keeping
+    * line breaks and token separators in place. Tool directives stay visible. */
+  private[admission] def commentsEquivalent(before: String, after: String): Boolean =
+    _without_comment_text(before).exists(value => _without_comment_text(after).contains(value))
+
+  private val _declaration_start = """[ \t]*(?:val|var|def|class|object|trait|enum|type|given|extension|import|export|package)\b""".r
+  private val _comment_slot = 0.toChar
+
+  private def _line_start(source: String, position: Int): Int =
+    source.lastIndexOf('\n', position - 1) + 1
+
+  private def _line_end(source: String, start: Int): Int = {
+    val end = source.indexOf('\n', start)
+    if (end < 0) source.length else end
+  }
+
+  private def _standalone_comment_line(source: String, span: Block): Option[(Int, Int)] = {
+    val start = _line_start(source, span.start)
+    val newline = _line_end(source, span.end)
+    if (newline == source.length || source.substring(start, span.start).exists(_ > ' ') ||
+        source.substring(span.end, newline).exists(_ > ' ')) None
+    else {
+      val next = newline + 1
+      val nextLine = source.substring(next, _line_end(source, next))
+      Option.when(_declaration_start.findPrefixOf(nextLine).nonEmpty)(start -> next)
+    }
+  }
+
+  private def _without_comment_text(text: String): Option[String] = for {
+    source <- Option(text).filterNot(value => value.contains("\\u") ||
+      value.exists(c => c.isControl && c != '\t' && c != '\r' && c != '\n'))
+    spans <- _comments(source, includeLine = true).toOption
+    if !spans.exists(span => source.substring(span.start, span.end).contains('\n') &&
+      source.substring(span.end, _line_end(source, span.end)).exists(_ > ' '))
+  } yield {
+    val result = new StringBuilder
+    var end = 0
+    spans.sortBy(span => (span.start, -span.end)).foreach { span =>
+      if (span.start >= end) {
+        val comment = source.substring(span.start, span.end)
+        val body = comment.drop(2).toLowerCase(Locale.ROOT).trim
+        val directive = body.startsWith(">") || body.startsWith("#") ||
+          Vector("scalafix", "scalafmt", "using ", "require ", "$ivy", "formatter:", "noinspection")
+            .exists(body.contains)
+        val standalone = if (directive) None else _standalone_comment_line(source, span).filter(_._1 >= end)
+        standalone match {
+          case Some((start, next)) =>
+            result.append(source.substring(end, start))
+            end = next
+          case None =>
+            val prefix = source.substring(end, span.start)
+            if (directive) result.append(prefix).append(comment)
+            else if (comment.startsWith("//")) {
+              if (source.substring(_line_start(source, span.start), span.start).forall(_ <= ' '))
+                result.append(prefix).append(_comment_slot)
+              else result.append(prefix.reverse.dropWhile(c => c == ' ' || c == '\t').reverse)
+            } else {
+              result.append(prefix)
+              comment.linesWithSeparators.foreach { line =>
+                if (line.exists(_ > ' ')) result.append(_comment_slot)
+                result.append(line.filter(c => c == '\r' || c == '\n'))
+              }
+            }
+            end = span.end
+        }
+      }
+    }
+    result.append(source.substring(end)).toString.linesWithSeparators.dropWhile(_.forall(_ <= ' ')).mkString
+  }
+
   private def _version_with_since(rule: Rule, managed: Managed): Option[LocalDate] =
     Option.when(managed.dates.exists(_.tag == rule.tags.since))(managed.dates.find(_.tag == rule.tags.version))
       .flatten.map(_.date)
@@ -198,7 +269,7 @@ private[smworkflow] object WorkflowSourceHistoryRule {
   /** Scan the whole Scala source. A quote starts a character only when its
     * complete character token is present; Scala 3 quote expressions stay code.
     */
-  private def _comments(text: String): Either[String, Vector[Block]] = {
+  private def _comments(text: String, includeLine: Boolean = false): Either[String, Vector[Block]] = {
     val found = Vector.newBuilder[Block]
     var i = 0
     var error: Option[String] = None
@@ -235,7 +306,12 @@ private[smworkflow] object WorkflowSourceHistoryRule {
         } else i += 1
       case ScanState.Code(depth) =>
         if (text.startsWith("//", i)) {
+          val start = i
           while (i < text.length && text(i) != '\n' && text(i) != '\r') i += 1
+          if (includeLine) found += Block(start, i, start + 2)
+        } else if (includeLine && text(i) == '<' && i + 1 < text.length &&
+            (Character.isUnicodeIdentifierStart(text(i + 1)) || "!?_:".contains(text(i + 1)))) {
+          error = Some("Scala XML or ambiguous operator")
         } else if (text.startsWith("/*", i)) {
           def _opening_(at: Int): (Int, Int) =
             (at, at + (if (text.startsWith("/**", at) && !text.startsWith("/**/", at)) 3 else 2))

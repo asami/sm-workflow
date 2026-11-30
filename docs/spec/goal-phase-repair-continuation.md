@@ -1,7 +1,7 @@
 # Goal Phase Repair Continuation
 
 - Status: Normative behavioral specification
-- Scope: ordered native GoalPhase selected Step repair windows
+- Scope: ordered native GoalPhase Step and Release repair windows
 - Since: 2026-10-18
 - Authority: [Phase 6.2](../phase/phase-6.2.md) and the
   [managed verification cost guard](../notes/managed-test-suites-and-verification-cost-guard.md)
@@ -13,6 +13,46 @@ Human completion path own repair continuation. A repair window belongs to the
 active selected Step and uses that Plan's existing explicit `repairLimit`.
 This specification does not change the default allowance, classify minor fixes,
 add public counter fields or introduce a second repair engine.
+
+### R-RELEASE-FOCUS — Validate changed suites before whole-Phase testing
+
+Ordinary `Advance` MAY select an additional fixed `TestOnly` for the changed
+Scala test suites of an admitted Release repair. This applies when the same
+repair also changes product code. Selection is from the actual Git candidate
+delta and the owning host's typed SBT programs, using a matching ScalaTest
+declaration and conventional suite path such as `<module>/src/test/scala/a/b/ExampleSpec.scala`. For the identified
+suites, the host supplies either one fixed program covering the exact set or
+one fixed program for each suite. An existing fixed selection that will run
+before FULL counts toward that coverage. The program, workspace and grant must
+belong to the current repository. Missing coverage returns the unresolved
+suite names before running FULL. An already issued or completed check keeps
+its recorded selection.
+
+If the previous Phase FULL has a complete report, ordinary Advance may carry
+its coverage of unaffected suites forward. For a failed FULL, the ScalaTest
+failure markers and the SBT failed-suite list must identify the same suites.
+This requires the same Phase lineage and required check selection. The Git
+delta may contain edits to independent final suite classes and ordinary
+comment-only edits in existing Scala source files, including product files.
+The comparison preserves executable source, literals, tool directives and
+indentation. Shared declarations before the final suite must satisfy the
+same comment-only comparison. An exact date update produced by the configured
+source history rule is also accepted. Every failed suite must be covered by
+the new exact `TestOnly` selection. Shared test code changes, additions, removals,
+product or build changes and incomplete or unattributed results require
+the normal remaining Phase checks. An explicit supplemental qualification or
+dependency-owned execution retains its existing owner and selection.
+
+For eligible test-only repairs, the new selection references the original
+FULL result and runs the relevant TestOnly checks and any other required
+Phase checks. It records the actual new results and proceeds to independent
+Phase review when they pass. The successful focused validation does not
+record a new FULL result, replace the failed receipt or reset repair counters.
+For mixed repairs, required FULL runs after successful TestOnly. A Plan
+without required FULL gains no FULL. Failing or unresolved TestOnly keeps the
+normal failure or waiting path before later testing. The existing
+qualification selection and typed check intent own the order and prevent
+repeat dispatch within the same Session.
 
 ### R1 — Count actual assigned batches in the active window
 
