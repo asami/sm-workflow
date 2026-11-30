@@ -151,7 +151,7 @@ final class WorkflowSbtValidationSpec extends AnyWordSpec with Matchers with Giv
       checks(1).effectiveTestScope shouldBe SbtTestScope.Admission
       take(StandardWorkflowRuntime.standardChecksC(Vector("test"))).head.effectiveTestScope shouldBe SbtTestScope.Full
     }
-    "reassess matching retained Admission cases while preserving the Compile receipt and pending checks" in {
+    "reassess retained Admission with recorded or omitted cases while preserving the Compile receipt and pending checks" in {
       import GoalPhaseNativeValidation.{Check, Payload}
       Given("a failed native validation prefix with an old InvalidReport for two equal-count Admission suites")
       val cases = Vector(AdmissionCase("org.example.FirstSpec", "first case"),
@@ -175,26 +175,36 @@ final class WorkflowSbtValidationSpec extends AnyWordSpec with Matchers with Giv
         Check("test-admission", 2, Kind.Test, testScope = Some("admission")), Check("fix-check", 3, Kind.FixCheck))
       val original = Payload("37", "S1", GoalPhaseOrderedProgression.Snapshot("a" * 40, "b" * 40),
         selected, Vector(compile, admission), Some("failed"))
-      val wire = GoalPhaseNativeValidation.codec.encode(original)
+      val omitted = historical.copy(admissionCases = None)
+      val omittedreceipt = admission.copy(sbt = Some(omitted))
+      val legacy = original.copy(receipts = Vector(compile, omittedreceipt))
 
       When("the historical receipt is reopened and the same retained capture is reassessed")
-      val retained = GoalPhaseNativeValidation.codec.decode(wire).fold(fail(_), identity)
-      val reassessed = reassessAdmission(historical, process)
-      val successor = GoalPhaseNativeValidation.reassessedAdmissionPrefix(retained, "39").getOrElse(
-        fail("The complete retained Admission prefix should support a successor"))
+      val reopened = Vector(original, legacy).map { previous =>
+        val wire = GoalPhaseNativeValidation.codec.encode(previous)
+        val retained = GoalPhaseNativeValidation.codec.decode(wire).fold(fail(_), identity)
+        val successor = GoalPhaseNativeValidation.reassessedAdmissionPrefix(retained, "39").getOrElse(
+          fail("The complete retained Admission prefix should support a successor"))
+        (wire, retained, successor)
+      }
 
       Then("the original failure remains readable and only the separate successor accepts the retained report")
-      GoalPhaseNativeValidation.codec.encode(retained) shouldBe wire
-      retained.receipts.last.sbt shouldBe Some(historical)
-      GoalPhaseNativeValidation.successful(retained.receipts, selected) shouldBe false
-      reassessed shouldBe Some(historical.copy(outcome = Outcome.Succeeded, reason = None))
-      successor.copy(sourceRevision = "37", receipts = retained.receipts, outcome = Some("failed")) shouldBe retained
-      successor.sourceRevision shouldBe "39"
-      successor.outcome shouldBe None
-      successor.receipts.head.asJson.noSpaces shouldBe retained.receipts.head.asJson.noSpaces
-      successor.receipts.last shouldBe admission.copy(sbt = reassessed)
-      successor.selected.drop(successor.receipts.size) shouldBe Vector(selected.last)
-      GoalPhaseNativeValidation.successful(successor.receipts, selected) shouldBe true
+      reopened.zip(Vector(historical, omitted)).foreach { case ((wire, retained, successor), facts) =>
+        val corrected = Some(historical.copy(outcome = Outcome.Succeeded, reason = None))
+        GoalPhaseNativeValidation.codec.encode(retained) shouldBe wire
+        retained.receipts.last.sbt shouldBe Some(facts)
+        GoalPhaseNativeValidation.successful(retained.receipts, selected) shouldBe false
+        reassessAdmission(facts, process) shouldBe corrected
+        successor.copy(sourceRevision = "37", receipts = retained.receipts, outcome = Some("failed")) shouldBe retained
+        successor.sourceRevision shouldBe "39"
+        successor.outcome shouldBe None
+        successor.receipts.head.asJson.noSpaces shouldBe retained.receipts.head.asJson.noSpaces
+        successor.receipts.last shouldBe admission.copy(sbt = corrected)
+        successor.selected.drop(successor.receipts.size) shouldBe Vector(selected.last)
+        GoalPhaseNativeValidation.successful(successor.receipts, selected) shouldBe true
+      }
+      scopeReceiptValid(Some(omitted), Some(process), SbtTestScope.Admission) shouldBe false
+      omitted.copy(outcome = Outcome.Succeeded, reason = None).asJson.as[Facts].isLeft shouldBe true
       SbtTestReassessment.assessFull(process) shouldBe Left(SbtTestSelectionFailure.InvalidReport)
 
       When("the capture, historical selection or current validation frontier differs")
@@ -204,14 +214,21 @@ final class WorkflowSbtValidationSpec extends AnyWordSpec with Matchers with Giv
       val alteredprocesses = alteredoutputs.map(value => process.copy(stdout = _capture(value))) ++ Vector(
         process.copy(stdout = process.stdout.copy(truncated = true)),
         process.copy(stderr = process.stderr.copy(truncated = true)),
+        process.copy(termination = ProcessExecutionTermination.Exited(1)),
         process.copy(termination = ProcessExecutionTermination.TerminationUnconfirmed))
       val later = take(V.sbtReceiptC("fix-check", Kind.FixCheck, _result(SbtOperation.FixCheck)))
 
       Then("reassessment refuses mismatches and never supersedes a later check result")
-      alteredprocesses.foreach(value => reassessAdmission(historical, value) shouldBe None)
-      reassessAdmission(historical.copy(admissionCases = Some(cases.take(1))), process) shouldBe None
+      alteredprocesses.foreach { value =>
+        reassessAdmission(historical, value) shouldBe None
+        reassessAdmission(omitted, value) shouldBe None
+      }
+      scopeReceiptValid(Some(omitted), None, SbtTestScope.Admission, allowHistoricalInvalidAdmission = true) shouldBe false
+      val mismatched = historical.copy(admissionCases = Some(cases.take(1)))
+      reassessAdmission(mismatched, process) shouldBe None
+      scopeReceiptValid(Some(mismatched), Some(process), SbtTestScope.Admission, allowHistoricalInvalidAdmission = true) shouldBe false
       reassessAdmission(historical.copy(reason = Some("InventoryMismatch")), process) shouldBe None
-      GoalPhaseNativeValidation.reassessedAdmissionPrefix(retained.copy(receipts = retained.receipts :+ later),
+      GoalPhaseNativeValidation.reassessedAdmissionPrefix(original.copy(receipts = original.receipts :+ later),
         "39") shouldBe None
     }
     "retain only bounded same-pass Admission inventory from a complete capture" in {

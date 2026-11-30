@@ -218,16 +218,16 @@ private[smworkflow] object WorkflowSbtValidation {
     else expected == SbtTestScope.Admission && facts.exists { value => value.effectiveTestScope == SbtTestScope.Admission && process.exists { observed =>
       val report = SbtAdmissionTestReport.assess(observed)
       val rows = report.selected.map((suite, test) => AdmissionCase(suite, test))
-      rows == value.admissionCases.getOrElse(Vector.empty) && (value.outcome match {
+      val matching = rows == value.admissionCases.getOrElse(Vector.empty) && (value.outcome match {
         case Outcome.Succeeded => report.disposition.isEmpty
         case Outcome.AdmissionEmpty => verifiedEmptyAdmission(observed, report)
-        case Outcome.Unverified => report.disposition.exists(reason => value.reason.contains(reason.toString)) ||
-          (allowHistoricalInvalidAdmission && _reassessed_admission(value, observed, report).nonEmpty)
+        case Outcome.Unverified => report.disposition.exists(reason => value.reason.contains(reason.toString))
         case _ => true
       })
+      matching || (allowHistoricalInvalidAdmission && _reassessed_admission(value, observed, report).nonEmpty)
     } }
 
-  /** Strict reassessment of the same nonempty selected cases and complete capture. */
+  /** Reassess a complete capture and retain its verified cases in the new verdict. */
   private[admission] def reassessAdmission(facts: Facts, process: ProcessExecutionResult): Option[Facts] =
     if (process == null || !WorkflowSbtCapture.valid(process, facts)) None
     else _reassessed_admission(facts, process, SbtAdmissionTestReport.assess(process))
@@ -239,9 +239,9 @@ private[smworkflow] object WorkflowSbtValidation {
       facts.outcome == Outcome.Unverified && facts.reason.contains(SbtTestSelectionFailure.InvalidReport.toString) &&
       process.termination == ProcessExecutionTermination.Exited(0) &&
       !process.stdout.truncated && !process.stderr.truncated && WorkflowSbtCapture.valid(process, facts) &&
-      report.disposition.isEmpty && rows.nonEmpty && facts.admissionCases.contains(rows) &&
+      report.disposition.isEmpty && rows.nonEmpty && facts.admissionCases.forall(_ == rows) &&
       facts.admissionInventory.forall(admissionInventory(process, report).contains))(
-      facts.copy(outcome = Outcome.Succeeded, reason = None)).filter(_.valid)
+      facts.copy(outcome = Outcome.Succeeded, reason = None, admissionCases = Some(rows))).filter(_.valid)
   }
 
   private val _inventory_marker = "SM-WORKFLOW-ADMISSION-INVENTORY-V1 "

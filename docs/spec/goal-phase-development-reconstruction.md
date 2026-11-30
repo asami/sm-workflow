@@ -98,6 +98,12 @@ reassessment is a new interpretation of saved output. It requires no current
 HEAD or index match and adds no process execution to the runtime log or
 completion metrics.
 
+An older `InvalidReport` may omit the case list. If the corrected CNCF reader
+verifies a nonempty selection and its matching successes from the complete
+original process capture, the runtime records the recovered cases on the
+new verdict. The old receipt keeps the omitted field. Any recorded case
+list must match the recovered list exactly.
+
 The next ordinary Advance independently checks that the retained validation
 applies to the current Step candidate. If HEAD has advanced, the runtime
 requires typed proof of the later planning-only commits, unchanged effective
