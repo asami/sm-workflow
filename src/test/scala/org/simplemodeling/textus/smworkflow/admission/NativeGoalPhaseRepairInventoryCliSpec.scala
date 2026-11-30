@@ -1,13 +1,15 @@
 package org.simplemodeling.textus.smworkflow.admission
 
 import io.circe.Json
+import io.circe.generic.auto.*
 import io.circe.parser.parse
 import io.circe.syntax.*
 import java.nio.file.{Files, Path}
-import java.time.Instant
+import java.time.{Instant, LocalDate}
 import java.util.concurrent.TimeUnit
 import scala.jdk.CollectionConverters.*
 import org.goldenport.cncf.processexecution.SbtOperation
+import org.goldenport.Consequence
 import org.goldenport.cncf.component.{ComponentCreate, ComponentOrigin}
 import org.goldenport.cncf.workflow.*
 import org.goldenport.cncf.workflow.WorkflowInstancePersistence.*
@@ -20,6 +22,8 @@ import org.simplemodeling.textus.smworkflow.runtime.RepositoryGitRuntimePrograms
 import org.simplemodeling.textus.smworkflow.value as V
 import GoalPhaseOrderedProgression as O
 import GoalPhaseRepairInventoryContinuation as K
+import GoalPhaseSourceHistoryAutomatic as A
+import GoalPhaseSourceHistoryNormalization as H
 import GoalPhaseWorkClassification as C
 import NativeWorkflowCliFixture as F
 import SplitPhaseExplicitPartitionFixture.take
@@ -35,6 +39,7 @@ import SplitPhaseExplicitPartitionFixture.take
 final class NativeGoalPhaseRepairInventoryCliSpec extends AnyWordSpec with GivenWhenThen
     with GoalPhaseKnownFailedPhaseValidationFixture {
   private val _product = "src/test/scala/ProductCheck.scala"
+  private val _historypaths = Vector("src/test/scala/ReleaseHistoryMissing.scala", "src/test/scala/ReleaseHistorySuffix.scala")
   private val _primary = Path.of("").toAbsolutePath.normalize
   private val _coding = C.Classification(C.Kind.CODING, C.Complexity.STANDARD, C.Domain.PROGRAMMING, C.Footprint.SMALL)
   private val _review = _coding.copy(kind = C.Kind.REVIEW)
@@ -49,7 +54,8 @@ final class NativeGoalPhaseRepairInventoryCliSpec extends AnyWordSpec with Given
   override protected def recoveryHost(root: Path): ThreeWorkflowRuntimeParameters.Definition = {
     val original = super.recoveryHost(root)
     val directory = Option.when(root.getFileName.toString.startsWith("phase-inventory-directory"))("new-tests").toVector
-    original.copy(goal = original.goal.copy(candidatePaths = Vector("value.txt", _product) ++ directory,
+    val history = if (root.getFileName.toString.startsWith("phase-inventory-release-history")) _historypaths else Vector.empty
+    original.copy(goal = original.goal.copy(candidatePaths = Vector("value.txt", _product) ++ directory ++ history,
       closure = original.goal.closure.copy(programs = Vector(GoalPhaseNativeClosure.StepProgram("step-1", 1),
         GoalPhaseNativeClosure.StepProgram(GoalPhaseNativeReleaseClosure.programIdentity, 2)))))
   }
@@ -150,13 +156,24 @@ final class NativeGoalPhaseRepairInventoryCliSpec extends AnyWordSpec with Given
     }
     def goal(operation: String, args: Vector[String]): F.Result = call("GoalPhaseService", operation, args)
     def advance(): F.Result = goal("advanceGoalPhase", Vector("--sessionId", session))
+    def view(result: F.Result): V.GoalPhaseAdvanceResult = {
+      val control = result.business[V.GoalPhaseAdvanceResult]
+      control.retainedWork.fold(control) { reference =>
+        val retained = call(WorkflowRetainedWork.serviceName, WorkflowRetainedWork.readOperation,
+          Vector("--input", _json(reference))).business[V.WorkflowRetainedWorkReadResult]
+        retained.availability shouldBe "available"
+        retained.reference shouldBe reference
+        take(V.GoalPhaseAdvanceResult.createC(retained.response))
+      }
+    }
     def file(name: String, value: RecordPresentable): String = {
       val path = Files.createTempDirectory(root, name + "-").resolve("input.json")
       Files.writeString(path, _json(value))
       path.toUri.toASCIIString
     }
     def prepare(operation: String, value: RecordPresentable): Unit = {
-      val result = call("NativeWorkflowPreparationService", operation, Vector("--input", _json(value)))
+      val result = call("NativeWorkflowPreparationService", operation,
+        Vector("--input", _json(value), "--preparationFormat", "legacy-full"))
       withClue(result.invocation.logs) { result.exitCode shouldBe 0 }
       _read(result.invocation.stdout).hcursor.downField("datastore").focus.get.asArray.get should not be empty
       val config = root.resolve(".textus/config.json")
@@ -169,11 +186,11 @@ final class NativeGoalPhaseRepairInventoryCliSpec extends AnyWordSpec with Given
         Vector("--executionEvidence", _json(value)))).business[V.GoalPhaseWorkSubmissionResult].accepted shouldBe true
     }
     def answer(issued: F.Result, choice: String): Unit = {
-      val question = issued.business[V.GoalPhaseAdvanceResult]
+      val question = view(issued)
       val answer = V.GoalPhaseOrderedDecisionAnswer(choice, "SPECIFICATION-OWNED actual " + choice)
       val reference = V.WorkflowArtifactReference("inventory-human-" + choice, "1")
       val execution = V.WorkflowExecutionEvidence(Vector(reference), Some("fixture-human"), None, None)
-      prepare("prepareEvidence", V.WorkflowEvidencePreparationInput("GoalPhase", "human", issued.invocation.stdout.toUri.toASCIIString,
+      prepare("prepareEvidence", V.WorkflowEvidencePreparationInput("GoalPhase", "human", file("issued-human", question),
         file("answer", answer), file("reference", reference), file("execution", execution), "normal-development-host",
         Instant.now().minusSeconds(1).toString, "entity:smworkflow.cli.host_evidence", Some("participant")))
       goal(question.submitOperation.get, Vector("--sessionId", question.submitSessionId.get, "--answer", _json(answer),
@@ -195,19 +212,19 @@ final class NativeGoalPhaseRepairInventoryCliSpec extends AnyWordSpec with Given
     def review(issued: F.Result, outcome: String = "accept", findings: Vector[String] = Vector.empty): Unit = {
       val reference = V.WorkflowArtifactReference("inventory-independent-phase-review", "1")
       val execution = V.WorkflowExecutionEvidence(Vector(reference), Some("fixture-independent-reviewer"), None, None)
-      val work = issued.business[V.GoalPhaseAdvanceResult]
+      val work = view(issued)
       val known = work.work.get.issues.toVector.flatMap(_.issues).filter(issue =>
         issue.repository == work.work.get.selectedPlan.repository && issue.source == "REVIEW")
       val result = _result(outcome).copy(findings = findings, issueReport = Option.when(outcome == "accept" && known.nonEmpty)(
         V.GoalPhaseIssueReport(known.map(issue => V.GoalPhaseIssueDisposition(issue.identity, "RESOLVED",
           "SPECIFICATION-OWNED independent Phase review confirms the issued finding is resolved", None)), Vector.empty)))
-      prepare("prepareEvidence", V.WorkflowEvidencePreparationInput("GoalPhase", "review", issued.invocation.stdout.toUri.toASCIIString,
+      prepare("prepareEvidence", V.WorkflowEvidencePreparationInput("GoalPhase", "review", file("issued-review", work),
         file("review", result), file("reference", reference), file("execution", execution), "normal-development-host",
         Instant.now().minusSeconds(1).toString, "entity:smworkflow.cli.host_evidence", None))
       submit(work, result, reference.identity, Some(execution))
     }
     def authority(issued: F.Result, name: String): Unit = prepare("prepareAuthority", V.WorkflowAuthorityPreparationInput(
-      issued.invocation.stdout.toUri.toASCIIString, file("authority", V.WorkflowArtifactReference(name, "1")), "participant",
+      file("issued-authority", view(issued)), file("authority", V.WorkflowArtifactReference(name, "1")), "participant",
       "normal-development-host", Instant.now().minusSeconds(1).toString, "entity:smworkflow.cli.host_evidence"))
     def git(args: Vector[String]): String = {
       val stdout = Files.createTempFile(root, "git-read-", ".txt")
@@ -243,10 +260,10 @@ final class NativeGoalPhaseRepairInventoryCliSpec extends AnyWordSpec with Given
     if (integratedReviewRepair) {
       Files.writeString(root.resolve("phase-ready"), "SPECIFICATION-OWNED ready input\n")
       val phase = cli.advance()
-      phase.business[V.GoalPhaseAdvanceResult].work.get.kind shouldBe "ReviewPhase"
+      cli.view(phase).work.get.kind shouldBe "ReviewPhase"
       cli.review(phase, "repair", Vector("The accepted product needs a further in-scope correction"))
     }
-    val repair = cli.advance().business[V.GoalPhaseAdvanceResult]
+    val repair = cli.view(cli.advance())
     repair.work.get.kind shouldBe "RepairStep"
     repair.work.get.stepIdentity shouldBe None
     repair.work.get.completed.map(_.step) shouldBe Vector("step-1")
@@ -280,7 +297,7 @@ final class NativeGoalPhaseRepairInventoryCliSpec extends AnyWordSpec with Given
       episode.repair.work.get.selectedPlan.steps.head.workClassification should not be empty
       episode.repair.work.get.selectedPlan.phaseReviewClassification should not be empty
       cli.submit(episode.repair, _result("decision-needed", Some(legacy)), "inventory-proposal-result")
-      val continued = cli.advance().business[V.GoalPhaseAdvanceResult]
+      val continued = cli.view(cli.advance())
       Then("ordinary Advance issues the same phase Repair once without another Human or batch")
       continued.kind shouldBe "Request"
       continued.work.get.kind shouldBe "RepairStep"
@@ -292,7 +309,7 @@ final class NativeGoalPhaseRepairInventoryCliSpec extends AnyWordSpec with Given
       continued.repairProgress shouldBe episode.repair.repairProgress
       continued.submitSessionId shouldBe episode.repair.submitSessionId
       continued.issuedWorkContext.get.continuationId should not be episode.repair.issuedWorkContext.get.continuationId
-      cli.advance().business[V.GoalPhaseAdvanceResult] shouldBe continued
+      cli.view(cli.advance()) shouldBe continued
       phaseExecutions(episode.root).size shouldBe 1
       val source = episode.root.resolve("repository").resolve(_product)
       val predicate = "val ready = Files.isRegularFile(root.resolve(\"phase-ready\"))"
@@ -300,7 +317,7 @@ final class NativeGoalPhaseRepairInventoryCliSpec extends AnyWordSpec with Given
       Files.writeString(source, Files.readString(source).replace(predicate, "val ready = true"))
       cli.submit(continued, _result("completed"), "inventory-repair-completed")
       val reviewcall = cli.advance()
-      val review = reviewcall.business[V.GoalPhaseAdvanceResult]
+      val review = cli.view(reviewcall)
       Then("the admitted product file is the only staged repair and fresh normal Test succeeds before independent Phase review")
       review.work.get.kind shouldBe "ReviewPhase"
       review.work.get.review.get.changedPaths should contain(_product)
@@ -311,12 +328,12 @@ final class NativeGoalPhaseRepairInventoryCliSpec extends AnyWordSpec with Given
       cli.review(reviewcall)
       var finalresult = cli.advance()
       var rounds = 0
-      while (finalresult.business[V.GoalPhaseAdvanceResult].authorityContext.nonEmpty && rounds < 4) {
+      while (cli.view(finalresult).authorityContext.nonEmpty && rounds < 4) {
         cli.authority(finalresult, "inventory-release-authority-" + rounds)
         rounds += 1
         finalresult = cli.advance()
       }
-      val terminal = finalresult.business[V.GoalPhaseAdvanceResult]
+      val terminal = cli.view(finalresult)
       Then("the native release commit selects the inventory file and retains the accepted Step and original failed check history")
       terminal.kind shouldBe "Terminal"
       cli.git(Vector("rev-parse", "HEAD^")) shouldBe episode.closedtip
@@ -370,6 +387,136 @@ final class NativeGoalPhaseRepairInventoryCliSpec extends AnyWordSpec with Given
     }
   }
 
+  "SHR-RELEASE-01 incomplete Release history" should afterWord(
+    "in spec:goal-phase-source-history-recovery, example:E8, rules:SHR-RELEASE-01, phase:common-repair") {
+    "observe only the missing comment and validate the same Release without replaying its successful prefix" in {
+      Given("an all-closed Phase with an accepted ordinary Release repair and a later malformed managed comment")
+      val episode = _episode("phase-inventory-release-history")
+      val cli = episode.cli
+      val repo = episode.root.resolve("repository")
+      val proposal = _proposal.copy(plan = _proposal.plan.copy(phaseRepairInventory = _product +: _historypaths))
+      cli.submit(episode.repair, _result("decision-needed", Some(proposal)), "release-history-inventory")
+      val continued = cli.view(cli.advance())
+      continued.work.get.selectedPlan.phaseRepairInventory shouldBe (_product +: _historypaths)
+      val product = repo.resolve(_product)
+      val original = Files.readString(product)
+      val predicate = "val ready = Files.isRegularFile(root.resolve(\"phase-ready\"))"
+      original should include(predicate)
+      Files.writeString(product, original.replace(predicate, "val ready = true"))
+      val missing = repo.resolve(_historypaths.head)
+      val suffix = repo.resolve(_historypaths.last)
+      val block = "/**\n * @since Oct. 20, 2026\n * @version Oct. 21, 2026\n */\n"
+      val body = "object ReleaseHistoryMissing\n"
+      Files.writeString(missing, block + block + body)
+      Files.writeString(suffix, "object ReleaseHistorySuffix\n")
+      cli.submit(continued, _result("completed"), "release-history-repair")
+      val failed = cli.advance()
+      failed.exitCode should not be 0
+      failed.invocation.logs should include("multiple managed block comments")
+      phaseExecutions(episode.root).size shouldBe 1
+      cli.git(Vector("diff", "--cached", "--name-only")) shouldBe ""
+
+      When("the same existing host reads the original Release frontier and corrects only the malformed fixture comment")
+      val described = cli.goal(H.describeOperation, Vector("--sessionId", cli.session))
+      val description = described.business[V.GoalPhaseSourceHistoryNormalizationDescriptionResult]
+      description.outcome shouldBe "observation-required"
+      description.choices shouldBe empty
+      val target = take(H.targetC(description.target))
+      target.recovery.step shouldBe ("phase:" + continued.work.get.selectedPlan.phase)
+      target.recovery.completedPrefix.map(_.intent.path) shouldBe Vector(_product)
+      target.recovery.intent.path shouldBe _historypaths.head
+      val rule = take(WorkflowSourceHistoryRule.decodeC(target.recovery.historyPolicy))
+      val corrected = take(WorkflowSourceHistoryRule.applyC(rule, WorkflowSourceHistoryRule.Input(_historypaths.head,
+        block + body, LocalDate.parse(target.recovery.intent.updatedOn), None, None, true))).text
+      Files.writeString(missing, corrected)
+      val retained = Vector(product, missing).map(path => (path, Files.readString(path), Files.getLastModifiedTime(path)))
+      val invocation = Files.readString(failed.invocation.stderr).linesIterator.flatMap(line => parse(line).toOption)
+        .find(_.hcursor.get[String]("event").contains("goal-source-history-invocation")).get
+        .hcursor.get[A.Invocation]("invocation").toOption.get
+      target.recovery.intent.invocation shouldBe Some(invocation)
+      val wire = Json.obj("schemaVersion" -> A.observationSchema.asJson, "target" -> _read(described.invocation.stdout).hcursor
+        .downField("target").focus.get, "invocation" -> invocation.asJson,
+        "sourceReference" -> ContextReference(failed.invocation.stderr.toUri.toASCIIString, "1").asJson,
+        "observedAt" -> Instant.now().toString.asJson, "termination" -> "exited".asJson, "exitCode" -> failed.exitCode.asJson)
+      val resource = episode.root.resolve("release-history-caller-observation.json")
+      def observe(value: Json): F.Result = {
+        Files.writeString(resource, value.noSpaces)
+        cli.goal("advanceGoalPhase", Vector("--sessionId", cli.session, "--sourceHistoryObservationResource", resource.toUri.toASCIIString))
+      }
+      val waiting = cli.view(cli.advance())
+      waiting.kind shouldBe "Wait"
+      waiting.human shouldBe None
+
+      Then("unconfirmed or crossed observations and a changed index admit no new history effect")
+      observe(wire.mapObject(_.remove("exitCode").add("termination", "live".asJson))).exitCode should not be 0
+      observe(wire.mapObject(_.add("invocation", invocation.copy(identity = "0" * 32).asJson))).exitCode should not be 0
+      cli.git(Vector("add", "--", _product))
+      observe(wire).exitCode should not be 0
+      cli.git(Vector("restore", "--staged", "--", _product))
+      phaseExecutions(episode.root).size shouldBe 1
+      retained.foreach { (path, bytes, timestamp) =>
+        Files.readString(path) shouldBe bytes
+        Files.getLastModifiedTime(path) shouldBe timestamp
+      }
+
+      When("the exact terminal observation is admitted and ordinary Advance runs under the retained authority")
+      observe(wire).business[V.GoalPhaseAdvanceResult].kind shouldBe "Wait"
+      cli.git(Vector("diff", "--cached", "--name-only")) shouldBe ""
+      val config = episode.root.resolve(".textus/config.json")
+      val assembly = episode.root.resolve(".textus/assembly.yaml")
+      val settings = Files.readString(config)
+      val descriptor = Files.readString(assembly)
+      val parameters = _read(config).asObject.get.toVector.map { (key, value) =>
+        key -> value.asString.getOrElse(value.noSpaces)
+      }.toMap
+      var reconciled = false
+      val interrupt: String => Consequence[Unit] = point => {
+        if (point == "goal-source-history-automatic-recorded") {
+          reconciled = true
+          Consequence.stateConflict("Specification interruption after recording the reconciliation")
+        } else Consequence.unit
+      }
+      try _with_runtime_(episode.root, "Goal", Some(recoveryHost(episode.root)), hostParameters = parameters,
+        goalAcknowledgement = Some(interrupt), componentInstance = "default") { (owner, component, actor, _) =>
+        val opened = new RecoveryEpisode(episode.root, owner, component, actor, _ => ())
+        opened.call("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(cli.session)).isSuccess shouldBe false
+        reconciled shouldBe true
+      } finally {
+        Files.writeString(config, settings)
+        Files.writeString(assembly, descriptor)
+      }
+      cli.git(Vector("add", "--", _product))
+      cli.advance().exitCode should not be 0
+      Files.readString(suffix) shouldBe "object ReleaseHistorySuffix\n"
+      phaseExecutions(episode.root).size shouldBe 1
+      cli.git(Vector("restore", "--staged", "--", _product))
+      val review = cli.view(cli.advance())
+      Then("only the remaining history work runs before ordinary staging and Phase validation")
+      review.work.get.kind shouldBe "ReviewPhase"
+      review.work.get.completed shouldBe continued.work.get.completed
+      review.repairProgress shouldBe episode.repair.repairProgress
+      review.work.get.review.get.checks.head.sbt.get.outcome shouldBe "succeeded"
+      cli.git(Vector("diff", "--cached", "--name-only")).linesIterator.toSet shouldBe (_product +: _historypaths).toSet
+      Files.readString(suffix) should include("@version")
+      retained.foreach { (path, bytes, timestamp) =>
+        Files.readString(path) shouldBe bytes
+        Files.getLastModifiedTime(path) shouldBe timestamp
+      }
+      phaseExecutions(episode.root).size shouldBe 2
+      cli.view(cli.advance()) shouldBe review
+      phaseExecutions(episode.root).size shouldBe 2
+      inKnownEpisode(episode.root, componentInstance = "default") { opened =>
+        val current = opened.current(cli.session)
+        val causes = current.history.map(_.causation.value)
+        causes.count(_ == "ordered-candidate:source-history-intent-1") shouldBe 1
+        causes.count(_ == "ordered-candidate:source-history-result-1") shouldBe 0
+        causes.count(_ == "ordered-candidate:source-history-result-0") shouldBe 2
+        causes.count(_ == "ordered-source-history-automatic:reconciliation:result") shouldBe 1
+        current.history.take(episode.history.history.size) shouldBe episode.history.history
+      }
+    }
+  }
+
   "E4 actual unanswered and accepted-Defer recovery" should afterWord(
     "in spec:goal-phase-repair-inventory-continuation, example:E4, rules:R4,R5, phase:P99-INVENTORY-01") {
     "retain ordinary integrated-review phase Repair Human resumption without an inventory receipt" in {
@@ -379,10 +526,10 @@ final class NativeGoalPhaseRepairInventoryCliSpec extends AnyWordSpec with Given
       episode.repair.work.get.review should not be empty
       cli.submit(episode.repair, _result("decision-needed"), "ordinary-review-repair-decision")
       val question = cli.advance()
-      question.business[V.GoalPhaseAdvanceResult].kind shouldBe "Human"
+      cli.view(question).kind shouldBe "Human"
       When("the actual Human accepts ResumeAssignedWork and owning Advance reopens its retained successor")
       cli.answer(question, "ResumeAssignedWork")
-      val resumed = cli.advance().business[V.GoalPhaseAdvanceResult]
+      val resumed = cli.view(cli.advance())
       Then("the ordinary owner reissues the same phase Repair and never probes inventory provenance")
       resumed.work.get.kind shouldBe "RepairStep"
       resumed.work.get.stepIdentity shouldBe None
@@ -391,7 +538,7 @@ final class NativeGoalPhaseRepairInventoryCliSpec extends AnyWordSpec with Given
       resumed.work.get.completed shouldBe episode.repair.work.get.completed
       resumed.work.get.originalBase shouldBe episode.repair.work.get.originalBase
       resumed.repairProgress shouldBe episode.repair.repairProgress
-      cli.advance().business[V.GoalPhaseAdvanceResult] shouldBe resumed
+      cli.view(cli.advance()) shouldBe resumed
       inKnownEpisode(episode.root, componentInstance = "default") { reopened =>
         val current = reopened.current(cli.session)
         val ordinary = current.history.filter(_.causation.value == "inventory-human-ResumeAssignedWork")
@@ -410,7 +557,7 @@ final class NativeGoalPhaseRepairInventoryCliSpec extends AnyWordSpec with Given
       val cli = episode.cli
       val proposal = _proposal.copy(plan = _proposal.plan.copy(phaseRepairInventory = Vector("new-tests")))
       cli.submit(episode.repair, _result("decision-needed", Some(proposal)), "directory-inventory-proposal")
-      val continued = cli.advance().business[V.GoalPhaseAdvanceResult]
+      val continued = cli.view(cli.advance())
       continued.work.get.selectedPlan.phaseRepairInventory shouldBe Vector("new-tests")
       val directory = Files.createDirectories(episode.root.resolve("repository/new-tests"))
       val first = directory.resolve("A.scala")
@@ -443,7 +590,7 @@ final class NativeGoalPhaseRepairInventoryCliSpec extends AnyWordSpec with Given
         val cli = episode.cli
         cli.submit(episode.repair, _result("decision-needed"), "ordinary-inventory-decision")
         val question = cli.advance()
-        question.business[V.GoalPhaseAdvanceResult].kind shouldBe "Human"
+        cli.view(question).kind shouldBe "Human"
         var humanpending = Option.empty[InstanceRecord]
         inKnownEpisode(episode.root, componentInstance = "default")(opened => humanpending = Some(opened.current(cli.session)))
         val prior = if (choice == "Defer") Some(cli.describe(_proposal).business[V.GoalPhaseRemainingPlanDescriptionResult]) else None
@@ -507,14 +654,14 @@ final class NativeGoalPhaseRepairInventoryCliSpec extends AnyWordSpec with Given
           cli.adopt(input).business[V.GoalPhaseRemainingPlanAdoptionResult].accepted shouldBe true
           cli.adopt(input).exitCode should not be 0
           cli.adopt(stale).exitCode should not be 0
-          val resumed = cli.advance().business[V.GoalPhaseAdvanceResult]
+          val resumed = cli.view(cli.advance())
           Then("reopening issues only same-phase Repair with original base prefix and counts")
           resumed.work.get.kind shouldBe "RepairStep"
           resumed.work.get.stepIdentity shouldBe None
           resumed.work.get.completed shouldBe episode.repair.work.get.completed
           resumed.work.get.originalBase shouldBe episode.original.work.get.originalBase
           resumed.repairProgress shouldBe episode.repair.repairProgress
-          cli.advance().business[V.GoalPhaseAdvanceResult] shouldBe resumed
+          cli.view(cli.advance()) shouldBe resumed
           cli.git(Vector("rev-parse", "HEAD")) shouldBe episode.closedtip
           phaseExecutions(episode.root).size shouldBe 1
           inKnownEpisode(episode.root, componentInstance = "default") { reopened =>

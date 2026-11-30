@@ -198,6 +198,11 @@ private[smworkflow] object GoalPhaseSourceHistoryRecovery {
   private def _selected(target: RecoveryTarget, path: String): Boolean = path != null &&
     target.inspection.selectedPaths.exists(p => path == p || path.startsWith(p + "/"))
 
+  private[admission] def releaseInspection(controller: O.State): Boolean =
+    controller.stage == O.Stage.PhaseInspection && controller.releaseRepairActive &&
+      controller.completed.map(_.step) == controller.plan.steps.map(_.identity) &&
+      controller.completed.forall(O.validStepAcceptance)
+
   def bindingC(component: String, target: RecoveryTarget, choice: String, rationale: String,
     participant: String, reference: ContextReference): Consequence[Json] =
     if (!_exact(component) || !validTarget(target) || !choices.contains(choice) || !_text(rationale) ||
@@ -341,10 +346,11 @@ private[smworkflow] object GoalPhaseSourceHistoryRecovery {
     controller: O.State, documentPolicy: Option[GoalPhaseDocumentProgress.Policy], recordingPaths: Vector[String],
     completedCandidates: Vector[GoalPhaseNativeCandidate.Payload],
     primaryRepair: Option[GoalPhasePrerequisitePrimaryRepair.Saved] = None): Consequence[RecoveryTarget] = for {
-    _ <- if (controller.stage == O.Stage.InspectCandidate && controller.cursor < controller.plan.steps.size &&
-        from.suspension.isEmpty && from.currentProgression.contains(ProgressionReference("phase.InspectCandidate")) &&
+    release <- Consequence.success(releaseInspection(controller))
+    _ <- if ((release || (controller.stage == O.Stage.InspectCandidate && controller.cursor < controller.plan.steps.size)) &&
+        from.suspension.isEmpty && from.currentProgression.contains(ProgressionReference("phase." + controller.stage.toString)) &&
         from.revision.value <= Long.MaxValue - 3 && !from.causation.value.startsWith("ordered-source-history-recovery:")) Consequence.unit
-      else F.invalid("source history recovery supports only the original selected-Step inspection")
+      else F.invalid("source history recovery requires its original Step or all-closed Release inspection")
     original <- GoalPhaseNativeHistory.prefixC(session.current, from.revision)
     _ <- if (original == from) Consequence.unit else F.invalid("source history recovery original source is not its exact history prefix")
     inspection <- GoalPhaseNativeCandidate.recoveryInspectionC(session, d, core, from, controller,
@@ -357,12 +363,17 @@ private[smworkflow] object GoalPhaseSourceHistoryRecovery {
     target = RecoveryTarget(from.identity.value, controller.plan.identity, controller.plan.revision,
       session.started.receipt.payload.value.base, controller.tipSnapshot,
       from.definition.workflowIdentity.value, from.definition.workflowRevision.value, session.participantIdentity,
-      controller.plan.steps(controller.cursor).identity, from.revision.value.toString, stopped.record.revision.value.toString,
+      if (release) "phase:" + controller.plan.phase else controller.step.identity,
+      from.revision.value.toString, stopped.record.revision.value.toString,
       stopped.reference.identity, stopped.reference.revision, stopped.record.revision.value.toString,
-      d.candidatePaths, controller.plan.steps(controller.cursor).ownedPaths,
+      d.candidatePaths, if (release) controller.plan.phaseOwnedPaths else controller.step.ownedPaths,
       (documentPolicy.toVector.flatMap(_.paths) ++ recordingPaths).distinct, rule.asJson, inspection.payload,
       stopped.payload, stopped.prefix.size, stopped.prefix)
     _ <- if (validTarget(target)) Consequence.unit else F.invalid("source history recovery crosses its saved source, Step, paths or provenance")
+    _ <- if (!release || (stopped.payload.invocation.nonEmpty && stopped.payload.historyPolicy.contains(target.historyPolicy) &&
+        stopped.prefix.forall(entry => entry.intent.invocation == stopped.payload.invocation &&
+          entry.intent.historyPolicy == stopped.payload.historyPolicy))) Consequence.unit
+      else F.invalid("Release source history requires its original invocation and complete rule for the entire prefix")
   } yield target
 
   private final case class Stopped(record: InstanceRecord, reference: WorkflowMechanicalTransition.Reference,

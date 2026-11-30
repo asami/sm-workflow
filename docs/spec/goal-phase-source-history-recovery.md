@@ -1,5 +1,33 @@
 # Source-history recovery through the ordinary Human Decision
 
+## SHR-RELEASE-01 — Reconcile a missing Release history result
+
+An accepted Release repair at all-closed `PhaseInspection` can continue when
+the original source-history invocation stopped after a contiguous successful
+prefix and left one unmatched intent. The retained inspection must precede any
+candidate staging or validation. Its history prefix and unmatched intent
+must carry the same exact Advance invocation and complete history rule.
+
+`describeGoalPhaseSourceHistoryNormalization` returns the exact target with
+`observation-required` and no Human choices. Supply the existing finite caller
+observation through the ordinary `advanceGoalPhase --sourceHistoryObservationResource`
+parameter. A live, unknown or mismatched invocation cannot select continuation.
+The runtime verifies the current workspace, original parent and unstaged index,
+selected scope and affected file before adopting that observation and again
+before reconciliation. A subsequent ordinary Advance observes the current
+comment and writes only the deterministic correction if required, using the
+original rule/date and an expected-text comparison. A conflict or unresolved
+writer stops the path. An already compliant comment produces a separate
+observation with zero writes.
+
+The original missing result stays unknown. The successful prefix and reconciled
+path are checked and excluded from new history writes. Only the genuinely
+unstarted suffix is processed before ordinary Release staging, validation and
+independent review. The prior Rule's current-Step failure-to-repair behavior
+does not change. E8 in `NativeGoalPhaseRepairInventoryCliSpec` verifies the
+same-Session Release path, no replay, and rejection of crossed observations and
+an index change.
+
 ## SHF-01 — Formal automatic failure continues ordinary Step repair
 
 A retained automatic reconciliation with `outcome = failed` is a separate

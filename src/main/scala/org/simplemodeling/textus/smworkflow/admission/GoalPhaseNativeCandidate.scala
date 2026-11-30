@@ -470,11 +470,12 @@ private[smworkflow] object GoalPhaseNativeCandidate {
     from: InstanceRecord, controller: O.State, documentPolicy: Option[GoalPhaseDocumentProgress.Policy],
     recordingPaths: Vector[String], completedCandidates: Vector[Payload],
     primaryRepair: Option[GoalPhasePrerequisitePrimaryRepair.Saved] = None): Consequence[Saved] = for {
-    _ <- if (controller.stage == O.Stage.InspectCandidate && controller.cursor < controller.plan.steps.size &&
+    _ <- if ((GoalPhaseSourceHistoryRecovery.releaseInspection(controller) && primaryRepair.isEmpty) ||
+        (controller.stage == O.Stage.InspectCandidate && controller.cursor < controller.plan.steps.size &&
         controller.plan.steps(controller.cursor).ownedPaths.forall(path =>
           if (primaryRepair.nonEmpty) d.candidatePaths.exists(B.covers(_, path)) else d.candidatePaths.contains(path)) &&
-        primaryRepair.forall(GoalPhasePrerequisitePrimaryRepair.reusableAt(_, controller))) Consequence.unit
-      else F.invalid("source history recovery requires the selected Step inspection and unchanged path policy")
+        primaryRepair.forall(GoalPhasePrerequisitePrimaryRepair.reusableAt(_, controller)))) Consequence.unit
+      else F.invalid("source history recovery requires its original inspection and unchanged path policy")
     _ <- documentPolicy.fold(Consequence.unit)(_.validateC(controller.plan, d.candidatePaths))
     _ <- GoalPhaseNativeFindingRecording.validatePathsC(recordingPaths, controller.plan, d.candidatePaths)
     adapter <- session.storage.bindMechanicalC(F.advanceOperation, codec)
@@ -492,6 +493,15 @@ private[smworkflow] object GoalPhaseNativeCandidate {
         inspection.payload.primaryPublicationRepair == primaryRepair.map(_.reuse)) Consequence.unit
       else F.invalid("source history recovery cannot cross any candidate or staging fact")
   } yield inspection
+
+  private[admission] def verifyReleaseHistoryWorkspaceC(session: F.Session, d: F.Declaration, core: ActionCall.Core,
+    from: InstanceRecord, controller: O.State, target: GoalPhaseSourceHistoryRecovery.RecoveryTarget): Consequence[Unit] = for {
+    adapter <- session.storage.bindMechanicalC(F.advanceOperation, codec)
+    store = new Store(adapter, session, from, controller, d, core, _ => Consequence.unit,
+      None, target.managementPaths, Vector.empty)
+    actual <- store.inspectC
+    _ <- store.verifyReleaseHistoryWorkspaceC(target, actual)
+  } yield ()
 
   def advanceC(session: F.Session, d: F.Declaration, core: ActionCall.Core,
     from: InstanceRecord, controller: O.State, acknowledgement: String => Consequence[Unit],
@@ -656,12 +666,12 @@ private[smworkflow] object GoalPhaseNativeCandidate {
         case None => Consequence.unit
       }
     actual <- store.inspectC
+    _ <- if (store.whole) store.sourceHistoryNormalization.fold(Consequence.unit)(selected =>
+      store.verifyReleaseHistoryWorkspaceC(selected.recovery, actual))
+      else Consequence.unit
     paths <- if (store.primaryRepair.nonEmpty) GoalPhasePrerequisitePrimaryRepair.repairSelectionC(store.d.candidatePaths,
       store.ownedPaths, actual.dirty, store.primaryRepair.get.fact.failure.excludedDirty)
-      else Consequence.success(if (store.whole && !store.controller.releaseRepairActive) store.managementPaths.filter(p =>
-      actual.dirty.exists(x => x.path == p || x.renamedFrom.contains(p)))
-    else store.d.candidatePaths.filter(p => store.ownedPaths.contains(p) &&
-      actual.dirty.exists(x => store.selectionCovers(p, x.path) || x.renamedFrom.exists(store.selectionCovers(p, _)))))
+      else Consequence.success(store.dirtySelection(actual))
     _ <- if (store.primaryRepair.nonEmpty) primaryRepairPreflightC(store.core, store.d.candidatePaths, paths)
       else if (!store.whole) _preflight_staging_c(store, paths)
       else Consequence.unit
@@ -1144,6 +1154,25 @@ private[smworkflow] object GoalPhaseNativeCandidate {
       if (whole) plan.phasePathsOwned(paths) else B.pathsOwned(paths, ownedPaths)
     def selectionCovers(owner: String, path: String): Boolean =
       if (whole && plan.phaseRepairInventory.contains(owner)) owner == path else _covers(owner, path)
+    def dirtySelection(actual: G.Observed): Vector[String] =
+      if (whole && !controller.releaseRepairActive) managementPaths.filter(p =>
+        actual.dirty.exists(x => x.path == p || x.renamedFrom.contains(p)))
+      else d.candidatePaths.filter(p => ownedPaths.contains(p) &&
+        actual.dirty.exists(x => selectionCovers(p, x.path) || x.renamedFrom.exists(selectionCovers(p, _))))
+    def verifyReleaseHistoryWorkspaceC(target: GoalPhaseSourceHistoryRecovery.RecoveryTarget,
+      actual: G.Observed): Consequence[Unit] = for {
+      _ <- if (GoalPhaseSourceHistoryRecovery.releaseInspection(controller) &&
+          target.controllerTip == base && target.candidatePaths == d.candidatePaths &&
+          target.step == scopeIdentity && target.ownedPaths == ownedPaths) Consequence.unit
+        else F.invalid("Release source history crosses its current inspection or ownership")
+      parent <- B.parentC(base, target.inspection.continuation)
+      index <- G.indexTreeC(core)
+      _ <- if (actual.head == parent.head && actual.tree == parent.tree && index == parent.tree &&
+          dirtySelection(actual) == target.inspection.selectedPaths &&
+          actual.dirty.exists(path => path.path == target.intent.path && path.renamedFrom.isEmpty &&
+            path.index != 'D' && path.worktree != 'D')) Consequence.unit
+        else F.invalid("Release source history crosses the original unstaged candidate or affected file")
+    } yield ()
     val scopedPhase = whole && (controller.releaseRepairActive || completedCandidates.exists(_.continuation.nonEmpty) ||
       controller.completed.exists(_.partialCompletion.nonEmpty))
     def reusePrefixC: Consequence[Vector[String]] = for {
@@ -1181,7 +1210,8 @@ private[smworkflow] object GoalPhaseNativeCandidate {
     }
     private def _recovery_prefix_c: Consequence[Vector[String]] = sourceHistoryRecovery match {
       case None => Consequence.success(Vector.empty)
-      case Some(target) if !whole && GoalPhaseSourceHistoryRecovery.validTarget(target) &&
+      case Some(target) if (!whole || (GoalPhaseSourceHistoryRecovery.releaseInspection(controller) &&
+          sourceHistoryNormalization.exists(_.recovery == target))) && GoalPhaseSourceHistoryRecovery.validTarget(target) &&
           target.sessionId == from.identity.value && target.definitionIdentity == from.definition.workflowIdentity.value &&
           target.definitionRevision == from.definition.workflowRevision.value && target.participant == session.participantIdentity &&
           target.planIdentity == plan.identity && target.step == scopeIdentity && target.controllerTip == base &&
@@ -1189,7 +1219,7 @@ private[smworkflow] object GoalPhaseNativeCandidate {
           target.ownedPaths == ownedPaths && target.managementPaths == managementPaths &&
           from.revision.value > target.frontierRevision.toLong =>
         GoalPhaseNativeSourceHistory.verifyCompletedPrefixC(core, target)
-      case _ => F.invalid("source history reuse crosses its admitted selected-Step continuation")
+      case _ => F.invalid("source history reuse crosses its admitted inspection continuation")
     }
     def phaseEvidenceC(descendant: Boolean = false): Consequence[Option[Vector[StepEvidence]]] =
       if (!whole || (!scopedPhase && !descendant)) Consequence.success(None)

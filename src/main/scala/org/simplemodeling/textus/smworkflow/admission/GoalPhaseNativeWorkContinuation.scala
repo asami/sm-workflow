@@ -1720,7 +1720,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             InstanceRevision(saved.direction.target.recovery.sourceRevision.toLong))
         } yield GoalPhaseSourceHistoryNormalization.Source(source, original, cursor.controller,
           saved.direction.target.recovery, resume = Some(saved), primaryRepair = _active_primary_repair(cursor))
-        case Paused(cursor, _, false) if cursor.controller.stage == O.Stage.InspectCandidate &&
+        case Paused(cursor, _, false) if (cursor.controller.stage == O.Stage.InspectCandidate ||
+            GoalPhaseSourceHistoryRecovery.releaseInspection(cursor.controller)) &&
             cursor.inspectionSource.nonEmpty && !X.sourceHistoryConsumed(cursor.sourceHistoryRecoveryConsumed,
               cursor.consumedhistorysubjects, ContextReference(cursor.inspectionSource.get.identity.value,
                 cursor.inspectionSource.get.revision.value.toString)) => for {
@@ -3241,13 +3242,17 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             releaseDependency = Some(retained)), soughtwork, soughthuman, soughtrecording, core, historyonly)
         } yield result
       } yield result
-      case O.Stage.InspectCandidate if cursor.sourceHistoryAutomatic.nonEmpty => for {
+      case O.Stage.InspectCandidate | O.Stage.PhaseInspection if cursor.sourceHistoryAutomatic.nonEmpty => for {
         observed <- T.retainedObservationC(source, core, cursor.sourceHistoryAutomatic.get)
           .flatMap(_.map(Consequence.success).getOrElse(F.invalid("Automatic source-history history has no retained reconciliation intent")))
         result <- if (observed.succeeded) _walk_c(source, cursor.copy(from = observed.record,
           sourceHistoryAutomatic = None, sourceHistoryContinuation = Some(observed.reconciliation.selection.target.recovery),
           sourceHistoryNormalizationContinuation = Some(observed.reconciliation.selection.target)),
           soughtwork, soughthuman, soughtrecording, core, historyonly)
+        else if (observed.failed && cursor.controller.stage == O.Stage.PhaseInspection)
+          _paused_c(source, cursor.copy(from = observed.record),
+            observed.reconciliation.diagnostic.getOrElse("Release source-history reconciliation failed.") +
+              " The original missing effect remains unknown. No automatic retry, staging or validation follows.")
         else if (observed.failed) for {
           state <- T.failedRepairStateC(cursor.sourceHistoryAutomatic.get, observed, cursor.controller)
           decision <- if (state.stage == O.Stage.Decision) T.retainedFailureDecisionC(source, core, observed)
@@ -3409,8 +3414,21 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             next <- recovery match {
               case Some(value) => _walk_c(source, cursor.copy(from = value.record, inspectionSource = None,
                 wholePhaseCandidateRecovery = Some(value.target)), soughtwork, soughthuman, soughtrecording, core, historyonly)
-              case None => _paused_c(source, cursor.copy(inspectionSource = Some(cursor.from)),
-                "Original whole-Phase inspection has a partial or UNKNOWN result; a separate independent Human whole-Phase recovery direction is required.")
+              case None if cursor.sourceHistoryNormalizationContinuation.nonEmpty =>
+                _paused_c(source, cursor.copy(inspectionSource = Some(cursor.from)),
+                  "Release candidate preparation stopped after reconciliation. The retained prefix and any unconfirmed effects are preserved without replay.")
+              case None if GoalPhaseSourceHistoryRecovery.releaseInspection(cursor.controller) => for {
+                automatic <- T.retainedC(source, d, core, cursor.from, cursor.controller,
+                  cursor.documentpolicy, N.managementPaths(cursor.findings), cursor.completedCandidates)
+                selected <- automatic match {
+                  case Some(saved) => _walk_c(source, cursor.copy(from = saved.record, inspectionSource = None,
+                    sourceHistoryRecoveryConsumed = true, consumedhistorysubjects = cursor.consumedhistorysubjects +
+                      ContextReference(saved.selection.target.recovery.sessionId, saved.selection.target.recovery.sourceRevision),
+                    sourceHistoryAutomatic = Some(saved)), soughtwork, soughthuman, soughtrecording, core, historyonly)
+                  case None => _source_history_human_c(source, cursor, soughtwork, soughthuman, soughtrecording, core, historyonly)
+                }
+              } yield selected
+              case None => _paused_c(source, cursor.copy(inspectionSource = Some(cursor.from)), _whole_phase_recovery_wait)
             }
           } yield next
           case None if cursor.candidateObservation.exists(_.stagePrelaunch.nonEmpty) =>
@@ -3706,6 +3724,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     private def _paused_c(source: F.Session, cursor: Cursor, reason: String): Consequence[Located] =
       Consequence.success(Paused(cursor.copy(from = source.current), reason))
 
+    private val _whole_phase_recovery_wait =
+      "Original whole-Phase inspection has a partial or UNKNOWN result; a separate independent Human whole-Phase recovery direction is required."
+
     /** Retain the unknown inspection/intent before recognizing its normal Human
       * branch. Eligibility failures preserve the original fail-closed stop.
       */
@@ -3713,8 +3734,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       soughtwork: Option[ContinuationIdentity], soughthuman: Option[ContinuationIdentity],
       soughtrecording: Option[ContinuationIdentity], core: ActionCall.Core, historyonly: Boolean): Consequence[Located] = {
       val stopped = cursor.copy(inspectionSource = Some(cursor.from))
-      def _pause_ = _paused_c(source, stopped,
-        "Candidate inspection has an actual partial or unknown result; no automatic replay.")
+      def _pause_ = _paused_c(source, stopped, if (cursor.controller.stage == O.Stage.PhaseInspection) _whole_phase_recovery_wait
+        else "Candidate inspection has an actual partial or unknown result; no automatic replay.")
       if (X.sourceHistoryConsumed(cursor.sourceHistoryRecoveryConsumed, cursor.consumedhistorysubjects,
           ContextReference(cursor.from.identity.value, cursor.from.revision.value.toString))) _pause_
       else {
@@ -3737,13 +3758,13 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           following <- GoalPhaseNativeHistory.nextC(source.current, frontier)
           retained = stopped.copy(from = frontier, sourceHistoryRecovery = Some(target))
           result <- following match {
-            case Some(entry) if entry.suspension.exists(boundary =>
+            case Some(entry) if cursor.controller.stage == O.Stage.InspectCandidate && entry.suspension.exists(boundary =>
                 boundary.continuationIdentity.value == frontier.identity.value + ":ordered-human:" + frontier.revision.value &&
                 boundary.completion.value == "goal-phase-ordered-human-completion-v1") =>
               _walk_c(source, retained, soughtwork, soughthuman, soughtrecording, core, historyonly)
             case None if target.intent.invocation.nonEmpty => Consequence.success[Located](Paused(retained,
               "Source-history UNKNOWN awaits its exact finite caller invocation observation; current text does not prove termination."))
-            case None if !historyonly && d.humanDecision.nonEmpty => for {
+            case None if cursor.controller.stage == O.Stage.InspectCandidate && !historyonly && d.humanDecision.nonEmpty => for {
               _ <- GoalPhaseSourceHistoryRecovery.currentTargetC(source, d, core, cursor.from, cursor.controller,
                 cursor.documentpolicy, N.managementPaths(cursor.findings), cursor.completedCandidates, _active_primary_repair(cursor))
               decision <- _human_source_c(source, retained)
@@ -4276,7 +4297,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         else if (cursor.sourceHistoryAutomatic.nonEmpty) for {
           selected <- cursor.sourceHistoryAutomatic.map(Consequence.success)
             .getOrElse(F.invalid("automatic source history selection is absent"))
-          observed <- T.reconcileC(source, d, core, selected, acknowledgement)
+          observed <- T.reconcileC(source, d, core, selected, cursor.controller, acknowledgement)
           result <- if (observed.succeeded) observed.reconciliation.outcome.map(Consequence.success)
             .getOrElse(F.invalid("successful automatic reconciliation has no outcome"))
             .flatMap(outcome => F.waitC(observed.record, "Automatic source-history reconciliation",

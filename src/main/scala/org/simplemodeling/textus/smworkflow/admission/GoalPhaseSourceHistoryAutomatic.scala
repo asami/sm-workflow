@@ -148,20 +148,24 @@ private[smworkflow] object GoalPhaseSourceHistoryAutomatic {
     target <- N.currentTargetC(source, core)
     _ <- N.requireQuestionC(source.session, core, target, source.human)
     _ <- matchObservationC(core.component.get.core.instanceId.canonicalKey, target, observation)
+    _ <- if (R.releaseInspection(source.controller))
+      GoalPhaseNativeCandidate.verifyReleaseHistoryWorkspaceC(source.session, d, core, source.original, source.controller, target.recovery)
+      else Consequence.unit
     selected = Selection(target, observation.invocation, observation)
     _ <- codec.decode(codec.encode(selected)).fold(F.invalid, _ => Consequence.unit)
-    _ <- if (domain.statemachine.GoalPhaseRunLifecycle.permits("InspectCandidate", "source-history-automatic-selected", "InspectCandidate"))
+    stage = source.controller.stage.toString
+    _ <- if (domain.statemachine.GoalPhaseRunLifecycle.permits(stage, "source-history-automatic-selected", stage))
       Consequence.unit else F.invalid("Automatic source-history selection is absent from CML")
     next <- source.human match {
       case Some(human) => for {
         adapter <- source.session.storage.bindDecisionSupersessionC(H.completionOperation, H.inputCodec, codec)
         result <- adapter.executeC(H.identity(human), source.session.current.revision, source.session.current,
-          F.history(source.session.current, "phase.InspectCandidate", cause(target)), TypedValue(codec.typeIdentity, selected))(using core.executionContext)
+          F.history(source.session.current, "phase." + stage, cause(target)), TypedValue(codec.typeIdentity, selected))(using core.executionContext)
       } yield result.current
       case None => for {
         adapter <- source.session.storage.bindMechanicalC(F.advanceOperation, codec)
         result <- adapter.executeC(WorkflowMechanicalTransition.Intent(d.configuration, reference(target), source.session.current,
-          source.session.current.revision, F.history(source.session.current, "phase.InspectCandidate", cause(target)),
+          source.session.current.revision, F.history(source.session.current, "phase." + stage, cause(target)),
           TypedValue(codec.typeIdentity, selected)), _pure)(using core.executionContext)
       } yield result.receipt.next
     }
@@ -334,7 +338,7 @@ private[smworkflow] object GoalPhaseSourceHistoryAutomatic {
     }
   } yield record
 
-  def reconcileC(session: F.Session, d: F.Declaration, core: ActionCall.Core, saved: Saved,
+  def reconcileC(session: F.Session, d: F.Declaration, core: ActionCall.Core, saved: Saved, controller: O.State,
     acknowledgement: String => Consequence[Unit]): Consequence[Observed] = for {
     retained <- retainedObservationC(session, core, saved)
     result <- retained match {
@@ -346,7 +350,11 @@ private[smworkflow] object GoalPhaseSourceHistoryAutomatic {
         initial = Reconciliation(saved.selection, None, None)
         intended <- _save_c(adapter, d, core, saved, saved.record, "intent", initial)
         _ <- acknowledgement("goal-source-history-automatic-prepared")
-        actual <- GoalPhaseNativeSourceHistory.verifyCompletedPrefixC(core, saved.selection.target.recovery)
+        recovery = saved.selection.target.recovery
+        workspace = if (R.releaseInspection(controller))
+          GoalPhaseNativeCandidate.verifyReleaseHistoryWorkspaceC(session, d, core, saved.record, controller, recovery)
+          else Consequence.unit
+        actual <- workspace.flatMap(_ => GoalPhaseNativeSourceHistory.verifyCompletedPrefixC(core, recovery))
           .map[Consequence[GoldenportSourceHistoryDriver.Normalization]](_ => N.normalizeC(core, saved.selection.target))
           .fold(error => Consequence.success(GoldenportSourceHistoryDriver.Normalization("failed", Some(error.toString.take(8192)))), identity)
         _ <- acknowledgement("goal-source-history-automatic-executed")
@@ -358,9 +366,11 @@ private[smworkflow] object GoalPhaseSourceHistoryAutomatic {
   } yield result
   private def _save_c(adapter: WorkflowManagedMechanicalTransition[Reconciliation], d: F.Declaration, core: ActionCall.Core,
     saved: Saved, from: InstanceRecord, kind: String, payload: Reconciliation): Consequence[InstanceRecord] =
-    adapter.executeC(WorkflowMechanicalTransition.Intent(d.configuration, _reconciliation_reference(saved, kind), from,
-      from.revision, F.history(from, "phase.InspectCandidate", _reconciliation_cause(kind)),
-      TypedValue(reconciliationCodec.typeIdentity, payload)), _pure)(using core.executionContext).map(_.receipt.next)
+    from.currentProgression.filter(p => Set("phase.InspectCandidate", "phase.PhaseInspection")(p.value))
+      .map(stage => adapter.executeC(WorkflowMechanicalTransition.Intent(d.configuration,
+        _reconciliation_reference(saved, kind), from, from.revision, F.history(from, stage.value, _reconciliation_cause(kind)),
+        TypedValue(reconciliationCodec.typeIdentity, payload)), _pure)(using core.executionContext).map(_.receipt.next))
+      .getOrElse(F.invalid("Automatic reconciliation has no owning inspection stage"))
 
   def currentObservationC(core: ActionCall.Core, target: N.Target): Consequence[String] = for {
     rule <- WorkflowSourceHistoryRule.decodeC(target.recovery.historyPolicy)

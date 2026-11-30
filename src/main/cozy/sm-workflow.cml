@@ -4555,6 +4555,11 @@ on = last-step-closed
 ##### TRANSITION
 
 to = PhaseInspection
+on = source-history-automatic-selected
+
+##### TRANSITION
+
+to = PhaseInspection
 on = repair-policy-adopted
 
 ##### TRANSITION
@@ -8620,7 +8625,7 @@ GoalPhaseSourceHistoryRecoveryDescriptionResult
 
 ##### DESCRIPTION
 
-Read managed native storage only. Describe the exact original selected-Step unresolved source-history intent after its contiguous successful prefix, or its exact unanswered source-history Human question. Bind the complete legacy RecoveryTarget, current native frontier/cause, optional question identity/pending revision and policy sm-workflow.source-history-normalization.v1. Return AdoptSameAuthorityNormalization and Defer. Refuse other effects, completed/deferred/cancelled questions, crossed authority and changed full rule. No File/Git/SBT or mutation follows description.
+Describe the original unresolved source-history intent after its contiguous successful prefix. For a selected Step, the description also applies to its exact unanswered source-history Human question and returns AdoptSameAuthorityNormalization and Defer. For an all-closed Release in PhaseInspection, it returns observation-required and the ordinary Advance route for the original terminal invocation, with no Human choices. Bind the complete recovery target, current frontier, ownership and unchanged full history rule. The description may read the affected Release file. It performs no writes, staging or validation.
 
 ##### TYPE
 

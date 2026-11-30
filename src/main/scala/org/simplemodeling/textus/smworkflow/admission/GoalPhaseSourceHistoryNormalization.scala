@@ -146,9 +146,11 @@ private[smworkflow] object GoalPhaseSourceHistoryNormalization {
 
   def currentTargetC(source: Source, core: ActionCall.Core): Consequence[Target] = for {
     _ <- if (source != null && R.validTarget(source.recovery) && source.human != null &&
-        source.resume != null && source.controller.stage == O.Stage.InspectCandidate && source.session.current.lifecycle == Lifecycle.Active &&
+        source.resume != null && (source.controller.stage == O.Stage.InspectCandidate ||
+          (R.releaseInspection(source.controller) && source.human.isEmpty && source.resume.isEmpty)) &&
+        source.session.current.lifecycle == Lifecycle.Active &&
         source.original.revision.value.toString == source.recovery.sourceRevision) Consequence.unit
-      else F.invalid("Normalization requires its original selected-Step source")
+      else F.invalid("Normalization requires its original Step or all-closed Release source")
     current = source.session.current
     resumed <- source.resume match {
       case Some(saved) => for {
@@ -236,7 +238,12 @@ private[smworkflow] object GoalPhaseSourceHistoryNormalization {
     target <- currentTargetC(source, core)
     _ <- requireQuestionC(source.session, core, target, source.human)
     observed <- GoalPhaseSourceHistoryAutomatic.currentObservationC(core, target)
-  } yield V.GoalPhaseSourceHistoryNormalizationDescriptionResult(target.recovery.sessionId, "adoption-required",
+  } yield if (R.releaseInspection(source.controller))
+    V.GoalPhaseSourceHistoryNormalizationDescriptionResult(target.recovery.sessionId, "observation-required",
+      "Supply the exact original Advance invocation's terminal observation through sourceHistoryObservationResource. " +
+        "Existing Release authority covers only reconciliation of the affected comment. " + observed,
+      core.component.get.core.instanceId.canonicalKey, targetRecord(target), Vector.empty, "advanceGoalPhase")
+  else V.GoalPhaseSourceHistoryNormalizationDescriptionResult(target.recovery.sessionId, "adoption-required",
     message + " " + observed + (if (target.recovery.intent.invocation.isEmpty)
       " Legacy UNKNOWN has no retained invocation association; automatic prior-termination proof is unavailable and no association is inferred."
       else " The affected intent retains its exact Advance invocation; ordinary Advance accepts a finite caller terminal observation through sourceHistoryObservationResource.") +
@@ -246,6 +253,8 @@ private[smworkflow] object GoalPhaseSourceHistoryNormalization {
     core.component.get.core.instanceId.canonicalKey, targetRecord(target), choices, adoptionOperation)
   def adoptC(source: Source, d: F.Declaration, core: ActionCall.Core,
     input: V.GoalPhaseSourceHistoryNormalizationAdoptionInput): Consequence[V.GoalPhaseSourceHistoryNormalizationAdoptionResult] = for {
+    _ <- if (source.controller.stage == O.Stage.InspectCandidate) Consequence.unit
+      else F.invalid("Release normalization requires the ordinary Advance terminal observation")
     supplied <- targetC(input.target)
     actual <- currentTargetC(source, core)
     _ <- requireQuestionC(source.session, core, actual, source.human)
