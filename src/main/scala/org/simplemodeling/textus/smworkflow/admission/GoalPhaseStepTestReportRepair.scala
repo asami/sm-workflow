@@ -28,6 +28,7 @@ import GoalPhaseDependencySourceRevision as D
 private[smworkflow] object GoalPhaseStepTestReportRepair {
   val schema = "sm-workflow.step-test-report-repair.v1"
   val causation = "ordered-step-test-report-repair:admitted"
+  val budgetCausation = "ordered-step-test-report-repair:budget"
   val correctionContract = "sm-workflow.metadata-selected-single-sbt-run.v1"
   private val _namespace = ":ordered-step-test-report-repair:"
 
@@ -41,6 +42,9 @@ private[smworkflow] object GoalPhaseStepTestReportRepair {
     val from: InstanceRecord, val controller: O.State,
     val candidate: GoalPhaseNativeCandidate.Saved, val validation: V.Saved,
     val directive: O.RepairDirective, val nativeSource: Json) {
+    def exhausted: Boolean = controller.repairs == controller.effectiveRepairLimit
+    def causationValue: String = if (exhausted) budgetCausation else causation
+    def targetStage: String = if (exhausted) "Decision" else "Repair"
     def reference: WorkflowMechanicalTransition.Reference =
       WorkflowMechanicalTransition.Reference(from.identity.value + _namespace + from.revision.value, "1")
   }
@@ -65,7 +69,7 @@ private[smworkflow] object GoalPhaseStepTestReportRepair {
         controller.repositoryReceipt.nonEmpty || controller.cursor >= controller.plan.steps.size ||
         controller.completed.map(_.step) != controller.plan.steps.take(controller.cursor).map(_.identity) ||
         !controller.completed.forall(O.validStepAcceptance) || controller.generation == Long.MaxValue ||
-        controller.repairs >= controller.effectiveRepairLimit)
+        controller.effectiveRepairLimit <= 0 || controller.repairs > controller.effectiveRepairLimit)
       Consequence.success(Option.empty[Source])
     else if (!validation.exists(v => reportRepairFailureValid(v.payload))) Consequence.success(Option.empty[Source])
     else for {
@@ -98,7 +102,7 @@ private[smworkflow] object GoalPhaseStepTestReportRepair {
         controller.decision.contains("Selected native checks failed: " + _checks_reference(actualvalidation)),
         "Decision changes its original candidate, Step or failed receipt identity")
       _ <- _dependency_source_c(from, controller, actualcandidate.payload, actualvalidation.payload, requiredchecks, dependencyChain)
-      _ <- _coverage_c(controller.plan.steps(controller.cursor), requiredchecks, actualvalidation.payload)
+      _ <- _coverage_c(controller.stepValidationChecks, requiredchecks, actualvalidation.payload)
       directive = _directive(actualvalidation.payload)
       _ <- controller.continueStepTestReportRepairC(_checks_reference(actualvalidation), directive)
       encoded <- WorkflowInstanceRecordJsonV1.encodeC(from)
@@ -172,14 +176,17 @@ private[smworkflow] object GoalPhaseStepTestReportRepair {
     state <- source.controller.continueStepTestReportRepairC(value.validationReference.identity, value.directive)
   } yield state
 
-  private[admission] def successorC(from: InstanceRecord, saved: InstanceRecord): Consequence[Unit] = for {
+  private[admission] def successorC(from: InstanceRecord, saved: InstanceRecord,
+    exhausted: Boolean = false): Consequence[Unit] = for {
     _ <- _check(from != null && saved != null && from.lifecycle == Lifecycle.Active && from.suspension.isEmpty &&
       from.currentProgression.contains(ProgressionReference("phase.Decision")), "admission has no actual Decision predecessor")
     _ <- from.validateC
     _ <- saved.validateC
-    _ <- _relation_c
-    expected <- from.appendC(from.revision, F.history(from, "phase.Repair", causation))
-    _ <- _check(expected == saved, "admission is not the canonical adjacent full Decision-to-Repair successor")
+    stage = if (exhausted) "Decision" else "Repair"
+    _ <- _relation_c(exhausted, stage)
+    expected <- from.appendC(from.revision, F.history(from, "phase." + stage,
+      if (exhausted) budgetCausation else causation))
+    _ <- _check(expected == saved, "admission is not the canonical adjacent Step report repair successor")
   } yield ()
 
   private[admission] def retainedC(session: F.Session, core: ActionCall.Core, source: Source): Consequence[Option[Saved]] = for {
@@ -197,7 +204,7 @@ private[smworkflow] object GoalPhaseStepTestReportRepair {
         prefix <- GoalPhaseNativeHistory.prefixC(session.current, value.receipt.next.revision)
         _ <- _check(sourceprefix == source.from && prefix == value.receipt.next,
           "retained admission changes its actual full native source or result prefix")
-        _ <- successorC(source.from, prefix)
+        _ <- successorC(source.from, prefix, source.exhausted)
         state <- admittedStateC(source, value.receipt.payload.value)
       } yield Some(Saved(prefix, value.receipt.payload.value, state))
     }
@@ -213,12 +220,12 @@ private[smworkflow] object GoalPhaseStepTestReportRepair {
       case None => for {
         value <- Consequence.success(payload(source))
         state <- admittedStateC(source, value)
-        _ <- _relation_c
+        _ <- _relation_c(source.exhausted, source.targetStage)
         actual <- adapter.executeC(WorkflowMechanicalTransition.Intent(d.configuration, source.reference,
-          source.from, source.from.revision, F.history(source.from, "phase.Repair", causation),
+          source.from, source.from.revision, F.history(source.from, "phase." + source.targetStage, source.causationValue),
           TypedValue(codec.typeIdentity, value)),
           ConsequenceT.pure[[X] =>> org.goldenport.cncf.Program[UnitOfWorkOp, X], Unit](()))(using core.executionContext)
-        _ <- successorC(source.from, actual.receipt.next)
+        _ <- successorC(source.from, actual.receipt.next, source.exhausted)
         _ <- _check(actual.receipt.payload.value == value, "fresh admission changes its exact generated payload")
       } yield Saved(actual.receipt.next, value, state)
     }
@@ -344,11 +351,18 @@ private[smworkflow] object GoalPhaseStepTestReportRepair {
     _ <- _check(resolved == validation.sourceConsumption, "source report changes its retained canonical routing")
   } yield ()
 
-  private def _coverage_c(step: O.Step, required: Vector[V.Check], value: V.Payload): Consequence[Unit] = for {
-    _ <- _check(GoalPhaseNativeMetadata.declaredIdentities(value.selected.filter(_.dependency.isEmpty)) == step.checks &&
-      required.map(_.identity) == step.checks && required.forall(_.dependency.isEmpty),
+  private def _coverage_c(stepChecks: Vector[String], required: Vector[V.Check], value: V.Payload): Consequence[Unit] = for {
+    _ <- _check(required.map(_.identity) == stepChecks && required.forall(_.dependency.isEmpty),
       "validation does not cover the unchanged selected Step check metadata")
-    combined <- GoalPhaseNativeDependencyValidation.checksC(required, value.dependency, value.dependencySource)
+    combined <- value.qualification match {
+      case None => GoalPhaseNativeDependencyValidation.checksC(required, value.dependency, value.dependencySource)
+      case Some(selection) => for {
+        _ <- _check(GoalPhaseQualification.payloadValid(value) && selection.target.required == required,
+          "validation crosses its retained Step qualification")
+        ordered = GoalPhaseQualification.orderedChecks(selection.target)
+        prefix = ordered.takeWhile(_.metadata.isEmpty)
+      } yield if (value.selected == prefix) prefix else ordered
+    }
     _ <- GoalPhaseNativeMetadata.validateRetainedC(combined, value.selected, value.metadata)
   } yield ()
 
@@ -386,8 +400,10 @@ private[smworkflow] object GoalPhaseStepTestReportRepair {
         "within the same adopted Step scope. Submit fresh semantic work before new candidate checks and applicable independent review. " +
         "The old exit zero does not verify selected tests. Runtime contract: " + correctionContract))
   }
-  private def _relation_c: Consequence[Unit] = _check(domain.statemachine.GoalPhaseRunLifecycle.permits(
-    "Decision", "step-test-report-repair-admitted", "Repair"), "Step test report repair edge is absent from CML")
+  private def _relation_c(exhausted: Boolean, stage: String): Consequence[Unit] =
+    _check(domain.statemachine.GoalPhaseRunLifecycle.permits("Decision",
+      if (exhausted) "step-test-report-repair-budget" else "step-test-report-repair-admitted", stage),
+      "Step test report repair edge is absent from CML")
   private def _payload_valid(value: Payload): Boolean = value != null && _revision(value.sourceRevision) &&
     value.plan != null && _text(value.plan.identity) && _text(value.plan.revision) &&
     _revision(value.candidateSourceRevision) && _context(value.candidateReference) &&
@@ -396,7 +412,7 @@ private[smworkflow] object GoalPhaseStepTestReportRepair {
     BigInt(value.candidateSourceRevision) < BigInt(value.validationSourceRevision) &&
     BigInt(value.validationSourceRevision) < BigInt(value.sourceRevision) && value.policy == R.version &&
     value.selectedLimit >= 1 && value.selectedLimit <= 64 && value.effectiveLimit == math.min(value.selectedLimit, R.ceiling) &&
-    value.generation > 0 && value.generation < Long.MaxValue && value.automaticCount >= 0 && value.automaticCount < value.effectiveLimit && value.ordinaryCount >= 0 &&
+    value.generation > 0 && value.generation < Long.MaxValue && value.automaticCount >= 0 && value.automaticCount <= value.effectiveLimit && value.ordinaryCount >= 0 &&
     value.ordinaryCount < Int.MaxValue && _text(value.step) && value.correctionContract == correctionContract &&
     value.nativeSource != null && value.nativeSource.isObject && value.originalCandidate != null &&
     GoalPhaseNativeCandidate.codec.decode(value.originalCandidate).isRight && value.originalValidation != null &&

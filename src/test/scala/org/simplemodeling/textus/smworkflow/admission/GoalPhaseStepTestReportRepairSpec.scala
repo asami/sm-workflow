@@ -41,15 +41,18 @@ private[admission] object GoalPhaseStepTestReportRepairFixture {
   }
   final case class Fixture(from: InstanceRecord, controller: O.State,
     candidate: GoalPhaseNativeCandidate.Saved, validation: V.Saved) {
-    def selectC = A.selectC(from, controller, Some(candidate), Some(validation), checks)
+    def selectC = A.selectC(from, controller, Some(candidate), Some(validation),
+      validation.payload.qualification.fold(checks)(_.target.required))
   }
   def fixture(repairs: Int = 3, limit: Int = 10, policy: Option[String] = Some(GoalPhaseRuntimeRepairControl.version),
-    reason: String = "InvalidReport"): Fixture = {
-    var state = take(O.startC(plan.copy(repairLimit = limit), base, policy))
+    reason: String = "InvalidReport", supplemental: Boolean = false): Fixture = {
+    val required = if (supplemental) checks.take(1) else checks
+    val declared = plan.copy(repairLimit = limit, steps = plan.steps.map(_.copy(checks = required.map(_.identity))))
+    var state = take(O.startC(declared, base, policy))
     state = take(state.acceptC(O.SemanticCompleted(key(state), "Fixture initial implementation")))
     (0 until repairs).foreach { n =>
       state = take(state.acceptC(O.CandidateObserved(snapshot)))
-      state = take(state.acceptC(O.RepairableChecksObserved(snapshot, checks.map(_.identity), "prior-failure-" + n,
+      state = take(state.acceptC(O.RepairableChecksObserved(snapshot, required.map(_.identity), "prior-failure-" + n,
         O.RepairDirective("Fixture ordinary correction", Vector("Retained fixture defect")), comparableFindings = false)))
       state = take(state.acceptC(O.SemanticCompleted(key(state), "Fixture correction completed")))
     }
@@ -62,9 +65,16 @@ private[admission] object GoalPhaseStepTestReportRepairFixture {
     val candidate = GoalPhaseNativeCandidate.Saved(candidateRecord, GoalPhaseNativeCandidate.Payload(
       inspection.revision.value.toString, "T4", Vector("src/Behavior.scala"), Vector("src/Behavior.scala"),
       Some(snapshot), Vector("src/Behavior.scala"), Some("Fixture original full diff")))
-    val record = append(candidateRecord, "Decision", "ordered-validation:validation")
-    val value = V.Payload(candidateRecord.revision.value.toString, "T4", snapshot, checks,
-      checks.zipWithIndex.map((check, index) => receipt(check, index == checks.size - 1, reason)), Some("failed"))
+    val selection = Option.when(supplemental)(GoalPhaseQualification.Selection(GoalPhaseQualification.Target(
+      initial.identity.value, initial.definition.workflowIdentity.value, initial.definition.workflowRevision.value, "fixture-participant",
+      candidateRecord.revision.value, declared.identity, declared.revision, "T4", state.generation, snapshot,
+      candidateRecord.revision.value, "fixture-policy", "1", """{"fixture":"program"}""", required, checks.drop(1))))
+    val validationStart = selection.fold(candidateRecord)(_ =>
+      append(candidateRecord, "Validation", GoalPhaseQualification.cause(candidateRecord)))
+    val record = append(validationStart, "Decision", "ordered-validation:validation")
+    val value = V.Payload(validationStart.revision.value.toString, "T4", snapshot, checks,
+      checks.zipWithIndex.map((check, index) => receipt(check, index == checks.size - 1, reason)), Some("failed"),
+      qualification = selection)
     val reference = record.identity.value + ":ordered-validation:" + value.sourceRevision + ":validation"
     Fixture(record, take(V.observedStateC(state, value, reference)), candidate, V.Saved(record, value))
   }
@@ -304,24 +314,54 @@ final class GoalPhaseStepTestReportRepairSpec extends AnyWordSpec with Matchers 
       }
     }
 
-    "refuse crossed native history scope metadata and exhausted or absent runtime policy" in {
+    "refuse crossed native history scope metadata or absent positive runtime policy" in {
       Given("an exact source and counterexamples changing its candidate native history or required check order")
       val f = fixture()
       val crossed = f.copy(candidate = f.candidate.copy(payload = f.candidate.payload.copy(candidate = Some(base))))
       val foreign = f.copy(validation = f.validation.copy(record = f.from.copy(identity = InstanceIdentity("foreign"))))
       val later = f.copy(from = append(f.from, "Decision", "unrelated-later-entry"))
       val withoutpolicy = fixture(repairs = 0, policy = None)
-      val exhausted = fixture(repairs = 3, limit = 3)
-      When("selection examines those contradictory sources or absent and exhausted runtime policy")
+      val disabled = fixture(repairs = 0, limit = 0)
+      When("selection examines contradictory sources or an absent or disabled runtime policy")
       val crossedselections = Vector(crossed, foreign, later).map(_.selectC)
       val reordered = A.selectC(f.from, f.controller, Some(f.candidate), Some(f.validation), checks.reverse)
       val absentselection = take(withoutpolicy.selectC)
-      val exhaustedselection = take(exhausted.selectC)
+      val disabledselection = take(disabled.selectC)
       Then("crossed sources fail and ordinary policy ineligibility selects no admission")
       crossedselections.foreach(_.isSuccess shouldBe false)
       reordered.isSuccess shouldBe false
       absentselection shouldBe None
-      exhaustedselection shouldBe None
+      disabledselection shouldBe None
+    }
+
+    "retain the exact failed supplemental TestOnly and open a question without reserving a batch" in {
+      Given("an exhausted positive window and an actual selected supplemental SuiteMismatch")
+      val f = fixture(repairs = 3, limit = 3, reason = "SuiteMismatch", supplemental = true)
+      val selected = take(f.selectC).get
+      val payload = A.payload(selected)
+      When("the exhausted report is admitted as a pending decision")
+      selected.exhausted shouldBe true
+      val saved = append(f.from, "Decision", A.budgetCausation)
+      A.successorC(f.from, saved, exhausted = true).isSuccess shouldBe true
+      A.successorC(f.from, saved).isSuccess shouldBe false
+      A.codec.decode(A.codec.encode(payload)) shouldBe Right(payload)
+      val decision = take(A.admittedStateC(selected, payload))
+      Then("only a real continuation can renew the window for the retained repair")
+      decision.stage shouldBe O.Stage.Decision
+      decision.plan shouldBe f.controller.plan
+      decision.candidate shouldBe f.controller.candidate
+      decision.repairs shouldBe 3
+      decision.ordinaryRepairs shouldBe 3
+      decision.generation shouldBe f.controller.generation
+      decision.pendingRepair shouldBe Some(selected.directive)
+      decision.acceptC(O.DecisionResumptionAdmitted("wrong-choice")).isSuccess shouldBe false
+      val continued = take(decision.acceptC(O.RepairContinuationAdmitted("fixture-human")))
+      continued.stage shouldBe O.Stage.Repair
+      continued.repairs shouldBe 1
+      continued.ordinaryRepairs shouldBe 1
+      continued.repairDirective shouldBe Some(selected.directive)
+      val changed = checks.take(1).map(_.copy(ordinal = 3))
+      A.selectC(f.from, f.controller, Some(f.candidate), Some(f.validation), changed).isSuccess shouldBe false
     }
 
     "bind closed receipt fields and distinguish this provenance from ordinary failed checks" in {

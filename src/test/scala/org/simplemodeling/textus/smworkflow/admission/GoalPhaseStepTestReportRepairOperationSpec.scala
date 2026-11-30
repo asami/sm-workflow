@@ -9,16 +9,19 @@ import org.goldenport.cncf.processexecution.SbtOperation
 import org.goldenport.cncf.unitofwork.UnitOfWorkOp
 import org.goldenport.cncf.workflow.*
 import org.goldenport.cncf.workflow.WorkflowInstancePersistence.*
-import org.goldenport.cncf.workflow.WorkflowProtocolV1.TypedValue
+import org.goldenport.cncf.workflow.WorkflowProtocolV1.*
+import org.goldenport.protocol.Property
 import org.scalatest.wordspec.AnyWordSpec
 import org.scalatest.GivenWhenThen
 import org.simplemodeling.textus.smworkflow.SmWorkflowComponent
+import org.simplemodeling.textus.smworkflow.preparation.NativeHumanDecisionPreparation
 import org.simplemodeling.textus.smworkflow.runtime.RepositoryGitRuntimePrograms as Programs
 import org.simplemodeling.textus.smworkflow.value as V
 import GoalPhaseStepTestReportRepair as A
 import GoalPhaseOrderedProgression as O
 import GoalPhaseNativeValidation as N
 import GoalPhaseNativeRun as F
+import GoalPhaseOrderedHumanDecision as H
 import SplitPhaseExplicitPartitionFixture.take
 
 /** Real isolated managed host/SQLite and native typed process capture. The
@@ -33,7 +36,7 @@ final class GoalPhaseStepTestReportRepairOperationSpec extends AnyWordSpec with 
   private val _classes = Vector("fixture.OneSpec", "fixture.TwoSpec")
   override protected def _recovery_plan = O.Plan("step-report-operation", "2", "phase-2", "sm-workflow",
     Vector(O.Step("step-1", "Correct only the fixture report", Vector("value.txt"), Vector.empty, Vector("focused"))),
-    Vector("phase-test"), repairLimit = 2)
+    Vector("phase-test"), repairLimit = 1)
   override protected def recoveryHost(root: Path): ThreeWorkflowRuntimeParameters.Definition = {
     val original = super.recoveryHost(root)
     original.copy(goal = original.goal.copy(stepValidation = N.Policy("step-report", 1,
@@ -73,6 +76,28 @@ final class GoalPhaseStepTestReportRepairOperationSpec extends AnyWordSpec with 
   }
   private def _native(record: InstanceRecord): Json = io.circe.parser.parse(take(WorkflowInstanceRecordJsonV1.encodeC(record))).toOption.get
   private def _processes(root: Path): Int = Files.readString(root.resolve("report-processes.txt")).linesIterator.size
+
+  private def _answer(e: RecoveryEpisode, question: V.GoalPhaseAdvanceResult): Unit = {
+    var saved = Option.empty[WorkflowInteraction[H.Input, Nothing]]
+    e.prepare(call => call.goalQuestionC(InstanceIdentity(question.sessionId)).map(value => { saved = Some(value); () }))
+    val actual = saved.get
+    val order = actual.current.asInstanceOf[WorkflowContinuation.Decision[H.Input]].request
+    val reference = ContextReference("fixture-report-budget-human", order.expectedRevision.value)
+    val answer = H.Answer("ContinueRepairs", "Open the existing fixture repair window")
+    val result = ContinuationResult(actual.handle, order.runId, order.continuationId, order.expectedRevision,
+      order.context.snapshot, TypedValue(H.answerCodec.typeIdentity, answer), reference,
+      Vector.empty, ExecutionEvidence(Vector(reference), Some("fixture-human")))
+    e.prepare(call => for {
+      proof <- NativeHumanDecisionPreparation.goalC(question.human.get.humanDecisionContext.get,
+        V.GoalPhaseOrderedDecisionAnswer(answer.choice, answer.rationale),
+        V.WorkflowArtifactReference(reference.identity, reference.revision),
+        V.WorkflowExecutionEvidence(Vector.empty, Some("fixture-human"), None, None),
+        "participant", "normal-development-host", call.executionContext.clock.instant().minusSeconds(1))
+      _ <- call.createC("host_evidence", proof.recordIdentity, proof.record)
+    } yield ())
+    e.invoke[V.GoalPhaseOrderedDecisionSubmissionResult](question.submitOperation.get,
+      take(NativeWorkflowOperationInputFixture.submissionC(result))).accepted shouldBe true
+  }
   private def _required_c[A](value: Option[A], fact: String): Consequence[A] = value match {
     case Some(actual) => Consequence.success(actual)
     case None => Consequence.stateConflict("Report-restoration fixture is missing " + fact)
@@ -134,6 +159,69 @@ final class GoalPhaseStepTestReportRepairOperationSpec extends AnyWordSpec with 
   }
 
   "Ordinary managed Step report restoration" should {
+    "issue the retained budget question once and resume the same Step without replaying its failed report" in {
+      Given("a positive one-batch window and an exited-zero report that cannot verify the selected tests")
+      val root = freshRecoveryRoot("step-report")
+      var identity = ""
+      var failed = Option.empty[InstanceRecord]
+      var checks = 0
+      val stopAfterSecondReport: String => Consequence[Unit] = point => {
+        if (point == "goal-checks-admitted") checks += 1
+        if (point == "goal-checks-admitted" && checks == 2)
+          Consequence.stateConflict("Fixture stops after the exhausted report was recorded")
+        else Consequence.unit
+      }
+      withRecoveryEpisode(root, initialize = true, acknowledgement = Some(stopAfterSecondReport)) { e =>
+        identity = e.start().sessionId
+        e.submitImplementation(e.advance(identity)).accepted shouldBe true
+        val repair = e.advance(identity)
+        repair.work.get.kind shouldBe "RepairStep"
+        Files.writeString(root.resolve("repository/value.txt"), "fixture still has an invalid report\n")
+        val entries = repair.work.get.issues.toVector.flatMap(_.issues).map(issue =>
+          V.GoalPhaseIssueDisposition(issue.identity, "UNRESOLVED", "The report problem persists in the fixture", None))
+        val result = V.GoalPhaseWorkResult("completed", "Fixture repair submitted", Vector.empty, None, None,
+          Option.when(entries.nonEmpty)(V.GoalPhaseIssueReport(entries, Vector.empty)), None, None, None, None, None,
+          dependencyValidation = None, diagnosticRepair = None)
+        e.invoke[V.GoalPhaseWorkSubmissionResult](repair.submitOperation.get, List(
+          Property("sessionId", repair.submitSessionId.get, None), Property("result", result.toRecord(), None),
+          Property("resultReference", V.WorkflowArtifactReference("fixture-report-first-repair", "1").toRecord(), None)))
+          .accepted shouldBe true
+        e.call("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(identity)).isSuccess shouldBe false
+        failed = Some(e.current(identity))
+        failed.get.currentProgression shouldBe Some(ProgressionReference("phase.Decision"))
+        _processes(root) shouldBe 2
+      }
+      withRecoveryEpisode(root) { e =>
+        When("ordinary Advance reads the already saved exhausted Decision")
+        val question = e.advance(identity)
+        withClue(question.message) { question.kind shouldBe "Human" }
+        question.human.get.choices shouldBe Vector("ContinueRepairs", "Defer", "Cancel")
+        question.repairProgress.get.automaticCount shouldBe 1
+        question.repairProgress.get.ordinaryCount shouldBe 1
+        val pending = e.current(identity)
+        pending.history.count(_.causation.value == A.budgetCausation) shouldBe 1
+        e.advance(identity) shouldBe question
+        _native(e.current(identity)) shouldBe _native(pending)
+        Then("actual fixture Human submission admits one ordinary same-Step repair and no additional process")
+        _answer(e, question)
+        val repair = e.advance(identity)
+        repair.work.get.kind shouldBe "RepairStep"
+        repair.work.get.stepIdentity shouldBe Some("step-1")
+        repair.work.get.checkFailure.get.validation.checks.last.sbt.get.reason shouldBe Some("InvalidReport")
+        repair.work.get.checkFailure.get.stepTestReportRepair should not be empty
+        repair.repairProgress.get.automaticCount shouldBe 1
+        repair.repairProgress.get.ordinaryCount shouldBe 1
+        _processes(root) shouldBe 2
+        val current = e.current(identity)
+        _native(take(GoalPhaseNativeHistory.prefixC(current, failed.get.revision))) shouldBe _native(failed.get)
+        current.history.count(_.causation.value == A.causation) shouldBe 1
+        current.history.count(_.causation.value == A.budgetCausation) shouldBe 1
+        e.advance(identity) shouldBe repair
+        _native(e.current(identity)) shouldBe _native(current)
+        _processes(root) shouldBe 2
+      }
+    }
+
     "leave failed preparation unchanged, reopen the retained Decision and issue one counted repair without replaying the process" in {
       Given("an actual isolated managed Session with an explicitly invalid fixture report and no successful test claim")
       val root = freshRecoveryRoot("step-report")

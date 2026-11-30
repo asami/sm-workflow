@@ -55,7 +55,14 @@ identities/types, receipts, exit facts and diagnostics. The existing
 `RepairableChecksObserved` exhaustion also retains its directive at `Decision`.
 Independent review exhaustion retains that actual review evidence and directive.
 
-Historical `failed` outcomes remain noncontinuable Decisions. A new outcome
+The native Step TestOnly report-repair owner may append a pending decision for
+an exhausted positive window when the exact retained zero-exit process has a
+complete `InvalidReport` or `SuiteMismatch` receipt. The same qualification
+applies to a TestOnly selected through a retained supplemental qualification.
+The failed report, successful prefix, and original check selection remain
+recorded. Opening the question reserves no batch.
+
+Other historical `failed` outcomes remain noncontinuable Decisions. A new outcome
 string alone cannot upgrade them. Ordinary `NativeFailure`, indeterminate,
 malformed, missing or contradictory check facts, Phase-wide check/review,
 zero allowance, document conflicts, generation overflow and unrelated Human

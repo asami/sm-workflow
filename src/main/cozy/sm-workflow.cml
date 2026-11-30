@@ -4912,6 +4912,11 @@ on = step-test-report-repair-admitted
 
 ##### TRANSITION
 
+to = Decision
+on = step-test-report-repair-budget
+
+##### TRANSITION
+
 to = Validation
 on = step-admission-report-reassessed
 

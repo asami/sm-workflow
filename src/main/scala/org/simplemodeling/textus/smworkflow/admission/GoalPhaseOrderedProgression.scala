@@ -545,9 +545,9 @@ private[smworkflow] object GoalPhaseOrderedProgression {
         else invalid("initial Phase check repair has no reservable ordinary batch")
     } yield next
 
-    /** The native owner separately proves a complete genuinely terminated
-      * InvalidReport receipt and appends its own immutable admission. Historical
-      * ChecksObserved(false) remains Decision; this reserves one NEW batch.
+    /** The native owner proves the terminated report and appends a distinct
+      * receipt. An exhausted positive window records a pending repair without
+      * reserving a batch until the ordinary Human continuation.
       */
     private[admission] def continueStepTestReportRepairC(failedReceipt: String,
       directive: RepairDirective): Consequence[State] = for {
@@ -557,10 +557,13 @@ private[smworkflow] object GoalPhaseOrderedProgression {
           pendingRepair.isEmpty && closureIntent.isEmpty && reviewEvidence.isEmpty &&
           candidate.exists(validSnapshot) && completed.map(_.step) == plan.steps.take(cursor).map(_.identity) &&
           completed.forall(validStepAcceptance) && releaseCommit.isEmpty && repositoryReceipt.isEmpty &&
-          repairControl.exists(_.policy == R.version) && repairs < effectiveRepairLimit && generation < Long.MaxValue)
-        Consequence.unit else invalid("Step test report repair requires its exact failed Step Decision and remaining runtime allowance")
+          repairControl.exists(_.policy == R.version) && effectiveRepairLimit > 0 &&
+          repairs <= effectiveRepairLimit && generation < Long.MaxValue)
+        Consequence.unit else invalid("Step test report repair requires its exact failed Step Decision and a positive runtime repair window")
       next <- _reserve_repair_c(directive, failedReceipt, "Step test report repair allowance exhausted", comparable = false)
-      _ <- if (next.stage == Stage.Repair) Consequence.unit else invalid("Step test report repair has no reservable ordinary batch")
+      _ <- if (next.stage == Stage.Repair ||
+          (repairs == effectiveRepairLimit && next.pendingRepair.contains(directive))) Consequence.unit
+        else invalid("Step test report repair has no reservable ordinary batch or exhausted repair window")
     } yield next
 
     /** The native owner authenticates the original check chain and its corrected readback. */

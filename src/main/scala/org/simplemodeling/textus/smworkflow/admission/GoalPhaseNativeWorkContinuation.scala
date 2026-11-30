@@ -3330,7 +3330,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         result <- _walk_c(source, cursor.copy(from = retained.record, controller = retained.controller,
           initialPhaseRepair = Some(retained)), soughtwork, soughthuman, soughtrecording, core, historyonly)
       } yield result
-      case O.Stage.Decision if entry.causation.value == U.causation => for {
+      case O.Stage.Decision if Set(U.causation, U.budgetCausation)(entry.causation.value) => for {
         selected <- _step_test_report_source_c(cursor).flatMap(_.map(Consequence.success)
           .getOrElse(F.invalid("retained Step test report repair has no exact eligible native Decision")))
         retained <- U.retainedC(source, core, selected).flatMap(_.map(Consequence.success)
@@ -4489,6 +4489,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
               .flatMap(_after_native_c(source, cursor, _, core))
           }
           case None if cursor.controller.decisionSource.contains(O.Stage.Validation) &&
+              cursor.controller.pendingRepair.isEmpty &&
               cursor.validation.exists(value => U.reportRepairFailureValid(value.payload)) =>
             _step_test_report_source_c(cursor).flatMap {
               case Some(selected) => _admit_step_test_report_c(source, cursor, selected, core)
@@ -4508,7 +4509,10 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
               decision <- _human_source_c(source, cursor)
               port <- _human_port_c
               result <- port.advanceC(decision, core)
-            } yield NativeWorkflowOperationOutput.withFindingRecording(result, cursor.findings)
+              retainedReport = _step_test_report_provenance(cursor).flatMap(_ => cursor.validation)
+              displayed = retainedReport.fold(result)(saved =>
+                result.copy(validation = Some(NativeWorkflowOperationOutput.goalValidation(saved.payload))))
+            } yield NativeWorkflowOperationOutput.withFindingRecording(displayed, cursor.findings)
             case None => _wait_cursor_c(cursor, cursor.controller.decision.getOrElse("Native Decision remains open."))
           }
         }
@@ -4629,9 +4633,12 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           !cursor.controller.decisionSource.contains(O.Stage.Validation) || d.validationPolicy.isEmpty)
         Consequence.success(None)
       else for {
-        checks <- GoalPhaseNativeValidation.selectedChecksC(d, cursor.controller.plan,
-          cursor.controller.plan.steps.lift(cursor.controller.cursor).map(_.identity),
-          stepFixCheckSuppression = cursor.controller.stepFixCheckSuppression)
+        checks <- cursor.validation.flatMap(_.payload.qualification) match {
+          case Some(selection) => Consequence.success(selection.target.required)
+          case None => GoalPhaseNativeValidation.selectedChecksC(d, cursor.controller.plan,
+            cursor.controller.plan.steps.lift(cursor.controller.cursor).map(_.identity),
+            stepFixCheckSuppression = cursor.controller.stepFixCheckSuppression)
+        }
         selected <- U.selectC(cursor.from, cursor.controller, cursor.candidate, cursor.validation, checks, Some(cursor.dependencyChain))
       } yield selected
 
@@ -4718,10 +4725,13 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     private def _admit_step_test_report_c(source: F.Session, cursor: Cursor, selected: U.Source, core: ActionCall.Core):
       Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] =
       _dependency_freshness_c(cursor, core).flatMap(_ => U.advanceC(source, d, core, selected)).flatMap(saved =>
-        F.waitC(saved.record, "Terminated selected Step test report repair admitted",
-          "The old failed/unverified " + selected.validation.payload.receipts.last.sbt.flatMap(_.reason).get +
-            " remains retained; one ordinary repair batch is reserved. " +
-            "Fresh semantic Submit, candidate checks and applicable independent review remain required.")
+        val retained = "The old failed/unverified " + selected.validation.payload.receipts.last.sbt.flatMap(_.reason).get +
+          " remains retained. "
+        val (condition, message) = if (selected.exhausted)
+          ("Step test report repair window exhausted", retained + "ContinueRepairs can open a new repair window.")
+        else ("Terminated selected Step test report repair admitted", retained + "One ordinary repair batch is reserved. " +
+          "Fresh semantic Submit, candidate checks and applicable independent review remain required.")
+        F.waitC(saved.record, condition, message)
           .flatMap(_after_native_c(source, cursor, _, core)))
 
     private def _initial_phase_repair_source_c(cursor: Cursor): Consequence[Option[J.Source]] =
