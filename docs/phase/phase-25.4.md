@@ -277,6 +277,51 @@ and amortized reusable design artifacts; report latency and quality separately.
 Keep observed charges, allowance consumption, estimated prices and unknowns
 distinct. Record conditions under which separation is beneficial or not.
 
+#### API repair candidate and file scope
+
+Reproduce the `scope-unavailable` refusal recorded for P254-06 repair 1365
+and P254-07 repair 1788. Identify the failing candidate, checkout, or
+owned-file check and retain its specific reason in the ordinary response and
+when reading back the issued work.
+
+Correct false refusals for the exact candidate and existing owned files. Use
+an offline provider fixture on the ordinary repair path to verify that an
+eligible request reaches API dispatch, its proposed change is admitted within
+scope, and the usual validation follows. Verify that a changed candidate, a
+mismatched checkout, and paths outside the owned scope still prevent API
+dispatch and file writes.
+
+#### Host-specific local API models
+
+Use the following provider order for eligible typed AI work in Phase 25.4:
+local Ollama API, OpenAI API with verified daily complimentary allowance,
+OpenAI API with verified monthly complimentary credit, then Codex. Use Textus
+AI's existing loopback Ollama structured-record path and shared runtime
+dispatch. The Mac mini operating profile configures only `gpt-oss:20b`;
+qualify it with `think=low` for classification, extraction and bounded
+review or repair. If GPT-OSS cannot complete an ordinary review or repair,
+prefer an eligible Terra model in the verified OpenAI 10M daily pool.
+The MacBook Air profile configures only `qwen3.5:4b`;
+qualify its structured output with `think=false` for classification and
+extraction. Resolve availability per host and select a model for its admitted
+work kind. Prioritize API execution for any eligible AI work with usable
+context and a verifiable result contract, including classification,
+extraction, bounded analysis and task-instruction generation. Keep local
+usage and latency separate from OpenAI
+allowance accounting. Textus AI owns reservation and settlement. Use monthly
+credit only when the current eligible complimentary credit can be verified
+and reserved before sending. Record a refusal and continue when eligibility
+or availability cannot be confirmed. Paid credits and overage are excluded.
+
+Move to the next eligible route when inference is unavailable or no usable
+result is available by its deadline. If a tool-free review or repair proposal
+has an inconclusive response, retain its attempt and any reservation with the
+actual reason. A late response can update accounting but cannot be accepted
+or applied after the workflow has moved to another attempt. Reconcile any
+uncertain file application or other workflow effect against the current
+candidate before issuing replacement work. Keep the existing scoped admission
+and validation for the result selected by the workflow.
+
 ### P254-08 — Human-selected optimization profile
 
 Before a Project execution starts, accept an explicit Human selection of a

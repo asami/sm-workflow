@@ -54,6 +54,27 @@
   budget, including missing authorization and insufficient funds. Weekly
   subscription utilization cannot admit a metered request.
 - [ ] P254-07: Comparable evidence includes total cost per accepted task, quality, latency, failed attempts and reusable design amortization; observed and estimated costs distinguished.
+- [ ] P254-07: Reproduce the retained API repair scope refusal and identify
+  the failing check. Verify the concrete reason on the ordinary response and
+  issued-work readback. Use an offline provider to verify that the exact
+  candidate and existing owned files reach API dispatch, scoped result
+  admission and normal validation. Verify pre-dispatch refusal and no file
+  writes for a changed candidate, mismatched checkout, or unowned path.
+- [ ] P254-07: Verify native loopback Ollama API execution for
+  `gpt-oss:20b` and `qwen3.5:4b` and verify the ordinary runtime order:
+  local Ollama, verified daily OpenAI, verified monthly complimentary credit,
+  then Codex. Exercise the GPT-OSS-only Mac mini profile, including eligible
+  daily Terra fallback for ordinary reviews and repairs. Verify
+  classification and extraction on a Qwen-only MacBook Air profile and route
+  review and repair past Qwen with a concrete reason.
+  Verify API selection for an eligible analysis or task-instruction request.
+  Check a usable local result, local ineligibility or timeout,
+  verified monthly credit after daily refusal, and Codex when neither OpenAI
+  allowance can be used. Include missing, expired and exhausted monthly credit.
+  Retain the route, actual model, reason, available usage, and result
+  admission. Verify that fallback preserves the original attempt and any
+  reservation, late output cannot be admitted twice, and an uncertain file
+  effect requires reconciliation before replacement work.
 - [ ] P254-08: Human selects the versioned profile before dispatch; ordinary
   behavior is preserved when unspecified. Child Steps and resume retain the
   binding; no AI or allowance change can switch the profile. Verify effective
