@@ -2076,6 +2076,12 @@
               "type": "string",
               "multiplicity": "?",
               "required": false
+            },
+            {
+              "name": "dependencyWorktreeEdge",
+              "type": "string",
+              "multiplicity": "?",
+              "required": false
             }
           ]
         },

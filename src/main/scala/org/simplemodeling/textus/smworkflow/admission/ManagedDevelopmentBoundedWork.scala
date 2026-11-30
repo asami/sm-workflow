@@ -27,7 +27,7 @@ private[smworkflow] object ManagedDevelopmentBoundedWork {
   import DependencyDevelopmentDelivery as D
   val bindLocalResult = "bind-local-result"
 
-  final case class Captured(capture: ManagedCapture, route: Option[D.Route])
+  final case class Captured(capture: ManagedCapture, route: Option[D.Route], phaseStart: Option[String] = None)
   final case class InventoryCorrection(inventory: GoalPhaseDependencyInventoryContinuation.ManagedInventory,
     successor: Option[ManagedCapture])
 
@@ -164,7 +164,7 @@ private[smworkflow] object ManagedDevelopmentBoundedWork {
         // Reuse the existing target/coordinate validator without starting the destination.
         _ <- _admit_publication_c(h, policy, edge, input.copy(delegation = input.delegation.map(_.copy(role = "destination"))))
         _ <- _admit_selected_route_c(h, policy, input, captured._2, route, None, core)
-      } yield Some(Captured(captured._1, Some(route)))
+      } yield Some(Captured(captured._1, Some(route), _phase_start(input, captured._2)))
     }
 
   def captureSelectedC(h: Host, input: S.Input, core: ActionCall.Core): Consequence[Option[Captured]] =
@@ -188,9 +188,28 @@ private[smworkflow] object ManagedDevelopmentBoundedWork {
           case Some(route) => _admit_selected_route_c(h, policy, input, captured._2, route, Some(h.root -> h.branch), core)
             .map(_ => Some(route))
         }
-      } yield Some(Captured(captured._1, route))
+      } yield Some(Captured(captured._1, route, _phase_start(input, captured._2)))
       case _ => Consequence.success(None)
     }
+
+  private def _phase_start(input: S.Input, work: A.Request): Option[String] = for {
+    context <- work.decisionContext.filter(D.plannedWorktreeApproval(work, _))
+    route <- context.deliveryRoute
+    approval <- context.decisionReference
+    identity = D.plannedRequestIdentity(approval.identity)
+    original <- context.requestingResult.dependencyProposal
+    proposal = context.inventoryContinuation.map(_.proposal).getOrElse(original)
+    contract <- input.delegation
+    if input.requestIdentity == identity && input.objective == original.reason && input.repositoryIdentity == proposal.dependency.repository &&
+      contract.componentIdentity == proposal.dependency.identity && contract.requesterIdentity == proposal.requester.identity &&
+      contract.returnDestination == proposal.requester.identity && route.destinationIdentity == contract.destinationIdentity &&
+      contract.permittedOperations.forall(Set("dispatch", "implement", "validate", "review", "commit", "publishLocal", "return", "adopt")) &&
+      contract.publicationTarget.nonEmpty && input.reviewRequired && input.conditions == proposal.acceptance &&
+      proposal.authorizationBoundary.exists(boundary =>
+        Set("edit-source", "validate", "independent-review", "publish-local").subsetOf(boundary.permittedOperations.toSet) &&
+          input.ownedPaths.forall(path => !boundary.excludedPaths.exists(excluded =>
+            S.owned(path, Vector(excluded)) || S.owned(excluded, Vector(path)))))
+  } yield identity
 
   private def _selected_reference_c(host: Host, references: Vector[ContextReference], core: ActionCall.Core):
       Consequence[Option[(WorkflowComponentStorage, ContextReference, WorkflowInteraction[A.Request, Nothing])]] = {
@@ -316,7 +335,7 @@ private[smworkflow] object ManagedDevelopmentBoundedWork {
   } yield result
 
   def admitScopeCorrectionC(h: Host, capture: Option[ManagedCapture], additional: Vector[String],
-    core: ActionCall.Core): Consequence[Unit] =
+    core: ActionCall.Core, withinAuthority: Boolean = false): Consequence[Unit] =
     if (additional.isEmpty) Consequence.unit
     else capture.fold(Consequence.unit) { selected => for {
       original <- _requester_work_c(h, selected, core)
@@ -325,8 +344,14 @@ private[smworkflow] object ManagedDevelopmentBoundedWork {
         _ <- _admit_requester_c(h, selected, original._1, original._2, core)
         effective <- context.inventoryContinuation.map(_.proposal).orElse(context.requestingResult.dependencyProposal)
           .map(Consequence.success).getOrElse(invalid("selected delivery has no approved GoalPhase dependency inventory"))
-        _ <- if (context.deliveryRoute.exists(route => route.edge == selected.edge && D.routeValid(route, context.choice, effective)) &&
-            additional.forall(effective.paths.contains)) Consequence.unit
+        _ <- if (context.deliveryRoute.exists(route => route.edge == selected.edge && D.routeValid(route, context.choice, effective)))
+          Consequence.unit else invalid("scope correction crosses the approved GoalPhase dependency route")
+        _ <- if (withinAuthority && D.plannedWorktreeApproval(work, context)) {
+          GoalPhaseDependencyInventoryContinuation.supplementalManagedInventoryC(work, selected.work, additional).flatMap { _ =>
+            if (selected.edge.localJar || additional.forall(effective.paths.contains)) Consequence.unit
+            else invalid("scope correction crosses the exact approved GoalPhase dependency inventory")
+          }
+        } else if (additional.forall(effective.paths.contains)) Consequence.unit
           else invalid("scope correction crosses the exact approved GoalPhase dependency inventory")
       } yield () }
     } yield () }
@@ -409,8 +434,8 @@ private[smworkflow] object ManagedDevelopmentBoundedWork {
     _ <- if (successor.componentInstance == retained.componentInstance && successor.participant == retained.participant &&
       successor.session == retained.session && successor.step == retained.step)
       Consequence.unit else invalid("Managed successor crosses the owning parent Session, participant or Step")
-    context <- work.decisionContext.filter(_.choice == D.subtree).map(Consequence.success)
-      .getOrElse(invalid("Current managed assignment has no Human local worktree approval"))
+    context <- work.decisionContext.filter(c => c.choice == D.subtree || D.plannedWorktreeApproval(work, c)).map(Consequence.success)
+      .getOrElse(invalid("Current managed assignment has no admitted local worktree approval"))
     route <- context.deliveryRoute.filter(r => r.edge == edge && r.mode == D.subtree &&
       payload.dependencyDelivery.contains(r.binding)).map(Consequence.success)
       .getOrElse(invalid("Current managed approval selects a different delivery"))

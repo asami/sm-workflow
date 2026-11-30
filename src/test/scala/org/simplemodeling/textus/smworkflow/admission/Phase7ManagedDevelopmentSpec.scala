@@ -1502,6 +1502,12 @@ allowedKinds = ["text"]
     ConnectedFixture.exercise(root, "RouteSubtree", managedApprovalSuccessor = Some(leavePending))
   }
 
+  private[admission] def exercisePhaseApprovedWorktree(mode: String): Unit = {
+    val root = Files.createTempDirectory(Files.createDirectories(Path.of("target/phase7-managed-development").toAbsolutePath),
+      "phase-approved-worktree-").toRealPath()
+    ConnectedFixture.exercise(root, mode)
+  }
+
   private[admission] def exerciseManagedIncludedAi(outcome: BoundedWorkIncludedAiSpec.Scenario): Unit = {
     val root = Files.createTempDirectory(Files.createDirectories(Path.of("target/phase7-managed-development").toAbsolutePath),
       "managed-included-ai-").toRealPath()
@@ -1593,6 +1599,8 @@ allowedKinds = ["text"]
     private val connectedPolicy = policy.copy(definition = connectedDefinition, dependencyWorkEdge = Some(connectedEdge.identity))
     private val suite = "example.ProviderSpec"
     private val _provider_path = "src/main/scala/example/Provider.scala"
+    private val _worktree_addition = "src/test/scala/ProductCheck.scala"
+    private val _excluded_worktree_addition = "project/build.properties"
     private val _included_ai_mode = "RouteSubtreeIncludedAi"
     private val _provider_base = """package example
       |object Provider {
@@ -1732,7 +1740,14 @@ allowedKinds = ["text"]
       // explicitly selected programs; declaring both families for one target
       // would overlap the native repository expansion.
       val git = (array(a, "gitPrograms") ++ array(b, "gitPrograms"))
-        .filter(_.hcursor.get[String]("selectionId").toOption.nonEmpty)
+        .filter(_.hcursor.get[String]("selectionId").toOption.nonEmpty) ++ Option.when(scenario == "RoutePlanWorktree") {
+          val selection = "delegate-task-owned-paths-extension"
+          array(b, "gitPrograms").find(_.hcursor.get[String]("operation").contains("commit-selected")).get.mapObject(_
+            .add("operation", "tree-entries".asJson).add("selectionId", selection.asJson)
+            .add("identity", selection.asJson).add("capability", selection.asJson)
+            .add("commitMessage", Json.Null).add("commitIdentity", Json.Null)
+            .add("selectedPaths", Vector(_worktree_addition).asJson))
+        }
       val sbt = array(compile, "sbtPrograms") ++ array(focused, "sbtPrograms") ++ artifacts
       def repository(workspace: String, identity: String, endpoint: Path) = Json.obj("target" -> workspace.asJson,
         "capability" -> (workspace + "-git").asJson, "identity" -> identity.asJson,
@@ -2441,7 +2456,8 @@ allowedKinds = ["text"]
       val plan = GoalPhaseOrderedProgression.Plan("connected-plan", "1", settings.goal.input.phaseIdentity, "sm-workflow",
         Vector(GoalPhaseOrderedProgression.Step("step-1", "Document the consumer's verified dependency", Vector("docs/phase.md"), Vector.empty, Vector("compile"),
           workClassification = Some(GoalPhaseWorkClassification.Assignment(coding, coding, coding.copy(kind = GoalPhaseWorkClassification.Kind.REVIEW))))),
-        Vector("compile"), repairLimit = 10, allowDependencyRepair = Option.when(Set("PhasePolicy", "RouteMissingEdge")(mode))(true))
+        Vector("compile"), repairLimit = 10, allowDependencyRepair = Option.when(Set("PhasePolicy", "RouteMissingEdge")(mode))(true),
+        dependencyWorktreeEdge = Option.when(Set("RoutePlanWorktree", "RouteFixed", "RouteMissingEdge")(mode))(offerededge.identity))
       val configuredpolicy = if (subtree)
         connectedPolicy.copy(definition = connectedDefinition.copy(edges = Vector(connectedEdge.copy(localProject = Some("managed-b")))))
       else if (mode == "RouteMissingEdge")
@@ -2452,7 +2468,7 @@ allowedKinds = ["text"]
       val selectedPolicy = if (mode == "RouteFixed") configuredpolicy.copy(delivery = Some(Vector(
         DependencyDevelopmentDelivery.Binding(connectedEdge.identity, DependencyDevelopmentDelivery.fixed))))
       else if (mode == "Assigned" || mode.startsWith("AssignedPhase") ||
-          subtree || Set("RouteAssignedChat", "RouteMissingRepository", "RouteMachineLocal")(mode)) configuredpolicy.copy(delivery = Some(Vector(
+          subtree || Set("RouteAssignedChat", "RouteMissingRepository", "RouteMachineLocal", "RoutePlanWorktree")(mode)) configuredpolicy.copy(delivery = Some(Vector(
         DependencyDevelopmentDelivery.Binding(connectedEdge.identity, DependencyDevelopmentDelivery.assignedChat,
           Some(DelegateTaskRequesterRoutingFixture.input("owner").delegation.destinationIdentity))))) else configuredpolicy
       // This provider Plan explicitly defers synchronization until scoped publication.
@@ -2504,14 +2520,17 @@ allowedKinds = ["text"]
                 version = version(connectedEdge.requested.version, connectedDefinition.scope, request))))),
             if (mode == "Connected") Vector.empty else Vector("behavior"), None)
         }
-        def start(value: V.DelegateTaskInput, suffix: String): Consequence[org.goldenport.protocol.operation.OperationResponse] = {
-          val selected = "connected-" + suffix
-          val prepared = take(NativeDelegateTaskStartInput.prepareC(Map("input" -> "selected.json", "selection-id" -> selected,
-            "participant" -> "participant", "origin" -> "ExplicitHuman", "idempotency-key" -> selected,
-            "selection-collection" -> "entity:smworkflow.cli.goal_selection"), _ => value.toRecord().toJsonStringC))
-          prepare { call =>
-            val row = prepared.getVector("datastore").get.head.asInstanceOf[Record].getVector("records").get.head.asInstanceOf[Record]
-            call.createC("goal_selection", row.getString("id").get, row.removeKeys(Set("id")))
+        def start(value: V.DelegateTaskInput, suffix: String,
+          provisionSelection: Boolean = true): Consequence[org.goldenport.protocol.operation.OperationResponse] = {
+          val selected = if (provisionSelection) "connected-" + suffix else value.requestIdentity
+          if (provisionSelection) {
+            val prepared = take(NativeDelegateTaskStartInput.prepareC(Map("input" -> "selected.json", "selection-id" -> selected,
+              "participant" -> "participant", "origin" -> "ExplicitHuman", "idempotency-key" -> selected,
+              "selection-collection" -> "entity:smworkflow.cli.goal_selection"), _ => value.toRecord().toJsonStringC))
+            prepare { call =>
+              val row = prepared.getVector("datastore").get.head.asInstanceOf[Record].getVector("records").get.head.asInstanceOf[Record]
+              call.createC("goal_selection", row.getString("id").get, row.removeKeys(Set("id")))
+            }
           }
           invoke("DelegateTaskService", "startDelegateTask", List(Property("input", value, None), Property("selectionId", selected, None),
             Property("participant", "participant", None), Property("idempotencyKey", selected, None)))
@@ -2571,29 +2590,35 @@ allowedKinds = ["text"]
             offerededge.consumer, offerededge.provider, ContextReference("selected-usage", "1"),
             if (machine) "Produce the machine-local provider correction for this exact consumer"
             else "Produce the scoped provider correction for this exact consumer",
-            Vector(providerpath), Vector(if (managedApprovalSuccessor.nonEmpty || managedIncludedAi.nonEmpty) "behavior"
+            Vector(providerpath) ++ Option.when(mode == "RoutePlanWorktree")(_excluded_worktree_addition),
+            Vector(if (mode == "RoutePlanWorktree" || managedApprovalSuccessor.nonEmpty || managedIncludedAi.nonEmpty) "behavior"
               else "Preserve the required consumer API"),
             Vector(ContextReference(source.get.identity, source.get.revision)), Vector.empty,
             Some(GoalPhaseDependencyScope.AuthorizationBoundary(GoalPhaseDependencyScope.authorizationSchema,
               ContextReference(plan.identity, plan.revision),
-              Vector("edit-source", "validate", "independent-review", "publish-local"), Vector.empty,
+              Vector("edit-source", "validate", "independent-review", "publish-local"),
+              Option.when(mode == "RoutePlanWorktree")("project").toVector,
               Option.when(managedApprovalSuccessor.nonEmpty || managedIncludedAi.nonEmpty)(Vector(providerpath)))))
-          val semantic = V.GoalPhaseWorkResult("decision-needed", "SPECIFICATION-OWNED managed dependency proposal",
-            Vector.empty, None, None, None, None, None, Some(GoalPhaseNativeMetadata.record(proposal.asJson)), None, None,
-            dependencyValidation = None, diagnosticRepair = None)
+          def _submit_dependency_(work: V.GoalPhaseAdvanceResult, requested: GoalPhaseDependencyScope.Proposal,
+            reference: V.WorkflowArtifactReference): Unit = {
+            val semantic = V.GoalPhaseWorkResult("decision-needed", "SPECIFICATION-OWNED managed dependency proposal",
+              Vector.empty, None, None, None, None, None, Some(GoalPhaseNativeMetadata.record(requested.asJson)), None, None,
+              dependencyValidation = None, diagnosticRepair = None)
+            read_value[V.GoalPhaseWorkSubmissionResult](take(invoke("GoalPhaseService", "submitGoalPhaseWorkResult", List(
+              Property("sessionId", a.sessionId, None), Property("result", semantic, None),
+              Property("issuedWorkContext", work.issuedWorkContext.get, None), Property("resultReference", reference, None),
+              Property("executionEvidence", V.WorkflowExecutionEvidence(Vector(reference), Some("specification-route-implementer"),
+                None, Some(V.WorkflowExecutionObservation("INLINE", BoundedWorkExecutionAdmissionFixture.origin.current.contextIdentity,
+                  BoundedWorkExecutionAdmissionFixture.origin.current.contextIdentity,
+                  BoundedWorkExecutionAdmissionFixture.profile.identity))), None))))).accepted shouldBe true
+          }
           val semanticreference = V.WorkflowArtifactReference("route-semantic", "1")
-          read_value[V.GoalPhaseWorkSubmissionResult](take(invoke("GoalPhaseService", "submitGoalPhaseWorkResult", List(
-            Property("sessionId", a.sessionId, None), Property("result", semantic, None),
-            Property("issuedWorkContext", original.issuedWorkContext.get, None), Property("resultReference", semanticreference, None),
-            Property("executionEvidence", V.WorkflowExecutionEvidence(Vector(semanticreference), Some("specification-route-implementer"),
-              None, Some(V.WorkflowExecutionObservation("INLINE", BoundedWorkExecutionAdmissionFixture.origin.current.contextIdentity,
-                BoundedWorkExecutionAdmissionFixture.origin.current.contextIdentity,
-                BoundedWorkExecutionAdmissionFixture.profile.identity))), None))))).accepted shouldBe true
+          _submit_dependency_(original, proposal, semanticreference)
           def _advance_goal_() = read_value[V.GoalPhaseAdvanceResult](take(invoke(
             "GoalPhaseService", "advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(a.sessionId))))
           When("the owning Phase advances from the submitted dependency proposal")
           val question = _advance_goal_()
-          if (mode == "RouteMissingChat") {
+          if (mode == "RouteMissingChat" || mode == "RoutePlanWorktree") {
             Then("the Start-selected local route is admitted by Phase policy and retains its native provenance")
             val resumed = if (question.kind == "Request") question else _advance_goal_()
             resumed.kind shouldBe "Request"
@@ -2608,6 +2633,67 @@ allowedKinds = ["text"]
             resumed.repairProgress shouldBe original.repairProgress
             _advance_goal_().issuedWorkContext.map(value => DevelopmentOperationalView.json(value.toRecord())) shouldBe
               resumed.issuedWorkContext.map(value => DevelopmentOperationalView.json(value.toRecord()))
+            if (mode == "RoutePlanWorktree") {
+              resumed.work.get.selectedPlan.dependencyWorktreeEdge shouldBe Some(offerededge.identity)
+              val approval = direction.decisionReference.get
+              val parent = resumed.issuedWorkContext.get
+              source = Some(V.WorkflowArtifactReference(parent.continuationId, parent.expectedRevision))
+              val destination = input("destination", DependencyDevelopmentDelivery.plannedRequestIdentity(approval.identity))
+              val bounded = destination.copy(objective = proposal.reason, ownedPaths = NonEmptyVector.of(providerpath), reviewRequired = true,
+                delegation = destination.delegation.copy(requesterIdentity = offerededge.consumer.identity,
+                  returnDestination = offerededge.consumer.identity, destinationIdentity = DependencyDevelopmentDelivery.subtreeDestination(offerededge),
+                  authorizationReferences = NonEmptyVector.of(approval)))
+              start(bounded.copy(conditions = NonEmptyVector.of("A different acceptance")), "", provisionSelection = false)
+                .isSuccess shouldBe false
+              start(bounded.copy(objective = "A different dependency purpose"), "", provisionSelection = false)
+                .isSuccess shouldBe false
+              val requester = bounded.copy(delegation = bounded.delegation.copy(role = "requester"))
+              val requesting = read_value[V.DelegateTaskView](take(start(requester, "", provisionSelection = false)))
+              advance(requesting.sessionId).kind shouldBe "Dispatch"
+              val started = read_value[V.DelegateTaskView](take(start(bounded, "", provisionSelection = false)))
+              read_value[V.DelegateTaskView](take(start(bounded, "", provisionSelection = false))).sessionId shouldBe started.sessionId
+              val pending = advance(started.sessionId)
+              val extension = V.DelegateTaskOwnedPathsExtensionInput(started.sessionId,
+                pending.issuedWorkContext.get.continuationId, NonEmptyVector.of(_worktree_addition),
+                "The provider contract change needs its regression test", "not-dispatched")
+              def _extend_() = read_value[V.DelegateTaskScopeCorrectionView](take(invoke(
+                "DelegateTaskService", "extendDelegateTaskOwnedPaths", List(Property("input", extension, None)))))
+              val excluded = extension.copy(additionalOwnedPaths = NonEmptyVector.of(_excluded_worktree_addition))
+              invoke("DelegateTaskService", "extendDelegateTaskOwnedPaths", List(Property("input", excluded, None))) match {
+                case Consequence.Failure(reason) => reason.displayMessage should include (
+                  "supplemental paths cross the retained dependency authorization boundary")
+                case _ => fail("The Phase exclusion must still apply")
+              }
+              When("the registered destination adds a necessary file under the Start authority")
+              val corrected = _extend_()
+              corrected.outcome shouldBe "corrected-awaiting-advance"
+              val amended = advance(started.sessionId)
+              Then("ordinary Advance issues the expanded destination work without a Human selection")
+              amended.sessionId shouldBe started.sessionId
+              amended.kind shouldBe "Request"
+              DelegateTaskRequesterRoutingFixture.state(amended).input.ownedPaths shouldBe Vector(providerpath, _worktree_addition)
+              _extend_().outcome shouldBe "already-corrected"
+              advance(started.sessionId).issuedWorkContext shouldBe amended.issuedWorkContext
+
+              val expanded = proposal.copy(revision = "2", paths = Vector(providerpath, _worktree_addition),
+                scopeUpdate = Some(GoalPhaseDependencyScope.ScopeUpdate(ContextReference(approval.identity, approval.revision),
+                  "The provider contract change needs its regression test")))
+              When("the issued dependency work identifies a second file within the approved purpose and operations")
+              _submit_dependency_(resumed, expanded, V.WorkflowArtifactReference("route-inventory", "1"))
+              val advanced = _advance_goal_()
+              val continued = if (advanced.kind == "Request") advanced else _advance_goal_()
+              Then("the same Phase and local route continue under the original admission with the expanded inventory")
+              continued.kind shouldBe "Request"
+              continued.human shouldBe None
+              continued.sessionId shouldBe a.sessionId
+              continued.repairProgress shouldBe original.repairProgress
+              val current = continued.work.get.decisionContext.get
+              current.decisionReference shouldBe Some(approval)
+              current.deliveryRoute shouldBe direction.deliveryRoute
+              current.inventoryContinuation should not be empty
+              val retained = DevelopmentOperationalView.json(current.inventoryContinuation.get)
+              retained.hcursor.downField("proposal").get[Vector[String]]("paths").toOption shouldBe Some(expanded.paths)
+            }
           } else {
           Then("the retained Human decision lists both routes and the actual prerequisites for each")
           question.kind shouldBe "Human"
@@ -4027,6 +4113,19 @@ final class AssignedChatCompletionReplySpec extends AnyWordSpec {
   "Assigned chat completion" should {
     "resume the original Phase WorkOrder from the reply alone" in {
       (new Phase7ManagedDevelopmentSpec).exerciseAssignedChatCompletionReply()
+    }
+  }
+}
+
+final class PhaseApprovedDependencyWorktreeSpec extends AnyWordSpec {
+  "Phase-approved dependency worktree delivery" should {
+    "inherit Phase authority for native Starts and necessary inventory additions" in {
+      (new Phase7ManagedDevelopmentSpec).exercisePhaseApprovedWorktree("RoutePlanWorktree")
+    }
+
+    "keep Fixed and unmatched registrations outside the approved route" in {
+      val fixture = new Phase7ManagedDevelopmentSpec
+      Vector("RouteFixed", "RouteMissingEdge").foreach(fixture.exercisePhaseApprovedWorktree)
     }
   }
 }

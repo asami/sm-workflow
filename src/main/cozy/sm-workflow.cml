@@ -1932,6 +1932,7 @@ OperationResult
 | allowDependencyRepair | boolean | ? |
 | allowSharedCliUpdate | boolean | ? |
 | deliverySynchronization | string | ? |
+| dependencyWorktreeEdge | string | ? |
 
 ## GoalPhaseAcceptanceCondition
 
@@ -16447,7 +16448,7 @@ GoalTaskRepairContinuationDescriptionResult
 ##### DESCRIPTION
 
 Describe exact additional owned paths for the same unclaimed implementation or Repair. Only initial implementation may select an explicit submission-condition subset. Repair retains its timing plan, failed checks, history and allowance. With supplementManagedInventory true, describe literal additions for a pending managed local worktree implementation with project-private local JAR delivery. Condition timing stays as adopted.
-The description returns ready when an accepted Human approval on the current successor parent assignment covers this amendment and the requester still awaits the same destination. Other eligible descriptions return decision-required and require an independent Human selection. Description changes no Session or effect.
+The description returns ready when the current successor parent assignment carries an accepted local worktree approval that covers this amendment and the requester still awaits the same destination. The approval can come from the selected Phase Plan or an explicit Human choice. Other eligible descriptions return decision-required and require an independent Human selection. Description changes no Session or effect.
 
 ##### TYPE
 

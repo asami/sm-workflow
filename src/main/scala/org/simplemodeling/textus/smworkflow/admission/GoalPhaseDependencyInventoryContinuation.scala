@@ -87,6 +87,9 @@ private[smworkflow] object GoalPhaseDependencyInventoryContinuation {
       F.invalid("inventory registration contains null native material")
     else if (input.decisionContext.flatMap(_.inventoryContinuation).isEmpty)
       Consequence.success(standing.map(_.binding).orElse(configured))
+    else if (configured.isEmpty && standing.isEmpty && input.decisionContext.exists(_.deliveryRoute.nonEmpty))
+      // Managed delivery owns its validation. It has no direct dependency Binding to revise.
+      Consequence.success(None)
     else for {
       inventory <- input.decisionContext.flatMap(_.inventoryContinuation).map(Consequence.success)
         .getOrElse(F.invalid("inventory registration has no actual issued context"))

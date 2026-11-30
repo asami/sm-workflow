@@ -113,10 +113,10 @@ proposal must satisfy its own exclusions and exact restriction. Absence of the
 new options retains the old wire shape and historical meaning; explicit null,
 unknown fields, colliding public aliases and malformed nested values refuse.
 
-The first genuine `ApproveDependencyScope` answer through the existing issued
-question, prepared evidence and ordered Human Submit adopts the full typed
+An accepted dependency direction through the ordered Human Submit, or native
+`AdmitPhaseDependencyPolicy` under the selected Plan, adopts the full typed
 boundary. A later `IMPLEMENTATION` or `REPAIR` proposal can supply `scopeUpdate`
-with `approval` naming that retained actual answer and `rationale` explaining the
+with `approval` naming that retained admission and `rationale` explaining the
 necessary inventory change. Runtime compares the current Step, all requester and
 dependency identities, Usage Contract, exact purpose, complete acceptance and
 dependent-work vectors, operations and restrictions. Proposal identity, revision,
@@ -124,8 +124,8 @@ reason, discovery and inventory can change within that stable boundary. Missing,
 foreign, rejected, stale or ambiguous answer links are invalid. REVIEW remains a
 read-only report and cannot claim this continuation.
 
-Freshness belongs to the actual issued assignment: its `decisionContext` must
-contain `ApproveDependencyScope` and exactly the linked answer reference. The
+The issued assignment's `decisionContext` must carry the admitted dependency
+direction and exactly the linked approval reference. The
 original requesting proposal, or the exact current proposal and authenticated
 mechanical receipt in `inventoryContinuation`, must match the reconstructed
 effective grant. An older cumulative grant that is absent from this issued

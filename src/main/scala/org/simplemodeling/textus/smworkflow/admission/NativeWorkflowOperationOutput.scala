@@ -335,7 +335,7 @@ private[smworkflow] object NativeWorkflowOperationOutput {
       value.phaseChecks, value.repairLimit, GoalPhaseAcceptanceBoundary.publicAdoption(value.acceptance),
       GoalPhaseAcceptanceBoundary.publicEffective(value.effectiveAcceptance), value.phaseRepairInventory,
       value.phaseReviewClassification.map(c => GoalPhaseNativeMetadata.record(c.asJson)),
-      value.allowDependencyRepair, value.allowSharedCliUpdate, value.deliverySynchronization)
+      value.allowDependencyRepair, value.allowSharedCliUpdate, value.deliverySynchronization, value.dependencyWorktreeEdge)
   private def _goal_snapshot(value: GoalPhaseOrderedProgression.Snapshot): V.GoalPhaseNativeSnapshot =
     V.GoalPhaseNativeSnapshot(value.head, value.tree)
   private def _goal_check(value: RepositorySyncNativeMergeValidation.Receipt): V.GoalPhaseNativeCheckReceipt =

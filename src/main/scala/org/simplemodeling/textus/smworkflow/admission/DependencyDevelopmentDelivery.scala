@@ -58,10 +58,17 @@ private[smworkflow] object DependencyDevelopmentDelivery {
   def inventoryApproval(choice: String): Boolean =
     humanScopeApproval(choice) || choice == GoalPhasePolicyDependencyContinuation.choice
 
+  def plannedWorktreeApproval(work: W.Request, context: W.DecisionContext): Boolean =
+    context.choice == GoalPhasePolicyDependencyContinuation.choice &&
+      context.deliveryRoute.exists(route => route.mode == subtree &&
+        work.selectedPlan.dependencyWorktreeEdge.contains(route.edge.identity))
+
+  def plannedRequestIdentity(approvalIdentity: String): String =
+    approvalIdentity.replace(':', '-')
+
   def routeValid(route: Route, choice: String, proposal: D.Proposal): Boolean =
     _route_valid(route, if (choice == GoalPhasePolicyDependencyContinuation.choice) subtree else choice) &&
-      route.edge.consumer == proposal.requester && route.edge.provider == proposal.dependency &&
-      (choice != GoalPhasePolicyDependencyContinuation.choice || route.edge.localJar)
+      route.edge.consumer == proposal.requester && route.edge.provider == proposal.dependency
 
   private def _route_valid(route: Route, choice: String): Boolean =
     route != null && route.edge != null && routeChoices.contains(choice) && route.mode == choice &&
@@ -106,6 +113,12 @@ private[smworkflow] object DependencyDevelopmentDelivery {
 
   def startRouteValid(route: Route, repository: String): Boolean =
     _route_valid(route, subtree) && route.edge.localJar && route.edge.consumer.repository == repository
+
+  def plannedWorktree(edge: String, proposal: D.Proposal, configured: Option[ManagedDevelopmentRuntime.Policy],
+    core: ActionCall.Core, publication: Option[LocalPublicationRuntime.Policy]): Option[Route] =
+    configured.filter(_.dependencyWorkEdge.contains(edge)).flatMap { policy =>
+      _offer(proposal.dependency, proposal.requester, Some(policy), core, publication).route(subtree)
+    }
 
   def readmittedC(saved: Route, proposal: D.Proposal, policy: ManagedDevelopmentRuntime.Policy,
     core: ActionCall.Core, publication: Option[LocalPublicationRuntime.Policy] = None): Consequence[Unit] = {

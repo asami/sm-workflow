@@ -89,6 +89,7 @@ private[smworkflow] object GoalPhasePolicyDependencyContinuation {
 
   def selectC(from: InstanceRecord, controller: O.State, last: Option[(W.Request, ContinuationResult[W.Result])],
     configured: Option[ManagedDevelopmentRuntime.Policy], startRoute: Option[D.Route],
+    publication: Option[LocalPublicationRuntime.Policy],
     core: ActionCall.Core): Consequence[Option[Source]] = last match {
     case Some((input, result)) if result.result.value.dependencyProposal.exists(_.scopeUpdate.isEmpty) &&
       controller.stage == O.Stage.Decision && controller.decisionSource.exists(Set(O.Stage.Implementation, O.Stage.Repair)) &&
@@ -96,11 +97,18 @@ private[smworkflow] object GoalPhasePolicyDependencyContinuation {
       val proposal = result.result.value.dependencyProposal.get
       val authority = P.capture(controller.plan, proposal, configured)
       val requiresRoute = D.requiresDirection(input, result.result.value, configured)
-      val route = startRoute.filter(value => requiresRoute && _managed_route_valid(value, proposal, authority))
+      val route = Option.when(requiresRoute) {
+        controller.plan.dependencyWorktreeEdge match {
+          case Some(edge) if proposal.requester.repository == controller.plan.repository =>
+            D.plannedWorktree(edge, proposal, configured, core, publication)
+          case Some(_) => None
+          case None => startRoute
+        }
+      }.flatten.filter(_managed_route_valid(_, proposal, authority))
       P.assessC(controller.plan, proposal, authority).flatMap { assessment =>
         if (assessment.status != "admitted" || (requiresRoute && route.isEmpty)) Consequence.success(None)
         else route.fold(Consequence.unit) { selected =>
-          configured.map(D.readmittedC(selected, proposal, _, core))
+          configured.map(D.readmittedC(selected, proposal, _, core, publication))
             .getOrElse(F.invalid("Phase-policy route has no current managed development registration"))
         }.flatMap(_ => sourceC(from, controller, input, result, authority, route).map(Some(_)))
       }
@@ -129,8 +137,12 @@ private[smworkflow] object GoalPhasePolicyDependencyContinuation {
       .flatMap(_.map(Consequence.success).getOrElse(F.invalid("Phase-policy history has no actual native receipt")))
     pair <- last.map(Consequence.success).getOrElse(F.invalid("Phase-policy history has no original semantic result"))
     route = actual.receipt.payload.value.route
-    _ <- if (route.forall(session.started.receipt.payload.value.managedDependencyRoute.contains))
-      Consequence.unit else F.invalid("Phase-policy route is not the retained Start route")
+    _ <- if (route.forall { selected =>
+      controller.plan.dependencyWorktreeEdge match {
+        case Some(edge) => selected.edge.identity == edge && selected.edge.consumer.repository == controller.plan.repository
+        case None => session.started.receipt.payload.value.managedDependencyRoute.contains(selected)
+      }
+    }) Consequence.unit else F.invalid("Phase-policy route crosses the admitted Plan or retained Start route")
     source <- sourceC(from, controller, pair._1, pair._2, actual.receipt.payload.value.authority, route)
     next <- GoalPhaseNativeHistory.prefixC(session.current, actual.receipt.next.revision)
     _ <- if (next == actual.receipt.next) Consequence.unit else F.invalid("Phase-policy receipt crosses actual native history")

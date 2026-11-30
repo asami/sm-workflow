@@ -59,9 +59,10 @@ private[smworkflow] object GoalPhaseDevelopmentPermissions {
   def instructions(plan: O.Plan): String =
     " Phase development policy retained in this selected Plan: allowDependencyRepair=" + plan.allowDependencyRepair.contains(true) +
       ", allowSharedCliUpdate=" + plan.allowSharedCliUpdate.contains(true) +
+      plan.dependencyWorktreeEdge.fold("")(edge => ", dependencyWorktreeEdge=" + edge) +
       ". Omission is false independently. Incorporated dependency projects use their configured development owner without another external-repair decision. " +
       "External repair and shared CLI update use their respective enabled policy only within the same Phase purpose; neither enables the other, remote publication or push. " +
       "Explicit Fixed/exclusions remain restrictions. Supply a concrete dependencyProposal authorizationBoundary whose purpose names this selected Plan and whose operations identify necessary local effects. " +
-      "Runtime can admit that unchanged purpose through a distinct Phase-policy receipt, never a fabricated Human answer. A disabled needed property uses genuine Human AdoptPlanRevision of the complete same-purpose Plan to enable only the selected properties; rejection, defer and an unanswered proposal leave them false. " +
+      "The selected Plan can name a registered dependencyWorktreeEdge to authorize the local worktree route. Runtime can admit that unchanged purpose through a distinct Phase-policy receipt, never a fabricated Human answer. A disabled needed property uses genuine Human AdoptPlanRevision of the complete same-purpose Plan to enable only the selected properties; rejection, defer and an unanswered proposal leave them false. " +
       "Scope-local artifact/tool use is separate from shared installation; install-runtime in a dependency proposal means a shared host installation and always observes allowSharedCliUpdate."
 }

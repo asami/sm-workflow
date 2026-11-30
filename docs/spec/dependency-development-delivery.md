@@ -475,7 +475,26 @@ missing or disabled prerequisite. If no active managed edge matches the
 proposal, both alternatives report the missing repository registration and the
 chat alternative also reports the missing assigned chat. Fixed dependencies
 offer neither route. Phase policy permission to repair does not select a
-delivery route. The question also allows rejection, deferral and cancellation. Untyped requests,
+delivery route by itself. A Phase Plan can explicitly select the local route
+with `dependencyWorktreeEdge`, the identity of its registered managed edge.
+The selection takes effect when the Plan is admitted at Start or through a
+normal Plan revision. For a necessary implementation or repair in that Plan's
+purpose, ordinary Advance uses the registered local worktree of the same
+provider and consumer and records a Phase-policy admission. Fixed mode and
+unavailable registrations still apply. Plan omission retains the ordinary
+delivery selection and previously captured Start routes.
+
+An admitted local-worktree route also carries its approved purpose, allowed
+operations and path restrictions into later inventory changes. Additional
+files needed for the same work follow the native inventory continuation under
+that admission. Use `paths` for the current inventory and reserve `exactPaths`
+for an actual authorization limit. Literal limits and exclusions still apply.
+For an unclaimed destination assignment using a project-private JAR, use
+`extendDelegateTaskOwnedPaths` to add files covered by that Phase admission.
+An approved successor parent assignment can also carry the updated inventory
+to the same destination through ordinary scope correction.
+
+The question also allows rejection, deferral and cancellation. Untyped requests,
 scope-only decisions, previously issued questions and previously admitted
 delivery routes retain their ordinary behavior.
 
@@ -497,10 +516,16 @@ workspace and host prerequisites for the selected JAR route, approved paths and
 actual answer reference.
 Local worktree uses `managed-worktree:<provider workspace>` as the destination.
 Assigned development chat uses the exact registered identity and existing FIFO.
-Reconnection uses the original saved Start binding. Either route still requires
-the existing independent Start selection and normal execution, validation,
-review, commit and the selected publication authority. Selecting a route performs no
-dispatch, installation, publication or repository synchronization.
+Reconnection uses the original saved Start binding. For a worktree expressly
+selected by the admitted Phase Plan, the pending parent WorkOrder authorizes
+ordinary DelegateTask Start for the requester and destination. Cite the WorkOrder
+and its admission. Use the admission's `decisionReference.identity` with colons
+replaced by hyphens for `requestIdentity`, `selectionId` and `idempotencyKey`. Use the consumer Component
+identity for `requesterIdentity` and `returnDestination`. Use the original
+dependency proposal's `reason` as the objective, with the approved conditions,
+in-scope paths, independent review and selected local publication.
+Other Starts keep the independent selection. Normal execution, validation,
+review, commit and publication capabilities still apply at their own stages.
 
 #### Phase-private warehouse for Local worktree delivery
 
@@ -556,8 +581,9 @@ WorkOrder, Step, managed Component and selected delivery must still match.
 The original exclusions, any explicit exact-path restriction, and the
 destination's registered ownership apply.
 
-Use `prepareDelegateTaskScopeCorrection` and the normal independently recorded
-Human selection for that exact description. Then call `correctDelegateTaskScope`
+When the description returns `decision-required`, use
+`prepareDelegateTaskScopeCorrection` and the independently recorded Human
+selection for that exact description. Then call `correctDelegateTaskScope`
 with the selected target and reference, using `inputResource` if necessary.
 The correction retains this approval with the same destination Session. Normal
 `advanceDelegateTask` issues the amended implementation. The original parent
@@ -566,8 +592,10 @@ issue, accepted results and repair accounting. A stale or crossed association
 requires a current description and genuine selection for that target. Timing-only
 corrections use the ordinary bounded contract.
 
-When the same parent Step has issued a new assignment under an accepted Human
+When the same parent Step has issued a new assignment under an accepted
 local worktree approval, the supplemental description can return `ready`.
+That approval can come from the selected Phase Plan or an explicit Human
+choice of the local worktree.
 It authenticates the current parent assignment and approved conditions,
 operations, and literal paths. The original requester must still await the
 same destination, and the destination must hold an available, unclaimed

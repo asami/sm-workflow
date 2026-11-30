@@ -321,7 +321,7 @@ final class NativeGoalPartialCommitClosureCliSpec extends AnyWordSpec with Match
         value.phaseChecks, value.repairLimit, GoalPhaseAcceptanceBoundary.publicAdoption(value.acceptance),
         GoalPhaseAcceptanceBoundary.publicEffective(value.effectiveAcceptance), value.phaseRepairInventory,
         value.phaseReviewClassification.map(classification => GoalPhaseNativeMetadata.record(classification.asJson)),
-        value.allowDependencyRepair, value.allowSharedCliUpdate, value.deliverySynchronization)
+        value.allowDependencyRepair, value.allowSharedCliUpdate, value.deliverySynchronization, value.dependencyWorktreeEdge)
       Then("the new description reconstructs the exact old base, chain, counts and Plan while binding only the explicit inventory delta")
       describedcall.invocation.pid should not be oldquestioncall.invocation.pid
       target.plan.copy(effectiveAcceptance = None) shouldBe episode.plan

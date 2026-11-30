@@ -210,7 +210,7 @@ private[smworkflow] abstract class ScopeCorrectionNativeOwner(
       else N.invalid("Added paths exceed the configured host ownership")
     correction <- if (supplemental)
       ManagedDevelopmentBoundedWork.inventoryCorrectionC(h, storage, definition, session, payload, additional, core).map(Some(_))
-      else ManagedDevelopmentBoundedWork.admitScopeCorrectionC(h, payload.managedDependency, additional, core)
+      else ManagedDevelopmentBoundedWork.admitScopeCorrectionC(h, payload.managedDependency, additional, core, withinAuthority)
         .map(_ => Option.empty[ManagedDevelopmentBoundedWork.InventoryCorrection])
     frontier <- WorkflowInstanceRecordJsonV1.encodeC(pending.current).flatMap(_parse_c)
     issued <- WorkflowWorkOrderJsonV1.encodeC(pending.issued, N.inputCodec).flatMap(_parse_c)

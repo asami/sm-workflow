@@ -35,7 +35,7 @@ private[smworkflow] object GoalPhaseOrderedProgression {
     effectiveAcceptance: Option[GoalPhaseAcceptanceBoundary.Effective] = None,
     phaseRepairInventory: Vector[String] = Vector.empty,
     allowDependencyRepair: Option[Boolean] = None, allowSharedCliUpdate: Option[Boolean] = None,
-    deliverySynchronization: Option[String] = None) {
+    deliverySynchronization: Option[String] = None, dependencyWorktreeEdge: Option[String] = None) {
     def phaseOwnedPaths: Vector[String] = (steps.flatMap(_.ownedPaths) ++ phaseRepairInventory).distinct
     def phasePathsOwned(paths: Vector[String]): Boolean =
       paths != null && paths.distinct == paths && paths.forall(path =>
@@ -44,7 +44,8 @@ private[smworkflow] object GoalPhaseOrderedProgression {
   }
   object Plan {
     given Encoder[Plan] = deriveEncoder[Plan].mapJson(_.mapObject(_.filter {
-      case ("phaseReviewClassification" | "acceptance" | "effectiveAcceptance" | "allowDependencyRepair" | "allowSharedCliUpdate" | "deliverySynchronization", value) => !value.isNull
+      case ("phaseReviewClassification" | "acceptance" | "effectiveAcceptance" | "allowDependencyRepair" | "allowSharedCliUpdate" |
+          "deliverySynchronization" | "dependencyWorktreeEdge", value) => !value.isNull
       case ("phaseRepairInventory", value) => !value.asArray.exists(_.isEmpty)
       case _ => true
     }))
@@ -56,7 +57,9 @@ private[smworkflow] object GoalPhaseOrderedProgression {
         if (_valid_phase_inventory(value.phaseRepairInventory) &&
           value.allowDependencyRepair != null && value.allowSharedCliUpdate != null &&
           value.deliverySynchronization != null && value.deliverySynchronization.forall(_ == "after-scoped-publication") &&
-          !Vector("allowDependencyRepair", "allowSharedCliUpdate", "deliverySynchronization").exists(key => cursor.downField(key).focus.exists(_.isNull))) Right(value)
+          value.dependencyWorktreeEdge != null && value.dependencyWorktreeEdge.forall(ManagedDevelopment.id) &&
+          !Vector("allowDependencyRepair", "allowSharedCliUpdate", "deliverySynchronization", "dependencyWorktreeEdge")
+            .exists(key => cursor.downField(key).focus.exists(_.isNull))) Right(value)
         else Left(io.circe.DecodingFailure("Phase repair inventory requires finite unique literal relative paths", cursor.history)))
     }
   }
@@ -1278,6 +1281,7 @@ private[smworkflow] object GoalPhaseOrderedProgression {
     if (plan == null || !Vector(plan.identity, plan.revision, plan.phase, plan.repository).forall(text) ||
         plan.allowDependencyRepair == null || plan.allowSharedCliUpdate == null ||
         plan.deliverySynchronization == null || plan.deliverySynchronization.exists(_ != "after-scoped-publication") ||
+        plan.dependencyWorktreeEdge == null || !plan.dependencyWorktreeEdge.forall(ManagedDevelopment.id) ||
         plan.steps == null || plan.steps.isEmpty || plan.steps.size > 64 || !_valid_phase_inventory(plan.phaseRepairInventory) ||
         !identities(plan.phaseChecks) || plan.phaseChecks.isEmpty || plan.repairLimit < 0 || plan.repairLimit > 64 ||
         plan.phaseReviewClassification == null || plan.phaseReviewClassification.exists(value =>

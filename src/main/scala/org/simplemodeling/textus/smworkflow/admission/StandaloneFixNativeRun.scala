@@ -60,7 +60,8 @@ private[smworkflow] object BoundedWorkRuntime {
     queueActivated: Option[String] = None,
     supplementalOwnedPaths: Option[Vector[String]] = None,
     deliveryContinuations: Option[Vector[DelegateTaskDeliveryContinuation.Admission]] = None,
-    includedAi: Option[BoundedWorkIncludedAi.Attempt] = None)
+    includedAi: Option[BoundedWorkIncludedAi.Attempt] = None,
+    phaseWorktreeStart: Option[String] = None)
   private given Encoder[DelegateTaskCandidateContinuation.Checkpoint] = deriveEncoder
   private given Decoder[DelegateTaskCandidateContinuation.Checkpoint] = deriveDecoder
   private given Encoder[EstimatedValidationExecution.Compilation] = deriveEncoder
@@ -72,7 +73,7 @@ private[smworkflow] object BoundedWorkRuntime {
         "validationCompilations" | "candidateContinuation" | "repairContinuation" | "delegateRepairContinuation" |
         "delegateSemanticContinuation" | "delegateReviewContinuation" | "validationContinuation" | "validationRecovery" |
         "validationCaptureReservation" | "managedDependency" | "requestReconstruction" | "dependencyDelivery" |
-        "queueActivated" | "supplementalOwnedPaths" | "deliveryContinuations" | "includedAi", value) => !value.isNull
+        "queueActivated" | "supplementalOwnedPaths" | "deliveryContinuations" | "includedAi" | "phaseWorktreeStart", value) => !value.isNull
     case _ => true
   }))
   given Decoder[Payload] = deriveDecoder
@@ -447,23 +448,26 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
         state <- S.startC(input, participant, selected, suppression)
       } yield state
     }
-    admissionoperation = if (input.reviewOrigin.nonEmpty) reviewStartOperation else startOperation
-    inputtype = if (input.reviewOrigin.nonEmpty) "StandaloneReviewFixInput" else entry + "Input"
-    binding = ProfileStartAdmission.Binding(admissionoperation, definition.workflowIdentity, definition.workflowRevision, inputtype)
-    // Freeze one actual managed read, so metadata admission and complete-input
-    // equality cannot accidentally consume two different selection observations.
-    chosen <- selections.loadForCallC(selection, core)
-    actualSelection = new ProfileStartAdmission.SelectionPort {
-      def loadC(id: String) = if (id == selection) Consequence.success(chosen)
-        else invalid("Selection read crossed its actual managed identity")
-    }
-    _ <- ProfileStartAdmission.admitC(binding, TypedValue(inputtype, input.asJson), selection, participant, key, actualSelection)
-    _ <- if (chosen.flatMap(_.selectedInput).exists(v => v.typeIdentity == inputtype && v.value == input.asJson))
-      Consequence.unit else invalid("Actual human selection does not bind this complete standalone request")
     capture <- if (delegation && !requester && prior.isEmpty) ManagedDevelopmentBoundedWork.captureSelectedC(h, input, core)
       else Consequence.success(Option.empty[ManagedDevelopmentBoundedWork.Captured])
     requesterroute <- if (requester && prior.isEmpty) ManagedDevelopmentBoundedWork.requesterRouteC(h, input, core)
       else Consequence.success(Option.empty[ManagedDevelopmentBoundedWork.Captured])
+    inherited = priorPayload.flatMap(_.phaseWorktreeStart).orElse(capture.orElse(requesterroute).flatMap(_.phaseStart))
+      .filter(authority => authority == selection && authority == key)
+    admissionoperation = if (input.reviewOrigin.nonEmpty) reviewStartOperation else startOperation
+    inputtype = if (input.reviewOrigin.nonEmpty) "StandaloneReviewFixInput" else entry + "Input"
+    binding = ProfileStartAdmission.Binding(admissionoperation, definition.workflowIdentity, definition.workflowRevision, inputtype)
+    _ <- if (inherited.nonEmpty) Consequence.unit else for {
+      // Check one retained selection for both metadata and complete input.
+      chosen <- selections.loadForCallC(selection, core)
+      actualSelection = new ProfileStartAdmission.SelectionPort {
+        def loadC(id: String) = if (id == selection) Consequence.success(chosen)
+          else invalid("Selection read crossed its actual managed identity")
+      }
+      _ <- ProfileStartAdmission.admitC(binding, TypedValue(inputtype, input.asJson), selection, participant, key, actualSelection)
+      _ <- if (chosen.flatMap(_.selectedInput).exists(v => v.typeIdentity == inputtype && v.value == input.asJson))
+        Consequence.unit else invalid("Actual human selection does not bind this complete standalone request")
+    } yield ()
     deliverypolicy = configuredpolicy.map(p => capture.flatMap(_.route).orElse(requesterroute.flatMap(_.route))
       .fold(p)(route => p.copy(delivery = Some(Vector(route.binding)))))
     _ <- if (delegation) deliverypolicy.fold(Consequence.unit)(DependencyDevelopmentDelivery.admitC(_, input)) else Consequence.unit
@@ -499,7 +503,7 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
           delivery = state.delivery.map(_.copy(managedContinuation = dependency))) else state
         saved <- saveC(h, store, active, Payload(capturedState, root, observed.branch, observed.head,
           unrelated = if (requester) Some(observed.dirty) else if (task) Some(observed.dirty.filterNot(d => S.owned(d.path, input.ownedPaths))) else None,
-          managedDependency = dependency, dependencyDelivery = deliverybinding), core)
+          managedDependency = dependency, dependencyDelivery = deliverybinding, phaseWorktreeStart = inherited), core)
       } yield (saved, capturedState, deliverybinding)
     }
     _ <- if (!requester && retainedStart._3.exists(_.mode == DependencyDevelopmentDelivery.assignedChat))
