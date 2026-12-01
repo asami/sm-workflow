@@ -58,7 +58,7 @@ import RepositorySyncManagedGitObservation as G
   *  version Oct. 31, 2026
   *  version Oct. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec.  1, 2026
+  * @version Dec.  2, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeWorkContinuation {
@@ -471,6 +471,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           }
         case LocatedRecording(recording, _) => _recording_port.issuedC(recording, core)
           .flatMap(NativeWorkflowOperationOutput.goalRecordingRequestC(_, recording.findings))
+        case Frontier(cursor) if cursor.controller.awaitingHeldPhaseDeferral =>
+          _wait_cursor_c(cursor, O.repairWindowHeldMessage)
         case Frontier(cursor) if cursor.controller.pendingRepair.nonEmpty || cursor.controller.policyRepairPending ||
             cursor.controller.repairControl.flatMap(_.stop).nonEmpty =>
           if (cursor.controller.stage == O.Stage.Decision) _human_source_c(source, cursor)
@@ -1132,15 +1134,13 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
 
     def describeRemainingPlanC(input: org.simplemodeling.textus.smworkflow.value.GoalPhaseRemainingPlanDescriptionInput,
       core: ActionCall.Core): Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseRemainingPlanDescriptionResult] =
-      K.selectsProposalC(input.proposal).flatMap {
-        case true => _phase_inventory_source_c(input.sessionId, core).flatMap(K.describeC(_, d, core, input.proposal))
-        case false => _remaining_plan_source_c(input.sessionId, core).flatMap(GoalPhaseRemainingPlanAdoption.describeC(_, d, core, input.proposal))
-      }
+      K.selectsProposalC(input.proposal).flatMap(inventory => _remaining_plan_direction_c(input.sessionId, core, inventory)(
+        GoalPhaseRemainingPlanAdoption.describeC(_, d, core, input.proposal), K.describeC(_, d, core, input.proposal)))
 
     def adoptRemainingPlanC(input: org.simplemodeling.textus.smworkflow.value.GoalPhaseRemainingPlanAdoptionInput,
       core: ActionCall.Core): Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseRemainingPlanAdoptionResult] =
-      if (K.selectsTarget(input.target)) _phase_inventory_source_c(input.sessionId, core).flatMap(K.adoptC(_, d, core, input))
-      else _remaining_plan_source_c(input.sessionId, core).flatMap(GoalPhaseRemainingPlanAdoption.adoptC(_, d, core, input))
+      _remaining_plan_direction_c(input.sessionId, core, K.selectsTarget(input.target))(
+        GoalPhaseRemainingPlanAdoption.adoptC(_, d, core, input), K.adoptC(_, d, core, input))
 
     def describeReviewPurposeRepairC(identity: String, core: ActionCall.Core):
       Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseReviewPurposeRepairDescriptionResult] =
@@ -1232,32 +1232,36 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       }
     } yield selected
 
-    private def _remaining_plan_source_c(identity: String, core: ActionCall.Core): Consequence[H.Source] = for {
+    private def _remaining_plan_direction_c[A](identity: String, core: ActionCall.Core, inventory: Boolean)(
+      remaining: H.Source => Consequence[A], phaseInventory: K.Source => Consequence[A]): Consequence[A] = for {
       source <- F.retainedSessionC(identity, d, definition, core)
       initial <- _initial_cursor_c(source)
-      located <- _walk_c(source, initial, None, None, None, core)
-      selected <- located match {
-        case Human(value, _, _) => Consequence.success(value)
-        case _ => F.invalid("remaining Plan adoption requires its actual unanswered semantic Human frontier")
+      located <- _walk_c(source, initial, None, None, None, core, historyonly = inventory)
+      result <- located match {
+        case Frontier(cursor) if cursor.controller.awaitingHeldPhaseDeferral && cursor.from == source.current =>
+          _held_phase_deferral_source_c(source, cursor).flatMap(remaining)
+        case Human(human, _, cursor) if inventory =>
+          _phase_inventory_human_source_c(source, cursor, human, None).flatMap(phaseInventory)
+        case Paused(cursor, _, false) if inventory && cursor.deferredHuman.nonEmpty =>
+          _phase_inventory_human_source_c(source, cursor, cursor.deferredHuman.get.human, cursor.deferredHuman).flatMap(phaseInventory)
+        case Human(human, _, _) => remaining(human)
+        case _ => F.invalid("remaining Plan adoption requires its actual unanswered Human or held Phase repair frontier")
       }
-    } yield selected
+    } yield result
 
-    private def _phase_inventory_source_c(identity: String, core: ActionCall.Core): Consequence[K.Source] = for {
-      source <- F.retainedSessionC(identity, d, definition, core)
-      initial <- _initial_cursor_c(source)
-      located <- _walk_c(source, initial, None, None, None, core, historyonly = true)
-      selected <- located match {
-        case Human(human, _, cursor) => _phase_inventory_human_source_c(source, cursor, human, None)
-        case Paused(cursor, _, false) if cursor.deferredHuman.nonEmpty =>
-          _phase_inventory_human_source_c(source, cursor, cursor.deferredHuman.get.human, cursor.deferredHuman)
-        case _ => F.invalid("Phase inventory requires its exact unanswered or accepted-Defer phase repair Human frontier")
-      }
-      _ <- if (selected.frontier == source.current) Consequence.unit else F.invalid("Phase inventory frontier is stale")
+    private def _held_phase_deferral_source_c(source: F.Session, cursor: Cursor): Consequence[H.Source] = for {
+      _ <- if (cursor.controller.awaitingHeldPhaseDeferral &&
+          cursor.candidate.exists(saved => saved.payload.candidate == cursor.controller.candidate) &&
+          cursor.validation.exists(saved => saved.payload.outcome.contains("passed") &&
+            cursor.controller.candidate.contains(saved.payload.candidate))) Consequence.unit
+        else F.invalid("held Phase deferral has no exact retained checked candidate")
+      selected <- _human_source_c(source, cursor)
     } yield selected
 
     private def _phase_inventory_human_source_c(source: F.Session, cursor: Cursor, human: H.Source,
       deferred: Option[K.Deferred]): Consequence[K.Source] = cursor.lastresult match {
       case Some((input, result)) => K.sourceC(source, human.from, human.controller, input, result, Some(human), deferred)
+        .flatMap(value => if (value.frontier == source.current) Consequence.success(value) else F.invalid("Phase inventory frontier is stale"))
       case None => F.invalid("Phase inventory lost its actual semantic request and result")
     }
 
@@ -2920,7 +2924,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                       case Some((review, submitted)) if (review.copy(issues = cursor.issues): S.Request) == (input.work: S.Request) &&
                           (submitted.resultReference: org.goldenport.cncf.workflow.ContextReference) == (input.requestingResult: org.goldenport.cncf.workflow.ContextReference) && (submitted.result.value: S.Result) == (input.result: S.Result) =>
                         GoalPhaseFixIssues.adoptedDeferralC(review, submitted.result.value, submitted.resultReference,
-                          cursor.controller, state, cursor.issues).map(Some(_))
+                          cursor.controller, state, cursor.issues, cursor.adoptedDeferral).map(Some(_))
                       case _ => F.invalid("Phase issue deferral has no exact original review and Human decision source")
                     }
                   answercontext = S.DecisionContext(decision.result.result.value, answer.result.value.choice,
@@ -3099,6 +3103,16 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       soughtwork: Option[ContinuationIdentity], soughthuman: Option[ContinuationIdentity],
       soughtrecording: Option[ContinuationIdentity],
       core: ActionCall.Core, historyonly: Boolean): Consequence[WalkStep] = cursor.controller.stage match {
+      case O.Stage.Decision if entry.causation.value.startsWith(GoalPhaseRemainingPlanAdoption.heldPhaseDeferralCause) => for {
+        original <- _held_phase_deferral_source_c(source, cursor)
+        selected <- GoalPhaseRemainingPlanAdoption.retainedHeldC(original, core)
+        review <- cursor.lastresult.map(Consequence.success)
+          .getOrElse(F.invalid("held Phase deferral has no original independent review"))
+        deferral <- GoalPhaseFixIssues.adoptedDeferralC(review._1, review._2.result.value, review._2.resultReference,
+          cursor.controller, selected.controller, cursor.issues, cursor.adoptedDeferral)
+        next <- _next_cursor_c(cursor.copy(from = selected.record, controller = selected.controller,
+          adoptedDeferral = Some(deferral), decisioncontext = None))
+      } yield next
       case O.Stage.Implementation | O.Stage.Repair | O.Stage.InspectCandidate if entry.causation.value.startsWith(CanonicalSource.causation) => for {
         selected <- _canonical_native_source_c(source, cursor, cursor.from, cursor.controller, None, core)
         retained <- CanonicalSource.retainedC(selected, d, core)
@@ -4045,7 +4059,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
 
     private def _human_output_c(source: H.Source, findings: N.State, core: ActionCall.Core):
       Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = {
-      val result = if (source.session.current.suspension.nonEmpty) for {
+      val heldOffer = source.controller.canHoldPhaseRepair && source.session.current.suspension.exists(
+        _.continuationIdentity.value == H.identity(source).value)
+      val result = if (source.session.current.suspension.nonEmpty && !heldOffer) for {
         reader <- source.session.storage.bindDecisionC(H.completionOperation, H.inputCodec)
         question <- reader.loadC(H.identity(source))(using core.executionContext).flatMap(
           _.map(Consequence.success).getOrElse(F.invalid("pending ordered Human question is absent")))
@@ -4056,6 +4072,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
 
     private def _frontier_c(source: F.Session, cursor: Cursor, core: ActionCall.Core):
       Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = {
+      if (cursor.controller.awaitingHeldPhaseDeferral)
+        return _wait_cursor_c(cursor, O.repairWindowHeldMessage)
       val recording = _recording_source(source, cursor)
       DeterministicRepair.rollbackContext(cursor.controller, cursor.from, cursor.candidate, cursor.validation,
             cursor.deterministicRepairs, cursor.deterministicRestored) match {

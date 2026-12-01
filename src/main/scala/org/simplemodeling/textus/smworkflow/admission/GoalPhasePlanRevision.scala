@@ -16,7 +16,8 @@ import GoalPhaseDocumentPlan as P
   * Neither value certifies consent, transport integrity or execution authority.
   * @since   Oct. 18, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 19, 2026
+  *  version Nov. 19, 2026
+  * @version Dec.  2, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhasePlanRevision {
@@ -153,18 +154,9 @@ private[smworkflow] object GoalPhasePlanRevision {
     _ <- validateProposalC(proposal)
     captured <- if (controller.stage == O.Stage.Decision && controller.decisionSource.contains(O.Stage.PhaseReview) &&
         controller.cursor == controller.plan.steps.size && controller.completed.size == controller.plan.steps.size &&
-        proposal.plan.steps.size == controller.plan.steps.size && proposal.plan.acceptance != controller.plan.acceptance) for {
-      _ <- _check(documents.isEmpty, "Phase acceptance deferral requires absent selected documents")
-      _ <- _check(controller.plan.acceptance.nonEmpty && proposal.plan.acceptance.nonEmpty,
-        "Phase acceptance deferral requires raw adopted conditions")
-      changed = controller.plan.acceptance.get.conditions.zip(proposal.plan.acceptance.get.conditions)
-        .collect { case (prior, next) if prior != next => prior.identity }
-      plan = proposal.plan.copy(effectiveAcceptance = controller.plan.effectiveAcceptance.map(effective =>
-        effective.copy(conditions = effective.conditions.map(condition =>
-          if (changed.contains(condition.identity)) condition.copy(required = false) else condition))))
-      selected = Captured(proposal, plan, revisionScope = Some(phaseAcceptanceDeferralScope))
-      _ <- adoptedC(controller, selected, "proposal-eligibility", predecessors)
-    } yield selected else if (proposal.plan.phaseRepairInventory != controller.plan.phaseRepairInventory) for {
+        proposal.plan.steps.size == controller.plan.steps.size && proposal.plan.acceptance != controller.plan.acceptance)
+      capturePhaseAcceptanceDeferralC(controller, proposal, documents, predecessors)
+    else if (proposal.plan.phaseRepairInventory != controller.plan.phaseRepairInventory) for {
       plan <- phaseRepairInventoryPlanC(controller.plan, proposal.plan)
       selected = Captured(proposal, plan, documents, Some(phaseRepairInventoryScope))
       _ <- validateCapturedC(selected)
@@ -185,6 +177,21 @@ private[smworkflow] object GoalPhasePlanRevision {
       _ <- adoptedC(controller, selected, "proposal-eligibility")
     } yield selected else captureC(controller, proposal, project)
   } yield captured
+
+  private[admission] def capturePhaseAcceptanceDeferralC(controller: O.State, proposal: Proposal, documents: Option[D.Bound],
+    predecessors: => Consequence[Option[GoalPhaseNativeCandidate.DeferralPredecessors]]): Consequence[Captured] = for {
+    _ <- validateProposalC(proposal)
+    _ <- _check(documents.isEmpty, "Phase acceptance deferral requires absent selected documents")
+    _ <- _check(controller.plan.acceptance.nonEmpty && proposal.plan.acceptance.nonEmpty,
+      "Phase acceptance deferral requires raw adopted conditions")
+    changed = controller.plan.acceptance.get.conditions.zip(proposal.plan.acceptance.get.conditions)
+      .collect { case (prior, next) if prior != next => prior.identity }
+    plan = proposal.plan.copy(effectiveAcceptance = controller.plan.effectiveAcceptance.map(effective =>
+      effective.copy(conditions = effective.conditions.map(condition =>
+        if (changed.contains(condition.identity)) condition.copy(required = false) else condition))))
+    selected = Captured(proposal, plan, revisionScope = Some(phaseAcceptanceDeferralScope))
+    _ <- adoptedC(controller, selected, "proposal-eligibility", predecessors)
+  } yield selected
 
   /** Only omitted optional classifications inherit; every explicit value and
     * all remaining fields still pass the unchanged strict inventory delta guard.
@@ -313,7 +320,7 @@ private[smworkflow] object GoalPhasePlanRevision {
 
   /** Eligibility from the actual requesting business result, never Human consent. */
   def validatePhaseAcceptanceDeferralSourceC(work: GoalPhaseNativeWork.Request,
-    result: GoalPhaseNativeWork.Result, captured: Captured): Consequence[Unit] = for {
+    result: GoalPhaseNativeWork.Result, captured: Captured, fromHeldRepair: Boolean = false): Consequence[Unit] = for {
     _ <- validateCapturedC(captured)
     _ <- if (!captured.revisionScope.contains(phaseAcceptanceDeferralScope)) Consequence.unit else for {
       _ <- _check(work != null && result != null, "Phase acceptance deferral source is absent")
@@ -324,8 +331,9 @@ private[smworkflow] object GoalPhasePlanRevision {
         work.candidate != null && work.candidate.exists(s => s != null &&
           s.head != null && s.tree != null && s.head.matches("(?:[0-9a-f]{40}|[0-9a-f]{64})") && s.tree.matches("(?:[0-9a-f]{40}|[0-9a-f]{64})")) &&
         work.checksReceipt != null && work.checksReceipt.exists(_reason) &&
-        result.outcome == "decision-needed" && result.findings != null && result.findings.nonEmpty &&
-        result.findings.forall(_reason) && result.planRevision.contains(captured.proposal) &&
+        (if (fromHeldRepair) result.outcome == "repair" && result.planRevision.isEmpty && result.dependencyProposal.isEmpty
+          else result.outcome == "decision-needed" && result.planRevision.contains(captured.proposal)) &&
+        result.findings != null && result.findings.nonEmpty && result.findings.forall(_reason) &&
         work.documents != null && work.documents.isEmpty,
         "Phase acceptance deferral requires its exact actual all-closed ReviewPhase decision and proposal")
       changed <- O.phaseAcceptanceDeferralConditionsC(work.selectedPlan, captured.plan)

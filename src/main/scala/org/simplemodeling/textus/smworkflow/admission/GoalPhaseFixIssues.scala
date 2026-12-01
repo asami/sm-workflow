@@ -13,7 +13,8 @@ import GoalPhaseOrderedProgression as O
   * Claims never replace fresh checks or independent review evidence.
   * @since   Oct. 18, 2026
   *  version Oct. 26, 2026
-  * @version Nov. 29, 2026
+  *  version Nov. 29, 2026
+  * @version Dec.  2, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseFixIssues {
@@ -71,16 +72,18 @@ private[smworkflow] object GoalPhaseFixIssues {
   /** Rebuilt only by the native walker after an actual Human Plan adoption. */
   final class AdoptedDeferral private[GoalPhaseFixIssues] (
     val review: W.Request, val result: W.Result, val successor: O.State, val reference: ContextReference,
-    val conditions: Set[String], val issues: Vector[Issue])
+    val conditions: Set[String], val issues: Vector[Issue], val previous: Option[AdoptedDeferral])
 
   private[admission] def adoptedDeferralC(review: W.Request, result: W.Result, reference: ContextReference,
-    previous: O.State, successor: O.State, issues: Option[State]): Consequence[AdoptedDeferral] = for {
+    previous: O.State, successor: O.State, issues: Option[State],
+    earlier: Option[AdoptedDeferral] = None): Consequence[AdoptedDeferral] = for {
     _ <- _check(review.kind == "ReviewPhase" && _text(review.instanceIdentity) &&
       review.selectedPlan == previous.plan && review.originalBase == previous.base &&
       review.completed == previous.completed && review.candidate == previous.candidate &&
       review.checksReceipt == previous.checksReceipt && successor.base == previous.base &&
       successor.completed == previous.completed && successor.candidate == previous.candidate &&
-      successor.checksReceipt == previous.checksReceipt && result.outcome == "decision-needed" &&
+      successor.checksReceipt == previous.checksReceipt &&
+      result.outcome == (if (previous.awaitingHeldPhaseDeferral) "repair" else "decision-needed") &&
       _text(reference.identity) && _text(reference.revision), "deferral crosses the retained Phase review")
     conditions <- O.phaseAcceptanceDeferralConditionsC(previous.plan, successor.plan)
     observations = result.acceptance.toVector.flatMap(_.conditions).filter(o => conditions.contains(o.identity))
@@ -104,7 +107,7 @@ private[smworkflow] object GoalPhaseFixIssues {
       i.repository == review.selectedPlan.repository && i.step == "phase:" + review.selectedPlan.phase &&
       i.source == "REVIEW" && i.status == "OPEN" &&
       (observed(i) || (opened(i.identity) && result.findings.contains(i.summary))))
-  } yield new AdoptedDeferral(review, result, successor, reference, conditions.toSet, selected)
+  } yield new AdoptedDeferral(review, result, successor, reference, conditions.toSet, selected, earlier)
 
   private val _statuses = Set("OPEN", "DECLINED", "RESOLVED", "REOPENED", "DEFERRED")
   private val _repair = Set("FIXED", "UNRESOLVED", "DECLINED", "BLOCKED")
@@ -337,10 +340,20 @@ private[smworkflow] object GoalPhaseFixIssues {
           prior.result == proof.result)),
         "deferred issues cross the adopted Plan, reviewed candidate or exact prior review")
       observed = result.acceptance.toVector.flatMap(_.conditions).map(o => o.identity -> o.status).toMap
+      // The current WorkOrder displays only the latest Phase review. Earlier
+      // proofs come from their already authenticated native adoption history.
+      applicable = Iterator.iterate(Option(proof))(_.flatMap(_.previous)).takeWhile(_.nonEmpty).flatten
+        .filter(_.review.instanceIdentity == request.instanceIdentity).toVector
+      optional = request.selectedPlan.effectiveAcceptance.toVector.flatMap(_.conditions)
+        .filter(condition => condition.scope == "phase" && !condition.required).map(condition => condition.identity -> condition).toMap
       _ <- _check(entries.forall(entry =>
         dispositions.exists(d => d.issueIdentity == entry.issueIdentity && d.disposition == "NOT_REVIEWED") &&
-          known.exists(i => i.identity == entry.issueIdentity && proof.issues.contains(i)) &&
-          entry.conditionIdentities.forall(id => proof.conditions(id) && observed.get(id).exists(_unverified))),
+          known.exists(issue => issue.identity == entry.issueIdentity && applicable.exists(prior =>
+            prior.issues.exists(saved => saved == issue || (issue.latestDisposition.contains("NOT_REVIEWED") &&
+              saved.copy(latestDisposition = issue.latestDisposition) == issue)) &&
+            entry.conditionIdentities.forall(id => prior.conditions(id) && optional.get(id).exists(condition =>
+              prior.successor.plan.effectiveAcceptance.exists(_.conditions.contains(condition)))))) &&
+          entry.conditionIdentities.forall(id => observed.get(id).exists(_unverified))),
         "deferred issue must be the original open finding and fully attributed to adopted Phase conditions")
     } yield entries.map(_.issueIdentity).toSet
 

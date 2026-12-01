@@ -4982,6 +4982,11 @@ on = human-phase-acceptance-deferral-adopted
 
 ##### TRANSITION
 
+to = PhaseReview
+on = held-phase-acceptance-deferral-adopted
+
+##### TRANSITION
+
 to = Implementation
 on = human-document-resumed-Implementation
 
@@ -5059,6 +5064,11 @@ on = human-semantic-resumed-PhaseReview
 
 to = Decision
 on = human-semantic-deferred
+
+##### TRANSITION
+
+to = Decision
+on = human-phase-repair-window-held
 
 ##### TRANSITION
 
@@ -9467,7 +9477,7 @@ GoalPhaseFindingRecordingSubmissionResult
 
 ##### DESCRIPTION
 
-Consume the pending ordered Human choice/rationale and actual evidence reference. Independent host Human evidence owns consent; authentication or AI output is not consent. The actual question admits ResumeAssignedWork, Defer and Cancel for semantic/document decisions; ContinueRepairs, Defer and Cancel for an exhausted positive Step repair window; or AdoptPlanRevision, RejectPlanRevision, Defer and Cancel for a saved complete bounded Plan revision. ContinueRepairs renews only that window and reserves its first repair batch. AdoptPlanRevision selects only the captured proposal; RejectPlanRevision resumes the original Plan with explicit rejection context. Counts and history remain. No answer executes work, broadens a host profile, accepts review or closes work. Return actual committed acceptance/message; following work requires explicit Advance.
+Consume the pending ordered Human choice, rationale and actual evidence reference. Independent host Human evidence owns consent, and authentication or AI output is not consent. ContinueRepairs renews the selected window and reserves its first repair batch. An exhausted Release repair from a retained checked ReviewPhase may also offer RenewRepairWindowAndHold. It renews only the window at zero and keeps the pending repair held across ordinary Advance. AdoptPlanRevision selects only the captured proposal. RejectPlanRevision resumes the original Plan with its rejection context. No answer executes a check, accepts a review or closes work.
 
 ##### TYPE
 
@@ -10638,8 +10648,9 @@ GoalPhaseWorkResult
 Required Human channel for a Workflow-issued ordered GoalPhase semantic decision.
 Return only an exact declared answer through its assigned completion Operation.
 The question retains the original work and requesting semantic result; neither
-presentation nor an answer selects commands. Only admitted ContinueRepairs
-renews an exhausted positive Step repair window. Only an offered and independently
+presentation nor an answer selects commands. ContinueRepairs renews the window
+and reserves the first batch. RenewRepairWindowAndHold renews an eligible
+exhausted Release window without reserving a batch. Only an offered and independently
 admitted AdoptPlanRevision selects the saved captured complete bounded Plan.
 RejectPlanRevision retains the original Plan and explicit rejection rationale.
 
@@ -10650,8 +10661,7 @@ RejectPlanRevision retains the original Plan and explicit rejection rationale.
 ##### DESCRIPTION
 
 Present the original assigned work, retained requesting result and Workflow
-choices to the Human. Return the exact offered ResumeAssignedWork, ContinueRepairs,
-AdoptPlanRevision, RejectPlanRevision, Defer or Cancel with rationale
+choices to the Human. Return only the exact offered choice with rationale
 as GoalPhaseOrderedDecisionAnswer. Do not forge consent, choose a successor
 stage, approve a review, edit files or execute commands. Independent Human
 evidence admission remains the owning host's responsibility.

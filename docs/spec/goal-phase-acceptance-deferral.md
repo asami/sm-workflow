@@ -1,5 +1,28 @@
 # Explicit Phase acceptance deferral
 
+## R-HELD-REPAIR — Exhausted Release review repairs
+
+An exhausted repair stop from an accepted independent `ReviewPhase` with a
+passed candidate may offer `RenewRepairWindowAndHold` alongside the original
+ordered Human options. A new `advanceGoalPhase` shows current options in
+`control_summary.human.choices` for the same pending question and revision.
+Use its exact retained Work reference for the original evidence context.
+Ordinary Human evidence still binds the answer to that question. An admitted
+hold renews automatic and ordinary counts at zero,
+keeps the limit and previous outcomes, and retains the directive and open
+issues. Ordinary Advance returns Wait without reserving or assigning a repair.
+
+`describeGoalPhaseRemainingPlan` describes a required-to-optional Phase delta
+against the held frontier and original accepted review. The proposal must
+retain the rest of the adopted Plan, including previously optional conditions.
+Use independent Human evidence for the exact description and
+`adoptGoalPhaseRemainingPlan` to retain it. The held description's frontier
+revisions are equal because there is no unanswered question on this frontier.
+Adoption retains the checked candidate, checks, accepted Steps and zero-count
+window. A subsequent ordinary Advance issues independent Phase review. Only
+actual retained OPEN findings wholly attributable to an adopted deferral may
+remain unresolved at local acceptance.
+
 This contract addresses `P68-PLAN-DEFERRAL-01`: an actual independent Phase
 review can identify an unmet, explicitly adopted Phase condition after every
 Step has closed. An independently admitted Human may exclude that condition

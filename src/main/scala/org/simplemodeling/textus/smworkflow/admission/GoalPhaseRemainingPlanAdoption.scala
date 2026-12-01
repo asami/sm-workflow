@@ -5,7 +5,9 @@ import io.circe.generic.auto.*
 import io.circe.generic.semiauto.{deriveDecoder, deriveEncoder}
 import io.circe.syntax.*
 import org.goldenport.Consequence
+import org.goldenport.ConsequenceT
 import org.goldenport.cncf.action.{ActionCall, CommandAction, CommandExecutionMode, ProcedureActionCall}
+import org.goldenport.cncf.unitofwork.UnitOfWorkOp
 import org.goldenport.cncf.workflow.*
 import org.goldenport.cncf.workflow.WorkflowInstancePersistence.*
 import org.goldenport.cncf.workflow.WorkflowProtocolV1.TypedValue
@@ -25,13 +27,18 @@ import GoalPhaseDocumentSource as D
   * question. All effects belong to the owning native guarded transaction.
   * @since   Oct. 20, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 19, 2026
+  *  version Nov. 19, 2026
+  * @version Dec.  2, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseRemainingPlanAdoption {
   val purpose = "goal-phase-remaining-plan-adoption"
   val describeOperation = "describeGoalPhaseRemainingPlan"
   val adoptionOperation = "adoptGoalPhaseRemainingPlan"
+  val heldPhaseDeferralCause = "ordered-held-phase-acceptance-deferral:"
+  private val _held_message = "Adopt only the described Phase acceptance deferral on the held repair. " +
+    "The held issue and its original review stay retained, and the renewed repair window stays at zero. " +
+    "Separate ordinary Advance can issue a new independent Phase review of the same checked candidate."
   val message = "Adopt only the remaining unaccepted work using an independently admitted actual Human directive, or a covering retained legacy inventory authority source. " +
     "The original unanswered question is retained as superseded-by-adoption, without an answer. " +
     "Accepted Steps, commits, reviews, base and repair history remain. Review continuation adds one required Step condition " +
@@ -148,10 +155,11 @@ private[smworkflow] object GoalPhaseRemainingPlanAdoption {
 
   def describeC(source: H.Source, d: F.Declaration, core: ActionCall.Core, proposal: Record):
       Consequence[V.GoalPhaseRemainingPlanDescriptionResult] = for {
-    target <- _target_c(source, d, core, proposal)
+    target <- if (source.controller.awaitingHeldPhaseDeferral) _held_target_c(source, proposal)
+      else _target_c(source, d, core, proposal)
   } yield V.GoalPhaseRemainingPlanDescriptionResult(source.from.identity.value, "adoption-required", message,
     core.component.get.core.instanceId.canonicalKey, targetRecord(target), adoptionOperation).copy(message =
-      target.reviewRepair.fold(message) { review =>
+      target.reviewRepair.fold(if (source.controller.awaitingHeldPhaseDeferral) _held_message else message) { review =>
         val condition = target.captured.plan.acceptance.get.conditions.find(_.identity == review.conditionIdentity).get
         message + " Saved independent review " + source.result.resultReference.identity + "@" + source.result.resultReference.revision +
           ": " + source.result.result.value.summary + ". Finding " + review.issueIdentity + ": " + source.result.result.value.findings.head +
@@ -168,7 +176,8 @@ private[smworkflow] object GoalPhaseRemainingPlanAdoption {
   def adoptC(source: H.Source, d: F.Declaration, core: ActionCall.Core, input: V.GoalPhaseRemainingPlanAdoptionInput):
       Consequence[V.GoalPhaseRemainingPlanAdoptionResult] = for {
     supplied <- targetC(input.target)
-    actual <- _target_c(source, d, core, input.proposal)
+    held = source.controller.awaitingHeldPhaseDeferral
+    actual <- if (held) _held_target_c(source, input.proposal) else _target_c(source, d, core, input.proposal)
     _ <- if (input.sessionId == actual.sessionId && supplied == actual) Consequence.unit
       else F.invalid("remaining Plan adoption crosses its exact described target or captured contract")
     installation <- d.remainingPlanAdoption.map(Consequence.success).getOrElse(
@@ -190,12 +199,65 @@ private[smworkflow] object GoalPhaseRemainingPlanAdoption {
       case None => installation.evidence.admitC(core, reference, binding)
     }
     state <- _adopted_c(source, actual, reference.identity, input.rationale)
-    pending <- _pending_c(source)
-    adapter <- source.session.storage.bindDecisionSupersessionC(H.completionOperation, H.inputCodec, codec)
-    _ <- adapter.executeC(H.identity(source), pending.revision, pending,
-      F.history(pending, "phase." + state.stage.toString, reference.identity),
-      TypedValue(codec.typeIdentity, Payload(actual, reference, source.session.participantIdentity, input.rationale, authority)))(using core.executionContext)
-  } yield V.GoalPhaseRemainingPlanAdoptionResult(input.sessionId, true, "remaining-plan-adopted", message)
+    payload = TypedValue(codec.typeIdentity, Payload(actual, reference, source.session.participantIdentity, input.rationale, authority))
+    _ <- if (held) for {
+      _ <- if (source.from == source.session.current && domain.statemachine.GoalPhaseRunLifecycle.permits(
+        "Decision", "held-phase-acceptance-deferral-adopted", "PhaseReview")) Consequence.unit
+      else F.invalid("held Phase deferral is no longer current or its transition is unavailable")
+      adapter <- source.session.storage.bindMechanicalC(F.advanceOperation, codec)
+      _ <- adapter.executeC(WorkflowMechanicalTransition.Intent(d.configuration, _held_reference(source), source.from,
+        source.from.revision, _held_history(source), payload),
+        ConsequenceT.pure[[X] =>> org.goldenport.cncf.Program[UnitOfWorkOp, X], Unit](()))(using core.executionContext)
+    } yield () else for {
+      pending <- _pending_c(source)
+      adapter <- source.session.storage.bindDecisionSupersessionC(H.completionOperation, H.inputCodec, codec)
+      _ <- adapter.executeC(H.identity(source), pending.revision, pending,
+        F.history(pending, "phase." + state.stage.toString, reference.identity), payload)(using core.executionContext)
+    } yield ()
+  } yield V.GoalPhaseRemainingPlanAdoptionResult(input.sessionId, true, "remaining-plan-adopted",
+    if (held) _held_message else message)
+
+  private def _held_reference(source: H.Source): WorkflowMechanicalTransition.Reference =
+    WorkflowMechanicalTransition.Reference(source.from.identity.value + ":" + heldPhaseDeferralCause + source.from.revision.value, "1")
+
+  private def _held_history(source: H.Source): HistoryEntry =
+    F.history(source.from, "phase.PhaseReview", heldPhaseDeferralCause + source.from.revision.value)
+
+  private[admission] def retainedHeldC(source: H.Source, core: ActionCall.Core): Consequence[Selected] = for {
+    adapter <- source.session.storage.bindMechanicalC(F.advanceOperation, codec)
+    retained <- adapter.loadRetainedC(_held_reference(source))(using core.executionContext)
+      .flatMap(_.map(Consequence.success).getOrElse(F.invalid("held Phase deferral has no actual retained direction")))
+    payload = retained.receipt.payload.value
+    actual <- _held_target_from_proposal_c(source, payload.target.captured.proposal)
+    _ <- if (actual == payload.target && payload.participant == source.session.participantIdentity &&
+        payload.inventoryAuthority.isEmpty) Consequence.unit
+      else F.invalid("held Phase deferral crosses its original frontier, proposal or participant")
+    state <- _adopted_c(source, actual, payload.directive.identity, payload.rationale)
+    expected <- source.from.appendC(source.from.revision, _held_history(source))
+    record <- GoalPhaseNativeHistory.prefixC(source.session.current, expected.revision)
+    _ <- if (retained.receipt.next == expected && record == expected) Consequence.unit
+      else F.invalid("held Phase deferral crosses its actual retained successor")
+  } yield Selected(state, record, source.documents)
+
+  private def _held_target_c(source: H.Source, raw: Record): Consequence[Target] =
+    R.fromPublicProposalC(Some(raw)).flatMap(_.map(_held_target_from_proposal_c(source, _))
+      .getOrElse(F.invalid("held Phase acceptance deferral proposal is absent")))
+
+  private def _held_target_from_proposal_c(source: H.Source, proposal: R.Proposal): Consequence[Target] = for {
+    _ <- if (source.controller.awaitingHeldPhaseDeferral && source.from.suspension.isEmpty &&
+        source.input.instanceIdentity == source.from.identity.value && source.input.selectedPlan == source.controller.plan &&
+        source.input.completed == source.controller.completed && source.input.originalBase == source.controller.base &&
+        source.input.candidate == source.controller.candidate && source.input.checksReceipt == source.controller.checksReceipt &&
+        source.input.generation == source.controller.generation) Consequence.unit
+      else F.invalid("Phase deferral requires the current held repair and its original checked independent review")
+    captured <- R.capturePhaseAcceptanceDeferralC(source.controller, proposal, source.documents, source.deferralPredecessorsC)
+    _ <- R.validatePhaseAcceptanceDeferralSourceC(source.input, source.result.result.value, captured, fromHeldRepair = true)
+    revision = source.from.revision.value.toString
+    target = Target(source.from.identity.value, source.from.causation.value, revision, revision,
+      source.controller.plan, source.controller.base, source.controller.completed, source.controller.generation,
+      GoalPhaseRepairProgress.snapshot(source.controller), source.result.resultReference, captured)
+    _ <- _validate_target_c(target)
+  } yield target
 
   /** Only persisted business input resumes the history walker; no directive is
     * recreated, and a retained receipt confers no additional write authority.
@@ -314,6 +376,9 @@ private[smworkflow] object GoalPhaseRemainingPlanAdoption {
 
   private def _adopted_c(source: H.Source, target: Target, evidence: String, rationale: String): Consequence[O.State] =
     (target.reviewRepair, target.currentInventory) match {
+      case (None, None) if target.captured.revisionScope.contains(R.phaseAcceptanceDeferralScope) &&
+          source.controller.awaitingHeldPhaseDeferral =>
+        R.adoptedC(source.controller, target.captured, evidence, source.deferralPredecessorsC)
       case (None, Some(_)) => source.controller.adoptCurrentInventoryRevisionC(target.captured.plan, evidence)
       case (Some(_), None) if source.controller.decisionSource.contains(O.Stage.Review) =>
         val result = source.result.result.value
@@ -373,6 +438,10 @@ private[smworkflow] object GoalPhaseRemainingPlanAdoption {
       else F.invalid("remaining Plan target is incomplete")
     _ <- R.validateCapturedC(target.captured)
     _ <- O.validatePlanC(target.plan)
+    _ <- if (!target.captured.revisionScope.contains(R.phaseAcceptanceDeferralScope) ||
+        (target.reviewRepair.isEmpty && target.currentInventory.isEmpty && target.sourceRevision == target.pendingRevision &&
+          target.repairProgress.automaticCount == 0 && target.repairProgress.ordinaryCount == 0)) Consequence.unit
+      else F.invalid("held Phase deferral target must retain the zero-count unsuspended frontier")
     _ <- if (target.currentInventory.nonEmpty ||
         target.plan.steps.map(_.ownedPaths) == target.captured.plan.steps.map(_.ownedPaths)) Consequence.unit
       else F.invalid("A changed current inventory requires its exact typed metadata")

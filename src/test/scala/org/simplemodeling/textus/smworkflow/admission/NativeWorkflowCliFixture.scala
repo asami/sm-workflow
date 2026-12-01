@@ -25,7 +25,8 @@ import GoalPhaseAcceptanceBoundary as A
   * No Workflow state is read or seeded by this caller.
   * @since   Oct. 13, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 27, 2026
+  *  version Nov. 27, 2026
+  * @version Dec.  2, 2026
   * @author  ASAMI, Tomoharu
   */
 private[admission] object NativeWorkflowCliFixture {
@@ -1391,7 +1392,8 @@ private[admission] object NativeWorkflowCliFixture {
 
   /** Release FIX keeps the accepted Step and uses a distinct fixed Final program. */
   def freshReleaseFix(name: String, executable: Path, recording: Boolean = false,
-    requiredCondition: Boolean = false, repairLimit: Int = 1): Scenario = {
+    requiredCondition: Boolean = false, repairLimit: Int = 1,
+    additionalConditions: Vector[A.Condition] = Vector.empty): Scenario = {
     val original = fresh(name, sbtRepair = Some(executable))
     val paths = if (recording) findingRecordingPaths else Vector("value.txt", "docs/usage.md")
     val host = original.host.copy(goal = original.host.goal.copy(candidatePaths = paths,
@@ -1401,7 +1403,7 @@ private[admission] object NativeWorkflowCliFixture {
     val plan = original.plan.copy(repairLimit = repairLimit, steps = original.plan.steps.map(_.copy(ownedPaths = paths,
       purpose = "Write expected newline and document the exact accepted product input")),
       acceptance = Option.when(requiredCondition)(A.Adoption("Retain the exact accepted input contract", Vector(
-        A.Condition("usage-contract", "phase", true, "The usage document describes exactly expected followed by LF")))))
+        A.Condition("usage-contract", "phase", true, "The usage document describes exactly expected followed by LF")) ++ additionalConditions)))
     val scenario = new Scenario(original.root, host, plan, None, Some(executable), startingLogIndex = 100)
     _host_files(scenario, Vector(scenario.root), true, Some(Vector("POST")), false, None)
     val target = Programs.Target(Path.of(host.target.root), host.target.localBranch, host.target.remote,

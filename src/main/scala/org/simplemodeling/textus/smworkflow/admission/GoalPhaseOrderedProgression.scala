@@ -13,7 +13,8 @@ import GoalPhaseRuntimeRepairControl as R
   * Semantic replies carry no stage, cursor, command or closure receipt.
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 29, 2026
+  *  version Nov. 29, 2026
+  * @version Dec.  2, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseOrderedProgression {
@@ -225,6 +226,9 @@ private[smworkflow] object GoalPhaseOrderedProgression {
   final case class DecisionResumptionAdmitted(evidence: String) extends Event
   /** Host-verified consent for one exhausted positive Step repair window only. */
   final case class RepairContinuationAdmitted(evidence: String) extends Event
+  final case class RepairWindowHoldAdmitted(evidence: String) extends Event
+  private[admission] val repairWindowHeldMessage =
+    "The Release repair window is renewed at zero. The pending repair remains held until explicit direction."
   /** Eligibility only; the native owner proves the distinct actual terminal
     * Failed or confirmed timeout source and independently verifies Human direction.
     * The historical receipt remains unchanged; no corrective Step is required.
@@ -253,7 +257,20 @@ private[smworkflow] object GoalPhaseOrderedProgression {
     private val _reconstruction_repair_scope: Option[String] = None,
     val phaseFixCheckDeferral: Option[ContextReference] = None,
     val stepFixCheckSuppression: Option[Vector[String]] = None,
-    val phaseFixCheckSuppression: Option[Vector[String]] = None) {
+    val phaseFixCheckSuppression: Option[Vector[String]] = None,
+    val heldPhaseRepair: Option[RepairDirective] = None) {
+    private[admission] def canHoldPhaseRepair: Boolean =
+      stage == Stage.Decision && decisionSource.contains(Stage.PhaseReview) && phaseWide &&
+        !documentDecision && !policyRepairPending && effectiveRepairLimit > 0 &&
+        repairs >= effectiveRepairLimit && pendingRepair.exists(_valid_directive) &&
+        candidate.exists(validSnapshot) && checksReceipt.exists(text) && closureIntent.isEmpty &&
+        phaseReviewedCandidate.isEmpty && phaseRecordingPaths.isEmpty && releaseCommit.isEmpty &&
+        repositoryReceipt.isEmpty && completed.size == cursor
+
+    private[admission] def awaitingHeldPhaseDeferral: Boolean =
+      stage == Stage.Decision && decisionSource.contains(Stage.PhaseReview) &&
+        decision.contains(repairWindowHeldMessage) && heldPhaseRepair.nonEmpty &&
+        repairs == 0 && ordinaryRepairs == 0
     private[admission] def requireCommittedWorkReviewC: Consequence[State] =
       if (stage == Stage.Validation && cursor < plan.steps.size && candidate.nonEmpty &&
           checksReceipt.isEmpty && reviewEvidence.isEmpty && closureIntent.isEmpty && stepAdmission.isEmpty)
@@ -262,9 +279,9 @@ private[smworkflow] object GoalPhaseOrderedProgression {
     def selectedRepairLimit: Int = repairControl.map(_.selectedLimit).getOrElse(plan.repairLimit)
     def effectiveRepairLimit: Int = repairControl.map(_.effectiveLimit).getOrElse(plan.repairLimit)
     private[admission] def reconstructionStoppedRepairReservation: Boolean =
-      pendingRepair.nonEmpty || policyRepairPending || repairControl.flatMap(_.stop).nonEmpty
+      pendingRepair.nonEmpty || awaitingHeldPhaseDeferral || policyRepairPending || repairControl.flatMap(_.stop).nonEmpty
     /** A scope is reserved only by actual repair activity or a retained reservation. */
-    private def _has_repair_scope: Boolean = repairs > 0 || ordinaryRepairs > 0 ||
+    private def _has_repair_scope: Boolean = repairs > 0 || ordinaryRepairs > 0 || heldPhaseRepair.nonEmpty ||
       repairObservations.nonEmpty || reconstructionStoppedRepairReservation || stage == Stage.Repair ||
       (stage == Stage.Decision && decisionSource.contains(Stage.Repair))
 
@@ -283,6 +300,8 @@ private[smworkflow] object GoalPhaseOrderedProgression {
       adoptDecision: Boolean = false, technicalReassessment: Boolean = false): Consequence[State] = for {
       _ <- validatePlanC(proposed)
       _ <- GoalPhaseAcceptanceBoundary.savedPlanC(proposed)
+      _ <- if (!awaitingHeldPhaseDeferral) Consequence.unit
+        else invalid("held Phase repair requires its explicit Phase acceptance deferral direction")
       _ <- if (sourceTargetGeneration != null && concerns != null && concerns.forall(text) &&
           stage != Stage.Closed && repositoryReceipt.isEmpty && releaseCommit.isEmpty &&
           cursor == completed.size && completed.map(_.step) == plan.steps.take(cursor).map(_.identity) &&
@@ -327,7 +346,7 @@ private[smworkflow] object GoalPhaseOrderedProgression {
       if (clear) None else phaseReviewedCandidate, if (clear) Vector.empty else phaseRecordingPaths,
       if (clear) None else candidateParent, if (clear) None else stepAdmission, releaseCommit,
       repairControl, policyRepairPending, repairObservations, stepReviewRequired, repairscope,
-      stepFixCheckSuppression = if (clear) None else stepFixCheckSuppression)
+      stepFixCheckSuppression = if (clear) None else stepFixCheckSuppression, heldPhaseRepair = heldPhaseRepair)
 
     /** The native walker authenticates the exact canonical Direction. Source
       * selection keeps the semantic stage and every repair reservation intact.
@@ -454,7 +473,7 @@ private[smworkflow] object GoalPhaseOrderedProgression {
     private def tip = tipSnapshot.head
     def tipSnapshot: Snapshot = releaseCommit.map(c => Snapshot(c.identity, c.tree))
       .orElse(completed.lastOption.map(s => Snapshot(s.commit.identity, s.commit.tree))).getOrElse(base)
-    def releaseRepairActive: Boolean = phaseWide && repairs > 0 && repairDirective.nonEmpty
+    def releaseRepairActive: Boolean = phaseWide && (repairs > 0 || heldPhaseRepair.nonEmpty) && repairDirective.nonEmpty
     def candidateBase: Snapshot = candidateParent.getOrElse(tipSnapshot)
     private[admission] def phaseFixCheckOmitted: Vector[String] =
       phaseFixCheckSuppression.getOrElse(Vector.empty)
@@ -709,7 +728,8 @@ private[smworkflow] object GoalPhaseOrderedProgression {
       candidate, checksReceipt, None, closureIntent, None, repositoryReceipt, repairDirective, None,
       documentDecision, ordinaryRepairs, pendingRepair, phaseReviewedCandidate, phaseRecordingPaths,
       candidateParent, stepAdmission, releaseCommit, repairControl, policyRepairPending, repairObservations, stepReviewRequired,
-      _reconstruction_repair_scope, phaseFixCheckDeferral, phaseFixCheckSuppression = phaseFixCheckSuppression)
+      _reconstruction_repair_scope, phaseFixCheckDeferral, phaseFixCheckSuppression = phaseFixCheckSuppression,
+      heldPhaseRepair = heldPhaseRepair)
 
     /** Continue the already reserved phase repair with an exact inventory append.
       * No additional repair batch is consumed and no past acceptance is changed.
@@ -868,7 +888,8 @@ private[smworkflow] object GoalPhaseOrderedProgression {
           _reconstruction_repair_scope = _reconstruction_repair_scope,
           phaseFixCheckDeferral = if (keepphasefixcheck) phaseFixCheckDeferral else None,
           stepFixCheckSuppression = if (clear) None else stepFixCheckSuppression,
-          phaseFixCheckSuppression = if (keepphasefixcheck) phaseFixCheckSuppression else None))
+          phaseFixCheckSuppression = if (keepphasefixcheck) phaseFixCheckSuppression else None,
+          heldPhaseRepair = heldPhaseRepair))
       }
     }
 
@@ -1101,6 +1122,11 @@ private[smworkflow] object GoalPhaseOrderedProgression {
           text(failed) && text(direction) && generation < Long.MaxValue =>
         success(Stage.PhaseValidation, newGeneration = generation + 1, newChecks = None, newReview = None,
           newIntent = None, reason = None, newPhaseReviewed = None, newPhasePaths = Vector.empty)
+      case RepairWindowHoldAdmitted(evidence) if canHoldPhaseRepair && text(evidence) =>
+        success(Stage.Decision, newRepairs = 0, newOrdinaryRepairs = 0,
+          newDirective = pendingRepair, newPendingRepair = None, newHeldPhaseRepair = pendingRepair,
+          reason = Some(repairWindowHeldMessage), newcontrol = repairControl.map(_.copy(observations = Vector.empty)),
+          newobservations = Vector.empty)
       case RepairContinuationAdmitted(evidence) if stage == Stage.Decision && text(evidence) &&
           !documentDecision && effectiveRepairLimit > 0 &&
           (repairs >= effectiveRepairLimit || repairControl.flatMap(_.stop).nonEmpty) &&
@@ -1152,6 +1178,7 @@ private[smworkflow] object GoalPhaseOrderedProgression {
       newfixcheckdeferral: Option[ContextReference] = phaseFixCheckDeferral,
       newstepsuppression: Option[Vector[String]] = stepFixCheckSuppression,
       newphasesuppression: Option[Vector[String]] = phaseFixCheckSuppression,
+      newHeldPhaseRepair: Option[RepairDirective] = heldPhaseRepair,
       clear: Boolean = false): Consequence[State] = Consequence.success(new State(plan, nextStage,
       cursor, newGeneration, newRepairs, base, completed, if (clear) None else newCandidate,
       if (clear) None else newChecks, if (clear) None else newReview,
@@ -1166,7 +1193,7 @@ private[smworkflow] object GoalPhaseOrderedProgression {
       stepReviewRequired = newstepreviewrequired, _reconstruction_repair_scope = _reconstruction_repair_scope,
       phaseFixCheckDeferral = if (clear) None else newfixcheckdeferral,
       stepFixCheckSuppression = if (clear) None else newstepsuppression,
-      phaseFixCheckSuppression = if (clear) None else newphasesuppression))
+      phaseFixCheckSuppression = if (clear) None else newphasesuppression, heldPhaseRepair = newHeldPhaseRepair))
   }
 
   def startC(plan: Plan, initial: Snapshot, repairPolicy: Option[String] = None): Consequence[State] = for {

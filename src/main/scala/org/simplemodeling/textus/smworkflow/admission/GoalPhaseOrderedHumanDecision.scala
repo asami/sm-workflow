@@ -24,17 +24,20 @@ import DependencyDevelopmentDelivery as D
   * The older closure-Human contract is deliberately not used for ordered work.
   * @since   Oct.  7, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 23, 2026
+  *  version Nov. 23, 2026
+  * @version Dec.  2, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseOrderedHumanDecision {
   val completionOperation = StateMachineOperationIdentity("GoalPhaseService", "submitGoalPhaseOrderedDecision")
   val closingType = StateMachineResultTypeReference("GoalPhaseOrderedDecisionSubmissionResult")
   val purpose = "goal-phase-ordered-human-answer"
+  val holdRepairChoice = "RenewRepairWindowAndHold"
   val choices = Vector("ResumeAssignedWork", "ContinueRepairs", "AdoptPlanRevision", "RejectPlanRevision", "ApproveDependencyScope", "RejectDependencyScope", "AuthorizeNewAttempt", "Defer", "Cancel") ++
-    X.choices.filterNot(Set("Defer", "Cancel")) ++ D.routeChoices
+    X.choices.filterNot(Set("Defer", "Cancel")) ++ D.routeChoices :+ holdRepairChoice
   private val _ordinary_choices = Vector("ResumeAssignedWork", "Defer", "Cancel")
   private val _repair_choices = Vector("ContinueRepairs", "Defer", "Cancel")
+  private val _hold_choices = Vector("ContinueRepairs", holdRepairChoice, "Defer", "Cancel")
   private val _stopped_choices = Vector("Defer", "Cancel")
   private val _revision_choices = Vector("AdoptPlanRevision", "RejectPlanRevision", "Defer", "Cancel")
   private val _dependency_choices = Vector("ApproveDependencyScope", "RejectDependencyScope", "Defer", "Cancel")
@@ -49,7 +52,12 @@ private[smworkflow] object GoalPhaseOrderedHumanDecision {
     else if (input.sourceHistoryRecovery.nonEmpty) GoalPhaseSourceHistoryRecovery.choices
     else if (input.dependencyDelivery.nonEmpty) _delivery_choices(input.dependencyDelivery.get)
     else if (input.result.dependencyProposal.nonEmpty) _dependency_choices
-    else if (input.planRevision.nonEmpty) _revision_choices else choicesFor(controller)
+    else if (input.planRevision.nonEmpty) _revision_choices
+    else if (controller.canHoldPhaseRepair && input.work.kind == "ReviewPhase" && input.result.outcome == "repair" &&
+        input.work.candidate == controller.candidate && input.work.checksReceipt == controller.checksReceipt &&
+        input.work.completed == controller.completed && input.work.selectedPlan == controller.plan)
+      _hold_choices
+    else choicesFor(controller)
 
   private def _delivery_choices(offer: D.Offer): Vector[String] = offer.choices ++ _dependency_choices.tail
 
@@ -67,7 +75,8 @@ private[smworkflow] object GoalPhaseOrderedHumanDecision {
           else if (input.sourceHistoryRecovery.nonEmpty) values == GoalPhaseSourceHistoryRecovery.choices
           else if (input.dependencyDelivery.nonEmpty) values == _delivery_choices(input.dependencyDelivery.get)
           else values == _ordinary_choices || values == _repair_choices || values == _stopped_choices ||
-            values == _revision_choices || values == _dependency_choices, values,
+            values == _revision_choices || values == _dependency_choices ||
+            (values == _hold_choices && input.work.kind == "ReviewPhase" && input.result.outcome == "repair"), values,
           "ordered Human issued choices differ from a declared question")
       } yield admitted
       case _ => Left("ordered Human issued choices require an actual Decision")
@@ -473,7 +482,25 @@ private[smworkflow] object GoalPhaseOrderedHumanDecision {
           else if (source.controller.documentDecision)
             "Resume rechecks current documents at the same frontier; it grants no amendment, command, review acceptance or repair allowance."
           else "Resume requests the same semantic work; it grants no commands, review acceptance, Plan amendment or repair allowance.")).noSpaces)))
-      actual = selected.getOrElse(question)
+      _ <- if (_choices(source.controller, input) != _hold_choices ||
+          (input.work == source.input && input.result == source.result.result.value &&
+            input.requestingResult == source.result.resultReference &&
+            input.repairProgress.contains(GoalPhaseRepairProgress.snapshot(source.controller)))) Consequence.unit
+        else F.invalid("Release hold choice crosses its actual exhausted review and saved window")
+      actual <- selected match {
+        case Some(prior) if _choices(source.controller, input) == _hold_choices =>
+          issuedChoicesC(prior).map { captured =>
+            if (captured != _repair_choices) prior
+            else (prior.current, question.current) match {
+              // The old issued request and offered actions remain in storage.
+              // Only this exact, still eligible question acquires the new public action.
+              case (old: WorkflowContinuation.Decision[Input], fresh: WorkflowContinuation.Decision[Input]) =>
+                prior.copy(current = old.copy(presentation = fresh.presentation))
+              case _ => prior
+            }
+          }
+        case _ => Consequence.success(selected.getOrElse(question))
+      }
       offered <- issuedChoicesC(actual)
       _ <- if (offered == _choices(source.controller, input)) Consequence.unit
         else F.invalid("ordered Human issued choices differ from the saved business input")
@@ -591,6 +618,7 @@ private[smworkflow] object GoalPhaseOrderedHumanDecision {
         case choice if D.humanScopeApproval(choice) || Set("RejectPlanRevision", "RejectDependencyScope")(choice) =>
           source.controller.acceptC(O.DecisionResumptionAdmitted(result.resultReference.identity))
         case "ResumeAssignedWork" | "ContinueRepairs" => resumedC(source, result)
+        case `holdRepairChoice` => source.controller.acceptC(O.RepairWindowHoldAdmitted(result.resultReference.identity))
         case _ => Consequence.success(source.controller)
       }
       event = result.result.value.choice match {
@@ -605,6 +633,7 @@ private[smworkflow] object GoalPhaseOrderedHumanDecision {
           (if (source.controller.documentDecision) "human-document-resumed-"
           else "human-semantic-resumed-") + state.stage.toString
         case "Defer" => "human-semantic-deferred"
+        case `holdRepairChoice` => "human-phase-repair-window-held"
         case _ => "human-semantic-cancelled"
       }
       _ <- if (domain.statemachine.GoalPhaseRunLifecycle.permits(
@@ -649,7 +678,8 @@ private[smworkflow] object GoalPhaseOrderedHumanDecision {
     else F.invalid("ordered Human answer choice or rationale is invalid")
   def continues(choice: String): Boolean =
     D.humanScopeApproval(choice) || Set("ResumeAssignedWork", "ContinueRepairs", "AdoptPlanRevision", "RejectPlanRevision",
-      "RejectDependencyScope", "AuthorizeNewAttempt", "AdoptDevelopmentReconstruction", "KeepCurrentRequirements")(choice)
+      "RejectDependencyScope", "AuthorizeNewAttempt", "AdoptDevelopmentReconstruction", "KeepCurrentRequirements",
+      holdRepairChoice)(choice)
   private def _phase_acceptance_deferral_notice(input: Input): String = {
     val ids = O.phaseAcceptanceDeferralConditionsC(input.work.selectedPlan, input.planRevision.get.plan).toOption.get
     "Answer only the saved Phase acceptance deferral; exact deferred condition IDs: " + ids.mkString(", ") +
@@ -666,6 +696,7 @@ private[smworkflow] object GoalPhaseOrderedHumanDecision {
     "Ordered Human answer retained", result.result.value.choice match {
       case "ResumeAssignedWork" => "Direction retained; only owning advance may issue the same semantic work. No command or closure is authorized."
       case "ContinueRepairs" => "Continuation retained; owning advance may issue the first reserved batch of the renewed Step repair window."
+      case `holdRepairChoice` => O.repairWindowHeldMessage
       case "AdoptPlanRevision" => "Revision adoption retained; only owning Advance may issue implementation of the saved Plan."
       case "RejectPlanRevision" => "Revision rejection retained; only owning Advance may resume the original Plan with the explicit rejection context."
       case "ApproveDependencyScope" => "Exact dependency scope direction retained; owning Advance resumes the same semantic work. Effect, target and acceptance authorities still apply; review remains read-only."

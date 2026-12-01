@@ -1,6 +1,7 @@
 package org.simplemodeling.textus.smworkflow.admission
 
 import io.circe.parser.parse
+import io.circe.Json
 import java.nio.file.{Files, Path, StandardOpenOption}
 import java.time.Instant
 import org.goldenport.record.RecordPresentable
@@ -9,6 +10,7 @@ import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 import org.simplemodeling.textus.smworkflow.value as V
 import GoalPhaseAcceptanceBoundary as A
+import GoalPhaseOrderedHumanDecision as H
 import GoalPhasePlanRevision as R
 import NativeWorkflowCliFixture as F
 import SplitPhaseExplicitPartitionFixture.take
@@ -17,7 +19,7 @@ import SplitPhaseExplicitPartitionFixture.take
   * SPECIFICATION-OWNED independent reviewers and Human answers.
   * No private Workflow state is seeded or edited.
   * @since   Oct. 28, 2026
-  * @version Oct. 28, 2026
+  * @version Dec.  2, 2026
   * @author  ASAMI, Tomoharu
   */
 abstract class GoalPhaseAcceptanceDeferralCliExamples extends AnyWordSpec with Matchers with GivenWhenThen {
@@ -113,12 +115,19 @@ abstract class GoalPhaseAcceptanceDeferralCliExamples extends AnyWordSpec with M
       "participant", "normal-development-host", Instant.now().minusSeconds(1).toString, "entity:smworkflow.cli.host_evidence"))
   }
   private val _unmet = "SPECIFICATION-OWNED external usage verification remains unverified"
+  private val _prior_condition = "earlier-phase-condition"
+  private val _prior_unmet = "SPECIFICATION-OWNED earlier Phase observation remains unverified"
   private def _result(issued: V.GoalPhaseAdvanceResult, outcome: String, unmet: Boolean = false,
-    proposal: Option[R.Proposal] = None): V.GoalPhaseWorkResult = {
+    proposal: Option[R.Proposal] = None, onlyUnmet: Set[String] = Set.empty,
+    finding: String = _unmet): V.GoalPhaseWorkResult = {
     val work = issued.work.get
     val effective = A.internalEffective(work.selectedPlan.effectiveAcceptance).get
-    val observations = A.applicable(effective, work.kind).map(condition => V.GoalPhaseAcceptanceObservation(
-      condition.identity, if (unmet) "unsatisfied" else "satisfied", if (unmet) _unmet else "SPECIFICATION-OWNED observed condition"))
+    val observations = A.applicable(effective, work.kind).map { condition =>
+      val missing = unmet && (onlyUnmet.isEmpty || onlyUnmet(condition.identity))
+      val detail = if (condition.identity == _prior_condition) _prior_unmet else _unmet
+      V.GoalPhaseAcceptanceObservation(condition.identity, if (missing) "unsatisfied" else "satisfied",
+        if (missing) detail else "SPECIFICATION-OWNED observed condition")
+    }
     val open = work.issues.toVector.flatMap(_.issues).filter(_.status != "RESOLVED")
     val recurring = Set("ReviewStep", "ReviewPhase")(work.kind) &&
       Set("repair", "decision-needed")(outcome) && open.nonEmpty
@@ -131,21 +140,34 @@ abstract class GoalPhaseAcceptanceDeferralCliExamples extends AnyWordSpec with M
     val issues = Option.when(open.nonEmpty)(V.GoalPhaseIssueReport(open.map(issue => V.GoalPhaseIssueDisposition(
       issue.identity, disposition, rationale, Option.when(recurring)(1))), Vector.empty))
     V.GoalPhaseWorkResult(outcome, "SPECIFICATION-OWNED assigned acceptance result",
-      if (Set("repair", "decision-needed")(outcome)) Vector(_unmet) else Vector.empty,
+      if (Set("repair", "decision-needed")(outcome)) Vector(finding) else Vector.empty,
       Some(V.GoalPhaseAcceptanceReport(observations, Vector.empty)), None, issues, R.publicProposal(proposal),
       None, None, None, None, dependencyValidation = None, diagnosticRepair = None)
   }
   private final case class Pending(episode: Episode, review: V.GoalPhaseAdvanceResult, question: F.Result,
     proposal: R.Proposal, checks: Vector[String], head: String, index: String)
-  private def _pending(name: String, launcherHome: Option[Path] = None, interleaved: Boolean = false, localCompletion: Boolean = false): Pending = {
+  private def _pending(name: String, launcherHome: Option[Path] = None, interleaved: Boolean = false,
+    localCompletion: Boolean = false, exhaustRepair: Boolean = false): Pending = {
     val executable = TypedSbtHostPlanFixture.normalExecutable
     val scenario = if (interleaved) F.fresh("acceptance-deferral-" + name, sbtRepair = Some(executable),
       repairContinuation = true, acceptance = Some(A.Adoption("Retain the exact accepted input contract", Vector(
         A.Condition("usage-contract", "phase", true, "The usage document describes exactly expected followed by LF")))))
-      else F.freshReleaseFix("acceptance-deferral-" + name, executable, requiredCondition = true, repairLimit = 2)
+      else F.freshReleaseFix("acceptance-deferral-" + name, executable, requiredCondition = true,
+        repairLimit = if (exhaustRepair) 1 else 2, additionalConditions = Option.when(exhaustRepair)(
+          A.Condition(_prior_condition, "phase", true, "The earlier externally verified behavior matches the contract")).toVector)
     if (interleaved) scenario.prepareCandidateBaseline()
     else scenario.enablePreparedImportRetention()
     F.allowAcceptanceDeferralPendingIndex(scenario)
+    sys.props.get("smworkflow.spec.aiRuntimeCar").foreach { value =>
+      val car = Path.of(value)
+      require(car.isAbsolute && Files.isRegularFile(car), "Select an existing absolute AiRuntime CAR")
+      val assembly = scenario.root.resolve(".textus/assembly.yaml")
+      Files.writeString(assembly, Files.readString(assembly).replace("\nsecurity:\n",
+        "\n  - namespace: org.simplemodeling.textus\n    id: AiRuntime\n    version: 0.2.3-SNAPSHOT\nsecurity:\n"))
+      val configuration = scenario.root.resolve(".textus/config.json")
+      Files.writeString(configuration, parse(Files.readString(configuration)).toOption.get.mapObject(
+        _.add("textus.component.file", Json.fromString(car.toString))).noSpaces)
+    }
     if (localCompletion) scenario.selectCompletionPolicy(GoalPhasePostCompletionSync.localPolicy)
     val episode = new Episode(scenario, launcherHome)
     episode.prepare("prepareGoalStart", scenario.selectedGoalPreparationInput)
@@ -188,7 +210,9 @@ abstract class GoalPhaseAcceptanceDeferralCliExamples extends AnyWordSpec with M
     } else {
       val first = episode.view(next)
       first.work.get.kind shouldBe "ReviewPhase"
-      episode.review(next, _result(first, "repair", unmet = true), "deferral-first-phase-review")
+      val initialFinding = if (exhaustRepair) _result(first, "repair", unmet = true,
+        onlyUnmet = Set(_prior_condition), finding = _prior_unmet) else _result(first, "repair", unmet = true)
+      episode.review(next, initialFinding, "deferral-first-phase-review")
       val repair = episode.view(episode.advance())
       repair.work.get.kind shouldBe "RepairStep"
       repair.work.get.stepIdentity shouldBe None
@@ -197,7 +221,18 @@ abstract class GoalPhaseAcceptanceDeferralCliExamples extends AnyWordSpec with M
       episode.submit(repair, _result(repair, "completed"), "deferral-phase-repair")
       episode.advance()
     }
-    val phase = episode.view(reviewed)
+    val reviewCall = if (exhaustRepair) {
+      val previous = scenario.plan.copy(revision = "deferral-prior", acceptance = scenario.plan.acceptance.map(adoption =>
+        adoption.copy(conditions = adoption.conditions.map(condition =>
+          if (condition.identity == _prior_condition) condition.copy(required = false) else condition))))
+      val earlier = R.Proposal("specification-earlier-deferral", "1", "SPECIFICATION-OWNED defer the earlier condition", previous)
+      episode.review(reviewed, _result(episode.view(reviewed), "decision-needed", unmet = true, proposal = Some(earlier),
+        onlyUnmet = Set(_prior_condition), finding = _prior_unmet), "deferral-prior-review")
+      val question = episode.advance()
+      episode.answer(question, "AdoptPlanRevision").business[V.GoalPhaseOrderedDecisionSubmissionResult].accepted shouldBe true
+      episode.advance()
+    } else reviewed
+    val phase = episode.view(reviewCall)
     phase.work.get.kind shouldBe "ReviewPhase"
     phase.work.get.review.get.checks.foreach { check =>
       check.exitCode shouldBe Some(0)
@@ -206,11 +241,115 @@ abstract class GoalPhaseAcceptanceDeferralCliExamples extends AnyWordSpec with M
     val raw = scenario.plan.copy(revision = "deferral-2", acceptance = scenario.plan.acceptance.map(adoption =>
       adoption.copy(conditions = adoption.conditions.map(_.copy(required = false)))))
     val proposal = R.Proposal("specification-phase-deferral", "1", "SPECIFICATION-OWNED exclude still unverified Phase condition", raw)
-    episode.review(reviewed, _result(phase, "decision-needed", unmet = true, proposal = Some(proposal)),
+    episode.review(reviewCall, if (exhaustRepair) _result(phase, "repair", unmet = true).copy(issueReport = Some(
+      V.GoalPhaseIssueReport(phase.work.get.issues.get.issues.filter(_.status == "OPEN").map(issue =>
+        V.GoalPhaseIssueDisposition(issue.identity, "NOT_REVIEWED", "SPECIFICATION-OWNED retain the prior optional finding", None)),
+        Vector.empty)))
+      else _result(phase, "decision-needed", unmet = true, proposal = Some(proposal)),
       "deferral-actual-phase-decision")
     // An old image cannot capture this proposal. Compatibility deliberately
     // switches after its actual issued ReviewPhase and accepted result.
-    Pending(episode, phase, reviewed, proposal, episode.checks, scenario.candidateHead, scenario.candidateIndex)
+    Pending(episode, phase, reviewCall, proposal, episode.checks, scenario.candidateHead, scenario.candidateIndex)
+  }
+
+  protected final def heldRepairExample(): Unit = {
+    "An exhausted Phase review repair" should afterWord(
+      "in spec:goal-phase-acceptance-deferral, example:E-HELD-REPAIR, rule:R-HELD-REPAIR") {
+      "renew at zero, stay held, and adopt a deferral without repeating checks" in {
+        Given("a genuine exhausted Release repair and its accepted independent review with an unmet Phase condition")
+        val priorLauncher = sys.props.get("smworkflow.spec.heldPreviousLauncherHome").map(Path.of(_))
+        val currentLauncher = sys.props.get("smworkflow.spec.heldLauncherHome").map(Path.of(_))
+        require(priorLauncher.isDefined == currentLauncher.isDefined, "Select both installed launcher homes")
+        val pending = _pending("held-window", priorLauncher, localCompletion = true, exhaustRepair = true)
+        val episode = pending.episode
+        val oldQuestion = priorLauncher.map { _ =>
+          val saved = episode.view(episode.advance())
+          saved.human.get.choices shouldBe Vector("ContinueRepairs", "Defer", "Cancel")
+          episode.launcherHome = currentLauncher
+          saved
+        }
+        val issued = episode.advance()
+        val question = episode.view(issued)
+        val summary = issued.business[V.GoalPhaseAdvanceResult].controlSummary.get.getRecord("human").get
+        DevelopmentOperationalView.json(summary).hcursor.get[Vector[String]]("choices") shouldBe
+          Right(Vector("ContinueRepairs", H.holdRepairChoice, "Defer", "Cancel"))
+        oldQuestion.foreach { saved =>
+          question.human.get.humanDecisionContext shouldBe saved.human.get.humanDecisionContext
+          question.human.get.choices shouldBe saved.human.get.choices
+          question.submitSessionId shouldBe saved.submitSessionId
+        }
+        question.repairProgress.get.ordinaryCount shouldBe 1
+        val proposal = R.publicProposal(Some(pending.proposal)).get
+        def describe(plan: org.goldenport.record.Record): F.Result = episode.goal(
+          "describeGoalPhaseRemainingPlan", Vector("--input",
+            _json(V.GoalPhaseRemainingPlanDescriptionInput(episode.session, plan))))
+        describe(proposal).exitCode should not be 0
+        episode.answer(issued, H.holdRepairChoice, prepared = false).exitCode should not be 0
+
+        When("the Human renews the allowance while holding the exact pending repair")
+        episode.answer(issued, H.holdRepairChoice).business[V.GoalPhaseOrderedDecisionSubmissionResult].accepted shouldBe true
+        val first = episode.view(episode.advance())
+        first.kind shouldBe "Wait"
+        first.repairProgress.get.automaticCount shouldBe 0
+        first.repairProgress.get.ordinaryCount shouldBe 0
+        first.repairProgress.get.limit shouldBe 1
+        episode.view(episode.advance()) shouldBe first
+        episode.checks shouldBe pending.checks
+        val conflicting = pending.proposal.copy(plan = pending.proposal.plan.copy(repairLimit = 2))
+        describe(R.publicProposal(Some(conflicting)).get).exitCode should not be 0
+
+        When("independent Human evidence adopts only the exact described required-to-optional change")
+        val described = describe(proposal)
+        val target = described.business[V.GoalPhaseRemainingPlanDescriptionResult].target
+        val reference = V.WorkflowArtifactReference("held-phase-deferral-direction", "1")
+        val direction = V.GoalPhaseRemainingPlanAdoptionInput(episode.session, target, proposal,
+          "SPECIFICATION-OWNED defer the independently observed unmet condition", reference)
+        def adopt(value: V.GoalPhaseRemainingPlanAdoptionInput): F.Result =
+          episode.goal("adoptGoalPhaseRemainingPlan", Vector("--input", _json(value)))
+        adopt(direction).exitCode should not be 0
+        episode.prepare("prepareEvidence", V.WorkflowEvidencePreparationInput("GoalPhase", "remaining-plan-adoption",
+          described.invocation.stdout.toUri.toASCIIString, episode.file("held-direction", direction),
+          episode.file("held-reference", reference), episode.file("held-execution", V.WorkflowExecutionEvidence(
+            Vector(reference), Some("participant"), None, None)),
+          "normal-development-host", Instant.now().minusSeconds(1).toString, "entity:smworkflow.cli.host_evidence", Some("participant")))
+        adopt(direction).business[V.GoalPhaseRemainingPlanAdoptionResult].accepted shouldBe true
+        adopt(direction).exitCode should not be 0
+        val reviewCall = episode.advance()
+        val review = episode.view(reviewCall)
+        val original = pending.review.work.get
+        review.work.get.kind shouldBe "ReviewPhase"
+        review.work.get.completed shouldBe original.completed
+        review.work.get.candidate shouldBe original.candidate
+        review.work.get.checksReceipt shouldBe original.checksReceipt
+        review.repairProgress shouldBe first.repairProgress
+        val open = review.work.get.issues.get.issues.filter(_.status == "OPEN")
+        open.map(_.evidenceReference).toSet shouldBe Set("deferral-prior-review", "deferral-actual-phase-decision")
+        val earlierIssue = open.find(_.evidenceReference == "deferral-prior-review").get
+        val issue = open.find(_.evidenceReference == "deferral-actual-phase-decision").get
+        val observed = _result(review, "accept", unmet = true)
+        val entries = open.map(i => V.GoalPhaseIssueDisposition(i.identity, "NOT_REVIEWED",
+          "SPECIFICATION-OWNED entirely attributable to the deferred usage condition", None))
+        val condition = review.work.get.selectedPlan.effectiveAcceptance.get.conditions.head.identity
+        def acceptance(ids: Vector[String]) = observed.copy(issueReport = Some(V.GoalPhaseIssueReport(entries,
+          Vector(V.GoalPhaseIssueDeferral(issue.identity, ids),
+            V.GoalPhaseIssueDeferral(earlierIssue.identity, Vector(_prior_condition))))))
+        episode.reviewCall(reviewCall, acceptance(Vector(condition, "unrelated")), "held-crossed-review").exitCode should not be 0
+        episode.review(reviewCall, acceptance(Vector(condition)), "held-final-independent-review")
+        val closure = episode.advance()
+        val closing = episode.view(closure)
+        val terminal = if (closing.authorityContext.nonEmpty) {
+          episode.authority(closure)
+          episode.view(episode.advance())
+        } else closing
+        Then("ordinary local closure retains the accepted prefix and uses no new repair or validation")
+        terminal.kind shouldBe "Terminal"
+        terminal.sessionId shouldBe episode.session
+        terminal.completion.get.completed shouldBe original.completed
+        episode.scenario.candidateHead should not be original.candidate.get.head
+        episode.scenario.candidateParent shouldBe original.candidate.get.head
+        episode.checks shouldBe pending.checks
+      }
+    }
   }
   private def _question(pending: Pending): Pending = {
     val actual = pending.episode.advance()
@@ -397,4 +536,10 @@ abstract class GoalPhaseAcceptanceDeferralCliExamples extends AnyWordSpec with M
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
 final class NativeGoalPhaseAcceptanceDeferralCliSpec extends GoalPhaseAcceptanceDeferralCliExamples {
   acceptanceDeferralExamples()
+}
+
+@org.goldenport.cncf.validation.annotation.ValidationSpecification(
+  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
+final class NativeGoalPhaseHeldRepairDeferralCliSpec extends GoalPhaseAcceptanceDeferralCliExamples {
+  heldRepairExample()
 }
