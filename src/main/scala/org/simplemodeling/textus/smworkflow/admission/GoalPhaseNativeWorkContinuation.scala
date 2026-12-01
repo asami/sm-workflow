@@ -62,6 +62,15 @@ import RepositorySyncManagedGitObservation as G
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeWorkContinuation {
+  private[admission] def walkC[S, A](start: S)(visit: S => Consequence[Either[S, A]]): Consequence[A] = {
+    @scala.annotation.tailrec
+    def _loop_(state: S): Consequence[A] = visit(state) match {
+      case Consequence.Success(Left(next)) => _loop_(next)
+      case Consequence.Success(Right(result)) => Consequence.success(result)
+      case Consequence.Failure(conclusion) => Consequence.Failure(conclusion)
+    }
+    _loop_(start)
+  }
   val closingType = StateMachineResultTypeReference("GoalPhaseWorkSubmissionResult")
   /** Project selected checks from the typed retained capture, preserving nonstarts. */
   private[admission] def validationObservations(payload: GoalPhaseNativeValidation.Payload,
@@ -435,7 +444,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     nativeReview: Option[NativeReviewAttempt.Retained] = None,
     nativeProgramRepair: Option[ProgramRepair.Progress] = None,
     programRepairSource: Option[(GoalPhaseNativeCandidate.Saved, GoalPhaseNativeValidation.Saved)] = None)
-  private sealed trait Located
+  private sealed trait WalkStep
+  private final case class ResumeWalk(port: Port, cursor: Cursor) extends WalkStep
+  private sealed trait Located extends WalkStep
   private final case class Frontier(cursor: Cursor) extends Located
   private final case class Work(prepared: Prepared) extends Located
   private final case class Human(source: H.Source, findings: N.State, cursor: Cursor) extends Located
@@ -1189,17 +1200,15 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         cursor.validation.get, cursor.documents.nonEmpty, cursor.documentpolicy, N.managementPaths(cursor.findings),
         Some(cursor.dependencyChain))
 
-    private def _resume_validation_repair_c(source: F.Session, cursor: Cursor, soughtwork: Option[ContinuationIdentity],
-      soughthuman: Option[ContinuationIdentity], soughtrecording: Option[ContinuationIdentity], core: ActionCall.Core,
-      historyonly: Boolean): Consequence[Located] = {
+    private def _resume_validation_repair_c(source: F.Session, cursor: Cursor, core: ActionCall.Core): Consequence[WalkStep] = {
       val original = _validation_repair_source(source, cursor)
       for {
         retained <- GoalPhaseValidationRepairAdoption.retainedC(original, d, core)
-        result <- _walk_c(source, cursor.copy(from = retained.record, controller = retained.controller,
+        result <- _next_cursor_c(cursor.copy(from = retained.record, controller = retained.controller,
           candidate = None, validation = None, decisioncontext = None, recordingCandidate = None,
           inspectionSource = None, lastresult = None, candidateObservation = None, candidateObservationContinuation = None,
           wholePhaseCandidateRecovery = None, sourceHistoryRecovery = None, sourceHistoryContinuation = None,
-          validationRepair = Some(original -> retained.direction)), soughtwork, soughthuman, soughtrecording, core, historyonly)
+          validationRepair = Some(original -> retained.direction)))
       } yield result
     }
 
@@ -2449,6 +2458,19 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     private def _walk_c(source: F.Session, cursor: Cursor, soughtwork: Option[ContinuationIdentity],
       soughthuman: Option[ContinuationIdentity], soughtrecording: Option[ContinuationIdentity], core: ActionCall.Core,
       historyonly: Boolean = false): Consequence[Located] =
+      GoalPhaseNativeWorkContinuation.walkC[ResumeWalk, Located](ResumeWalk(this, cursor)) { step =>
+        step.port._walk_step_c(source, step.cursor, soughtwork, soughthuman, soughtrecording, core, historyonly).map {
+          case next: ResumeWalk => Left(next)
+          case located: Located => Right(located)
+        }
+      }
+
+    private def _next_cursor_c(cursor: Cursor): Consequence[ResumeWalk] =
+      Consequence.success(ResumeWalk(this, cursor))
+
+    private def _walk_step_c(source: F.Session, cursor: Cursor, soughtwork: Option[ContinuationIdentity],
+      soughthuman: Option[ContinuationIdentity], soughtrecording: Option[ContinuationIdentity], core: ActionCall.Core,
+      historyonly: Boolean): Consequence[WalkStep] =
       source.current.history.find(entry => entry.revision.value > cursor.from.revision.value &&
         entry.causation.value == X.causation) match {
         case None => _walk_history_c(source, cursor, soughtwork, soughthuman, soughtrecording, core, historyonly)
@@ -2456,7 +2478,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           predecessor <- GoalPhaseNativeHistory.prefixC(source.current, InstanceRevision(entry.revision.value - 1))
           pendinghuman = predecessor.suspension.filter(_.completion.value == "goal-phase-ordered-human-completion-v1")
             .map(boundary => ContinuationIdentity(boundary.continuationIdentity.value))
-          located <- _walk_history_c(source.copy(current = predecessor), cursor, None, pendinghuman, None, core, historyonly = true)
+          located <- _walk_c(source.copy(current = predecessor), cursor, None, pendinghuman, None, core, historyonly = true)
           superseded = located match {
             case Human(human, _, _) => Some(human)
             case _ => None
@@ -2519,20 +2541,18 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                   previous.payload.assessment == saved.payload.assessment))) Consequence.unit
             else F.invalid("development reconstruction crosses its actual selected projection or ordered Human answer")
           selected <- nextport._development_cursor_c(prior, saved)
-          result <- nextport._walk_c(source, selected, soughtwork, soughthuman,
-            soughtrecording, core, historyonly)
-        } yield result
+        } yield ResumeWalk(nextport, selected)
       }
 
     private def _walk_history_c(source: F.Session, cursor: Cursor, soughtwork: Option[ContinuationIdentity],
       soughthuman: Option[ContinuationIdentity], soughtrecording: Option[ContinuationIdentity], core: ActionCall.Core,
-      historyonly: Boolean = false): Consequence[Located] = for {
+      historyonly: Boolean = false): Consequence[WalkStep] = for {
       _ <- if (cursor.dependencyChain.historicalPhase.forall(p => d.phaseDependencyValidation.contains(p.capture.admission.binding)))
         Consequence.unit else F.invalid("historical phase dependency binding was removed or changed")
       following <- GoalPhaseNativeHistory.nextC(source.current, cursor.from)
       located <- following match {
         case Some(entry) if ProgramRepair.isIntent(entry.causation.value) =>
-          _program_repair_history_c(source, cursor, soughtwork, soughthuman, soughtrecording, core, historyonly)
+          _program_repair_history_c(source, cursor, core)
         case Some(entry) if entry.causation.value == NativeReviewAttempt.intentCause => for {
           retained <- NativeReviewAttempt.retainedC(source.storage, source.current, cursor.from, core)
           anticipated <- NativeReviewAttempt.anticipatedC(cursor.from)
@@ -2549,8 +2569,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             else F.invalid("native review dispatch crosses its candidate, check receipt or semantic frontier")
           result <- if (NativeReviewAttempt.route(retained.value) == NativeReviewAttempt.Route.Wait)
             _paused_c(source, cursor, NativeReviewAttempt.summary(retained.value))
-          else _walk_c(source, cursor.copy(from = retained.record, nativeReview = Some(retained)),
-            soughtwork, soughthuman, soughtrecording, core, historyonly)
+          else _next_cursor_c(cursor.copy(from = retained.record, nativeReview = Some(retained)))
         } yield result
         case Some(entry) if (entry.causation.value: String) == (ScalaMetalsProcess.intentCause: String) => for {
           context <- DeterministicRepair.stepContext(cursor.controller, cursor.candidate, cursor.validation).map(Consequence.success)
@@ -2581,8 +2600,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           recorded = cursor.copy(operations = cursor.operations.copy(toolDiagnostics = cursor.operations.toolDiagnostics :+ diagnostic))
           result <- value.outcome match {
             case None | Some("unknown") => _paused_c(source, recorded, "Metals process outcome remains UNKNOWN; no redispatch.")
-            case Some(_) => _walk_c(source, recorded.copy(from = saved.record, diagnosticTool = Some(saved)),
-              soughtwork, soughthuman, soughtrecording, core, historyonly)
+            case Some(_) => _next_cursor_c(recorded.copy(from = saved.record, diagnosticTool = Some(saved)))
           }
         } yield result
         case Some(entry) if (entry.causation.value: String) == (BoundedCompilerSupport._compiler_intent_cause: String) => for {
@@ -2617,10 +2635,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           result <- actual.outcome match {
             case None | Some("unknown") => _paused_c(source, cursor.copy(operations = recorded),
               "Bounded compiler attempt remains UNKNOWN; no redispatch.")
-            case Some(_) => _walk_c(source, cursor.copy(from = retained.record,
+            case Some(_) => _next_cursor_c(cursor.copy(from = retained.record,
               compilerAttempts = cursor.compilerAttempts.updated(attemptKey, retained),
-              operations = recorded),
-              soughtwork, soughthuman, soughtrecording, core, historyonly)
+              operations = recorded))
           }
         } yield result
         case Some(entry) if (entry.causation.value: String) == (DeterministicRepair.applyIntentCause: String) => for {
@@ -2650,10 +2667,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           applicationId = _repair_apply_reference(transaction)
           result <- retained.value.outcome match {
             case None => _paused_c(source, cursor, "The deterministic edit has no retained result and remains UNKNOWN.")
-            case Some("conflict") => _walk_c(source, cursor.copy(from = retained.record,
+            case Some("conflict") => _next_cursor_c(cursor.copy(from = retained.record,
               deterministicRepairs = cursor.deterministicRepairs.updated(step.identity, retained),
-              operations = if (validprovider) cursor.operations else cursor.operations.attempted(step.identity, applicationId, None)),
-              soughtwork, soughthuman, soughtrecording, core, historyonly)
+              operations = if (validprovider) cursor.operations else cursor.operations.attempted(step.identity, applicationId, None)))
             case Some("updated") => cursor.controller.next match {
               case semantic: O.Semantic if semantic.key.kind == O.WorkKind.RepairStep => for {
                 state <- cursor.controller.acceptC(O.SemanticCompleted(semantic.key,
@@ -2668,15 +2684,14 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                       GoalPhaseNativeScalaCleanup.hashText(transaction.patched))),
                     Vector(applicationId) ++ diagnosticTool.map(saved => saved.record.identity.value + ":scala-metals:" + saved.value.sourceRevision + ":result"))
                 }
-                found <- _walk_c(source, cursor.copy(from = retained.record, controller = state,
+                found <- _next_cursor_c(cursor.copy(from = retained.record, controller = state,
                   candidate = None, validation = None,
                   operations = metric.fold(cursor.operations)(_ => cursor.operations.attempted(step.identity, applicationId, Some(applicationId))),
                   metricDiagnostic = metric, metricRepairCandidate = None,
                   deterministicRepairs = cursor.deterministicRepairs.updated(step.identity, retained),
                   deterministicRestored = cursor.deterministicRestored - step.identity,
                   compilerOriginals = if (validprovider) cursor.compilerOriginals else
-                    cursor.compilerOriginals.updated(step.identity, (candidate, validation))),
-                  soughtwork, soughthuman, soughtrecording, core, historyonly)
+                    cursor.compilerOriginals.updated(step.identity, (candidate, validation))))
               } yield found
               case _ => F.invalid("deterministic repair has no corresponding native RepairStep transition")
             }
@@ -2694,10 +2709,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
               (retained.value.rollback: Option[DeterministicRepair.Rollback]) == (DeterministicRepair.failedRevalidation(applied, cursor.from, candidate, validation): Option[DeterministicRepair.Rollback]))
             Consequence.unit else F.invalid("deterministic rollback crosses its applied edit or revalidation")
           result <- retained.value.outcome match {
-            case Some("updated") => _walk_c(source, cursor.copy(from = retained.record,
+            case Some("updated") => _next_cursor_c(cursor.copy(from = retained.record,
               deterministicRestored = cursor.deterministicRestored + step,
-              metricDiagnostic = None, metricRepairCandidate = None),
-              soughtwork, soughthuman, soughtrecording, core, historyonly)
+              metricDiagnostic = None, metricRepairCandidate = None))
             case Some("conflict") => _paused_c(source, cursor,
               "The deterministic rollback encountered changed source. The conflicting change is retained.")
             case _ => _paused_c(source, cursor, "The deterministic rollback has no retained result and remains UNKNOWN.")
@@ -2707,7 +2721,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           candidate <- cursor.candidate.map(Consequence.success).getOrElse(F.invalid("Qualification history has no native candidate"))
           retained <- GoalPhaseQualification.retainedC(GoalPhaseQualification.Source(source, cursor.from, cursor.controller, candidate), d, core,
             historyOnly = true)
-          result <- _walk_c(source, cursor.copy(from = retained.record), soughtwork, soughthuman, soughtrecording, core, historyonly)
+          result <- _next_cursor_c(cursor.copy(from = retained.record))
         } yield result
         case Some(entry) if Set("ordered-journal-findings-intent", "ordered-journal-findings-result")(entry.causation.value) => for {
           retained <- GoalPhaseNativeJournalFinding.retainedC(_recording_source(source, cursor), d, core)
@@ -2717,9 +2731,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           else retained.payload.outcomes match {
             case None => _paused_c(source, cursor,
               "Journal Finding intent has an unknown recording outcome. No automatic append replay or further work.")
-            case Some(_) => _walk_c(source, cursor.copy(from = retained.record,
-              findings = N.journaled(cursor.findings, GoalPhaseNativeJournalFinding.completed(retained))),
-              soughtwork, soughthuman, soughtrecording, core, historyonly)
+            case Some(_) => _next_cursor_c(cursor.copy(from = retained.record,
+              findings = N.journaled(cursor.findings, GoalPhaseNativeJournalFinding.completed(retained))))
           }
         } yield result
         case Some(entry) if Set("ordered-document-progress-intent", "ordered-document-progress-result")(entry.causation.value) =>
@@ -2732,8 +2745,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
               result <- retained.payload.outcome match {
                 case Some("updated") => for {
                   policy <- P.policyC(cursor.controller.plan, documents, d.candidatePaths)
-                  result <- _walk_c(source, cursor.copy(from = retained.record, progress = Some(retained.payload.desired),
-                    documentpolicy = Some(policy)), soughtwork, soughthuman, soughtrecording, core, historyonly)
+                  result <- _next_cursor_c(cursor.copy(from = retained.record, progress = Some(retained.payload.desired),
+                    documentpolicy = Some(policy)))
                 } yield result
                 case Some(conflict) => Consequence.success[Located](Paused(cursor.copy(from = retained.record),
                   "Document progress File conflict recorded: " + conflict + ". No automatic retry or rewrite."))
@@ -2748,7 +2761,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             case Some(previous) => for {
               selected <- GoalPhaseNativeDocumentPlan.retainedC(source, core, cursor.from, cursor.controller, previous)
                 .flatMap(_.map(Consequence.success).getOrElse(F.invalid("actual document transition has no retained business selection")))
-              result <- _walk_c(source, _selected_cursor(cursor, selected), soughtwork, soughthuman, soughtrecording, core, historyonly)
+              result <- _next_cursor_c(_selected_cursor(cursor, selected))
             } yield result
           }
         case Some(entry) if entry.suspension.nonEmpty => for {
@@ -2763,8 +2776,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
               _recording_port.issuedC(recordingsource, core).map(_ => LocatedRecording(recordingsource, cursor.projectedpaths): Located)
             else _recording_port.retainedC(recordingsource, core).flatMap {
               case None => Consequence.success[Located](LocatedRecording(recordingsource, cursor.projectedpaths))
-              case Some(value) => _walk_c(source, cursor.copy(from = value.record,
-                findings = N.consumed(cursor.findings, value.completed)), soughtwork, soughthuman, soughtrecording, core, historyonly)
+              case Some(value) => _next_cursor_c(cursor.copy(from = value.record,
+                findings = N.consumed(cursor.findings, value.completed)))
             }
           } else if ((boundary.completion.value: String) == (human.metadata.completionContract.identity: String)) for {
             decision <- _human_source_c(source, cursor)
@@ -2815,32 +2828,30 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             result <- if (automatic.nonEmpty) {
               val selected = automatic.map(Consequence.success).getOrElse(F.invalid("automatic supersession selection is absent"))
               selected.flatMap { saved =>
-                _walk_c(source, cursor.copy(from = saved.record, sourceHistoryRecovery = None, inspectionSource = None,
+                _next_cursor_c(cursor.copy(from = saved.record, sourceHistoryRecovery = None, inspectionSource = None,
                   sourceHistoryRecoveryConsumed = true, consumedhistorysubjects = cursor.consumedhistorysubjects +
                     ContextReference(saved.selection.target.recovery.sessionId, saved.selection.target.recovery.sourceRevision),
-                  sourceHistoryAutomatic = Some(saved)), soughtwork, soughthuman, soughtrecording, core, historyonly)
+                  sourceHistoryAutomatic = Some(saved)))
               }
             } else if (normalization.nonEmpty) {
               val selected = normalization.map(Consequence.success).getOrElse(F.invalid("source history normalization selection is absent"))
               selected.flatMap { saved =>
-                _walk_c(source, cursor.copy(from = saved.record, sourceHistoryRecovery = None, inspectionSource = None,
+                _next_cursor_c(cursor.copy(from = saved.record, sourceHistoryRecovery = None, inspectionSource = None,
                   sourceHistoryRecoveryConsumed = true, consumedhistorysubjects = cursor.consumedhistorysubjects +
                     ContextReference(saved.direction.target.recovery.sessionId, saved.direction.target.recovery.sourceRevision),
-                  sourceHistoryNormalization = Some(saved)),
-                  soughtwork, soughthuman, soughtrecording, core, historyonly)
+                  sourceHistoryNormalization = Some(saved)))
               }
             } else if (policy.nonEmpty) {
               val selected = policy.map(Consequence.success).getOrElse(F.invalid("repair policy selection is absent"))
               selected.flatMap { resumed =>
-                _walk_c(source, cursor.copy(from = resumed.record, controller = resumed.controller),
-                  soughtwork, soughthuman, soughtrecording, core, historyonly)
+                _next_cursor_c(cursor.copy(from = resumed.record, controller = resumed.controller))
               }
             } else if (currentinventory.nonEmpty)
-              currentinventory.fold[Consequence[Located]](F.invalid("current inventory selection is absent"))(selected =>
-                _walk_c(source, _current_inventory_cursor(cursor, selected), soughtwork, soughthuman, soughtrecording, core, historyonly))
+              currentinventory.fold[Consequence[WalkStep]](F.invalid("current inventory selection is absent"))(selected =>
+                _next_cursor_c(_current_inventory_cursor(cursor, selected)))
             else if (inventory.nonEmpty)
-              inventory.fold[Consequence[Located]](F.invalid("phase inventory selection is absent"))(selected =>
-                _walk_c(source, _phase_inventory_cursor(cursor, selected), soughtwork, soughthuman, soughtrecording, core, historyonly))
+              inventory.fold[Consequence[WalkStep]](F.invalid("phase inventory selection is absent"))(selected =>
+                _next_cursor_c(_phase_inventory_cursor(cursor, selected)))
             else adopted match {
               case Some(value) => for {
                 projected <- if (_projection_mode && historyonly && value.currentinventory.nonEmpty) for {
@@ -2873,13 +2884,12 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                   .getOrElse(Consequence.success(Option.empty[P.Policy]))
                 nextport = if (projected.nonEmpty) new Port(d.copy(candidatePaths = selectedpaths), definition,
                   acknowledgement, _projection_mode = true) else this
-                result <- nextport._walk_c(source, cursor.copy(from = value.record, controller = value.controller,
+                result <- nextport._next_cursor_c(cursor.copy(from = value.record, controller = value.controller,
                   projectedpaths = projected.orElse(cursor.projectedpaths),
                   documents = value.documents, documentpolicy = policy, candidate = None, validation = None,
                   decisioncontext = value.decisionContext, recordingCandidate = None,
                   dependencySourceDirection = value.dependencySourceDirection.filterNot(value => GoalPhaseDependencySourceRevision.isSuccessor(value.target)).orElse(cursor.dependencySourceDirection),
-                  consumptionDirection = value.dependencySourceDirection.filter(value => GoalPhaseDependencySourceRevision.isSuccessor(value.target)).orElse(cursor.consumptionDirection)),
-                  soughtwork, soughthuman, soughtrecording, core, historyonly)
+                  consumptionDirection = value.dependencySourceDirection.filter(value => GoalPhaseDependencySourceRevision.isSuccessor(value.target)).orElse(cursor.consumptionDirection)))
               } yield result
               case None => if (soughthuman.contains(H.identity(decision))) Consequence.success[Located](Human(decision, cursor.findings, cursor))
               else port.retainedC(decision, core).flatMap {
@@ -2957,7 +2967,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                   following <- GoalPhaseNativeHistory.nextC(source.current, next)
                   result <- if (H.continues(answer.result.value.choice) ||
                       (deferred.nonEmpty && following.exists(entry => (entry.causation.value: String) == (K.causation: String))))
-                    _walk_c(source, resumed, soughtwork, soughthuman, soughtrecording, core, historyonly)
+                    _next_cursor_c(resumed)
                   else Consequence.success[Located](Paused(resumed, if (answer.result.value.choice == "Defer")
                     "Human deferred this decision. No automatic question, work, command or closure follows."
                     else "Human cancelled this decision path. Repository state and history remain; the Phase is not completed."))
@@ -2979,10 +2989,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
               selected <- _canonical_pending_source_c(source, issuecursor, prepared, core, Some(old))
               retained <- CanonicalSource.retainedC(selected, d, core)
                 .flatMap(_.map(Consequence.success).getOrElse(F.invalid("canonical pending succession receipt is absent")))
-              result <- _walk_c(source, cursor.copy(from = retained.record, controller = retained.state,
+              result <- _next_cursor_c(cursor.copy(from = retained.record, controller = retained.state,
                 dependencySourceDirection = Some(retained.direction), consumptionDirection = None,
-                dependencyAdmission = None, candidate = None, validation = None),
-                soughtwork, soughthuman, soughtrecording, core, historyonly)
+                dependencyAdmission = None, candidate = None, validation = None))
             } yield result
             else if (soughtwork.contains(identity)) Consequence.success[Located](Work(prepared))
               else for {
@@ -3045,7 +3054,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                       (prepared.input.kind == "RepairStep" && state.stage == O.Stage.PhaseInspection))
                     _ <- if (prepared.input.kind == "ReviewStep" && prepared.input.stepIdentity.isEmpty)
                       F.invalid("issued Step review has no Step identity") else Consequence.unit
-                    result <- _walk_c(source, cursor.copy(from = next, controller = state,
+                    result <- _next_cursor_c(cursor.copy(from = next, controller = state,
                       documents = prepared.input.documents,
                       operations = _semantic_operations(cursor.operations, prepared, next, value.completion.result.result.value.outcome),
                       metricProfiles = ((cursor.metricProfiles ++ prepared.input.operatingProfile): Vector[GoalPhaseOperatingProfiles.Capture]).distinct,
@@ -3075,8 +3084,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                       issuedStepReviews = if (prepared.input.kind == "ReviewStep")
                         prepared.input.stepIdentity.fold(cursor.issuedStepReviews)(identity =>
                           cursor.issuedStepReviews + (identity -> prepared.input.generation))
-                      else cursor.issuedStepReviews),
-                      soughtwork, soughthuman, soughtrecording, core, historyonly)
+                      else cursor.issuedStepReviews))
                   } yield result
                 }
               } yield result
@@ -3090,15 +3098,14 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     private def _native_next_c(source: F.Session, cursor: Cursor, entry: HistoryEntry,
       soughtwork: Option[ContinuationIdentity], soughthuman: Option[ContinuationIdentity],
       soughtrecording: Option[ContinuationIdentity],
-      core: ActionCall.Core, historyonly: Boolean): Consequence[Located] = cursor.controller.stage match {
+      core: ActionCall.Core, historyonly: Boolean): Consequence[WalkStep] = cursor.controller.stage match {
       case O.Stage.Implementation | O.Stage.Repair | O.Stage.InspectCandidate if entry.causation.value.startsWith(CanonicalSource.causation) => for {
         selected <- _canonical_native_source_c(source, cursor, cursor.from, cursor.controller, None, core)
         retained <- CanonicalSource.retainedC(selected, d, core)
           .flatMap(_.map(Consequence.success).getOrElse(F.invalid("canonical source transition has no retained native Direction")))
-        result <- _walk_c(source, cursor.copy(from = retained.record, controller = retained.state,
+        result <- _next_cursor_c(cursor.copy(from = retained.record, controller = retained.state,
           dependencySourceDirection = Some(retained.direction), consumptionDirection = None,
-          dependencyAdmission = None, candidate = None, validation = None),
-          soughtwork, soughthuman, soughtrecording, core, historyonly)
+          dependencyAdmission = None, candidate = None, validation = None))
       } yield result
       case O.Stage.Validation if entry.causation.value.startsWith(PublishedDependency.sourceCausationPrefix) => for {
         selected <- _unknown_prerequisite_source_c(source, cursor)
@@ -3110,53 +3117,48 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           dependencySourceDirection = Some(retained.direction.direction), dependencyAdmission = None, validation = None)
         result <- if (retained.unknown) _paused_c(source, next, "Published dependency source capture has an incomplete or UNKNOWN intent; no replay.")
           else if (!retained.complete) Consequence.success[Located](Frontier(next))
-          else _walk_c(source, next, soughtwork, soughthuman, soughtrecording, core, historyonly)
+          else _next_cursor_c(next)
       } yield result
       case O.Stage.Validation if entry.causation.value.startsWith(Alignment.applicabilityCausationPrefix) => for {
         native <- _prerequisite_recovery_source(source, cursor)
         saved <- Alignment.retainedRebindingC(native, cursor.dependencypublicationalignments, d, core)
-        result <- _walk_c(source, cursor.copy(from = saved.record,
-          dependencypublicationalignments = cursor.dependencypublicationalignments :+ saved),
-          soughtwork, soughthuman, soughtrecording, core, historyonly)
+        result <- _next_cursor_c(cursor.copy(from = saved.record,
+          dependencypublicationalignments = cursor.dependencypublicationalignments :+ saved))
       } yield result
       case O.Stage.Validation if entry.causation.value.startsWith(Alignment.causationPrefix) => for {
         _ <- if (!cursor.dependencypublicationalignments.exists(saved => cursor.candidate.exists(Alignment.applicable(saved, _))))
           Consequence.unit else F.invalid("Alignment history duplicates the exact candidate artifact choice")
         native <- _prerequisite_recovery_source(source, cursor)
         saved <- Alignment.retainedC(native, d, core)
-        result <- _walk_c(source, cursor.copy(from = saved.record,
-          dependencypublicationalignments = cursor.dependencypublicationalignments :+ saved),
-          soughtwork, soughthuman, soughtrecording, core, historyonly)
+        result <- _next_cursor_c(cursor.copy(from = saved.record,
+          dependencypublicationalignments = cursor.dependencypublicationalignments :+ saved))
       } yield result
       case O.Stage.Validation if entry.causation.value.startsWith(PublishedDependency.artifactCausationPrefix) => for {
         _ <- if (_published_artifact_needed(cursor)) Consequence.unit else F.invalid("Published artifact history duplicates or crosses source capture")
         native <- _prerequisite_recovery_source(source, cursor)
         saved <- PublishedDependency.retainedArtifactC(native, d, core)
-        result <- _walk_c(source, cursor.copy(from = saved.record, publishedDependencyArtifacts = cursor.publishedDependencyArtifacts :+ saved),
-          soughtwork, soughthuman, soughtrecording, core, historyonly)
+        result <- _next_cursor_c(cursor.copy(from = saved.record, publishedDependencyArtifacts = cursor.publishedDependencyArtifacts :+ saved))
       } yield result
       case O.Stage.Validation if entry.causation.value.startsWith(HostPublication.causationPrefix) => for {
         selected <- _host_publication_source_c(source, cursor)
         retained <- HostPublication.retainedC(selected, d, core)
-        result <- _walk_c(source, cursor.copy(from = retained.record,
-          hostPublicationDirections = cursor.hostPublicationDirections :+ retained),
-          soughtwork, soughthuman, soughtrecording, core, historyonly)
+        result <- _next_cursor_c(cursor.copy(from = retained.record,
+          hostPublicationDirections = cursor.hostPublicationDirections :+ retained))
       } yield result
       case O.Stage.Validation if entry.causation.value.startsWith(A.causationPrefix) => for {
         selected <- _primary_repair_source_c(source, cursor)
         retained <- A.retainedC(selected, d, core)
         saved = retained._1
         state = retained._2
-        result <- _walk_c(source, cursor.copy(from = saved.record, controller = state,
+        result <- _next_cursor_c(cursor.copy(from = saved.record, controller = state,
           primaryRepair = Some(saved), validation = None, decisioncontext = None,
-          recordingCandidate = None, inspectionSource = None), soughtwork, soughthuman, soughtrecording, core, historyonly)
+          recordingCandidate = None, inspectionSource = None))
       } yield result
       case O.Stage.Validation if entry.causation.value.startsWith(A.directionPrefix) => for {
         selected <- _primary_repair_source_c(source, cursor)
         retained <- A.retainedDirectionC(selected, _active_primary_repair(cursor), d, core)
-        result <- _walk_c(source, cursor.copy(from = retained.record,
-          primaryPublicationAuthority = cursor.primaryPublicationAuthority :+ retained),
-          soughtwork, soughthuman, soughtrecording, core, historyonly)
+        result <- _next_cursor_c(cursor.copy(from = retained.record,
+          primaryPublicationAuthority = cursor.primaryPublicationAuthority :+ retained))
       } yield result
       case O.Stage.Validation if entry.causation.value.startsWith(Z.causationPrefix) => for {
         selected <- _prerequisite_recovery_source(source, cursor)
@@ -3165,15 +3167,14 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         _ <- if (_current_artifact_needed(cursor)) Consequence.unit
           else F.invalid("Current artifact history duplicates or crosses the selected current candidate")
         retained <- Z.retainedC(selected, repair, d, core)
-        result <- _walk_c(source, cursor.copy(from = retained.record,
-          currentArtifactDirections = cursor.currentArtifactDirections :+ retained),
-          soughtwork, soughthuman, soughtrecording, core, historyonly)
+        result <- _next_cursor_c(cursor.copy(from = retained.record,
+          currentArtifactDirections = cursor.currentArtifactDirections :+ retained))
       } yield result
       case O.Stage.Validation if entry.causation.value.startsWith(B.primaryCausationPrefix) => for {
         selected <- _primary_prerequisite_source_c(source, cursor)
         saved <- B.retainedPrimaryC(selected, d, core)
-        result <- _walk_c(source, cursor.copy(from = saved.record,
-          primaryPublicationDirections = cursor.primaryPublicationDirections :+ saved), soughtwork, soughthuman, soughtrecording, core, historyonly)
+        result <- _next_cursor_c(cursor.copy(from = saved.record,
+          primaryPublicationDirections = cursor.primaryPublicationDirections :+ saved))
       } yield result
       case O.Stage.Validation if entry.causation.value.startsWith(W.primarySourceCausationPrefix) => for {
         selected <- _unknown_prerequisite_source_c(source, cursor)
@@ -3185,13 +3186,13 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           dependencySourceDirection = Some(retained.direction.direction), dependencyAdmission = None, validation = None)
         result <- if (retained.unknown) _paused_c(source, next, "Primary source capture has an incomplete or UNKNOWN prefix; no stage replay.")
           else if (!retained.complete) Consequence.success[Located](Frontier(next))
-          else _walk_c(source, next, soughtwork, soughthuman, soughtrecording, core, historyonly)
+          else _next_cursor_c(next)
       } yield result
       case O.Stage.Validation if entry.causation.value.startsWith(W.causationPrefix) => for {
         selected <- _unknown_prerequisite_source_c(source, cursor)
         direction <- W.retainedDirectionC(selected, d, core)
-        result <- _walk_c(source, cursor.copy(from = direction.record,
-          prerequisiteUnknownDirection = Some(direction)), soughtwork, soughthuman, soughtrecording, core, historyonly)
+        result <- _next_cursor_c(cursor.copy(from = direction.record,
+          prerequisiteUnknownDirection = Some(direction)))
       } yield result
       case O.Stage.Validation if entry.causation.value.startsWith(W.sourceCausationPrefix) => for {
         selected <- _unknown_prerequisite_source_c(source, cursor)
@@ -3203,7 +3204,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         result <- if (retained.unknown) _paused_c(source, next,
           "Prerequisite source capture has an incomplete or UNKNOWN prefix; no stage replay.")
           else if (!retained.complete) Consequence.success[Located](Frontier(next))
-          else _walk_c(source, next, soughtwork, soughthuman, soughtrecording, core, historyonly)
+          else _next_cursor_c(next)
       } yield result
       case O.Stage.Validation if entry.causation.value.startsWith(GoalPhasePrerequisitePublicationRecovery.causationPrefix) => for {
         selected <- _prerequisite_recovery_source(source, cursor)
@@ -3215,17 +3216,15 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         else for {
           candidate <- retained.candidate.map(Consequence.success).getOrElse(F.invalid("Corrected native candidate is absent"))
           _ <- cursor.dependencyChain.captureC(candidate.payload.dependency.get)
-          result <- _walk_c(source, cursor.copy(from = retained.saved.record, candidate = Some(candidate),
-            dependencyAdmission = candidate.payload.dependencyAdmission, validation = None, prerequisiteRecovery = Some(retained)),
-            soughtwork, soughthuman, soughtrecording, core, historyonly)
+          result <- _next_cursor_c(cursor.copy(from = retained.saved.record, candidate = Some(candidate),
+            dependencyAdmission = candidate.payload.dependencyAdmission, validation = None, prerequisiteRecovery = Some(retained)))
         } yield result
       } yield result
       case O.Stage.PhaseValidation if entry.causation.value.startsWith(GoalPhaseFixCheckDeferral.causationPrefix) => for {
         candidate <- cursor.candidate.map(Consequence.success).getOrElse(F.invalid("Retained FixCheck deferral has no candidate"))
         saved <- GoalPhaseFixCheckDeferral.retainedC(source, cursor.from, cursor.controller, candidate, core,
           _completed_release_dependency(cursor))
-        next <- _walk_c(source, cursor.copy(from = saved._1, controller = saved._2),
-          soughtwork, soughthuman, soughtrecording, core, historyonly)
+        next <- _next_cursor_c(cursor.copy(from = saved._1, controller = saved._2))
       } yield next
       case O.Stage.PhaseValidation if entry.causation.value.startsWith(R.causationPrefix) => for {
         selected <- _release_dependency_source_c(source, cursor)
@@ -3240,17 +3239,16 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             cursor.dependencyChain.acceptedSources, Some(capture), Some(retained.saved.payload), cursor.dependencyChain.historicalPhase,
             cursor.dependencyChain.developmentSelections)
           _ <- chain.captureC(capture)
-          result <- _walk_c(source, cursor.copy(from = retained.saved.record, dependencyChain = chain,
-            releaseDependency = Some(retained)), soughtwork, soughthuman, soughtrecording, core, historyonly)
+          result <- _next_cursor_c(cursor.copy(from = retained.saved.record, dependencyChain = chain,
+            releaseDependency = Some(retained)))
         } yield result
       } yield result
       case O.Stage.InspectCandidate | O.Stage.PhaseInspection if cursor.sourceHistoryAutomatic.nonEmpty => for {
         observed <- T.retainedObservationC(source, core, cursor.sourceHistoryAutomatic.get)
           .flatMap(_.map(Consequence.success).getOrElse(F.invalid("Automatic source-history history has no retained reconciliation intent")))
-        result <- if (observed.succeeded) _walk_c(source, cursor.copy(from = observed.record,
+        result <- if (observed.succeeded) _next_cursor_c(cursor.copy(from = observed.record,
           sourceHistoryAutomatic = None, sourceHistoryContinuation = Some(observed.reconciliation.selection.target.recovery),
-          sourceHistoryNormalizationContinuation = Some(observed.reconciliation.selection.target)),
-          soughtwork, soughthuman, soughtrecording, core, historyonly)
+          sourceHistoryNormalizationContinuation = Some(observed.reconciliation.selection.target)))
         else if (observed.failed && cursor.controller.stage == O.Stage.PhaseInspection)
           _paused_c(source, cursor.copy(from = observed.record),
             observed.reconciliation.diagnostic.getOrElse("Release source-history reconciliation failed.") +
@@ -3259,11 +3257,11 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           state <- T.failedRepairStateC(cursor.sourceHistoryAutomatic.get, observed, cursor.controller)
           decision <- if (state.stage == O.Stage.Decision) T.retainedFailureDecisionC(source, core, observed)
             else Consequence.success(Option.empty[InstanceRecord])
-          next <- _walk_c(source, cursor.copy(from = decision.getOrElse(observed.record), controller = state,
+          next <- _next_cursor_c(cursor.copy(from = decision.getOrElse(observed.record), controller = state,
             sourceHistoryAutomatic = None, sourceHistoryRecovery = None, candidate = None, validation = None,
             sourcehistoryfailedrepair = Some(observed),
             inspectionSource = None, sourceHistoryContinuation = Some(observed.reconciliation.selection.target.recovery),
-            sourceHistoryNormalizationContinuation = None), soughtwork, soughthuman, soughtrecording, core, historyonly)
+            sourceHistoryNormalizationContinuation = None))
         } yield next
         else _paused_c(source, cursor.copy(from = observed.record), observed.reconciliation.diagnostic.getOrElse(
           "Automatic reconciliation writer has an unresolved intent; no automatic retry, staging or new Human follows."))
@@ -3271,15 +3269,13 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       case O.Stage.InspectCandidate if cursor.sourceHistoryNormalization.nonEmpty => for {
         observed <- GoalPhaseSourceHistoryNormalization.retainedObservationC(source, core, cursor.sourceHistoryNormalization.get)
           .flatMap(_.map(Consequence.success).getOrElse(F.invalid("Normalization history has no retained reconciliation intent")))
-        result <- if (observed.succeeded) _walk_c(source, cursor.copy(from = observed.record,
+        result <- if (observed.succeeded) _next_cursor_c(cursor.copy(from = observed.record,
           sourceHistoryNormalization = None, sourceHistoryContinuation = Some(observed.observation.target.recovery),
-          sourceHistoryNormalizationContinuation = Some(observed.observation.target)),
-          soughtwork, soughthuman, soughtrecording, core, historyonly)
+          sourceHistoryNormalizationContinuation = Some(observed.observation.target)))
         else for {
           resumed <- GoalPhaseSourceHistoryNormalization.retainedResumeC(source, core, cursor.sourceHistoryNormalization.get, observed)
           next <- resumed match {
-            case Some(saved) => _walk_c(source, cursor.copy(from = saved.record, sourceHistoryNormalization = Some(saved)),
-              soughtwork, soughthuman, soughtrecording, core, historyonly)
+            case Some(saved) => _next_cursor_c(cursor.copy(from = saved.record, sourceHistoryNormalization = Some(saved)))
             case None => _paused_c(source, cursor.copy(from = observed.record), observed.observation.diagnostic.getOrElse(
               "Normalization reconciliation has an unresolved writer. Actual terminal lifecycle evidence is required; no automatic retry or new Human follows."))
           }
@@ -3288,19 +3284,17 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       case _ if entry.causation.value.startsWith("ordered-repair-policy-adoption:") => for {
         retained <- GoalPhaseRepairPolicyAdoption.retainedC(GoalPhaseRepairPolicyAdoption.Source(
           source, cursor.from, cursor.controller, lastResult = cursor.lastresult), core)
-        result <- _walk_c(source, cursor.copy(from = retained.record, controller = retained.controller),
-          soughtwork, soughthuman, soughtrecording, core, historyonly)
+        result <- _next_cursor_c(cursor.copy(from = retained.record, controller = retained.controller))
       } yield result
       case O.Stage.Decision if entry.causation.value.startsWith("ordered-validation-repair-adoption:") &&
           cursor.candidate.nonEmpty && cursor.validation.nonEmpty =>
-        _resume_validation_repair_c(source, cursor, soughtwork, soughthuman, soughtrecording, core, historyonly)
+        _resume_validation_repair_c(source, cursor, core)
       case O.Stage.Decision if entry.causation.value == GoalPhasePolicyDependencyContinuation.causation => for {
         retained <- GoalPhasePolicyDependencyContinuation.retainedC(source, cursor.from, cursor.controller, cursor.lastresult, core)
         lineage <- AL.policyC(cursor.dependencyLineage, retained)
-        result <- _walk_c(source, cursor.copy(from = retained.record, controller = retained.controller,
+        result <- _next_cursor_c(cursor.copy(from = retained.record, controller = retained.controller,
           decisioncontext = Some(retained.context), dependencyLineage = lineage,
-          dependencyApprovals = lineage.approvals, dependencyDecisions = lineage.decisions),
-          soughtwork, soughthuman, soughtrecording, core, historyonly)
+          dependencyApprovals = lineage.approvals, dependencyDecisions = lineage.decisions))
       } yield result
       case O.Stage.Decision if entry.causation.value == I.causation => for {
         selected <- _inventory_source_c(cursor).flatMap(_.map(Consequence.success)
@@ -3308,7 +3302,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         retained <- I.retainedC(source, core, selected).flatMap(_.map(Consequence.success)
           .getOrElse(F.invalid("inventory history has no exact retained native receipt")))
         updated <- _inventory_cursor_c(cursor, retained)
-        result <- _walk_c(source, updated, soughtwork, soughthuman, soughtrecording, core, historyonly)
+        result <- _next_cursor_c(updated)
       } yield result
       case O.Stage.Decision if entry.causation.value == K.causation => for {
         selected <- cursor.deferredHuman match {
@@ -3318,32 +3312,30 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         }
         retained <- K.retainedC(selected, d, core).flatMap(_.map(Consequence.success)
           .getOrElse(F.invalid("Phase inventory history has no exact retained native receipt")))
-        result <- _walk_c(source, _phase_inventory_cursor(cursor, retained),
-          soughtwork, soughthuman, soughtrecording, core, historyonly)
+        result <- _next_cursor_c(_phase_inventory_cursor(cursor, retained))
       } yield result
       case O.Stage.Decision if entry.causation.value == L.causation => for {
         selected <- _current_inventory_source_c(source, cursor).flatMap(_.map(Consequence.success)
           .getOrElse(F.invalid("current inventory history has no actual typed semantic proposal")))
         retained <- L.retainedC(selected, d, core).flatMap(_.map(Consequence.success)
           .getOrElse(F.invalid("current inventory history has no exact retained native receipt")))
-        result <- _walk_c(source, _current_inventory_cursor(cursor, retained),
-          soughtwork, soughthuman, soughtrecording, core, historyonly)
+        result <- _next_cursor_c(_current_inventory_cursor(cursor, retained))
       } yield result
       case O.Stage.Decision if entry.causation.value == J.causation => for {
         selected <- _initial_phase_repair_source_c(cursor).flatMap(_.map(Consequence.success)
           .getOrElse(F.invalid("retained initial Phase check repair has no eligible actual failed Decision")))
         retained <- J.retainedC(source, core, selected).flatMap(_.map(Consequence.success)
           .getOrElse(F.invalid("initial Phase check repair history has no exact retained admission")))
-        result <- _walk_c(source, cursor.copy(from = retained.record, controller = retained.controller,
-          initialPhaseRepair = Some(retained)), soughtwork, soughthuman, soughtrecording, core, historyonly)
+        result <- _next_cursor_c(cursor.copy(from = retained.record, controller = retained.controller,
+          initialPhaseRepair = Some(retained)))
       } yield result
       case O.Stage.Decision if Set(U.causation, U.budgetCausation)(entry.causation.value) => for {
         selected <- _step_test_report_source_c(cursor).flatMap(_.map(Consequence.success)
           .getOrElse(F.invalid("retained Step test report repair has no exact eligible native Decision")))
         retained <- U.retainedC(source, core, selected).flatMap(_.map(Consequence.success)
           .getOrElse(F.invalid("Step test report repair history has no exact retained receipt")))
-        result <- _walk_c(source, cursor.copy(from = retained.record, controller = retained.controller,
-          stepTestReportRepair = Some(retained)), soughtwork, soughthuman, soughtrecording, core, historyonly)
+        result <- _next_cursor_c(cursor.copy(from = retained.record, controller = retained.controller,
+          stepTestReportRepair = Some(retained)))
       } yield result
       case O.Stage.Repair | O.Stage.Decision if entry.causation.value.startsWith(GoalPhaseNativeValidation.fixCheckResumeCause) => for {
         original <- _fix_check_resumption(cursor).map(Consequence.success)
@@ -3353,22 +3345,20 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         (candidate, failed) = original
         saved <- GoalPhaseNativeValidation.resumeSuppressedFixCheckC(source, d, core, candidate,
           cursor.controller, cursor.from, failed, Some(record))
-        result <- _walk_c(source, cursor.copy(from = record, controller = saved.controller,
-          candidate = Some(saved.candidate), validation = Some(saved.validation), issues = Some(issues), decisioncontext = None),
-          soughtwork, soughthuman, soughtrecording, core, historyonly)
+        result <- _next_cursor_c(cursor.copy(from = record, controller = saved.controller,
+          candidate = Some(saved.candidate), validation = Some(saved.validation), issues = Some(issues), decisioncontext = None))
       } yield result
       case O.Stage.Decision if entry.causation.value.startsWith(GoalPhaseNativeValidation.admissionReassessmentCause) => for {
         next <- GoalPhaseNativeHistory.prefixC(source.current, entry.revision)
         retained <- _continue_admission_reassessment_c(source, cursor, core, Some(next))
         (saved, state) = retained
-        result <- _walk_c(source, cursor.copy(from = saved.record, controller = state, validation = Some(saved),
-          decisioncontext = None), soughtwork, soughthuman, soughtrecording, core, historyonly)
+        result <- _next_cursor_c(cursor.copy(from = saved.record, controller = state, validation = Some(saved),
+          decisioncontext = None))
       } yield result
       case O.Stage.PhaseClosing if entry.causation.value.startsWith("ordered-completion-policy-adoption:") => for {
         retained <- GoalPhaseCompletionPolicyAdoption.retainedC(GoalPhaseCompletionPolicyAdoption.Source(
           source, cursor.from, cursor.controller, cursor.legacyClosure), core)
-        result <- _walk_c(source, cursor.copy(from = retained.record, completionDirection = Some(retained.direction)),
-          soughtwork, soughthuman, soughtrecording, core, historyonly)
+        result <- _next_cursor_c(cursor.copy(from = retained.record, completionDirection = Some(retained.direction)))
       } yield result
       case O.Stage.Decision if entry.causation.value.startsWith("ordered-failed-phase-repair-adoption:") &&
           cursor.candidate.nonEmpty && cursor.validation.nonEmpty => for {
@@ -3377,28 +3367,25 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         retained <- GoalPhaseFailedPhaseRepairAdoption.retainedC(GoalPhaseFailedPhaseRepairAdoption.Source(
           source, cursor.from, cursor.controller, cursor.candidate.get, cursor.validation.get, cursor.documents.nonEmpty,
           Some(cursor.dependencyChain)), d, core)
-        result <- _walk_c(source, cursor.copy(from = retained.record, controller = retained.controller,
+        result <- _next_cursor_c(cursor.copy(from = retained.record, controller = retained.controller,
           candidate = None, validation = None, decisioncontext = None, recordingCandidate = None,
           inspectionSource = None, sourceHistoryRecovery = None, sourceHistoryContinuation = None,
           sourceHistoryRecoveryConsumed = false, candidateObservation = None, candidateObservationContinuation = None,
-          wholePhaseCandidateRecovery = None, lastresult = None),
-          soughtwork, soughthuman, soughtrecording, core, historyonly)
+          wholePhaseCandidateRecovery = None, lastresult = None))
       } yield result
       case O.Stage.Decision if entry.causation.value.startsWith("ordered-terminated-timeout-validation-recovery:") &&
           cursor.candidate.nonEmpty && cursor.validation.nonEmpty => for {
         retained <- GoalPhaseTerminatedTimeoutValidationRecovery.retainedC(source, d, core, cursor.from,
           cursor.controller, cursor.candidate.get, cursor.validation.get, cursor.documents.nonEmpty, Some(cursor.dependencyChain))
-        result <- _walk_c(source, cursor.copy(from = retained.record, controller = retained.controller,
-          validation = None, decisioncontext = None, recordingCandidate = None),
-          soughtwork, soughthuman, soughtrecording, core, historyonly)
+        result <- _next_cursor_c(cursor.copy(from = retained.record, controller = retained.controller,
+          validation = None, decisioncontext = None, recordingCandidate = None))
       } yield result
       case O.Stage.Decision if entry.causation.value.startsWith("ordered-known-failed-phase-validation-recovery:") &&
           cursor.candidate.nonEmpty && cursor.validation.nonEmpty => for {
         retained <- GoalPhaseKnownFailedValidationRecovery.retainedC(source, d, core, cursor.from,
           cursor.controller, cursor.candidate.get, cursor.validation.get, Some(cursor.dependencyChain))
-        result <- _walk_c(source, cursor.copy(from = retained.record, controller = retained.controller,
-          validation = None, decisioncontext = None, recordingCandidate = None),
-          soughtwork, soughthuman, soughtrecording, core, historyonly)
+        result <- _next_cursor_c(cursor.copy(from = retained.record, controller = retained.controller,
+          validation = None, decisioncontext = None, recordingCandidate = None))
       } yield result
       case O.Stage.InspectCandidate | O.Stage.PhaseInspection => for {
         retained <- GoalPhaseNativeCandidate.retainedOptionC(source, d, core, cursor.from, cursor.controller,
@@ -3414,8 +3401,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             recovery <- GoalPhaseWholePhaseCandidateRecovery.retainedC(source, d, core, cursor.from, cursor.controller,
               cursor.documentpolicy, N.managementPaths(cursor.findings), cursor.completedCandidates)
             next <- recovery match {
-              case Some(value) => _walk_c(source, cursor.copy(from = value.record, inspectionSource = None,
-                wholePhaseCandidateRecovery = Some(value.target)), soughtwork, soughthuman, soughtrecording, core, historyonly)
+              case Some(value) => _next_cursor_c(cursor.copy(from = value.record, inspectionSource = None,
+                wholePhaseCandidateRecovery = Some(value.target)))
               case None if cursor.sourceHistoryNormalizationContinuation.nonEmpty =>
                 _paused_c(source, cursor.copy(inspectionSource = Some(cursor.from)),
                   "Release candidate preparation stopped after reconciliation. The retained prefix and any unconfirmed effects are preserved without replay.")
@@ -3423,10 +3410,10 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                 automatic <- T.retainedC(source, d, core, cursor.from, cursor.controller,
                   cursor.documentpolicy, N.managementPaths(cursor.findings), cursor.completedCandidates)
                 selected <- automatic match {
-                  case Some(saved) => _walk_c(source, cursor.copy(from = saved.record, inspectionSource = None,
+                  case Some(saved) => _next_cursor_c(cursor.copy(from = saved.record, inspectionSource = None,
                     sourceHistoryRecoveryConsumed = true, consumedhistorysubjects = cursor.consumedhistorysubjects +
                       ContextReference(saved.selection.target.recovery.sessionId, saved.selection.target.recovery.sourceRevision),
-                    sourceHistoryAutomatic = Some(saved)), soughtwork, soughthuman, soughtrecording, core, historyonly)
+                    sourceHistoryAutomatic = Some(saved)))
                   case None => _source_history_human_c(source, cursor, soughtwork, soughthuman, soughtrecording, core, historyonly)
                 }
               } yield selected
@@ -3439,16 +3426,15 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             continuation <- GoalPhaseCandidateObservationContinuation.retainedC(source, d, core, cursor.from,
               cursor.controller, cursor.candidateObservation.get, cursor.candidateObservationContinuation)
             next <- continuation match {
-              case Some(value) if value.choice == "ReviseWork" => _walk_c(source, cursor.copy(from = value.record,
+              case Some(value) if value.choice == "ReviseWork" => _next_cursor_c(cursor.copy(from = value.record,
                 controller = value.controller, candidate = None, validation = None, inspectionSource = None,
                 sourceHistoryContinuation = None, candidateObservation = None, candidateObservationContinuation = None,
                 initialSourceLineage = Option.when(cursor.dependencySourceDirection.isEmpty)(GoalPhaseDependencySourceRevision.InitialLineage(
                   value.target.original, Some(value.target), value.directionReference,
                   ContextReference(value.record.identity.value, value.record.revision.value.toString)))
-                  .filter(GoalPhaseDependencySourceRevision.initialLineageValid)),
-                soughtwork, soughthuman, soughtrecording, core, historyonly)
-              case Some(value) => _walk_c(source, cursor.copy(from = value.record,
-                controller = value.controller, candidateObservationContinuation = Some(value.target)), soughtwork, soughthuman, soughtrecording, core, historyonly)
+                  .filter(GoalPhaseDependencySourceRevision.initialLineageValid)))
+              case Some(value) => _next_cursor_c(cursor.copy(from = value.record,
+                controller = value.controller, candidateObservationContinuation = Some(value.target)))
               case None => _paused_c(source, cursor,
                 "The separately authorized candidate observation has an unresolved intent; no automatic retry is granted. ALL prior observations remain UNKNOWN with termination-unconfirmed.")
             }
@@ -3457,24 +3443,22 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             candidateRecovery <- GoalPhaseCandidateRecovery.retainedC(source, d, core, cursor.from, cursor.controller,
               cursor.documentpolicy, N.managementPaths(cursor.findings))
             next <- candidateRecovery match {
-              case Some(value) if value.choice == "ReviseWork" => _walk_c(source, cursor.copy(from = value.record,
+              case Some(value) if value.choice == "ReviseWork" => _next_cursor_c(cursor.copy(from = value.record,
                 controller = value.controller, candidate = None, validation = None, inspectionSource = None,
                 sourceHistoryContinuation = None, candidateObservation = None, candidateObservationContinuation = None,
                 initialSourceLineage = Option.when(cursor.dependencySourceDirection.isEmpty)(GoalPhaseDependencySourceRevision.InitialLineage(
                   value.target, None, value.directionReference,
                   ContextReference(value.record.identity.value, value.record.revision.value.toString)))
-                  .filter(GoalPhaseDependencySourceRevision.initialLineageValid)),
-                soughtwork, soughthuman, soughtrecording, core, historyonly)
-              case Some(value) => _walk_c(source, cursor.copy(from = value.record, controller = value.controller, inspectionSource = None,
-                candidateObservation = Some(value.target)), soughtwork, soughthuman, soughtrecording, core, historyonly)
+                  .filter(GoalPhaseDependencySourceRevision.initialLineageValid)))
+              case Some(value) => _next_cursor_c(cursor.copy(from = value.record, controller = value.controller, inspectionSource = None,
+                candidateObservation = Some(value.target)))
               case None => for {
                 recovery <- GoalPhaseSourceHistoryRecovery.retainedC(source, d, core, cursor.from, cursor.controller,
                   cursor.documentpolicy, N.managementPaths(cursor.findings), cursor.completedCandidates, _active_primary_repair(cursor))
                 next <- recovery match {
-                  case Some(value) => _walk_c(source, cursor.copy(from = value.record, inspectionSource = None,
+                  case Some(value) => _next_cursor_c(cursor.copy(from = value.record, inspectionSource = None,
                     sourceHistoryRecoveryConsumed = true, consumedhistorysubjects = cursor.consumedhistorysubjects +
-                      ContextReference(value.target.sessionId, value.target.sourceRevision), sourceHistoryContinuation = Some(value.target)),
-                    soughtwork, soughthuman, soughtrecording, core, historyonly)
+                      ContextReference(value.target.sessionId, value.target.sourceRevision), sourceHistoryContinuation = Some(value.target)))
                   case None => for {
                     automatic <- T.retainedC(source, d, core, cursor.from, cursor.controller,
                       cursor.documentpolicy, N.managementPaths(cursor.findings), cursor.completedCandidates,
@@ -3484,16 +3468,15 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                       primaryRepair = _active_primary_repair(cursor))
                       else Consequence.success(Option.empty[GoalPhaseSourceHistoryNormalization.Saved])
                     next <- automatic match {
-                      case Some(saved) => _walk_c(source, cursor.copy(from = saved.record, inspectionSource = None,
+                      case Some(saved) => _next_cursor_c(cursor.copy(from = saved.record, inspectionSource = None,
                         sourceHistoryRecoveryConsumed = true, consumedhistorysubjects = cursor.consumedhistorysubjects +
                           ContextReference(saved.selection.target.recovery.sessionId, saved.selection.target.recovery.sourceRevision),
-                        sourceHistoryAutomatic = Some(saved)), soughtwork, soughthuman, soughtrecording, core, historyonly)
+                        sourceHistoryAutomatic = Some(saved)))
                       case None => normalization match {
-                      case Some(saved) => _walk_c(source, cursor.copy(from = saved.record, inspectionSource = None,
+                      case Some(saved) => _next_cursor_c(cursor.copy(from = saved.record, inspectionSource = None,
                         sourceHistoryRecoveryConsumed = true, consumedhistorysubjects = cursor.consumedhistorysubjects +
                           ContextReference(saved.direction.target.recovery.sessionId, saved.direction.target.recovery.sourceRevision),
-                        sourceHistoryNormalization = Some(saved)),
-                        soughtwork, soughthuman, soughtrecording, core, historyonly)
+                        sourceHistoryNormalization = Some(saved)))
                       case None => _source_history_human_c(source, cursor, soughtwork, soughthuman, soughtrecording, core, historyonly)
                       }
                     }
@@ -3538,7 +3521,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                 GoalPhaseNativeScalaCleanup.previewObservationsC(source, core, cursor.from, value.record, value.payload.step).toOption.getOrElse(Vector.empty)
               else Vector.empty
             } catch { case NonFatal(_) => Vector.empty }
-            result <- _walk_c(source, cursor.copy(from = record, controller = state,
+            result <- _next_cursor_c(cursor.copy(from = record, controller = state,
               operations = cursor.operations.copy(toolPreviews = cursor.operations.toolPreviews ++ previews),
               candidate = Some(value.copy(record = record)), validation = None, prerequisiteRecovery = None,
               metricDiagnostic = None, metricRepairCandidate = metric,
@@ -3546,15 +3529,14 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
               sourceHistoryContinuation = None, candidateObservation = None, candidateObservationContinuation = None,
               sourceHistoryNormalizationContinuation = None, initialSourceLineage = None,
               reconstructionPrefixReuse = None,
-              wholePhaseCandidateRecovery = None), soughtwork, soughthuman, soughtrecording, core, historyonly)
+              wholePhaseCandidateRecovery = None))
           } yield result
         }
       } yield result
       case O.Stage.Validation if entry.causation.value.startsWith(GoalPhaseStepFixCheckSuppression.causationPrefix) => for {
         saved <- GoalPhaseStepFixCheckSuppression.retainedC(source, core, cursor.from, cursor.controller)
         (record, state) = saved
-        result <- _walk_c(source, cursor.copy(from = record, controller = state),
-          soughtwork, soughthuman, soughtrecording, core, historyonly)
+        result <- _next_cursor_c(cursor.copy(from = record, controller = state))
       } yield result
       case O.Stage.Validation if entry.causation.value.startsWith(GoalPhaseNativeValidation.resumeCause) => for {
         next <- GoalPhaseNativeHistory.prefixC(source.current, entry.revision)
@@ -3564,9 +3546,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           .getOrElse(F.invalid("retained Admission candidate continuation has no original reassessment"))
         retained <- GoalPhaseNativeValidation.associateAdmissionC(source, d, core, original, cursor.controller,
           cursor.from, reassessed, None, Some(next))
-        result <- _walk_c(source, cursor.copy(from = retained.validation.record, controller = retained.controller,
-          candidate = Some(retained.candidate), validation = Some(retained.validation)),
-          soughtwork, soughthuman, soughtrecording, core, historyonly)
+        result <- _next_cursor_c(cursor.copy(from = retained.validation.record, controller = retained.controller,
+          candidate = Some(retained.candidate), validation = Some(retained.validation)))
       } yield result
       case O.Stage.Validation if entry.causation.value == "ordered-candidate:committed-work" => for {
         original <- cursor.candidate.map(Consequence.success).getOrElse(F.invalid("committed work has no original candidate cursor"))
@@ -3574,8 +3555,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           .flatMap(_.map(Consequence.success).getOrElse(F.invalid("committed work history has no actual managed supplement")))
         state <- cursor.controller.requireCommittedWorkReviewC
         record <- _native_record_c(source, cursor.from, retained.record, "ordered-candidate:committed-work", O.Stage.Validation)
-        result <- _walk_c(source, cursor.copy(from = record, controller = state,
-          candidate = Some(retained.copy(record = record))), soughtwork, soughthuman, soughtrecording, core, historyonly)
+        result <- _next_cursor_c(cursor.copy(from = record, controller = state,
+          candidate = Some(retained.copy(record = record))))
       } yield result
       case O.Stage.Validation | O.Stage.PhaseValidation => cursor.candidate match {
         case None => F.invalid("actual Validation has no current native candidate")
@@ -3598,8 +3579,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             case Some(value) if value.payload.outcome.isEmpty => for {
               following <- GoalPhaseNativeHistory.nextC(source.current, value.record)
               result <- if (following.exists(_.causation.value == "ordered-validation-repair-adoption:" + value.record.revision.value))
-                _resume_validation_repair_c(source, cursor.copy(from = value.record, validation = Some(value)),
-                  soughtwork, soughthuman, soughtrecording, core, historyonly)
+                _resume_validation_repair_c(source, cursor.copy(from = value.record, validation = Some(value)), core)
               else _paused_c(source, cursor.copy(validation = Some(value)),
                 "Actual metadata selection and completed check prefix are retained. Any unresolved check intent remains non-replayable.")
             } yield result
@@ -3628,10 +3608,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                       receipt.sbt.exists(_.effectiveTestScope ==
                         org.goldenport.cncf.processexecution.SbtTestScope.Full)
                   })(value.copy(record = record)).orElse(cursor.lastReleaseFull)
-                result <- _walk_c(source, cursor.copy(from = record, controller = state, lastReleaseFull = full,
+                result <- _next_cursor_c(cursor.copy(from = record, controller = state, lastReleaseFull = full,
                   validation = Some(value.copy(record = record)), issues = issues, providerFailures = failures,
-                  operations = _validation_operations(cursor, value, reference), metricRepairCandidate = metric),
-                  soughtwork, soughthuman, soughtrecording, core, historyonly)
+                  operations = _validation_operations(cursor, value, reference), metricRepairCandidate = metric))
               } yield result
           }
         } yield result
@@ -3643,15 +3622,15 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         result <- retained match {
           case None => _paused_c(source, cursor,
             "Covered review completion has native history without its known saved result; no automatic semantic request or effect follows.")
-          case Some(value) => _walk_c(source, cursor.copy(from = value.record, controller = value.controller,
-            issues = value.issues), soughtwork, soughthuman, soughtrecording, core, historyonly)
+          case Some(value) => _next_cursor_c(cursor.copy(from = value.record, controller = value.controller,
+            issues = value.issues))
         }
       } yield result
       case O.Stage.Closing if entry.causation.value.startsWith("ordered-step-review-request:") => for {
         selected <- _step_review_source_c(source, cursor)
         retained <- GoalPhaseStepReviewRequest.retainedC(selected, core)
-        result <- _walk_c(source, cursor.copy(from = retained.record, controller = retained.controller,
-          stepReviewRequest = Some(retained.request)), soughtwork, soughthuman, soughtrecording, core, historyonly)
+        result <- _next_cursor_c(cursor.copy(from = retained.record, controller = retained.controller,
+          stepReviewRequest = Some(retained.request)))
       } yield result
       case O.Stage.Closing => for {
         retained <- if (soughtrecording.nonEmpty || historyonly)
@@ -3672,7 +3651,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                 value.controller.completed.lastOption.exists(step => step.step == observation.step &&
                   value.payload.commit.contains(step.commit) && step.commit.tree == observation.snapshot.tree)
             }.map(observation => observation.copy(commit = value.payload.commit.map(_.identity)))
-            result <- _walk_c(source, cursor.copy(from = record, controller = value.controller,
+            result <- _next_cursor_c(cursor.copy(from = record, controller = value.controller,
               candidate = None, validation = None,
               metricRepairCandidate = None, metricRetainedRepairs = cursor.metricRetainedRepairs ++ metric,
               sourceHistoryRecoveryConsumed = if (value.controller.cursor > cursor.controller.cursor) false
@@ -3684,8 +3663,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
               completedCandidates = cursor.completedCandidates ++ cursor.candidate.map(_.payload),
               completedDependencies = cursor.completedDependencies ++ cursor.validation.map(_.payload)
                 .filter(p => p.dependency.nonEmpty || p.dependencySource.nonEmpty),
-              dependencyChain = chain, stepReviewRequest = None),
-              soughtwork, soughthuman, soughtrecording, core, historyonly)
+              dependencyChain = chain, stepReviewRequest = None))
           } yield result
         }
       } yield result
@@ -3694,8 +3672,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         located <- retained match {
           case None => _paused_c(source, cursor.copy(repositoryFrontier = Some(cursor.from)),
             "Final Release commit has an unresolved intent or uncollected actual result; no automatic replay.")
-          case Some(value) => _walk_c(source, cursor.copy(from = value.record, controller = value.controller),
-            soughtwork, soughthuman, soughtrecording, core, historyonly)
+          case Some(value) => _next_cursor_c(cursor.copy(from = value.record, controller = value.controller))
         }
       } yield located
       case O.Stage.PhaseClosing if entry.causation.value.startsWith("ordered-recording-candidate:") => for {
@@ -3704,8 +3681,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           case Some(value) if value.payload.finalCandidate.nonEmpty => for {
             state <- C.observedC(cursor.controller, value.payload)
             record <- _native_record_c(source, cursor.from, value.record, "ordered-recording-candidate:", state.stage)
-            next <- _walk_c(source, cursor.copy(from = record, controller = state,
-              recordingCandidate = Some(value.copy(record = record))), soughtwork, soughthuman, soughtrecording, core, historyonly)
+            next <- _next_cursor_c(cursor.copy(from = record, controller = state,
+              recordingCandidate = Some(value.copy(record = record))))
           } yield next
           case Some(value) => _paused_c(source, cursor.copy(recordingCandidate = Some(value), repositoryFrontier = Some(cursor.from)),
             "Phase recording staging has a retained partial or unknown intent. No automatic replay or closure follows.")
@@ -3721,8 +3698,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         actual <- GoalPhaseNativeHistory.prefixC(source.current, entry.revision)
         _ <- if (retained.receipt.next == actual && retained.receipt.payload.value.input == input &&
             retained.receipt.payload.value.result.isEmpty) Consequence.unit else F.invalid("Repository intent crosses its original frontier")
-        result <- _walk_c(source, cursor.copy(from = actual, legacyClosure = Some(retained.receipt.payload.value),
-          repositoryFrontier = Some(cursor.from)), soughtwork, soughthuman, soughtrecording, core, historyonly)
+        result <- _next_cursor_c(cursor.copy(from = actual, legacyClosure = Some(retained.receipt.payload.value),
+          repositoryFrontier = Some(cursor.from)))
       } yield result
       case O.Stage.PhaseClosing if entry.causation.value.startsWith("ordered-repository-closed:") =>
         Consequence.success[Located](Paused(cursor, "The existing child repository closure owns its retained input and effects.", repository = true))
@@ -3740,7 +3717,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       */
     private def _source_history_human_c(source: F.Session, cursor: Cursor,
       soughtwork: Option[ContinuationIdentity], soughthuman: Option[ContinuationIdentity],
-      soughtrecording: Option[ContinuationIdentity], core: ActionCall.Core, historyonly: Boolean): Consequence[Located] = {
+      soughtrecording: Option[ContinuationIdentity], core: ActionCall.Core, historyonly: Boolean): Consequence[WalkStep] = {
       val stopped = cursor.copy(inspectionSource = Some(cursor.from))
       def _pause_ = _paused_c(source, stopped, if (cursor.controller.stage == O.Stage.PhaseInspection) _whole_phase_recovery_wait
         else "Candidate inspection has an actual partial or unknown result; no automatic replay.")
@@ -3769,7 +3746,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             case Some(entry) if cursor.controller.stage == O.Stage.InspectCandidate && entry.suspension.exists(boundary =>
                 boundary.continuationIdentity.value == frontier.identity.value + ":ordered-human:" + frontier.revision.value &&
                 boundary.completion.value == "goal-phase-ordered-human-completion-v1") =>
-              _walk_c(source, retained, soughtwork, soughthuman, soughtrecording, core, historyonly)
+              _next_cursor_c(retained)
             case None if target.intent.invocation.nonEmpty => Consequence.success[Located](Paused(retained,
               "Source-history UNKNOWN awaits its exact finite caller invocation observation; current text does not prove termination."))
             case None if cursor.controller.stage == O.Stage.InspectCandidate && !historyonly && d.humanDecision.nonEmpty => for {
@@ -4802,9 +4779,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     private def _program_repair_source(cursor: Cursor): Option[(GoalPhaseNativeCandidate.Saved, GoalPhaseNativeValidation.Saved)] =
       cursor.candidate.zip(cursor.validation).orElse(cursor.programRepairSource)
 
-    private def _program_repair_history_c(source: F.Session, cursor: Cursor, soughtwork: Option[ContinuationIdentity],
-      soughthuman: Option[ContinuationIdentity], soughtrecording: Option[ContinuationIdentity], core: ActionCall.Core,
-      historyonly: Boolean): Consequence[Located] = for {
+    private def _program_repair_history_c(source: F.Session, cursor: Cursor, core: ActionCall.Core): Consequence[WalkStep] = for {
       _ <- if (cursor.controller.stage == O.Stage.Repair && !cursor.controller.releaseRepairActive && cursor.nativeProgramRepair.isEmpty)
         Consequence.unit else F.invalid("Retained program repair crosses its ordinary RepairStep")
       semantic <- _ordinary_repair_work_c(cursor)
@@ -4832,8 +4807,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         _paused_c(source, cursor.copy(nativeProgramRepair = Some(tracked)), IncludedAttempt.summary(attempt))
         else if (application.exists(saved => !saved.value.status.contains("applied")))
           _paused_c(source, cursor.copy(nativeProgramRepair = Some(tracked)), "The retained program repair File application has an uncertain outcome. No overwrite or alternate assignment is authorized.")
-        else _walk_c(source, cursor.copy(from = application.fold(attempt.record)(_.record), nativeProgramRepair = Some(tracked)),
-          soughtwork, soughthuman, soughtrecording, core, historyonly)
+        else _next_cursor_c(cursor.copy(from = application.fold(attempt.record)(_.record), nativeProgramRepair = Some(tracked)))
     } yield result
 
     private def _ordinary_repair_work_c(cursor: Cursor): Consequence[O.Semantic] = cursor.controller.next match {

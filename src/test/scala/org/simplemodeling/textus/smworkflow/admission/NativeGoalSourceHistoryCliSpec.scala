@@ -17,7 +17,8 @@ import NativeWorkflowCliFixture as F
   * Semantic edits are controlled fixture input, not genuine AI or acceptance evidence.
   * @since   Oct. 17, 2026
   *  version Oct. 25, 2026
-  * @version Nov. 29, 2026
+  *  version Nov. 29, 2026
+  * @version Dec.  1, 2026
   * @author  ASAMI, Tomoharu
   */
 private[admission] trait NativeGoalSourceHistoryCliFixture extends Matchers with GivenWhenThen { this: AnyWordSpec =>
@@ -207,6 +208,37 @@ private[admission] trait NativeGoalSourceHistoryCliFixture extends Matchers with
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
 final class NativeGoalSourceHistoryCliSpec extends AnyWordSpec with NativeGoalSourceHistoryCliFixture {
+  "The retained history progression" should {
+    "visit a long ordered history and resume at its paused boundary" in {
+      Given("a long sequence of retained predecessor states")
+      val visits = Vector.newBuilder[Int]
+      def _visit_(through: Int)(cursor: Int): org.goldenport.Consequence[Either[Int, Int]] = {
+        visits += cursor
+        org.goldenport.Consequence.success(if (cursor == through) Right(cursor) else Left(cursor + 1))
+      }
+      When("progression pauses at a boundary and resumes from that state")
+      val paused = GoalPhaseNativeWorkContinuation.walkC[Int, Int](0)(_visit_(16000))
+      val resumed = paused.flatMap(value => GoalPhaseNativeWorkContinuation.walkC[Int, Int](value)(_visit_(32000)))
+      Then("the ordered sequence is retained through both traversals")
+      resumed shouldBe org.goldenport.Consequence.success(32000)
+      visits.result() shouldBe ((0 to 16000) ++ (16000 to 32000)).toVector
+    }
+
+    "preserve the original failure and stop before the next predecessor" in {
+      Given("a failure at a predecessor in a long history")
+      val failure = org.goldenport.Consequence.stateConflict("the retained predecessor is invalid")
+      var visited = 0
+      When("progression reaches the failed predecessor")
+      val result = GoalPhaseNativeWorkContinuation.walkC[Int, Int](0) { cursor =>
+        visited = cursor
+        if (cursor == 16000) failure else org.goldenport.Consequence.success(Left(cursor + 1))
+      }
+      Then("the original conclusion is returned without visiting its successor")
+      result shouldBe failure
+      visited shouldBe 16000
+    }
+  }
+
   "Ordinary GoalPhase source-history commands" should afterWord(
     "in spec:source-history-resolved-configuration, example:P61-COMMAND-C3, rule:owning-workflow") {
     "maintain history before actual staging and Test and retain the same pending review without replay" in {
@@ -273,9 +305,10 @@ final class NativeGoalSourceHistoryCliSpec extends AnyWordSpec with NativeGoalSo
     }
 
     "reject invalid selection before inspection and allow explicit none on the same untouched frontier" in {
-      val cases = Vector("invalid-style" -> Map(styleKey -> Json.fromString("asami")),
-        "missing-rule" -> Map(styleKey -> Json.fromString("goldenport")))
-      cases.foreach { (name, settings) =>
+      val cases = Vector(
+        ("invalid-style", Map(styleKey -> Json.fromString("asami")), "Source/history style must be exactly none or goldenport"),
+        ("missing-rule", Map(styleKey -> Json.fromString("goldenport")), "selected goldenport style requires an object or JSON object rule"))
+      cases.foreach { (name, settings, diagnostic) =>
         val fixture = implemented("goal-source-history-" + name, settings)
         Given("the submitted semantic candidate and invalid style or an absent selected goldenport rule")
         val index = indexBytes(fixture.scenario)
@@ -283,7 +316,7 @@ final class NativeGoalSourceHistoryCliSpec extends AnyWordSpec with NativeGoalSo
         val failed = advance(fixture)
         Then("the actual configuration failure precedes source mutation, Git staging and any product check")
         failed.exitCode should not be 0
-        failed.invocation.logs should include("Source history parameters")
+        failed.invocation.logs should include(diagnostic)
         fileBytes(fixture.source) shouldBe changedText.getBytes(UTF_8).toVector
         indexBytes(fixture.scenario) shouldBe index
         executions(fixture.scenario) shouldBe empty
@@ -300,7 +333,7 @@ final class NativeGoalSourceHistoryCliSpec extends AnyWordSpec with NativeGoalSo
       }
     }
 
-    "retain a prepared intent on malformed managed dates and issue the same recovery Human without replay" in {
+    "retain a prepared intent on malformed managed dates and wait for caller observation without replay" in {
       val text = "/**\n * @version impossible-date\n */\n" + changedText
       val fixture = implemented("goal-source-history-partial", enabledSettings, text)
       Given("a valid external rule and compilable semantic code with a malformed managed version date")
@@ -317,19 +350,19 @@ final class NativeGoalSourceHistoryCliSpec extends AnyWordSpec with NativeGoalSo
       Given("the actual partial history intent without a final candidate, recovery decision or semantic repair")
       When("another separate normal Advance observes the retained native history")
       val waiting = advance(fixture).business[V.GoalPhaseAdvanceResult]
-      Then("existing continuation issues a durable recovery Human for the unknown effect without automatic replay or RepairStep")
-      waiting.kind shouldBe "Human"
-      waiting.message should include("UNKNOWN")
-      waiting.human.get.choices shouldBe Vector("AuthorizeNewAttempt", "Defer")
-      waiting.human.get.sourceHistoryRecovery.nonEmpty shouldBe true
+      Then("the continuation waits for the caller observation without automatic replay or RepairStep")
+      waiting.kind shouldBe "Wait"
+      waiting.message should include("malformed managed date")
+      waiting.message should include("sourceHistoryObservationResource")
+      waiting.human shouldBe None
       waiting.work shouldBe None
       waiting.validation shouldBe None
       fileBytes(fixture.source) shouldBe text.getBytes(UTF_8).toVector
       indexBytes(fixture.scenario) shouldBe index
       executions(fixture.scenario) shouldBe empty
-      When("a separate Advance reopens the unanswered recovery question")
+      When("a separate Advance reads the same unresolved observation")
       val repeated = advance(fixture).business[V.GoalPhaseAdvanceResult]
-      Then("the saved Human question remains identical without another source intent or effect")
+      Then("the read-only Wait remains identical without another source intent or effect")
       repeated shouldBe waiting
       fileBytes(fixture.source) shouldBe text.getBytes(UTF_8).toVector
       indexBytes(fixture.scenario) shouldBe index
