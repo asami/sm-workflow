@@ -122,6 +122,22 @@ class DispatchSpec(unittest.TestCase):
             self.assertEqual(self.mapping['assignments']['mechanical']['model'], 'gpt-6-luna')
             self.assertEqual(A.restore(rerouted, self.request)['launch'], rerouted['launch'])
 
+    def test_release_caller_scope_binds_owned_paths_to_completed_steps(self):
+        head = subprocess.check_output(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'], text=True).strip()
+        work = self.request['work']
+        work.update(kind='RepairStep', purpose='Repair the Release', original_base={'head': head},
+                    completed=[{'step': 'first'}, {'step': 'second'}],
+                    selected_plan={'steps': [{'identity': 'first', 'owned_paths': ['a', 'shared']},
+                                             {'identity': 'second', 'owned_paths': ['shared', 'b']}]})
+        scope = dict(identity='fixture:work:1', kind='RepairStep', purpose='Repair the Release',
+                     base=head, candidate=None, acceptance=[], evidence=[],
+                     resultType='GoalPhaseWorkResult', requiredPaths=['a', 'shared', 'b'])
+        result = A.pinned_scope_references(self.request, scope, ROOT, retained_resource='sm-workflow-work:actual')
+        self.assertEqual(result['requiredPaths'], scope['requiredPaths'])
+        work['completed'].pop()
+        with self.assertRaisesRegex(ValueError, 'crosses the issued assignment'):
+            A.pinned_scope_references(self.request, scope, ROOT, retained_resource='sm-workflow-work:actual')
+
     def test_subscription_capabilities_preserve_real_facts_without_discovery(self):
         exchange = {'schema': 'codex.caller-tool-exchange.v1', 'directReply': {'actual': True}}
         facts = [{'model': 'gpt-6.1-sol', 'effort': 'medium', 'availability': 'available', 'source': 'actual-tool'}]
@@ -184,6 +200,13 @@ class DispatchSpec(unittest.TestCase):
                       resetAt=200, maximumAge=20, utilization=0.2, ceiling=0.8)
         launch = dict(model='gpt-6.1-sol', task_name='fixture', message=ack['designInput'])
         state = A.prepare_subscription_design(ack, pending, weekly, 110, launch, [])
+        design = dict(json.loads(ack['designInput']), reasoningEffort='high')
+        typed_ack = dict(ack, designInput=json.dumps(design))
+        typed_launch = dict(launch, message=typed_ack['designInput'], reasoning_effort='high')
+        A.prepare_subscription_design(typed_ack, pending, weekly, 110, typed_launch, [])
+        with self.assertRaisesRegex(ValueError, 'reasoning effort selected'):
+            A.prepare_subscription_design(typed_ack, pending, weekly, 110,
+                                          dict(typed_launch, reasoning_effort='medium'), [])
         with self.assertRaisesRegex(ValueError, 'already consumed'):
             A.prepare_subscription_design(ack, pending, weekly, 110, launch, state['consumedClaims'])
         for changed in (dict(pending, currentRevision='43'), dict(pending, sessionId='foreign'),

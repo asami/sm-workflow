@@ -1,6 +1,7 @@
 /**
  * @since   Nov. 29, 2026
- * @version Nov. 30, 2026
+ *  version Nov. 30, 2026
+ * @version Dec.  1, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -305,6 +306,16 @@ final class GoalPhaseStrategicTaskDesignSpec extends AnyWordSpec with Matchers w
       subscriptionIntent.intent.allowance shouldBe "codex-subscription"
       subscriptionIntent.result shouldBe None
       strategicAttemptCodec.decode(strategicAttemptCodec.encode(subscriptionIntent)) shouldBe Right(subscriptionIntent)
+      strategicAttemptCodec.encode(subscriptionIntent).hcursor.downField("payload")
+        .downField("intent").downField("callerChoice").focus shouldBe None
+      val caller = WorkflowAiDispatch.CallerChoice(WorkflowAiDispatch.Decision("codex", "hardest",
+        subscriptionIntent.intent.model, "high", "Selected caller", Some("deep-thinking"),
+        Some(WorkflowAiDispatch.DecisionSource.TextusAi)), "Caller-local strategy")
+      val withCaller = subscriptionIntent.copy(intent = subscriptionIntent.intent.copy(callerChoice = Some(caller)))
+      strategicAttemptCodec.decode(strategicAttemptCodec.encode(withCaller)) shouldBe Right(withCaller)
+      val design = subscriptionDesignInput(withCaller.intent, solAssessment).flatMap(raw =>
+        io.circe.parser.parse(raw).left.map(_.message)).toOption.get
+      design.hcursor.get[String]("reasoningEffort") shouldBe Right("high")
       subscriptionIntent.intent.inputReference shouldBe subscriptionAttemptReference("session", subscriptionIntent.intent.attempt)
       subscriptionIntent.intent.inputReference.startsWith("sm-workflow-strategy-attempt:") shouldBe true
       val claim = SubscriptionClaim("session", subscriptionIntent.intent.inputReference, subscriptionIntent.intent.attempt,

@@ -13,7 +13,8 @@ import GoalPhaseRuntimeRepairControl as R
   * Semantic replies carry no stage, cursor, command or closure receipt.
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 19, 2026
+  *  version Nov. 19, 2026
+  * @version Dec.  1, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseOrderedProgression {
@@ -248,7 +249,8 @@ private[smworkflow] object GoalPhaseOrderedProgression {
     val repairObservations: Vector[R.Observation] = Vector.empty,
     val stepReviewRequired: Boolean = false,
     private val _reconstruction_repair_scope: Option[String] = None,
-    val phaseFixCheckDeferral: Option[ContextReference] = None) {
+    val phaseFixCheckDeferral: Option[ContextReference] = None,
+    val retainedStepCheckOmissions: Vector[String] = Vector.empty) {
     private[admission] def requireCommittedWorkReviewC: Consequence[State] =
       if (stage == Stage.Validation && cursor < plan.steps.size && candidate.nonEmpty &&
           checksReceipt.isEmpty && reviewEvidence.isEmpty && closureIntent.isEmpty && stepAdmission.isEmpty)
@@ -451,7 +453,8 @@ private[smworkflow] object GoalPhaseOrderedProgression {
     def candidateBase: Snapshot = candidateParent.getOrElse(tipSnapshot)
     private[admission] def phaseValidationChecks: Vector[String] =
       if (phaseFixCheckDeferral.nonEmpty) plan.phaseChecks.filterNot(_ == "fix-check") else plan.phaseChecks
-    private def checks = if (phaseWide) phaseValidationChecks else step.checks
+    private[admission] def stepValidationChecks: Vector[String] = step.checks.filterNot(retainedStepCheckOmissions.contains)
+    private def checks = if (phaseWide) phaseValidationChecks else stepValidationChecks
 
     private[admission] def deferPhaseFixCheckC(reference: ContextReference): Consequence[State] =
       if (stage == Stage.PhaseValidation && phaseWide && completed.size == cursor && candidate.nonEmpty &&
@@ -522,6 +525,50 @@ private[smworkflow] object GoalPhaseOrderedProgression {
       next <- _reserve_repair_c(directive, failedReceipt, "Step test report repair allowance exhausted", comparable = false)
       _ <- if (next.stage == Stage.Repair) Consequence.unit else invalid("Step test report repair has no reservable ordinary batch")
     } yield next
+
+    /** An authenticated saved correction supersedes a completed check decision.
+      * The native reader owns the receipt and predecessor checks.
+      */
+    private[admission] def restoreCorrectedStepValidationC(failedReceipt: String): Consequence[State] =
+      if (text(failedReceipt) && stage == Stage.Decision && decisionSource.contains(Stage.Validation) &&
+          decision.contains("Selected native checks failed: " + failedReceipt) && !phaseWide &&
+          !documentDecision && !policyRepairPending && pendingRepair.isEmpty &&
+          checksReceipt.isEmpty && reviewEvidence.isEmpty && closureIntent.isEmpty && stepAdmission.isEmpty &&
+          candidate.exists(validSnapshot) && completed.map(_.step) == plan.steps.take(cursor).map(_.identity) &&
+          completed.forall(validStepAcceptance))
+        success(Stage.Validation, reason = None)
+      else invalid("Saved check correction requires its original Step Validation decision")
+
+    private[admission] def restoreAssociatedStepCandidateC(original: Snapshot,
+      proof: CandidateContinuation, associated: Snapshot): Consequence[State] =
+      if (stage == Stage.Validation && !phaseWide && !documentDecision && !policyRepairPending &&
+          pendingRepair.isEmpty && checksReceipt.isEmpty && reviewEvidence.isEmpty && closureIntent.isEmpty &&
+          stepAdmission.isEmpty && candidate.contains(original) && validSnapshot(associated) &&
+          continuationValid(tipSnapshot, proof) && associated.head == proof.parent.head)
+        success(Stage.Validation, newCandidate = Some(associated), newcandidateparent = Some(proof.parent),
+          newstepreviewrequired = true)
+      else invalid("Saved candidate association requires its original unchecked Step")
+
+    private[admission] def restoreStepFixCheckOmissionC(omitted: Vector[String]): Consequence[State] =
+      if (!phaseWide && stage == Stage.Validation && checksReceipt.isEmpty && reviewEvidence.isEmpty &&
+          candidate.exists(validSnapshot) && closureIntent.isEmpty && stepAdmission.isEmpty &&
+          retainedStepCheckOmissions.isEmpty && pendingRepair.isEmpty && !policyRepairPending &&
+          step.checks.filter(omitted.contains) == omitted)
+        success(Stage.Validation, newStepCheckOmissions = omitted)
+      else invalid("Saved check omission requires its original unchecked Step")
+
+    private[admission] def restoreStepAfterFixCheckC(snapshot: Snapshot, parent: Snapshot,
+      omitted: String): Consequence[State] =
+      if (!phaseWide && ((stage == Stage.Repair && decision.isEmpty) ||
+          (stage == Stage.Decision && decisionSource.exists(Set(Stage.Repair, Stage.Validation)))) &&
+          !documentDecision && reviewEvidence.isEmpty && closureIntent.isEmpty && stepAdmission.isEmpty &&
+          retainedStepCheckOmissions.isEmpty && validSnapshot(snapshot) && validSnapshot(parent) &&
+          snapshot.head == parent.head && candidate.forall(_ == snapshot) && candidateParent.forall(_ == parent) &&
+          step.checks.contains(omitted))
+        success(Stage.Validation, newCandidate = Some(snapshot), newChecks = None, reason = None,
+          newDirective = None, newPendingRepair = None, newcandidateparent = Option.when(parent != tipSnapshot)(parent),
+          newpolicypending = false, newstepreviewrequired = true, newStepCheckOmissions = Vector(omitted))
+      else invalid("Saved check continuation requires its original stopped Step")
 
     /** Business context only: this projection grants no issue or execution authority. */
     def protectedStepCount(issued: Boolean): Int = cursor +
@@ -1079,6 +1126,7 @@ private[smworkflow] object GoalPhaseOrderedProgression {
       newobservations: Vector[R.Observation] = repairObservations,
       newstepreviewrequired: Boolean = stepReviewRequired,
       newfixcheckdeferral: Option[ContextReference] = phaseFixCheckDeferral,
+      newStepCheckOmissions: Vector[String] = retainedStepCheckOmissions,
       clear: Boolean = false): Consequence[State] = Consequence.success(new State(plan, nextStage,
       cursor, newGeneration, newRepairs, base, completed, if (clear) None else newCandidate,
       if (clear) None else newChecks, if (clear) None else newReview,
@@ -1091,7 +1139,8 @@ private[smworkflow] object GoalPhaseOrderedProgression {
       stepAdmission = if (clear) None else newadmission, releaseCommit = newreleasecommit,
       repairControl = newcontrol, policyRepairPending = newpolicypending, repairObservations = newobservations,
       stepReviewRequired = newstepreviewrequired, _reconstruction_repair_scope = _reconstruction_repair_scope,
-      phaseFixCheckDeferral = if (clear) None else newfixcheckdeferral))
+      phaseFixCheckDeferral = if (clear) None else newfixcheckdeferral,
+      retainedStepCheckOmissions = if (clear) Vector.empty else newStepCheckOmissions))
   }
 
   def startC(plan: Plan, initial: Snapshot, repairPolicy: Option[String] = None): Consequence[State] = for {

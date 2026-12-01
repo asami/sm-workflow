@@ -13,7 +13,8 @@ import GoalPhaseOrderedProgression as O
   * Claims never replace fresh checks or independent review evidence.
   * @since   Oct. 18, 2026
   *  version Oct. 26, 2026
-  * @version Nov. 30, 2026
+  *  version Nov. 30, 2026
+  * @version Dec.  1, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseFixIssues {
@@ -71,7 +72,7 @@ private[smworkflow] object GoalPhaseFixIssues {
   /** Rebuilt only by the native walker after an actual Human Plan adoption. */
   final class AdoptedDeferral private[GoalPhaseFixIssues] (
     val review: W.Request, val result: W.Result, val successor: O.State, val reference: ContextReference,
-    val conditions: Set[String], val issues: Vector[Issue])
+    val conditions: Set[String], val issues: Vector[Issue], val history: Vector[Transition])
 
   private[admission] def adoptedDeferralC(review: W.Request, result: W.Result, reference: ContextReference,
     previous: O.State, successor: O.State, issues: Option[State]): Consequence[AdoptedDeferral] = for {
@@ -104,7 +105,7 @@ private[smworkflow] object GoalPhaseFixIssues {
       i.repository == review.selectedPlan.repository && i.step == "phase:" + review.selectedPlan.phase &&
       i.source == "REVIEW" && i.status == "OPEN" &&
       (observed(i) || (opened(i.identity) && result.findings.contains(i.summary))))
-  } yield new AdoptedDeferral(review, result, successor, reference, conditions.toSet, selected)
+  } yield new AdoptedDeferral(review, result, successor, reference, conditions.toSet, selected, state.history)
 
   private val _statuses = Set("OPEN", "DECLINED", "RESOLVED", "REOPENED", "DEFERRED")
   private val _repair = Set("FIXED", "UNRESOLVED", "DECLINED", "BLOCKED")
@@ -199,7 +200,15 @@ private[smworkflow] object GoalPhaseFixIssues {
 
   /** Shared by native admission and the sole actual-completion traversal. */
   def completedC(request: W.Request, result: W.Result, evidence: String,
-    adopted: Option[AdoptedDeferral] = None): Consequence[Option[State]] = for {
+    adopted: Option[AdoptedDeferral] = None): Consequence[Option[State]] =
+    _completed_c(request, result, evidence, adopted.toVector, false)
+
+  private[admission] def completedAccumulatedC(request: W.Request, result: W.Result, evidence: String,
+    adopted: Vector[AdoptedDeferral]): Consequence[Option[State]] =
+    _completed_c(request, result, evidence, adopted, true)
+
+  private def _completed_c(request: W.Request, result: W.Result, evidence: String,
+    adopted: Vector[AdoptedDeferral], accumulated: Boolean): Consequence[Option[State]] = for {
     _ <- _check(request != null && result != null && request.selectedPlan != null &&
       request.stepIdentity != null && _text(evidence), "missing assigned issue boundary")
     _ <- validateOptionC(request.issues)
@@ -213,7 +222,7 @@ private[smworkflow] object GoalPhaseFixIssues {
       case "ImplementStep" | "TriageStep" => _check(result.issueReport.isEmpty,
         "initial implementation cannot supply an issue report").map(_ => current)
       case "RepairStep" => _repair_c(request, result, current, reports, evidence)
-      case "ReviewStep" | "ReviewPhase" => _review_c(request, result, current, reports, evidence, deferred, adopted)
+      case "ReviewStep" | "ReviewPhase" => _review_c(request, result, current, reports, evidence, deferred, adopted, accumulated)
       case _ => _invalid("unsupported assigned issue kind")
     }
     _ <- validateC(next)
@@ -221,6 +230,10 @@ private[smworkflow] object GoalPhaseFixIssues {
 
   def admitC(request: W.Request, result: W.Result, adopted: Option[AdoptedDeferral] = None): Consequence[Unit] =
     completedC(request, result, "semantic-admission", adopted).map(_ => ())
+
+  private[admission] def admitAccumulatedC(request: W.Request, result: W.Result,
+    adopted: Vector[AdoptedDeferral]): Consequence[Unit] =
+    completedAccumulatedC(request, result, "semantic-admission", adopted).map(_ => ())
 
   /** Eligibility only; this never settles an issue or supplies byte evidence. */
   private[admission] def coveredIssuesC(previous: Option[State], request: W.Request,
@@ -281,7 +294,7 @@ private[smworkflow] object GoalPhaseFixIssues {
 
   private def _review_c(request: W.Request, result: W.Result, state: State,
     entries: Vector[Disposition], evidence: String, deferred: Vector[Deferral],
-    adopted: Option[AdoptedDeferral]): Consequence[State] = for {
+    adopted: Vector[AdoptedDeferral], accumulated: Boolean): Consequence[State] = for {
     _ <- _check(result.findings != null && result.findings.forall(_text) &&
       entries.forall(e => _review(e.disposition)), "review requires review dispositions and actual findings")
     known = state.issues.filter(relevant(request, _))
@@ -293,7 +306,7 @@ private[smworkflow] object GoalPhaseFixIssues {
       e.findingOrdinal.exists(n => n > 0 && n <= result.findings.size) else e.findingOrdinal.isEmpty) &&
       recurring.flatMap(_.findingOrdinal).distinct.size == recurring.size,
       "review recurrence requires unique actual one-based finding ordinals")
-    carried <- _deferred_issues_c(request, result, known, entries, deferred, adopted)
+    carried <- _deferred_issues_c(request, result, state, known, entries, deferred, adopted, accumulated)
     covered = entries.foldLeft(state) { (prior, entry) =>
       val issue = prior.issues.find(_.identity == entry.issueIdentity).get
       val updated = entry.disposition match {
@@ -320,7 +333,13 @@ private[smworkflow] object GoalPhaseFixIssues {
     issue.copy(status = if (issue.status == "RESOLVED") "REOPENED" else issue.status,
       summary = finding, evidenceReference = evidence, latestDisposition = Some("RECURRING"))
 
-  private def _deferred_issues_c(request: W.Request, result: W.Result, known: Vector[Issue],
+  private def _deferred_issues_c(request: W.Request, result: W.Result, state: State, known: Vector[Issue],
+    dispositions: Vector[Disposition], entries: Vector[Deferral],
+    adopted: Vector[AdoptedDeferral], accumulated: Boolean): Consequence[Set[String]] =
+    if (accumulated) _accumulated_deferrals_c(request, result, state, known, dispositions, entries, adopted)
+    else _single_deferral_c(request, result, known, dispositions, entries, adopted.headOption)
+
+  private def _single_deferral_c(request: W.Request, result: W.Result, known: Vector[Issue],
     dispositions: Vector[Disposition], entries: Vector[Deferral],
     adopted: Option[AdoptedDeferral]): Consequence[Set[String]] =
     if (entries.isEmpty) Consequence.success(Set.empty[String])
@@ -343,6 +362,50 @@ private[smworkflow] object GoalPhaseFixIssues {
           entry.conditionIdentities.forall(id => proof.conditions(id) && observed.get(id).exists(_unverified))),
         "deferred issue must be the original open finding and fully attributed to adopted Phase conditions")
     } yield entries.map(_.issueIdentity).toSet
+
+  // Proofs enter this path only through native reconstruction of the exact Human adoption.
+  private def _accumulated_deferrals_c(request: W.Request, result: W.Result, state: State,
+    known: Vector[Issue], dispositions: Vector[Disposition], entries: Vector[Deferral],
+    proofs: Vector[AdoptedDeferral]): Consequence[Set[String]] = {
+    if (entries.isEmpty) Consequence.success(Set.empty[String])
+    else {
+      val observed = result.acceptance.toVector.flatMap(_.conditions).map(o => o.identity -> o.status).toMap
+      def eligible(entry: Deferral, proof: AdoptedDeferral): Boolean = {
+        val oldConditions = proof.successor.plan.acceptance.toVector.flatMap(_.conditions)
+        val currentConditions = request.selectedPlan.acceptance.toVector.flatMap(_.conditions)
+        val oldEffective = proof.successor.plan.effectiveAcceptance.toVector.flatMap(_.conditions)
+        val currentEffective = request.selectedPlan.effectiveAcceptance.toVector.flatMap(_.conditions)
+        val issueMatches = proof.issues.exists { original =>
+          known.exists { current =>
+            current.copy(latestDisposition = original.latestDisposition) == original &&
+              (current.latestDisposition == original.latestDisposition || current.latestDisposition.contains("NOT_REVIEWED")) &&
+              state.history.startsWith(proof.history) &&
+              !state.history.drop(proof.history.size).exists(_.issueIdentity == original.identity) &&
+              current.identity == entry.issueIdentity
+          }
+        }
+        request.kind == "ReviewPhase" && request.stepIdentity.isEmpty &&
+          request.instanceIdentity == proof.review.instanceIdentity &&
+          request.generation >= proof.successor.generation && request.generation > proof.review.generation &&
+          request.candidate.nonEmpty &&
+          request.checksReceipt.exists(_text) &&
+          request.selectedPlan.identity == proof.successor.plan.identity &&
+          request.selectedPlan.phase == proof.successor.plan.phase &&
+          request.selectedPlan.repository == proof.successor.plan.repository &&
+          request.originalBase == proof.successor.base && request.completed == proof.successor.completed &&
+          issueMatches && entry.conditionIdentities.forall { id =>
+            proof.conditions(id) && observed.get(id).exists(_unverified) &&
+              oldConditions.find(_.identity == id).exists(c => !c.required && currentConditions.contains(c)) &&
+              oldEffective.find(_.identity == id).exists(c => !c.required && currentEffective.contains(c))
+          }
+      }
+      _check(entries.forall(entry =>
+        dispositions.exists(d => d.issueIdentity == entry.issueIdentity && d.disposition == "NOT_REVIEWED") &&
+          proofs.exists(eligible(entry, _))),
+        "deferred issue lacks its unchanged original finding and adopted optional condition lineage")
+        .map(_ => entries.map(_.issueIdentity).toSet)
+    }
+  }
 
   /** Called once per completed native validation boundary, after its typed owner admits it. */
   def validationC(instance: String, repository: String, previous: Option[State],

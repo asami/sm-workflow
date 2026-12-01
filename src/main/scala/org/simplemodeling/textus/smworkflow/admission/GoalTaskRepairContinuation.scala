@@ -18,8 +18,9 @@ import GoalTaskNativeRun as N
 
 /** Human continuations of actual retained trend stops. The normal native
   * checkpoint transaction owns persistence; ordinary Advance owns all work.
-  * @since Nov.  5, 2026
-  * @version Nov.  5, 2026
+  * @since   Nov.  5, 2026
+  *  version Nov. 30, 2026
+  * @version Dec.  1, 2026
   */
 private[smworkflow] object GoalTaskRepairContinuation {
   val purpose = "goal-task-repair-continuation"
@@ -236,10 +237,34 @@ private[smworkflow] object GoalTaskRepairContinuation {
     retained <- _retained(payload, _owner(core), work.session, revision).fold(N.invalid(_), Consequence.success)
     allowance <- retained.headOption match {
       case Some((direction, target)) if direction.choice == choices.head && _scoped_stop(target.business) && work.kind == "Repair" &&
-        payload.state.automaticCount == GoalPhaseRuntimeRepairControl.ceiling => for {
-        _ <- if (work.state == payload.state && revision == target.frontierRevision + 1L &&
-          payload == target.business.copy(state = target.business.state.copy(stage = "Repair"),
-            repairContinuation = Some(direction)) && eligibleScoped(target.business)) Consequence.unit
+        payload.state.automaticCount == GoalPhaseRuntimeRepairControl.ceiling =>
+        val expectedPayload = target.business.copy(state = target.business.state.copy(stage = "Repair"),
+          repairContinuation = Some(direction))
+        // A preflight no-send is checkpointed before the same Repair is issued.
+        // Permit only that exact bound, effect-free decoration, retaining every
+        // other field and the original canonical continuation checkpoint.
+        val noSend = payload.includedAi.exists { attempt =>
+          val boundary = attempt.boundary
+          val state = expectedPayload.state
+          val size = attempt.limitBytes.map(limit => ", limit=" + limit + " bytes" +
+            attempt.observedBytes.fold("")(observed => ", observed lower bound=" + observed + " bytes")).getOrElse("")
+          val message = "Repair Provider not dispatched; Codex selected (" + attempt.reason.code + size + ")"
+          attempt.status == BoundedWorkIncludedAi.Status.NoSend &&
+            attempt.reason != BoundedWorkIncludedAi.Reason.ProviderSelected &&
+            attempt.origin.isEmpty && attempt.evidence.isEmpty && attempt.reply.isEmpty && attempt.resultRevision == 0L &&
+            boundary.session == work.session && boundary.scope == state.input && boundary.stage == "Repair" &&
+            boundary.participant == state.participant && boundary.root == expectedPayload.root &&
+            boundary.branch == expectedPayload.branch && boundary.head == expectedPayload.baseHead &&
+            boundary.tree == state.candidate.map(_.tree) && boundary.generation == state.generation &&
+            boundary.sourceRevision == target.frontierRevision + 1L &&
+            boundary.semanticReference == state.semanticReference && boundary.reviewReference == state.reviewReference &&
+            boundary.checks == state.receipts.map(_.identity) && revision == boundary.sourceRevision + 1L &&
+            payload.state.message == message &&
+            payload.copy(state = payload.state.copy(message = state.message), includedAi = expectedPayload.includedAi) == expectedPayload
+        }
+        for {
+        _ <- if (work.state == payload.state && eligibleScoped(target.business) &&
+          ((revision == target.frontierRevision + 1L && payload == expectedPayload) || noSend)) Consequence.unit
           else N.invalid("Scoped repair completion crosses its admitted original source, candidate or generation")
         original <- N.loadPayloadC(storage, work.session, target.frontierRevision, core)
         _ <- if (original == target.business) Consequence.unit

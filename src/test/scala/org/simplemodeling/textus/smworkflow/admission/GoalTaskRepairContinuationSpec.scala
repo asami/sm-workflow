@@ -27,8 +27,8 @@ import GoalTaskRepairContinuation as R
 
 /** Test-owned terminal check facts exercise the real domain stop rule. They are
   * never represented as installed qualification or genuine user consent.
-  * @since Nov.  5, 2026
-  * @version Nov.  5, 2026
+  * Fixture introduced Nov.  5, 2026.
+  * Fixture last updated Nov.  5, 2026.
   */
 private[smworkflow] object GoalTaskRepairContinuationFixture {
   def take[A](result: Consequence[A]): A = result.toOption.get
@@ -69,8 +69,9 @@ private[smworkflow] object GoalTaskRepairContinuationFixture {
 }
 
 /** Managed same-Task continuation behavior.
-  * @since Nov.  5, 2026
-  * @version Nov. 23, 2026
+  * @since   Nov.  5, 2026
+  *  version Nov. 30, 2026
+  * @version Dec.  1, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
@@ -490,7 +491,13 @@ final class GoalTaskRepairContinuationSpec extends AnyWordSpec with GivenWhenThe
         issued.get.issuedWorkContext.get.requiredOperation shouldBe "goal-task-repair-capability"
         val pending = episode.current(session)
         val retained = episode.payload(session, pending.revision.value - 1)
-        retained shouldBe payload
+        val attempt = retained.includedAi.get
+        attempt.status shouldBe BoundedWorkIncludedAi.Status.NoSend
+        attempt.reason shouldBe BoundedWorkIncludedAi.Reason.ScopeUnsupported
+        attempt.boundary.session shouldBe session
+        attempt.boundary.sourceRevision shouldBe after.revision.value
+        retained.state.message shouldBe "Repair Provider not dispatched; Codex selected (scope-unsupported)"
+        retained.copy(state = retained.state.copy(message = payload.state.message), includedAi = payload.includedAi) shouldBe payload
         retained.implementationWorkers shouldBe Some(Vector("spec-implementer", "spec-repairer"))
         episode.resume(direction.get).outcome shouldBe "already-resumed"
         _json(episode.current(session)) shouldBe _json(pending)

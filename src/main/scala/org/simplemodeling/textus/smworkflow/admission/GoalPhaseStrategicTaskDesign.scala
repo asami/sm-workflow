@@ -1,6 +1,7 @@
 /**
  * @since   Nov. 29, 2026
- * @version Nov. 30, 2026
+ *  version Nov. 30, 2026
+ * @version Dec.  1, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -457,7 +458,8 @@ private[smworkflow] object GoalPhaseStrategicTaskDesign {
   /** A native intent is tied to the actual WorkOrder, never a prospective Work. */
   final case class StrategicAttemptIntent(session: String, sourceRevision: String, workKind: String,
     step: String, generation: Long, candidate: Candidate, continuation: String, expectedRevision: String,
-    attempt: String, inputReference: String, model: String, allowance: String, issuedInput: Json)
+    attempt: String, inputReference: String, model: String, allowance: String, issuedInput: Json,
+    callerChoice: Option[WorkflowAiDispatch.CallerChoice] = None)
   /** A subscription target identifies the retained attempt, not an unissued Work. */
   def subscriptionAttemptReference(session: String, attempt: String): String = {
     val encoder = java.util.Base64.getUrlEncoder.withoutPadding()
@@ -498,10 +500,12 @@ private[smworkflow] object GoalPhaseStrategicTaskDesign {
     _ <- Either.cond(intent.allowance == "codex-subscription" && selectIssued(request, assessment).toOption.contains(
       IssuedResolution.Pending(Decision.Design(intent.model, "codex-subscription"))), (), "Subscription design is no longer eligible")
     step <- request.selectedPlan.steps.find(value => request.stepIdentity.contains(value.identity)).toRight("Current Step is absent")
-    payload = Json.obj("schema" -> Json.fromString("sm-workflow.subscription-design-input.v1"),
+    callerEffort = intent.callerChoice.map(_.decision).filter(_.source.nonEmpty).map(_.effort)
+    payload = Json.obj((Vector("schema" -> Json.fromString("sm-workflow.subscription-design-input.v1"),
       "session" -> Json.fromString(intent.session), "attempt" -> Json.fromString(intent.attempt),
       "context" -> assessment.context.asJson, "ownedPaths" -> Json.fromValues(step.ownedPaths.map(Json.fromString)),
-      "mandatoryValidation" -> Json.fromValues(step.checks.map(Json.fromString)))
+      "mandatoryValidation" -> Json.fromValues(step.checks.map(Json.fromString))) ++
+      callerEffort.map(effort => "reasoningEffort" -> Json.fromString(effort)))*)
     encoded = payload.noSpaces
     _ <- Either.cond(encoded.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= 512 * 1024, (), "Subscription design input is too large")
   } yield encoded
@@ -654,7 +658,8 @@ private[smworkflow] object GoalPhaseStrategicTaskDesign {
   private given Encoder[SubscriptionDesignReceipt] = deriveEncoder
   private given Decoder[SubscriptionDesignReceipt] = deriveDecoder
 
-  private given Encoder[StrategicAttemptIntent] = deriveEncoder
+  private given Encoder.AsObject[StrategicAttemptIntent] = deriveEncoder[StrategicAttemptIntent].mapJsonObject(fields =>
+    if (fields("callerChoice").contains(Json.Null)) fields.remove("callerChoice") else fields)
   private given Decoder[StrategicAttemptIntent] = deriveDecoder
   private given Encoder[StrategicAttemptResult] = deriveEncoder
   private given Decoder[StrategicAttemptResult] = deriveDecoder
@@ -735,7 +740,12 @@ private[smworkflow] object GoalPhaseStrategicTaskDesign {
         reference.materialType == GoalPhaseNativeWork.inputCodec.typeIdentity)) &&
       ((intent.model == "gpt-6-astra" && intent.allowance == "verified-daily") ||
         (_text(intent.model) && intent.allowance == "codex-subscription"))
-    binding && value.result.forall { result =>
+    val caller = intent.callerChoice != null && intent.callerChoice.forall { value =>
+      value != null && value.decision != null && intent.allowance == "codex-subscription" &&
+        value.decision.transport == "codex" && value.decision.model == intent.model &&
+        _text(value.decision.effort) && _text(value.detail)
+    }
+    binding && caller && value.result.forall { result =>
       if (intent.allowance == "codex-subscription" && result != null && result.disposition != "unknown")
         _valid_subscription_result(intent, input, result)
       else result != null && result.boundInput != null && result.evidence != null &&

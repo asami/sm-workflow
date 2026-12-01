@@ -8,8 +8,9 @@ import BoundedWorkRuntime.given
 import DelegateTaskSemanticContinuation as R
 
 /** Actual native semantic work, with separately identified fixture qualification facts.
-  * @since Nov. 12, 2026
-  * @version Nov. 23, 2026
+  * @since   Nov. 12, 2026
+  *  version Nov. 30, 2026
+  * @version Dec.  1, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
@@ -518,7 +519,14 @@ class DelegateTaskSemanticContinuationOperationSpec extends AnyWordSpec with org
         work.state.ordinaryCount shouldBe 2
         work.state.candidate shouldBe original.state.candidate
         work.state.receipts.asJson shouldBe original.state.receipts.asJson
-        work.state.asJson shouldBe original.state.copy(stage = "Repair").asJson
+        _checkpoint_()
+        val attempt = stoppedpayload.get.includedAi.get
+        attempt.status shouldBe BoundedWorkIncludedAi.Status.NoSend
+        attempt.reason shouldBe BoundedWorkIncludedAi.Reason.ScopeUnsupported
+        attempt.boundary.session shouldBe retainedsession
+        attempt.boundary.generation shouldBe work.state.generation
+        work.state.message shouldBe "Repair Provider not dispatched; Codex selected (scope-unsupported)"
+        work.state.copy(message = original.state.message).asJson shouldBe original.state.copy(stage = "Repair").asJson
         val rawcontext = io.circe.parser.parse(_take(successor.issuedWorkContext.get.context.toJsonStringC)).toOption.get
         val context = GoalPhaseNativeMetadata.normalizePublicJson(rawcontext).toOption.get
         val references = context.hcursor.get[Vector[Json]]("requiredFacts").toOption.get.map { reference =>
@@ -1134,7 +1142,13 @@ class DelegateTaskSemanticContinuationOperationSpec extends AnyWordSpec with org
       Then("the same Task retains Incomplete diagnostics and unchanged counters without another check")
       successor.session shouldBe session
       successor.kind shouldBe "Repair"
-      successor.state.asJson shouldBe original.state.copy(stage = "Repair").asJson
+      val attempt = _checkpoint_()._2.includedAi.get
+      attempt.status shouldBe BoundedWorkIncludedAi.Status.NoSend
+      attempt.reason shouldBe BoundedWorkIncludedAi.Reason.ScopeUnsupported
+      attempt.boundary.session shouldBe session
+      attempt.boundary.sourceRevision shouldBe admittedrevision.value
+      successor.state.message shouldBe "Repair Provider not dispatched; Codex selected (scope-unsupported)"
+      successor.state.copy(message = original.state.message).asJson shouldBe original.state.copy(stage = "Repair").asJson
       _advance_().retainedWork shouldBe issued.retainedWork
       _checkpoint_()._2.delegateRepairContinuation shouldBe original.delegateRepairContinuation
       Files.exists(root.resolve("sbt-executions.txt")) shouldBe false
@@ -1180,9 +1194,18 @@ class DelegateTaskSemanticContinuationOperationSpec extends AnyWordSpec with org
         reference = V.WorkflowArtifactReference("SPEC-incomplete-second-human", "1"))
       _provision_("incomplete-second", "semantic-continuation", secondDescription, secondAnswer, secondAnswer.reference)
       _call_[V.DelegateTaskSemanticContinuationDescriptionResult]("resumeDelegateTaskSemanticContinuation", secondAnswer).outcome shouldBe "resumed-awaiting-advance"
+      val secondAdmittedRevision = _checkpoint_()._1.revision
       issued = _advance_()
       successor = _work_(_detail_(issued))
-      successor.state shouldBe secondTarget.business.state.copy(stage = "Repair")
+      val secondAttempt = _checkpoint_()._2.includedAi.get
+      secondAttempt.status shouldBe BoundedWorkIncludedAi.Status.NoSend
+      secondAttempt.reason shouldBe BoundedWorkIncludedAi.Reason.ScopeUnsupported
+      secondAttempt.boundary.session shouldBe session
+      secondAttempt.boundary.sourceRevision shouldBe secondAdmittedRevision.value
+      successor.session shouldBe session
+      successor.state.message shouldBe "Repair Provider not dispatched; Codex selected (scope-unsupported)"
+      successor.state.copy(message = secondTarget.business.state.message).asJson shouldBe
+        secondTarget.business.state.copy(stage = "Repair").asJson
       Given("a normal completed Repair followed by a new scoped candidate and a fixture-owned formal Failed check")
       val completionreference = V.WorkflowArtifactReference("SPEC-incomplete-repair-completed", "1")
       val required = successor.state.input.submissionConditions.getOrElse(successor.state.input.conditions).toSet
@@ -1317,10 +1340,19 @@ class DelegateTaskSemanticContinuationOperationSpec extends AnyWordSpec with org
       val lateranswer = answer.copy(target = laterdescription.target, reference = V.WorkflowArtifactReference("SPEC-later-semantic-human", "1"))
       _provision_("later-semantic", "semantic-continuation", laterdescription, lateranswer, lateranswer.reference)
       _call_[V.DelegateTaskSemanticContinuationDescriptionResult]("resumeDelegateTaskSemanticContinuation", lateranswer).outcome shouldBe "resumed-awaiting-advance"
+      val laterAdmittedRevision = _checkpoint_()._1.revision
       _checkpoint_()._2.delegateRepairContinuation shouldBe original.delegateRepairContinuation
       val finalIssue = _advance_()
       val finalWork = _work_(_detail_(finalIssue))
-      finalWork.state shouldBe latertarget.business.state.copy(stage = "Repair")
+      val finalAttempt = _checkpoint_()._2.includedAi.get
+      finalAttempt.status shouldBe BoundedWorkIncludedAi.Status.NoSend
+      finalAttempt.reason shouldBe BoundedWorkIncludedAi.Reason.ScopeUnsupported
+      finalAttempt.boundary.session shouldBe session
+      finalAttempt.boundary.sourceRevision shouldBe laterAdmittedRevision.value
+      finalWork.session shouldBe session
+      finalWork.state.message shouldBe "Repair Provider not dispatched; Codex selected (scope-unsupported)"
+      finalWork.state.copy(message = latertarget.business.state.message).asJson shouldBe
+        latertarget.business.state.copy(stage = "Repair").asJson
       finalWork.state.generation shouldBe original.state.generation + 1
       _call_[V.DelegateTaskSemanticContinuationDescriptionResult]("resumeDelegateTaskSemanticContinuation", answer).outcome shouldBe "already-resumed"
       _call_[V.DelegateTaskSemanticContinuationDescriptionResult]("resumeDelegateTaskSemanticContinuation", lateranswer).outcome shouldBe "already-resumed"
@@ -1345,8 +1377,8 @@ class DelegateTaskSemanticContinuationOperationSpec extends AnyWordSpec with org
 }
 
 /** Explicit selection of the repeated scenario preserves earlier suite results.
-  * @since Nov. 19, 2026
-  * @version Nov. 19, 2026
+  * Fixture introduced Nov. 19, 2026.
+  * Fixture last updated Nov. 19, 2026.
   */
 @org.scalatest.DoNotDiscover
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(

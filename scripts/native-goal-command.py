@@ -794,6 +794,20 @@ def display_response(response, context, presentation="summary"):
     display_observation(summary)
 
 
+def metric_cell(value, full=False):
+    if value is None:
+        return "unknown"
+    if isinstance(value, bool):
+        return str(value).lower()
+    if not isinstance(value, (str, int, float)):
+        return "unknown"
+    value = str(value) if full else str(value)[:160]
+    return (" ".join(value.split()).replace("&", "&amp;").replace("<", "&lt;")
+            .replace(">", "&gt;").replace("\\", "\\\\").replace("|", "\\|")
+            .replace("`", "\\`").replace("*", "\\*").replace("_", "\\_")
+            .replace("[", "\\[").replace("]", "\\]"))
+
+
 def phase_completion_markdown(response, context):
     """Render only the owning Phase terminal response from its typed metrics."""
     operation = context.get("operation", "")
@@ -826,26 +840,13 @@ def phase_completion_markdown(response, context):
     def rows(value):
         return value[:33] if isinstance(value, list) else []
 
-    def cell(value, full=False):
-        if value is None:
-            return "unknown"
-        if isinstance(value, bool):
-            return str(value).lower()
-        if not isinstance(value, (str, int, float)):
-            return "unknown"
-        value = str(value) if full else str(value)[:160]
-        return (" ".join(value.split()).replace("&", "&amp;").replace("<", "&lt;")
-                .replace(">", "&gt;").replace("\\", "\\\\").replace("|", "\\|")
-                .replace("`", "\\`").replace("*", "\\*").replace("_", "\\_")
-                .replace("[", "\\[").replace("]", "\\]"))
-
     def table(title, headers, rows):
         if not rows:
             return None
         heading = ("**" + title + "**\n| " + " | ".join(headers) + " |\n| " +
                    " | ".join(["---"] * len(headers)) + " |")
         limit = len(rows) if title == "Selection and outcomes" else 32
-        rendered = ["| " + " | ".join(cell(v, title == "Selection and outcomes") for v in row) + " |" for row in rows[:limit]]
+        rendered = ["| " + " | ".join(metric_cell(v, title == "Selection and outcomes") for v in row) + " |" for row in rows[:limit]]
         return {"title": title, "heading": heading, "rows": rendered,
                 "more": len(rows) > limit, "shown": 0}
 
@@ -945,12 +946,53 @@ def phase_completion_markdown(response, context):
     return render()
 
 
+def invocation_metrics_markdown(response, context):
+    """Render the current invocation's retained rows without inferring totals."""
+    metrics = native_field(response, "invocationMetrics") if isinstance(response, dict) else None
+    if not isinstance(metrics, dict):
+        return ""
+
+    def table(title, names, values):
+        if not isinstance(values, list) or not values:
+            return ""
+        lines = ["**" + title + "**", "| " + " | ".join(names) + " |",
+                 "| " + " | ".join(["---"] * len(names)) + " |"]
+        omitted = len(values) > 32
+        for row in values[:32]:
+            if isinstance(row, dict):
+                values_for_row = [row.get(name) for name in names]
+                rendered = "| " + " | ".join(metric_cell(value) for value in values_for_row) + " |"
+                if len("\n".join(lines)) + len(rendered) > 7000:
+                    omitted = True
+                    break
+                omitted |= any(isinstance(value, str) and len(value) > 160 for value in values_for_row)
+                lines.append(rendered)
+        if omitted:
+            reference = context.get("responseReference")
+            lines.append("Additional rows or truncated values; see raw response" +
+                         (": " + metric_cell(reference) if isinstance(reference, str) else "") + ".")
+        return "\n".join(lines)
+
+    counts = table("Invocation work and check counts",
+                   ["identity", "unit", "total", "selected", "excluded", "started", "completed",
+                    "failed", "skipped", "unknown", "coverage", "reason"], metrics.get("counts"))
+    opportunities = table("Invocation work by project",
+                          ["identity", "project", "step", "purpose", "selection"],
+                          metrics.get("opportunities"))
+    return "\n\n".join(part for part in (counts, opportunities) if part)
+
+
 def response_progress(response, context):
     """Expose actual work, Step, repair counts and checks without interpretation."""
     try:
-        markdown = phase_completion_markdown(response, context)
+        invocation = invocation_metrics_markdown(response, context)
     except Exception:
-        markdown = ""  # Presentation must not change native workflow progress.
+        invocation = ""
+    try:
+        completion = phase_completion_markdown(response, context)
+    except Exception:
+        completion = ""
+    markdown = "\n\n".join(part for part in (invocation, completion) if part)
     progress("response", context, observation=observation_projection(response), completionMarkdown=markdown)
 
 

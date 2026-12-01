@@ -1,18 +1,24 @@
 /**
  * @since   Nov. 21, 2026
- * @version Nov. 30, 2026
+ *  version Nov. 30, 2026
+ * @version Dec.  1, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
 import org.goldenport.Consequence
 import org.goldenport.cncf.context.ExecutionContext
 import org.goldenport.cncf.action.ActionCall
-import org.goldenport.cncf.component.{Component, ComponentId, ComponentInstanceId}
+import org.goldenport.cncf.component.{Component, ComponentId, ComponentInstanceId, ComponentCreate, ComponentDescriptor, ComponentOrigin}
+import org.goldenport.cncf.cli.RunMode
+import org.goldenport.cncf.path.AliasResolver
+import org.goldenport.cncf.subsystem.Subsystem
+import org.goldenport.cncf.testutil.RuntimeBindingAdmissionFixture
+import org.goldenport.configuration.{Configuration, ConfigurationTrace, ConfigurationValue, ResolvedConfiguration}
 import org.goldenport.cncf.spi.{ResolvedSpiMember, SpiMemberMetadata}
 import org.goldenport.cncf.spi.ai.runner.{AiChatRequest, AiChatResponse, AiGenerateRequest, AiGenerateResponse, AiRecordRequest, AiRecordResponse, AiRunner, AiRunnerSocketSet}
 import org.goldenport.protocol.Property
 import org.goldenport.cncf.resource.{InMemoryUrlResourceProvider, ResourceAccessTestProfile, ResourceReference, ResourceUrlPolicy}
-import java.nio.file.Path
+import java.nio.file.{Files, Path}
 import org.goldenport.record.Record
 import org.scalatest.GivenWhenThen
 import org.scalatest.matchers.should.Matchers
@@ -21,8 +27,93 @@ import org.simplemodeling.textus.smworkflow.{SmWorkflowComponent, value as V}
 
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
-final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenWhenThen {
+final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenWhenThen with ThreeWorkflowManagedRepositoryFixture {
   "The supplied API review byte bound" should {
+    "refuse the public typed route when the component and its model mapping are unavailable for either compatibility flag" in {
+      val packet = """{"kind":"ReviewStep","purpose":"Independent review","candidate":{"tree":"tree-1"},"contract":{},"checksReceipt":"checks-1"}"""
+      val core = ActionCall.Core(null, ExecutionContext.create(), None, None)
+      for (bounded <- Vector(None, Some(false), Some(true))) {
+        val input = V.GoalPhaseApiReviewInput("session", "work", "attempt", "file:///tmp/review", bounded)
+        GoalPhaseApiReview.runTypedReviewC(core, input, "continuation", packet, 512 * 1024).isSuccess shouldBe false
+      }
+    }
+    "use the generic typed runner and preserve a completed or uncertain public review receipt" in {
+      val packet = """{"kind":"ReviewStep","purpose":"Independent review","candidate":{"tree":"tree-1"},"contract":{"acceptance":{}},"checksReceipt":"checks-1"}"""
+      var uncertain = false
+      var calls = 0
+      val runner = new AiRunner {
+        def generate(req: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] =
+          Consequence.operationInvalid("unexpected generate")
+        def chat(req: AiChatRequest)(using ExecutionContext): Consequence[AiChatResponse] =
+          Consequence.operationInvalid("unexpected chat")
+        def generateRecord(req: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] = {
+          calls += 1
+          req.metadata("ai.task.contract") shouldBe "textus-ai.generic-dispatch.v1"
+          val binding = io.circe.parser.parse(req.metadata("ai.task.generic")).toOption.get.hcursor
+          binding.get[String]("id").toOption shouldBe Some("attempt")
+          binding.get[String]("workIdentity").toOption shouldBe Some("continuation")
+          binding.get[String]("thinkingModel").toOption shouldBe Some("independent-technical-review")
+          val supplier = req.properties.find(_.name == "textus-ai.generic-dispatch.encoder").get.value
+            .asInstanceOf[java.util.function.Supplier[Consequence[String]]]
+          supplier.get().toOption shouldBe Some(packet)
+          val facts = Map("ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> "attempt",
+            "ai.task.thinking_model" -> "independent-technical-review", "ai.execution.provider" -> "openai", "ai.usage.reservation_basis" -> "verified-daily-reservation")
+          if (uncertain) Consequence.success(AiRecordResponse(Record.empty, Some("gpt-6-terra"), facts ++
+            Map("ai.task.disposition" -> "api-uncertain", "ai.task.reason" -> "provider-timeout")))
+          else Consequence.success(AiRecordResponse(Record.dataAuto("outcome" -> "accept", "summary" -> "review",
+            "findings" -> Vector.empty[String], "acceptance" -> Record.dataAuto("conditions" -> Vector.empty[String],
+              "advisories" -> Vector.empty[String])), Some("gpt-6-terra"), facts ++
+            Map("ai.task.disposition" -> "api-completed", "ai.usage.output_tokens" -> "7")))
+        }
+      }
+      val providerid = ComponentId("org.example.TypedReviewFixture")
+      val root = Files.createTempDirectory("typed-review-fixture-")
+      _with_runtime_(root, "Goal") { (_, _, execution, _) =>
+        val key = WorkflowAiThinkingPolicy._declaration
+        val subsystem = RuntimeBindingAdmissionFixture.admit(Subsystem(name = "typed-review-config", version = None,
+          configuration = ResolvedConfiguration(Configuration(Map.empty), ConfigurationTrace.empty),
+          aliasResolver = AliasResolver.empty, runMode = RunMode.Command))
+        val factory = new SmWorkflowConfiguredComponentFactory(Vector(key, ThreeWorkflowRuntimeParameters.aiRoutingPolicy), Vector.empty,
+          (_, _, _) => Consequence.success(Vector(SmWorkflowComponent.GoalPhaseStepReviewServiceService)))
+        val id = SmWorkflowComponent.componentId
+        val descriptor = ComponentDescriptor(name = Some(id.name), componentName = Some(id.name),
+          version = Some("0.1.0"), schemaVersion = Some(3), componentId = Some(id))
+        val missingSubsystem = RuntimeBindingAdmissionFixture.admit(Subsystem(name = "typed-review-missing", version = None,
+          configuration = ResolvedConfiguration(Configuration(Map(key.name -> ConfigurationValue.ObjectValue(Map(
+            "classification" -> ConfigurationValue.StringValue("lightweight-thinking"))))), ConfigurationTrace.empty),
+          aliasResolver = AliasResolver.empty, runMode = RunMode.Command))
+        val missingComponent = factory.primaryFactory.createPrimaryC(ComponentCreate(missingSubsystem, ComponentOrigin.Builtin, Vector(descriptor))).toOption.get
+        val missingSocket = new AiRunnerSocketSet {}
+        missingComponent.withPort(Component.Port.input(missingSocket).orElse(missingComponent.port))
+        missingSocket.installSpiMembers(Vector(ResolvedSpiMember[AiRunner](runner,
+          SpiMemberMetadata("ai-runner", "typed-review", ComponentInstanceId.default(providerid),
+            capabilities = Set("textus-ai.generic-dispatch.v1"), isDefault = true))))
+        val input = V.GoalPhaseApiReviewInput("session", "work", "attempt", "file:///tmp/review", Some(false))
+        GoalPhaseApiReview.runTypedReviewC(ActionCall.Core(null, execution, Some(missingComponent), None),
+          input, "continuation", packet, 512 * 1024).isSuccess shouldBe false
+        calls shouldBe 0
+        val component = factory.primaryFactory.createPrimaryC(ComponentCreate(subsystem, ComponentOrigin.Builtin, Vector(descriptor))).toOption.get
+        val socket = component.port.entries.collectFirst { case value: AiRunnerSocketSet => value }.getOrElse {
+          val created = new AiRunnerSocketSet {}
+          component.withPort(Component.Port.input(created).orElse(component.port))
+          created
+        }
+        socket.installSpiMembers(Vector(ResolvedSpiMember[AiRunner](runner,
+          SpiMemberMetadata("ai-runner", "typed-review", ComponentInstanceId.default(providerid),
+            capabilities = Set("textus-ai.generic-dispatch.v1"), isDefault = true))))
+        val core = ActionCall.Core(null, execution, Some(component), None)
+        val complete = GoalPhaseApiReview.runTypedReviewC(core, input, "continuation", packet, 512 * 1024).toOption.get
+        complete.status shouldBe "COMPLETED"
+        complete.model shouldBe Some("gpt-6-terra")
+        complete.metadata.flatMap(_.getString("ai.task.disposition")) shouldBe Some("api-completed")
+        uncertain = true
+        val pending = GoalPhaseApiReview.runTypedReviewC(core, input, "continuation", packet, 512 * 1024).toOption.get
+        pending.status shouldBe "UNCERTAIN"
+        pending.metadata.flatMap(_.getString("ai.task.disposition")) shouldBe Some("api-uncertain")
+        pending.metadata.flatMap(_.getString("ai.usage.reservation_basis")) shouldBe Some("verified-daily-reservation")
+        calls shouldBe 2
+      }
+    }
     "retain the API review operation in normal deferred declarations without publishing it to MCP" in {
       val name = "runGoalPhaseApiReview"
       val generated = SmWorkflowComponent.GoalPhaseServiceService.operations.operations.toVector.find(x => java.util.Objects.equals(x.name, name)).getOrElse(fail("Expected generated operation"))

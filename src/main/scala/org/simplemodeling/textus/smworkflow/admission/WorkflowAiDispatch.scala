@@ -1,6 +1,7 @@
 /**
  * @since   Nov. 29, 2026
- * @version Nov. 30, 2026
+ *  version Nov. 30, 2026
+ * @version Dec.  1, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -245,7 +246,11 @@ private[smworkflow] object WorkflowAiDispatch {
         case None => intent.legacyModel.toVector.map(value => "requestedModel" -> value.wire.asJson) ++
           intent.caller.toVector.flatMap(value => Vector("callerModel" -> value.model.wire.asJson, "callerEffort" -> value.effort.wire.asJson))
       })
-    val supplier = new Supplier[Consequence[String]] { def get(): Consequence[String] = Consequence.run(encode()).map(_.wire) }
+    val supplier = new Supplier[Consequence[String]] { def get(): Consequence[String] =
+      if (intent.contextAccess == ContextAccess.CallerLocal)
+        Consequence.operationIllegal("ai.task.encoder", "Caller-local work has no API input payload")
+      else Consequence.run(encode()).map(_.wire)
+    }
     val contract = "textus-ai.generic-dispatch.v1"
     val request = AiRecordRequest("", intent.schema._wire_record, requirement = AiRunnerRequirement(purpose = Some("software-analysis")),
       metadata = Map("ai.task.contract" -> contract, "ai.task.generic" -> Json.obj(fields*).noSpaces),
@@ -392,6 +397,47 @@ private[smworkflow] object WorkflowAiDispatch {
       }
     } yield decision
   }
+  final case class CallerChoice(decision: Decision, detail: String) derives Codec.AsObject
+
+  /** The active caller authority remains with the issuing workflow. The runner
+    * can select only a caller for this input, which has no encodable API material. */
+  def resolveCallerLocalC(core: org.goldenport.cncf.action.ActionCall.Core, work: GenericWork,
+      authorized: Decision)(accept: Decision => Boolean): Consequence[CallerChoice] = {
+    def _fallback_(reason: String): Consequence[CallerChoice] =
+      Consequence.success(CallerChoice(authorized, reason))
+    if (authorized.transport != "codex" || !accept(authorized))
+      return Consequence.operationIllegal("ai.task.invalid", "Caller-local work has no authorized caller")
+    WorkflowAiThinkingPolicy._select_c(core, work) match {
+      case Consequence.Failure(conclusion) => return Consequence.Failure(conclusion)
+      case Consequence.Success(_) => ()
+    }
+    selectTypedRunner(core) match {
+      case Left(reason) => _fallback_("Common AI dispatch unavailable: " + reason.wire)
+      case Right((runner, phase)) =>
+        val input = work.copy(caller = Some(Route("codex", authorized.model, authorized.effort)),
+          contextAccess = ContextAccess.CallerLocal.wire,
+          phaseRoutingCapability = Option.when(phase)(phaseRoutingCapability),
+          workKind = work.workKind.filter(_ => phase))
+        dispatchRetainedC(runner, input,
+          () => Consequence.operationIllegal("ai.task.encoder", "Caller-local work has no API payload"), core)(using core.executionContext) match {
+          case Consequence.Success(value) if value.disposition == Disposition.CallerExecution =>
+            val facts = Json.obj(value.metadata.toVector.map { case (key, fact) => key -> Json.fromString(fact) }*)
+            retainedCaller(authorized, facts).filter(accept) match {
+              case Some(chosen) =>
+                val reason = value.reason.map(_.wire).getOrElse(ContextAccess.CallerLocal.wire)
+                Consequence.success(CallerChoice(chosen, "Common AI dispatch selected caller execution: " + reason))
+              case None => _fallback_("Common AI dispatch returned a caller outside the issued policy")
+            }
+          case Consequence.Success(value) =>
+            val reason = value.reason.map(_.wire).getOrElse(value.disposition.wire)
+            _fallback_("Common AI dispatch returned " + value.disposition.wire + " for caller-local work: " + reason)
+          case Consequence.Failure(conclusion) =>
+            val codes = conclusionEvidence(conclusion).noSpaces
+            _fallback_("Common AI dispatch rejected caller-local work: " + codes)
+        }
+    }
+  }
+
   private def executionClass(role: String): Option[String] = role match {
     case "mechanical" => Some("simple-work")
     case "small" => Some("simple-thinking")

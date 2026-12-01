@@ -404,8 +404,19 @@ def pinned_scope_references(original, scope, repository, retained_resource=None)
     candidate = work.get('candidate') or {}
     plan = alias(work, 'selectedPlan', 'selected_plan') or {}
     step_id = alias(work, 'stepIdentity', 'step_identity')
-    steps = [s for s in plan.get('steps', []) if s.get('identity') == step_id]
-    actual_paths = alias(steps[0], 'ownedPaths', 'owned_paths') if len(steps) == 1 else []
+    plan_steps = plan.get('steps', [])
+    steps = [s for s in plan_steps if s.get('identity') == step_id]
+    release = (work.get('kind') == 'RepairStep' and step_id is None and
+               [step.get('step') for step in work.get('completed', [])] ==
+               [step.get('identity') for step in plan_steps])
+    if release:
+        owned = [alias(step, 'ownedPaths', 'owned_paths') for step in plan_steps]
+        if not all(isinstance(paths, list) and all(isinstance(path, str) and path for path in paths)
+                   for paths in owned):
+            raise ValueError('Release work scope has invalid owned paths')
+        actual_paths = list(dict.fromkeys(path for paths in owned for path in paths))
+    else:
+        actual_paths = alias(steps[0], 'ownedPaths', 'owned_paths') if len(steps) == 1 else []
     if (scope.get('identity') != alias(issued, 'continuationId', 'continuation_id') or
             scope.get('kind') != work.get('kind') or scope.get('purpose') != work.get('purpose') or
             original_base.get('head') != base or candidate.get('tree') != tree or paths != actual_paths or
@@ -841,6 +852,10 @@ def prepare_subscription_design(ack, pending, weekly, now, launch, consumed_clai
             design.get('session') != ack['sessionId'] or design.get('attempt') != ack['attemptIdentity'] or
             not isinstance(launch, dict) or ack['designInput'] not in launch.get('message', '')):
         raise ValueError('Launch must contain the exact current claimed design input')
+    if ('reasoningEffort' in design and
+            (not isinstance(design['reasoningEffort'], str) or not design['reasoningEffort'] or
+             launch.get('reasoning_effort') != design['reasoningEffort'])):
+        raise ValueError('Launch must use the reasoning effort selected for the claimed design')
     model = pending.get('model')
     if (not isinstance(model, str) or not re.fullmatch(r'gpt-[0-9]+(?:\.[0-9]+)?-sol', model) or
             not isinstance(launch, dict) or launch.get('model') != model or

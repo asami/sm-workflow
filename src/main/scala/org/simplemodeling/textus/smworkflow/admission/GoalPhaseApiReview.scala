@@ -1,6 +1,7 @@
 /**
  * @since   Nov. 21, 2026
- * @version Nov. 30, 2026
+ *  version Nov. 30, 2026
+ * @version Dec.  1, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -418,9 +419,79 @@ private[smworkflow] object GoalPhaseApiReview {
             else Consequence.stateConflict("API review package requires a local file URI")
           }
           result <- acquireAndReviewC(selected.executionContext, reference, limit, actual, input, continuation,
-            text => runC(selected, input, continuation, text))
+            text => runTypedReviewC(selected, input, continuation, text, limit))
         } yield NativeWorkflowOperationOutput.response(result)
       }
+      }
+    }
+  }
+  /** The supplied package has already been matched to the issued independent
+    * review. The public operation has no authority to select a legacy runner. */
+  private[admission] def runTypedReviewC(core: ActionCall.Core, input: V.GoalPhaseApiReviewInput,
+    continuation: String, packageJson: String, limit: Int): Consequence[V.GoalPhaseApiReviewResult] = {
+    def _result_(status: String, reason: String) = V.GoalPhaseApiReviewResult(status, input.attemptIdentity,
+      continuation, None, None, None, None, reason, None)
+    val packetjson = io.circe.parser.parse(packageJson).toOption
+    val requireacceptance = packetjson.exists { value =>
+      val contract = field(value, "contract")
+      field(contract, "effectiveAcceptance").isObject || field(contract, "acceptance").isObject
+    }
+    val scope = for {
+      packet <- packetjson
+      kindtext <- packet.hcursor.get[String]("kind").toOption
+      kind <- WorkflowAiThinkingPolicy.WorkKind.fromWire(kindtext).toOption
+      purpose <- packet.hcursor.get[String]("purpose").toOption
+      tree <- packet.hcursor.downField("candidate").get[String]("tree").toOption
+      contract <- packet.hcursor.downField("contract").focus
+      checks <- packet.hcursor.get[String]("checksReceipt").toOption
+    } yield WorkflowAiDispatch.Scope(input.attemptIdentity, kind, purpose, Some(tree),
+      Vector(contract.noSpaces), Vector(checks), "GoalPhaseWorkResult")
+    // Resolve the standard or configured thinking model before finalizing the packet.
+    scope match {
+      case Some(value) =>
+        val phase = WorkflowAiDispatch.selectTypedRunner(core).toOption.exists(_._2)
+        val selection = WorkflowAiDispatch.GenericWork(value, continuation, _included_review_schema, None,
+          "standard-work", 86400000L, 0L, 65536, limit,
+          phaseRoutingCapability = Option.when(phase)(WorkflowAiDispatch.phaseRoutingCapability),
+          workKind = Option.when(phase)(WorkflowAiThinkingPolicy.WorkKind.IndependentReview))
+        WorkflowAiThinkingPolicy._select_c(core, selection) match {
+          case Consequence.Failure(conclusion) => return Consequence.Failure(conclusion)
+          case Consequence.Success(_) => ()
+        }
+      case None => ()
+    }
+    scope.flatMap(value => WorkflowAiDispatch.finalizeNativeReview(value, packageJson, limit).toOption) match {
+      case None => Consequence.success(_result_("DECLINED", "Review package cannot be encoded for its issued scope"))
+      case Some(encoded) => WorkflowAiDispatch.selectTypedRunner(core) match {
+        case Left(reason) => Consequence.success(_result_("UNAVAILABLE", reason.wire))
+        case Right((runner, phase)) =>
+          val work = WorkflowAiDispatch.GenericWork(encoded.scope, continuation, _included_review_schema, None,
+            "standard-work", 86400000L, 0L, 65536, limit,
+            phaseRoutingCapability = Option.when(phase)(WorkflowAiDispatch.phaseRoutingCapability),
+            workKind = Option.when(phase)(WorkflowAiThinkingPolicy.WorkKind.IndependentReview))
+          given ExecutionContext = core.executionContext
+          WorkflowAiDispatch.dispatchRetainedC(runner, work, () => Consequence.success(encoded.packet.noSpaces), core) match {
+            case Consequence.Failure(conclusion) => Consequence.success(failureResult(input.attemptIdentity, continuation, conclusion))
+            case Consequence.Success(value) =>
+              val facts = value.metadata - "ai.provider.http.body"
+              val receipt = Map("ai.task.disposition" -> value.disposition.wire) ++
+                value.apiDisposition.map(item => "ai.task.api_disposition" -> item.wire) ++
+                value.reason.map(_.wire).filter(_safe_provider_fact).map("ai.task.reason" -> _)
+              value.disposition match {
+              case WorkflowAiDispatch.Disposition.ApiCompleted => Consequence.success(providerResult(input.attemptIdentity,
+                continuation, value.record, value.model.map(_.wire), facts, receipt, requireAcceptance = requireacceptance, includedOnly = true))
+              case other =>
+                val status = (other, value.apiDisposition) match {
+                  case (WorkflowAiDispatch.Disposition.ApiUncertain, _) | (_, Some(WorkflowAiDispatch.ApiDisposition.Uncertain)) => "UNCERTAIN"
+                  case (WorkflowAiDispatch.Disposition.ApiFailed, _) | (_, Some(WorkflowAiDispatch.ApiDisposition.Failed)) => "FAILED"
+                  case (WorkflowAiDispatch.Disposition.Unavailable, _) => "UNAVAILABLE"
+                  case _ => "DECLINED"
+                }
+                Consequence.success(V.GoalPhaseApiReviewResult(status, input.attemptIdentity, continuation, None,
+                  value.model.map(_.wire).filter(_safe_provider_fact), facts.get("ai.execution.provider").filter(_safe_provider_fact),
+                  _provider_metadata(facts, receipt, value.model.map(_.wire)), value.reason.map(_.wire).filter(_safe_provider_fact).getOrElse(other.wire), None))
+            }
+          }
       }
     }
   }

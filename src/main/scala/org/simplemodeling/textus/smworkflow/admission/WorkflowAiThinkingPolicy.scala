@@ -1,6 +1,6 @@
 /**
  * @since   Nov. 30, 2026
- * @version Nov. 30, 2026
+ * @version Dec.  1, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -21,6 +21,7 @@ private[smworkflow] object WorkflowAiThinkingPolicy {
     case Repair extends WorkKind("Repair")
     case RepositoryReview extends WorkKind("RepositoryReview")
     case RepositoryRepair extends WorkKind("RepositoryRepair")
+    case Implementation extends WorkKind("implementation", true)
     case IndependentReview extends WorkKind("independent-review", true)
     case ProgramRepair extends WorkKind("program-repair", true)
     case CompilerRepair extends WorkKind("compiler-repair", true)
@@ -54,6 +55,17 @@ private[smworkflow] object WorkflowAiThinkingPolicy {
     case BoundedSourceCorrection extends ThinkingModel("bounded-source-correction")
     case StrategicDesign extends ThinkingModel("strategic-design")
   }
+  private[admission] def standardModel(kind: WorkKind): ThinkingModel = kind match {
+    case WorkKind.ReviewStep | WorkKind.ReviewPhase | WorkKind.Review | WorkKind.RepositoryReview | WorkKind.IndependentReview =>
+      ThinkingModel.IndependentTechnicalReview
+    case WorkKind.RepairStep | WorkKind.Repair | WorkKind.RepositoryRepair | WorkKind.ProgramRepair | WorkKind.CompilerRepair =>
+      ThinkingModel.BoundedSourceCorrection
+    case WorkKind.StrategicDesign => ThinkingModel.StrategicDesign
+    case WorkKind.Classification | WorkKind.Extraction => ThinkingModel.LightweightThinking
+    case WorkKind.ImplementStep | WorkKind.TriageStep | WorkKind.Implementation | WorkKind.ScopedAnalysis | WorkKind.TaskInstructionGeneration =>
+      ThinkingModel.StandardThinking
+  }
+
   private[admission] final case class Selection(bindings: Map[WorkKind, ThinkingModel])
 
   private[admission] val _declaration = ComponentParameterKey.optional[Selection](
@@ -80,7 +92,7 @@ private[smworkflow] object WorkflowAiThinkingPolicy {
     core.component match {
       case Some(component) => component.initializationParameters.resolve(_declaration).flatMap { resolution =>
         resolution.value match {
-          case None => Consequence.success(None)
+          case None => Consequence.success(Some(standardModel(work.scope.kind)))
           case Some(selection) =>
             val kinds = Vector(work.scope.kind) ++ work.workKind
             val selected = kinds.iterator.flatMap(selection.bindings.get).nextOption()
@@ -90,6 +102,6 @@ private[smworkflow] object WorkflowAiThinkingPolicy {
             }
         }
       }
-      case None => Consequence.success(None)
+      case None => Consequence.configurationInvalid("Cannot resolve sm-workflow.ai.thinking-models without a workflow component")
     }
 }

@@ -44,7 +44,8 @@ import SplitPhaseTypedStartFixture as F
   * No launcher, CLI command, fabricated history or direct SQLite write is used.
   * @since   Oct.  7, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 21, 2026
+  *  version Nov. 30, 2026
+  * @version Dec.  1, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -715,6 +716,7 @@ final class ThreeWorkflowDirectOperationSpec extends AnyWordSpec with ThreeWorkf
           "GoalPhaseService.submitGoalPhaseFindingRecording",
           "GoalPhaseService.describeGoalPhaseStepReview", "GoalPhaseService.requestGoalPhaseStepReview",
           "GoalPhaseService.resolveGoalPhaseDiagnosticInformation", "GoalPhaseService.runGoalPhaseApiReview",
+          "GoalPhaseService.recordGoalPhaseWeeklyUsage", "GoalPhaseService.claimGoalPhaseStrategicAttempt", "GoalPhaseService.reportGoalPhaseStrategicObservation",
           "GoalPhaseService.describeGoalPhaseValidationRecovery", "GoalPhaseService.recoverGoalPhaseValidation",
           "GoalPhaseService.describeGoalPhaseClosureRecovery", "GoalPhaseService.recoverGoalPhaseClosure",
           "GoalPhaseService.describeGoalPhaseSourceHistoryRecovery", "GoalPhaseService.recoverGoalPhaseSourceHistory",
@@ -756,7 +758,8 @@ final class ThreeWorkflowDirectOperationSpec extends AnyWordSpec with ThreeWorkf
           withClue(identity) {
             operation.specification.request.parameters.head.name shouldBe
               (if (sessiondescriptions(operation.name)) "sessionId"
-                else if (operation.name == "requestGoalPhaseStepReview" || operation.name == "selectGoalPhaseQualification" ||
+                else if (Set("recordGoalPhaseWeeklyUsage", "claimGoalPhaseStrategicAttempt", "reportGoalPhaseStrategicObservation").contains(operation.name) ||
+                  operation.name == "requestGoalPhaseStepReview" || operation.name == "selectGoalPhaseQualification" ||
                   operation.name == "runGoalPhaseApiReview" ||
                   Vector("start", "describe", "recover", "adopt", "admit", "continue", "resolve", "reconstruct").exists(operation.name.startsWith)) "input"
                 else "sessionId")

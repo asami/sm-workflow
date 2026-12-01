@@ -18,7 +18,8 @@ import org.scalatest.wordspec.AnyWordSpec
 /*
  * @since   Oct.  5, 2026
  *  version Oct. 28, 2026
- * @version Nov. 24, 2026
+ *  version Nov. 30, 2026
+ * @version Dec.  1, 2026
  * @author  ASAMI, Tomoharu
  */
 /**
@@ -45,6 +46,7 @@ private[smworkflow] trait SmWorkflowGeneratedHelpBehavior extends AnyWordSpec wi
     SmWorkflowComponent.GoalPhaseServiceService -> Vector(
       "startGoalPhase", "advanceGoalPhase", "submitGoalPhaseWorkResult", "submitGoalPhaseOrderedDecision", "submitGoalPhaseFindingRecording",
       "resolveGoalPhaseDiagnosticInformation", "runGoalPhaseApiReview", "reconstructGoalPhaseDevelopment",
+      "recordGoalPhaseWeeklyUsage", "claimGoalPhaseStrategicAttempt", "reportGoalPhaseStrategicObservation",
       "describeGoalPhaseValidationRecovery", "recoverGoalPhaseValidation",
       "describeGoalPhaseClosureRecovery", "recoverGoalPhaseClosure",
       "describeGoalPhaseSourceHistoryRecovery", "recoverGoalPhaseSourceHistory",

@@ -24,7 +24,8 @@ import SplitPhaseExplicitPartitionFixture.take
 
 /** Executable specification for the actual GoalPhase Advance review route.
   * @since   Nov. 29, 2026
-  * @version Nov. 30, 2026
+  *  version Nov. 30, 2026
+  * @version Dec.  1, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.PackagedRuntimeTestDeclaration])
@@ -101,16 +102,35 @@ final class GoalPhaseNativeReviewRoutingSpec extends AnyWordSpec with Matchers w
           (if (mode == "required-generic-only") Map(ThreeWorkflowRuntimeParameters.aiRoutingPolicy.name -> "local-complimentary-priority") else Map.empty[String, String])
         val provider = ComponentId("org.example.NativeReviewFixture")
         var calls = Vector.empty[AiRecordRequest]
+        var callerLocalWorks = Vector.empty[String]
         val runner = new AiRunner {
           def generate(req: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] =
             Consequence.operationInvalid("Unexpected generate")
           def chat(req: AiChatRequest)(using ExecutionContext): Consequence[AiChatResponse] =
             Consequence.operationInvalid("Unexpected chat")
           def generateRecord(req: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] = {
-            calls :+= req
-            _materialize(req)
             val wire = _generic(req)
             val typedId = _id(req)
+            val thinking = wire.get[String]("thinkingModel").fold(error => fail(error.message), identity)
+            val caller = thinking match {
+              case "standard-thinking" => ("gpt-6.1-terra", "high")
+              case "independent-technical-review" => ("gpt-6.1-sol", "high")
+              case "bounded-source-correction" => ("gpt-6.1-terra", "high")
+              case other => fail(s"Unexpected fixture thinking model: $other")
+            }
+            wire.downField("callerModel").focus shouldBe None
+            wire.downField("callerEffort").focus shouldBe None
+            if (wire.get[String]("contextAccess").toOption.contains("caller-local")) {
+              callerLocalWorks :+= wire.get[String]("workIdentity").fold(error => fail(error.message), identity)
+              return Consequence.success(AiRecordResponse(Record.empty, None, Map(
+                "ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> typedId,
+                "ai.task.disposition" -> "caller-execution", "ai.task.reason" -> "caller-local fixture",
+                "ai.task.thinking_model" -> thinking,
+                "ai.task.caller_model" -> caller._1, "ai.task.caller_effort" -> caller._2)))
+            }
+            calls :+= req
+            _materialize(req)
+            thinking shouldBe (if (_isRepair(req)) "bounded-source-correction" else "independent-technical-review")
             if (Set("generic-uncertain", "generic-repair-uncertain")(mode)) {
               val generic = parse(req.metadata("ai.task.generic")).toOption.get.hcursor
               val id = generic.get[String]("id").toOption.get
@@ -119,7 +139,7 @@ final class GoalPhaseNativeReviewRoutingSpec extends AnyWordSpec with Matchers w
                   "findings" -> Vector(finding))
                 return Consequence.success(AiRecordResponse(result, Some("gpt-6-astra"), Map(
                   "ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> id,
-                  "ai.task.disposition" -> "api-completed", "ai.execution.provider" -> "openai",
+                  "ai.task.disposition" -> "api-completed", "ai.task.thinking_model" -> thinking, "ai.execution.provider" -> "openai",
                   "ai.execution.model" -> "gpt-6-astra", "openai.response_id" -> "resp_generic_fixture",
                   "ai.usage.reservation_basis" -> "verified-daily-reservation")))
               }
@@ -130,8 +150,8 @@ final class GoalPhaseNativeReviewRoutingSpec extends AnyWordSpec with Matchers w
                   "request_id" -> Json.fromString(id), "work_identity" -> Json.fromString(generic.get[String]("workIdentity").toOption.get),
                   "result_identity" -> Json.fromString(generic.get[String]("resultIdentity").toOption.get),
                   "disposition" -> Json.fromString("api-uncertain"), "reason" -> Json.fromString("provider outcome unknown")).noSpaces,
-                "ai.task.reason" -> "provider outcome unknown", "ai.task.caller_model" -> generic.get[String]("callerModel").toOption.get,
-                "ai.task.caller_effort" -> generic.get[String]("callerEffort").toOption.get,
+                "ai.task.reason" -> "provider outcome unknown", "ai.task.thinking_model" -> thinking,
+                "ai.task.caller_model" -> caller._1, "ai.task.caller_effort" -> caller._2,
                 "ai.usage.reservation_basis" -> "verified-daily-reservation", "ai.usage.input_tokens" -> "8")))
             }
             val program = _isRepair(req)
@@ -144,13 +164,13 @@ final class GoalPhaseNativeReviewRoutingSpec extends AnyWordSpec with Matchers w
                   "request_id" -> Json.fromString(typedId), "work_identity" -> Json.fromString(wire.get[String]("workIdentity").toOption.get),
                   "result_identity" -> Json.fromString(wire.get[String]("resultIdentity").toOption.get),
                   "disposition" -> Json.fromString("api-declined"), "reason" -> Json.fromString("known-exhausted")).noSpaces,
-                "ai.task.reason" -> "known-exhausted", "ai.task.caller_model" -> wire.get[String]("callerModel").toOption.get,
-                "ai.task.caller_effort" -> wire.get[String]("callerEffort").toOption.get)))
+                "ai.task.reason" -> "known-exhausted", "ai.task.thinking_model" -> thinking,
+                "ai.task.caller_model" -> caller._1, "ai.task.caller_effort" -> caller._2)))
             } else {
               val responseid = if (program) "chatcmpl-NativeProgramRepairFixture"
                 else "resp_native_review_fixture_" + typedId.split(":").last
               val metadata = Map("ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> typedId,
-                "ai.task.disposition" -> "api-completed", "ai.execution.provider" -> "openai", "ai.execution.model" -> "gpt-6-astra",
+                "ai.task.disposition" -> "api-completed", "ai.task.thinking_model" -> thinking, "ai.execution.provider" -> "openai", "ai.execution.model" -> "gpt-6-astra",
                 "ai.usage.reservation_basis" -> "verified-daily-reservation", "ai.usage.input_tokens" -> "8",
                 "ai.usage.output_tokens" -> "13", "openai.response_id" -> responseid)
               val result = if (repairing && program) {
@@ -216,6 +236,8 @@ final class GoalPhaseNativeReviewRoutingSpec extends AnyWordSpec with Matchers w
           val profile = order.request.input.flatMap(_.value.operatingProfile).flatMap(_.dispatch).getOrElse(
             fail("Fixture has no captured logical profile"))
           val disposition = order.requirement.disposition.getOrElse(fail("Fixture has no implementation disposition"))
+          if (disposition.placement.value == "DELEGATED" && !Set("legacy-only", "required-generic-only")(mode))
+            callerLocalWorks should contain (order.request.continuationId.value)
           val executor = if (disposition.placement.value == "DELEGATED") "fixture-editor" else disposition.originContextIdentity
           val reference = ContextReference("native-review-fixture-implementation", "1")
           val execution = ExecutionEvidence(Vector(reference), Some(executor), execution = Some(ExecutionObservation(
@@ -245,6 +267,29 @@ final class GoalPhaseNativeReviewRoutingSpec extends AnyWordSpec with Matchers w
           val nextResponse = _advance_()
           val nextControl = read_control_value[V.GoalPhaseAdvanceResult](nextResponse)
           val second = read_value[V.GoalPhaseAdvanceResult](nextResponse)
+          if (mode == "generic-uncertain") {
+            var resource = Option.empty[String]
+            prepare(call => for {
+              current <- call.goalWorkC(session)
+              reviewmode <- NativeWorkflowIssuedWorkContext.goalModeC("ReviewStep")
+              issued <- NativeWorkflowIssuedWorkContext.fromIssuedC(current, reviewmode, GoalPhaseNativeWork.inputCodec)
+              reference <- WorkflowRetainedWork.referenceC(issued, call.core)
+            } yield { resource = Some(WorkflowRetainedWork.resource(reference)); () })
+            val publicInput = V.GoalPhaseApiReviewInput(session.value,
+              resource.getOrElse(fail("Current retained review reference is absent")),
+              "second-attempt", "file:///tmp/unused-review-package.json", Some(false))
+            val rejected = owner.executeOperationResponseInContext(Request.of(component = component.name,
+              service = "GoalPhaseService", operation = "runGoalPhaseApiReview",
+              properties = List(Property("input", publicInput, None))), actor)
+            rejected.isSuccess shouldBe false
+            rejected match {
+              case Consequence.Failure(conclusion) =>
+                conclusion.observation.getMessage shouldBe
+                  Some("GoalPhase native run: API review cannot replace an already owned native review attempt")
+              case _ => fail("Expected the API review ownership rejection")
+            }
+            calls.size shouldBe 1
+          }
           var history = Vector.empty[HistoryEntry]
           prepare(call => call.goalCurrentC(session).map(value => { history = value.history; () }))
           var retainedReason = Option.empty[String]

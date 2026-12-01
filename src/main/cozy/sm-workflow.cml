@@ -8271,7 +8271,7 @@ GoalPhaseAdvanceResult
 
 ##### DESCRIPTION
 
-Run one explicitly requested supplied-input review against the currently issued GoalPhase review. When boundedTask is true, select the advertised bounded-task producer and require its task-bound response; absence selects the historical runner. The selection does not grant allowance. The caller owns attempt retention and no-replay; returned work is submitted separately through normal Admission. If typed validation or conversion fails, the FAILED response retains the original provider record in providerRecord; it is not typed work for Admission.
+Run one explicitly requested supplied-input review against the currently issued GoalPhase review through the shared typed AI dispatch and its configured routing policy. The boundedTask input remains accepted for compatibility and does not select a different runner. A review already owned by a native attempt cannot be dispatched again by this operation. The caller owns attempt retention and no-replay; returned work is submitted separately through normal Admission. If typed validation or conversion fails, the FAILED response retains the original provider record in providerRecord; it is not typed work for Admission.
 
 ##### TYPE
 

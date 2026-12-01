@@ -13,7 +13,8 @@ import org.goldenport.protocol.Request
   * Standard borrows the existing mapping. Opt-in mappings are host declarations,
   * never a model table, observed availability or permission to execute.
   * @since   Oct. 29, 2026
-  * @version Nov. 30, 2026
+  *  version Nov. 30, 2026
+  * @version Dec.  1, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseOperatingProfiles {
@@ -231,17 +232,29 @@ private[smworkflow] object GoalPhaseOperatingProfiles {
     selected = input.providerDecline.fold(afterValidation)(route =>
       afterValidation.copy(dispatch = Some(route.successor), providerTakeover = None,
         dispatchDecision = afterValidation.dispatchDecision.flatMap(_ => WorkflowAiDispatch.standardDecision(route.successor)), fallbackDecision = None))
-    step = input.stepIdentity.flatMap(id => input.selectedPlan.steps.find(_.identity == id))
-    conditions = input.selectedPlan.effectiveAcceptance.map(_.conditions.map(c => c.identity + ": " + c.description))
-      .orElse(input.selectedPlan.acceptance.map(_.conditions.map(c => c.identity + ": " + c.description))).getOrElse(Vector.empty)
-    kind <- WorkflowAiThinkingPolicy.WorkKind.readC(input.kind)
-    scope = WorkflowAiDispatch.Scope(order.request.continuationId.value, kind, input.purpose, input.candidate.map(_.tree),
-      conditions ++ step.toVector.flatMap(_.checks), Vector(input.selectedPlan.identity + "@" + input.selectedPlan.revision,
-        input.instanceIdentity + "@" + input.sourceRevision) ++ input.checksReceipt.toVector,
-      "GoalPhaseWorkResult", Some(input.originalBase.head), step.toVector.flatMap(_.ownedPaths))
+    scope <- workScopeC(order.request.continuationId, input)
     captured = input.copy(operatingProfile = Some(selected.copy(workScope = Option.when(selected.dispatchDecision.nonEmpty)(scope))))
   } yield work.copy(current = order.copy(requirement = resolved._1,
     request = order.request.copy(input = order.request.input.map(_.copy(value = captured)))))
+
+  /** Construct the scope from the actual fresh WorkOrder and issued input. */
+  def workScopeC(continuation: ContinuationIdentity, input: GoalPhaseNativeWork.Request): Consequence[WorkflowAiDispatch.Scope] = for {
+    _ <- if (continuation != null && continuation.value.nonEmpty && input != null) Consequence.unit
+      else invalid("fresh work scope requires the actual continuation and input")
+    release = input.kind == "RepairStep" && input.stepIdentity.isEmpty &&
+      input.completed.map(_.step) == input.selectedPlan.steps.map(_.identity)
+    steps = if (release) input.selectedPlan.steps
+      else input.stepIdentity.toVector.flatMap(id => input.selectedPlan.steps.filter(_.identity == id))
+    _ <- if (input.stepIdentity.isEmpty || steps.nonEmpty) Consequence.unit
+      else invalid("fresh work scope has no owned Step")
+    conditions = input.selectedPlan.effectiveAcceptance.map(_.conditions.map(c => c.identity + ": " + c.description))
+      .orElse(input.selectedPlan.acceptance.map(_.conditions.map(c => c.identity + ": " + c.description))).getOrElse(Vector.empty)
+    kind <- WorkflowAiThinkingPolicy.WorkKind.readC(input.kind)
+  } yield WorkflowAiDispatch.Scope(continuation.value, kind, input.purpose, input.candidate.map(_.tree),
+    conditions ++ steps.flatMap(_.checks), Vector(input.selectedPlan.identity + "@" + input.selectedPlan.revision,
+      input.instanceIdentity + "@" + input.sourceRevision) ++ input.checksReceipt.toVector,
+    "GoalPhaseWorkResult", Some(input.originalBase.head),
+    if (release) steps.flatMap(_.ownedPaths).distinct else steps.flatMap(_.ownedPaths))
 
   /** Pure fresh selection shared by Phase and bounded Task issuance/preflight. */
   def captureFreshC(d: Context, kind: String, classification: Option[GoalPhaseWorkClassification.Classification],

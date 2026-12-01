@@ -1,6 +1,7 @@
 /**
  * @since   Nov. 29, 2026
- * @version Nov. 30, 2026
+ *  version Nov. 30, 2026
+ * @version Dec.  1, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -65,9 +66,70 @@ final class WorkflowAiDispatchSpec extends AnyWordSpec with Matchers {
       _select_(_binding_("strategic-design")).toOption.flatten shouldBe Some(ThinkingModel.StrategicDesign)
       val phase = request.copy(scope = scope.copy(kind = WorkKind.ReviewPhase))
       _select_(_binding_("independent-technical-review"), phase).toOption.flatten shouldBe Some(ThinkingModel.StandardThinking)
-      _select_(Map.empty).toOption shouldBe Some(None)
+      _select_(Map.empty).toOption.flatten shouldBe Some(ThinkingModel.IndependentTechnicalReview)
+      WorkKind.values.foreach { kind =>
+        _select_(Map.empty, request.copy(scope = scope.copy(kind = kind))).toOption.flatten shouldBe
+          Some(WorkflowAiThinkingPolicy.standardModel(kind))
+      }
       _select_(_binding_("unknown-model")).isSuccess shouldBe false
       _select_(_binding_("independent-technical-review"), phase.copy(workKind = None)).isSuccess shouldBe false
+
+      // An explicit but incomplete mapping fails before producer or lazy input is touched.
+      val subsystem = RuntimeBindingAdmissionFixture.admit(Subsystem(name = "ai-thinking-missing", version = None,
+        configuration = ResolvedConfiguration(Configuration(Map(key.name -> ConfigurationValue.ObjectValue(Map(
+          "classification" -> ConfigurationValue.StringValue("lightweight-thinking"))))), ConfigurationTrace.empty),
+        aliasResolver = AliasResolver.empty, runMode = RunMode.Command))
+      val component = factory.primaryFactory.createPrimaryC(ComponentCreate(subsystem, ComponentOrigin.Builtin, Vector(descriptor))).toOption.get
+      val core = ActionCall.Core(null, ExecutionContext.create(), Some(component), None)
+      var invoked = false
+      var encoded = false
+      val runner = new AiRunner {
+        def generate(req: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] =
+          Consequence.operationInvalid("unexpected generate")
+        def chat(req: AiChatRequest)(using ExecutionContext): Consequence[AiChatResponse] =
+          Consequence.operationInvalid("unexpected chat")
+        def generateRecord(req: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] = {
+          invoked = true
+          Consequence.operationInvalid("unexpected producer invocation")
+        }
+      }
+      val kinds = Vector(WorkKind.ReviewStep, WorkKind.ImplementStep, WorkKind.TriageStep, WorkKind.RepairStep)
+      kinds.foreach { kind =>
+        val fresh = request.copy(scope = scope.copy(kind = kind))
+        dispatchRetainedC(runner, fresh, () => { encoded = true; Consequence.success("body") }, core)(using core.executionContext).isSuccess shouldBe false
+        val caller = Decision("codex", "ordinary", "model", "medium", "authorized")
+        resolveCallerLocalC(core, fresh, caller)(_ => true).isSuccess shouldBe false
+      }
+      invoked shouldBe false
+      encoded shouldBe false
+
+      val standardSubsystem = RuntimeBindingAdmissionFixture.admit(Subsystem(name = "ai-thinking-standard", version = None,
+        configuration = ResolvedConfiguration(Configuration(Map.empty), ConfigurationTrace.empty),
+        aliasResolver = AliasResolver.empty, runMode = RunMode.Command))
+      val standardComponent = factory.primaryFactory.createPrimaryC(ComponentCreate(standardSubsystem, ComponentOrigin.Builtin, Vector(descriptor))).toOption.get
+      val standardCore = ActionCall.Core(null, ExecutionContext.create(), Some(standardComponent), None)
+      var observed = Vector.empty[String]
+      val typedRunner = new AiRunner {
+        def generate(req: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] =
+          Consequence.operationInvalid("unexpected generate")
+        def chat(req: AiChatRequest)(using ExecutionContext): Consequence[AiChatResponse] =
+          Consequence.operationInvalid("unexpected chat")
+        def generateRecord(req: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] = {
+          val fields = io.circe.parser.parse(req.metadata("ai.task.generic")).toOption.get.hcursor
+          val model = fields.get[String]("thinkingModel").toOption.get
+          observed :+= model
+          fields.downField("requestedModel").focus shouldBe None
+          Consequence.success(AiRecordResponse(Record.empty, None, Map(
+            "ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> scope.identity,
+            "ai.task.thinking_model" -> model, "ai.task.disposition" -> "unavailable", "ai.task.reason" -> "fixture")))
+        }
+      }
+      kinds.foreach { kind =>
+        val fresh = request.copy(scope = scope.copy(kind = kind), phaseRoutingCapability = Some(phaseRoutingCapability))
+        dispatchRetainedC(typedRunner, fresh, () => { encoded = true; Consequence.success("body") }, standardCore)(using standardCore.executionContext).isSuccess shouldBe true
+      }
+      observed shouldBe kinds.map(WorkflowAiThinkingPolicy.standardModel(_).wire)
+      encoded shouldBe false
     }
 
     "send the abstract model and retain the caller resolved by Textus AI" in {
@@ -105,6 +167,36 @@ final class WorkflowAiDispatchSpec extends AnyWordSpec with Matchers {
       }
       val returned = dispatchC(runner, typed, () => fail("Caller selection does not encode API input")).toOption.get
       returned.caller.map(_.model.wire) shouldBe Some("current-textus-binding")
+    }
+
+    "never materialize caller-local content even if a producer requests the encoder" in {
+      given ExecutionContext = ExecutionContext.create()
+      val local = GenericWork(scope.copy(kind = WorkKind.ImplementStep), "continuation:local",
+        Record.dataAuto("type" -> "object"), Some(Route("codex", "current-model", "high")),
+        "standard-work", 60000L, 0L, 4096, reviewMaximumBytes, contextAccess = "caller-local",
+        phaseRoutingCapability = Some(phaseRoutingCapability), workKind = Some(WorkKind.Implementation))
+      var encoded = false
+      val runner = new AiRunner {
+        def generate(req: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] =
+          Consequence.operationInvalid("unexpected generate")
+        def chat(req: AiChatRequest)(using ExecutionContext): Consequence[AiChatResponse] =
+          Consequence.operationInvalid("unexpected chat")
+        def generateRecord(req: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] = {
+          val fields = io.circe.parser.parse(req.metadata("ai.task.generic")).toOption.get.hcursor
+          fields.get[String]("contextAccess") shouldBe Right("caller-local")
+          fields.get[String]("workKind") shouldBe Right("implementation")
+          val supplier = req.properties.find(_.name == "textus-ai.generic-dispatch.encoder").get.value
+            .asInstanceOf[java.util.function.Supplier[Consequence[String]]]
+          supplier.get().isSuccess shouldBe false
+          Consequence.success(AiRecordResponse(Record.empty, None, Map(
+            "ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> scope.identity,
+            "ai.task.disposition" -> "caller-execution", "ai.task.reason" -> "caller-local",
+            "ai.task.caller_model" -> "current-model", "ai.task.caller_effort" -> "high")))
+        }
+      }
+      val result = dispatchRetainedC(runner, local, () => { encoded = true; Consequence.success("private") })
+      result.toOption.map(_.disposition) shouldBe Some(Disposition.CallerExecution)
+      encoded shouldBe false
     }
 
     "bind the generic ABI, retain an API uncertainty and leave encoding lazy for a caller decision" in {
