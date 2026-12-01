@@ -284,6 +284,11 @@ ordered-candidate reference, derived Slot and complete actual materialization
 evidence. Known completed materialization reopens through CNCF's observation
 context, actual typed Root/Head and materialized reacquisition. Only the eligible
 candidate alias is scoped; source observations keep their original checkout.
+For local-first synchronization, new candidate directories include the retained
+source, local-main or remote hop namespace. Purpose ordinals can start again at
+each hop in the same Session. Existing unprefixed references can reopen only
+under the same source, Session, attempt and selected Slot. Allocation failures
+retain and report the allocator's diagnostic without repeating the effect.
 Foreign, incomplete, occupied-empty and UNKNOWN selections fail closed. Next
 Purpose or new repaired candidate resets clear the current binding while all
 previous native rows remain immutable. Explicit fixed-slot policy and its

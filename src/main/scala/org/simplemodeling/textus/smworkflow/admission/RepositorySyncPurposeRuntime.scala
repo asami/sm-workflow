@@ -15,7 +15,8 @@ import WorkflowManagedProcessExecution as E
   * Missing results are never replayed. Original worktree content is never staged,
   * reset, stashed or used as the candidate's product-check workspace.
   * @since   Oct. 28, 2026
-  * @version Nov. 26, 2026
+  *  version Nov. 26, 2026
+  * @version Dec.  2, 2026
   */
 private[smworkflow] object RepositorySyncPurposeRuntime {
   type Finish = (N.Stage, G.Observed) => Consequence[V.RepositorySyncAdvanceResult]
@@ -165,7 +166,8 @@ private[smworkflow] object RepositorySyncPurposeRuntime {
               case Consequence.Failure(conclusion) => for {
                 _ <- _save_("allocate-result", "PurposeUnfinished", intent, progress.copy(effects = progress.effects :+
                   io.circe.Json.obj("allocationFailure" -> io.circe.Json.fromString(conclusion.show))))
-                failed <- N.uncertain("Session candidate allocation did not return an attributable result; retained intent is not replayed")
+                failed <- N.uncertain("Session candidate allocation did not return an attributable result; " +
+                  "retained intent is not replayed: " + conclusion.show)
               } yield failed
             }
             output <- _drive_c(store, prepared, policy, authority, review, finish)
@@ -304,7 +306,10 @@ private[smworkflow] object RepositorySyncPurposeRuntime {
               output <- _drive_c(store, installed, policy, authority, review, finish)
             } yield output
         } yield output
-      case "PurposeUnfinished" => _wait_("Retained purpose effect failed or is unknown; collect its actual result through the owning recovery route before new effects. Source work and candidate are preserved.")
+      case "PurposeUnfinished" =>
+        val diagnostic = progress.effects.lastOption.flatMap(_.hcursor.get[String]("allocationFailure").toOption)
+        _wait_("Retained purpose effect failed or is unknown; collect its actual result through the owning recovery route before new effects. Source work and candidate are preserved." +
+          diagnostic.fold("")(message => " Candidate allocation: " + message))
       case _ => _wait_("Retained resultless purpose intent is not replayed; native effect collection is required.", "purpose-effect-unknown")
     }
   }
@@ -489,16 +494,13 @@ private[smworkflow] object RepositorySyncPurposeRuntime {
   }
 
   def candidateCoreC(store: N.Store, progress: P.Progress): Consequence[org.goldenport.cncf.action.ActionCall.Core] =
-    progress.sessionWorkspace.fold(RepositorySyncPurposeWorkspace.scopedStoreC(store, progress).map(_.core))(workspace => {
-      val actualSource = RepositorySyncDirectoryList.workspace(store.core, "sm-workflow-repository")
-      if (workspace.session != store.identity || workspace.source != actualSource || workspace.candidate != allocationIdentity(progress))
-        N.invalid("Retained candidate allocation crosses its Session, source or purpose attempt")
-      else for {
-        _ <- RepositorySyncSessionWorkspace.requireCurrentBindingC(store, progress)
+    progress.sessionWorkspace.fold(RepositorySyncPurposeWorkspace.scopedStoreC(store, progress).map(_.core)) { _ =>
+      for {
+        workspace <- RepositorySyncSessionWorkspace.requireCurrentBindingC(store, progress)
         candidate <- progress.candidate.map(Consequence.success).getOrElse(N.invalid("Session candidate is absent"))
         selected <- RepositorySyncSessionWorkspace.materializedCoreC(store.core, workspace, candidate)
       } yield selected
-    })
+    }
 
   def candidateWorkspaceC(store: N.Store, slot: P.Slot, candidate: P.Candidate,
     session: Option[P.SessionWorkspace] = None): Consequence[Unit] = for {

@@ -30,7 +30,8 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Real local candidates use host V7 admission or V8 initialization and native UoW effects.
   * These isolated fixtures do not qualify an installed consumer configuration.
   * @since   Nov. 12, 2026
-  * @version Nov. 19, 2026
+  *  version Nov. 19, 2026
+  * @version Dec.  2, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
@@ -870,6 +871,7 @@ final class RepositorySyncSessionCandidateWorkspaceSpec extends AnyWordSpec with
             result.repositories.head.kind shouldBe "Indeterminate"
             result.repositories.head.condition.get should include("Native continuation returned no observed business result")
             result.repositories.head.condition.get should include("retained intent is not replayed")
+            result.repositories.head.condition.get should include("Candidate workspace is occupied")
             var failed = Option.empty[N.Stage]
             prepare(_.nativeStageC(ThreeWorkflowNormalHostFixture.definition(root).repository.input, child, root,
               "purpose-1-allocate-intent").map { saved =>
@@ -896,6 +898,7 @@ final class RepositorySyncSessionCandidateWorkspaceSpec extends AnyWordSpec with
             })
             val passive = _invoke_[V.RepositorySyncAdvanceResult]("advanceRepositorySync", List(Property("sessionId", child.value, None)))
             passive.kind shouldBe "Wait"
+            passive.message should include("Candidate workspace is occupied")
             val recollected = _invoke_[V.RepositoryDirectoryBatchResult](RepositorySyncDirectoryList.syncOperation, List(
               Property("sessionId", result.sessionId, None), Property("input", Record.data("syncMode" -> "FULL_STATE"), None)))
             recollected shouldBe result
