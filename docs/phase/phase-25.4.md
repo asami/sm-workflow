@@ -634,7 +634,7 @@ such an opportunity occurs.
 Use these observations, including recurring work suitable for reuse and
 directive design costs, to prioritize the initial templates for
 [Phase 25.5](phase-25.5.md), scheduled after
-[Phase 18 Flutter delivery](phase-18.md).
+[Phase 23 strategic convergence](phase-23.md).
 
 ## Ownership and boundaries
 
