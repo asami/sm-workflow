@@ -8,7 +8,8 @@ import org.goldenport.cncf.processexecution.{GitBlobContent, GitObjectId, GitOpe
 
 /** Supply a complete issued patch with text observed from its frozen candidate tree.
   * @since   Nov. 29, 2026
-  * @version Nov. 30, 2026
+  *  version Nov. 30, 2026
+  * @version Dec.  2, 2026
   */
 private[admission] object GoalPhaseNativeReviewPackage {
   private val _regular_modes = Set("100644", "100755")
@@ -73,7 +74,7 @@ private[admission] object GoalPhaseNativeReviewPackage {
       patches <- _patches(changedPaths, diff)
       extra = requiredPaths.distinct.filterNot(changedPaths.contains)
       paths <- _sequence((changedPaths ++ extra).map(GitPath.parseC(_).toOption))
-      if limit > 2
+      if limit >= 2
     } yield (patches, extra, paths)
     prepared match {
       case None => Consequence.success(unavailable)

@@ -1,7 +1,7 @@
 /**
  * @since   Nov. 21, 2026
  *  version Nov. 30, 2026
- * @version Dec.  1, 2026
+ * @version Dec.  2, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -925,6 +925,30 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
       GoalPhaseApiReview.nativePackageC(native, workresource, Vector("code" -> marker), limit).toOption shouldBe Some(None)
       GoalPhaseApiReview.nativePackageC(addednative, workresource, Vector("code" -> marker, extra -> marker), limit,
         requiredPaths = Vector(extra)).toOption shouldBe Some(None)
+
+      Given("a complete candidate with UTF-8 source in a required unchanged file")
+      import GoalPhaseApiReview.NativePackagePreparation
+      val source = "日" * (limit / 3 + 1)
+      val ref = "abcdef0123456789abcdef0123456789abcdef01"
+      def _entry_(text: String) =
+        Some(("100644", ref, GitBlobContent(text.getBytes(UTF_8).toVector, Some(text))))
+      val measured = GoalPhaseApiReview.measuredNativePackageC(addednative, workresource, limit, Vector(extra), None) { budget =>
+        GoalPhaseNativeReviewPackage.assembleMeasuredC(Vector("code"), added, budget, selected => {
+          selected.map(_.value) shouldBe Vector("code", extra)
+          Consequence.success(Vector(_entry_("case object Added\n"), _entry_(source)))
+        }, Vector(extra))
+      }
+      When("the existing added-file compaction still leaves the required common package over the limit")
+      val oversized = measured.toOption.getOrElse(fail("Expected measured preparation"))
+      Then("the size includes the complete UTF-8 content and identifies a size refusal")
+      val combined = addedjson.mapObject(_.add("files", io.circe.Json.arr(
+        io.circe.Json.obj("name" -> io.circe.Json.fromString("code"), "content" -> io.circe.Json.fromString(marker)),
+        io.circe.Json.obj("name" -> io.circe.Json.fromString(extra), "content" -> io.circe.Json.fromString(source)))))
+      oversized shouldBe NativePackagePreparation.Oversized(combined.noSpaces.getBytes(UTF_8).length.toLong, limit)
+      val missing = GoalPhaseApiReview.measuredNativePackageC(addednative, workresource, limit, Vector(extra), None) { _ =>
+        Consequence.success(GoalPhaseNativeReviewPackage.MaterialObservation(None, None))
+      }
+      missing.toOption shouldBe Some(NativePackagePreparation.Unavailable)
     }
   }
 

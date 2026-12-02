@@ -1,7 +1,7 @@
 /**
  * @since   Nov. 21, 2026
  *  version Nov. 30, 2026
- * @version Dec.  1, 2026
+ * @version Dec.  2, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -240,15 +240,43 @@ private[smworkflow] object GoalPhaseApiReview {
   /** Byte budget for the encoded candidate-files array after including the actual review metadata and diff. */
   def nativeMaterialLimitC(actual: V.GoalPhaseAdvanceResult, workResource: String, limit: Int,
     reviewIssueScope: Option[Set[String]] = None): Consequence[Option[Int]] =
+    _native_base_bytes_c(actual, workResource, limit, reviewIssueScope)
+      .map(_.map(base => limit - base + 2).filter(_ > 2))
+
+  private def _native_base_bytes_c(actual: V.GoalPhaseAdvanceResult, workResource: String, limit: Int,
+    reviewIssueScope: Option[Set[String]]): Consequence[Option[Int]] =
     if (!_native_reference_matches(actual, workResource) || limit <= 0 || limit > maximum)
       Consequence.success(None)
     else _issued_review_c(actual).map { (work, context) =>
       for {
         packet <- _native_packet(work, context, workResource, Vector.empty, reviewIssueScope)
         if _package_inputs_match(packet, work, context, workResource, reviewIssueScope)
-        remaining = limit - packet.noSpaces.getBytes(UTF_8).length + 2
-        if remaining > 2
-      } yield remaining
+      } yield packet.noSpaces.getBytes(UTF_8).length
+  }
+
+  enum NativePackagePreparation {
+    case Ready(text: String)
+    case Unavailable
+    case Oversized(minimumBytes: Long, limitBytes: Int)
+  }
+
+  def measuredNativePackageC(actual: V.GoalPhaseAdvanceResult, workResource: String, limit: Int,
+    requiredPaths: Vector[String], reviewIssueScope: Option[Set[String]])(
+    materialC: Int => Consequence[GoalPhaseNativeReviewPackage.MaterialObservation]
+  ): Consequence[NativePackagePreparation] = {
+    import NativePackagePreparation.*
+    _native_base_bytes_c(actual, workResource, limit, reviewIssueScope).flatMap {
+      case None => Consequence.success(Unavailable)
+      case Some(base) if base > limit => Consequence.success(Oversized(base.toLong, limit))
+      case Some(base) => materialC(limit - base + 2).flatMap { material =>
+        material.files match {
+          case Some(files) => nativePackageC(actual, workResource, files, limit, requiredPaths, reviewIssueScope)
+            .map(_.fold[NativePackagePreparation](Unavailable)(Ready.apply))
+          case None => Consequence.success(material.minimumBytes.map(_ + base - 2).filter(_ > limit)
+            .fold[NativePackagePreparation](Unavailable)(Oversized(_, limit)))
+        }
+      }
+    }
   }
 
   /** Assemble the public packet shape from an issued native review and its exact tree material. */

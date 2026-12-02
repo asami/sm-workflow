@@ -12,7 +12,8 @@ import GoalPhaseNativeReviewAttempt as A
 
 /**
   * @since   Nov. 29, 2026
-  * @version Nov. 30, 2026
+  *  version Nov. 30, 2026
+  * @version Dec.  2, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
@@ -52,6 +53,25 @@ final class GoalPhaseNativeReviewAttemptSpec extends AnyWordSpec with Matchers w
         attempt.outcome.map(_.reason) shouldBe Some(reason)
         attempt.outcome.flatMap(_.result) shouldBe None
       }
+    }
+
+    "retain the common package size refusal and preserve the release of an unstarted review" in {
+      Given("a measured required common packet and a historical package-only refusal")
+      val limit = WorkflowAiDispatch.reviewMaximumBytes
+      val oversized = A.packageOversized(limit.toLong + 3L, limit)
+      val old = A.skipped("complete-review-package-unavailable")
+      val invalid = A.packageOversized(limit.toLong, limit)
+
+      When("the runtime rereads the outcome against the issued work")
+      val retained = A.codec.decode(A.codec.encode(A.Attempt(_binding, Some(oversized)))).toOption.get
+      Then("the exact measured sizes stay visible without a provider receipt or new judgment")
+      A.summary(retained) should include (s"at least ${limit + 3} UTF-8 bytes, limit $limit bytes")
+      retained.outcome.flatMap(_.receipt).flatMap(_.provider) shouldBe None
+      retained.outcome.flatMap(_.result) shouldBe None
+      A.route(retained) shouldBe A.Route.Codex
+      retained.outcome.exists(A.packageNonstart) shouldBe true
+      A.packageNonstart(old) shouldBe true
+      A.codec.decode(A.codec.encode(A.Attempt(_binding, Some(invalid)))).isLeft shouldBe true
     }
 
     "retain the bound typed review, included usage and original execution identity without provider content" in {

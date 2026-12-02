@@ -16,7 +16,8 @@ import GoalPhaseOrderedProgression as O
 
 /** Owns the saved dispatch boundary for one independent native GoalPhase review.
   * @since   Nov. 29, 2026
-  * @version Nov. 30, 2026
+  *  version Nov. 30, 2026
+  * @version Dec.  2, 2026
   */
 private[admission] object GoalPhaseNativeReviewAttempt {
   val intentCause = "ordered-native-review-api:intent"
@@ -55,12 +56,12 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     case _ => Route.Wait
   }
 
-  def summary(value: Attempt): String = value.outcome match {
+  def summary(value: Attempt): String = (value.outcome match {
     case None => "Native provider review remains UNKNOWN after its retained intent."
     case Some(outcome) if outcome.status == "uncertain" =>
       "Native provider review remains UNKNOWN (" + outcome.reason + ")."
     case Some(outcome) if outcome.status == "not-dispatched" =>
-      "Native provider review was not dispatched (" + outcome.reason + ")."
+      "Native provider review was not dispatched (" + noSendDetail(outcome) + ")."
     case Some(outcome) if outcome.status == "caller-execution" =>
       "Native provider selected caller execution (" + outcome.reason +
         outcome.receipt.flatMap(_.facts.hcursor.get[String]("ai.task.api_disposition").toOption)
@@ -77,7 +78,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       }
       val details = if (observed.isEmpty) "" else ", " + observed.mkString(", ")
       "Native provider review ended (" + outcome.reason + details + ")."
-  }
+  }) + value.outcome.flatMap(outcome => _local_input_limit(outcome).filterNot(_ == outcome.reason)).fold("")(" " + _ + ".")
 
   def sourceRevision(input: S.Request): Option[Long] =
     input.sourceRevision.toLongOption.filter(_ > 2).map(_ - 2)
@@ -103,6 +104,46 @@ private[admission] object GoalPhaseNativeReviewAttempt {
   } yield completed
 
   def skipped(reason: String): Outcome = Outcome("not-dispatched", reason)
+
+  private val _package_oversized = "complete-review-package-too-large"
+  private val _package_size_fields = Set("reviewPackageMinimumBytes", "reviewPackageLimitBytes")
+
+  def packageOversized(minimumBytes: Long, limitBytes: Int): Outcome =
+    skipped(_package_oversized).copy(receipt = Some(Receipt(None, None, Json.obj(
+      "reviewPackageMinimumBytes" -> Json.fromLong(minimumBytes), "reviewPackageLimitBytes" -> Json.fromInt(limitBytes)))))
+
+  def packageNonstart(value: Outcome): Boolean =
+    value == skipped("complete-review-package-unavailable") || _package_size(value).nonEmpty
+
+  def noSendDetail(value: Outcome): String =
+    _package_size(value).fold(value.reason) { (minimum, limit) =>
+      s"${value.reason}, at least $minimum UTF-8 bytes, limit $limit bytes"
+    }
+
+  private def _package_size(value: Outcome): Option[(Long, Int)] = for {
+    receipt <- value.receipt if value.reason == _package_oversized && value.status == "not-dispatched" &&
+      value.result.isEmpty && receipt.provider.isEmpty && receipt.model.isEmpty
+    facts <- receipt.facts.asObject if facts.keys.toSet == _package_size_fields
+    cursor = receipt.facts.hcursor
+    minimum <- cursor.get[Long]("reviewPackageMinimumBytes").toOption
+    limit <- cursor.get[Int]("reviewPackageLimitBytes").toOption
+    if limit > 0 && limit <= WorkflowAiDispatch.reviewMaximumBytes && minimum > limit
+  } yield (minimum, limit)
+
+  private def _local_input_limit(value: Outcome): Option[String] = for {
+    receipt <- value.receipt
+    metadata = receipt.facts.hcursor
+    raw <- metadata.get[String]("ai.task.route_attempts").toOption
+    json <- io.circe.parser.parse(raw).toOption
+    attempts <- json.hcursor.get[Vector[Json]]("attempts").toOption
+    attempt <- attempts.map(_.hcursor).find(entry => entry.get[String]("route").contains("local-ollama") &&
+      entry.get[String]("disposition").contains("declined"))
+    inputlimit = attempt.downField("input_limit")
+    model <- inputlimit.get[String]("model").toOption.filter(_identifier)
+    bytes <- inputlimit.get[Int]("encoded_bytes").toOption
+    limit <- inputlimit.get[Int]("maximum_bytes").toOption
+    if limit > 0 && bytes > limit && metadata.get[String]("ai.task.encoded_bytes").contains(bytes.toString)
+  } yield s"Local model $model skipped because $bytes UTF-8 bytes exceed its $limit-byte input limit"
 
   def genericObservation(binding: Binding, value: WorkflowAiDispatch.GenericOutcome): Outcome = {
     val facts = Json.obj(value.metadata.toVector.map { case (key, entry) => key -> Json.fromString(entry) }*)
@@ -301,12 +342,13 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       binding.continuation == binding.session + ":ordered-review:" + (binding.revision - 1)
 
   private def _valid_outcome(binding: Binding, outcome: Outcome): Boolean = {
-    val valid = outcome.receipt.forall(value => value.provider.forall(_identifier) && value.model.forall(_identifier) &&
+    val packagesize = _package_size(outcome).nonEmpty
+    val valid = packagesize || outcome.receipt.forall(value => value.provider.forall(_identifier) && value.model.forall(_identifier) &&
       (_project(value.facts) == value.facts || _generic_receipt(binding, value)))
     valid && (outcome.status match {
       case "completed" => outcome.reason == "included-provider-result" && outcome.result.exists(_valid_result) &&
         outcome.receipt.exists(_completed_receipt(binding, _, None))
-      case "not-dispatched" => _no_dispatch(outcome.reason) && outcome.result.isEmpty
+      case "not-dispatched" => packagesize || (_no_dispatch(outcome.reason) && outcome.result.isEmpty)
       case "caller-execution" => outcome.result.isEmpty && _text(outcome.reason) && outcome.receipt.exists { receipt =>
         val cursor = receipt.facts.hcursor
         val fallback = binding.profile.flatMap(_.fallbackDecision)

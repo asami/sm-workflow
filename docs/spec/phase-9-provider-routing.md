@@ -241,7 +241,12 @@ whole source files. Read the package from the corresponding item in
 `EvidenceService.readEvidence`. The initial response carries its reference
 and eligibility. `sm-workflow.goal-phase.review-package-max-bytes` bounds the
 actual serialized review and compile package bytes, with a default and
-ceiling of 524,288. Incomplete or oversized material returns `agent-required`
+ceiling of 524,288. The native review retains a separate size refusal with the
+minimum measured bytes and the common limit when the complete package cannot
+fit. Textus AI checks the serialized UTF-8 input of each eligible local model
+against its configured limit. A local size refusal retains the model, encoded
+bytes and limit in the route attempts. The next configured route evaluates the
+same complete package with its own admission and allowance. Incomplete or oversized material returns `agent-required`
 and leaves the current repair assignment and validation history available.
 Preparation grants no provider invocation, mutation or acceptance authority.
 
