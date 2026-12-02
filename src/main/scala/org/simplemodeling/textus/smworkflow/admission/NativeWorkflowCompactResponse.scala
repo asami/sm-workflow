@@ -17,6 +17,11 @@ import org.simplemodeling.textus.smworkflow.value as V
   * @version Nov. 11, 2026
   */
 private[smworkflow] object NativeWorkflowCompactResponse {
+  private val _routing_entry_points = Set(
+    "startGoalPhase", "advanceGoalPhase", "startGoalTask", "advanceGoalTask",
+    "startSplitPhase", "advanceSplitPhase",
+    "startDelegateTask", "advanceDelegateTask", "startStandaloneFix", "startStandaloneReviewFix", "advanceStandaloneFix",
+    "startRepositorySync", "advanceRepositorySync", "syncRepositoryDirectories", "runGoalPhaseApiReview")
   private val bodies = Set("work", "state", "conflict", "review", "repair", "purposeWork", "partition", "scope",
     "reasoning", "repositoryConflict", "repositoryReview", "repositoryRepair", "validation", "findingRecording", "reviewContext",
     "human", "repositoryHuman", "scopeHuman", "reasoningHuman", "completion", "selectedPlan")
@@ -88,8 +93,11 @@ private[smworkflow] object NativeWorkflowCompactResponse {
               override def commandExecutionMode = command.commandExecutionMode
               def createCall(c: ActionCall.Core): ActionCall = new ProcedureActionCall {
                 val core = c
-                private val delegate = command.createCall(c.copy(action = command))
-                def execute(): Consequence[OperationResponse] = delegate.execute()
+                private lazy val delegate = command.createCall(c.copy(action = command))
+                def execute(): Consequence[OperationResponse] =
+                  if (_routing_entry_points(original.name)) WorkflowAiDispatch.admitConfiguredRoutingC(core)
+                    .flatMap(_ => delegate.execute())
+                  else delegate.execute()
                 override def afterCommitResponseC(response: OperationResponse): Consequence[OperationResponse] =
                   delegate.afterCommitResponseC(response).flatMap(responseC(_, core))
               }

@@ -285,7 +285,7 @@ final class GoalPhaseNativeReviewRoutingSpec extends AnyWordSpec with Matchers w
             rejected match {
               case Consequence.Failure(conclusion) =>
                 conclusion.observation.getMessage shouldBe
-                  Some("GoalPhase native run: API review cannot replace an already owned native review attempt")
+                  Some("GoalPhase native run: legacy API review requires an externally issued review without native routing")
               case _ => fail("Expected the API review ownership rejection")
             }
             calls.size shouldBe 1

@@ -33,6 +33,87 @@ final class WorkflowAiDispatchSpec extends AnyWordSpec with Matchers {
   private val work = UnitOfWork(scope, capture, Vector(Reference("source", "tree:1")), Vector("diff", "diff"))
 
   "The shared AI encoding boundary" should {
+    "require a live provider-routing runner before advancing an explicitly routed workflow" in {
+      import org.goldenport.cncf.action.{CommandAction, ProcedureActionCall}
+      import org.goldenport.cncf.component.ComponentInstanceId
+      import org.goldenport.cncf.spi.{ResolvedSpiMember, SpiMemberMetadata}
+      import org.goldenport.cncf.spi.ai.runner.AiRunnerSocketSet
+      import org.goldenport.protocol.Request
+      import org.goldenport.protocol.operation.{OperationRequest, OperationResponse}
+      import org.goldenport.protocol.spec
+
+      val id = SmWorkflowComponent.componentId
+      val descriptor = ComponentDescriptor(name = Some(id.name), componentName = Some(id.name),
+        version = Some("0.1.0"), schemaVersion = Some(3), componentId = Some(id))
+      def host(values: Map[String, ConfigurationValue]) =
+        RuntimeBindingAdmissionFixture.admit(Subsystem(name = "configured-ai-routing", version = None,
+          configuration = ResolvedConfiguration(Configuration(values + ("textus.assembly.descriptor" ->
+            ConfigurationValue.StringValue("/fixture/stale-assembly.yaml"))), ConfigurationTrace.empty),
+          aliasResolver = AliasResolver.empty, runMode = RunMode.Command))
+      var advanced = 0
+      val declared = SmWorkflowComponent.GoalPhaseServiceService
+      val advance = new spec.OperationDefinition {
+        val specification = declared.AdvanceGoalPhaseOperation.specification
+        def createOperationRequest(incoming: Request): Consequence[OperationRequest] =
+          Consequence.success(new CommandAction {
+            val request = incoming
+            def createCall(c: ActionCall.Core): ActionCall = new ProcedureActionCall {
+              val core = c
+              def execute(): Consequence[OperationResponse] = {
+                advanced += 1
+                Consequence.success(OperationResponse.RecordResponse(Record.empty))
+              }
+            }
+          })
+      }
+      val service = NativeWorkflowCompactResponse.bind(NativeWorkflowDescriptionMetadata.service(declared,
+        spec.OperationDefinitionGroup(cats.data.NonEmptyVector.one(advance))))
+      val factory = new SmWorkflowConfiguredComponentFactory(Vector(ThreeWorkflowRuntimeParameters.aiRoutingPolicy), Vector.empty,
+        (_, _, _) => Consequence.success(Vector(service)))
+      def configured(values: Map[String, ConfigurationValue]) =
+        factory.primaryFactory.createPrimaryC(ComponentCreate(host(values), ComponentOrigin.Builtin,
+          Vector(descriptor))).toOption.get
+      val component = configured(Map("textus.ai.profile" -> ConfigurationValue.StringValue("mini-full")))
+      val runner = new AiRunner {
+        def generate(req: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] =
+          fail("Routing admission must not invoke inference")
+        def chat(req: AiChatRequest)(using ExecutionContext): Consequence[AiChatResponse] =
+          fail("Routing admission must not invoke inference")
+        def generateRecord(req: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] =
+          fail("Routing admission must not invoke inference")
+      }
+      val metadata = SpiMemberMetadata("ai-runner", "AiRuntime", ComponentInstanceId("org.simplemodeling.textus.AiRuntime", "fixture"),
+        capabilities = Set("textus-ai.generic-dispatch.v1", phaseRoutingCapability), isDefault = true)
+      val legacy = component.port.get[AiRunnerSocketSet].get
+      val providerRouting = component.port.get[ProviderRoutingSocket].get
+      legacy.installSpiMembers(Vector(ResolvedSpiMember(runner, metadata)))
+      val request = Request.of(component = id.name, service = declared.name, operation = "advanceGoalPhase")
+      val command = service.operations.operations.head.createOperationRequest(request).toOption.get.asInstanceOf[CommandAction]
+      val core = ActionCall.Core(command, ExecutionContext.create(), Some(component), None)
+      def execute() = command.createCall(core).asInstanceOf[ProcedureActionCall].execute()
+      execute() match {
+        case Consequence.Failure(conclusion) =>
+          conclusion.display should include ("mini-full")
+          conclusion.display should include (phaseRoutingCapability)
+          conclusion.display should include ("/fixture/stale-assembly.yaml")
+        case _ => fail("A capability declaration alone must not start a workflow")
+      }
+      advanced shouldBe 0
+      providerRouting.installSpiMembers(Vector(ResolvedSpiMember(runner, metadata.copy(
+        contract = phaseRoutingCapability, capabilities = Set("textus-ai.generic-dispatch.v1")))))
+      execute().isSuccess shouldBe false
+      advanced shouldBe 0
+      providerRouting.installSpiMembers(Vector(ResolvedSpiMember(runner, metadata.copy(contract = phaseRoutingCapability))))
+      selectTypedRunner(core).toOption shouldBe Some(runner -> true)
+      execute().isSuccess shouldBe true
+      advanced shouldBe 1
+      val malformed = configured(Map("textus.ai.bounded-task" -> ConfigurationValue.ObjectValue(
+        Map("provider-routing" -> ConfigurationValue.ObjectValue(Map.empty)))))
+      command.createCall(core.copy(component = Some(malformed))).asInstanceOf[ProcedureActionCall].execute()
+        .isSuccess shouldBe false
+      advanced shouldBe 1
+    }
+
     "decode and retain the existing wire name for a typed work scope" in {
       val codec = summon[io.circe.Codec.AsObject[Scope]]
       val wire = codec(scope)

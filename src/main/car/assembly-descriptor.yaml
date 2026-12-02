@@ -9,12 +9,18 @@ components:
   - namespace: org.simplemodeling.textus
     id: AiRuntime
     version: 0.2.3-SNAPSHOT
-    capabilities: [textus-ai.bounded-task.v1, textus-ai.bounded-included-task.v1]
+    capabilities: [textus-ai.bounded-task.v1, textus-ai.bounded-included-task.v1, textus-ai.generic-dispatch.v1, textus-ai.provider-routing.v1]
 spi:
   bindings:
     - socket:
         component: org.simplemodeling.textus.SmWorkflow
         contract: ai-runner
+        cardinality: many
+      provider:
+        component: org.simplemodeling.textus.AiRuntime
+    - socket:
+        component: org.simplemodeling.textus.SmWorkflow
+        contract: textus-ai.provider-routing.v1
         cardinality: many
       provider:
         component: org.simplemodeling.textus.AiRuntime

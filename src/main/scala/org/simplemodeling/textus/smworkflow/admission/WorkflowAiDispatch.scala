@@ -11,9 +11,13 @@ import java.nio.charset.StandardCharsets.UTF_8
 import java.util.function.Supplier
 import org.goldenport.{Conclusion, Consequence}
 import org.goldenport.observation.Descriptor
+import org.goldenport.cncf.action.ActionCall
+import org.goldenport.cncf.config.RuntimeConfig
 import org.goldenport.cncf.context.ExecutionContext
-import org.goldenport.cncf.spi.ai.runner.{AiRecordRequest, AiRecordResponse, AiRunner, AiRunnerRequirement}
+import org.goldenport.cncf.spi.{ComponentSelector, SpiContract}
+import org.goldenport.cncf.spi.ai.runner.{AiRecordRequest, AiRecordResponse, AiRunner, AiRunnerRequirement, AiRunnerSocketSet}
 import org.goldenport.datatype.{ExternalId, IdentifierBase, SpecialId}
+import org.goldenport.configuration.ConfigurationValue
 import org.goldenport.protocol.Property
 import org.goldenport.record.Record
 import scala.concurrent.duration.{FiniteDuration, MILLISECONDS}
@@ -25,15 +29,66 @@ private[smworkflow] object WorkflowAiDispatch {
   import WorkflowAiThinkingPolicy.{ThinkingModel, WorkKind}
 
   val reviewMaximumBytes = 512 * 1024
-  val phaseRoutingCapability = "textus-ai.phase-25.4-routing.v1"
+  val phaseRoutingCapability = "textus-ai.provider-routing.v1"
+  private val _legacy_routing_capability = "textus-ai.phase-25.4-routing.v1"
+  private val _generic_capability = "textus-ai.generic-dispatch.v1"
 
-  /** The Phase host must advertise both contracts on the selected runner. */
-  def phaseRunner(core: org.goldenport.cncf.action.ActionCall.Core): Option[AiRunner] = {
-    import org.goldenport.cncf.spi.ComponentSelector
-    import org.goldenport.cncf.spi.ai.runner.AiRunnerSocketSet
-    core.component.flatMap(_.port.entries.collectFirst { case socket: AiRunnerSocketSet => socket })
-      .flatMap(_.aiRunner(ComponentSelector(capabilities = Set("textus-ai.generic-dispatch.v1", phaseRoutingCapability)))(using core.executionContext).toOption)
+  final class ProviderRoutingSocket extends AiRunnerSocketSet {
+    override def spiContract: SpiContract[AiRunner] = SpiContract(phaseRoutingCapability, classOf[AiRunner])
   }
+
+  private def _advertised_runner(core: ActionCall.Core, capabilities: Set[String]): Option[AiRunner] =
+    core.component.flatMap(_.port.entries.collectFirst {
+      case socket: AiRunnerSocketSet if socket.spiContract.name == "ai-runner" => socket
+    })
+      .flatMap(_.aiRunner(ComponentSelector(capabilities = capabilities))(using core.executionContext).toOption)
+
+  private def _provider_routing_runner(core: ActionCall.Core): Option[AiRunner] =
+    core.component.flatMap(_.port.get[ProviderRoutingSocket]).flatMap { socket =>
+      Vector(phaseRoutingCapability, _legacy_routing_capability).iterator.flatMap { capability =>
+        socket.aiRunner(ComponentSelector(capabilities = Set(_generic_capability, capability)))(using core.executionContext).toOption
+      }.nextOption()
+    }
+
+  private val _routing_profiles = Set("mini-full", "mini-local", "mini-api", "air-full")
+  private val _routing_settings = Vector("textus.ai.bounded-task.provider-routing", "textus.ai.bounded-task.phase-25.4-routing")
+
+  private def _declared(values: Map[String, ConfigurationValue], path: String): Boolean =
+    values.contains(path) || values.exists {
+      case (prefix, ConfigurationValue.ObjectValue(children)) if path.startsWith(prefix + ".") =>
+        _declared(children, path.drop(prefix.length + 1))
+      case _ => false
+    }
+
+  private def _configured_routing(core: ActionCall.Core): Option[(String, String)] =
+    core.component.flatMap(_.subsystem).flatMap { subsystem =>
+      val configuration = subsystem.configuration
+      val profile = RuntimeConfig.getString(configuration, "textus.ai.profile")
+        .map(_.trim.toLowerCase(java.util.Locale.ROOT)).filter(_routing_profiles)
+        .orElse(_routing_settings.find(key => _declared(configuration.configuration.values, key) ||
+          RuntimeConfig.getString(configuration, key).nonEmpty))
+      profile.map { value =>
+        val assembly = subsystem.descriptor.flatMap(_.assemblyDescriptor).map(source =>
+          source.path.map(_.toString).getOrElse(source.source))
+          .orElse(RuntimeConfig.getString(configuration, RuntimeConfig.assemblyDescriptorKey))
+          .getOrElse("SmWorkflow CAR assembly-descriptor.yaml")
+        value -> assembly
+      }
+    }
+
+  def admitConfiguredRoutingC(core: ActionCall.Core): Consequence[Unit] =
+    _configured_routing(core) match {
+      case Some((profile, assembly)) if _provider_routing_runner(core).isEmpty =>
+        Consequence.configurationInvalid(
+          s"AI routing profile '$profile' requires an active $phaseRoutingCapability runner in assembly '$assembly'")
+      case _ => Consequence.unit
+    }
+
+  def phaseRunner(core: ActionCall.Core): Option[AiRunner] =
+    _provider_routing_runner(core).orElse {
+      if (_configured_routing(core).nonEmpty) None
+      else _advertised_runner(core, Set(_generic_capability, _legacy_routing_capability))
+    }
 
   enum RunnerRefusal(val wire: String) {
     case RequiredUnavailable extends RunnerRefusal("required-ai-routing-runner-unavailable")
@@ -44,8 +99,6 @@ private[smworkflow] object WorkflowAiDispatch {
   /** Host policy and producer capability are separate facts. The selected
     * mode is returned with the runner and must travel with that selection. */
   def selectTypedRunner(core: org.goldenport.cncf.action.ActionCall.Core): Either[RunnerRefusal, (AiRunner, Boolean)] = {
-    import org.goldenport.cncf.spi.ComponentSelector
-    import org.goldenport.cncf.spi.ai.runner.AiRunnerSocketSet
     val policy = core.component match {
       case Some(component) => component.initializationParameters.resolve(ThreeWorkflowRuntimeParameters.aiRoutingPolicy) match {
         case Consequence.Success(value) => Right(value.value.nonEmpty)
@@ -53,11 +106,11 @@ private[smworkflow] object WorkflowAiDispatch {
       }
       case None => Right(false)
     }
-    policy.flatMap { required =>
+    policy.flatMap { policyRequired =>
+      val required = policyRequired || _configured_routing(core).nonEmpty
       phaseRunner(core).map(runner => (runner, true)).orElse {
         if (required) None
-        else core.component.flatMap(_.port.entries.collectFirst { case socket: AiRunnerSocketSet => socket })
-          .flatMap(_.aiRunner(ComponentSelector(capabilities = Set("textus-ai.generic-dispatch.v1")))(using core.executionContext).toOption)
+        else _advertised_runner(core, Set(_generic_capability))
           .map(runner => (runner, false))
       }.toRight(if (required) RunnerRefusal.RequiredUnavailable else RunnerRefusal.Unavailable)
     }
@@ -162,7 +215,7 @@ private[smworkflow] object WorkflowAiDispatch {
         work.schema != null && _valid_wire_text(work.reasoning) &&
         work.caller != null && work.requestedModel != null && work.requiredCapabilities != null && work.requiredTools != null &&
         work.phaseRoutingCapability != null && work.workKind != null &&
-        work.phaseRoutingCapability.forall(_ == phaseRoutingCapability) &&
+        work.phaseRoutingCapability.forall(value => value == phaseRoutingCapability || value == _legacy_routing_capability) &&
         work.workKind.forall(kind => kind != null && kind.generic) &&
         (work.workKind.isEmpty || work.phaseRoutingCapability.nonEmpty) &&
         (work.requiredCapabilities ++ work.requiredTools).forall(ExternalId.isValidValue) &&

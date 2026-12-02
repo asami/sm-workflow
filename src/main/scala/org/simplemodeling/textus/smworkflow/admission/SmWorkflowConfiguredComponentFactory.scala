@@ -43,7 +43,8 @@ private[smworkflow] final class SmWorkflowConfiguredComponentFactory(
       val component = new ConfiguredComponent(params)
       val sourcePort = strategicSources.map(value => Component.Port.input(value.assessment, value.receipt))
         .getOrElse(Component.Port.empty)
-      component.withPort(sourcePort.orElse(Component.Port.input(new AiRunnerSocketSet {})).orElse(component.port))
+      component.withPort(sourcePort.orElse(Component.Port.input(new AiRunnerSocketSet {},
+        new WorkflowAiDispatch.ProviderRoutingSocket)).orElse(component.port))
     }
 
     override protected def create_Core(params: ComponentCreate, component: Component): Component.Core =
