@@ -13,7 +13,8 @@ import org.simplemodeling.scalalint.ScalaLintProfiles
 /** Read ordinary project declarations through the owning runtime's resource reader.
   * Optional discovery grants no file access and never executes a build definition.
   * @since   Nov.  9, 2026
-  * @version Nov. 24, 2026
+  *  version Nov. 24, 2026
+  * @version Dec.  2, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object WorkflowProjectDeclaration {
@@ -139,6 +140,19 @@ private[smworkflow] object WorkflowProjectDeclaration {
 
   def lintTextC(value: Option[String]): Consequence[LintPolicy] =
     value.fold(Consequence.success(LintPolicy.default))(_decode_yaml_c(_).flatMap(lintPolicyC))
+
+  private[admission] def scalafixEnabledTextC(value: Option[String]): Consequence[Boolean] =
+    value.fold(Consequence.success(true)) { raw => _decode_yaml_c(raw).flatMap { project =>
+      val policy = project.hcursor.downField("validation").downField("scalafix").focus
+      val enabled = policy match {
+        case None => Some(true)
+        case Some(json) => json.asObject.filter(_.keys.forall(_ == "enabled")).flatMap { fields =>
+          fields("enabled").fold(Option(true))(_.asBoolean)
+        }
+      }
+      enabled.map(Consequence.success).getOrElse(
+        Consequence.configurationInvalid("project.yaml validation.scalafix must contain only an optional Boolean enabled"))
+    }}
 
   def requiresSharedLintTextC(value: Option[String]): Consequence[Boolean] = value match {
     case None => Consequence.success(false)

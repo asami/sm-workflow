@@ -991,7 +991,7 @@ private[admission] object NativeWorkflowCliFixture {
   def freshPackagedMetals(car: Path, scala3: Boolean, serverSource: String, mode: String,
     formatter: Boolean = false, excludeFormatter: Boolean = false, scalafixRule: Option[String] = None,
     history: Boolean = false, rejectFormattedCandidate: Boolean = false, structuralLint: Boolean = false,
-    terminalMetrics: Boolean = false): Scenario = {
+    terminalMetrics: Boolean = false, declareProcedurePolicy: Boolean = true): Scenario = {
     val membershipRepair = Option.when(mode.startsWith("membership-"))(mode.stripPrefix("membership-"))
     val metalsMode = if (membershipRepair.nonEmpty) "completed" else mode
     require(Set("completed", "unavailable", "refactor", "source")(metalsMode))
@@ -1008,7 +1008,8 @@ private[admission] object NativeWorkflowCliFixture {
     if (formatter || scalafixRule.nonEmpty || membershipRepair.nonEmpty) Files.writeString(root.resolve("packaged-scala-tools"), "enabled")
     val build = repository.resolve("build.sbt")
     if (scala3) Files.writeString(build, Files.readString(build).replace("2.12.18", "3.3.8"))
-    if (formatter || scalafixRule.nonEmpty) Files.writeString(repository.resolve("project.yaml"),
+    val declarepolicy = scalafixRule.exists(rule => rule != "ProcedureSyntax" || declareProcedurePolicy)
+    if (formatter || declarepolicy) Files.writeString(repository.resolve("project.yaml"),
       "build:\n  scalaVersion: \"" + (if (scala3) "3.3.8" else "2.12.18") + "\"\n" +
         "validation:\n  sharedScalaLint: true\n" +
         (if (scalafixRule.contains("OrganizeImports"))
@@ -1016,7 +1017,7 @@ private[admission] object NativeWorkflowCliFixture {
          else "  metals:\n    enabled: false\n"))
     scalafixRule.foreach { rule =>
       require(Set("RedundantSyntax", "ProcedureSyntax", "OrganizeImports")(rule))
-      Files.writeString(repository.resolve(".scalafix.conf"), "rules = [" + rule + "]\n" +
+      if (declarepolicy) Files.writeString(repository.resolve(".scalafix.conf"), "rules = [" + rule + "]\n" +
         (if (rule == "RedundantSyntax") "RedundantSyntax.finalObject = true\nRedundantSyntax.stringInterpolator = false\n"
          else if (rule == "OrganizeImports") "OrganizeImports.removeUnused = false\n" else ""))
       if (rule == "OrganizeImports") Files.writeString(build, Files.readString(build) + """

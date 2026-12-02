@@ -68,7 +68,8 @@ whole-line deletion and candidate-bound transaction apply. Competing eligible ac
 yield no proposal. The diagnostic, title and edit are checked together; the
 title alone is insufficient. Java-only missing-override actions are excluded.
 
-`serverIdentity: scala-metals-1-5-3` selects the supported logical provider.
+Omitting `serverIdentity` selects the fixed `scala-metals-1-5-3` provider.
+An explicit identity must match that provider.
 The host must separately register capability `sm-workflow-metals` for this
 Component with one fixed executable recipe, the shipped
 `sm-workflow-metals-bridge.py` companion itself as the absolute `executable`,
@@ -260,7 +261,15 @@ companion at `META-INF/sm-workflow-runtime/sm-workflow-scala-tool-bridge.py`
 inside `component/main.jar`. Install the executable from that resource and
 register the fixed Java executable and pinned tool classpath file in the host's
 recipe. The bridge previews one isolated file with Scalafix 0.12.1 or Scalafmt
-3.8.6. Tool registration does not itself enable a rule or formatter on a project.
+3.8.6.
+
+The exact Scala 3 procedure-syntax migration diagnostic selects its fixed
+Scalafix rewrite by default. It needs no project `.scalafix.conf` or Scala
+version declaration. An explicit Scala version still applies the supported
+version check. Set `validation.scalafix.enabled: false` in `project.yaml`
+to disable the workflow's Scalafix previews and diagnostic rewrite.
+`validation.sharedScalaLint: false` continues to suppress these previews.
+FixCheck has its own policy.
 
 For `OrganizeImports`, the Phase route currently admits Scala 3.3.8, explicit
 `OrganizeImports.removeUnused = false`, and a region of distinct named

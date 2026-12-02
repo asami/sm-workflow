@@ -27,7 +27,8 @@ import SplitPhaseExplicitPartitionFixture.take
 
 /** Executable specification for bounded diagnostic proposals.
   * @since   Nov. 22, 2026
-  * @version Nov. 28, 2026
+  *  version Nov. 28, 2026
+  * @version Dec.  2, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -1262,8 +1263,6 @@ while True:
         Files.createDirectories(source.getParent)
         val invalid = if (scala3) "import MissingPackage.Member" else "import scala.DoesNotExist"
         Files.writeString(source, invalid + "\nobject RepairExample {}\n")
-        Files.writeString(Path.of(scenario.host.target.root).resolve("project.yaml"),
-          "validation:\n  metals:\n    enabled: true\n    serverIdentity: scala-metals-1-5-3\n    timeoutMillis: 1000\n")
         val result = V.GoalPhaseWorkResult("completed", "Fixture invalid import", Vector.empty,
           None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
         val reference = V.WorkflowArtifactReference("packaged-metals-implementation", "1")
@@ -1498,11 +1497,12 @@ while True:
   }
 
   "Packaged Scalafix compiler repair" should {
-    "repair a real Scala 3 migration diagnostic using the pinned Scala 2 parser" in {
+    "repair a real Scala 3 migration diagnostic using the pinned Scala 2 parser without project tool settings" in {
       Given("an isolated Scala 3.3.8 compiler and only the fixed ProcedureSyntax provider")
       val car = Path.of(Files.readString(Path.of("target/sm-workflow/packaged-test-car.txt")).trim).toAbsolutePath.normalize
       val command = F.candidateCommand(car)
-      val scenario = F.freshPackagedMetals(car, true, metalsServerSource, "completed", scalafixRule = Some("ProcedureSyntax"))
+      val scenario = F.freshPackagedMetals(car, true, metalsServerSource, "completed",
+        scalafixRule = Some("ProcedureSyntax"), declareProcedurePolicy = false)
       scenario.selectPackagedInstalled(F.PackagedInstalled(Path.of(command.headOption.getOrElse(fail("Candidate command is empty"))), car, Some(command(2))))
       val prepared = scenario.prepareHostInput("prepareGoalStart", scenario.selectedGoalPreparationInput.toRecord())
       withClue(prepared.invocation.logs) { prepared.exitCode shouldBe 0 }

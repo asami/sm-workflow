@@ -13,7 +13,7 @@ import org.scalatest.wordspec.AnyWordSpec
 
 /** Resolved source/profile and history-inheritance specifications.
   * @since   Nov. 19, 2026
-  * @version Nov. 19, 2026
+  * @version Dec.  2, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -35,6 +35,20 @@ final class WorkflowScalaLintParametersSpec extends AnyWordSpec with Matchers wi
   private val _history = WorkflowSourceHistoryParameters.styleKey
 
   "Shared Scala lint parameters" should {
+    "use default Scala repair policies and honor explicit tool opt-outs" in {
+      Given("a project with no tool settings or with both tool settings disabled")
+      val disabled = Some("validation:\n  metals:\n    enabled: false\n  scalafix:\n    enabled: false\n")
+      When("the repair policies are read")
+      val metals = _take(WorkflowProjectDeclaration.metalsTextC(None))
+      val disabledmetals = _take(WorkflowProjectDeclaration.metalsTextC(disabled))
+      Then("omitting configuration keeps both eligible and false disables each one")
+      metals.enabled shouldBe true
+      disabledmetals.enabled shouldBe false
+      _take(WorkflowProjectDeclaration.scalafixEnabledTextC(None)) shouldBe true
+      _take(WorkflowProjectDeclaration.scalafixEnabledTextC(disabled)) shouldBe false
+      WorkflowProjectDeclaration.scalafixEnabledTextC(Some("validation: {scalafix: {enabled: invalid}}")).isSuccess shouldBe false
+    }
+
     "retain nonempty generic defaults and noFinalize without project configuration" in {
       Given("no source, history or project configuration")
       When("the normal resolved parameter adapter selects installed shared data")

@@ -17,7 +17,8 @@ import org.simplemodeling.scalalint.{ScalaLintDelta, ScalaLintInput, ScalaLintPr
 
 /** Prepare optional typed FixCheck input from the Session candidate's lint policy.
   * @since   Nov. 19, 2026
-  * @version Nov. 24, 2026
+  *  version Nov. 24, 2026
+  * @version Dec.  2, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object WorkflowScalaLintAction {
@@ -45,27 +46,31 @@ private[smworkflow] object WorkflowScalaLintAction {
     for {
       declaration <- reader.textC(root.resolve("project.yaml"))
       lint <- WorkflowProjectDeclaration.lintTextC(declaration)
+      enabled <- WorkflowProjectDeclaration.scalafixEnabledTextC(declaration)
       version <- WorkflowProjectDeclaration.scalaVersionTextC(declaration)
-      selected <- version.filter(_ => lint.enabled).fold(Consequence.success(Option.empty[Rewrite])) { value => for {
+      // Only the authenticated Scala 3 procedure-syntax diagnostic selects this
+      // fixed migration recipe. Its preview uses the pinned Scala 2 parser.
+      dialect = version.orElse(Option.when(rule == "ProcedureSyntax")("3.3.8"))
+      selected <- dialect.filter(_ => lint.enabled && enabled).fold(Consequence.success(Option.empty[Rewrite])) { value => for {
         project <- reader.projectC(root.resolve(".scalafix.conf"))
         _ <- if (project.forall(!_.hasPathOrNull(ScalaLintInput.contextKey))) Consequence.unit
           else invalid("project configuration cannot override native lint context")
         effective <- WorkflowScalaLintParameters.resolveSelectionC(lint.selection, project)
-        enabled <- scala.util.Try(effective.rules.contains(rule) && (rule match {
-          case "RedundantSyntax" => effective.config.getBoolean("RedundantSyntax.finalObject") &&
+        selected <- scala.util.Try(rule match {
+          case "RedundantSyntax" => effective.rules.contains(rule) && effective.config.getBoolean("RedundantSyntax.finalObject") &&
             !effective.config.getBoolean("RedundantSyntax.stringInterpolator")
-          case "ProcedureSyntax" => value == "3.3.8"
-          case "OrganizeImports" => value == "3.3.8" &&
+          case "ProcedureSyntax" => value == "3.3.8" && !effective.removedRules.contains(rule)
+          case "OrganizeImports" => effective.rules.contains(rule) && value == "3.3.8" &&
             effective.config.hasPath("OrganizeImports.removeUnused") &&
             !effective.config.getBoolean("OrganizeImports.removeUnused")
           case _ => false
-        })).fold(e => invalid(e.getMessage), Consequence.success)
+        }).fold(e => invalid(e.getMessage), Consequence.success)
         configuration = effective.config.root.render(ConfigRenderOptions.concise().setJson(true))
-        _ <- if (!enabled || configuration.getBytes(UTF_8).length <= 65536) Consequence.unit
+        _ <- if (!selected || configuration.getBytes(UTF_8).length <= 65536) Consequence.unit
           else invalid("effective rewrite configuration exceeds lint input bounds")
-        roots <- if (enabled && rule == "OrganizeImports") WorkflowProjectDeclaration.semanticdbRootsTextC(declaration)
+        roots <- if (selected && rule == "OrganizeImports") WorkflowProjectDeclaration.semanticdbRootsTextC(declaration)
           else Consequence.success(Map.empty[String, String])
-      } yield Option.when(enabled)(Rewrite(value, configuration, roots)) }
+      } yield Option.when(selected)(Rewrite(value, configuration, roots)) }
     } yield selected
   }
 
