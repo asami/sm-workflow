@@ -31,7 +31,8 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Minimal real producer -> private repository -> immutable selection -> consumer
   * compilation. Fixture setup creates inputs; SBT effects use CNCF's native UoW.
   * @since   Nov. 12, 2026
-  * @version Nov. 30, 2026
+  *  version Nov. 30, 2026
+  * @version Dec.  2, 2026
   * @author ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -81,6 +82,77 @@ final class Phase7ManagedDevelopmentSpec extends AnyWordSpec with GivenWhenThen 
   }
 
   "Minimal managed development" should {
+    "settle a validation Wait only after every selected check has an exit receipt" in {
+      val checks = Vector(
+        V.GoalPhaseNativeValidationCheck("compile", "compile", None, None),
+        V.GoalPhaseNativeValidationCheck("test-admission", "test", None, None))
+      val compile = V.GoalPhaseNativeCheckReceipt("compile", "exited", Some(0), "", "", None, None)
+      val admission = compile.copy(identity = "test-admission")
+      val validation = V.GoalPhaseNativeValidationView("8", "P72-02", V.GoalPhaseNativeSnapshot("a" * 40, "b" * 40),
+        checks, Vector(compile, admission), Some("passed"), Vector.empty, Vector.empty,
+        None, None, None, Vector.empty, None)
+      val waiting = NativeWorkflowOperationOutput.goalWait("phase", "Validation evidence retained", "phase.Validation")
+      def settled(value: V.GoalPhaseNativeValidationView) =
+        ManagedDevelopmentRuntime.settledValidationWait(waiting.copy(validation = Some(value)))
+
+      settled(validation) shouldBe true
+      settled(validation.copy(checks = Vector(compile), outcome = None)) shouldBe false
+      settled(validation.copy(checks = Vector(compile, admission.copy(termination = "unknown", exitCode = None)))) shouldBe false
+      ManagedDevelopmentRuntime.settledValidationWait(waiting.copy(condition = Some("phase.Closing"),
+        validation = Some(validation))) shouldBe false
+    }
+
+    "arbitrate identified worktree use and retirement through one retained fence" in {
+      val memory = new Memory
+      val binding = "source:selection:creation-token"
+      beginWorktreeRetirementC(binding, memory).isSuccess shouldBe false
+      take(registerWorktreeOwnerC(binding, "phase-owner", memory)).claims.keySet shouldBe Set("phase-owner")
+      take(claimWorktreeC(binding, "borrower", memory)).claims.keySet shouldBe Set("phase-owner", "borrower")
+      beginWorktreeRetirementC(binding, memory).isSuccess shouldBe false
+      releaseWorktreeC(binding, "phase-owner", "", memory).isSuccess shouldBe false
+      take(releaseWorktreeC(binding, "phase-owner", "phase-terminal:42", memory))
+      beginWorktreeRetirementC(binding, memory).isSuccess shouldBe false
+      val released = take(releaseWorktreeC(binding, "borrower", "request-terminal:7", memory))
+      released.released shouldBe Map("phase-owner" -> "phase-terminal:42", "borrower" -> "request-terminal:7")
+      take(beginWorktreeRetirementC(binding, memory)).state shouldBe "retiring"
+      claimWorktreeC(binding, "late-user", memory).isSuccess shouldBe false
+      beginWorktreeRetirementC(binding, memory).isSuccess shouldBe false
+      val unknown = take(finishWorktreeRetirementC(binding, "uncertain", "missing native receipt", memory))
+      unknown.retirementEvidence shouldBe Some("missing native receipt")
+      beginWorktreeRetirementC(binding, memory).isSuccess shouldBe false
+      finishWorktreeRetirementC(binding, "retired", "late response", memory).isSuccess shouldBe false
+      take(worktreeFenceC("another-creation-token", memory)).state shouldBe "unregistered"
+    }
+    "keep an in-flight invocation protected after its Phase reaches terminal" in {
+      val memory = new Memory
+      val binding = "source:selection:another-creation-token"
+      take(registerWorktreeOwnerC(binding, "owner", memory))
+      take(claimWorktreeC(binding, "phase:42", memory))
+      take(claimWorktreeC(binding, "invocation:phase:42:first", memory))
+      take(claimWorktreeC(binding, "invocation:phase:42:second", memory))
+      take(releaseWorktreeC(binding, "phase:42", "phase:42@9:terminal", memory))
+      take(releaseWorktreeC(binding, "owner", "owner@4:terminal", memory))
+      take(releaseWorktreeC(binding, "invocation:phase:42:first", "returned:first", memory))
+      beginWorktreeRetirementC(binding, memory).isSuccess shouldBe false
+      take(releaseWorktreeC(binding, "invocation:phase:42:second", "returned:second", memory))
+      take(beginWorktreeRetirementC(binding, memory)).state shouldBe "retiring"
+      claimWorktreeC(binding, "invocation:phase:42:late", memory).isSuccess shouldBe false
+    }
+    "fence both native Start claimants against retirement until terminal evidence" in {
+      val memory = new Memory
+      val binding = "source:selection:start-creation-token"
+      take(registerWorktreeOwnerC(binding, "owner", memory))
+      take(claimWorktreeC(binding, "phase:42", memory))
+      take(claimWorktreeC(binding, "repository-sync:7", memory))
+      take(releaseWorktreeC(binding, "owner", "owner-terminal", memory))
+      beginWorktreeRetirementC(binding, memory).isSuccess shouldBe false
+      take(releaseWorktreeC(binding, "phase:42", "phase-terminal", memory))
+      beginWorktreeRetirementC(binding, memory).isSuccess shouldBe false
+      take(releaseWorktreeC(binding, "repository-sync:7", "sync-terminal", memory))
+      take(beginWorktreeRetirementC(binding, memory)).state shouldBe "retiring"
+      claimWorktreeC(binding, "phase:late", memory).isSuccess shouldBe false
+      claimWorktreeC(binding, "repository-sync:late", memory).isSuccess shouldBe false
+    }
     "resolve only the admitted dependency source and preserve its native Session root" in {
       Given("an edge selecting B's managed checkout and a separate canonical checkout")
       def repository(workspace: String, identity: String, destination: String = "main") = Json.obj(

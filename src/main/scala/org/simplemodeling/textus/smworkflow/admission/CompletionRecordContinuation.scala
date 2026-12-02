@@ -1,6 +1,7 @@
 /**
  * @since   Oct. 27, 2026
- * @version Nov. 17, 2026
+ *  version Nov. 17, 2026
+ * @version Dec.  2, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -198,6 +199,8 @@ private[smworkflow] object CompletionRecordContinuation {
                   ThreeWorkflowExternalEvidencePorts.key(input.authorityReference.get.identity, input.authorityReference.get.revision),
                   binding(actual, source.participant, input.authorityReference.get))
                 _ <- if (admitted.nonEmpty) Consequence.unit else Consequence.securityPermissionDenied("Closure continuation requires independently admitted exact same-owner authority; target data and passive preparation grant no authority")
+                _ <- ManagedDevelopmentRuntime.claimRegisteredWorktreeC(selected, d.managedDevelopment, source.root,
+                  "completion:" + input.sessionId + ":" + input.terminalRevision.get)
                 plan <- CompletionRecords.captureC(selected, current.identity.value, source.family, source.scope, source.tree,
                   source.evidence, source.paths, source.owned, d.candidatePaths, allowApplied = true)
                 payload = Payload(actual, source, plan, input.authorityReference.get.identity, input.authorityReference.get.revision, "Prepared")
@@ -228,57 +231,66 @@ private[smworkflow] object CompletionRecordContinuation {
         if (value.receipt.next == current && value.receipt.payload.value.target == admitted.payload.value.target)
           Consequence.success(view(current.identity.value, admitted.payload.value.source, "Terminal", revision, codec.encode(value.receipt.payload.value), value.receipt.payload.value.commit))
         else invalid("A later native result follows this closure receipt; no successor is mutated")
-      case None => for {
-        attempts <- Consequence.success(current.history.count(_.causation.value.startsWith("completion-records:commit-intent-")))
-        _ <- if (attempts < 256) Consequence.unit else invalid("Retained closure attempt bound is exhausted; no replay")
-        lastAttempt = math.max(0, attempts - 1)
-        applied <- mechanical.loadRetainedC(reference(current.identity.value, revision, "applied"))(using core.executionContext)
-        intent <- mechanical.loadRetainedC(reference(current.identity.value, revision, "commit-intent-" + lastAttempt))(using core.executionContext)
-        execution <- mechanical.loadRetainedC(reference(current.identity.value, revision, "execution-" + lastAttempt))(using core.executionContext)
-        frontier = execution.orElse(intent).orElse(applied).map(_.receipt.next).getOrElse(admitted.next)
-        _ <- if (current == frontier && current.lifecycle == Lifecycle.Active && current.suspension.isEmpty) Consequence.unit else invalid("Closure frontier changed; re-read actual results")
-        source = admitted.payload.value.source
-        root <- G.rootC(core)
-        native <- G.inspectC(core)
-        _ <- if (root == source.root && native.observed.branch == source.branch && native.mergeHead.isEmpty) Consequence.unit else invalid("Actual closure repository changed")
-        nativeCommit <- G.commitC(core, native.observed.head)
-        committed = nativeCommit.identity != source.head && nativeCommit.parents == Vector(source.head) && native.observed.dirty.isEmpty
-        endedFailed = execution.flatMap(_.receipt.payload.value.execution).exists(raw =>
-          raw.hcursor.get[String]("outcome").exists(_.startsWith("Failed")) && raw.hcursor.get[Json]("process").toOption.exists(p =>
-            WorkflowSbtCapture.decode(p).toOption.exists(r => WorkflowSbtCapture.exitCode(r).exists(_ != 0))))
-        response <- if (committed) for {
-          changes <- CompletionRecords.deltaC(core, admitted.payload.value.plan, nativeCommit.tree)
-          _ <- CompletionRecords.admitActualC(core, admitted.payload.value.plan, changes)
-          saved <- saveC(d, mechanical, frontier, revision, "closed", admitted.payload.value.copy(stage = "Closed", commit = Some(nativeCommit.identity),
-            execution = execution.flatMap(_.receipt.payload.value.execution)), true, core)
-        } yield view(current.identity.value, source, "Terminal", revision, codec.encode(saved.payload.value), saved.payload.value.commit)
-        else if (intent.nonEmpty && !endedFailed) Consequence.success(view(current.identity.value, source, "Incomplete", revision,
-          codec.encode(execution.map(_.receipt.payload.value).getOrElse(intent.get.receipt.payload.value)), None))
-        else for {
-          _ <- if (nativeCommit.identity == source.head && nativeCommit.tree == source.tree) Consequence.unit else invalid("Actual source differs from accepted implementation commit")
-          _ <- CompletionRecords.applyC(core, admitted.payload.value.plan)
-          tree <- G.indexTreeC(core)
-          changes <- CompletionRecords.deltaC(core, admitted.payload.value.plan, tree)
-          _ <- CompletionRecords.admitActualC(core, admitted.payload.value.plan, changes)
-          result <- if (changes.isEmpty) for {
-            saved <- saveC(d, mechanical, frontier, revision, "closed", admitted.payload.value.copy(stage = "Closed", commit = Some(source.head)), true, core)
-          } yield view(current.identity.value, source, "Terminal", revision, codec.encode(saved.payload.value), saved.payload.value.commit)
-          else for {
-          ready <- applied.map(_ => Consequence.success(frontier)).getOrElse(saveC(d, mechanical, frontier, revision, "applied", admitted.payload.value.copy(stage = "Applied"), false, core).map(_.next))
-          selection <- GitSelectionId.parseC(source.selection)
-          parent <- GitObjectId.parseC(source.head)
-          checked <- E.executeGitC(core, GitOperation.CheckSelectedIndex(selection, parent)).flatMap(_.valueC)
-          selected <- E.executeGitC(core, GitOperation.SelectedIndexChanges(selection, parent)).flatMap(_.valueC)
-          _ <- if (checked.findingKeys.isEmpty && selected == changes) Consequence.unit else invalid("Record commit selection or hygiene differs from exact retained projection")
-          pending <- saveC(d, mechanical, ready, revision, "commit-intent-" + attempts, admitted.payload.value.copy(stage = "CommitIntent"), false, core)
-          actual <- E.executeGitC(core, GitOperation.CommitSelected(selection))
-          saved <- saveC(d, mechanical, pending.next, revision, "execution-" + attempts, admitted.payload.value.copy(stage = "CommitObserved", execution = Some(Json.obj(
-            "outcome" -> actual.outcome.toString.asJson, "process" -> WorkflowSbtCapture.encode(actual.processResult)))), false, core)
-          result <- if (actual.outcome == GitExecutionOutcome.Succeeded) continueC(d, storage, admitted, core, revision)
-            else Consequence.success(view(current.identity.value, source, "Incomplete", revision, codec.encode(saved.payload.value), None))
-          } yield result
-        } yield result
-      } yield response
+      case None =>
+        val source = admitted.payload.value.source
+        val claimant = "completion:" + current.identity.value + ":" + revision
+        ManagedDevelopmentRuntime.useRegisteredWorktreeC(core, d.managedDevelopment, source.root, claimant) {
+          for {
+            _ <- ManagedDevelopmentRuntime.claimRegisteredWorktreeC(core, d.managedDevelopment, source.root, claimant)
+            attempts <- Consequence.success(current.history.count(_.causation.value.startsWith("completion-records:commit-intent-")))
+            _ <- if (attempts < 256) Consequence.unit else invalid("Retained closure attempt bound is exhausted; no replay")
+            lastAttempt = math.max(0, attempts - 1)
+            applied <- mechanical.loadRetainedC(reference(current.identity.value, revision, "applied"))(using core.executionContext)
+            intent <- mechanical.loadRetainedC(reference(current.identity.value, revision, "commit-intent-" + lastAttempt))(using core.executionContext)
+            execution <- mechanical.loadRetainedC(reference(current.identity.value, revision, "execution-" + lastAttempt))(using core.executionContext)
+            frontier = execution.orElse(intent).orElse(applied).map(_.receipt.next).getOrElse(admitted.next)
+            _ <- if (current == frontier && current.lifecycle == Lifecycle.Active && current.suspension.isEmpty) Consequence.unit else invalid("Closure frontier changed; re-read actual results")
+            root <- G.rootC(core)
+            native <- G.inspectC(core)
+            _ <- if (root == source.root && native.observed.branch == source.branch && native.mergeHead.isEmpty) Consequence.unit else invalid("Actual closure repository changed")
+            nativeCommit <- G.commitC(core, native.observed.head)
+            committed = nativeCommit.identity != source.head && nativeCommit.parents == Vector(source.head) && native.observed.dirty.isEmpty
+            endedFailed = execution.flatMap(_.receipt.payload.value.execution).exists(raw =>
+              raw.hcursor.get[String]("outcome").exists(_.startsWith("Failed")) && raw.hcursor.get[Json]("process").toOption.exists(p =>
+                WorkflowSbtCapture.decode(p).toOption.exists(r => WorkflowSbtCapture.exitCode(r).exists(_ != 0))))
+            response <- if (committed) for {
+              changes <- CompletionRecords.deltaC(core, admitted.payload.value.plan, nativeCommit.tree)
+              _ <- CompletionRecords.admitActualC(core, admitted.payload.value.plan, changes)
+              saved <- saveC(d, mechanical, frontier, revision, "closed", admitted.payload.value.copy(stage = "Closed", commit = Some(nativeCommit.identity),
+                execution = execution.flatMap(_.receipt.payload.value.execution)), true, core)
+            } yield view(current.identity.value, source, "Terminal", revision, codec.encode(saved.payload.value), saved.payload.value.commit)
+            else if (intent.nonEmpty && !endedFailed) Consequence.success(view(current.identity.value, source, "Incomplete", revision,
+              codec.encode(execution.map(_.receipt.payload.value).getOrElse(intent.get.receipt.payload.value)), None))
+            else for {
+              _ <- if (nativeCommit.identity == source.head && nativeCommit.tree == source.tree) Consequence.unit else invalid("Actual source differs from accepted implementation commit")
+              _ <- CompletionRecords.applyC(core, admitted.payload.value.plan)
+              tree <- G.indexTreeC(core)
+              changes <- CompletionRecords.deltaC(core, admitted.payload.value.plan, tree)
+              _ <- CompletionRecords.admitActualC(core, admitted.payload.value.plan, changes)
+              result <- if (changes.isEmpty) for {
+                saved <- saveC(d, mechanical, frontier, revision, "closed", admitted.payload.value.copy(stage = "Closed", commit = Some(source.head)), true, core)
+              } yield view(current.identity.value, source, "Terminal", revision, codec.encode(saved.payload.value), saved.payload.value.commit)
+              else for {
+              ready <- applied.map(_ => Consequence.success(frontier)).getOrElse(saveC(d, mechanical, frontier, revision, "applied", admitted.payload.value.copy(stage = "Applied"), false, core).map(_.next))
+              selection <- GitSelectionId.parseC(source.selection)
+              parent <- GitObjectId.parseC(source.head)
+              checked <- E.executeGitC(core, GitOperation.CheckSelectedIndex(selection, parent)).flatMap(_.valueC)
+              selected <- E.executeGitC(core, GitOperation.SelectedIndexChanges(selection, parent)).flatMap(_.valueC)
+              _ <- if (checked.findingKeys.isEmpty && selected == changes) Consequence.unit else invalid("Record commit selection or hygiene differs from exact retained projection")
+              pending <- saveC(d, mechanical, ready, revision, "commit-intent-" + attempts, admitted.payload.value.copy(stage = "CommitIntent"), false, core)
+              actual <- E.executeGitC(core, GitOperation.CommitSelected(selection))
+              saved <- saveC(d, mechanical, pending.next, revision, "execution-" + attempts, admitted.payload.value.copy(stage = "CommitObserved", execution = Some(Json.obj(
+                "outcome" -> actual.outcome.toString.asJson, "process" -> WorkflowSbtCapture.encode(actual.processResult)))), false, core)
+              result <- if (actual.outcome == GitExecutionOutcome.Succeeded) continueC(d, storage, admitted, core, revision)
+                else Consequence.success(view(current.identity.value, source, "Incomplete", revision, codec.encode(saved.payload.value), None))
+              } yield result
+            } yield result
+            _ <- if (response.kind == "Terminal")
+              ManagedDevelopmentRuntime.releaseRegisteredWorktreeC(core, d.managedDevelopment, source.root, claimant,
+                current.identity.value + "@completion:" + revision)
+              else Consequence.unit
+          } yield response
+        }(_.kind == "Terminal")
     }
   } yield result
 

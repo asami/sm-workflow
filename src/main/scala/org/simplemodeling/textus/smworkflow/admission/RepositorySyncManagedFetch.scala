@@ -25,7 +25,8 @@ import WorkflowManagedProcessExecution as Process
   * Fetch and DB commits are separate effects: an uncertain call never retries.
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 29, 2026
+  *  version Nov. 29, 2026
+  * @version Dec.  2, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object RepositorySyncManagedFetch {
@@ -166,6 +167,13 @@ private[smworkflow] object RepositorySyncManagedFetch {
       CorrelationReference(selected.idempotencyKey), CausationReference("managed-start:" + identity.value),
       None, None, None, Vector.empty).validateC
     instances <- storage.bindInstancesC()(using core.executionContext)
+    existing <- instances.loadC(identity)(using core.executionContext)
+    _ <- if (existing.isEmpty) Consequence.unit else invalid("Start session already exists")
+    policy <- ManagedDevelopmentRuntime.resolvedPolicyC(core)
+    // Share Advance's durable Session claim before creating the native session.
+    // Uncertain Start effects must leave the checkout protected.
+    _ <- ManagedDevelopmentRuntime.claimRegisteredWorktreeC(core, policy, declaration.target.root.toString,
+      "repository-sync:" + identity.value)
     _ <- instances.createC(initial)(using core.executionContext)
     active <- instances.appendC(identity, initialRevision,
       history(initial, "sync.BoundaryAssessment", initial.causation.value))(using core.executionContext)

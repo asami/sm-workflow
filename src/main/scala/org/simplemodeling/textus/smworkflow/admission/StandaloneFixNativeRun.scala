@@ -89,7 +89,8 @@ private[smworkflow] object BoundedWorkRuntime {
   * No Phase Start, Plan, Step acceptance, commit or private command driver.
   * @since   Oct. 26, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 30, 2026
+  *  version Nov. 30, 2026
+  * @version Dec.  2, 2026
   */
 private[smworkflow] object StandaloneFixNativeRun extends BoundedWorkNativeRun(false) {
   type Host = BoundedWorkRuntime.Host
@@ -159,7 +160,12 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
       reference(from.identity.value, from.revision.next.value), from, from.revision,
       history(from, "standalone-state:" + from.revision.next.value, closureComplete(h, payload)),
       TypedValue(stateCodec.typeIdentity, selected)), empty)(using core.executionContext)
-  } yield saved.receipt.next
+    next = saved.receipt.next
+    _ <- if (next.lifecycle == Lifecycle.Completed && next.suspension.isEmpty && next.currentProgression.isEmpty)
+      ManagedDevelopmentRuntime.releaseRegisteredWorktreeC(core, h.managedDevelopment, payload.root,
+        "standalone:" + next.identity.value, next.identity.value + "@" + next.revision.value.toString + ":" + next.causation.value)
+      else Consequence.unit
+  } yield next
   def loadPayloadC(storage: WorkflowComponentStorage, id: String, revision: Long,
     core: ActionCall.Core): Consequence[Payload] = for {
     port <- storage.bindMechanicalC(advanceOperation, stateCodec)
@@ -474,6 +480,7 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
     deliverybinding = deliverypolicy.flatMap(DependencyDevelopmentDelivery.binding)
     state = DependencyDevelopmentDelivery.fixedState(deliverypolicy, initialState)
     root <- G.rootC(core)
+    _ <- ManagedDevelopmentRuntime.claimRegisteredWorktreeC(core, h.managedDevelopment, root, "standalone:" + identity.value)
     observed <- G.observeC(core)
     _ <- if (root == h.root && observed.branch == h.branch && (requester || prior.nonEmpty || observed.dirty.forall(d =>
       (S.owned(d.path, input.ownedPaths) && d.renamedFrom.forall(S.owned(_, input.ownedPaths))) ||
@@ -526,6 +533,22 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
       case _ => invalid("No standalone instance belongs to this exact definition")
     }
     _ <- WorkflowForceClosure.requireOpenC(current)
+    _ <- if (current.lifecycle == Lifecycle.Completed) Consequence.unit
+      else ManagedDevelopmentRuntime.claimRegisteredWorktreeC(core, h.managedDevelopment, h.root, "standalone:" + id)
+    result <- if (current.lifecycle == Lifecycle.Completed)
+      _advance_retained_c(id, h, definition, core, storage, current)
+    else ManagedDevelopmentRuntime.useRegisteredWorktreeC(core, h.managedDevelopment, h.root, "standalone:" + id) {
+      _advance_retained_c(id, h, definition, core, storage, current)
+    }(_worktree_invocation_settled)
+  } yield result
+
+  private def _worktree_invocation_settled(result: V.StandaloneFixView): Boolean =
+    Set("Request", "Dispatch", "Human", "Return", "Terminal", "DependencyChangeRequired").contains(result.kind) ||
+      result.kind == "Wait" && result.state.flatMap(_.getString("stage")).exists(
+        Set("AdmissionBlocked", "AwaitResult", "ResultReceived", "Adopted"))
+
+  private def _advance_retained_c(id: String, h: Host, definition: DefinitionBinding, core: ActionCall.Core,
+    storage: WorkflowComponentStorage, current: InstanceRecord): Consequence[V.StandaloneFixView] = for {
     closure <- if (task) CompletionRecordContinuation.retainedC(storage, current, core) else Consequence.success(None)
     result <- closure match {
       case Some(value) => for {

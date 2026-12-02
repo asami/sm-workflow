@@ -57,6 +57,19 @@ private[smworkflow] object ManagedDevelopmentRuntime {
       case _ => Consequence.configurationInvalid("Managed development requires a structured JSON declaration")
     })
 
+  /** The ordinary RepositorySync host resolves the same Component parameter
+    * as the managed owner; absence means no temporary retirement selection. */
+  private[smworkflow] def resolvedPolicyC(core: ActionCall.Core): Consequence[Option[Policy]] =
+    core.executionContext.resolvedParameters.get(declaration.name) match {
+      case None => Consequence.success(None)
+      case Some(parameter) => parameter.value match {
+        case ConfigurationValue.StringValue(raw) => io.circe.jawn.JawnParser(allowDuplicateKeys = false).parse(raw)
+          .flatMap(_.as[Policy]).fold(e => invalid(e.getMessage), p => validateC(p.definition).flatMap(_ =>
+            DependencyDevelopmentDelivery.validateC(p.definition, p.delivery).map(_ => Some(p))))
+        case _ => invalid("managed development policy is not a structured declaration")
+      }
+    }
+
   /** Native fixed-target programs own every Git effect and grant. The store
     * retains creation intent/outcome independently of Phase completion. */
   def prepareTemporaryC(core: ActionCall.Core, policy: Policy, route: DependencyDevelopmentDelivery.Route,
@@ -82,8 +95,16 @@ private[smworkflow] object ManagedDevelopmentRuntime {
       def createC(key: String, value: Json) = storage.createC(key, value)
       def admitC(owner: DependencyDevelopmentDelivery.TemporaryOwner) = for {
         expected <- GitObjectId.parseC(owner.initialHead)
-        _ <- GitExecutionPreflight.validateC(core.executionContext, source, GitOperation.CreateManagedWorktree(typed, expected))
+        _ <- GitExecutionPreflight.validateC(core.executionContext, source, GitOperation.CreateIdentifiedManagedWorktree(typed, expected))
         _ <- GitExecutionPreflight.validateC(core.executionContext, source, GitOperation.ObserveManagedWorktree(typed, expected))
+        key = temporaryRootReservationKey(owner.root)
+        prior <- storage.loadC(key)
+        _ <- prior match {
+          case Some(value) if value == owner.asJson => Consequence.unit
+          case Some(_) => invalid("temporary target is reserved by a different owner")
+          case None => storage.createC(key, owner.asJson).flatMap(_ => storage.loadC(key).flatMap(value =>
+            if (value.contains(owner.asJson)) Consequence.unit else invalid("temporary target reservation lacks exact readback")))
+        }
       } yield ()
       def remoteHeadC = WorkflowManagedProcessExecution.executeGitC(core, GitOperation.RemoteTip, selection.sourceWorkspace)
         .flatMap(RepositorySyncManagedGitObservation.remoteTipResultC).flatMap(value =>
@@ -99,9 +120,9 @@ private[smworkflow] object ManagedDevelopmentRuntime {
         expected <- GitObjectId.parseC(owner.initialHead)
         attempt <- new ExecutionCall(core).createWorktreeC(source, typed, expected)
       } yield attempt match {
-        case GitManagedWorktreeAttempt.Observed(value) => _temporary_observation(value, source, typed, expected)
-        case GitManagedWorktreeAttempt.Rejected(reason) => DependencyDevelopmentDelivery.TemporaryAttempt(DependencyDevelopmentDelivery.TemporaryStatus.Rejected, reason.show.asJson)
-        case GitManagedWorktreeAttempt.Uncertain(_, _, _, reason) => DependencyDevelopmentDelivery.TemporaryAttempt(DependencyDevelopmentDelivery.TemporaryStatus.Unknown, reason.show.asJson)
+        case GitIdentifiedManagedWorktreeAttempt.Observed(value) => _temporary_identified_observation(value, source, typed, expected)
+        case GitIdentifiedManagedWorktreeAttempt.Rejected(reason) => DependencyDevelopmentDelivery.TemporaryAttempt(DependencyDevelopmentDelivery.TemporaryStatus.Rejected, reason.show.asJson)
+        case GitIdentifiedManagedWorktreeAttempt.Uncertain(_, _, _, reason) => DependencyDevelopmentDelivery.TemporaryAttempt(DependencyDevelopmentDelivery.TemporaryStatus.Unknown, reason.show.asJson)
       }
       def validateReadyC(owner: DependencyDevelopmentDelivery.TemporaryOwner) = _temporary_identity_c(core, owner)
       def observeWorktreeC(owner: DependencyDevelopmentDelivery.TemporaryOwner) = for {
@@ -109,6 +130,318 @@ private[smworkflow] object ManagedDevelopmentRuntime {
         value <- new ExecutionCall(core).observeWorktreeC(source, typed, expected)
       } yield _temporary_observation(value, source, typed, expected)
     })
+    _ <- result.temporaryOwner.fold(Consequence.unit) { owner => for {
+      raw <- storage.loadC("temporary-worktree:" + session + ":" + route.edge.identity + ":create-result")
+      attempt <- raw.map(_.as[DependencyDevelopmentDelivery.TemporaryAttempt].fold(e => invalid(e.message), Consequence.success))
+        .getOrElse(invalid("temporary creation receipt is absent"))
+      _ <- DependencyDevelopmentDelivery.identifiedCreationToken(owner, attempt) match {
+        // Old successfully created worktrees remain usable but cannot acquire a
+        // retirement identity from a later observation.
+        case None => Consequence.unit
+        case Some(token) => for {
+          binding <- Consequence.success(temporaryFenceBinding(owner, token))
+          fence <- ManagedDevelopment.worktreeFenceC(binding, storage)
+          _ <- if (fence.state == "unregistered")
+            ManagedDevelopment.registerWorktreeOwnerC(binding, session, storage).map(_ => ())
+          else if (fence.state == "open" && fence.claims.contains(session)) Consequence.unit
+          else invalid("temporary worktree owner is not admitted by its retained lifecycle fence")
+          key = retirementLocatorKey(owner.repository, owner.workspace, owner.root, owner.selection.branch,
+            owner.remote, owner.remoteBranch, owner.endpoint) + ":active"
+          active = Json.obj("owner" -> owner.asJson, "token" -> token.asJson)
+          previous <- storage.loadC(key)
+          _ <- previous match {
+            case Some(value) if value == active => Consequence.unit
+            case Some(_) => invalid("temporary target already names a different instance")
+            case None => storage.createC(key, active).flatMap(_ => storage.loadC(key).flatMap(value =>
+              if (value.contains(active)) Consequence.unit else invalid("temporary target registration has no exact readback")))
+          }
+        } yield ()
+      }
+    } yield () }
+  } yield result
+
+  private[smworkflow] def temporaryFenceBinding(owner: DependencyDevelopmentDelivery.TemporaryOwner, token: String): String =
+    Json.obj("owner" -> owner.asJson, "token" -> token.asJson).noSpaces
+
+  private[smworkflow] final case class RetirementLocator(source: DependencyDevelopmentDelivery.AcceptedTemporarySource,
+    token: String, terminalRevision: Long, terminalCausation: String)
+
+  private def temporaryRootReservationKey(root: String): String = {
+    val digest = MessageDigest.getInstance("SHA-256").digest(root.getBytes(UTF_8)).map(b => f"${b & 0xff}%02x").mkString
+    "temporary-worktree-root-reservation:" + digest
+  }
+
+  private final case class RegisteredWorktree(port: NativePort, binding: String)
+
+  private def registeredWorktreeC(core: ActionCall.Core, policy: Option[Policy],
+    root: String): Consequence[Option[RegisteredWorktree]] = policy match {
+    case None => Consequence.success(None)
+    case Some(selected) => for {
+      roots <- rootsC(core)
+      port = new NativePort(core, selected, roots)
+      reserved <- port.loadC(temporaryRootReservationKey(root))
+      dedicated = selected.delivery.toVector.flatten.filter(_.temporary.nonEmpty).map(_.edge).toSet
+      providers = selected.definition.edges.filter(e => dedicated(e.identity)).map(_.provider.workspace)
+        .filter(id => roots.get(id).contains(root)).toSet
+      result <- if (providers.isEmpty && reserved.isEmpty) Consequence.success(None)
+        else for {
+          _ <- if (providers.nonEmpty && reserved.nonEmpty) Consequence.unit
+            else invalid("dedicated temporary workspace has no matching admitted reservation")
+          plan <- executionPlanC(core)
+          members <- RepositorySyncDirectoryList.resolveC(Vector(root), plan, "managed-worktree-user", providers)
+          member <- members match {
+            case Vector(value) => Consequence.success(value)
+            case _ => invalid("temporary worktree access has no unique managed member")
+          }
+          key = retirementLocatorKey(member.repositoryIdentity, member.workspace, member.root, member.localBranch,
+            member.remote, member.remoteBranch, member.endpoint)
+          active <- port.loadC(key + ":active").flatMap(v =>
+            v.map(Consequence.success).getOrElse(invalid("temporary worktree preparation is reserved but not yet confirmed")))
+          owner <- active.hcursor.get[DependencyDevelopmentDelivery.TemporaryOwner]("owner")
+            .fold(e => invalid(e.message), Consequence.success)
+          token <- active.hcursor.get[String]("token").fold(e => invalid(e.message), Consequence.success)
+          receipt <- port.loadC("temporary-worktree:" + owner.session + ":" + owner.edge + ":create-result")
+          attempt <- receipt.map(_.as[DependencyDevelopmentDelivery.TemporaryAttempt].fold(e => invalid(e.message), Consequence.success))
+            .getOrElse(invalid("registered worktree creation receipt is absent"))
+          _ <- if (reserved.contains(owner.asJson) && owner.repository == member.repositoryIdentity && owner.workspace == member.workspace &&
+            owner.root == root && member.root == root && owner.selection.branch == member.localBranch && owner.remote == member.remote &&
+            owner.remoteBranch == member.remoteBranch && owner.endpoint == member.endpoint &&
+            DependencyDevelopmentDelivery.identifiedCreationToken(owner, attempt).contains(token)) Consequence.unit
+            else invalid("registered worktree differs from its exact creation")
+        } yield Some(RegisteredWorktree(port, temporaryFenceBinding(owner, token)))
+    } yield result
+  }
+
+  /** A durable Session claim is separate from concurrent invocations. Reentry
+    * of the same Session does not replace an earlier invocation's claim. */
+  private[smworkflow] def claimRegisteredWorktreeC(core: ActionCall.Core, policy: Option[Policy],
+    root: String, claimant: String): Consequence[Unit] =
+    registeredWorktreeC(core, policy, root).flatMap(_.fold(Consequence.unit) { current => for {
+      fence <- ManagedDevelopment.worktreeFenceC(current.binding, current.port)
+      _ <- if (fence.state == "open" && fence.claims.contains(claimant)) Consequence.unit
+        else ManagedDevelopment.claimWorktreeC(current.binding, claimant, current.port).map(_ => ())
+    } yield () })
+
+  /** Each possibly concurrent invocation must own its own claim. A failed or
+    * unconfirmed invocation leaves that claim in the same durable fence. */
+  private[smworkflow] def useRegisteredWorktreeC[A](core: ActionCall.Core, policy: Option[Policy],
+    root: String, owner: String)(operation: => Consequence[A])(settled: A => Boolean): Consequence[A] =
+    registeredWorktreeC(core, policy, root).flatMap {
+      case None => operation
+      case Some(current) =>
+        val invocation = "invocation:" + owner + ":" + java.util.UUID.randomUUID().toString
+        for {
+          _ <- ManagedDevelopment.claimWorktreeC(current.binding, invocation, current.port)
+          result <- operation
+          _ <- if (settled(result))
+            ManagedDevelopment.releaseWorktreeC(current.binding, invocation, "returned:" + invocation, current.port).map(_ => ())
+            else Consequence.unit
+        } yield result
+    }
+
+  /** Validation can return control after a complete observed batch without
+    * issuing the next Work. A partial batch or a missing exit receipt cannot
+    * settle that invocation. Other Wait dispositions retain their own claims. */
+  private[admission] def settledValidationWait(result: org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult): Boolean =
+    result.kind == "Wait" && result.condition.exists(Set("phase.Validation", "phase.PhaseValidation")) &&
+      result.validation.exists { validation =>
+        validation.outcome.exists(Set("passed", "repair-required")) &&
+          validation.selectedChecks.nonEmpty &&
+          validation.checks.map(_.identity) == validation.selectedChecks.map(_.identity) &&
+          validation.checks.forall(receipt => receipt.termination == "exited" && receipt.exitCode.nonEmpty)
+      }
+
+  /** Only an owning runtime with a confirmed terminal may release this
+    * Session name. Invocation claims and other Sessions are unaffected. */
+  private[smworkflow] def releaseRegisteredWorktreeC(core: ActionCall.Core, policy: Option[Policy],
+    root: String, claimant: String, terminal: String): Consequence[Unit] =
+    registeredWorktreeC(core, policy, root).flatMap(_.fold(Consequence.unit) { current => for {
+      fence <- ManagedDevelopment.worktreeFenceC(current.binding, current.port)
+      _ <- if (fence.claims.contains(claimant))
+        ManagedDevelopment.releaseWorktreeC(current.binding, claimant, terminal, current.port).map(_ => ())
+        else Consequence.unit
+    } yield () })
+
+  /** A fixed exact target tuple may name at most one temporary instance. A
+    * conflict is retained as a refusal, never replaced by a newer checkout. */
+  private[smworkflow] def retirementLocatorKey(repository: String, workspace: String, root: String, branch: String,
+    remote: String, remoteBranch: String, endpoint: String): String = {
+    val target = Json.arr(repository.asJson, workspace.asJson, root.asJson,
+      branch.asJson, remote.asJson, remoteBranch.asJson, endpoint.asJson).noSpaces
+    val digest = MessageDigest.getInstance("SHA-256").digest(target.getBytes(UTF_8)).map(b => f"${b & 0xff}%02x").mkString
+    "temporary-worktree-retirement-locator:" + digest
+  }
+
+  private[smworkflow] def retirementLocatorC(core: ActionCall.Core, policy: Policy,
+    member: RepositorySyncDirectoryList.Member): Consequence[Option[RetirementLocator]] = for {
+    roots <- rootsC(core)
+    port = new NativePort(core, policy, roots)
+    raw <- port.loadC(retirementLocatorKey(member.repositoryIdentity, member.workspace, member.root, member.localBranch,
+      member.remote, member.remoteBranch, member.endpoint))
+    locator <- raw match {
+      case None => Consequence.success(Option.empty[RetirementLocator])
+      case Some(value) => for {
+        l <- value.as[RetirementLocator].fold(e => invalid(e.message), Consequence.success)
+        o <- Option(l).flatMap(x => Option(x.source)).flatMap(x => Option(x.owner)).map(Consequence.success)
+          .getOrElse(invalid("retirement locator has no original source"))
+        _ <- if (DependencyDevelopmentDelivery.temporaryOwnerValid(o) && o.repository == member.repositoryIdentity &&
+          o.workspace == member.workspace && o.root == member.root && o.selection.branch == member.localBranch &&
+          o.remote == member.remote && o.remoteBranch == member.remoteBranch && o.endpoint == member.endpoint &&
+          l.token != null && l.token.nonEmpty && l.terminalRevision > 0 && l.terminalCausation != null &&
+          l.terminalCausation.nonEmpty) Consequence.unit else invalid("retirement locator crosses its original target")
+        receipt <- port.loadC("temporary-worktree:" + o.session + ":" + o.edge + ":create-result")
+        attempt <- receipt.map(_.as[DependencyDevelopmentDelivery.TemporaryAttempt].fold(e => invalid(e.message), Consequence.success))
+          .getOrElse(invalid("retirement locator lost its creation receipt"))
+        _ <- if (DependencyDevelopmentDelivery.identifiedCreationToken(o, attempt).contains(l.token)) Consequence.unit
+          else invalid("retirement locator lost its exact creation identity")
+      } yield Some(l)
+    }
+  } yield locator
+
+  /** This retains a discovery reference, not authority to delete. The caller
+    * must own and verify the actual terminal Phase and accepted source. */
+  private[smworkflow] def retainRetirementLocatorC(core: ActionCall.Core, policy: Policy,
+    source: DependencyDevelopmentDelivery.AcceptedTemporarySource,
+    terminal: org.goldenport.cncf.workflow.WorkflowInstancePersistence.InstanceRecord): Consequence[Unit] = for {
+    owner <- Consequence.success(source.owner)
+    _ <- terminal.validateC
+    _ <- if (core.action.request.service.contains("GoalPhaseService") &&
+      core.action.request.operation == "advanceGoalPhase" && terminal.identity.value == owner.session &&
+      terminal.lifecycle == org.goldenport.cncf.workflow.WorkflowInstancePersistence.Lifecycle.Completed &&
+      terminal.suspension.isEmpty && terminal.currentProgression.isEmpty &&
+      (terminal.causation.value == "ordered-local-completed:" + owner.session ||
+        terminal.causation.value.startsWith("ordered-phase-completed:")) &&
+      GitObjectId.parseC(source.head).isSuccess && GitObjectId.parseC(source.tree).isSuccess)
+      Consequence.unit else invalid("retirement locator requires its exact completed Phase and accepted source")
+    roots <- rootsC(core)
+    port = new NativePort(core, policy, roots)
+    raw <- port.loadC("temporary-worktree:" + owner.session + ":" + owner.edge + ":create-result")
+    attempt <- raw.map(_.as[DependencyDevelopmentDelivery.TemporaryAttempt].fold(e => invalid(e.message), Consequence.success))
+      .getOrElse(invalid("retirement locator has no creation receipt"))
+    token <- DependencyDevelopmentDelivery.identifiedCreationToken(owner, attempt).map(Consequence.success)
+      .getOrElse(invalid("unidentified worktree cannot acquire a retirement locator"))
+    value = RetirementLocator(source, token, terminal.revision.value, terminal.causation.value).asJson
+    key = retirementLocatorKey(owner.repository, owner.workspace, owner.root, owner.selection.branch,
+      owner.remote, owner.remoteBranch, owner.endpoint)
+    prior <- port.loadC(key)
+    _ <- prior match {
+      case Some(existing) if existing == value => Consequence.unit
+      case Some(_) => invalid("retirement locator conflicts with a different source or instance")
+      case None => port.createC(key, value).flatMap(_ => port.loadC(key).flatMap { observed =>
+        if (observed.contains(value)) Consequence.unit else invalid("retirement locator Create lacks exact readback")
+      })
+    }
+  } yield ()
+
+  private[smworkflow] def retainRetirementLocatorsC(core: ActionCall.Core, policy: Option[Policy],
+    sources: Vector[DependencyDevelopmentDelivery.AcceptedTemporarySource],
+    terminal: org.goldenport.cncf.workflow.WorkflowInstancePersistence.InstanceRecord): Consequence[Unit] =
+    policy.fold(Consequence.unit)(p => sources.foldLeft(Consequence.unit)((prior, source) =>
+      prior.flatMap(_ => retainRetirementLocatorC(core, p, source, terminal))))
+
+  /** Call only with a native terminal record read back by the Phase owner.
+    * Absence of a token preserves old worktrees without granting deletion. */
+  private[smworkflow] def releaseTemporaryOwnerC(core: ActionCall.Core, policy: Option[Policy],
+    sources: Vector[DependencyDevelopmentDelivery.AcceptedTemporarySource],
+    terminal: org.goldenport.cncf.workflow.WorkflowInstancePersistence.InstanceRecord): Consequence[Unit] = policy match {
+    case None => Consequence.unit
+    case Some(selected) => for {
+      _ <- if (terminal.lifecycle == org.goldenport.cncf.workflow.WorkflowInstancePersistence.Lifecycle.Completed &&
+        terminal.suspension.isEmpty && terminal.currentProgression.isEmpty) Consequence.unit
+        else invalid("worktree owner release requires the actual completed Phase")
+      roots <- rootsC(core)
+      port = new NativePort(core, selected, roots)
+      _ <- sources.foldLeft(Consequence.unit) { (prior, source) => prior.flatMap { _ => for {
+        owner <- Consequence.success(source.owner)
+        _ <- if (owner.session == terminal.identity.value) Consequence.unit
+          else invalid("worktree owner release crosses the completed Phase")
+        raw <- port.loadC("temporary-worktree:" + owner.session + ":" + owner.edge + ":create-result")
+        attempt <- raw.map(_.as[DependencyDevelopmentDelivery.TemporaryAttempt].fold(e => invalid(e.message), Consequence.success))
+          .getOrElse(invalid("temporary creation receipt is absent"))
+        _ <- DependencyDevelopmentDelivery.identifiedCreationToken(owner, attempt) match {
+          case None => Consequence.unit
+          case Some(token) => for {
+            binding <- Consequence.success(temporaryFenceBinding(owner, token))
+            fence <- ManagedDevelopment.worktreeFenceC(binding, port)
+            evidence = terminal.identity.value + "@" + terminal.revision.value.toString + ":" + terminal.causation.value
+            _ <- if (fence.state == "open" && fence.claims.contains(owner.session))
+              ManagedDevelopment.releaseWorktreeC(binding, owner.session, evidence, port).map(_ => ())
+            else if (fence.released.get(owner.session).contains(evidence)) Consequence.unit
+            else invalid("worktree owner terminal evidence does not match its fence")
+          } yield ()
+        }
+      } yield () } }
+    } yield ()
+  }
+
+  /** Shared post-convergence route for automatic and manual sync. No missing
+    * effect receipt is replayed. This is limited to the declared dedicated
+    * binding and its shared Component ledger; it does not scan OS processes. */
+  private[smworkflow] def retireAfterConvergenceC(core: ActionCall.Core,
+    sync: RepositorySyncNativeConvergence.Result): Consequence[Option[String]] = for {
+    policy <- resolvedPolicyC(core)
+    result <- policy match {
+      case None => Consequence.success(None)
+      case Some(selected) => for {
+        plan <- executionPlanC(core)
+        members <- RepositorySyncDirectoryList.resolveC(Vector(sync.repositoryRoot), plan, sync.instanceIdentity)
+        member <- if (members.size == 1) Consequence.success(members.head) else invalid("sync target is not unique")
+        locator <- retirementLocatorC(core, selected, member)
+        output <- locator match {
+          case None => Consequence.success(None)
+          case Some(value) => for {
+            owner <- Consequence.success(value.source.owner)
+            _ <- if (selected.delivery.toVector.flatten.exists(b => b.edge == owner.edge && b.temporary.contains(owner.selection)))
+              Consequence.unit else invalid("retirement target has no dedicated managed binding")
+            roots <- rootsC(core)
+            port = new NativePort(core, selected, roots)
+            binding = temporaryFenceBinding(owner, value.token)
+            fence <- ManagedDevelopment.worktreeFenceC(binding, port)
+            terminalEvidence = owner.session + "@" + value.terminalRevision.toString + ":" + value.terminalCausation
+            result <- fence.state match {
+              case "retired" | "protected" | "failed" | "uncertain" =>
+                Consequence.success(Some("retirement " + fence.state + ": " + fence.retirementEvidence.getOrElse("unavailable")))
+              case "retiring" => Consequence.success(Some("retirement in progress or outcome unknown; original attempt remains authoritative"))
+              case "open" if !fence.released.get(owner.session).contains(terminalEvidence) =>
+                Consequence.success(Some("retirement protected: exact Phase terminal release is unavailable"))
+              case "open" if fence.claims.nonEmpty => Consequence.success(Some("retirement protected: active or resumable managed users remain"))
+              case "open" => for {
+                expected <- ManagedDevelopmentRepositorySync.verifiedRetirementSourceC(core, member, value.source, sync)
+                target <- WorkspaceId.parseC(owner.selection.sourceWorkspace).map(GitTarget.apply)
+                selection <- _temporary_selection_c(owner.selection)
+                oid <- GitObjectId.parseC(expected)
+                instance = GitManagedWorktreeInstance(target.workspaceId, selection, value.token)
+                _ <- GitExecutionPreflight.validateC(core.executionContext, target, GitOperation.ReconnectManagedWorktree(instance, oid))
+                _ <- GitExecutionPreflight.validateC(core.executionContext, target, GitOperation.RetireManagedWorktree(instance, oid))
+                _ <- ManagedDevelopment.beginWorktreeRetirementC(binding, port)
+                observed <- (for {
+                  latest <- ManagedDevelopmentRepositorySync.verifiedRetirementSourceC(core, member, value.source, sync)
+                  _ <- if (latest == expected) Consequence.unit else invalid("remote tip changed after retirement reservation")
+                  reconnect <- new ExecutionCall(core).reconnectWorktreeC(target, instance, oid)
+                  _ <- if (reconnect.target == target && reconnect.operation == GitOperation.ReconnectManagedWorktree(instance, oid) &&
+                    reconnect.outcome == GitExecutionOutcome.Succeeded && reconnect.value.contains(GitManagedWorktreeReconnect.Present(instance)))
+                    Consequence.unit else invalid("identified worktree is not present at its original identity")
+                  attempt <- new ExecutionCall(core).retireWorktreeC(target, instance, oid)
+                } yield attempt).transform(v => Consequence.success(Right(v): Either[String, GitManagedWorktreeRetirementAttempt]),
+                  e => Consequence.success(Left(e.show)))
+                outcome = observed match {
+                  case Left(reason) => ("protected", reason)
+                  case Right(GitManagedWorktreeRetirementAttempt.Rejected(reason)) => ("protected", reason.show)
+                  case Right(GitManagedWorktreeRetirementAttempt.Uncertain(_, _, _, reason)) => ("uncertain", reason.show)
+                  case Right(GitManagedWorktreeRetirementAttempt.Observed(r)) if r.target == target &&
+                      r.operation == GitOperation.RetireManagedWorktree(instance, oid) && r.outcome == GitExecutionOutcome.Succeeded &&
+                      WorkflowSbtCapture.exitCode(r.processResult).contains(0) && r.value.contains(()) =>
+                    ("retired", _temporary_evidence(r).noSpaces)
+                  case Right(GitManagedWorktreeRetirementAttempt.Observed(r)) => ("uncertain", _temporary_evidence(r).noSpaces)
+                }
+                saved <- ManagedDevelopment.finishWorktreeRetirementC(binding, outcome._1, outcome._2, port)
+              } yield Some("retirement " + saved.state + ": " + saved.retirementEvidence.get)
+              case _ => Consequence.success(Some("retirement protected: no registered ownership fence"))
+            }
+          } yield result
+        }
+      } yield output
+    }
   } yield result
 
   def temporaryReadyC(core: ActionCall.Core, policy: Policy, session: String, edge: String): Consequence[Boolean] = for {
@@ -299,6 +632,23 @@ private[smworkflow] object ManagedDevelopmentRuntime {
     "outcome" -> result.outcome.toString.asJson, "termination" -> result.processResult.termination.toString.asJson,
     "stdout" -> result.processResult.stdout.toString.asJson, "stderr" -> result.processResult.stderr.toString.asJson)
 
+  /** The token is retained inside the immutable creation receipt, next to the
+    * original owner and create intent. A later observation cannot mint it. */
+  private[smworkflow] def _temporary_identified_observation(result: GitExecutionResult[GitManagedWorktreeInstance],
+    target: GitTarget, selection: GitManagedWorktreeSelection, expected: GitObjectId): DependencyDevelopmentDelivery.TemporaryAttempt = {
+    val instance = result.value.filter(i => i.source == target.workspaceId && i.selection == selection &&
+      i.token != null && i.token.nonEmpty)
+    val valid = result.target == target && result.outcome == GitExecutionOutcome.Succeeded &&
+      result.operation == GitOperation.CreateIdentifiedManagedWorktree(selection, expected) && instance.nonEmpty
+    val evidence = Json.obj("execution" -> _temporary_evidence(result),
+      "instance" -> instance.fold(Json.Null)(i => Json.obj(
+        "source" -> i.source.value.asJson, "destination" -> i.selection.destination.value.asJson,
+        "relativePath" -> i.selection.relativePath.value.asJson, "branch" -> i.selection.branch.value.asJson,
+        "token" -> i.token.asJson)))
+    DependencyDevelopmentDelivery.TemporaryAttempt(if (valid) DependencyDevelopmentDelivery.TemporaryStatus.Succeeded
+      else DependencyDevelopmentDelivery.TemporaryStatus.Unknown, evidence)
+  }
+
   private def _temporary_observation(result: GitExecutionResult[GitManagedWorktreeObservation], target: GitTarget,
     selection: GitManagedWorktreeSelection, expected: GitObjectId): DependencyDevelopmentDelivery.TemporaryAttempt =
     DependencyDevelopmentDelivery.TemporaryAttempt(if (result.target == target && result.outcome == GitExecutionOutcome.Succeeded &&
@@ -309,8 +659,12 @@ private[smworkflow] object ManagedDevelopmentRuntime {
 
   def runC(core: ActionCall.Core, policy: Policy, operation: String, input: Input): Consequence[Result] = for {
     roots <- rootsC(core)
-    _ <- edgeC(policy.definition, input)
-    result <- ManagedDevelopment.runC(operation, policy.definition, input, new NativePort(core, policy, roots))
+    edge <- edgeC(policy.definition, input)
+    provider <- roots.get(edge.provider.workspace).map(Consequence.success)
+      .getOrElse(invalid("managed provider workspace is absent"))
+    result <- useRegisteredWorktreeC(core, Some(policy), provider, "managed:" + input.requestIdentity) {
+      ManagedDevelopment.runC(operation, policy.definition, input, new NativePort(core, policy, roots))
+    }(value => Set("published", "selected-unverified", "verified", "adopted", "detached", "pruned").contains(value.status))
   } yield result
 
   def describeConsumerVerificationRecoveryC(core: ActionCall.Core, policy: Policy,
@@ -1098,12 +1452,19 @@ private[smworkflow] object ManagedDevelopmentRuntime {
   }
   private final class ExecutionCall(val core: ActionCall.Core) extends ProcedureActionCall {
     def createWorktreeC(target: GitTarget, selection: GitManagedWorktreeSelection,
-      expected: GitObjectId): Consequence[GitManagedWorktreeAttempt] =
-      Consequence.success(GitManagedWorktreeAttempt.fromC(executeProgram(
-        ConsequenceT.liftF(Free.liftF(UnitOfWorkOp.GitExec(target, GitOperation.CreateManagedWorktree(selection, expected)))))))
+      expected: GitObjectId): Consequence[GitIdentifiedManagedWorktreeAttempt] =
+      Consequence.success(GitIdentifiedManagedWorktreeAttempt.fromC(executeProgram(
+        ConsequenceT.liftF(Free.liftF(UnitOfWorkOp.GitExec(target, GitOperation.CreateIdentifiedManagedWorktree(selection, expected)))))))
     def observeWorktreeC(target: GitTarget, selection: GitManagedWorktreeSelection,
       expected: GitObjectId): Consequence[GitExecutionResult[GitManagedWorktreeObservation]] =
       executeProgram(git_observe_managed_worktree(target, selection, expected))
+    def reconnectWorktreeC(target: GitTarget, instance: GitManagedWorktreeInstance,
+      expected: GitObjectId): Consequence[GitExecutionResult[GitManagedWorktreeReconnect]] =
+      executeProgram(git_reconnect_managed_worktree(target, instance, expected))
+    def retireWorktreeC(target: GitTarget, instance: GitManagedWorktreeInstance,
+      expected: GitObjectId): Consequence[GitManagedWorktreeRetirementAttempt] =
+      Consequence.success(GitManagedWorktreeRetirementAttempt.fromC(executeProgram(
+        ConsequenceT.liftF(Free.liftF(UnitOfWorkOp.GitExec(target, GitOperation.RetireManagedWorktree(instance, expected)))))))
     def runC(target: SbtTarget, operation: SbtOperation): Consequence[SbtExecutionAttempt] =
       executeProgram(ConsequenceT.liftF(Free.liftF(UnitOfWorkOp.SbtExecAttempt(target, operation))))
     def deleteC(target: FileTarget, path: WorkspaceFilePath): Consequence[FileDeleteResult] =

@@ -1052,9 +1052,22 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = for {
       retained <- F.retainedSessionC(identity, d, definition, core)
       _ <- WorkflowForceClosure.requireOpenC(retained.current)
+      _ <- if (retained.current.lifecycle == Lifecycle.Completed) Consequence.unit
+        else ManagedDevelopmentRuntime.claimRegisteredWorktreeC(core, d.managedDevelopment,
+          retained.started.receipt.payload.value.root, "phase:" + identity)
       permitted <- if (retained.current.lifecycle == Lifecycle.Completed) Consequence.success(true)
         else AssignedDevelopmentChatQueue.permitPhaseC(ProviderPhaseDelivery.Storage(d.configuration, d.instances, d.continuations), retained, core)
-      result <- if (!permitted) F.waitC(retained.current, "Assigned development chat waiting",
+      result <- if (!permitted || retained.current.lifecycle == Lifecycle.Completed)
+        _advance_dispatch_c(identity, retained, core, releasedReview, permitted)
+      else ManagedDevelopmentRuntime.useRegisteredWorktreeC(core, d.managedDevelopment,
+        retained.started.receipt.payload.value.root, "phase:" + identity) {
+        _advance_dispatch_c(identity, retained, core, releasedReview, permitted)
+      }(_worktree_invocation_settled)
+    } yield result.copy(invocationMetrics = result.invocationMetrics.orElse(Some(Metrics.unknownInvocation(identity, "advance"))))
+
+    private def _advance_dispatch_c(identity: String, retained: F.Session, core: ActionCall.Core,
+      releasedReview: Option[String], permitted: Boolean): Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] =
+      if (!permitted) F.waitC(retained.current, "Assigned development chat waiting",
         "Another admitted request owns the active FIFO place; original Phase, work, history and repair counts are retained")
       else releasedReview match {
         case None => _advance_permitted_c(identity, retained, core)
@@ -1068,7 +1081,11 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           result <- _suspended_review_advance_c(plan, Some(resource), core)
         } yield result
       }
-    } yield result.copy(invocationMetrics = result.invocationMetrics.orElse(Some(Metrics.unknownInvocation(identity, "advance"))))
+
+    private def _worktree_invocation_settled(result: org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult): Boolean =
+      Set("Request", "Human").contains(result.kind) || ManagedDevelopmentRuntime.settledValidationWait(result) ||
+        (result.kind == "Terminal" && result.completion.exists(c => c.synchronization.state == "succeeded" ||
+          (c.synchronization.state == "deferred" && c.synchronization.childSessionId.isEmpty)))
 
     private def _advance_permitted_c(identity: String, retained: F.Session, core: ActionCall.Core):
       Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = for {
@@ -4255,7 +4272,18 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       cursor.initialPhaseRepair.filter(_ => !cursor.priorReviews.exists(_.kind == "ReviewPhase"))
 
     private def _advance_session_c(source: F.Session, core: ActionCall.Core):
+      Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] =
+      if (source.current.lifecycle == Lifecycle.Completed) _advance_session_guarded_c(source, core)
+      else ManagedDevelopmentRuntime.useRegisteredWorktreeC(core, d.managedDevelopment,
+        source.started.receipt.payload.value.root, "phase:" + source.current.identity.value) {
+        _advance_session_guarded_c(source, core)
+      }(_worktree_invocation_settled)
+
+    private def _advance_session_guarded_c(source: F.Session, core: ActionCall.Core):
       Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = for {
+        _ <- if (source.current.lifecycle == Lifecycle.Completed) Consequence.unit
+          else ManagedDevelopmentRuntime.claimRegisteredWorktreeC(core, d.managedDevelopment,
+            source.started.receipt.payload.value.root, "phase:" + source.current.identity.value)
         initial <- _initial_cursor_c(source)
         located <- _walk_c(source, initial, None, None, None, core)
         wire <- located match {

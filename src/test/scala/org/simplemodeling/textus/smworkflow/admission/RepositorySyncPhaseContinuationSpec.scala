@@ -1,6 +1,6 @@
 /**
  * @since   Nov. 17, 2026
- * @version Nov. 17, 2026
+ * @version Dec.  2, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -51,6 +51,19 @@ final class RepositorySyncPhaseContinuationSpec extends AnyWordSpec with GivenWh
   })
 
   "Phase-scoped existing continuation owners" should {
+    "prove remote inclusion through actual merge parents and fail closed on incomplete traversal" in {
+      val tip = "a" * 40
+      val mergeParent = "b" * 40
+      val accepted = "c" * 40
+      val unrelated = "d" * 40
+      val graph = Map(tip -> Vector(mergeParent, accepted), mergeParent -> Vector(unrelated),
+        accepted -> Vector.empty[String], unrelated -> Vector.empty[String])
+      def parents(id: String) = graph.get(id).map(Consequence.success).getOrElse(Consequence.stateConflict("missing metadata"))
+      take(ManagedDevelopmentRepositorySync.containsCommitC(tip, accepted, parents)) shouldBe true
+      take(ManagedDevelopmentRepositorySync.containsCommitC(unrelated, accepted, parents)) shouldBe false
+      ManagedDevelopmentRepositorySync.containsCommitC(tip, accepted, parents, 1).isSuccess shouldBe false
+      ManagedDevelopmentRepositorySync.containsCommitC(tip, accepted, _ => Consequence.stateConflict("unavailable")).isSuccess shouldBe false
+    }
     for (phase <- Vector("source", "local", "remote")) {
       s"describe and adopt an actual resultless $phase validation intent without crossing phases" in {
         val directory = root()

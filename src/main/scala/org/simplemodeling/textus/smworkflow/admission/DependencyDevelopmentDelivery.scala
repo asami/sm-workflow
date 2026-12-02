@@ -294,6 +294,10 @@ private[smworkflow] object DependencyDevelopmentDelivery {
       case Vector(value) => value.hcursor.get[String]("root").fold(e => _invalid(e.message), Consequence.success)
       case _ => _invalid("temporary destination parent workspace is missing or ambiguous")
     }
+    consumer <- workspaces.filter(_.hcursor.get[String]("identity").contains(edge.consumer.workspace)) match {
+      case Vector(value) => value.hcursor.get[String]("root").fold(e => _invalid(e.message), Consequence.success)
+      case _ => _invalid("temporary consumer workspace is missing or ambiguous")
+    }
     origins <- RepositorySyncDirectoryList.resolveC(Vector(source), plan, "temporary-source", Set(selection.sourceWorkspace))
     origin <- origins match {
       case Vector(value) if value.workspace == selection.sourceWorkspace => Consequence.success(value)
@@ -301,7 +305,7 @@ private[smworkflow] object DependencyDevelopmentDelivery {
     }
     expected = Path.of(parent).resolve(selection.relativePath).normalize
     _ <- if (Path.of(parent).isAbsolute && expected.startsWith(Path.of(parent)) &&
-      expected != Path.of(parent) && expected.toString == member.root && member.workspace == edge.provider.workspace &&
+      expected != Path.of(parent) && expected != Path.of(consumer).normalize && expected.toString == member.root && member.workspace == edge.provider.workspace &&
       member.repositoryIdentity == edge.provider.repository && member.localBranch == selection.branch &&
       origin.repositoryIdentity == member.repositoryIdentity && origin.root != member.root && origin.localBranch != member.localBranch &&
       origin.remote == member.remote && origin.remoteBranch == "main" && member.remoteBranch == "main" &&
@@ -330,6 +334,27 @@ private[smworkflow] object DependencyDevelopmentDelivery {
   object TemporaryAttempt {
     given Encoder[TemporaryAttempt] = deriveEncoder
     given Decoder[TemporaryAttempt] = deriveDecoder
+  }
+
+  /** Only an attributable identified-create receipt may authorize a future
+    * retirement. Legacy receipts and observations do not invent an identity. */
+  private[smworkflow] def identifiedCreationToken(owner: TemporaryOwner, attempt: TemporaryAttempt): Option[String] = {
+    if (!temporaryOwnerValid(owner) || attempt == null || attempt.status != TemporaryStatus.Succeeded) None
+    else {
+      val cursor = attempt.evidence.hcursor.downField("instance")
+      val execution = attempt.evidence.hcursor.downField("execution")
+      val selection = owner.selection
+      for {
+        _ <- execution.get[String]("operation").toOption.filter(_ == "CreateManagedWorktree")
+        _ <- execution.get[String]("workspace").toOption.filter(_ == selection.sourceWorkspace)
+        _ <- execution.get[String]("outcome").toOption.filter(_ == "Succeeded")
+        _ <- cursor.get[String]("source").toOption.filter(_ == selection.sourceWorkspace)
+        _ <- cursor.get[String]("destination").toOption.filter(_ == selection.destinationWorkspace)
+        _ <- cursor.get[String]("relativePath").toOption.filter(_ == selection.relativePath)
+        _ <- cursor.get[String]("branch").toOption.filter(_ == selection.branch)
+        token <- cursor.get[String]("token").toOption.filter(t => t.nonEmpty && t == t.trim)
+      } yield token
+    }
   }
   trait TemporaryPort {
     def remote: String

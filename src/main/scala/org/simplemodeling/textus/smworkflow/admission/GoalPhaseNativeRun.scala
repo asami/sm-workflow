@@ -202,6 +202,11 @@ private[smworkflow] object GoalPhaseNativeRun {
       predicted.revision.next.value, "GoalPhaseStarted", cause.value, core, payload.developmentStartedAt.map(java.time.Instant.parse))
     starts <- storage.bindMechanicalC(startOperation, codec)
     instances <- storage.bindInstancesC()(using core.executionContext)
+    existing <- instances.loadC(identity)(using core.executionContext)
+    _ <- if (existing.isEmpty) Consequence.unit else invalid("Start session already exists")
+    // Protect the registered checkout before the first durable Start effect.
+    // A failed or uncertain create retains the claim for reconciliation.
+    _ <- ManagedDevelopmentRuntime.claimRegisteredWorktreeC(core, d.managedDevelopment, root, "phase:" + identity.value)
     _ <- instances.createC(initial)(using core.executionContext)
     active <- instances.appendC(identity, initialRevision, history(initial, "phase.Implementation", cause.value))(using core.executionContext)
     saved <- starts.executeC(WorkflowMechanicalTransition.Intent(d.configuration, reference(identity.value),

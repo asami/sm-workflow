@@ -269,6 +269,34 @@ private[admission] trait Phase7DependencyDevelopmentDeliveryBehaviors {
   }
 
   "Explicit temporary dependency worktree preparation" should {
+    "recognize only the identified creation receipt for its original selection" in {
+      val owner = D.TemporaryOwner("phase-session", "phase-72", edge.identity, edge.provider.identity,
+        edge.provider.repository, edge.provider.workspace, _temporary_route.sourceRoot, "origin", "main",
+        "https://github.com/example/provider.git", _temporary_tip, _temporary_selection)
+      val instance = Json.obj("source" -> _temporary_selection.sourceWorkspace.asJson,
+        "destination" -> _temporary_selection.destinationWorkspace.asJson,
+        "relativePath" -> _temporary_selection.relativePath.asJson, "branch" -> _temporary_selection.branch.asJson,
+        "token" -> "creation-token".asJson)
+      val execution = Json.obj("operation" -> "CreateManagedWorktree".asJson,
+        "workspace" -> _temporary_selection.sourceWorkspace.asJson, "outcome" -> "Succeeded".asJson)
+      val receipt = D.TemporaryAttempt(D.TemporaryStatus.Succeeded, Json.obj("instance" -> instance, "execution" -> execution))
+      D.identifiedCreationToken(owner, receipt) shouldBe Some("creation-token")
+      D.identifiedCreationToken(owner.copy(selection = _temporary_selection.copy(branch = "other")), receipt) shouldBe None
+      D.identifiedCreationToken(owner, receipt.copy(status = D.TemporaryStatus.Unknown)) shouldBe None
+      D.identifiedCreationToken(owner, receipt.copy(evidence = "legacy observation".asJson)) shouldBe None
+      D.identifiedCreationToken(owner, receipt.copy(evidence = Json.obj("instance" -> instance.mapObject(_.remove("token")), "execution" -> execution))) shouldBe None
+    }
+
+    "distinguish exact manual synchronization targets in the retirement locator" in {
+      def key(root: String, branch: String, remote: String, ref: String, endpoint: String) =
+        ManagedDevelopmentRuntime.retirementLocatorKey("provider", "provider-code", root, branch, remote, ref, endpoint)
+      val original = key("/fixture/worktree", "work/phase-72", "origin", "main", "https://github.com/example/provider.git")
+      key("/fixture/replacement", "work/phase-72", "origin", "main", "https://github.com/example/provider.git") should not be original
+      key("/fixture/worktree", "another", "origin", "main", "https://github.com/example/provider.git") should not be original
+      key("/fixture/worktree", "work/phase-72", "origin", "other", "https://github.com/example/provider.git") should not be original
+      key("/fixture/worktree", "work/phase-72", "origin", "main", "https://github.com/example/other.git") should not be original
+    }
+
     "keep permanent and assigned-chat delivery unchanged and require explicit retirement intent" in {
       Given("a historical binding without temporary selection")
       val historical = D.Binding(edge.identity, D.subtree)
@@ -295,6 +323,7 @@ private[admission] trait Phase7DependencyDevelopmentDeliveryBehaviors {
       val graph = Json.obj("workspaces" -> Vector(
         Json.obj("identity" -> "provider-main".asJson, "root" -> "/fixture/provider".asJson),
         Json.obj("identity" -> "checkout-parent".asJson, "root" -> "/fixture/.codex-workflow/checkouts".asJson),
+        Json.obj("identity" -> edge.consumer.workspace.asJson, "root" -> "/fixture/consumer".asJson),
         Json.obj("identity" -> edge.provider.workspace.asJson, "root" -> member.root.asJson)).asJson,
         "gitRepositories" -> Vector(_repository_("provider-main", "main", member.endpoint),
           _repository_(edge.provider.workspace, member.localBranch, member.endpoint)).asJson)
@@ -308,6 +337,11 @@ private[admission] trait Phase7DependencyDevelopmentDeliveryBehaviors {
       D.temporaryMappingC(edge, member.copy(remoteBranch = "release"), _temporary_selection, graph).isSuccess shouldBe false
       D.temporaryMappingC(edge, member.copy(endpoint = "https://github.com/other/provider.git"), _temporary_selection, graph).isSuccess shouldBe false
       D.temporaryMappingC(edge, member.copy(localBranch = "main"), _temporary_selection, graph).isSuccess shouldBe false
+      val aliased = graph.mapObject(_.add("workspaces", Json.fromValues(graph.hcursor.get[Vector[Json]]("workspaces").toOption.get.map { workspace =>
+        if (workspace.hcursor.get[String]("identity").contains(edge.consumer.workspace))
+          workspace.mapObject(_.add("root", member.root.asJson)) else workspace
+      })))
+      D.temporaryMappingC(edge, member, _temporary_selection, aliased).isSuccess shouldBe false
     }
 
     "persist the selected Phase, provider, exact worktree and advertised main before creation and reuse it on reconnect" in {

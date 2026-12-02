@@ -7,6 +7,7 @@ import org.goldenport.cncf.workflow.*
 import org.goldenport.cncf.workflow.WorkflowInstancePersistence.{DefinitionBinding, Lifecycle}
 import org.goldenport.cncf.workflow.WorkflowProtocolV1.*
 import org.simplemodeling.textus.smworkflow.SmWorkflowComponent
+import org.simplemodeling.textus.smworkflow.value as V
 import RepositorySyncManagedFetch as Fetch
 import RepositorySyncNativeProgressStore.*
 
@@ -14,7 +15,8 @@ import RepositorySyncNativeProgressStore.*
   * caller, selects this installed route. A nonterminal result is not convergence.
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 30, 2026
+  *  version Nov. 30, 2026
+  * @version Dec.  2, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object RepositorySyncNativeProgression {
@@ -38,6 +40,49 @@ private[smworkflow] object RepositorySyncNativeProgression {
     convergence: Option[RepositorySyncNativeConvergence.AuthorityPort] = None,
     repair: Option[RepositorySyncNativeMergeRepairContinuation.Port] = None): Consequence[org.simplemodeling.textus.smworkflow.value.RepositorySyncAdvanceResult] = for {
     session <- Fetch.sessionC(identity, configured, definition, core)
+    policy <- ManagedDevelopmentRuntime.resolvedPolicyC(core)
+    root = session.started.receipt.payload.value.repositoryRoot
+    claimant = "repository-sync:" + identity
+    output <- if (session.started.current.lifecycle == Lifecycle.Completed)
+      _advance_session_c(identity, session, configured, definition, core, fetchAcknowledgement, acknowledgement,
+        conflicts, configuredvalidation, review, convergence, repair)
+    else for {
+      _ <- ManagedDevelopmentRuntime.claimRegisteredWorktreeC(core, policy, root, claimant)
+      result <- ManagedDevelopmentRuntime.useRegisteredWorktreeC(core, policy, root, claimant) {
+        _advance_session_c(identity, session, configured, definition, core, fetchAcknowledgement, acknowledgement,
+          conflicts, configuredvalidation, review, convergence, repair)
+      }(result => Set("Terminal", "Request", "Human").contains(result.kind) ||
+        (result.kind == "Wait" && result.condition.exists(Set("MergeAdmitted", "MergeValidated",
+          "ValidationPreparationRejected", "ValidationSetupRequired"))) ||
+        (result.kind == "Progress" && result.condition.contains("PendingMergePrepared")))
+    } yield result
+    result <- if (policy.isEmpty || output.kind != "Terminal" || !output.outcome.contains("converged"))
+      Consequence.success(output)
+    else output.convergence match {
+      case None => Consequence.success(output)
+      case Some(completed) =>
+        (for {
+          retained <- Fetch.sessionC(identity, configured, definition, core)
+          current = retained.started.current
+          _ <- if (current.lifecycle == Lifecycle.Completed && current.identity.value == identity &&
+            current.suspension.isEmpty && current.currentProgression.isEmpty && completed.repositoryRoot == root)
+            Consequence.unit else invalid("retirement follows only the exact completed RepositorySync")
+          _ <- ManagedDevelopmentRuntime.releaseRegisteredWorktreeC(core, policy, root, claimant,
+            identity + "@" + current.revision.value.toString + ":" + current.causation.value)
+          sync = RepositorySyncNativeConvergence.Result(identity, completed.repositoryRoot, completed.localBranch,
+            completed.remote, completed.remoteBranch, completed.tip, completed.tree)
+          retirement <- ManagedDevelopmentRuntime.retireAfterConvergenceC(core, sync)
+        } yield retirement.fold(output)(reason => output.copy(message = output.message + " " + reason)))
+          .recoverWith(error => Consequence.success(output.copy(message = output.message + " Retirement protected: " + error.show)))
+    }
+  } yield result
+
+  private def _advance_session_c(identity: String, session: Fetch.Session, configured: Fetch.Declaration,
+    definition: DefinitionBinding, core: ActionCall.Core, fetchAcknowledgement: () => Consequence[Unit],
+    acknowledgement: String => Consequence[Unit], conflicts: Option[RepositorySyncNativeConflictContinuation.Port],
+    configuredvalidation: Option[RepositorySyncNativeMergeValidation.Policy], review: Option[RepositorySyncNativeMergeReviewContinuation.Port],
+    convergence: Option[RepositorySyncNativeConvergence.AuthorityPort],
+    repair: Option[RepositorySyncNativeMergeRepairContinuation.Port]): Consequence[V.RepositorySyncAdvanceResult] = for {
     _ <- if (session.started.receipt.payload.value.dependencyBinding == RepositorySyncConsumedInputs.binding(core))
       Consequence.unit else invalid("RepositorySync Advance omitted the original dependency subject")
     suppressed = session.started.receipt.payload.value.fixCheckSuppressed.contains(true)
@@ -189,8 +234,8 @@ private[smworkflow] object RepositorySyncNativeProgression {
     }
   } yield RepositorySyncLocalMain.report(output, declaration)
 
-  /** Project only the saved convergence immediately preceding native closure.
-    * Reading a completed result admits no new effects or transitions. */
+  /** Read the exact saved convergence. Retirement is owned by the ordinary
+    * caller after any synchronization invocation claim has ended. */
   private def _retained_terminal_c(session: Fetch.Session, declaration: Fetch.Declaration,
     core: ActionCall.Core, acknowledgement: String => Consequence[Unit]): Consequence[org.simplemodeling.textus.smworkflow.value.RepositorySyncAdvanceResult] = for {
     base <- bindC(session, declaration, core, acknowledgement)

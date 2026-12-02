@@ -326,6 +326,18 @@ private[smworkflow] object GoalPhaseNativeRepositoryClosure {
     } yield completed
     def terminalC(saved: (InstanceRecord, Payload)): Consequence[V.GoalPhaseAdvanceResult] = for {
       completed <- closeC(saved)
+      _ <- if (completed.lifecycle == Lifecycle.Completed && completed.suspension.isEmpty && completed.currentProgression.isEmpty)
+        ManagedDevelopmentRuntime.releaseRegisteredWorktreeC(core, d.managedDevelopment,
+          session.started.receipt.payload.value.root, "phase:" + completed.identity.value,
+          completed.identity.value + "@" + completed.revision.value.toString + ":" + completed.causation.value)
+        else F.invalid("Phase borrower release requires the actual terminal frontier")
+      locator <- ManagedDevelopmentRuntime.retainRetirementLocatorsC(core, d.managedDevelopment,
+        saved._2.temporarySources, completed).transform(_ => Consequence.success(true), _ => Consequence.success(false))
+      released <- (if (locator) ManagedDevelopmentRuntime.releaseTemporaryOwnerC(core, d.managedDevelopment,
+        saved._2.temporarySources, completed) else Consequence.stateConflict("retirement locator unavailable"))
+        .transform(_ => Consequence.success(true), _ => Consequence.success(false))
+      dependencies <- if (locator && released) DevelopmentDeliverySynchronization.afterPhaseC(core,
+        d.managedDevelopment, saved._2.temporarySources) else Consequence.success(Vector.empty)
       selected = saved._2.input
       observation = d.evidencePolicy.map { p =>
         try CommonEvidenceLifecycle.completedC(CommonEvidence.storage(core, p), d.input.repositoryIdentity,
@@ -334,8 +346,10 @@ private[smworkflow] object GoalPhaseNativeRepositoryClosure {
       }
       result = GoalPhasePhaseMetrics.withMetrics(NativeWorkflowOperationOutput.goalComplete(completed.identity.value, selected.plan, selected.base,
         selected.completed, selected.reviewedCandidate.getOrElse(selected.candidate), saved._2.result.get), saved._2.metrics)
-    } yield if (observation.exists(!_.isSuccess)) result.copy(message = result.message +
-      " Evidence completion/lifecycle observation is unavailable; completed work remains closed.") else result
+    } yield result.copy(message = result.message +
+      (if (observation.exists(!_.isSuccess)) " Evidence completion/lifecycle observation is unavailable; completed work remains closed." else "") +
+      (if (!locator || !released) " Temporary worktree retirement intent or owner release is unavailable; Phase completion remains valid." else
+        DevelopmentDeliverySynchronization.afterPhaseMessage(dependencies)))
     def ackC(point: String): Consequence[Unit] = acknowledge(point) match {
       case Consequence.Success(_) => Consequence.unit
       case _ => org.goldenport.cncf.datastore.DataStoreConditionalTransitionFailure.transactionIndeterminate(

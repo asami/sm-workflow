@@ -10,7 +10,8 @@ import scala.util.Try
 /** A dependency edge selects source, JAR and project independently. Publications
   * and selections are immutable Component records, never a work.d JSON ledger.
   * @since   Nov. 12, 2026
-  * @version Nov. 27, 2026
+  *  version Nov. 27, 2026
+  * @version Dec.  2, 2026
   * @author ASAMI, Tomoharu
   */
 private[smworkflow] object ManagedDevelopment {
@@ -96,6 +97,119 @@ private[smworkflow] object ManagedDevelopment {
   final case class Protection(revision: Long, owner: String, scope: String, repository: String,
     publications: Vector[PublicationProtection], active: Map[String, ProtectedSelection],
     retained: Map[String, ProtectedSelection], uses: Map[String, ProtectedUse])
+
+  /** Per-instance append-only arbitration. All managed users must share this
+    * Component store; this does not discover arbitrary processes or OS users. */
+  final case class WorktreeFence(revision: Long, binding: String, claims: Map[String, String],
+    released: Map[String, String], state: String, retirementEvidence: Option[String] = None)
+
+  private def fenceKey(binding: String, revision: Long): String = {
+    val digest = java.security.MessageDigest.getInstance("SHA-256")
+      .digest(binding.getBytes(java.nio.charset.StandardCharsets.UTF_8)).map(b => f"${b & 0xff}%02x").mkString
+    "managed-worktree-fence:" + digest + ":" + revision
+  }
+  private def validFence(value: WorktreeFence, binding: String): Boolean = value != null &&
+    value.binding == binding && value.revision >= 0 && value.claims != null && value.released != null &&
+    value.claims.forall((k, v) => k != null && k.nonEmpty && v != null && v.nonEmpty) &&
+    value.released.forall((k, v) => k != null && k.nonEmpty && v != null && v.nonEmpty) &&
+    Set("unregistered", "open", "retiring", "retired", "protected", "failed", "uncertain").contains(value.state) &&
+    value.retirementEvidence != null && value.retirementEvidence.forall(v => v != null && v.nonEmpty) &&
+    (if (Set("retired", "protected", "failed", "uncertain")(value.state)) value.retirementEvidence.nonEmpty
+      else value.retirementEvidence.isEmpty) && (value.state == "open" || value.claims.isEmpty)
+
+  private[smworkflow] def worktreeFenceC(binding: String, port: Port): Consequence[WorktreeFence] = {
+    if (binding == null || binding.isEmpty) return invalid("worktree fence binding is missing")
+    def read(revision: Long): Consequence[Option[WorktreeFence]] = port.loadC(fenceKey(binding, revision)).flatMap {
+      case None => Consequence.success(None)
+      case Some(raw) => decodeC[WorktreeFence](raw).flatMap(v =>
+        if (validFence(v, binding) && v.revision == revision) Consequence.success(Some(v))
+        else invalid("worktree fence history is malformed or belongs to another instance"))
+    }
+    var current = WorktreeFence(0, binding, Map.empty, Map.empty, "unregistered")
+    var low = 0L
+    var high = 1L
+    var searching = true
+    while (searching) read(high) match {
+      case Consequence.Success(Some(value)) =>
+        current = value; low = high
+        if (high == Long.MaxValue) return Consequence.success(current)
+        high = if (high > Long.MaxValue / 2) Long.MaxValue else high * 2
+      case Consequence.Success(None) => searching = false
+      case failed => return failed.map(_.getOrElse(current))
+    }
+    while (high - low > 1) {
+      val middle = low + (high - low) / 2
+      read(middle) match {
+        case Consequence.Success(Some(value)) => current = value; low = middle
+        case Consequence.Success(None) => high = middle
+        case failed => return failed.map(_.getOrElse(current))
+      }
+    }
+    Consequence.success(current)
+  }
+
+  /** The unique next record arbitrates concurrent claim/retire transitions.
+    * A missing or ambiguous Create receipt never authorizes an effect. */
+  private[smworkflow] def changeWorktreeFenceC(binding: String, port: Port)
+    (change: WorktreeFence => Consequence[WorktreeFence]): Consequence[WorktreeFence] = {
+    def append(remaining: Int): Consequence[WorktreeFence] = for {
+      before <- worktreeFenceC(binding, port)
+      _ <- if (before.revision < Long.MaxValue) Consequence.unit else invalid("worktree fence revision exhausted")
+      next <- change(before)
+      after = next.copy(revision = before.revision + 1)
+      _ <- if (validFence(after, binding)) Consequence.unit else invalid("invalid worktree fence transition")
+      created = port.createC(fenceKey(binding, after.revision), after.asJson)
+      result <- created match {
+        case Consequence.Success(_) => port.loadC(fenceKey(binding, after.revision)).flatMap { actual =>
+          if (actual.contains(after.asJson)) Consequence.success(after) else invalid("worktree fence Create lacks exact readback")
+        }
+        case _ => port.loadC(fenceKey(binding, after.revision)).flatMap {
+          case Some(raw) if raw != after.asJson && remaining > 0 => decodeC[WorktreeFence](raw).flatMap { winner =>
+            if (validFence(winner, binding) && winner.revision == after.revision) append(remaining - 1)
+            else invalid("contending worktree fence is invalid")
+          }
+          case _ => created.map(_ => after)
+        }
+      }
+    } yield result
+    append(3)
+  }
+
+  private[smworkflow] def claimWorktreeC(binding: String, claimant: String, port: Port): Consequence[WorktreeFence] =
+    changeWorktreeFenceC(binding, port) { state =>
+      if (state.state != "open" || claimant == null || claimant.isEmpty) invalid("worktree is not available for a new claim")
+      else Consequence.success(state.copy(claims = state.claims.updated(claimant, "active"), released = state.released - claimant))
+    }
+
+  private[smworkflow] def registerWorktreeOwnerC(binding: String, owner: String, port: Port): Consequence[WorktreeFence] =
+    changeWorktreeFenceC(binding, port) { state =>
+      if (state.state != "unregistered" || state.revision != 0 || owner == null || owner.isEmpty)
+        invalid("worktree identity was already registered or has no owner")
+      else Consequence.success(state.copy(state = "open", claims = Map(owner -> "active")))
+    }
+
+  /** Caller must verify and retain the exact terminal evidence before release. */
+  private[smworkflow] def releaseWorktreeC(binding: String, claimant: String, terminal: String, port: Port): Consequence[WorktreeFence] =
+    changeWorktreeFenceC(binding, port) { state =>
+      if (state.state != "open" || !state.claims.contains(claimant) || terminal == null || terminal.isEmpty)
+        invalid("worktree release lacks its active claim or terminal evidence")
+      else Consequence.success(state.copy(claims = state.claims - claimant, released = state.released.updated(claimant, terminal)))
+    }
+
+  private[smworkflow] def beginWorktreeRetirementC(binding: String, port: Port): Consequence[WorktreeFence] =
+    changeWorktreeFenceC(binding, port) { state =>
+      if (state.state != "open" || state.claims.nonEmpty) invalid("worktree has active or unresolved users")
+      else Consequence.success(state.copy(state = "retiring"))
+    }
+
+  /** Only an attributable outcome may close the single prepared attempt.
+    * Unknown and failed effects never return the instance to open/retry. */
+  private[smworkflow] def finishWorktreeRetirementC(binding: String, outcome: String, evidence: String,
+    port: Port): Consequence[WorktreeFence] = changeWorktreeFenceC(binding, port) { state =>
+    if (state.state != "retiring" || !Set("retired", "protected", "failed", "uncertain")(outcome) ||
+      evidence == null || evidence.isEmpty) invalid("worktree retirement outcome lacks its prepared attempt or evidence")
+    else Consequence.success(state.copy(state = outcome, retirementEvidence = Some(evidence)))
+  }
 
   trait Port {
     def loadC(key: String): Consequence[Option[Json]]
