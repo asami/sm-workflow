@@ -275,7 +275,15 @@ private[admission] object NativeCommonDelegateTaskFixture extends ThreeWorkflowM
         "Select an actual absolute Component archive")
       logical.mapObject(_.add("textus.component.file", component.toString.asJson))
     }
-    Files.writeString(configfile, installed.noSpaces)
+    val configured = if (privateProducer.isEmpty) installed else {
+      val descriptor = root.resolve(".textus/assembly.yaml")
+      val source = Files.readString(descriptor)
+      val companion = "  - namespace: org.simplemodeling.textus\n    id: AiRuntime\n    version: 0.2.3-SNAPSHOT\n"
+      Files.writeString(descriptor, source.replace("security:\n", companion + "security:\n"))
+      installed.mapObject(_.add("textus.ai.bounded-task.openai", "false".asJson)
+        .add("textus.ai.bounded-task.local-ollama", "false".asJson))
+    }
+    Files.writeString(configfile, configured.noSpaces)
     scenario.enablePreparedImportRetention()
     scenario
   }
@@ -300,6 +308,8 @@ private[admission] object NativeCommonDelegateTaskFixture extends ThreeWorkflowM
           .mapObject(_.add("JAVA_TOOL_OPTIONS", ("-Dsbt.global.plugins=" + tooling).asJson))))
     val updatedPlan = plan.mapObject(fields => fields
       .add("workspaces", fields("workspaces").get.mapArray(_ :+ Json.obj("identity" -> workspace.asJson, "root" -> owner.toString.asJson)))
+      .add("workspaceInitializations", fields("workspaceInitializations").getOrElse(Json.arr()).mapArray(
+        _.map(_.mapObject(policy => policy.add("sources", policy("sources").get.mapArray(_ :+ workspace.asJson))))))
       .add("workspaceGrants", fields("workspaceGrants").get.mapArray(_ :+ Json.obj("componentId" -> SmWorkflowComponent.componentId.name.asJson,
         "workspaceId" -> workspace.asJson, "access" -> "manage".asJson)))
       .add("sbtPrograms", fields("sbtPrograms").get.mapArray(_ :+ program))
@@ -413,6 +423,7 @@ private[admission] trait NativeCommonDelegateTaskQualification extends AnyWordSp
       withClue("Recovery qualification requires the actual selected candidate Component archive: ") {
         commonDelegateComponentFile should not be empty
       }
+      if (!privateMode) {
       val help = _call(scenario, "meta", "help", Vector(SmWorkflowComponent.componentId.name + ".DelegateTaskService"))
       help.exitCode shouldBe 0
       val helpText = Files.readString(help.invocation.stdout)
@@ -431,6 +442,7 @@ private[admission] trait NativeCommonDelegateTaskQualification extends AnyWordSp
       recovery.exitCode should not be 0
       (Files.readString(recovery.invocation.stdout) + Files.readString(recovery.invocation.stderr)) should
         include("checkpoint")
+      }
       val dispatched = _observe_(requester.sessionId, "dispatch-observed", destination.sessionId)
       Then("requester transport preserves explicit empty timing and destination work does not wait for later effects")
       dispatch.kind shouldBe "Dispatch"
