@@ -417,6 +417,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     issuedStepReviews: Set[(String, Long)] = Set.empty,
     metricProfiles: Vector[GoalPhaseOperatingProfiles.Capture] = Vector.empty,
     metricRequests: Vector[GoalPhaseWorkComparison.NativeWork] = Vector.empty,
+    dependencyWorks: Vector[ManagedDevelopmentRuntime.CompletedDependencyWork] = Vector.empty,
     providerFailures: Vector[GoalPhaseProviderTakeover.Failure] = Vector.empty,
     releaseDependency: Option[R.Progress] = None,
     prerequisiteRecovery: Option[GoalPhasePrerequisitePublicationRecovery.Progress] = None,
@@ -3286,6 +3287,10 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                       F.invalid("issued Step review has no Step identity") else Consequence.unit
                     result <- _next_cursor_c(cursor.copy(from = next, controller = state,
                       documents = prepared.input.documents,
+                      dependencyWorks = cursor.dependencyWorks ++ prepared.input.stepIdentity.toVector.map(step =>
+                        ManagedDevelopmentRuntime.CompletedDependencyWork(step, prepared.input.kind,
+                          value.completion.result.result.value.outcome,
+                          ContextReference(value.completion.result.continuationId.value, value.completion.result.expectedRevision.value.toString))),
                       operations = _semantic_operations(cursor.operations, prepared, next, value.completion.result.result.value.outcome),
                       metricProfiles = ((cursor.metricProfiles ++ prepared.input.operatingProfile): Vector[GoalPhaseOperatingProfiles.Capture]).distinct,
                       metricRequests = cursor.metricRequests :+ GoalPhaseWorkComparison.NativeWork(
@@ -4276,7 +4281,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           case LocatedRecording(recording, _) => _recording_port.issuedC(recording, core)
             .flatMap(NativeWorkflowOperationOutput.goalRecordingRequestC(_, recording.findings))
           case Paused(cursor, _, true) => GoalPhaseNativeRepositoryClosure.advanceC(source, d, core,
-            cursor.repositoryFrontier.getOrElse(cursor.from), cursor.controller, acknowledgement, cursor.documentpolicy, N.managementPaths(cursor.findings), cursor.metricProfiles, cursor.metricRequests, cursor.recordingCandidate.flatMap(_.payload.metrics))
+            cursor.repositoryFrontier.getOrElse(cursor.from), cursor.controller, acknowledgement, cursor.documentpolicy, N.managementPaths(cursor.findings), cursor.metricProfiles, cursor.metricRequests, cursor.recordingCandidate.flatMap(_.payload.metrics), cursor.dependencyWorks)
             .map(NativeWorkflowOperationOutput.withFindingRecording(_, cursor.findings))
           case Paused(cursor, reason, false) if cursor.recordingCandidate.exists(saved =>
               C.resumable(saved, CompletionRecords.selected(d.completionRecords, "phase", cursor.controller.plan.phase))) =>
@@ -4309,6 +4314,27 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     }
 
     private def _frontier_c(source: F.Session, cursor: Cursor, core: ActionCall.Core):
+      Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = {
+      val selected = cursor.decisioncontext.flatMap(_.deliveryRoute)
+        .orElse(source.started.receipt.payload.value.managedDependencyRoute).filter(_.temporary.nonEmpty)
+      selected.filter(_ => Set(O.Stage.Implementation, O.Stage.Repair)(cursor.controller.stage)) match {
+        case None => _prepared_frontier_c(source, cursor, core)
+        case Some(route) => for {
+          policy <- d.managedDevelopment.map(Consequence.success).getOrElse(F.invalid("temporary dependency owner is absent"))
+          previouslyready <- ManagedDevelopmentRuntime.temporaryReadyC(core, policy, source.current.identity.value, route.edge.identity)
+          prepared <- DependencyDevelopmentDelivery.prepareRouteC(route, policy, source.current.identity.value,
+            cursor.controller.plan.phase, core)
+          // Commit preparation before issuing any later work that could fail.
+          result <- if (prepared.temporaryOwner.nonEmpty && previouslyready) _prepared_frontier_c(source, cursor, core)
+            else if (prepared.temporaryOwner.nonEmpty) F.waitC(cursor.from, "Temporary dependency prepared",
+              "The exact owned worktree and retire-after-sync intent are retained. Continue ordinary Advance; no semantic work has been issued yet.")
+            else ManagedDevelopmentRuntime.temporaryWaitReasonC(core, policy, source.current.identity.value, route.edge.identity)
+              .flatMap(reason => F.waitC(cursor.from, "Temporary dependency preparation is unresolved", reason))
+        } yield result
+      }
+    }
+
+    private def _prepared_frontier_c(source: F.Session, cursor: Cursor, core: ActionCall.Core):
       Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = {
       if (cursor.controller.awaitingHeldPhaseDeferral)
         return _wait_cursor_c(cursor, O.repairWindowHeldMessage)
@@ -4716,11 +4742,11 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           .flatMap(_after_native_c(source, cursor, _, core))
       case O.Stage.PhaseClosing if GoalPhasePostCompletionSync.usesLocalPolicy(source, cursor.completionDirection) =>
         GoalPhasePostCompletionSync.advanceC(source, d, core, cursor.from, cursor.controller,
-          cursor.completionDirection, cursor.legacyClosure, cursor.findings, acknowledgement, cursor.metricProfiles, cursor.metricRequests, cursor.recordingCandidate.flatMap(_.payload.metrics))
+          cursor.completionDirection, cursor.legacyClosure, cursor.findings, acknowledgement, cursor.metricProfiles, cursor.metricRequests, cursor.recordingCandidate.flatMap(_.payload.metrics), cursor.dependencyWorks)
           .map(NativeWorkflowOperationOutput.withFindingRecording(_, cursor.findings))
       case O.Stage.PhaseClosing => if (d.repositoryClosure.nonEmpty)
         GoalPhaseNativeRepositoryClosure.advanceC(source, d, core, cursor.repositoryFrontier.getOrElse(cursor.from), cursor.controller, acknowledgement,
-          cursor.documentpolicy, N.managementPaths(cursor.findings), cursor.metricProfiles, cursor.metricRequests, cursor.recordingCandidate.flatMap(_.payload.metrics))
+          cursor.documentpolicy, N.managementPaths(cursor.findings), cursor.metricProfiles, cursor.metricRequests, cursor.recordingCandidate.flatMap(_.payload.metrics), cursor.dependencyWorks)
           .map(NativeWorkflowOperationOutput.withFindingRecording(_, cursor.findings))
         else _wait_cursor_c(cursor, "Whole-Phase checks and review are retained; repository closure remains unavailable.")
       case O.Stage.Decision if cursor.controller.decisionSource.contains(O.Stage.InspectCandidate) &&

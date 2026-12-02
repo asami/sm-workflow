@@ -31,7 +31,8 @@ import RepositorySyncManagedGitObservation as G
   * Neither a pasted Terminal nor Phase review acceptance grants remote effects.
   * @since   Oct.  6, 2026
   *  version Oct. 29, 2026
-  * @version Nov. 29, 2026
+  *  version Nov. 29, 2026
+  * @version Dec.  2, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeRepositoryClosure {
@@ -79,18 +80,23 @@ private[smworkflow] object GoalPhaseNativeRepositoryClosure {
   }
   final case class Payload(input: Input, childSessionId: String,
     result: Option[V.RepositorySyncNativeConvergenceResult], developmentOccurredAt: Option[String] = None,
-    metrics: Option[GoalPhasePhaseMetrics.Summary] = None)
+    metrics: Option[GoalPhasePhaseMetrics.Summary] = None,
+    temporarySources: Vector[DependencyDevelopmentDelivery.AcceptedTemporarySource] = Vector.empty)
   private[admission] val codec = new WorkflowResultJsonV1.PayloadCodec[Payload] {
     val typeIdentity = "GoalPhaseRepositoryClosureRecord"
     def encode(value: Payload): Json = Json.obj("schemaVersion" -> Json.fromString("sm-workflow.goal-phase-native-repository-closure.v3"),
       "payload" -> value.asJson.mapObject(fields => if (value.developmentOccurredAt.isEmpty)
         fields.remove("developmentOccurredAt") else fields).mapObject(fields =>
-        if (value.metrics.isEmpty) fields.remove("metrics") else fields))
+        if (value.metrics.isEmpty) fields.remove("metrics") else fields).mapObject(fields =>
+        if (value.temporarySources.isEmpty) fields.remove("temporarySources") else fields))
     def decode(value: Json): Either[String, Payload] = for {
       wire <- Option(value).toRight("Phase repository closure is missing")
       schema <- wire.hcursor.get[String]("schemaVersion").left.map(_.message)
       _ <- Either.cond(schema == "sm-workflow.goal-phase-native-repository-closure.v3", (), "Phase repository closure schema differs")
-      payload <- wire.hcursor.get[Payload]("payload").left.map(_.message)
+      raw <- wire.hcursor.get[Json]("payload").left.map(_.message)
+      normalized = if (raw.hcursor.downField("temporarySources").succeeded) raw
+        else raw.mapObject(_.add("temporarySources", Json.arr()))
+      payload <- normalized.as[Payload].left.map(_.message)
       _ <- Either.cond(payload.developmentOccurredAt != null && payload.developmentOccurredAt.forall(at =>
         scala.util.Try(java.time.Instant.parse(at)).isSuccess), (), "Phase repository occurrence time is invalid")
     } yield payload
@@ -111,7 +117,8 @@ private[smworkflow] object GoalPhaseNativeRepositoryClosure {
     recordingPaths: Vector[String] = Vector.empty,
     profiles: Vector[GoalPhaseOperatingProfiles.Capture] = Vector.empty,
     requests: Vector[GoalPhaseWorkComparison.NativeWork] = Vector.empty,
-    retainedMetrics: Option[GoalPhasePhaseMetrics.Summary] = None): Consequence[V.GoalPhaseAdvanceResult] = for {
+    retainedMetrics: Option[GoalPhasePhaseMetrics.Summary] = None,
+    dependencyWorks: Vector[ManagedDevelopmentRuntime.CompletedDependencyWork] = Vector.empty): Consequence[V.GoalPhaseAdvanceResult] = for {
     installation <- d.repositoryClosure.map(Consequence.success).getOrElse(F.invalid("repository closure host is absent"))
     _ <- installation.validateC(d)
     input <- inputC(from, controller)
@@ -149,7 +156,10 @@ private[smworkflow] object GoalPhaseNativeRepositoryClosure {
                 identity = core.executionContext.idGeneration.opaqueId("sm-workflow-session")
                 metrics = retainedMetrics.getOrElse(GoalPhasePhaseMetrics.withComparison(
                   GoalPhasePhaseMetrics.completed(session, d, core, input.candidate, profiles), input.plan, input.completed, requests))
-                intent <- store.saveC("intent", from, Payload(input, identity, None, metrics = Some(metrics)), closed = false)
+                temporarysources <- ManagedDevelopmentRuntime.acceptedTemporarySourcesC(core, d.managedDevelopment,
+                  from.identity.value, input.plan.phase, input.plan, input.completed, dependencyWorks)
+                intent <- store.saveC("intent", from, Payload(input, identity, None, metrics = Some(metrics),
+                  temporarySources = temporarysources), closed = false)
                 _ <- store.ackC("goal-repository-prepared")
               } yield Some((intent._1, intent._2, true))
             }

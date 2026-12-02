@@ -27,7 +27,8 @@ import ManagedDevelopment.*
   * Physical roots come only from the resolved CNCF workspace graph. All actual
   * acquisition and effects still cross CNCF admission, including owner grants.
   * @since   Nov. 12, 2026
-  * @version Nov. 24, 2026
+  *  version Nov. 24, 2026
+  * @version Dec.  2, 2026
   * @author ASAMI, Tomoharu
   */
 private[smworkflow] object ManagedDevelopmentRuntime {
@@ -55,6 +56,256 @@ private[smworkflow] object ManagedDevelopmentRuntime {
             Consequence.success(p) else Consequence.configurationInvalid("Managed development requires its granted Component collection")))
       case _ => Consequence.configurationInvalid("Managed development requires a structured JSON declaration")
     })
+
+  /** Native fixed-target programs own every Git effect and grant. The store
+    * retains creation intent/outcome independently of Phase completion. */
+  def prepareTemporaryC(core: ActionCall.Core, policy: Policy, route: DependencyDevelopmentDelivery.Route,
+    session: String, phase: String): Consequence[DependencyDevelopmentDelivery.Route] = for {
+    plan <- executionPlanC(core)
+    member <- ManagedDevelopmentBoundedWork.selectC(Some(policy), route.edge.provider.repository, plan,
+      Some(route.sourceRoot -> route.sourceBranch)).flatMap(_.map(Consequence.success)
+        .getOrElse(invalid("temporary provider workspace is absent")))
+    selection <- route.temporary.map(Consequence.success).getOrElse(invalid("temporary selection is absent"))
+    origin <- DependencyDevelopmentDelivery.temporaryMappingC(route.edge, member, selection, plan)
+    typed <- _temporary_selection_c(selection)
+    source <- WorkspaceId.parseC(selection.sourceWorkspace).map(GitTarget.apply)
+    // These checks run before intent storage; they do not manufacture effect authority.
+    _ <- Vector[GitOperation[?]](GitOperation.RemoteTip, GitOperation.Fetch, GitOperation.TrackingTip)
+      .foldLeft(Consequence.unit)((prior, operation) => prior.flatMap(_ =>
+        GitExecutionPreflight.validateC(core.executionContext, source, operation)))
+    roots <- rootsC(core)
+    storage = new NativePort(core, policy, roots)
+    result <- DependencyDevelopmentDelivery.prepareTemporaryC(route, session, phase, new DependencyDevelopmentDelivery.TemporaryPort {
+      val remote = origin.remote
+      val endpoint = origin.endpoint
+      def loadC(key: String) = storage.loadC(key)
+      def createC(key: String, value: Json) = storage.createC(key, value)
+      def admitC(owner: DependencyDevelopmentDelivery.TemporaryOwner) = for {
+        expected <- GitObjectId.parseC(owner.initialHead)
+        _ <- GitExecutionPreflight.validateC(core.executionContext, source, GitOperation.CreateManagedWorktree(typed, expected))
+        _ <- GitExecutionPreflight.validateC(core.executionContext, source, GitOperation.ObserveManagedWorktree(typed, expected))
+      } yield ()
+      def remoteHeadC = WorkflowManagedProcessExecution.executeGitC(core, GitOperation.RemoteTip, selection.sourceWorkspace)
+        .flatMap(RepositorySyncManagedGitObservation.remoteTipResultC).flatMap(value =>
+          if (value.branch.value == "main") Consequence.success(value.tip.value) else invalid("temporary source is not GitHub main"))
+      def fetchC = WorkflowManagedProcessExecution.executeGitC(core, GitOperation.Fetch, selection.sourceWorkspace)
+        .map(value => DependencyDevelopmentDelivery.TemporaryAttempt(
+          if (value.outcome == GitExecutionOutcome.Succeeded) DependencyDevelopmentDelivery.TemporaryStatus.Succeeded
+          else DependencyDevelopmentDelivery.TemporaryStatus.Unknown, _temporary_evidence(value)))
+      def trackingHeadC = WorkflowManagedProcessExecution.executeGitC(core, GitOperation.TrackingTip, selection.sourceWorkspace)
+        .flatMap(_.valueC).flatMap(_.map(value => Consequence.success(value.value))
+          .getOrElse(invalid("temporary main tracking tip is unavailable")))
+      def createWorktreeC(owner: DependencyDevelopmentDelivery.TemporaryOwner) = for {
+        expected <- GitObjectId.parseC(owner.initialHead)
+        attempt <- new ExecutionCall(core).createWorktreeC(source, typed, expected)
+      } yield attempt match {
+        case GitManagedWorktreeAttempt.Observed(value) => _temporary_observation(value, source, typed, expected)
+        case GitManagedWorktreeAttempt.Rejected(reason) => DependencyDevelopmentDelivery.TemporaryAttempt(DependencyDevelopmentDelivery.TemporaryStatus.Rejected, reason.show.asJson)
+        case GitManagedWorktreeAttempt.Uncertain(_, _, _, reason) => DependencyDevelopmentDelivery.TemporaryAttempt(DependencyDevelopmentDelivery.TemporaryStatus.Unknown, reason.show.asJson)
+      }
+      def validateReadyC(owner: DependencyDevelopmentDelivery.TemporaryOwner) = _temporary_identity_c(core, owner)
+      def observeWorktreeC(owner: DependencyDevelopmentDelivery.TemporaryOwner) = for {
+        expected <- GitObjectId.parseC(owner.initialHead)
+        value <- new ExecutionCall(core).observeWorktreeC(source, typed, expected)
+      } yield _temporary_observation(value, source, typed, expected)
+    })
+  } yield result
+
+  def temporaryReadyC(core: ActionCall.Core, policy: Policy, session: String, edge: String): Consequence[Boolean] = for {
+    roots <- rootsC(core)
+    raw <- new NativePort(core, policy, roots).loadC("temporary-worktree:" + session + ":" + edge + ":ready")
+  } yield raw.nonEmpty
+
+  def temporaryWaitReasonC(core: ActionCall.Core, policy: Policy, session: String, edge: String): Consequence[String] = for {
+    roots <- rootsC(core)
+    raw <- new NativePort(core, policy, roots).loadC("temporary-worktree:" + session + ":" + edge + ":stop")
+  } yield raw.flatMap(_.hcursor.get[String]("reason").toOption).getOrElse("The existing preparation has no confirmed successful outcome")
+
+  /** Observe the current HEAD while checking the original linked repository and
+    * branch. Legitimate provider commits do not change its creation identity. */
+  private def _temporary_identity_c(core: ActionCall.Core, owner: DependencyDevelopmentDelivery.TemporaryOwner): Consequence[Unit] = for {
+    selection <- _temporary_selection_c(owner.selection)
+    target <- WorkspaceId.parseC(owner.selection.sourceWorkspace).map(GitTarget.apply)
+    head <- WorkflowManagedProcessExecution.executeGitC(core, GitOperation.Head, owner.workspace).flatMap(_.valueC)
+    result <- new ExecutionCall(core).observeWorktreeC(target, selection, head)
+    observed <- result.valueC
+    _ <- if (observed == GitManagedWorktreeObservation(selection, head)) Consequence.unit
+      else invalid("temporary worktree no longer has its original linked repository/branch identity")
+  } yield ()
+
+  private def _temporary_owner_mapping_c(core: ActionCall.Core, policy: Policy, edge: Edge,
+    owner: DependencyDevelopmentDelivery.TemporaryOwner): Consequence[Unit] = for {
+    plan <- executionPlanC(core)
+    member <- ManagedDevelopmentBoundedWork.selectC(Some(policy), edge.provider.repository, plan,
+      Some(owner.root -> owner.selection.branch)).flatMap(_.map(Consequence.success)
+        .getOrElse(invalid("temporary provider workspace is absent")))
+    source <- DependencyDevelopmentDelivery.temporaryMappingC(edge, member, owner.selection, plan)
+    _ <- if (source.remote == owner.remote && source.remoteBranch == owner.remoteBranch && source.endpoint == owner.endpoint)
+      Consequence.unit else invalid("temporary provider destination differs from its retained remote binding")
+  } yield ()
+
+  def temporaryPreparedC(core: ActionCall.Core, policy: Policy, route: DependencyDevelopmentDelivery.Route,
+    session: String, phase: String): Consequence[Unit] = route.temporary match {
+    case None => Consequence.unit
+    case Some(selection) => for {
+      roots <- rootsC(core)
+      raw <- new NativePort(core, policy, roots).loadC("temporary-worktree:" + session + ":" + route.edge.identity + ":ready")
+        .flatMap(_.map(Consequence.success).getOrElse(invalid("temporary worktree has no successful preparation")))
+      owner <- raw.as[DependencyDevelopmentDelivery.TemporaryOwner].fold(e => invalid(e.message), Consequence.success)
+      _ <- _temporary_creation_receipt_c(new NativePort(core, policy, roots), session, route.edge.identity)
+      _ <- if (DependencyDevelopmentDelivery.temporaryOwnerValid(owner) && owner.session == session && owner.phase == phase &&
+        owner.edge == route.edge.identity && owner.provider == route.edge.provider.identity && owner.repository == route.edge.provider.repository &&
+        owner.workspace == route.edge.provider.workspace && owner.root == route.sourceRoot && owner.selection == selection &&
+        route.temporaryOwner.forall(_ == owner)) Consequence.unit else invalid("temporary delivery crosses its original Phase/worktree")
+      _ <- _temporary_owner_mapping_c(core, policy, route.edge, owner)
+      _ <- _temporary_identity_c(core, owner)
+    } yield ()
+  }
+
+  private[smworkflow] final case class AcceptedDependencySource(owner: DependencyDevelopmentDelivery.TemporaryOwner,
+    capture: GoalPhaseDependencyValidation.ManagedCapture, head: String, tree: String)
+
+  final case class CompletedDependencyWork(step: String, kind: String, outcome: String,
+    reference: org.goldenport.cncf.workflow.ContextReference)
+
+  private[smworkflow] enum DependencyEvidence {
+    case Absent, Ambiguous
+    case Proven(source: AcceptedDependencySource)
+  }
+
+  private[smworkflow] def completedDependencyWorks(works: Vector[CompletedDependencyWork],
+    closedSteps: Set[String]): Vector[CompletedDependencyWork] =
+    works.filter(w => Set("ImplementStep", "RepairStep")(w.kind) &&
+      w.outcome == "completed" && closedSteps(w.step))
+
+  private[smworkflow] def finalDependencySource(evidence: Vector[DependencyEvidence]): Option[AcceptedDependencySource] =
+    evidence.foldLeft(Option.empty[AcceptedDependencySource]) {
+      case (prior, DependencyEvidence.Absent) => prior
+      case (_, DependencyEvidence.Ambiguous) => None
+      case (_, DependencyEvidence.Proven(source)) => Some(source)
+    }
+
+  private[smworkflow] def acceptedTemporaryMatch(fact: AcceptedDependencySource,
+    owner: DependencyDevelopmentDelivery.TemporaryOwner, capture: GoalPhaseDependencyValidation.ManagedCapture,
+    head: String, tree: String, clean: Boolean): Boolean =
+    clean && fact.owner == owner && fact.capture == capture && fact.head == head && fact.tree == tree
+
+  private def _accepted_work_key(session: String, edge: String, ref: org.goldenport.cncf.workflow.ContextReference): String = {
+    val bytes = (ref.identity + "\u0000" + ref.revision).getBytes(UTF_8)
+    val digest = MessageDigest.getInstance("SHA-256").digest(bytes).map(b => f"${b & 0xff}%02x").mkString
+    "temporary-worktree:" + session + ":" + edge + ":accepted-source:" + digest
+  }
+
+  /** Called only after native publication and consumer verification have been admitted. */
+  def retainAcceptedTemporarySourceC(core: ActionCall.Core, policy: Policy,
+    capture: GoalPhaseDependencyValidation.ManagedCapture, head: String, tree: String): Consequence[Unit] = for {
+    roots <- rootsC(core)
+    port = new NativePort(core, policy, roots)
+    prefix = "temporary-worktree:" + capture.session + ":" + capture.edge.identity
+    raw <- port.loadC(prefix + ":ready")
+    _ <- raw match {
+      case None => Consequence.unit
+      case Some(value) => for {
+        owner <- value.as[DependencyDevelopmentDelivery.TemporaryOwner].fold(e => invalid(e.message), Consequence.success)
+        _ <- _temporary_creation_receipt_c(port, capture.session, capture.edge.identity)
+        _ <- if (owner.session == capture.session && owner.edge == capture.edge.identity &&
+          owner.repository == capture.edge.provider.repository && owner.provider == capture.edge.provider.identity &&
+          owner.workspace == capture.edge.provider.workspace && GitObjectId.parseC(head).isSuccess &&
+          GitObjectId.parseC(tree).isSuccess) Consequence.unit
+          else invalid("accepted dependency source crosses the temporary owner")
+        fact = AcceptedDependencySource(owner, capture, head, tree).asJson
+        key = _accepted_work_key(capture.session, capture.edge.identity, capture.work)
+        prior <- port.loadC(key)
+        _ <- prior match {
+          case None => port.createC(key, fact)
+          case Some(existing) if existing == fact => Consequence.unit
+          case _ => port.loadC(key + ":ambiguous").flatMap {
+            case Some(_) => Consequence.unit
+            case None => port.createC(key + ":ambiguous", Json.obj("conflict" -> true.asJson))
+          }
+        }
+      } yield ()
+    }
+  } yield ()
+
+  /** Capture only the explicitly prepared dependency of this Phase. This fact
+    * belongs to local closure, and does not claim remote synchronization. */
+  def acceptedTemporarySourcesC(core: ActionCall.Core, policy: Option[Policy], session: String,
+    phase: String, plan: GoalPhaseOrderedProgression.Plan, completed: Vector[GoalPhaseOrderedProgression.ClosedStep],
+    works: Vector[CompletedDependencyWork]): Consequence[Vector[DependencyDevelopmentDelivery.AcceptedTemporarySource]] = policy match {
+    case None => Consequence.success(Vector.empty)
+    case Some(selected) => selected.dependencyWorkEdge match {
+      case None => Consequence.success(Vector.empty)
+      case Some(identity) => for {
+        roots <- rootsC(core)
+        port = new NativePort(core, selected, roots)
+        raw <- port.loadC("temporary-worktree:" + session + ":" + identity + ":ready")
+        result <- raw match {
+          case None => Consequence.success(Vector.empty[DependencyDevelopmentDelivery.AcceptedTemporarySource])
+          case Some(value) => for {
+            owner <- value.as[DependencyDevelopmentDelivery.TemporaryOwner].fold(e => invalid(e.message), Consequence.success)
+            _ <- _temporary_creation_receipt_c(port, session, identity)
+            edge <- selected.definition.edges.find(_.identity == identity).map(Consequence.success)
+              .getOrElse(invalid("temporary closure provider is no longer registered"))
+            root <- workspaceRootC(core, owner.workspace)
+            _ <- if (DependencyDevelopmentDelivery.temporaryOwnerValid(owner) && owner.session == session &&
+              owner.phase == phase && owner.edge == identity && owner.workspace == edge.provider.workspace &&
+              owner.provider == edge.provider.identity && owner.repository == edge.provider.repository && root == owner.root)
+              Consequence.unit else invalid("temporary closure crosses its original Phase/provider/root")
+            _ <- _temporary_owner_mapping_c(core, selected, edge, owner)
+            _ <- _temporary_identity_c(core, owner)
+            eligible = completedDependencyWorks(works, completed.map(_.step).toSet)
+            evidence <- eligible.foldLeft(Consequence.success(Vector.empty[DependencyEvidence])) { (previous, work) => for {
+              accumulated <- previous
+              key = _accepted_work_key(session, identity, work.reference)
+              ambiguous <- port.loadC(key + ":ambiguous")
+              fact <- port.loadC(key)
+              observed <- if (ambiguous.nonEmpty) Consequence.success(DependencyEvidence.Ambiguous)
+                else fact match {
+                  case None => Consequence.success(DependencyEvidence.Absent)
+                  case Some(value) => value.as[AcceptedDependencySource].fold(e => invalid(e.message), f =>
+                    Consequence.success(if (f.capture.step == work.step && f.capture.work == work.reference &&
+                      f.owner == owner && f.capture.session == session && f.capture.edge == edge &&
+                      f.capture.plan.identity == plan.identity) DependencyEvidence.Proven(f)
+                    else DependencyEvidence.Ambiguous))
+                }
+            } yield accumulated :+ observed }
+            accepted = finalDependencySource(evidence)
+            source <- RepositorySyncManagedGitObservation.observeInWorkspaceC(core, owner.workspace)
+            matched = accepted.filter(f => acceptedTemporaryMatch(f, owner, f.capture, source.head, source.tree,
+              source.branch == owner.selection.branch && source.dirty.isEmpty))
+          } yield matched.toVector.map(f => DependencyDevelopmentDelivery.AcceptedTemporarySource(owner, f.head, f.tree))
+        }
+      } yield result
+    }
+  }
+
+  private def _temporary_creation_receipt_c(port: NativePort, session: String, edge: String): Consequence[Unit] = for {
+    raw <- port.loadC("temporary-worktree:" + session + ":" + edge + ":create-result")
+      .flatMap(_.map(Consequence.success).getOrElse(invalid("temporary ownership lacks a creation receipt")))
+    receipt <- raw.as[DependencyDevelopmentDelivery.TemporaryAttempt].fold(e => invalid(e.message), Consequence.success)
+    _ <- if (receipt.status == DependencyDevelopmentDelivery.TemporaryStatus.Succeeded) Consequence.unit
+      else invalid("temporary ownership lacks an attributable successful creation")
+  } yield ()
+
+  private def _temporary_selection_c(selection: DependencyDevelopmentDelivery.TemporarySelection): Consequence[GitManagedWorktreeSelection] = for {
+    destination <- WorkspaceId.parseC(selection.destinationWorkspace)
+    relative <- WorkspaceRelativePath.parseC(selection.relativePath)
+    branch <- GitBranchName.parseC(selection.branch)
+  } yield GitManagedWorktreeSelection(destination, relative, branch)
+
+  private def _temporary_evidence[A](result: GitExecutionResult[A]): Json = Json.obj(
+    "operation" -> result.operation.kind.toString.asJson, "workspace" -> result.target.workspaceId.value.asJson,
+    "outcome" -> result.outcome.toString.asJson, "termination" -> result.processResult.termination.toString.asJson,
+    "stdout" -> result.processResult.stdout.toString.asJson, "stderr" -> result.processResult.stderr.toString.asJson)
+
+  private def _temporary_observation(result: GitExecutionResult[GitManagedWorktreeObservation], target: GitTarget,
+    selection: GitManagedWorktreeSelection, expected: GitObjectId): DependencyDevelopmentDelivery.TemporaryAttempt =
+    DependencyDevelopmentDelivery.TemporaryAttempt(if (result.target == target && result.outcome == GitExecutionOutcome.Succeeded &&
+      result.value.contains(GitManagedWorktreeObservation(selection, expected)) &&
+      (result.operation == GitOperation.CreateManagedWorktree(selection, expected) ||
+        result.operation == GitOperation.ObserveManagedWorktree(selection, expected))) DependencyDevelopmentDelivery.TemporaryStatus.Succeeded
+      else DependencyDevelopmentDelivery.TemporaryStatus.Unknown, _temporary_evidence(result))
 
   def runC(core: ActionCall.Core, policy: Policy, operation: String, input: Input): Consequence[Result] = for {
     roots <- rootsC(core)
@@ -846,6 +1097,13 @@ private[smworkflow] object ManagedDevelopmentRuntime {
     case _ => Execution("unknown", "SBT result crosses its exact target or operation".asJson)
   }
   private final class ExecutionCall(val core: ActionCall.Core) extends ProcedureActionCall {
+    def createWorktreeC(target: GitTarget, selection: GitManagedWorktreeSelection,
+      expected: GitObjectId): Consequence[GitManagedWorktreeAttempt] =
+      Consequence.success(GitManagedWorktreeAttempt.fromC(executeProgram(
+        ConsequenceT.liftF(Free.liftF(UnitOfWorkOp.GitExec(target, GitOperation.CreateManagedWorktree(selection, expected)))))))
+    def observeWorktreeC(target: GitTarget, selection: GitManagedWorktreeSelection,
+      expected: GitObjectId): Consequence[GitExecutionResult[GitManagedWorktreeObservation]] =
+      executeProgram(git_observe_managed_worktree(target, selection, expected))
     def runC(target: SbtTarget, operation: SbtOperation): Consequence[SbtExecutionAttempt] =
       executeProgram(ConsequenceT.liftF(Free.liftF(UnitOfWorkOp.SbtExecAttempt(target, operation))))
     def deleteC(target: FileTarget, path: WorkspaceFilePath): Consequence[FileDeleteResult] =

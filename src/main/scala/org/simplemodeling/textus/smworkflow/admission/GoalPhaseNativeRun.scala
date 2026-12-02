@@ -25,7 +25,8 @@ import RepositorySyncManagedGitObservation as G
   * controller digest or AI-supplied plan admission is introduced.
   * @since   Oct.  6, 2026
   *  version Oct. 29, 2026
-  * @version Nov. 30, 2026
+  *  version Nov. 30, 2026
+  * @version Dec.  2, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeRun {
@@ -183,12 +184,13 @@ private[smworkflow] object GoalPhaseNativeRun {
       Consequence.unit else invalid("ordered Phase requires its selected clean native root/branch")
     base = O.Snapshot(observed.head, observed.tree)
     metrics = GoalPhasePhaseMetrics.capture(core, GoalPhasePhaseMetrics.scope(d), base)
+    dependencyroute <- DependencyDevelopmentDelivery.startRouteC(plan, d.managedDevelopment, identity.value, core)
     payload = Payload(selected.participantIdentity, root, observed.branch, plan, base, admitted.documents,
       Some(d.selectedCompletionPolicy), d.developmentObservation.map(_ => core.executionContext.clock.instant().toString),
       Some(GoalPhaseRuntimeRepairControl.version), d.invocationOperatingProfile, Some(metrics), d.managedDevelopment.filter(p =>
         p.dependencyWorkEdge.exists(id => p.definition.edges.exists(e => e.identity == id && e.provider.repository == plan.repository)))
         .flatMap(DependencyDevelopmentDelivery.binding),
-      DependencyDevelopmentDelivery.startRoute(plan.repository, d.managedDevelopment, core),
+      dependencyroute,
       d.closureInstallation.filter(_ => d.plannedStepCommits).map(_.policy), d.optimizationProfile)
     // Ordinary native Git facts and explicit plan references, not source hashes.
     cause = CausationReference("ordered-goal-start:" + token(admitted.plan.identity) + ":" +
