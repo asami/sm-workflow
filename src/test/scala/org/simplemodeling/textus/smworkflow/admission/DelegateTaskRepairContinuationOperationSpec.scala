@@ -577,6 +577,113 @@ final class DelegateTaskRepairContinuationOperationSpec extends DelegateTaskRepa
           } yield () }
           read_value[V.GoalTaskRepairContinuationDescriptionResult](_take(_call_("resumeDelegateTaskRepair",
             List(Property("input", direction, None))))).outcome shouldBe "already-resumed"
+          When("the prior scoped repair completed and its revalidation recorded another formal TestOnly failure")
+          def _retain_test_failure_(): Unit = prepare { setup => for {
+            definition <- DelegateTaskRuntimeCatalog.loadC()
+            host = BoundedWorkRuntime.Host(_configuration_, _collection_("instances"), _collection_("continuations"),
+              "sm-workflow", root.resolve("repository").toString, "main", Vector("docs/phase.md"), Vector.empty, None, None, None, None, None)
+            context <- NativeWorkflowSessionInput.contextC(setup.executionContext, Some(session))
+            selected = setup.core.copy(executionContext = context)
+            store <- DelegateTaskNativeRun.storageC(host, definition, selected)
+            instances <- store.bindInstancesC()(using context)
+            current <- instances.loadC(InstanceIdentity(session))(using context)
+            now <- DelegateTaskNativeRun.loadPayloadC(store, session, current.get.revision.value, selected)
+            candidate <- S.candidateC(now.state.copy(stage = "Inspect"), target.business.state.candidate.get)
+            compiled <- S.observedC(_take(S.intentC(candidate)), target.business.state.receipts.head)
+            failed <- S.observedC(_take(S.intentC(compiled)), target.business.state.receipts.last)
+            saved <- DelegateTaskNativeRun.saveC(host, store, current.get, now.copy(state = failed), selected)
+          } yield () }
+          _retain_test_failure_()
+          val successor = read_value[V.GoalTaskRepairContinuationDescriptionResult](_take(_call_(
+            "describeDelegateTaskRepairContinuation", List(Property("input", V.GoalTaskRepairContinuationDescriptionInput(session), None)))))
+          val successorTarget = _take(R.targetC(successor.target))
+          Then("the old-format checkpoint is described with both receipts and a distinct one-repair choice")
+          successor.outcome shouldBe "decision-required"
+          successor.choices shouldBe Vector("ContinueOneTestOnlyRepair", "Defer")
+          successorTarget.source shouldBe Some(R.Source.SuccessorTestOnly)
+          successorTarget.business.state.automaticCount shouldBe 6
+          successorTarget.business.state.ordinaryCount shouldBe 6
+          successorTarget.business.state.generation shouldBe 7
+          successorTarget.business.state.repairControl.effectiveLimit shouldBe 5
+          successorTarget.business.state.receipts shouldBe target.business.state.receipts
+          successorTarget.business.delegateRepairContinuation.get.target shouldBe target.asJson
+          val reused = direction.copy(target = successor.target, choice = successor.choices.head)
+          _call_("resumeDelegateTaskRepair", List(Property("input", reused, None))).isSuccess shouldBe false
+          val successorReference = V.WorkflowArtifactReference("SPEC-human-successor", "1")
+          val successorDirection = reused.copy(reference = successorReference)
+          _call_("resumeDelegateTaskRepair", List(Property("input", successorDirection, None))).isSuccess shouldBe false
+          val successorBinding = _take(R.bindingC(successorTarget.componentInstance, successorTarget,
+            successorDirection.choice, successorDirection.rationale, successorDirection.participant,
+            ContextReference(successorReference.identity, successorReference.revision)))
+          R.selectBinding(successorBinding) shouldBe Right(successorBinding)
+          def _successor_file_(label: String, value: org.goldenport.record.RecordPresentable): String = {
+            val file = root.resolve(s"SPEC-successor-${label}.json")
+            Files.writeString(file, _encoded_(value))
+            file.toUri.toASCIIString
+          }
+          val successorEvidence = V.WorkflowExecutionEvidence(Vector(successorReference), Some("participant"), None, None)
+          val successorPreparation = V.WorkflowEvidencePreparationInput("DelegateTask", "repair-continuation",
+            _successor_file_("request", successor), _successor_file_("result", successorDirection),
+            _successor_file_("reference", successorReference), _successor_file_("execution", successorEvidence),
+            "normal-development-host", actor.clock.instant().minusSeconds(1).toString,
+            "entity:smworkflow.cli.host_evidence", Some("participant"))
+          val successorPrepared = _take(owner.executeOperationResponseInContext(Request.of(component = component.name,
+            service = "NativeWorkflowPreparationService", operation = "prepareEvidence", properties = List(
+              Property("input", successorPreparation, None), Property("preparationFormat", "legacy-full", None))), actor))
+          val preparedRecord = successorPrepared match {
+            case org.goldenport.protocol.operation.OperationResponse.RecordResponse(value) => value
+            case org.goldenport.protocol.operation.OperationResponse.Json(value) =>
+              _take(new org.goldenport.record.io.RecordDecoder().json(value.noSpaces))
+            case other => fail("Expected complete public preparation: " + other)
+          }
+          val successorRow = preparedRecord.getVector("datastore").get.head.asInstanceOf[Record]
+            .getVector("records").get.head.asInstanceOf[Record]
+          prepare(setup => setup.createC("host_evidence", successorRow.getString("id").get,
+            successorRow.removeKeys(Set("id"))))
+          def _resume_successor_() = read_value[V.GoalTaskRepairContinuationDescriptionResult](_take(_call_(
+            "resumeDelegateTaskRepair", List(Property("input", successorDirection, None)))))
+          When("separate Human evidence admits the successor and ordinary Advance issues its Repair")
+          _resume_successor_().outcome shouldBe "resumed-awaiting-advance"
+          _resume_successor_().outcome shouldBe "already-resumed"
+          val successorWork = read_control_value[V.DelegateTaskView](_take(_call_("advanceDelegateTask",
+            List(Property("sessionId", session, None)))))
+          successorWork.kind shouldBe "Request"
+          successorWork.retainedWork should not be issued.retainedWork
+          read_control_value[V.DelegateTaskView](_take(_call_("advanceDelegateTask",
+            List(Property("sessionId", session, None))))).retainedWork shouldBe successorWork.retainedWork
+          val successorReadback = read_value[V.WorkflowRetainedWorkReadResult](_take(owner.executeOperationResponseInContext(
+            Request.of(component = component.name, service = WorkflowRetainedWork.serviceName,
+              operation = WorkflowRetainedWork.readOperation,
+              properties = List(Property("input", successorWork.retainedWork.get, None))), actor)))
+          val issuedSuccessor = _take(V.DelegateTaskView.createC(successorReadback.response))
+          val successorResult = V.WorkflowArtifactReference("SPEC-successor-result", "1")
+          val submittedSuccessor = read_value[V.DelegateTaskView](_take(_call_("submitDelegateTaskWorkResult", List(
+            Property("sessionId", session, None), Property("issuedWorkContext", issuedSuccessor.issuedWorkContext.get, None),
+            Property("result", completed, None), Property("resultReference", successorResult, None),
+            Property("executionEvidence", execution.copy(references = Vector(successorResult)), None)))))
+          submittedSuccessor.kind shouldBe "Submitted"
+          _take(_call_("advanceDelegateTask", List(Property("sessionId", session, None))))
+          _retain_test_failure_()
+          Then("an accepted successor adds exactly one batch and no further direction")
+          _call_("describeDelegateTaskRepairContinuation", List(
+            Property("input", V.GoalTaskRepairContinuationDescriptionInput(session), None))).isSuccess shouldBe false
+          prepare { setup => for {
+            definition <- DelegateTaskRuntimeCatalog.loadC()
+            host = BoundedWorkRuntime.Host(_configuration_, _collection_("instances"), _collection_("continuations"),
+              "sm-workflow", root.resolve("repository").toString, "main", Vector("docs/phase.md"), Vector.empty, None, None, None, None, None)
+            context <- NativeWorkflowSessionInput.contextC(setup.executionContext, Some(session))
+            selected = setup.core.copy(executionContext = context)
+            store <- DelegateTaskNativeRun.storageC(host, definition, selected)
+            instances <- store.bindInstancesC()(using context)
+            current <- instances.loadC(InstanceIdentity(session))(using context)
+            now <- DelegateTaskNativeRun.loadPayloadC(store, session, current.get.revision.value, selected)
+            retainedStop <- DelegateTaskNativeRun.loadPayloadC(store, session, successorTarget.frontierRevision, selected)
+          } yield {
+            now.state.automaticCount shouldBe 7
+            now.state.ordinaryCount shouldBe 7
+            now.state.repairControl.effectiveLimit shouldBe 5
+            retainedStop shouldBe successorTarget.business
+          }}
         }
       }
     }

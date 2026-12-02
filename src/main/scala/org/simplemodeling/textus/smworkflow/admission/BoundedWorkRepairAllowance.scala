@@ -15,7 +15,7 @@ private[smworkflow] object BoundedWorkRepairAllowance {
   final class Allowance private[BoundedWorkRepairAllowance] (original: StandaloneFixExecution.Work) {
     def limitForC(work: StandaloneFixExecution.Work): Consequence[Int] =
       if (work == original && work.kind == "Repair")
-        Consequence.success(original.state.repairControl.effectiveLimit + 1)
+        Consequence.success(original.state.automaticCount + 1)
       else Consequence.stateConflict("Scoped repair allowance crosses its original Task work state")
   }
 
