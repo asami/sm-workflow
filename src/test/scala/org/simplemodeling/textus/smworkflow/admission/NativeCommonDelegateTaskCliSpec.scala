@@ -1397,7 +1397,9 @@ final class NativeDelegateTaskRecordedIncompleteRepairCliSpec extends NativeDele
   }
 }
 
-/** Focused installed continuation only; no unrelated common-delegation scenarios. */
+/** Installed issuance from an exhausted repair stop.
+  * @version Dec.  3, 2026
+  */
 @DoNotDiscover
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
@@ -1410,7 +1412,11 @@ final class NativeDelegateTaskRepairContinuationCliSpec extends AnyWordSpec with
       val component = Path.of(sys.props.get("smworkflow.spec.componentFile")
         .orElse(sys.env.get("SM_WORKFLOW_SPEC_COMPONENT_FILE"))
         .getOrElse(fail("Select SM_WORKFLOW_SPEC_COMPONENT_FILE")))
-      new DelegateTaskRepairContinuationOperationSpec().qualify(Some(executable -> component))
+      val aiRuntime = Path.of(sys.props.get("smworkflow.spec.aiRuntimeComponentFile")
+        .orElse(sys.env.get("SM_WORKFLOW_SPEC_AI_RUNTIME_COMPONENT_FILE"))
+        .getOrElse(fail("Select SM_WORKFLOW_SPEC_AI_RUNTIME_COMPONENT_FILE")))
+      new DelegateTaskRepairContinuationOperationSpec().qualify(Some(executable -> component),
+        exhausted = true, aiRuntime = Some(aiRuntime))
     }
   }
 }

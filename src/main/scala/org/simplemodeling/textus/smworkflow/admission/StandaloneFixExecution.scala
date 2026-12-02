@@ -14,7 +14,8 @@ import GoalPhaseRuntimeRepairControl as R
   * It is neither a Phase Plan nor a second mechanical command runner.
   * @since   Oct. 26, 2026
   *  version Oct. 27, 2026
-  * @version Nov. 29, 2026
+  *  version Nov. 29, 2026
+  * @version Dec.  2, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object StandaloneFixExecution {
@@ -260,6 +261,8 @@ private[smworkflow] object StandaloneFixExecution {
       pendingCheck = Some(state.selected(state.receipts.size).identity),
       message = "Selected SBT intent retained; missing result must not be replayed"))
 
+  val exhaustedRepairMessage = "The existing automatic repair limit is exhausted"
+
   def observedC(state: State, receipt: Receipt): Consequence[State] = for {
     _ <- if (state != null && state.stage == "ValidationIntent" && receipt != null && receipt.sbt != null && state.pendingCheck.contains(receipt.identity) &&
       state.selected.lift(state.receipts.size).exists(_.identity == receipt.identity) && receipt.sbt.exists(f => f != null && f.valid) &&
@@ -282,7 +285,7 @@ private[smworkflow] object StandaloneFixExecution {
       val control = state.repairControl.observe(state.input.requestIdentity,
         state.input.requestIdentity + ":generation:" + state.generation + ":" + check.identity, finding)
       val reason = control.stop.orElse(Option.when(state.automaticCount >= control.effectiveLimit)(
-        "The existing automatic repair limit is exhausted"))
+        exhaustedRepairMessage))
       Consequence.success(state.copy(stage = if (reason.nonEmpty || state.input.kind == "validation") "Human" else "Repair", receipts = all,
         pendingCheck = None, findings = finding, repairControl = control,
         message = reason.getOrElse(if (state.input.kind == "validation")
@@ -372,7 +375,7 @@ private[smworkflow] object StandaloneFixExecution {
   /** Called only by the native completion owner after actual independent
     * provenance admission for Review. There is no caller repair loop/counter. */
   def completedC(work: Work, result: Result, reference: ContextReference,
-    scopedAllowance: Option[GoalTaskRepairContinuation.ScopedRepairAllowance] = None): Consequence[State] = for {
+    scopedAllowance: Option[BoundedWorkRepairAllowance.Allowance] = None): Consequence[State] = for {
     _ <- admitResultC(work, result)
     _ <- if (reference != null && text(reference.identity) && text(reference.revision)) Consequence.unit
       else invalid("semantic completion lacks its actual result reference")

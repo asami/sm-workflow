@@ -89,7 +89,8 @@ private[smworkflow] object BoundedWorkRuntime {
   * No Phase Start, Plan, Step acceptance, commit or private command driver.
   * @since   Oct. 26, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 30, 2026
+  *  version Nov. 30, 2026
+  * @version Dec.  2, 2026
   */
 private[smworkflow] object StandaloneFixNativeRun extends BoundedWorkNativeRun(false) {
   type Host = BoundedWorkRuntime.Host
@@ -553,10 +554,11 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
             done <- completions.loadRetainedC(ContinuationIdentity(parts(1)))(using core.executionContext)
               .flatMap(_.map(x => Consequence.success(x.completion.result)).getOrElse(invalid("Actual completion is missing")))
             work = S.Work(id, revision.toString, payload.state.stage, payload.state)
-            allowance <- if (task && !delegation && work.kind == "Repair" &&
-              payload.state.automaticCount == GoalPhaseRuntimeRepairControl.ceiling &&
+            scopedRepair = work.kind == "Repair" && (if (delegation)
+              DelegateTaskRepairContinuation.hasScopedDirection(payload) else task &&
               GoalTaskRepairContinuation.hasScopedDirection(payload))
-              GoalTaskRepairContinuation.completionAllowanceC(storage, current, core, work)
+            allowance <- if (scopedRepair)
+              BoundedWorkRepairAllowance.completionC(this, storage, current, core, work)
               else Consequence.success(None)
             next <- S.completedC(work, done.result.value, done.resultReference, allowance)
             references <- recordSemanticEvidenceC(h, core, id, current.revision.value,
@@ -1140,11 +1142,11 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
         WorkflowFixCheckPolicy.globalEnabledC(core).flatMap {
           case false => Consequence.success(view(record, s, "Wait",
             "The actual FixCheck failure remains recorded. The workflow setting disabled new FixCheck repair."))
-          case true => _implementation_source_c(h, store, record, payload, core)
+          case true => _repair_source_c(h, store, record, payload, core)
             .flatMap(source => _route_included_ai_c(h, store, source._1, source._2, core))
         }
       case "Repair" => for {
-        source <- _implementation_source_c(h, store, record, payload, core)
+        source <- _repair_source_c(h, store, record, payload, core)
         response <- _route_included_ai_c(h, store, source._1, source._2, core)
       } yield response
       case "Implement" => for {
@@ -1278,6 +1280,14 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
   /** Unissued semantic work and fresh candidate capture consume current source.
     * Earlier bases and results remain diagnostic history, not restart gates.
     */
+  private def _repair_source_c(h: Host, storage: WorkflowComponentStorage, from: InstanceRecord,
+    payload: Payload, core: ActionCall.Core): Consequence[(InstanceRecord, Payload)] =
+    if (delegation && DelegateTaskRepairContinuation.hasScopedDirection(payload)) for {
+      _ <- BoundedWorkRepairAllowance.delegateSourceC(storage, from, payload, core)
+      _ <- freshC(payload, core)
+    } yield (from, payload)
+    else _implementation_source_c(h, storage, from, payload, core)
+
   private def _implementation_source_c(h: Host, storage: WorkflowComponentStorage, from: InstanceRecord,
     payload: Payload, core: ActionCall.Core): Consequence[(InstanceRecord, Payload)] = for {
     root <- G.rootC(core)

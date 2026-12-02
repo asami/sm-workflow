@@ -20,13 +20,12 @@ import GoalTaskNativeRun as N
   * checkpoint transaction owns persistence; ordinary Advance owns all work.
   * @since   Nov.  5, 2026
   *  version Nov. 30, 2026
-  * @version Dec.  1, 2026
+  * @version Dec.  2, 2026
   */
 private[smworkflow] object GoalTaskRepairContinuation {
   val purpose = "goal-task-repair-continuation"
   val resumeOperation = "resumeGoalTaskRepair"
   val choices = Vector("ContinueRepair", "Defer")
-  private val exhaustedMessage = "The existing automatic repair limit is exhausted"
   final case class Target(componentInstance: String, sessionId: String, participant: String,
     frontierRevision: Long, frontier: Json, business: Payload)
   // The opaque original target avoids recursive Payload encoders and preserves
@@ -82,7 +81,7 @@ private[smworkflow] object GoalTaskRepairContinuation {
 
   private def _scoped_stop(payload: Payload): Boolean = _failed(payload) && {
     val state = payload.state
-    state.message == exhaustedMessage && state.repairControl.stop.isEmpty &&
+    state.message == StandaloneFixExecution.exhaustedRepairMessage && state.repairControl.stop.isEmpty &&
       state.candidate.exists(StandaloneFixExecution.validCandidate) &&
       state.input.repairLimit == GoalPhaseRuntimeRepairControl.ceiling &&
       state.repairControl.effectiveLimit == GoalPhaseRuntimeRepairControl.ceiling &&
@@ -199,80 +198,17 @@ private[smworkflow] object GoalTaskRepairContinuation {
       .getOrElse(N.invalid("Task continuation has no canonical source checkpoint"))
   }
 
-  /** Not serializable or caller-constructible. Only the retained continuation
-    * owner can mint this capability, and only for one exact original Work.
-    */
-  final class ScopedRepairAllowance private[GoalTaskRepairContinuation] (
-    private val original: StandaloneFixExecution.Work) {
-    def limitForC(work: StandaloneFixExecution.Work): Consequence[Int] =
-      if (work == original && work.kind == "Repair")
-        Consequence.success(GoalPhaseRuntimeRepairControl.ceiling + 1)
-      else N.invalid("Scoped repair allowance crosses its original Task work state")
-  }
+  private[admission] def scopedBasis(payload: Payload, owner: String, session: String, revision: Long)
+      : Either[String, Option[BoundedWorkRepairAllowance.Basis]] =
+    _retained(payload, owner, session, revision).map(_.headOption.collect {
+      case (direction, target) if direction.choice == choices.head && eligibleScoped(target.business) =>
+        BoundedWorkRepairAllowance.Basis(target.frontierRevision, target.business,
+          target.business.copy(state = target.business.state.copy(stage = "Repair"), repairContinuation = Some(direction)))
+    })
 
-  /** Called only during native collection of an actually submitted completion.
-    * Read canonical checkpoints again; neither a worker result nor a caller's
-    * supplied business/Direction can mint this capability.
-    */
   def completionAllowanceC(storage: WorkflowComponentStorage, current: InstanceRecord,
-    core: ActionCall.Core, work: StandaloneFixExecution.Work): Consequence[Option[ScopedRepairAllowance]] = for {
-    revision <- work.sourceRevision.toLongOption.map(Consequence.success)
-      .getOrElse(N.invalid("Scoped repair completion has no canonical source revision"))
-    instances <- storage.bindInstancesC()(using core.executionContext)
-    canonical <- instances.loadC(current.identity)(using core.executionContext).flatMap(
-      _.map(Consequence.success).getOrElse(N.invalid("Scoped repair completion has no current canonical native frontier")))
-    // DefinitionBinding is an admitted runtime object, not a value. Rebinding
-    // the same persisted definition creates another object, so compare every
-    // validated persisted frontier/history field through the native wire owner.
-    expected <- WorkflowInstanceRecordJsonV1.encodeC(current)
-    observed <- WorkflowInstanceRecordJsonV1.encodeC(canonical)
-    _ <- if (observed == expected) Consequence.unit
-      else N.invalid("Scoped repair completion differs from its current canonical native frontier")
-    _ <- WorkflowForceClosure.requireOpenC(current)
-    _ <- if (current.identity.value == work.session && current.lifecycle == Lifecycle.Active &&
-      current.suspension.isEmpty && current.revision.value == revision + 2L &&
-      current.causation.value.startsWith("standalone-completed:" + revision + ":")) Consequence.unit
-      else N.invalid("Scoped repair allowance requires the exact native submitted completion")
-    payload <- N.loadPayloadC(storage, work.session, revision, core)
-    retained <- _retained(payload, _owner(core), work.session, revision).fold(N.invalid(_), Consequence.success)
-    allowance <- retained.headOption match {
-      case Some((direction, target)) if direction.choice == choices.head && _scoped_stop(target.business) && work.kind == "Repair" &&
-        payload.state.automaticCount == GoalPhaseRuntimeRepairControl.ceiling =>
-        val expectedPayload = target.business.copy(state = target.business.state.copy(stage = "Repair"),
-          repairContinuation = Some(direction))
-        // A preflight no-send is checkpointed before the same Repair is issued.
-        // Permit only that exact bound, effect-free decoration, retaining every
-        // other field and the original canonical continuation checkpoint.
-        val noSend = payload.includedAi.exists { attempt =>
-          val boundary = attempt.boundary
-          val state = expectedPayload.state
-          val size = attempt.limitBytes.map(limit => ", limit=" + limit + " bytes" +
-            attempt.observedBytes.fold("")(observed => ", observed lower bound=" + observed + " bytes")).getOrElse("")
-          val message = "Repair Provider not dispatched; Codex selected (" + attempt.reason.code + size + ")"
-          attempt.status == BoundedWorkIncludedAi.Status.NoSend &&
-            attempt.reason != BoundedWorkIncludedAi.Reason.ProviderSelected &&
-            attempt.origin.isEmpty && attempt.evidence.isEmpty && attempt.reply.isEmpty && attempt.resultRevision == 0L &&
-            boundary.session == work.session && boundary.scope == state.input && boundary.stage == "Repair" &&
-            boundary.participant == state.participant && boundary.root == expectedPayload.root &&
-            boundary.branch == expectedPayload.branch && boundary.head == expectedPayload.baseHead &&
-            boundary.tree == state.candidate.map(_.tree) && boundary.generation == state.generation &&
-            boundary.sourceRevision == target.frontierRevision + 1L &&
-            boundary.semanticReference == state.semanticReference && boundary.reviewReference == state.reviewReference &&
-            boundary.checks == state.receipts.map(_.identity) && revision == boundary.sourceRevision + 1L &&
-            payload.state.message == message &&
-            payload.copy(state = payload.state.copy(message = state.message), includedAi = expectedPayload.includedAi) == expectedPayload
-        }
-        for {
-        _ <- if (work.state == payload.state && eligibleScoped(target.business) &&
-          ((revision == target.frontierRevision + 1L && payload == expectedPayload) || noSend)) Consequence.unit
-          else N.invalid("Scoped repair completion crosses its admitted original source, candidate or generation")
-        original <- N.loadPayloadC(storage, work.session, target.frontierRevision, core)
-        _ <- if (original == target.business) Consequence.unit
-          else N.invalid("Scoped repair target differs from its canonical original checkpoint")
-      } yield Option(new ScopedRepairAllowance(work))
-      case _ => Consequence.success(Option.empty[ScopedRepairAllowance])
-    }
-  } yield allowance
+    core: ActionCall.Core, work: StandaloneFixExecution.Work): Consequence[Option[BoundedWorkRepairAllowance.Allowance]] =
+    BoundedWorkRepairAllowance.completionC(N, storage, current, core, work)
 
   def operations(host: Host, definition: DefinitionBinding, evidence: EvidencePort): Vector[spec.OperationDefinition] =
     Vector(new Operation(false, host, definition, evidence), new Operation(true, host, definition, evidence))
