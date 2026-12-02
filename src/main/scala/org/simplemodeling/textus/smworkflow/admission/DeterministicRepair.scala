@@ -17,7 +17,8 @@ import scala.util.Try
 
 /** Producer-neutral, revision-bound proposals. Admission does not apply edits.
   * @since   Nov. 22, 2026
-  * @version Nov. 27, 2026
+  *  version Nov. 27, 2026
+  * @version Dec.  3, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object DeterministicRepair {
@@ -285,38 +286,43 @@ private[smworkflow] object DeterministicRepair {
 
   // One read-only Git and workspace proof shared by deterministic and ordinary repair.
   private[admission] def sourceC(declaration: GoalPhaseNativeRun.Declaration, core: ActionCall.Core,
-    root: Path, path: String, snapshot: GoalPhaseOrderedProgression.Snapshot): Consequence[Option[(String, String)]] = {
-      val git = WorkflowManagedProcessExecution
-      val workspace = RepositorySyncDirectoryList.workspace(core, "sm-workflow-repository")
-      val observed = for {
-        expectedHead <- GitObjectId.parseC(snapshot.head)
-        expectedTree <- GitObjectId.parseC(snapshot.tree)
-        selectedPath <- GitPath.parseC(path)
-        gitroot <- git.executeGitC(core, GitOperation.Root).flatMap(_.valueC)
-        branch <- git.executeGitC(core, GitOperation.Branch).flatMap(_.valueC)
-        head <- git.executeGitC(core, GitOperation.Head).flatMap(_.valueC)
-        tree <- git.executeGitC(core, GitOperation.IndexTree).flatMap(_.valueC)
-        _ <- if (gitroot == root.toString && declaration.target.root.normalize == root &&
-            branch == declaration.target.localBranch && head == expectedHead && tree == expectedTree) Consequence.unit
-          else GoalPhaseNativeRun.invalid("deterministic compiler candidate is no longer current")
-        parent <- git.executeGitC(core, GitOperation.CommitMetadata(head)).flatMap(_.valueC)
-        changes <- git.executeGitC(core, GitOperation.TreeChanges(parent.tree, tree)).flatMap(_.valueC)
-        selected <- changes.filter(row => (row.path: GitPath) == selectedPath &&
-          (row.newMode: String) == "100644").flatMap(_.newBlob) match {
-          case Vector(blob) => Consequence.success(blob)
-          case _ => GoalPhaseNativeRun.invalid("deterministic compiler source is not one staged regular file")
-        }
-        _ <- GoalPhaseNativeCandidate.primaryRepairPreflightC(core, declaration.candidatePaths, Vector(path))
-        blob <- git.executeGitC(core, GitOperation.BlobContent(selected)).flatMap(_.valueC)
-        base <- blob.text.filter(text => (text.getBytes(UTF_8).toVector: Vector[Byte]) == (blob.bytes: Vector[Byte]))
-          .map(Consequence.success).getOrElse(GoalPhaseNativeRun.invalid("deterministic compiler source is not UTF-8"))
-        target <- WorkspaceId.parseC(workspace)
-        file <- WorkspaceFilePath.parseC(path)
-        worktree <- WorkflowFileExecution.readTextC(core, FileTarget(target), file)
-        _ <- if (worktree.text.contains(base)) Consequence.unit
-          else GoalPhaseNativeRun.invalid("deterministic compiler source differs in the working tree")
-      } yield (base, workspace)
-      Consequence.success(observed.toOption)
+    root: Path, path: String, snapshot: GoalPhaseOrderedProgression.Snapshot): Consequence[Option[(String, String)]] =
+    Consequence.success(_compiler_source(declaration, core, root, path, snapshot).toOption)
+
+  private def _compiler_source(declaration: GoalPhaseNativeRun.Declaration, core: ActionCall.Core,
+    root: Path, path: String, snapshot: GoalPhaseOrderedProgression.Snapshot): Either[String, (String, String)] = {
+    val git = WorkflowManagedProcessExecution
+    val workspace = RepositorySyncDirectoryList.workspace(core, "sm-workflow-repository")
+    for {
+      expectedHead <- GitObjectId.parseC(snapshot.head).toOption.toRight("candidate-head-invalid")
+      expectedTree <- GitObjectId.parseC(snapshot.tree).toOption.toRight("candidate-tree-invalid")
+      selectedPath <- GitPath.parseC(path).toOption.toRight("compiler-location-path-invalid")
+      gitroot <- git.executeGitC(core, GitOperation.Root).flatMap(_.valueC).toOption.toRight("candidate-root-observation-unavailable")
+      _ <- Either.cond(gitroot == root.toString && declaration.target.root.normalize == root, (), "candidate-root-changed")
+      branch <- git.executeGitC(core, GitOperation.Branch).flatMap(_.valueC).toOption.toRight("candidate-branch-observation-unavailable")
+      _ <- Either.cond(branch == declaration.target.localBranch, (), "candidate-branch-changed")
+      head <- git.executeGitC(core, GitOperation.Head).flatMap(_.valueC).toOption.toRight("candidate-head-observation-unavailable")
+      _ <- Either.cond(head == expectedHead, (), "candidate-head-changed")
+      tree <- git.executeGitC(core, GitOperation.IndexTree).flatMap(_.valueC).toOption.toRight("candidate-index-observation-unavailable")
+      _ <- Either.cond(tree == expectedTree, (), "candidate-index-changed")
+      parent <- git.executeGitC(core, GitOperation.CommitMetadata(head)).flatMap(_.valueC).toOption.toRight("candidate-parent-tree-unavailable")
+      changes <- git.executeGitC(core, GitOperation.TreeChanges(parent.tree, tree)).flatMap(_.valueC)
+        .toOption.toRight("candidate-staged-difference-unavailable")
+      selected <- changes.filter(row => (row.path: GitPath) == selectedPath &&
+        (row.newMode: String) == "100644").flatMap(_.newBlob) match {
+        case Vector(blob) => Right(blob)
+        case _ => Left("compiler-source-not-staged-regular-file")
+      }
+      _ <- GoalPhaseNativeCandidate.primaryRepairPreflightC(core, declaration.candidatePaths, Vector(path))
+        .toOption.toRight("compiler-source-preflight-rejected")
+      blob <- git.executeGitC(core, GitOperation.BlobContent(selected)).flatMap(_.valueC).toOption.toRight("compiler-source-blob-unavailable")
+      base <- blob.text.filter(text => (text.getBytes(UTF_8).toVector: Vector[Byte]) == (blob.bytes: Vector[Byte]))
+        .toRight("compiler-source-not-utf8")
+      target <- WorkspaceId.parseC(workspace).toOption.toRight("compiler-workspace-invalid")
+      file <- WorkspaceFilePath.parseC(path).toOption.toRight("compiler-location-path-invalid")
+      worktree <- WorkflowFileExecution.readTextC(core, FileTarget(target), file).toOption.toRight("compiler-worktree-read-unavailable")
+      _ <- Either.cond(worktree.text.contains(base), (), "compiler-worktree-source-changed")
+    } yield (base, workspace)
   }
 
   /** Candidate-bound, read-only input for an ordinary compiler repair. */
@@ -324,54 +330,117 @@ private[smworkflow] object DeterministicRepair {
     validationReference: String, path: String, workspace: String, document: Document, diagnostic: Diagnostic)
   final case class CompilerLocator(checkIdentity: String, path: String, line: Int, column: Int, message: String)
 
-  def compilerLocator(input: GoalPhaseNativeValidation.Payload): Option[CompilerLocator] = Option(input).flatMap { payload =>
-    if (!payload.outcome.contains("repair-required") ||
-        payload.dependency.nonEmpty || payload.dependencySource.nonEmpty || payload.sourceConsumption.nonEmpty ||
-        payload.dependencyExecutions.nonEmpty || !GoalPhaseNativeValidation.repairable(payload) || payload.receipts.size > payload.selected.size ||
-        !payload.receipts.zip(payload.selected).forall((receipt, check) => receipt.identity == check.identity)) None
-    else {
-      val failures = payload.receipts.zip(payload.selected).filterNot((receipt, check) =>
-        RepositorySyncNativeMergeValidation.productSuccessful(receipt, check.kind))
-      failures match {
-        case Vector((receipt, check)) if Set(WorkflowSbtValidation.Kind.Compile, WorkflowSbtValidation.Kind.TestCompile)(check.kind) &&
-            !check.carLint && receipt.group.isEmpty && RepositorySyncNativeMergeValidation.storedProductOutputValid(receipt) &&
-            receipt.processObservation.exists(p => !p.stdout.truncated && !p.stderr.truncated &&
-              WorkflowSbtCapture.text(p.stdout).textStatus == "complete" && WorkflowSbtCapture.text(p.stderr).textStatus == "complete") =>
-          val diagnosis = IncrementalSbtFailureDiagnosis.extract(receipt, check.kind, payload.sourceRevision, payload.candidate)
-          val errors = diagnosis.groups.filter(_.kind == "compiler-error")
-          if (diagnosis.omittedGroups != 0 || diagnosis.groups.exists(g => g.omittedOccurrences != 0) ||
-              diagnosis.groups.exists(g => g.kind.startsWith("test-") || g.kind == "suite-abort") ||
-              diagnosis.testExecution.status == "executed-tests-observed" ||
-              diagnosis.testExecution.testsRun.exists(_ > 0) || diagnosis.testExecution.completedSuites.exists(_ > 0) ||
-              errors.size != 1) None
-          else for {
-            error <- errors.headOption.filter(e => e.occurrenceCount == 1 && e.occurrences.size == 1)
-            occurrence <- error.occurrences.headOption.filter(_.omittedCharacters == 0)
-            location <- occurrence.location
-            column <- location.column.filter(_ > 0)
-            diagnostic = occurrence.context.split("\\n", -1).toVector
-              .drop(occurrence.firstLine - occurrence.contextFirstLine).filter(_.startsWith("[error]"))
-              .mkString("\n")
-            if location.line > 0 && location.file.endsWith(".scala") && diagnostic.nonEmpty
-          } yield CompilerLocator(check.identity, location.file, location.line, column, diagnostic)
-        case _ => None
-      }
+  def compilerLocator(input: GoalPhaseNativeValidation.Payload): Option[CompilerLocator] =
+    _compiler_occurrences(input).toOption.collect {
+      case (WorkflowSbtValidation.Kind.Compile | WorkflowSbtValidation.Kind.TestCompile, Vector(finding)) => finding
     }
-  }
+
+  def compilerLocators(input: GoalPhaseNativeValidation.Payload): Vector[CompilerLocator] =
+    compilerEligibility(input).getOrElse(Vector.empty)
+
+  def compilerEligibility(input: GoalPhaseNativeValidation.Payload): Either[String, Vector[CompilerLocator]] =
+    _compiler_occurrences(input).map(_._2.distinct)
+
+  private val _compiler_check_kinds: Set[WorkflowSbtValidation.Kind] = Set(WorkflowSbtValidation.Kind.Compile,
+    WorkflowSbtValidation.Kind.TestCompile, WorkflowSbtValidation.Kind.Test, WorkflowSbtValidation.Kind.TestOnly)
+
+  // Do not use diagnostic text or source paths as externally retained reason codes.
+  private def _compiler_occurrences(input: GoalPhaseNativeValidation.Payload):
+    Either[String, (WorkflowSbtValidation.Kind, Vector[CompilerLocator])] = for {
+    payload <- Option(input).toRight("validation-missing")
+    _ <- Either.cond(Option(payload.outcome).exists(_.contains("repair-required")), (),
+      "validation-outcome-not-repair-required")
+    _ <- Either.cond(Option(payload.dependency).exists(_.isEmpty) && Option(payload.dependencySource).exists(_.isEmpty) &&
+      Option(payload.sourceConsumption).exists(_.isEmpty) && Option(payload.dependencyExecutions).exists(_.isEmpty),
+      (), "dependency-validation")
+    _ <- Either.cond(payload.receipts != null && payload.selected != null &&
+      payload.receipts.size <= payload.selected.size && payload.receipts.zip(payload.selected).forall((receipt, check) =>
+        receipt != null && check != null && receipt.identity == check.identity), (), "selected-receipt-mismatch")
+    paired = payload.receipts.zip(payload.selected)
+    last <- paired.lastOption.toRight("multiple-or-no-failed-checks")
+    (receipt, check) = last
+    _ <- Either.cond(!check.carLint, (), "car-lint-validation")
+    _ <- Either.cond(_compiler_check_kinds(check.kind), (), "unsupported-check-kind")
+    _ <- Either.cond(Option(receipt.group).exists(_.isEmpty), (), "unattributed-build-group")
+    process <- Option(receipt.processObservation).flatten.toRight("process-capture-missing")
+    _ <- Either.cond(Option(process.stdout).nonEmpty && Option(process.stderr).nonEmpty, (), "process-capture-missing")
+    _ <- Either.cond(!process.stdout.truncated && !process.stderr.truncated, (), "process-capture-truncated")
+    _ <- Either.cond(WorkflowSbtCapture.text(process.stdout).textStatus == "complete" &&
+      WorkflowSbtCapture.text(process.stderr).textStatus == "complete" &&
+      RepositorySyncNativeMergeValidation.storedProductOutputValid(receipt), (), "process-capture-incomplete-or-invalid")
+    _ <- Either.cond(GoalPhaseNativeValidation.repairable(payload), (), "validation-not-repairable")
+    _ <- Either.cond(paired.count((observed, selected) =>
+      !RepositorySyncNativeMergeValidation.productSuccessful(observed, selected.kind)) == 1, (), "multiple-or-no-failed-checks")
+    diagnosis = IncrementalSbtFailureDiagnosis.extract(receipt, check.kind, payload.sourceRevision, payload.candidate)
+    errors = diagnosis.groups.filter(_.kind == "compiler-error")
+    tests = diagnosis.testExecution
+    _ <- Either.cond(!diagnosis.groups.exists(g => g.kind.startsWith("test-") || g.kind == "suite-abort") &&
+      tests.status != "executed-tests-observed" && !tests.testsRun.exists(_ > 0) && !tests.completedSuites.exists(_ > 0),
+      (), "executed-test-failure")
+    _ <- Either.cond(diagnosis.omittedGroups == 0 &&
+      diagnosis.groups.forall(g => g.omittedOccurrences == 0 && g.occurrenceCount == g.occurrences.size) &&
+      errors.forall(_.occurrences.forall(_.omittedCharacters == 0)), (), "diagnostic-inventory-incomplete")
+    testcheck = check.kind == WorkflowSbtValidation.Kind.Test || check.kind == WorkflowSbtValidation.Kind.TestOnly
+    _ <- Either.cond(!testcheck || (tests.status == "not-executed-because-compilation-failed" &&
+      tests.compilationBlocked.nonEmpty && diagnosis.groups.forall(g => g.kind == "compiler-error" || g.kind == "compilation-failure")),
+      (), "test-compilation-block-not-proven")
+    _ <- Either.cond(errors.nonEmpty, (), "no-scala-compiler-diagnostic")
+    occurrences = errors.flatMap(_.occurrences).sortBy(o => (if (o.stream == "stdout") 0 else 1, o.firstLine))
+    locators = occurrences.flatMap(_compiler_occurrence(check.identity, _))
+    _ <- Either.cond(locators.nonEmpty && locators.size == occurrences.size, (), "non-concrete-compiler-location")
+  } yield check.kind -> locators
+
+  private def _compiler_occurrence(identity: String,
+    occurrence: IncrementalSbtFailureDiagnosis.Occurrence): Option[CompilerLocator] = for {
+    location <- occurrence.location
+    if location.line > 0 &&
+      location.file.endsWith(".scala") && !location.file.exists(_.isControl) &&
+      Try(Path.of(location.file)).isSuccess
+    column <- location.column.filter(_ > 0)
+    lines = occurrence.context.split("\\n", -1).toVector
+      .drop(occurrence.firstLine - occurrence.contextFirstLine)
+    if lines.headOption.exists(_.startsWith("[error]"))
+    diagnostic = lines.filter(_.startsWith("[error]")).mkString("\n")
+  } yield CompilerLocator(identity, location.file, location.line, column, diagnostic)
+
+  private def _compiler_path_in(root: Path, finding: CompilerLocator, owned: Set[String]): Either[String, String] = for {
+    _ <- Either.cond(root.isAbsolute, (), "candidate-root-invalid")
+    reported <- Try(Path.of(finding.path)).toOption.toRight("compiler-location-path-invalid")
+    _ <- Either.cond(reported.isAbsolute && reported.normalize == reported, (), "compiler-location-path-invalid")
+    _ <- Either.cond(reported.startsWith(root), (), "compiler-location-outside-candidate-root")
+    path = root.relativize(reported).toString
+    _ <- Either.cond(GoalPhasePurposeRepair.path(path) && path.endsWith(".scala") &&
+      (path.startsWith("src/main/scala/") || path.startsWith("src/test/scala/")) &&
+      !path.split('/').exists(Set("generated", "generated-sources", "src_managed", "source_managed", "target")),
+      (), "compiler-source-not-handwritten")
+    _ <- Either.cond(owned.contains(path), (), "compiler-source-not-owned")
+  } yield path
 
   def compilerMaterialC(session: GoalPhaseNativeRun.Session, declaration: GoalPhaseNativeRun.Declaration,
     core: ActionCall.Core, source: InstanceRecord, candidate: GoalPhaseNativeCandidate.Saved,
-    validation: GoalPhaseNativeValidation.Saved, owned: Set[String]): Consequence[Option[CompilerMaterial]] = {
+    validation: GoalPhaseNativeValidation.Saved, owned: Set[String]): Consequence[Option[CompilerMaterial]] =
+    compilerLocator(validation.payload) match {
+      case Some(finding) => compilerMaterialC(session, declaration, core, source, candidate, validation, owned, finding)
+      case None => Consequence.success(None)
+    }
+
+  def compilerMaterialC(session: GoalPhaseNativeRun.Session, declaration: GoalPhaseNativeRun.Declaration,
+    core: ActionCall.Core, source: InstanceRecord, candidate: GoalPhaseNativeCandidate.Saved,
+    validation: GoalPhaseNativeValidation.Saved, owned: Set[String],
+    finding: CompilerLocator): Consequence[Option[CompilerMaterial]] =
+    compilerMaterialEligibilityC(session, declaration, core, source, candidate, validation, owned, finding).map(_.toOption)
+
+  def compilerMaterialEligibilityC(session: GoalPhaseNativeRun.Session, declaration: GoalPhaseNativeRun.Declaration,
+    core: ActionCall.Core, source: InstanceRecord, candidate: GoalPhaseNativeCandidate.Saved,
+    validation: GoalPhaseNativeValidation.Saved, owned: Set[String],
+    finding: CompilerLocator): Consequence[Either[String, CompilerMaterial]] = {
     val request = for {
-      finding <- compilerLocator(validation.payload)
-      root <- Try(Path.of(session.started.receipt.payload.value.root).normalize).toOption
-      reported <- Try(Path.of(finding.path)).toOption
-      if root.isAbsolute && reported.isAbsolute && reported.normalize == reported && reported.startsWith(root)
-      path = root.relativize(reported).toString
-      if GoalPhasePurposeRepair.path(path) && path.endsWith(".scala") &&
-        (path.startsWith("src/main/scala/") || path.startsWith("src/test/scala/")) && owned.contains(path)
-      snapshot <- candidate.payload.candidate
-      if (candidate.record.identity: InstanceIdentity) == (source.identity: InstanceIdentity) &&
+      locators <- compilerEligibility(validation.payload)
+      _ <- Either.cond(locators.exists(_.equals(finding)), (), "compiler-locator-not-retained")
+      root <- Try(Path.of(session.started.receipt.payload.value.root).normalize).toOption.toRight("candidate-root-invalid")
+      path <- _compiler_path_in(root, finding, owned)
+      snapshot <- candidate.payload.candidate.toRight("candidate-snapshot-missing")
+      _ <- Either.cond((candidate.record.identity: InstanceIdentity) == (source.identity: InstanceIdentity) &&
         retainedPrefix(candidate.record, validation.record) && retainedPrefix(validation.record, source) &&
         validation.payload.candidate == snapshot && validation.payload.step == candidate.payload.step &&
         candidate.payload.committedWork.isEmpty && candidate.payload.continuation.isEmpty &&
@@ -381,21 +450,27 @@ private[smworkflow] object DeterministicRepair {
         candidate.payload.dependencySourceStages.isEmpty && candidate.payload.dependencySourceCapture.isEmpty &&
         candidate.payload.dependencySourceScope.isEmpty && candidate.payload.primaryPublicationRepair.isEmpty &&
         validation.payload.dependency.isEmpty && validation.payload.dependencySource.isEmpty &&
-        validation.payload.sourceConsumption.isEmpty &&
-        (GoalPhaseNativeCandidate.workPaths(candidate.payload): Vector[String]).contains(path: String)
-    } yield (finding, root, path, snapshot)
-    request.fold(Consequence.success(Option.empty[CompilerMaterial])) { case (finding, root, path, snapshot) =>
-      sourceC(declaration, core, root, path, snapshot).map(_.flatMap { case (base, workspace) =>
-        val reference = validation.record.revision.value.toString + ":" + finding.checkIdentity
-        val document = Document(root.resolve(path).toUri.toString, snapshot.tree, 0, base)
-        val point = Position(finding.line - 1, finding.column - 1)
-        val diagnostic = Diagnostic("scala-compiler", document.uri, document.revision, document.version,
-          "compiler-error", Range(point, point), finding.message)
-        val material = CompilerMaterial(source.identity.value, source.revision.value.toString, snapshot.tree,
+        validation.payload.sourceConsumption.isEmpty, (), "candidate-validation-lineage-mismatch")
+      _ <- Either.cond((GoalPhaseNativeCandidate.workPaths(candidate.payload): Vector[String]).contains(path: String),
+        (), "compiler-source-not-staged")
+    } yield (root, path, snapshot)
+    request match {
+      case Left(reason) => Consequence.success(Left(reason))
+      case Right((root, path, snapshot)) => Consequence.success {
+        for {
+          selected <- _compiler_source(declaration, core, root, path, snapshot)
+          (base, workspace) = selected
+          reference = validation.record.revision.value.toString + ":" + finding.checkIdentity
+          document = Document(root.resolve(path).toUri.toString, snapshot.tree, 0, base)
+          point = Position(finding.line - 1, finding.column - 1)
+          diagnostic = Diagnostic("scala-compiler", document.uri, document.revision, document.version,
+            "compiler-error", Range(point, point), finding.message)
+          _ <- Either.cond((base + finding.message + path + reference + document.uri).getBytes(UTF_8).length <= _transactionLimit,
+            (), "compiler-material-too-large")
+          _ <- Either.cond(validateSelection(document, diagnostic, Set(document.uri)).isRight, (), "compiler-position-invalid")
+        } yield CompilerMaterial(source.identity.value, source.revision.value.toString, snapshot.tree,
           reference, path, workspace, document, diagnostic)
-        Option.when((base + finding.message + path + reference + document.uri).getBytes(UTF_8).length <= _transactionLimit &&
-          validateSelection(document, diagnostic, Set(document.uri)).isRight)(material)
-      })
+      }
     }
   }
 
@@ -511,9 +586,9 @@ private[smworkflow] object DeterministicRepair {
       rendered <- _compiler_patch(finding, document, reference).toOption
     } yield rendered
     val toolproof = for {
-      finding <- compilerLocator(validation.payload)
-      root <- Try(Path.of(session.started.receipt.payload.value.root).normalize).toOption
-      if root.resolve(transaction.path).toString == finding.path &&
+      root <- Try(Path.of(session.started.receipt.payload.value.root).normalize).toOption.toVector
+      finding <- compilerLocators(validation.payload)
+      if _compiler_path_in(root, finding, owned).toOption.contains(transaction.path) &&
         java.util.Objects.equals(transaction.validationReference, validation.record.revision.value.toString + ":" + finding.checkIdentity)
       document = Document(root.resolve(transaction.path).toUri.toString, transaction.candidate, 0, transaction.expected)
       point = Position(finding.line - 1, finding.column - 1)

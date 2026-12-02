@@ -1,6 +1,7 @@
 /**
  * @since   Nov. 24, 2026
- * @version Nov. 28, 2026
+ *  version Nov. 28, 2026
+ * @version Dec.  3, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -20,6 +21,10 @@ private[smworkflow] object WorkflowScalaToolProcess {
   val capability = "sm-workflow-scalafmt-preview"
   val scalafixCapability = "sm-workflow-scalafix-preview"
   private val _limit = 1048576
+  private[admission] val packagedScalafixProgram = "packaged-sm-workflow-scalafix-preview"
+
+  private def _scalafix_engine(program: String): String =
+    if (program == packagedScalafixProgram) "unreported" else "0.12.1"
 
   final case class Input(path: String, source: String, configFiles: Map[String, String])
   enum PreviewStatus {
@@ -27,7 +32,7 @@ private[smworkflow] object WorkflowScalaToolProcess {
   }
   final case class Preview(status: PreviewStatus, path: String, inputHash: String,
     engineVersion: String, programIdentity: Option[String], replacement: Option[String], diagnostic: Option[String],
-    rule: Option[String] = None, metadataHash: Option[String] = None)
+    rule: Option[String] = None, metadataHash: Option[String] = None, termination: Option[String] = None)
 
   private def _input_json(input: Input): Json = Json.obj(
     "schemaVersion" -> "sm-workflow.scalafmt-preview-input.v1".asJson,
@@ -129,12 +134,13 @@ private[smworkflow] object WorkflowScalaToolProcess {
       argumentCount = Some(16), argumentBytes = Some(4096), artifactCount = Some(1), artifactBytes = Some(1),
       workAreaBytes = Some(4194304)))
     outcome <- _attempt_c(core, request, scalafixCapability, onDispatch)
-    base = Preview(PreviewStatus.FormalFailure, input.path, _hash(data.toArray), "0.12.1", None, None, None, Some(rule))
+    base = Preview(PreviewStatus.FormalFailure, input.path, _hash(data.toArray), "unreported", None, None, None, Some(rule))
   } yield outcome match {
     case Attempt.AdmissionRejected(reason) => base.copy(status = PreviewStatus.Unavailable, diagnostic = Some(reason.show.take(4096)))
     case Attempt.Uncertain(reason) => base.copy(status = PreviewStatus.Uncertain, diagnostic = Some(reason.show.take(4096)))
     case Attempt.Observed(result) =>
-      val observed = base.copy(programIdentity = Some(result.safeProgramIdentity))
+      val observed = base.copy(engineVersion = _scalafix_engine(result.safeProgramIdentity), programIdentity = Some(result.safeProgramIdentity),
+        termination = Some(result.termination.toString))
       result.termination match {
         case ProcessExecutionTermination.TerminationUnconfirmed => observed.copy(status = PreviewStatus.Uncertain)
         case ProcessExecutionTermination.NotStarted | ProcessExecutionTermination.LaunchFailed => observed.copy(status = PreviewStatus.Unavailable)
@@ -176,13 +182,13 @@ private[smworkflow] object WorkflowScalaToolProcess {
       argumentCount = Some(16), argumentBytes = Some(4096), artifactCount = Some(1), artifactBytes = Some(1),
       workAreaBytes = Some(4194304)))
     outcome <- _attempt_c(core, request, scalafixCapability)
-    base = Preview(PreviewStatus.FormalFailure, input.path, _hash(data.toArray), "0.12.1", None, None, None,
+    base = Preview(PreviewStatus.FormalFailure, input.path, _hash(data.toArray), "unreported", None, None, None,
       Some("OrganizeImports"), Some(_hash(metadata.toArray)))
   } yield outcome match {
     case Attempt.AdmissionRejected(reason) => base.copy(status = PreviewStatus.Unavailable, diagnostic = Some(reason.show.take(4096)))
     case Attempt.Uncertain(reason) => base.copy(status = PreviewStatus.Uncertain, diagnostic = Some(reason.show.take(4096)))
     case Attempt.Observed(result) =>
-      val observed = base.copy(programIdentity = Some(result.safeProgramIdentity))
+      val observed = base.copy(engineVersion = _scalafix_engine(result.safeProgramIdentity), programIdentity = Some(result.safeProgramIdentity))
       result.termination match {
         case ProcessExecutionTermination.TerminationUnconfirmed => observed.copy(status = PreviewStatus.Uncertain)
         case ProcessExecutionTermination.NotStarted | ProcessExecutionTermination.LaunchFailed => observed.copy(status = PreviewStatus.Unavailable)

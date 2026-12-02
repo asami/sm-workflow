@@ -38,14 +38,68 @@ registration remains separate from project configuration.
 
 ## Fixed Metals process and ordinary repair
 
-After the existing native compiler recipe has declined a failed Compile or
-TestCompile candidate, ordinary repair can request a Metals code action. It
-authenticates the retained typed failed check, one compiler diagnostic, the
-selected Step's literal source ownership, staged UTF-8 blob, regular file mode,
-repository identity and identical worktree bytes through `compilerMaterialC`.
-Only the supported diagnostic shape proceeds to the provider. Existing compiler
-repair, rollback, retry accounting, candidate inspection and selected validation
-continue through their normal paths.
+Ordinary Step repair uses the retained formal compiler failure. A Compile,
+TestCompile, or proven compiler-only Test/TestOnly failure can supply multiple
+concrete Scala diagnoses. The runtime checks the selected receipts, complete
+capture, diagnosis locations, Step-owned staged source and the current source
+bytes before invoking a tool. The existing deterministic compiler recipe has
+priority. Metals then requests a bounded quick fix for one admitted diagnostic
+and gives preference to the production repair recipe when applicable. The
+recipe decides which returned edits are safe to apply. A concrete diagnostic
+outside that recipe can still receive a Metals request.
+
+Once Metals returns a conclusive result without an edit, the runtime checks
+Scalafix eligibility. A matching, applied tool edit requires normal candidate
+inspection and revalidation before the next effect. If Metals reduces the
+complete diagnostic set to a strict subset with the same selected checks, the
+runtime may keep that edit and let Scalafix examine the remaining diagnostics.
+The runtime restores the last automatic edit through the existing rollback
+when a failed revalidation does not establish that proof. A successful local
+correction needs no semantic repair request. After the bounded local routes
+are exhausted, the runtime selects the ordinary AI or caller route. An unknown
+tool outcome remains a wait. Existing issued work keeps its original execution
+decision.
+
+Each decision has a fixed reason in the workflow response or the retained
+`target/sm-workflow/logs/repair-events.jsonl` stream. The stream groups by
+Session, validation or Work reference, candidate and attempt. A request inside
+the tool lifecycle describes the fixed companion process. It does not certify
+that a language server answered the requested code action.
+
+| Decision | Examples of retained reasons |
+|----------|------------------------------|
+| Retained validation | `unsupported-check-kind`, `selected-receipt-mismatch`, `dependency-validation`, `validation-outcome-not-repair-required` |
+| SBT capture | `process-capture-missing`, `process-capture-truncated`, `process-capture-incomplete-or-invalid` |
+| Diagnostic evidence | `executed-test-failure`, `test-compilation-block-not-proven`, `no-scala-compiler-diagnostic`, `non-concrete-compiler-location` |
+| Candidate and material | `compiler-source-not-owned`, `compiler-source-not-staged`, `candidate-validation-lineage-mismatch`, `compiler-position-invalid`, `compiler-material-too-large` |
+| Current staged source | `candidate-branch-changed`, `candidate-index-observation-unavailable`, `candidate-index-changed`, `compiler-source-not-staged-regular-file`, `compiler-source-preflight-rejected`, `compiler-source-not-utf8`, `compiler-worktree-source-changed` |
+| Metals policy and process | `project-policy-disabled`, `fixed-provider-unavailable`, `fixed-process-admission-rejected`, `no-action` |
+| Scalafix settings | `scalafix-disabled`, `scalafix-configuration-read-rejected`, `scalafix-context-override`, `scalafix-rule-selection-invalid`, `scalafix-configuration-too-large`, `unsupported-scala-dialect`, `procedure-syntax-removed` |
+| Scalafix process and edit | `fixed-process-admission-rejected`, `no-actionable-edit`, `edit-outside-allowed-diagnostic-recipe` |
+
+When another diagnostic is eligible, a single diagnostic's source rejection
+is retained as `diagnostic-excluded`. Dispatch admission, observed launch,
+eventual outcome, application and revalidation are separate facts.
+
+The standard assembly requests the CNCF fixed Metals and Scalafix recipes.
+An explicit host binding has precedence. Otherwise CNCF selects the named
+executable from the launcher environment PATH for its packaged recipe.
+The PATH recipe retains the admitted program identity and leaves the installed
+tool version unreported when the tool response does not supply it.
+`sm-workflow.configuration.missing` accepts `error` (the default) or `continue`.
+An enabled, applicable tool missing from PATH is a known prelaunch configuration
+gap. `continue` permits the already available ordered Scalafix or ordinary
+repair route. If there is no available alternative, the operation returns an
+error. The same policy applies to an unavailable fixed publication program or
+workspace needed for artifact applicability, which has no fallback. Explicit
+disablement, untrusted input, permission denial, observed tool failure and
+unknown execution are handled by their existing rules. The runtime emits the
+configuration decision and available alternative before executing it.
+
+To inspect a retained run, invoke `scripts/native-goal-command.py routing-evidence
+--session-id <session> --log <checkout>/target/sm-workflow/logs/repair-events.jsonl`
+with the caller's Python runner. Filter the report's events by `tool` and
+`event` to find the exact `reason` recorded by the eligibility decision.
 
 The production rule selects the Scala action introduced in
 [Metals 1.5.3](https://scalameta.org/metals/blog/2025/05/13/strontium/#remove-invalid-imports-code-action)
@@ -197,11 +251,10 @@ state for resolution. The runtime makes at most one automatic compiler
 correction attempt per Step in this initial route and preserves the normal
 repair budget and independent review.
 
-The Phase route tries the narrow Circe correction, then the bounded Scala
-lint/terminal-LF route below, before Metals and ordinary compiler/semantic repair.
-All routes retain their original diagnostics and the single-attempt transaction
-accounting for the Step. Installed tools, deployed project behavior and operational
-savings are checked after release.
+The local compiler route runs before semantic repair on the supported retained
+compiler failure. The retained lint and terminal-LF recipes also remain
+available for their respective ordinary repair stops. All routes retain their
+original receipts and bounded transaction accounting.
 
 ## Retained read-only Scalafix correction
 

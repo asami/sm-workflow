@@ -18,7 +18,7 @@ import org.simplemodeling.scalalint.{ScalaLintDelta, ScalaLintInput, ScalaLintPr
 /** Prepare optional typed FixCheck input from the Session candidate's lint policy.
   * @since   Nov. 19, 2026
   *  version Nov. 24, 2026
-  * @version Dec.  2, 2026
+  * @version Dec.  3, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object WorkflowScalaLintAction {
@@ -41,37 +41,59 @@ private[smworkflow] object WorkflowScalaLintAction {
   /** Resolve the same project configuration as FixCheck. Selection is independent
     * of the staged lint delta because cleanup consumes the current owned sources. */
   private[admission] def rewriteC(core: ActionCall.Core, root: Path, workspace: String,
-    rule: String): Consequence[Option[Rewrite]] = {
+    rule: String): Consequence[Option[Rewrite]] =
+    _rewrite_selection(core, root, workspace, rule) match {
+      case Left(RewriteRejection(_, Some(cause))) => Consequence.Failure(cause)
+      case selected => Consequence.success(selected.toOption)
+    }
+
+  private[admission] def rewriteEligibilityC(core: ActionCall.Core, root: Path, workspace: String,
+    rule: String): Either[String, Rewrite] =
+    _rewrite_selection(core, root, workspace, rule).left.map(_.reason)
+
+  private final case class RewriteRejection(reason: String, cause: Option[org.goldenport.Conclusion] = None)
+
+  private def _rewrite_selection(core: ActionCall.Core, root: Path, workspace: String,
+    rule: String): Either[RewriteRejection, Rewrite] = {
+    def gate[A](operation: Consequence[A], reason: String): Either[RewriteRejection, A] = operation match {
+      case Consequence.Success(value) => Right(value)
+      case Consequence.Failure(cause) => Left(RewriteRejection(reason, Some(cause)))
+    }
     val reader = new Reader(core, root, workspace)
     for {
-      declaration <- reader.textC(root.resolve("project.yaml"))
-      lint <- WorkflowProjectDeclaration.lintTextC(declaration)
-      enabled <- WorkflowProjectDeclaration.scalafixEnabledTextC(declaration)
-      version <- WorkflowProjectDeclaration.scalaVersionTextC(declaration)
-      // Only the authenticated Scala 3 procedure-syntax diagnostic selects this
-      // fixed migration recipe. Its preview uses the pinned Scala 2 parser.
-      dialect = version.orElse(Option.when(rule == "ProcedureSyntax")("3.3.8"))
-      selected <- dialect.filter(_ => lint.enabled && enabled).fold(Consequence.success(Option.empty[Rewrite])) { value => for {
-        project <- reader.projectC(root.resolve(".scalafix.conf"))
-        _ <- if (project.forall(!_.hasPathOrNull(ScalaLintInput.contextKey))) Consequence.unit
-          else invalid("project configuration cannot override native lint context")
-        effective <- WorkflowScalaLintParameters.resolveSelectionC(lint.selection, project)
-        selected <- scala.util.Try(rule match {
-          case "RedundantSyntax" => effective.rules.contains(rule) && effective.config.getBoolean("RedundantSyntax.finalObject") &&
-            !effective.config.getBoolean("RedundantSyntax.stringInterpolator")
-          case "ProcedureSyntax" => value == "3.3.8" && !effective.removedRules.contains(rule)
-          case "OrganizeImports" => effective.rules.contains(rule) && value == "3.3.8" &&
-            effective.config.hasPath("OrganizeImports.removeUnused") &&
-            !effective.config.getBoolean("OrganizeImports.removeUnused")
-          case _ => false
-        }).fold(e => invalid(e.getMessage), Consequence.success)
-        configuration = effective.config.root.render(ConfigRenderOptions.concise().setJson(true))
-        _ <- if (!selected || configuration.getBytes(UTF_8).length <= 65536) Consequence.unit
-          else invalid("effective rewrite configuration exceeds lint input bounds")
-        roots <- if (selected && rule == "OrganizeImports") WorkflowProjectDeclaration.semanticdbRootsTextC(declaration)
-          else Consequence.success(Map.empty[String, String])
-      } yield Option.when(selected)(Rewrite(value, configuration, roots)) }
-    } yield selected
+      declaration <- gate(reader.textC(root.resolve("project.yaml")), "project-declaration-read-rejected")
+      lint <- gate(WorkflowProjectDeclaration.lintTextC(declaration), "scala-lint-declaration-invalid")
+      enabled <- gate(WorkflowProjectDeclaration.scalafixEnabledTextC(declaration), "scalafix-enabled-setting-invalid")
+      version <- gate(WorkflowProjectDeclaration.scalaVersionTextC(declaration), "scala-dialect-setting-invalid")
+      _ <- Either.cond(lint.enabled, (), RewriteRejection("scala-lint-disabled"))
+      _ <- Either.cond(enabled, (), RewriteRejection("scalafix-disabled"))
+      // The fixed Scala 3 procedure migration previews against the pinned Scala 2 parser.
+      dialect <- version.orElse(Option.when(rule == "ProcedureSyntax")("3.3.8"))
+        .toRight(RewriteRejection("scala-dialect-unset"))
+      project <- gate(reader.projectC(root.resolve(".scalafix.conf")), "scalafix-configuration-read-rejected")
+      _ <- gate(if (project.forall(!_.hasPathOrNull(ScalaLintInput.contextKey))) Consequence.unit
+        else invalid("project configuration cannot override native lint context"), "scalafix-context-override")
+      effective <- gate(WorkflowScalaLintParameters.resolveSelectionC(lint.selection, project), "scalafix-rule-selection-invalid")
+      reason <- gate(scala.util.Try(rule match {
+        case "RedundantSyntax" => Option.when(!(effective.rules.contains(rule) &&
+          effective.config.getBoolean("RedundantSyntax.finalObject") &&
+          !effective.config.getBoolean("RedundantSyntax.stringInterpolator")))("scalafix-rule-settings-not-admitted")
+        case "ProcedureSyntax" if dialect != "3.3.8" => Some("unsupported-scala-dialect")
+        case "ProcedureSyntax" => Option.when(effective.removedRules.contains(rule))("procedure-syntax-removed")
+        case "OrganizeImports" if dialect != "3.3.8" => Some("unsupported-scala-dialect")
+        case "OrganizeImports" => Option.when(!(effective.rules.contains(rule) &&
+          effective.config.hasPath("OrganizeImports.removeUnused") &&
+          !effective.config.getBoolean("OrganizeImports.removeUnused")))("scalafix-rule-settings-not-admitted")
+        case _ => Some("unsupported-scalafix-rule")
+      }).fold(e => invalid(e.getMessage), Consequence.success), "scalafix-rule-settings-invalid")
+      _ <- reason.map(code => Left(RewriteRejection(code))).getOrElse(Right(()))
+      configuration = effective.config.root.render(ConfigRenderOptions.concise().setJson(true))
+      _ <- gate(if (configuration.getBytes(UTF_8).length <= 65536) Consequence.unit
+        else invalid("effective rewrite configuration exceeds lint input bounds"), "scalafix-configuration-too-large")
+      roots <- if (rule == "OrganizeImports")
+        gate(WorkflowProjectDeclaration.semanticdbRootsTextC(declaration), "semanticdb-roots-invalid")
+      else Right(Map.empty[String, String])
+    } yield Rewrite(dialect, configuration, roots)
   }
 
   def inputC(parameters: ResolvedParameters, project: Option[Config], base: String,

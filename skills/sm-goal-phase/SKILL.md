@@ -334,6 +334,17 @@ use the transport's existing event streaming/retention. Do not invent a helper
 action, wrapper or substitute Operation. Follow the
 [command stream contract](../../docs/spec/native-host-execution.md#command-stream-retention-and-forwarding).
 
+An invalid enabled-provider configuration blocks semantic dispatch and workflow
+continuation. Forward the `configuration-error` progress record when supplied,
+including the reported property key, runtime stage and retained stderr reference.
+Report the configuration source only when the runtime supplies it. Keep the
+existing Session and output for the operator to correct the effective settings.
+Do not disable OpenAI or the local LLM through a project or Phase override,
+dispatch Codex, advance, or restart to work around the configuration failure.
+An operator-configured disabled provider remains valid. Under valid settings,
+request-level ineligibility and exhausted allowance use the fallback selected by
+the runtime.
+
 ## Visible subagent calls
 
 Follow [receipt ordering](../../docs/spec/native-host-execution.md#result-receipt-inspection-and-runtime-acceptance):
@@ -689,6 +700,17 @@ Reopen only to read the normal retained completion projection; never poll it or
 replay accepted Phase work. A known nonterminal child continues only through its
 own `advanceRepositorySync` operation and existing issued work/Human contract.
 An unconfirmed reserved child Start must be observed, never blindly retried.
+
+For a routing audit, invoke the same finite helper with `routing-evidence
+--session-id <Session> --log <absolute retained JSONL>` and repeat
+`--caller-state <absolute retained dispatch JSON>` for any existing caller
+snapshots. Use the workflow's configured file log or the checkout's
+`target/sm-workflow/logs/repair-events.jsonl` when the runtime uses its default.
+The read groups the selected Session's tool events by request and attempt and
+groups caller snapshots by issued continuation. Use `known-start` and
+`knownLaunches` for observed launch evidence. Prepared snapshots, dispatch
+events and empty evidence leave any unobserved execution status unknown. Read
+the retained files in place without starting a workflow operation.
 
 For an existing unsuspended strict PhaseClosing run, use the normal public
 `describeGoalPhaseCompletionPolicy` operation with its sessionId. Present the

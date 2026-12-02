@@ -94,7 +94,30 @@ REPOSITORY_ROUTES = {
 }
 SESSION_FILE = "workflow-session.json"
 EVENT_LINE_LIMIT = 16384
+ROUTING_STATE_LIMIT = 16 * 1024 * 1024
+REPAIR_EVENT_SCHEMA = "sm-workflow.repair-execution-event.v1"
+CALLER_DISPATCH_SCHEMA = "sm-workflow.caller-dispatch.v1"
+ROUTING_REASON_DETAILS = frozenset({
+    "incomplete-context: no attributable candidate and selected checks",
+    "unsupported-work-shape: nonordinary Step repair",
+    "unsupported-work-shape: provider execution cannot satisfy the assigned completion contract",
+})
+CONFIGURATION_EVENT_PREFIX = b"[sm-workflow-configuration-event] "
+LOCAL_REPAIR_EVENT_PREFIX = b"[sm-workflow-local-repair-event] "
 BUDGET_FIELDS = frozenset({"launchTimeoutMillis", "executionTimeoutMillis", "terminationGraceMillis"})
+CONFIGURATION_DIAGNOSTIC = re.compile(
+    rb"\[Enum\(Error\):error\] status=500 statusText=Internal Server Error detailCode=[0-9]+ "
+    rb"(?P<kind>system\.corrupted-exception:java\.lang\.IllegalStateException|configuration\.invalid-message):"
+    rb"(?P<detail>[^\r\n]+)"
+)
+INVALID_PROVIDER_SETTING = re.compile(
+    rb"Invalid (textus\.ai\.[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)*) for enabled (?:OpenAI|Ollama|local LLM)"
+)
+ROUTING_PROFILE_DIAGNOSTIC = re.compile(
+    rb"AI routing profile '(mini-full|mini-local|mini-api|air-full|"
+    rb"textus\.ai\.bounded-task\.(?:provider-routing|phase-25\.4-routing))' requires an active "
+    rb"(textus-ai\.(?:provider-routing|phase-25\.4-routing)\.v1) runner in assembly '([^'\r\n]+)'"
+)
 DISPLAY_KEYS = frozenset({
     "sessionId", "session_id", "submitSessionId", "submit_session_id", "kind", "outcome", "accepted", "message",
     "work", "step", "stepIdentity", "step_identity", "sourceRevision", "source_revision", "identity", "revision", "ordinal", "attempt",
@@ -222,6 +245,17 @@ def selected_directory(path):
         yield descriptor
     finally:
         os.close(descriptor)
+
+
+@contextmanager
+def selected_regular_file(path):
+    """Pin an explicit input without following symlinks or opening a blocking reader."""
+    with selected_directory(path.parent) as directory:
+        descriptor = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        with os.fdopen(descriptor, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            require(stat.S_ISREG(info.st_mode), "selected input must be a regular file")
+            yield stream, info.st_size
 
 
 @contextmanager
@@ -996,6 +1030,70 @@ def response_progress(response, context):
     progress("response", context, observation=observation_projection(response), completionMarkdown=markdown)
 
 
+def runtime_configuration_error(line):
+    """Project recognized provider startup diagnostics without forwarding their text."""
+    match = CONFIGURATION_DIAGNOSTIC.fullmatch(line)
+    if match is None:
+        return None
+    detail = match["detail"].lstrip(b" ")
+    formal = match["kind"] == b"configuration.invalid-message"
+    if formal:
+        # The renderer's source suffix locates Scala code, not a configuration file.
+        detail = re.sub(rb";source:[A-Za-z0-9_.$-]+\.scala\[[0-9]+,[0-9]+\]$", b"", detail)
+    observed = {"sourceStage": "runtime-bootstrap"}
+    setting = INVALID_PROVIDER_SETTING.fullmatch(detail)
+    if setting is not None:
+        return dict(observed, configurationKey=setting[1].decode("ascii"))
+    if detail == b"Enabled local LLM requires native Ollama, a loopback textus.ai.gemma.endpoint, and a model":
+        return observed
+    profile = ROUTING_PROFILE_DIAGNOSTIC.fullmatch(detail) if formal else None
+    if profile is None:
+        return None
+    subject = "configurationKey" if profile[1].startswith(b"textus.ai.") else "routingProfile"
+    observed[subject] = profile[1].decode("ascii")
+    observed["requiredCapability"] = profile[2].decode("ascii")
+    assembly = profile[3]
+    if assembly == b"SmWorkflow CAR assembly-descriptor.yaml" or re.fullmatch(
+            rb"/[A-Za-z0-9_./ -]{1,1024}\.(?:yaml|yml|json)", assembly):
+        observed["assemblySource"] = assembly.decode("ascii")
+    return observed
+
+
+def runtime_configuration_decision(line):
+    try:
+        value = json_object(line[len(CONFIGURATION_EVENT_PREFIX):])
+    except (ValueError, CallerError, TypeError, UnicodeError, RecursionError):
+        return None
+    if value.keys() != {"operation", "requirement", "reason", "decision", "alternative"}:
+        return None
+
+    def label(item):
+        return isinstance(item, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9._-]{0,127}", item)
+
+    if not all(label(value[key]) for key in ("operation", "requirement", "reason")):
+        return None
+    if value["decision"] == "error" and value["alternative"] is None:
+        return value
+    if value["decision"] == "continue" and label(value["alternative"]):
+        return value
+    return None
+
+
+def local_repair_outcome(line):
+    try:
+        value = json_object(line[len(LOCAL_REPAIR_EVENT_PREFIX):])
+    except (ValueError, CallerError, TypeError, UnicodeError, RecursionError):
+        return None
+    if value.keys() != {"step", "outcome"}:
+        return None
+    step, outcome = value["step"], value["outcome"]
+    if (isinstance(step, str) and step == ai_activity_identity(step) and isinstance(outcome, str)
+            and re.fullmatch(r"[a-z-]+(?:=[a-z-]+)?(?:, (?:metals|scalafix)=[a-z-]+)?", outcome)
+            and len(outcome) <= 256):
+        return value
+    return None
+
+
 def native_call(command, runtime_root, output_fd, context):
     """Wait for one actual runtime response; only the runtime owns termination."""
     require(os.name == "posix" and hasattr(os, "setsid"),
@@ -1007,6 +1105,7 @@ def native_call(command, runtime_root, output_fd, context):
                 pending = b""
                 discarding = False
                 process = None
+                configuration_error = None
                 cancellation = {"requested": False, "attempted": False, "forwarded": False, "alreadyExited": False}
                 cancellation_displayed = False
 
@@ -1037,6 +1136,23 @@ def native_call(command, runtime_root, output_fd, context):
                     nonlocal pending, discarding
 
                     def emit(line):
+                        nonlocal configuration_error
+                        if line.startswith(CONFIGURATION_EVENT_PREFIX):
+                            decision = runtime_configuration_decision(line)
+                            if decision is not None:
+                                decision["affectedOperation"] = decision.pop("operation")
+                                progress("configuration-decision", context, **decision)
+                            return
+                        if line.startswith(LOCAL_REPAIR_EVENT_PREFIX):
+                            local = local_repair_outcome(line)
+                            if local is not None:
+                                progress("local-repair-outcome", context, **local)
+                            return
+                        if configuration_error is None and line.startswith(b"[Enum(Error):error] "):
+                            configuration_error = runtime_configuration_error(line)
+                            if configuration_error is not None:
+                                progress("configuration-error", context, **configuration_error)
+                                return
                         if line.startswith(b"[cncf-runtime-event] ") and len(line) <= EVENT_LINE_LIMIT:
                             try:
                                 raw = line.decode("utf-8")
@@ -1159,6 +1275,10 @@ def native_call(command, runtime_root, output_fd, context):
                     raise
                 finally:
                     signal.signal(signal.SIGTERM, previous)
+    if configuration_error is not None:
+        setting = configuration_error.get("configurationKey", configuration_error.get("routingProfile"))
+        subject = " for " + setting if setting else ""
+        raise CallerError("runtime configuration error" + subject + ". Retain output and stop")
     require(process.returncode == 0, "native process exited unsuccessfully; retain output")
     try:
         descriptor = os.open("response.json", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=output_fd)
@@ -1309,6 +1429,23 @@ def command_activity_record(event, context=None, observation=None):
             response = observation.get("observation", {})
             response = response if isinstance(response, dict) else {}
             details = [(key, response.get(key, "unknown")) for key in ("kind", "outcome", "accepted", "message")]
+        elif event == "configuration-error":
+            heading = "⚙️ 🔴 │ sm-workflow 設定エラー"
+            details = [(key, observation[key]) for key in (
+                "sourceStage", "configurationKey", "routingProfile", "requiredCapability", "assemblySource"
+            ) if key in observation]
+        elif event == "configuration-decision":
+            if observation.get("decision") == "continue":
+                heading = "⚙️ 🟡 │ sm-workflow 設定不足・回避策を選択"
+            elif observation.get("reason") == "invalid-executable-configuration":
+                heading = "⚙️ 🔴 │ sm-workflow 実行先の設定エラー"
+            else:
+                heading = "⚙️ 🔴 │ sm-workflow 設定不足"
+            details = [(key, observation[key]) for key in ("affectedOperation", "requirement", "reason", "alternative")
+                       if observation.get(key) is not None]
+        elif event == "local-repair-outcome":
+            heading = "⚙️ 🔵 │ sm-workflow ローカル修復の判定"
+            details = [(key, observation[key]) for key in ("step", "outcome") if key in observation]
         elif event == "process-terminated" and type(observation.get("exitCode")) is int and observation["exitCode"] != 0:
             heading, control = "⚙️ 🔴 ◀ sm-workflow 呼び出し終了・エラー", "親チャット"
             details = [("exitCode", observation["exitCode"])]
@@ -1479,19 +1616,173 @@ def ai_activity_main(argv):
     try:
         require(len(argv) == 2 and argv[0] == "--observation", "invalid display arguments")
         path = explicit_path(argv[1])
-        # Pin all ancestors and refuse final symlinks, FIFOs and oversized input.
-        with selected_directory(path.parent) as directory:
-            descriptor = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
-            with os.fdopen(descriptor, "rb") as stream:
-                info = os.fstat(stream.fileno())
-                require(stat.S_ISREG(info.st_mode) and info.st_size <= 65536, "invalid display input")
-                raw = stream.read(65537)
+        with selected_regular_file(path) as (stream, size):
+            require(size <= 65536, "invalid display input")
+            raw = stream.read(65537)
         require(len(raw) <= 65536, "oversized display input")
         value = json.loads(raw, parse_constant=lambda _value: None)
         require(isinstance(value, dict), "invalid display input")
         observe_ai_activity(value.get("event"), value.get("context"), value.get("observation"))
     except Exception:
         observe_ai_activity("unknown")
+    return 0
+
+
+def routing_text(value):
+    return value if (isinstance(value, str) and 0 < len(value) <= 1024
+                     and value.strip() == value and value.isprintable()) else None
+
+
+def routing_fields(value, keys):
+    return {key: selected for key in keys if (selected := routing_text(value.get(key))) is not None}
+
+
+def routing_alias(value, camel, snake):
+    if camel in value and snake in value and value[camel] != value[snake]:
+        return None
+    return value.get(camel, value.get(snake))
+
+
+def native_routing_events(path, session_id):
+    """Read the current finite file prefix and project attributable events only."""
+    attempts, seen = {}, set()
+    keys = ("request", "attempt", "tool", "event", "reason", "evidence", "candidate", "alternative")
+    with selected_regular_file(path) as (stream, remaining):
+        discarding = False
+        while remaining > 0:
+            line = stream.readline(min(remaining, EVENT_LINE_LIMIT + 1))
+            if not line:
+                break
+            remaining -= len(line)
+            accepted = not discarding and len(line) <= EVENT_LINE_LIMIT
+            discarding = not line.endswith(b"\n")
+            if not accepted:
+                continue
+            try:
+                native = json_object(line)
+            except (ValueError, CallerError, RecursionError):
+                continue  # A shared or actively written log can contain other output.
+            if native.get("schemaVersion") != REPAIR_EVENT_SCHEMA or native.get("session") != session_id:
+                continue
+            event = routing_fields(native, (*keys, "timestamp", "step", "checkout"))
+            identity = tuple(event.get(key) for key in keys)
+            # Reason codes and retained process termination names are safe to display.
+            reason = event.get("reason", "")
+            if reason not in ROUTING_REASON_DETAILS and not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*(?:\(-?[0-9]+\))?", reason):
+                event.pop("reason", None)
+            if "tool" not in event or "event" not in event:
+                continue
+            if identity in seen:
+                continue
+            seen.add(identity)
+            request, attempt = (event.pop(key, None) for key in keys[:2])
+            attempt_report = attempts.setdefault((request, attempt), {"events": []})
+            if request is not None:
+                attempt_report["request"] = request
+            if attempt is not None:
+                attempt_report["attempt"] = attempt
+            event["factType"] = {
+                "skip": "decision", "diagnostic-excluded": "decision", "selected": "decision", "deferred": "decision",
+                "configuration-error": "decision", "configuration-continue": "decision",
+                "not-dispatched": "decision", "dispatch": "dispatch-observed", "launched": "known-start",
+                "launch-unconfirmed": "launch-unconfirmed",
+            }.get(event["event"], "retained-event")
+            attempt_report["events"].append(event)
+    return list(attempts.values())
+
+
+def caller_routing_observation(state, session_id):
+    if state.get("schema") != CALLER_DISPATCH_SCHEMA:
+        return None
+    request = state.get("request")
+    if not isinstance(request, dict) or request.get("kind") != "Request":
+        return None
+    issued = routing_alias(request, "issuedWorkContext", "issued_work_context")
+    if not isinstance(issued, dict) or routing_alias(issued, "runId", "run_id") != session_id:
+        return None
+    continuation = routing_text(routing_alias(issued, "continuationId", "continuation_id"))
+    if continuation is None:
+        return None
+    work = request.get("work")
+    work = work if isinstance(work, dict) else {}
+    kind = routing_text(work.get("kind"))
+    status = state.get("status")
+    observation = {}
+    if kind is not None:
+        observation["kind"] = kind
+    step = routing_text(routing_alias(work, "stepIdentity", "step_identity"))
+    if step is not None:
+        observation["step"] = step
+    candidate = work.get("candidate")
+    if isinstance(candidate, dict):
+        observation.update(routing_fields(candidate, ("tree",)))
+    revision = routing_text(routing_alias(issued, "expectedRevision", "expected_revision"))
+    if revision is not None:
+        observation["revision"] = revision
+    if status in ("INLINE", "READY", "PREPARED", "STARTED", "RETURNED", "UNCERTAIN", "STOPPED",
+                  "UNAVAILABLE", "CAPABILITY_UNKNOWN"):
+        observation["status"] = status
+
+    decision = state.get("routeSelection")
+    selected = ("selected", "candidate-available")
+    disposition_by_status = {
+        "PREPARED": selected, "STARTED": selected, "RETURNED": selected, "UNCERTAIN": selected, "STOPPED": selected,
+        "UNAVAILABLE": ("excluded", "all-candidates-unavailable"),
+        "CAPABILITY_UNKNOWN": ("unknown", "capability-unknown"),
+    }
+    launch_identity = None
+    if (isinstance(decision, dict) and kind is not None and isinstance(status, str)
+            and decision.get("schema") == "sm-workflow.caller-route-selection.v1"
+            and (decision.get("session"), decision.get("continuation"), decision.get("kind"), decision.get("route"))
+                == (session_id, continuation, kind, "codex")
+            and (decision.get("disposition"), decision.get("reason")) == disposition_by_status.get(status)):
+        observation["routeSelection"] = routing_fields(decision, ("route", "disposition", "reason"))
+        if status in ("STARTED", "RETURNED") and isinstance(state.get("launch"), dict) and state["launch"]:
+            launch_return = state.get("launchReturn")
+            executor = routing_text(state.get("executorIdentity"))
+            if isinstance(launch_return, dict) and executor is not None:
+                identities = [launch_return[key] for key in ("task_name", "agent_id") if key in launch_return]
+                if identities and all(identity == executor for identity in identities):
+                    launch_identity = executor
+    return continuation, observation, launch_identity
+
+
+def routing_evidence_main(argv):
+    message = "routing-evidence requires --session-id and --log, with optional repeated --caller-state"
+    require(len(argv) >= 4 and len(argv) % 2 == 0, message)
+    options, states = {}, []
+    for flag, value in zip(argv[::2], argv[1::2]):
+        if flag == "--caller-state":
+            states.append(explicit_path(value))
+        else:
+            require(flag in ("--session-id", "--log") and flag not in options, message)
+            options[flag] = value
+    session_id = routing_text(options.get("--session-id"))
+    require(session_id is not None and "--log" in options, message)
+    attempts = native_routing_events(explicit_path(options["--log"]), session_id)
+    caller_work = {}
+    for path in states:
+        with selected_regular_file(path) as (stream, size):
+            require(size <= ROUTING_STATE_LIMIT, "caller state exceeds the read bound")
+            raw = stream.read(ROUTING_STATE_LIMIT + 1)
+        require(len(raw) <= ROUTING_STATE_LIMIT, "caller state exceeds the read bound")
+        result = caller_routing_observation(json_object(raw), session_id)
+        if result is None:
+            continue
+        continuation, observation, executor = result
+        work = caller_work.setdefault(continuation, {"continuationId": continuation,
+            "observations": [], "knownLaunches": {}})
+        if observation not in work["observations"]:
+            work["observations"].append(observation)
+        if executor is not None:
+            launch = work["knownLaunches"].setdefault(executor, {"executorIdentity": executor, "states": []})
+            if observation["status"] not in launch["states"]:
+                launch["states"].append(observation["status"])
+    for work in caller_work.values():
+        work["knownLaunches"] = list(work["knownLaunches"].values())
+    display_observation({"recordType": "routing-evidence", "sessionId": session_id,
+                         "coverage": "retained-observations", "nativeAttempts": attempts,
+                         "callerWork": list(caller_work.values())})
     return 0
 
 
@@ -1751,6 +2042,8 @@ def main(argv=None):
     if arguments and arguments[0] == "ai-activity":
         return ai_activity_main(arguments[1:])
     try:
+        if arguments and arguments[0] == "routing-evidence":
+            return routing_evidence_main(arguments[1:])
         if arguments and arguments[0] == "phase-completion":
             require(len(arguments) == 5 and arguments[1] == "--response"
                     and arguments[3] == "--session-id" and nonblank(arguments[4]),

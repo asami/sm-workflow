@@ -767,6 +767,207 @@ class NativeGoalCommandSpecification(unittest.TestCase):
                 self.assertEqual((output / "stderr.log").read_bytes(), b"native diagnostic\n")
                 self.assertEqual(route.read_bytes(), before)
 
+    def test_bootstrap_configuration_error_stops_paired_completion_before_advance(self):
+        prefix = b"[Enum(Error):error] status=500 statusText=Internal Server Error detailCode="
+        bootstrap = prefix + (b"151799050000 system.corrupted-exception:java.lang.IllegalStateException: "
+                              b"Invalid textus.ai.bounded-task.openai-groups for enabled OpenAI")
+        local = bootstrap.replace(b"openai-groups for enabled OpenAI", b"local-ollama for enabled Ollama")
+        profile = prefix + (b"160899050100 configuration.invalid-message:AI routing profile 'mini-full' requires "
+                            b"an active textus-ai.provider-routing.v1 runner in assembly '/assembly-descriptor.yaml'"
+                            b";source:WorkflowAiDispatch.scala[82,9]")
+        profile_details = {"routingProfile": "mini-full", "requiredCapability": "textus-ai.provider-routing.v1"}
+        cases = (
+            (bootstrap + b"\n", 2, {"configurationKey": "textus.ai.bounded-task.openai-groups"}),
+            (bootstrap, 0, {"configurationKey": "textus.ai.bounded-task.openai-groups"}),
+            (local + b"\n", 2, {"configurationKey": "textus.ai.bounded-task.local-ollama"}),
+            (profile + b"\n", 2, dict(profile_details, assemblySource="/assembly-descriptor.yaml")),
+            (profile.replace(b"/assembly-descriptor.yaml", b"https://example.invalid/assembly?token=fixture-secret"),
+             2, profile_details),
+        )
+        # Given existing routing and a native process that reports an attributable startup error.
+        route = self.retain()
+        files = (route, self.runtime_root / ".textus/config.json", self.runtime_root / ".textus/assembly.yaml")
+        retained = [path.read_bytes() for path in files]
+        for stderr, exit_code, details in cases:
+            with self.subTest(exit_code=exit_code, details=details):
+                output = self.output()
+                invocations = output / "fixture-argv.jsonl"
+                self.executable.write_text(f"#!{sys.executable}\n"
+                    "from pathlib import Path\nimport json, sys\n"
+                    f"with Path({str(invocations)!r}).open('a') as history:\n"
+                    "    history.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+                    f"sys.stderr.buffer.write({stderr!r})\n"
+                    f"sys.exit({exit_code})\n")
+                # When the normal paired caller receives the error, including a zero exit with no response.
+                printed, diagnostic = io.StringIO(), io.StringIO()
+                with redirect_stdout(printed), redirect_stderr(diagnostic):
+                    status = CALLER.main(self.args("complete", output, "--request", str(self.request),
+                                                   "--submission", str(self.submission)))
+                # Then it exposes only the safe diagnostic fields and performs no subsequent Advance or override.
+                self.assertEqual(status, 2)
+                self.assertIn("runtime configuration error", diagnostic.getvalue())
+                records = [json.loads(line) for line in printed.getvalue().splitlines()]
+                self.assertEqual([record["event"] for record in records],
+                                 ["invocation", "configuration-error", "process-terminated"])
+                event = records[1]
+                self.assertEqual(event["sourceStage"], "runtime-bootstrap")
+                self.assertEqual(event["stderrReference"], str(output / "stderr.log"))
+                self.assertNotIn("configurationSource", event)
+                self.assertEqual({key: event[key] for key in ("configurationKey", "routingProfile",
+                                  "requiredCapability", "assemblySource") if key in event}, details)
+                for value in details.values():
+                    self.assertIn(CALLER.ai_activity_commentary_text(value), event["presentation"]["commentary"])
+                displayed = printed.getvalue() + diagnostic.getvalue()
+                self.assertNotIn("fixture-secret", displayed)
+                self.assertNotIn("system.corrupted-exception", displayed)
+                self.assertNotIn("WorkflowAiDispatch.scala", displayed)
+                self.assertEqual([json.loads(line) for line in invocations.read_text().splitlines()], [
+                    self.command("submitGoalPhaseWorkResult", "--sessionId", "actual-goal",
+                                 "--result", json.dumps(self.submission_value["result"]),
+                                 "--resultReference", json.dumps(self.submission_value["resultReference"]))[4:]])
+                self.assertEqual(list((output / "advance").iterdir()), [])
+                self.assertEqual((output / "response.json").read_bytes(), b"")
+                self.assertEqual((output / "stderr.log").read_bytes(), stderr)
+                self.assertEqual([path.read_bytes() for path in files], retained)
+
+    def test_request_level_fallback_remains_an_ordinary_response(self):
+        # Given a normal Advance with request-level no-send evidence and a lookalike warning in stderr.
+        self.retain()
+        stderr = b"warning: Invalid textus.ai.bounded-task.openai-groups for enabled OpenAI\n"
+        for reason in ("disabled", "included-allowance-declined", "complete-review-package-unavailable"):
+            with self.subTest(reason=reason):
+                output = self.output()
+                response = dict(self.review_request(), reason=reason)
+                raw = (json.dumps(response) + "\n").encode("utf-8")
+                self.executable.write_text(f"#!{sys.executable}\nimport sys\n"
+                    f"sys.stderr.buffer.write({stderr!r})\nsys.stdout.buffer.write({raw!r})\n")
+                # When the caller receives the successful native transport response.
+                printed, diagnostic = io.StringIO(), io.StringIO()
+                with redirect_stdout(printed), redirect_stderr(diagnostic):
+                    status = CALLER.main(self.args("advance", output))
+                # Then it returns the issued work and keeps the refusal as part of the original response.
+                self.assertEqual(status, 0)
+                self.assertEqual(diagnostic.getvalue(), "")
+                records = [json.loads(line) for line in printed.getvalue().splitlines()]
+                self.assertIn(response, records)
+                self.assertNotIn("configuration-error", [record.get("event") for record in records])
+                self.assertEqual((output / "response.json").read_bytes(), raw)
+                self.assertEqual((output / "stderr.log").read_bytes(), stderr)
+
+    def test_configuration_decision_is_visible_before_a_continued_response(self):
+        self.retain()
+        response = dict(self.review_request(), reason="ordinary-fallback")
+        output = self.output()
+        decision = {"operation": "scala-compiler-repair", "requirement": "metals-on-path",
+                    "reason": "executable-not-found", "decision": "continue", "alternative": "scalafix"}
+        bad = dict(decision, reason="fixture-secret value")
+        lines = b"".join(CALLER.CONFIGURATION_EVENT_PREFIX + json.dumps(event).encode("ascii") + b"\n"
+                         for event in (bad, decision))
+        lines += CALLER.LOCAL_REPAIR_EVENT_PREFIX + b'{"step":"step-1","outcome":"scalafix=disabled"}\n'
+        raw = (json.dumps(response) + "\n").encode("utf-8")
+        self.executable.write_text(f"#!{sys.executable}\nimport sys\n"
+                                  f"sys.stderr.buffer.write({lines!r})\nsys.stdout.buffer.write({raw!r})\n")
+        printed, diagnostic = io.StringIO(), io.StringIO()
+        with redirect_stdout(printed), redirect_stderr(diagnostic):
+            status = CALLER.main(self.args("advance", output))
+        self.assertEqual(status, 0)
+        self.assertEqual(diagnostic.getvalue(), "")
+        records = [json.loads(line) for line in printed.getvalue().splitlines()]
+        decision_record, = [row for row in records if row.get("event") == "configuration-decision"]
+        decision["affectedOperation"] = decision.pop("operation")
+        self.assertEqual({key: decision_record[key] for key in decision}, decision)
+        local_record, = [row for row in records if row.get("event") == "local-repair-outcome"]
+        self.assertEqual(local_record["outcome"], "scalafix=disabled")
+        self.assertLess(records.index(decision_record), records.index(local_record))
+        self.assertLess(records.index(local_record), records.index(response))
+        self.assertNotIn("fixture-secret", printed.getvalue())
+
+    def test_routing_evidence_groups_a_session_without_counting_preparation_as_launch(self):
+        # Given retained edits on two candidates, repeated events and current caller dispatch snapshots.
+        first, next_tree = "1" * 40, "2" * 40
+        events = self.root / "repair-events.jsonl"
+        selected = {"schemaVersion": "sm-workflow.repair-execution-event.v1", "session": "session-a",
+                    "step": "step-1", "checkout": "/repository", "candidate": first, "request": "request-1",
+                    "attempt": "attempt-1", "tool": "metals", "event": "selected", "reason": "compiler-diagnostic",
+                    "evidence": "receipt-1", "timestamp": "2026-12-03T00:00:00Z", "stderr": "fixture-secret"}
+        native = [selected, dict(selected, timestamp="2026-12-03T00:00:03Z"),
+                  dict(selected, session="session-b", request="unrelated"),
+                  dict(selected, event="dispatch", reason="fixed-process-admitted"),
+                  dict(selected, event="launched", reason="Exited(0)"),
+                  dict(selected, event="revalidation", candidate=next_tree, reason="succeeded"),
+                  dict(selected, event="launched", tool="scalafix", candidate=next_tree, reason="Exited(0)"),
+                  dict(selected, event="not-dispatched", tool="included-ai", candidate=next_tree,
+                       reason="incomplete-context: no attributable candidate and selected checks")]
+        events.write_text("not serialized runtime output\n" + "".join(json.dumps(row) + "\n" for row in native),
+                          encoding="utf-8")
+        prepared = {"schema": "sm-workflow.caller-dispatch.v1", "status": "PREPARED", "role": "review",
+                    "request": {"kind": "Request", "session_id": "session-a", "work": {
+                        "kind": "ReviewStep", "step_identity": "step-1", "candidate": {"tree": next_tree}},
+                        "issued_work_context": {"run_id": "session-a", "continuation_id": "ordered-review:7",
+                                                 "expected_revision": "8"}},
+                    "routeSelection": {"schema": "sm-workflow.caller-route-selection.v1", "session": "session-a",
+                        "continuation": "ordered-review:7", "kind": "ReviewStep", "route": "codex",
+                        "disposition": "selected", "reason": "candidate-available"},
+                    "launch": {"task_name": "prepared-only", "model": "example-model", "message": "fixture-secret"}}
+        started = dict(prepared, status="STARTED", executorIdentity="worker-7",
+                       launchReturn={"agent_id": "worker-7", "raw": "fixture-secret"})
+        returned = dict(started, status="RETURNED", semanticResult={"summary": "fixture-secret"})
+        crossed = dict(started, executorIdentity="crossed-worker")
+        foreign = dict(started, request=dict(prepared["request"], issued_work_context={
+            "run_id": "session-b", "continuation_id": "unrelated"}))
+        historical = {key: value for key, value in started.items() if key != "routeSelection"}
+        historical["request"] = dict(prepared["request"], issued_work_context={
+            "run_id": "session-a", "continuation_id": "historical:5"})
+        paths = [self.write_json(f"caller-{index}.json", state) for index, state in enumerate(
+                 (prepared, started, started, returned, crossed, foreign, historical))]
+        arguments = ["routing-evidence", "--session-id", "session-a", "--log", str(events)]
+        for path in paths:
+            arguments.extend(("--caller-state", str(path)))
+        # When the finite local reader projects the retained evidence from the explicit inputs.
+        output, diagnostic = io.StringIO(), io.StringIO()
+        with patch.object(CALLER, "native_call") as native_call:
+            with redirect_stdout(output), redirect_stderr(diagnostic):
+                status = CALLER.main(arguments)
+            native_call.assert_not_called()
+        # Then only attributable decisions and observed launches are shown, with one caller work group per continuation.
+        self.assertEqual(status, 0)
+        self.assertEqual(diagnostic.getvalue(), "")
+        self.assertNotIn("fixture-secret", output.getvalue())
+        self.assertNotIn("unrelated", output.getvalue())
+        report = json.loads(output.getvalue())
+        self.assertEqual(report["sessionId"], "session-a")
+        attempt, = report["nativeAttempts"]
+        self.assertEqual((attempt["request"], attempt["attempt"]), ("request-1", "attempt-1"))
+        self.assertEqual([row["factType"] for row in attempt["events"]],
+                         ["decision", "dispatch-observed", "known-start", "retained-event", "known-start", "decision"])
+        self.assertEqual([row["candidate"] for row in attempt["events"]], [first] * 3 + [next_tree] * 3)
+        self.assertEqual(attempt["events"][-1]["reason"], "incomplete-context: no attributable candidate and selected checks")
+        self.assertEqual(attempt["events"][0]["timestamp"], selected["timestamp"])
+        active, past = report["callerWork"]
+        self.assertEqual(active["continuationId"], "ordered-review:7")
+        self.assertEqual([row["status"] for row in active["observations"]], ["PREPARED", "STARTED", "RETURNED"])
+        self.assertEqual(active["observations"][0]["routeSelection"],
+                         {"route": "codex", "disposition": "selected", "reason": "candidate-available"})
+        self.assertEqual(active["knownLaunches"], [{"executorIdentity": "worker-7", "states": ["STARTED", "RETURNED"]}])
+        self.assertEqual(past["continuationId"], "historical:5")
+        self.assertEqual(past["observations"][0]["status"], "STARTED")
+        self.assertNotIn("routeSelection", past["observations"][0])
+        self.assertEqual(past["knownLaunches"], [])
+
+    def test_routing_evidence_refuses_symlink_inputs(self):
+        # Given a redirected explicit log rather than the retained file itself.
+        retained = self.root / "retained.jsonl"
+        retained.write_text("", encoding="utf-8")
+        link = self.root / "redirected.jsonl"
+        link.symlink_to(retained)
+        # When readback is requested for the redirected log, then the finite reader refuses it.
+        output, diagnostic = io.StringIO(), io.StringIO()
+        with redirect_stdout(output), redirect_stderr(diagnostic):
+            status = CALLER.main(["routing-evidence", "--session-id", "session-a", "--log", str(link)])
+        self.assertEqual(status, 2)
+        self.assertEqual(output.getvalue(), "")
+        self.assertIn("retain available output and stop", diagnostic.getvalue())
+
     def test_e4_large_native_output_is_accepted_and_retained(self):
         """E4 / R2,R5 / PHASE-6 S6-01D3D."""
         for response, stderr in ((dict(self.acknowledged(), detail="x" * (9 * 1024 * 1024)), b""),

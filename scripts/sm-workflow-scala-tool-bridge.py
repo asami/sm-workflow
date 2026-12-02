@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Fixed, read-only Scalafmt preview companion for the workflow Process capability.
 
-The host fixes the Java executable and tool classpath in the registered program
-arguments. The request supplies only bounded source/configuration data.
+The runtime fixes either a Scalafix executable or a Java executable and tool
+classpath in the admitted program arguments. Requests supply bounded data.
 """
 import argparse
 import base64
@@ -30,20 +30,29 @@ def relative(value):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--tool', choices=['scalafmt', 'scalafix'], default='scalafmt')
-    parser.add_argument('--java', required=True)
-    parser.add_argument('--classpath-file', required=True)
+    parser.add_argument('--java')
+    parser.add_argument('--classpath-file')
+    parser.add_argument('--scalafix-executable')
     args = parser.parse_args()
-    if not os.path.isabs(args.java) or not os.path.isabs(args.classpath_file):
-        raise ValueError('provider paths must be absolute')
-    classpath = Path(args.classpath_file).read_text(encoding='utf-8').strip()
-    if not classpath or not all(os.path.isabs(p) for p in classpath.split(os.pathsep)):
-        raise ValueError('provider classpath must contain absolute paths')
+    if args.scalafix_executable is not None:
+        if args.tool != 'scalafix' or args.java is not None or args.classpath_file is not None:
+            raise ValueError('select one fixed Scalafix launch configuration')
+        if not os.path.isabs(args.scalafix_executable):
+            raise ValueError('Scalafix executable must be an absolute path')
+        scalafix_command = [args.scalafix_executable]
+    else:
+        if not args.java or not args.classpath_file or not all(map(os.path.isabs, (args.java, args.classpath_file))):
+            raise ValueError('provider paths must be absolute')
+        classpath = Path(args.classpath_file).read_text(encoding='utf-8').strip()
+        if not classpath or not all(os.path.isabs(p) for p in classpath.split(os.pathsep)):
+            raise ValueError('provider classpath must contain absolute paths')
+        scalafix_command = [args.java, '-cp', classpath, 'scalafix.cli.Cli']
     raw = sys.stdin.buffer.read(LIMIT + 1)
     if len(raw) > LIMIT:
         raise ValueError('input exceeds bound')
     request = json.loads(raw, object_pairs_hook=unique)
     if args.tool == 'scalafix':
-        scalafix(request, args.java, classpath)
+        scalafix(request, scalafix_command)
         return
     if (not isinstance(request, dict) or set(request) != {'schemaVersion', 'path', 'source', 'configFiles'}
             or request['schemaVersion'] != 'sm-workflow.scalafmt-preview-input.v1'):
@@ -102,7 +111,7 @@ def main():
 
 
 
-def scalafix(request, java, classpath):
+def scalafix(request, executable):
     semantic = isinstance(request, dict) and request.get('schemaVersion') == 'sm-workflow.scalafix-semantic-preview-input.v1'
     fields = {'schemaVersion', 'path', 'source', 'configFiles', 'rule', 'scalaVersion'} | ({'metadata'} if semantic else set())
     if (not isinstance(request, dict) or set(request) != fields
@@ -144,8 +153,7 @@ def scalafix(request, java, classpath):
         source.write_bytes(original)
         (root / '.scalafix.conf').write_text(config, encoding='utf-8')
         parser_version = '2.12.18' if rule == 'ProcedureSyntax' else version
-        command = [java, '-cp', classpath, 'scalafix.cli.Cli', '--stdout', '--scala-version', parser_version,
-                   '--config', '.scalafix.conf', '--files', str(path)]
+        command = [*executable, '--stdout', '--scala-version', parser_version, '--config', '.scalafix.conf', '--files', str(path)]
         if semantic:
             try:
                 metadata = base64.b64decode(request['metadata'], validate=True)

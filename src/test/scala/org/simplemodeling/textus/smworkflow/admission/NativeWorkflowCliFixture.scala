@@ -103,11 +103,13 @@ private[admission] object NativeWorkflowCliFixture {
   }
 
   /** A normally installed CNCF entry running the freshly packaged candidate. */
-  final case class PackagedInstalled(executable: Path, car: Path, runtime: Option[String] = None) {
+  final case class PackagedInstalled(executable: Path, car: Path, runtime: Option[String] = None,
+    testDescriptor: Option[Path] = None, companionCars: Vector[Path] = Vector.empty) {
     require(executable.isAbsolute && Files.isRegularFile(executable) && Files.isExecutable(executable),
       "Select an actual absolute installed CNCF executable")
     require(car.isAbsolute && Files.isRegularFile(car), "Select the actual packaged candidate CAR")
     require(runtime.forall(_.matches("[A-Za-z0-9._-]+")), "Select a valid ordinary runtime version")
+    require((testDescriptor.toVector ++ companionCars).forall(path => path.isAbsolute && Files.isRegularFile(path)))
   }
 
   def runtimeArguments(runtime: Option[String]): Vector[String] =
@@ -739,7 +741,9 @@ private[admission] object NativeWorkflowCliFixture {
     }
     private def _launcher = _packaged_installed match {
       case Some(selected) => Vector(selected.executable.toString) ++ runtimeArguments(selected.runtime) ++
-        Vector(selected.car.toString, "command", "--force-exit", "--no-default-components", s"--textus.assembly.descriptor=$_assembly")
+        Vector(selected.car.toString, "command", "--force-exit", "--no-default-components", s"--textus.assembly.descriptor=$_assembly") ++
+        selected.testDescriptor.map(path => s"--textus.test.descriptor=$path") ++
+        selected.companionCars.map(path => s"--component-file=$path")
       case None => sys.props.get("smworkflow.spec.installedCommand") match {
       case Some(command) =>
         val executable = Path.of(command)
@@ -991,9 +995,11 @@ private[admission] object NativeWorkflowCliFixture {
   def freshPackagedMetals(car: Path, scala3: Boolean, serverSource: String, mode: String,
     formatter: Boolean = false, excludeFormatter: Boolean = false, scalafixRule: Option[String] = None,
     history: Boolean = false, rejectFormattedCandidate: Boolean = false, structuralLint: Boolean = false,
-    terminalMetrics: Boolean = false, declareProcedurePolicy: Boolean = true): Scenario = {
+    terminalMetrics: Boolean = false, declareProcedurePolicy: Boolean = true,
+    metalsBeforeProcedure: Boolean = false): Scenario = {
     val membershipRepair = Option.when(mode.startsWith("membership-"))(mode.stripPrefix("membership-"))
     val metalsMode = if (membershipRepair.nonEmpty) "completed" else mode
+    val registerMetals = !scalafixRule.contains("ProcedureSyntax") || metalsBeforeProcedure
     require(Set("completed", "unavailable", "refactor", "source")(metalsMode))
     require(!rejectFormattedCandidate || (scala3 && formatter && scalafixRule.contains("ProcedureSyntax")))
     require(!scalafixRule.contains("OrganizeImports") || (scala3 && formatter && history))
@@ -1148,7 +1154,7 @@ private[admission] object NativeWorkflowCliFixture {
     val testprograms = membershiptests.toVector.flatMap(_array_(_, "sbtPrograms"))
     val grants = _array_(process, "grants").map { grant =>
       val capabilities = grant.hcursor.get[Vector[Json]]("capabilities").fold(throw _, identity)
-      val added = (if (scalafixRule.contains("ProcedureSyntax")) Vector.empty else Vector(Json.fromString(ScalaMetalsProcess.capability))) ++
+      val added = Option.when(registerMetals)(Json.fromString(ScalaMetalsProcess.capability)).toVector ++
         (if (formatter) Vector(Json.fromString(formatcap)) else Vector.empty) ++
         (if (formatter || scalafixRule.nonEmpty) Vector(Json.fromString(WorkflowScalaToolProcess.scalafixCapability)) else Vector.empty)
       grant.mapObject(_.add("capabilities", Json.fromValues((capabilities ++ added ++
@@ -1161,7 +1167,7 @@ private[admission] object NativeWorkflowCliFixture {
       .add("workspaces", Json.fromValues(_array_(process, "workspaces") ++ (lint.toVector ++ membershiptests.toVector).flatMap(_array_(_, "workspaces"))))
       .add("workspaceGrants", Json.fromValues(_array_(process, "workspaceGrants") ++ (lint.toVector ++ membershiptests.toVector).flatMap(_array_(_, "workspaceGrants"))))
       .add("grants", Json.fromValues(grants))
-      .add("programs", Json.fromValues(programs ++ (if (scalafixRule.contains("ProcedureSyntax")) Vector.empty else Vector(program)) ++ formatprogram)))
+      .add("programs", Json.fromValues(programs ++ Option.when(registerMetals)(program) ++ formatprogram)))
     val configured = config.mapObject { fields =>
       val base = fields.add("textus.subsystem.process-execution.plan", Json.fromString(updated.noSpaces))
       if (history) base.add("sm-workflow.source.history.style", Json.fromString("goldenport"))

@@ -28,7 +28,7 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Executable specification for bounded diagnostic proposals.
   * @since   Nov. 22, 2026
   *  version Nov. 28, 2026
-  * @version Dec.  2, 2026
+  * @version Dec.  3, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -37,6 +37,12 @@ final class DeterministicRepairSpec extends AnyWordSpec with Matchers with Given
   private val _compiler_path = "src/main/scala/RepairExample.scala"
   private val _bounded_compiler_readback_case =
     "log a bound attempt live, apply an eligible proposal once, and preserve refusals or uncertainty"
+  private val _compiler_eligibility_case =
+    "separate multiple retained compiler errors from unavailable diagnostic evidence"
+  private val _local_metals_case =
+    "apply the exact subprocess proposal through ordinary Step admission and real Scala 2 and 3 revalidation without AI"
+  private val _installed_scalafix_default_case =
+    "run default Scalafix after Metals returns no edit and revalidate a real Scala 3 migration repair"
 
   override def run(testName: Option[String], args: org.scalatest.Args): org.scalatest.Status =
     sys.props.get("smworkflow.spec.deterministicRepairOnly").filter(_.nonEmpty) match {
@@ -45,6 +51,15 @@ final class DeterministicRepairSpec extends AnyWordSpec with Matchers with Given
         val selected = testNames.filter(_.endsWith(_bounded_compiler_readback_case))
         require(selected.size == 1, "bounded-compiler-readback selection requires exactly one registered test")
         require(testName.forall(selected.contains), "supplied test name must match the bounded-compiler-readback selection")
+        super.run(selected.headOption, args)
+      case Some("compiler-tool-routing") =>
+        val selected = testNames.filter(name => Vector(_compiler_eligibility_case, _local_metals_case).exists(name.endsWith))
+        require(selected.size == 2, "compiler-tool-routing selection requires the two registered scenarios")
+        val status = selected.toVector.sorted.map(name => super.run(Some(name), args))
+        new org.scalatest.CompositeStatus(status.toSet)
+      case Some("installed-scalafix-default") =>
+        val selected = testNames.filter(_.endsWith(_installed_scalafix_default_case))
+        require(selected.size == 1 && testName.forall(selected.contains), "Select the installed default Scalafix case")
         super.run(selected.headOption, args)
       case Some(value) =>
         throw new IllegalArgumentException("unsupported smworkflow.spec.deterministicRepairOnly value: " + value)
@@ -397,8 +412,8 @@ while True:
   }
 
   "The fixed Metals production route" should {
-    "apply the exact subprocess proposal through ordinary Step admission and real Scala 2 and 3 revalidation without AI" in {
-      Vector(false, true).foreach { scala3 =>
+    _local_metals_case in {
+      Vector((false, false), (true, false), (false, true)).foreach { case (scala3, noAction) =>
       Given("an isolated native Phase with a configured fixed Metals recipe and one invalid import")
       val parent = Files.createDirectories(Path.of("target/sm-workflow/work/metals-native").toAbsolutePath)
       val root = Files.createTempDirectory(parent, if (scala3) "scala3-" else "scala2-").toRealPath()
@@ -406,7 +421,7 @@ while True:
       val server = root.resolve("metals-fixture-server")
       Files.writeString(server, metalsServerSource)
       server.toFile.setExecutable(true) shouldBe true
-      Files.writeString(root.resolve("metals.mode"), "completed")
+      Files.writeString(root.resolve("metals.mode"), if (noAction) "refactor" else "completed")
       val input = V.GoalPhaseStartInput("native-metals-fixture", "sm-workflow")
       val check = GoalPhaseNativeValidation.Check("compile", 1, WorkflowSbtValidation.Kind.Compile)
       val paths = Vector(_compiler_path, "project.yaml")
@@ -438,7 +453,8 @@ while True:
         val invalidImport = if (scala3) "import MissingPackage.Member" else "import scala.DoesNotExist"
         Files.writeString(source, invalidImport + "\nobject RepairExample {}\n")
         Files.writeString(root.resolve("repository/project.yaml"),
-          "validation:\n  metals:\n    enabled: true\n    serverIdentity: scala-metals-1-5-3\n    timeoutMillis: 1000\n")
+          "validation:\n  metals:\n    enabled: true\n    serverIdentity: scala-metals-1-5-3\n    timeoutMillis: 1000\n" +
+            (if (noAction) "  scalafix:\n    enabled: false\n" else ""))
         val result = V.GoalPhaseWorkResult("completed", "Fixture invalid import", Vector.empty,
           None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
         val reference = V.WorkflowArtifactReference("native-metals-implementation", "1")
@@ -447,6 +463,23 @@ while True:
         When("ordinary Advance authenticates the compiler error and uses the production process transport")
         _advance_()
         val resumed = _advance_()
+        if (noAction) {
+          Then("the observed Metals result and Scalafix decision precede the delegated repair")
+          resumed.work.map(_.kind) shouldBe Some("RepairStep")
+          Files.readString(source) should include(invalidImport)
+          val route = _repair_log_events(root.resolve("repository"))
+          def _event_(tool: String, state: String, reason: String): Int = route.indexWhere(event =>
+            _repair_log_field(event, "tool") == tool && _repair_log_field(event, "event") == state &&
+              _repair_log_field(event, "reason") == reason)
+          val metals = _event_("metals", "result", "no-action")
+          val scalafix = _event_("scalafix", "skip", "scalafix-disabled")
+          val ai = _event_("openai", "not-dispatched", "typed-dispatch-runner-unavailable")
+          withClue(route.map(_repair_log_field(_, "reason"))) {
+            metals should be >= 0
+            scalafix should be > metals
+            ai should be > scalafix
+          }
+        } else {
         Then("the native file update is revalidated and the same Step reaches independent review")
         resumed.work.map(_.kind) shouldBe Some("ReviewStep")
         Files.readString(source) should not include invalidImport
@@ -485,7 +518,35 @@ while True:
         Files.readString(root.resolve("metals.trace")).linesIterator.count(value => java.util.Objects.equals(value, "textDocument/codeAction")) shouldBe 1
         Files.readString(root.resolve("metals.trace")) should include ("only:[\"quickfix\"]")
       }
+        }
       }
+    }
+
+    _compiler_eligibility_case in {
+      Given("one failed Compile with two complete, concrete Scala diagnostics")
+      val material = _metals_material()
+      val second = "[error] /work/src/main/scala/B.scala:2:7: value member is not a member of String\n"
+      val output = material.diagnostic.message + "\n" + second +
+        "[error] two errors found\n[error] (Compile / compileIncremental) Compilation failed\n"
+      val bytes = output.getBytes(UTF_8).toVector
+      val check = GoalPhaseNativeValidation.Check("compile", 1, WorkflowSbtValidation.Kind.Compile)
+      val process = ProcessExecutionResult(ProcessExecutionTermination.Exited(1),
+        ProcessExecutionCapture(bytes, bytes.size.toLong, false), ProcessExecutionCapture(Vector.empty, 0L, false),
+        Vector.empty, 1L, "fixture-compiler-diagnostics")
+      val receipt = RepositorySyncNativeMergeValidation.Receipt(check.identity, "exited", Some(1), output, "",
+        Some(WorkflowSbtValidation.Facts(check.kind, WorkflowSbtValidation.Outcome.Failed, None, None)), Some(process))
+      val payload = GoalPhaseNativeValidation.Payload("1", "step-1", GoalPhaseOrderedProgression.Snapshot("b" * 40, material.candidate),
+        Vector(check), Vector(receipt), Some("repair-required"))
+
+      When("the local tool and legacy single-diagnostic routes classify the same validation")
+      val locators = compilerLocators(payload)
+      Then("the local route can select from both exact locations without opening the single-location route")
+      locators.map(_.path) shouldBe Vector("/work/src/main/scala/A.scala", "/work/src/main/scala/B.scala")
+      compilerLocator(payload) shouldBe None
+      compilerEligibility(payload.copy(receipts = Vector(receipt.copy(processObservation = None)))) shouldBe Left("process-capture-missing")
+      compilerEligibility(payload.copy(receipts = Vector(receipt.copy(processObservation = Some(process.copy(
+        stdout = process.stdout.copy(truncated = true))))))) shouldBe Left("process-capture-truncated")
+      compilerEligibility(payload.copy(outcome = Some("passed"))) shouldBe Left("validation-outcome-not-repair-required")
     }
 
     "admit only the authenticated whole-line invalid-import deletion" in {
@@ -1497,13 +1558,31 @@ while True:
   }
 
   "Packaged Scalafix compiler repair" should {
-    "repair a real Scala 3 migration diagnostic using the pinned Scala 2 parser without project tool settings" in {
-      Given("an isolated Scala 3.3.8 compiler and only the fixed ProcedureSyntax provider")
-      val car = Path.of(Files.readString(Path.of("target/sm-workflow/packaged-test-car.txt")).trim).toAbsolutePath.normalize
+    _installed_scalafix_default_case in {
+      Given("an ordinary packaged Phase with a controlled Metals server, a real Scalafix process and no project tool settings")
+      val car = sys.props.get("smworkflow.spec.routedScalafixCar").map(Path.of(_)).getOrElse(
+        Path.of(Files.readString(Path.of("target/sm-workflow/packaged-test-car.txt")).trim)).toAbsolutePath.normalize
       val command = F.candidateCommand(car)
-      val scenario = F.freshPackagedMetals(car, true, metalsServerSource, "completed",
-        scalafixRule = Some("ProcedureSyntax"), declareProcedurePolicy = false)
-      scenario.selectPackagedInstalled(F.PackagedInstalled(Path.of(command.headOption.getOrElse(fail("Candidate command is empty"))), car, Some(command(2))))
+      val scenario = F.freshPackagedMetals(car, true, metalsServerSource, "refactor",
+        scalafixRule = Some("ProcedureSyntax"), declareProcedurePolicy = false, metalsBeforeProcedure = true)
+      val assembly = scenario.root.resolve(".textus/assembly.yaml")
+      // The selected CARs supply the components. Keep the fixture's participant and host policy.
+      Files.writeString(assembly, Files.readString(assembly).replace(
+        "components:\n  - namespace: org.simplemodeling.textus\n    id: SmWorkflow\n    version: 0.1.1-SNAPSHOT\n",
+        "components: []\n"))
+      val descriptor = scenario.root.resolve(".textus/test.yaml")
+      Files.writeString(descriptor, """kind: test-descriptor
+        |home:
+        |  mode: isolated
+        |  path: test-home
+        |  inherit:
+        |    runtime: false
+        |    repositories: true
+        |    credentials: false
+        |    local-data: false
+        |""".stripMargin)
+      val companion = sys.props.get("smworkflow.spec.routedScalafixAiCar").map(value => Path.of(value).toRealPath()).toVector
+      scenario.selectPackagedInstalled(F.PackagedInstalled(Path.of(command.head), car, Some(command(2)), Some(descriptor), companion))
       val prepared = scenario.prepareHostInput("prepareGoalStart", scenario.selectedGoalPreparationInput.toRecord())
       withClue(prepared.invocation.logs) { prepared.exitCode shouldBe 0 }
       scenario.selectPreparedImport(prepared)
@@ -1512,7 +1591,10 @@ while True:
       scenario.retain(task, started)
       val issued = scenario.readGoalPhaseResult(scenario.advance(task))
       issued.work.map(_.kind) shouldBe Some("ImplementStep")
-      val source = Path.of(scenario.host.target.root).resolve("src/main/scala/RepairExample.scala")
+      val repository = Path.of(scenario.host.target.root)
+      val source = repository.resolve(_compiler_path)
+      Files.exists(repository.resolve("project.yaml")) shouldBe false
+      Files.exists(repository.resolve(".scalafix.conf")) shouldBe false
       Files.createDirectories(source.getParent)
       Files.writeString(source, "object RepairExample {\n  def run { println(\"ok\") }\n}\n")
       val result = V.GoalPhaseWorkResult("completed", "Fixture procedure syntax", Vector.empty,
@@ -1531,6 +1613,20 @@ while True:
       Then("the corrected candidate recompiles without AI")
       next.work.map(_.kind) shouldBe Some("ReviewStep")
       Files.readString(source) should include (": Unit =")
+      val events = _repair_log_events(repository)
+      def _position_(tool: String, state: String, reason: String): Int = events.indexWhere(event =>
+        _repair_log_field(event, "tool") == tool && _repair_log_field(event, "event") == state &&
+          _repair_log_field(event, "reason") == reason)
+      val positions = Vector(_position_("metals", "result", "no-action"),
+        _position_("scalafix", "dispatch", "fixed-process-admitted"), _position_("scalafix", "launched", "Exited(0)"),
+        _position_("scalafix", "result", "completed"), _position_("scalafix", "adoption", "updated"),
+        _position_("scalafix", "revalidation", "passed"))
+      withClue(events.map(event => (event.hcursor.get[String]("tool").toOption,
+          event.hcursor.get[String]("event").toOption, event.hcursor.get[String]("reason").toOption))) {
+        positions.head should be >= 0
+        positions shouldBe positions.distinct.sorted
+        events.exists(event => _repair_log_field(event, "tool") == "semantic-repair") shouldBe false
+      }
     }
 
     "restore the original file after diagnostic repair and formatting fail revalidation" in {

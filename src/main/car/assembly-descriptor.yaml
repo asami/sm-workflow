@@ -29,6 +29,7 @@ security:
     local_subject:
       id: sm-workflow-local
 config:
+  textus.subsystem.process-execution.packaged-scala-tools: '["metals-path-v1","scalafix-preview-path-v1"]'
   sm-workflow.external-evidence.issuer: 'sm-workflow'
   sm-workflow.external-evidence.record-collection: 'smworkflow-local-entity_collection-ec1_10_smworkflow_5_local_13_host_evidence-0-stable'
   sm-workflow.external-evidence.store-name: 'workflow'

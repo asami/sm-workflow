@@ -13,13 +13,14 @@ import org.goldenport.cncf.unitofwork.UnitOfWorkOp
 import org.goldenport.cncf.workflow.*
 import org.goldenport.cncf.workflow.WorkflowInstancePersistence.*
 import org.goldenport.cncf.workflow.WorkflowProtocolV1.TypedValue
+import org.goldenport.observation.Taxonomy
 import DeterministicRepair.*
 
 /** One finite request to an admitted fixed companion. The companion owns LSP;
   * CNCF owns process admission, WorkArea, limits and process-tree termination.
   * @since   Nov. 24, 2026
   *  version Nov. 28, 2026
-  * @version Dec.  2, 2026
+  * @version Dec.  3, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object ScalaMetalsProcess {
@@ -28,10 +29,11 @@ private[smworkflow] object ScalaMetalsProcess {
 
   private final case class DiagnosticLog(core: ActionCall.Core, declaration: GoalPhaseNativeRun.Declaration,
     source: InstanceRecord, step: String, candidate: String, request: String, attemptrevision: String) {
-    def record(tool: String, event: String, reason: String, evidence: Option[String] = None): Unit = {
+    def record(tool: String, event: String, reason: String, evidence: Option[String] = None,
+      alternative: Option[String] = None): Unit = {
       val session = source.identity.value
       GoalPhaseRepairExecutionLog.record(core, declaration, session, step, candidate, request,
-        session + ":scala-metals:" + attemptrevision, tool, event, reason, evidence)
+        session + ":scala-metals:" + attemptrevision, tool, event, reason, evidence, alternative = alternative)
     }
 
     def skipBoth(reason: String): Unit = {
@@ -49,29 +51,44 @@ private[smworkflow] object ScalaMetalsProcess {
     validation: Option[GoalPhaseNativeValidation.Saved], repaired: Set[String], core: ActionCall.Core,
     declaration: GoalPhaseNativeRun.Declaration,
     fallback: => Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult],
-    after: org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult => Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult]):
+    after: org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult => Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult],
+    remainingAfterMetals: Boolean = false):
     Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = {
-    val context = DeterministicRepair.stepContext(controller, candidate, validation)
-      .filterNot(value => repaired.contains(value._1.identity))
-    context match {
-      case None => fallback
+    def _fallback_(reason: String): Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] =
+      fallback.map(value => value.copy(message = "Scala diagnostic repair (" + reason + "). " + value.message))
+    DeterministicRepair.stepContext(controller, candidate, validation) match {
+      case None => _fallback_("no-bound-step-candidate-validation")
       case Some((step, selected, checked)) =>
         val request = checked.record.identity.value + ":ordered-validation:" + checked.payload.sourceRevision + ":validation"
         val tree = checked.payload.candidate.tree
         val log = DiagnosticLog(core, declaration, frontier, step.identity, tree, request,
           frontier.revision.value.toString)
-        DeterministicRepair.compilerLocator(checked.payload) match {
-          case None =>
-            if (retainedPrefix(selected.record, checked.record) && retainedPrefix(checked.record, frontier) &&
-                GoalPhaseNativeValidation.repairable(checked.payload)) log.skipBoth("compiler-locator-unavailable")
-            fallback
-          case Some(finding) => attemptSinceC(source, core, frontier, checked.record, step.identity,
-            tree, checked.record.revision.value.toString + ":" + finding.checkIdentity).flatMap {
+        def _after_tools_(reason: String): Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = {
+          GoalPhaseRepairExecutionLog.reportLocalRepairFallback(step.identity, reason)
+          _fallback_(reason)
+        }
+        def _scalafix_(material: CompilerMaterial): Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] =
+          _procedure_c(source, declaration, core, frontier, step.identity, material, log).flatMap {
+            case Left(reason) => _after_tools_(_scalafix + "=" + reason)
+            case Right(saved) => GoalPhaseNativeRun.waitC(saved.record, "Scalafix diagnostic attempt retained",
+              "Continue using the actual bounded process outcome.").flatMap(after)
+          }
+        DeterministicRepair.compilerEligibility(checked.payload) match {
+          case Left(reason) =>
+            if (retainedPrefix(selected.record, checked.record) && retainedPrefix(checked.record, frontier))
+              log.skipBoth(reason)
+            _after_tools_(reason)
+          case Right(_) if repaired.contains(step.identity) && !remainingAfterMetals =>
+            log.skipBoth("local-correction-already-evaluated")
+            _fallback_("local-correction-already-evaluated")
+          case Right(locators) => attemptsSinceC(source, core, frontier, checked.record, step.identity, tree,
+            checked.record.revision.value.toString + ":" + locators.head.checkIdentity).flatMap { attempts =>
+          attempts.lastOption match {
             case Some(saved) if saved.value.outcome.contains("completed") && java.util.Objects.equals(saved.record, frontier) => for {
-              material <- DeterministicRepair.compilerMaterialC(source, declaration, core, frontier, selected, checked, step.ownedPaths.toSet)
-              proposal <- saved.value.proposal.map(Consequence.success).getOrElse(GoalPhaseNativeRun.invalid("Metals proposal absent"))
-              _ <- if (material.exists(current => java.util.Objects.equals(current.document.text, proposal.expected) && java.util.Objects.equals(current.path, proposal.path) &&
-                java.util.Objects.equals(current.workspace, proposal.workspace) && _rendered(current, saved.value.tool).contains(proposal.patched)))
+              proposal <- saved.value.proposal.map(Consequence.success).getOrElse(GoalPhaseNativeRun.invalid("Scala diagnostic proposal absent"))
+              materials <- _materials_c(source, declaration, core, frontier, selected, checked, step.ownedPaths.toSet, locators, log)
+              _ <- if (materials.exists(current => java.util.Objects.equals(current.document.text, proposal.expected) && java.util.Objects.equals(current.path, proposal.path) &&
+                  java.util.Objects.equals(current.workspace, proposal.workspace) && _rendered(current, saved.value.tool).contains(proposal.patched)))
                 Consequence.unit else GoalPhaseNativeRun.invalid("Scala diagnostic proposal is no longer bound to its staged source")
               applied <- DeterministicRepair.applyC(source, declaration, core, frontier,
                 proposal.copy(sourceRevision = frontier.revision.value.toString), step.ownedPaths.toSet)
@@ -79,32 +96,87 @@ private[smworkflow] object ScalaMetalsProcess {
               title = if (saved.value.tool.isEmpty) "Metals correction observed" else "Scalafix diagnostic correction observed"
               result <- GoalPhaseNativeRun.waitC(applied.record, title, "Continue with normal candidate inspection and validation.").flatMap(after)
             } yield result
-            case Some(_) => fallback
-            case None => for {
-              material <- DeterministicRepair.compilerMaterialC(source, declaration, core, frontier, selected, checked, step.ownedPaths.toSet)
-              result <- material match {
-                case Some(value) if ScalaMetalsRepair.productionDiagnostic(value).nonEmpty =>
-                  log.record(_scalafix, "skip", "metals-diagnostic-route-selected", Some(request))
-                  executeC(source, declaration, core, frontier, step.identity, value, Some(request)).flatMap(saved =>
+            case Some(saved) if saved.value.outcome.forall(_ == "unknown") =>
+              GoalPhaseNativeRun.waitC(saved.record, "Scala diagnostic attempt pending",
+                "The retained tool effect is unknown. Collect its outcome before selecting another route.")
+            case Some(saved) if saved.value.tool.nonEmpty || saved.value.outcome.contains("completed") =>
+              _after_tools_(attempts.map(result => result.value.tool.fold(_metals)(_ => _scalafix) +
+                "=" + result.value.outcome.getOrElse("unknown")).mkString(", "))
+            case previous => for {
+              materials <- _materials_c(source, declaration, core, frontier, selected, checked, step.ownedPaths.toSet, locators, log)
+              result <- if (materials.isEmpty) {
+                if (previous.isEmpty && !remainingAfterMetals) log.skipBoth("no-admitted-compiler-material")
+                else log.record(_scalafix, "skip", "no-admitted-compiler-material", Some(request))
+                _after_tools_("no-admitted-compiler-material")
+              } else if (previous.isEmpty && !remainingAfterMetals) {
+                val material = materials.find(ScalaMetalsRepair.productionDiagnostic(_).nonEmpty).getOrElse(materials.head)
+                val policy = policyC(core, material.workspace)
+                val missing = policy.toOption.filter(value => value.enabled && value.serverIdentity.forall(_ == serverIdentity))
+                  .fold(Consequence.success(Option.empty[String]))(_ => _missing_executable_c(log, _metals, capability))
+                missing.flatMap {
+                  case Some(executable) =>
+                    val next = materials.find(ScalaLintRepair.procedureRendered(_).nonEmpty).getOrElse(materials.head)
+                    _missing_tool_c(log, _metals, executable,
+                      WorkflowConfigurationRecovery.Alternative("ordered-scalafix-or-ordinary-repair", () => _scalafix_(next)))
+                  case None => _execute_c(source, declaration, core, frontier, step.identity, material, request, policy).flatMap(saved =>
                     GoalPhaseNativeRun.waitC(saved.record, "Metals attempt retained", "Continue using the actual bounded process outcome.").flatMap(after))
-                case Some(value) if ScalaLintRepair.procedureRendered(value).nonEmpty =>
-                  log.record(_metals, "skip", "unsupported-diagnostic", Some(request))
-                  _procedure_c(source, declaration, core, frontier, step.identity, value, log).flatMap {
-                    case None => fallback
-                    case Some(saved) => GoalPhaseNativeRun.waitC(saved.record, "Scalafix diagnostic attempt retained",
-                      "Continue using the actual bounded process outcome.").flatMap(after)
-                  }
-                case Some(_) =>
-                  log.skipBoth("unsupported-diagnostic")
-                  fallback
-                case None =>
-                  log.skipBoth("compiler-material-unavailable")
-                  fallback
+                }
+              } else {
+                if (remainingAfterMetals)
+                  log.record(_metals, "skip", "previous-metals-correction-recompiled", Some(request))
+                val material = materials.find(ScalaLintRepair.procedureRendered(_).nonEmpty).getOrElse(materials.head)
+                _scalafix_(material)
               }
             } yield result
           }
+          }
         }
     }
+  }
+
+  private def _missing_executable_c(log: DiagnosticLog, tool: String, capability: String): Consequence[Option[String]] =
+    ProcessCapabilityId.parseC(capability).flatMap { id =>
+      ProcessExecutionAdmission.resolveC(log.core.executionContext.scope, ProcessExecutionRequest(id)) match {
+        case Consequence.Failure(reason) => PackagedScalaToolUnavailable.missingExecutable(reason) match {
+          case Some(executable) => Consequence.success(Some(executable))
+          case None if reason.observation.taxonomy.category == Taxonomy.Category.Configuration =>
+            log.record(tool, "configuration-error", "invalid-executable-configuration", Some(log.request))
+            WorkflowConfigurationRecovery.report(WorkflowConfigurationRecovery.Missing(
+              "scala-compiler-repair-" + tool, capability, "invalid-executable-configuration"), "error", None)
+            Consequence.Failure(reason)
+          case None => Consequence.success(None)
+        }
+        case _ => Consequence.success(None)
+      }
+    }
+
+  private def _missing_tool_c[A](log: DiagnosticLog, tool: String, executable: String,
+    alternative: WorkflowConfigurationRecovery.Alternative[A]): Consequence[A] =
+    WorkflowConfigurationRecovery.resolveC(log.core,
+      WorkflowConfigurationRecovery.Missing("scala-compiler-repair-" + tool, executable + "-on-path", "not-on-path"),
+      Some(alternative), (decision, fallback) => log.record(tool, "configuration-" + decision, "not-on-path", Some(log.request), fallback))
+
+  private def _materials_c(source: GoalPhaseNativeRun.Session, declaration: GoalPhaseNativeRun.Declaration,
+    core: ActionCall.Core, frontier: InstanceRecord, candidate: GoalPhaseNativeCandidate.Saved,
+    validation: GoalPhaseNativeValidation.Saved, owned: Set[String], locators: Vector[CompilerLocator], log: DiagnosticLog):
+      Consequence[Vector[CompilerMaterial]] =
+    locators.foldLeft(Consequence.success(Vector.empty[CompilerMaterial])) { (previous, locator) =>
+      previous.flatMap(materials =>
+        DeterministicRepair.compilerMaterialEligibilityC(source, declaration, core, frontier, candidate, validation, owned, locator)
+          .map {
+            case Right(material) => materials :+ material
+            case Left(reason) =>
+              log.record(_metals, "diagnostic-excluded", reason, Some(log.request))
+              log.record(_scalafix, "diagnostic-excluded", reason, Some(log.request))
+              materials
+          })
+    }
+
+  def fewerCompilerErrors(before: GoalPhaseNativeValidation.Payload, after: GoalPhaseNativeValidation.Payload): Boolean = {
+    val earlier = DeterministicRepair.compilerLocators(before)
+    val remaining = DeterministicRepair.compilerLocators(after)
+    before.selected == after.selected && remaining.nonEmpty && remaining.size < earlier.size &&
+      remaining.forall(earlier.contains)
   }
 
   enum MetalsAttempt {
@@ -179,7 +251,8 @@ private[smworkflow] object ScalaMetalsProcess {
         (result.outcome.nonEmpty || (result.proposal.isEmpty && result.diagnostic.isEmpty && result.process.isEmpty)) &&
         result.tool.forall(tool => tool.name == "scalafix-procedure-syntax" && result.process.isEmpty &&
           (result.outcome.isEmpty && tool.inputHash.isEmpty && tool.engine.isEmpty && tool.program.isEmpty ||
-            result.outcome.nonEmpty && tool.inputHash.matches("[0-9a-f]{64}") && tool.engine == "0.12.1" &&
+            result.outcome.nonEmpty && tool.inputHash.matches("[0-9a-f]{64}") &&
+              (tool.engine == "0.12.1" || tool.engine == "unreported" && tool.program.forall(_ == WorkflowScalaToolProcess.packagedScalafixProgram)) &&
               tool.program.forall(program => program.nonEmpty && program.length <= 256 && !program.exists(_.isControl)) &&
               (!result.outcome.contains("completed") || tool.program.nonEmpty))),
         (), "invalid retained Metals attempt")
@@ -228,93 +301,103 @@ private[smworkflow] object ScalaMetalsProcess {
     val tool = if (attempt.value.tool.isEmpty) _metals else _scalafix
     val original = log.copy(attemptrevision = attempt.value.sourceRevision)
     original.record(tool, "adoption", applied.value.outcome.getOrElse("unknown"), Some(evidence))
-    if (applied.value.outcome.contains("updated"))
-      original.record("openai", "skip", tool + "-repair-applied", Some(evidence))
   }
 
   private def _procedure_c(session: GoalPhaseNativeRun.Session, declaration: GoalPhaseNativeRun.Declaration,
     core: ActionCall.Core, frontier: InstanceRecord, step: String, material: CompilerMaterial,
-    log: DiagnosticLog): Consequence[Option[Saved]] =
-    WorkflowScalaLintAction.rewriteC(core, declaration.target.root, material.workspace, "ProcedureSyntax") match {
-      case Consequence.Failure(_) =>
-        log.record(_scalafix, "skip", "procedure-syntax-configuration-rejected", Some(log.request))
-        Consequence.success(None)
-      case Consequence.Success(None) =>
-        log.record(_scalafix, "skip", "procedure-syntax-not-configured", Some(log.request))
-        Consequence.success(None)
-      case Consequence.Success(Some(config)) => for {
-        adapter <- session.storage.bindMechanicalC(GoalPhaseNativeRun.advanceOperation, codec)
-        initial = Attempt(material.session, frontier.revision.value.toString, step, material.candidate,
-          material.validationReference, None, None, None, None, Some(DiagnosticTool("scalafix-procedure-syntax", "", "", None)))
-        intended <- _save_c(adapter, declaration, core, frontier, frontier, initial, "intent")
-        evidenceref = Some(_reference(frontier, "intent").identity)
-        _ = log.record(_scalafix, "selected", "procedure-syntax", evidenceref)
-        preview <- WorkflowScalaToolProcess.scalafixC(core, WorkflowScalaToolProcess.Input(material.path,
-          material.document.text, Map(".scalafix.conf" -> config.configuration)), "ProcedureSyntax", config.scalaVersion,
-          onDispatch = () => log.record(_scalafix, "dispatch", "fixed-process-admitted", evidenceref)) match {
-          case failure @ Consequence.Failure(_) =>
-            log.record(_scalafix, "failure", "preview-rejected", evidenceref)
-            failure
-          case success => success
-        }
-        proposal = for {
-          replacement <- preview.replacement
-          if ScalaLintRepair.procedureRendered(material).contains(replacement)
-          transaction = Transaction(material.session, frontier.revision.value.toString, material.candidate,
-            material.validationReference, material.path, material.document.text, replacement, material.workspace)
-          if validTransaction(transaction)
-        } yield transaction
-        outcome = preview.status match {
-          case WorkflowScalaToolProcess.PreviewStatus.Applied if proposal.nonEmpty => "completed"
-          case WorkflowScalaToolProcess.PreviewStatus.Unavailable => "unavailable"
-          case WorkflowScalaToolProcess.PreviewStatus.Uncertain => "unknown"
-          case _ => "no-action"
-        }
-        recorded = initial.copy(outcome = Some(outcome), diagnostic = preview.diagnostic, proposal = proposal,
-          tool = initial.tool.map(_.copy(inputHash = preview.inputHash, engine = preview.engineVersion, program = preview.programIdentity)))
-        next <- _save_c(adapter, declaration, core, frontier, intended, recorded, "result")
-        reason = preview.status match {
-          case WorkflowScalaToolProcess.PreviewStatus.FormalFailure => "formal-failure"
-          case WorkflowScalaToolProcess.PreviewStatus.Unavailable if preview.programIdentity.isEmpty => "fixed-process-admission-rejected"
-          case _ => outcome
-        }
-        _ = log.retainedResult(_scalafix, reason, _reference(frontier, "result").identity)
-      } yield Some(Saved(next, recorded))
+    log: DiagnosticLog): Consequence[Either[String, Saved]] =
+    WorkflowScalaLintAction.rewriteEligibilityC(core, declaration.target.root, material.workspace, "ProcedureSyntax") match {
+      case Left(reason) =>
+        log.record(_scalafix, "skip", reason, Some(log.request))
+        Consequence.success(Left(reason))
+      case Right(config) => _missing_executable_c(log, _scalafix, WorkflowScalaToolProcess.scalafixCapability).flatMap {
+        case Some(executable) =>
+          _missing_tool_c(log, _scalafix, executable, WorkflowConfigurationRecovery.Alternative("ordinary-repair",
+            () => Consequence.success[Either[String, Saved]](Left("not-on-path"))))
+        case None => for {
+          adapter <- session.storage.bindMechanicalC(GoalPhaseNativeRun.advanceOperation, codec)
+          initial = Attempt(material.session, frontier.revision.value.toString, step, material.candidate,
+            material.validationReference, None, None, None, None, Some(DiagnosticTool("scalafix-procedure-syntax", "", "", None)))
+          intended <- _save_c(adapter, declaration, core, frontier, frontier, initial, "intent")
+          evidenceref = Some(_reference(frontier, "intent").identity)
+          _ = log.record(_scalafix, "selected", "procedure-syntax", evidenceref)
+          preview <- WorkflowScalaToolProcess.scalafixC(core, WorkflowScalaToolProcess.Input(material.path,
+            material.document.text, Map(".scalafix.conf" -> config.configuration)), "ProcedureSyntax", config.scalaVersion,
+            onDispatch = () => log.record(_scalafix, "dispatch", "fixed-process-admitted", evidenceref)) match {
+            case failure @ Consequence.Failure(_) =>
+              log.record(_scalafix, "failure", "preview-rejected", evidenceref)
+              failure
+            case success => success
+          }
+          _ = preview.termination.foreach(termination => _log_termination(log, _scalafix, termination, evidenceref))
+          proposal = for {
+            replacement <- preview.replacement
+            if ScalaLintRepair.procedureRendered(material).contains(replacement)
+            transaction = Transaction(material.session, frontier.revision.value.toString, material.candidate,
+              material.validationReference, material.path, material.document.text, replacement, material.workspace)
+            if validTransaction(transaction)
+          } yield transaction
+          outcome = preview.status match {
+            case WorkflowScalaToolProcess.PreviewStatus.Applied if proposal.nonEmpty => "completed"
+            case WorkflowScalaToolProcess.PreviewStatus.Unavailable => "unavailable"
+            case WorkflowScalaToolProcess.PreviewStatus.Uncertain => "unknown"
+            case _ => "no-action"
+          }
+          recorded = initial.copy(outcome = Some(outcome), diagnostic = preview.diagnostic, proposal = proposal,
+            tool = initial.tool.map(_.copy(inputHash = preview.inputHash, engine = preview.engineVersion, program = preview.programIdentity)))
+          next <- _save_c(adapter, declaration, core, frontier, intended, recorded, "result")
+          reason = preview.status match {
+            case WorkflowScalaToolProcess.PreviewStatus.FormalFailure => "formal-failure"
+            case WorkflowScalaToolProcess.PreviewStatus.Unavailable if preview.programIdentity.isEmpty => "fixed-process-admission-rejected"
+            case WorkflowScalaToolProcess.PreviewStatus.Applied if proposal.isEmpty => "edit-outside-allowed-diagnostic-recipe"
+            case WorkflowScalaToolProcess.PreviewStatus.Unchanged => "no-actionable-edit"
+            case _ => outcome
+          }
+          _ = log.retainedResult(_scalafix, reason, _reference(frontier, "result").identity)
+        } yield Right(Saved(next, recorded))
+      }
     }
 
-  /** Resolve one attempt in the authenticated history since the selected validation. */
-  def attemptSinceC(session: GoalPhaseNativeRun.Session, core: ActionCall.Core, frontier: InstanceRecord,
-    validation: InstanceRecord, step: String, candidate: String, reference: String): Consequence[Option[Saved]] = for {
+  /** Resolve the bounded Metals → Scalafix sequence in the existing history. */
+  def attemptsSinceC(session: GoalPhaseNativeRun.Session, core: ActionCall.Core, frontier: InstanceRecord,
+    validation: InstanceRecord, step: String, candidate: String, reference: String): Consequence[Vector[Saved]] = for {
     prefix <- GoalPhaseNativeHistory.prefixC(session.current, frontier.revision)
     _ <- if (java.util.Objects.equals(prefix, frontier) && java.util.Objects.equals(validation.identity, frontier.identity) &&
         validation.revision.value <= frontier.revision.value) Consequence.unit
-      else GoalPhaseNativeRun.invalid("Metals history crosses its validation frontier")
+      else GoalPhaseNativeRun.invalid("Scala diagnostic history crosses its validation frontier")
     intents = prefix.history.filter(entry => entry.revision.value > validation.revision.value &&
       java.util.Objects.equals(entry.causation.value, intentCause))
-    saved <- intents match {
-      case Vector() => Consequence.success(Option.empty[Saved])
-      case Vector(entry) => for {
-        predecessor <- GoalPhaseNativeHistory.prefixC(session.current, InstanceRevision(entry.revision.value - 1))
-        found <- retainedC(session, core, predecessor)
-        _ <- if (found.value.step == step && found.value.candidate == candidate &&
-            found.value.validationReference == reference && found.record.revision.value <= frontier.revision.value)
-          Consequence.unit else GoalPhaseNativeRun.invalid("Metals attempt crosses its failed validation")
-      } yield Some(found)
-      case _ => GoalPhaseNativeRun.invalid("Duplicate Metals intents for the failed validation")
-    }
+    _ <- if (intents.size <= 2) Consequence.unit else GoalPhaseNativeRun.invalid("Duplicate Scala diagnostic intents for the failed validation")
+    saved <- intents.foldLeft(Consequence.success(Vector.empty[Saved])) { (previous, entry) => for {
+      seen <- previous
+      predecessor <- GoalPhaseNativeHistory.prefixC(session.current, InstanceRevision(entry.revision.value - 1))
+      found <- retainedC(session, core, predecessor)
+      _ <- if (found.value.step == step && found.value.candidate == candidate &&
+          found.value.validationReference == reference && found.record.revision.value <= frontier.revision.value &&
+          permitsAttempt(seen, found.value)) Consequence.unit
+        else GoalPhaseNativeRun.invalid("Scala diagnostic attempt crosses its failed validation or bounded route order")
+    } yield seen :+ found }
   } yield saved
 
-  def executeC(session: GoalPhaseNativeRun.Session, declaration: GoalPhaseNativeRun.Declaration, core: ActionCall.Core,
+  // Preserve a legacy single Scalafix attempt. Only a conclusive first Metals
+  // attempt that produced no adopted proposal can lead to the next tool.
+  def permitsAttempt(previous: Vector[Saved], next: Attempt): Boolean = previous match {
+    case Vector() => true
+    case Vector(first) => first.value.tool.isEmpty && next.tool.nonEmpty &&
+      first.value.outcome.exists(outcome => outcome != "unknown" && outcome != "completed")
+    case _ => false
+  }
+
+  private def _execute_c(session: GoalPhaseNativeRun.Session, declaration: GoalPhaseNativeRun.Declaration, core: ActionCall.Core,
     source: InstanceRecord, step: String, material: CompilerMaterial,
-    validationRequest: Option[String] = None): Consequence[Saved] = for {
+    validationRequest: String, policySelection: Consequence[ScalaMetalsRepair.Policy]): Consequence[Saved] = for {
     adapter <- session.storage.bindMechanicalC(GoalPhaseNativeRun.advanceOperation, codec)
-    log = DiagnosticLog(core, declaration, source, step, material.candidate,
-      validationRequest.getOrElse(material.validationReference), source.revision.value.toString)
+    log = DiagnosticLog(core, declaration, source, step, material.candidate, validationRequest, source.revision.value.toString)
     initial = Attempt(material.session, source.revision.value.toString, step, material.candidate,
       material.validationReference, None, None, None, None)
     intended <- _save_c(adapter, declaration, core, source, source, initial, "intent")
     evidenceref = Some(_reference(source, "intent").identity)
-    result <- policyC(core, material.workspace) match {
+    result <- policySelection match {
       case Consequence.Failure(reason) =>
         log.record(_metals, "skip", "project-policy-unavailable", evidenceref)
         Consequence.success(initial.copy(outcome = Some("unavailable"), diagnostic = Some(reason.show.take(4096))))
@@ -329,20 +412,32 @@ private[smworkflow] object ScalaMetalsProcess {
           log.record(_metals, "skip", "fixed-request-rejected", evidenceref)
           Consequence.success(initial.copy(outcome = Some("unavailable"), diagnostic = Some(reason.show.take(4096))))
         case Consequence.Success(request) =>
-          log.record(_metals, "selected", "supported-compiler-diagnostic", evidenceref)
+          log.record(_metals, "selected", "concrete-compiler-diagnostic", evidenceref)
           _metals_attempt_c(core, request, () => log.record(_metals, "dispatch", "fixed-process-admitted", evidenceref)).map {
             case MetalsAttempt.AdmissionRejected(reason) =>
               log.record(_metals, "skip", "fixed-process-admission-rejected", evidenceref)
               initial.copy(outcome = Some("unavailable"), diagnostic = Some(reason.show.take(4096)))
             case MetalsAttempt.Uncertain(reason) =>
               initial.copy(outcome = Some("unknown"), diagnostic = Some(reason.show.take(4096)))
-            case MetalsAttempt.Observed(process) => complete(initial, material, policy, process)
+            case MetalsAttempt.Observed(process) =>
+              _log_termination(log, _metals, process.termination.toString, evidenceref)
+              complete(initial, material, policy, process)
           }
       }
     }
     next <- _save_c(adapter, declaration, core, source, intended, result, "result")
     _ = result.outcome.foreach(outcome => log.retainedResult(_metals, outcome, _reference(source, "result").identity))
   } yield Saved(next, result)
+
+  private def _log_termination(log: DiagnosticLog, tool: String, termination: String,
+    evidence: Option[String]): Unit = {
+    val event = termination match {
+      case "NotStarted" | "LaunchFailed" => "not-started"
+      case value if value.startsWith("Exited(") => "launched"
+      case _ => "launch-unconfirmed"
+    }
+    log.record(tool, event, termination, evidence)
+  }
 
   def policyC(core: ActionCall.Core, workspaceIdentity: String): Consequence[ScalaMetalsRepair.Policy] = for {
     workspace <- WorkspaceId.parseC(workspaceIdentity)

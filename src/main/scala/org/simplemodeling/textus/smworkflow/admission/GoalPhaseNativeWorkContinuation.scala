@@ -58,7 +58,7 @@ import RepositorySyncManagedGitObservation as G
   *  version Oct. 31, 2026
   *  version Oct. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec.  2, 2026
+  * @version Dec.  3, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeWorkContinuation {
@@ -435,6 +435,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     projectedpaths: Option[Vector[String]] = None,
     deterministicRepairs: Map[String, DeterministicRepair.TransactionObservation] = Map.empty,
     deterministicRestored: Set[String] = Set.empty,
+    diagnosticApplications: Map[String, String] = Map.empty,
     diagnosticTool: Option[ScalaMetalsProcess.Saved] = None,
     metricDiagnostic: Option[(String, AppliedRepair)] = None,
     metricRepairCandidate: Option[RepairCandidate] = None,
@@ -2777,16 +2778,17 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           (step, candidate, validation) = context
           saved <- ScalaMetalsProcess.retainedC(source, core, cursor.from)
           value = saved.value
-          locator = DeterministicRepair.compilerLocator(validation.payload)
-          previous <- ScalaMetalsProcess.attemptSinceC(source, core, cursor.from, validation.record,
+          locators = DeterministicRepair.compilerLocators(validation.payload)
+          previous <- ScalaMetalsProcess.attemptsSinceC(source, core, cursor.from, validation.record,
             step.identity, value.candidate, value.validationReference)
           _ <- if ((cursor.controller.stage: O.Stage) == (O.Stage.Repair: O.Stage) &&
               value.step == step.identity && candidate.payload.candidate.exists(_.tree == value.candidate) &&
-              locator.exists { finding =>
+              locators.exists { finding =>
                 val expectedReference: String = validation.record.revision.value.toString + ":" + finding.checkIdentity
                 expectedReference.equals(value.validationReference)
               } &&
-              previous.isEmpty && !cursor.deterministicRepairs.contains(step.identity) &&
+              ScalaMetalsProcess.permitsAttempt(previous, value) &&
+              (!cursor.deterministicRepairs.contains(step.identity) || value.tool.nonEmpty && _remaining_after_metals(cursor)) &&
               saved.value.proposal.forall(proposal => DeterministicRepair.matchesCompilerSource(source, cursor.from,
                 candidate, validation, proposal, step.ownedPaths.toSet))) Consequence.unit
             else F.invalid("Metals attempt crosses failed candidate or allowlisted source")
@@ -2860,8 +2862,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             ScalaLintRepair.matchesTerminal(cursor.from, cursor.controller, candidate, validation, retained.value.transaction,
               cursor.lastresult, cursor.issues)
           _ <- if (java.util.Objects.equals(cursor.controller.stage, O.Stage.Repair) &&
-              ((!cursor.deterministicRepairs.contains(step.identity) &&
-                (compilerMatch || builtIn)) || validprovider)) Consequence.unit
+              ((!cursor.deterministicRepairs.contains(step.identity) && (compilerMatch || builtIn)) ||
+                diagnosticTool.exists(_.value.tool.nonEmpty) && compilerMatch && _remaining_after_metals(cursor) ||
+                validprovider)) Consequence.unit
             else F.invalid("deterministic repair differs from its original validated Step and ownership")
           transaction = retained.value.transaction
           applicationId = _repair_apply_reference(transaction)
@@ -2889,6 +2892,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                   operations = metric.fold(cursor.operations)(_ => cursor.operations.attempted(step.identity, applicationId, Some(applicationId))),
                   metricDiagnostic = metric, metricRepairCandidate = None,
                   deterministicRepairs = cursor.deterministicRepairs.updated(step.identity, retained),
+                  diagnosticApplications = diagnosticTool.fold(cursor.diagnosticApplications)(saved =>
+                    cursor.diagnosticApplications.updated(applicationId, saved.value.tool.fold("metals")(_ => "scalafix"))),
                   deterministicRestored = cursor.deterministicRestored - step.identity,
                   compilerOriginals = if (validprovider) cursor.compilerOriginals else
                     cursor.compilerOriginals.updated(step.identity, (candidate, validation))))
@@ -4308,13 +4313,26 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       result.map(NativeWorkflowOperationOutput.withFindingRecording(_, findings))
     }
 
+    private def _remaining_after_metals(cursor: Cursor): Boolean = {
+      val eligible = for {
+        (step, candidate, validation) <- DeterministicRepair.stepContext(cursor.controller, cursor.candidate, cursor.validation)
+        if cursor.controller.stage == O.Stage.Repair && !cursor.deterministicRestored.contains(step.identity)
+        applied <- cursor.deterministicRepairs.get(step.identity)
+        if cursor.diagnosticApplications.get(_repair_apply_reference(applied.value.transaction)).contains("metals")
+        (_, previous) <- cursor.compilerOriginals.get(step.identity)
+        _ <- DeterministicRepair.failedRevalidation(applied, cursor.from, candidate, validation)
+        if ScalaMetalsProcess.fewerCompilerErrors(previous.payload, validation.payload)
+      } yield ()
+      eligible.nonEmpty
+    }
+
     private def _frontier_c(source: F.Session, cursor: Cursor, core: ActionCall.Core):
       Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = {
       if (cursor.controller.awaitingHeldPhaseDeferral)
         return _wait_cursor_c(cursor, O.repairWindowHeldMessage)
       val recording = _recording_source(source, cursor)
       DeterministicRepair.rollbackContext(cursor.controller, cursor.from, cursor.candidate, cursor.validation,
-            cursor.deterministicRepairs, cursor.deterministicRestored) match {
+            cursor.deterministicRepairs, cursor.deterministicRestored).filterNot(_ => _remaining_after_metals(cursor)) match {
       case Some((_, applied, candidate, validation)) =>
         DeterministicRepair.rollbackC(source, d, core, cursor.from, applied, candidate, validation).flatMap { saved =>
           F.waitC(saved.record, "Deterministic rollback recorded", "The revalidation outcome remains in history.")
@@ -4508,11 +4526,11 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       case O.Stage.Repair if cursor.strategicAttempt.nonEmpty =>
         _semantic_frontier_c(source, cursor, core)
       case O.Stage.Repair =>
-        def _diagnostic_fallback_(fallbackreason: Option[String]) =
+        def _local_tools_(fallback: => Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult]) =
           ScalaMetalsProcess.repairC(source, cursor.from, cursor.controller, cursor.candidate, cursor.validation,
-            cursor.deterministicRepairs.keySet, core, d, _semantic_frontier_c(source, cursor, core, fallbackreason),
-            _after_native_c(source, cursor, _, core))
-        def _ordinary_fallback_(fallbackreason: Option[String]) =
+            cursor.deterministicRepairs.keySet, core, d, fallback, _after_native_c(source, cursor, _, core),
+            remainingAfterMetals = _remaining_after_metals(cursor))
+        def _deterministic_(fallback: => Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult]) =
           _prepared_compiler_rule_c(source, cursor, core).flatMap {
           case Some((step, transaction)) => for {
             semantic <- cursor.controller.next match {
@@ -4536,16 +4554,22 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                 _record_diagnostic_bypass(source, cursor, core, saved)
                 F.waitC(saved.record, "Deterministic source correction observed", "Continue using the retained file update outcome.")
                   .flatMap(_after_native_c(source, cursor, _, core))
-              case None => _diagnostic_fallback_(fallbackreason)
+              case None => fallback
             }
           }
-        val retaineddiagnostic = cursor.diagnosticTool.exists(saved => saved.value.proposal.nonEmpty &&
-          java.util.Objects.equals(saved.record, cursor.from))
-        if (cursor.nativeProgramRepair.nonEmpty) _general_repair_c(source, cursor, core, _ordinary_fallback_)
-        else if (retaineddiagnostic) _diagnostic_fallback_(BoundedCompilerSupport.retainedFallbackReason(cursor))
-        else if (BoundedCompilerSupport.preferred(cursor)) BoundedCompilerSupport.executeC(source, cursor, core, d, _ordinary_fallback_,
-          _after_native_c(source, cursor, _, core))
-        else _general_repair_c(source, cursor, core, _ordinary_fallback_)
+        def _semantic_(reason: Option[String]) = _semantic_frontier_c(source, cursor, core, reason)
+        def _general_(reason: Option[String]) = _general_repair_c(source, cursor, core, fallback => _semantic_(fallback.orElse(reason)))
+        def _bounded_or_general_ =
+          if (BoundedCompilerSupport.preferred(cursor))
+            BoundedCompilerSupport.executeC(source, cursor, core, d, _semantic_, _after_native_c(source, cursor, _, core))
+          else _general_(None)
+        val compiler = cursor.validation.exists(saved => DeterministicRepair.compilerLocators(saved.payload).nonEmpty)
+        val retaineddiagnostic = cursor.diagnosticTool.exists(saved => java.util.Objects.equals(saved.record, cursor.from))
+        if (retaineddiagnostic || _remaining_after_metals(cursor)) _local_tools_(_bounded_or_general_)
+        else if (BoundedCompilerSupport.hasRetainedAttempt(cursor))
+          _bounded_or_general_
+        else if (compiler) _deterministic_(_local_tools_(_bounded_or_general_))
+        else _local_tools_(_general_repair_c(source, cursor, core, reason => _deterministic_(_semantic_(reason))))
       case O.Stage.Implementation | O.Stage.Triage | O.Stage.PhaseReview => _semantic_frontier_c(source, cursor, core)
       case O.Stage.InspectCandidate | O.Stage.PhaseInspection =>
         if (cursor.developmentReconstruction.exists(saved => saved.record == cursor.from && saved.payload.stagedPrimary.nonEmpty))
@@ -5094,6 +5118,10 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       def _skip_(reason: String) = {
         val work = source.current.identity.value + ":ordered-repair:" + cursor.from.revision.value
         val candidate = _program_repair_source(cursor).flatMap(_._1.payload.candidate).map(_.tree).getOrElse("")
+        GoalPhaseRepairExecutionLog.disabledProviders(core, d, source.current.identity.value, step, candidate,
+          work, work, "RepairStep", None)
+        GoalPhaseRepairExecutionLog.record(core, d, source.current.identity.value, step, candidate,
+          work, work, "included-ai", "not-dispatched", reason, workKind = Some("RepairStep"))
         val message = s"Phase Repair $step: API not-dispatched at preflight ($reason)."
         fallback(Some(message)).map(result => if (result.kind == "Wait") result.copy(message = message + " " + result.message) else result)
       }
@@ -5177,6 +5205,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                       IncludedAttempt.startGenericC(source.storage, F.advanceOperation, d.configuration, core, cursor.from,
                         bound, runner, generic, () => Consequence.success(value.packet.noSpaces))
                     }
+                    _ = attempt.outcome.foreach(outcome => GoalPhaseRepairExecutionLog.providerOutcome(core, d,
+                      bound.session, step, bound.candidate, bound.continuation, IncludedAttempt.identity(bound), bound.kind,
+                      outcome.status, outcome.reason, IncludedAttempt.resultReference(bound).identity, outcome.evidence))
                     wait <- F.waitC(attempt.record, "Native program repair provider outcome retained", IncludedAttempt.summary(attempt))
                     output <- _after_native_c(source, cursor, wait, core)
                   } yield output
@@ -5286,13 +5317,18 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             plan <- _issue_assigned_c(draft.copy(validation = cursor.validation, nativeReview = cursor.nativeReview,
               nativeProgramRepair = cursor.nativeProgramRepair, compilerNoSendReason = _compiler_no_send_reason(cursor)), _provider_failures(cursor, input.kind), core,
               if (cursor.nativeProgramRepair.exists(_.complete)) None else cursor.strategicAttempt, fallbackreason)
-            _ = if (plan.input.kind == "RepairStep") plan.input.checkFailure.foreach { failure =>
-              val validation = failure.validation
+            _ = if (_owned_native_review(plan).isEmpty && _owned_program_repair(plan).isEmpty) {
               val session = source.current.identity.value
-              val reference = GoalPhaseCompilePackage.validationSource(session, validation).identity
               val assignment = _assigned_id(plan.source, plan.input).value
-              GoalPhaseRepairExecutionLog.record(core, d, session, validation.step, validation.candidate.tree,
-                reference, assignment, "semantic-repair", "issued", "retained-check-failure", Some(assignment))
+              val origin = plan.input.checkFailure.map(failure =>
+                GoalPhaseCompilePackage.validationSource(session, failure.validation).identity).getOrElse(assignment)
+              val kind = plan.input.kind
+              val step = plan.input.stepIdentity.getOrElse(cursor.controller.plan.phase)
+              val tree = plan.input.candidate.map(_.tree).getOrElse("")
+              val tool = if (kind == "RepairStep") "semantic-repair" else "semantic-work"
+              val reason = if (plan.input.checkFailure.nonEmpty) "retained-check-failure" else "ordinary-assignment"
+              GoalPhaseRepairExecutionLog.record(core, d, session, step, tree, origin, assignment,
+                tool, "issued", reason, Some(assignment), Some(kind), Some(assignment))
             }
             value <- if (_owned_native_review(plan).nonEmpty) _complete_native_review_c(plan, core)
               else if (_owned_program_repair(plan).nonEmpty) _complete_program_repair_c(plan, core)
@@ -5360,6 +5396,10 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         case Right((request, packet)) => _invoke_native_review(binding, request, packet, core, selection)
       }
       saved <- NativeReviewAttempt.saveC(source, d.configuration, core, intended, initial.copy(outcome = Some(outcome)))
+      _ = GoalPhaseRepairExecutionLog.providerOutcome(core, d, binding.session, binding.step.getOrElse(binding.phase),
+        binding.candidate.tree, binding.continuation, binding.attempt, binding.kind, outcome.status,
+        NativeReviewAttempt.noSendDetail(outcome), saved.identity.value + "@" + saved.revision.value,
+        outcome.receipt.map(_.facts))
       result <- F.waitC(saved, "Native review route retained", outcome.reason).flatMap(_after_native_c(source, cursor, _, core))
     } yield result
 
@@ -5717,7 +5757,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         val application = _repair_apply_reference(transaction)
         Vector("metals", "scalafix").foreach { tool =>
           GoalPhaseRepairExecutionLog.record(core, d, transaction.session, validation.payload.step, transaction.candidate,
-            reference, application, tool, "skip", "earlier-repair-applied", Some(application))
+            reference, application, tool, "deferred", "deterministic-edit-awaits-revalidation", Some(application))
         }
       }
 
@@ -5744,6 +5784,11 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         val evidence = transaction.session + ":ordered-validation:" + validation.sourceRevision + ":validation"
         GoalPhaseRepairExecutionLog.record(core, d, transaction.session, step, snapshot.tree, request,
           attempt, tool, "revalidation", outcome, Some(evidence))
+        if (outcome == "passed" && (tool == "metals" || tool == "scalafix")) {
+          val remaining = Vector("local-ollama", "openai", "codex") ++ Option.when(tool == "metals")("scalafix")
+          remaining.foreach(route => GoalPhaseRepairExecutionLog.record(core, d, transaction.session,
+            step, snapshot.tree, request, attempt, route, "skip", "compiler-correction-revalidated", Some(evidence)))
+        }
       }
 
     private def _diagnostic_revalidation_route(cursor: Cursor, step: String,
@@ -5759,9 +5804,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           saved.record.revision.value.toString == transaction.sourceRevision &&
           saved.value.proposal.exists(proposal =>
             java.util.Objects.equals(proposal.copy(sourceRevision = transaction.sourceRevision), transaction))
-        finding <- DeterministicRepair.compilerLocator(original.payload)
         if original.payload.candidate.tree == transaction.candidate &&
-          saved.value.validationReference == original.record.revision.value.toString + ":" + finding.checkIdentity
+          DeterministicRepair.compilerLocators(original.payload).exists(finding =>
+            saved.value.validationReference == original.record.revision.value.toString + ":" + finding.checkIdentity)
       } yield (saved.value.tool.fold("metals")(_ => "scalafix"),
         GoalPhaseCompilePackage.validationSource(transaction.session, original.payload).identity,
         transaction.session + ":scala-metals:" + saved.value.sourceRevision))
@@ -5855,7 +5900,13 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = for {
       _ <- if (GoalPhaseStrategicTaskDesign.admitsCompilerRule(decision, transaction)) Consequence.unit
         else F.invalid("The strategic rule differs from the qualified compiler transaction")
+      _ = GoalPhaseRepairExecutionLog.record(core, d, transaction.session, step.identity, transaction.candidate,
+        transaction.validationReference, _repair_apply_reference(transaction), "built-in", "selected", "deterministic-compiler-rule",
+        Some(transaction.validationReference), Some("RepairStep"))
       saved <- DeterministicRepair.applyC(source, d, core, cursor.from, transaction, step.ownedPaths.toSet)
+      _ = GoalPhaseRepairExecutionLog.record(core, d, transaction.session, step.identity, transaction.candidate,
+        transaction.validationReference, _repair_apply_reference(transaction), "built-in", "adoption",
+        saved.value.outcome.getOrElse("unknown"), Some(_repair_apply_reference(transaction)), Some("RepairStep"))
       _ = _record_diagnostic_bypass(source, cursor, core, saved)
       result <- F.waitC(saved.record, "Deterministic correction observed", "Continue using the retained file update outcome.")
         .flatMap(_after_native_c(source, cursor, _, core))
@@ -6983,6 +7034,12 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
   }
 
   private object BoundedCompilerSupport {
+    def hasRetainedAttempt(cursor: Cursor): Boolean =
+      DeterministicRepair.stepContext(cursor.controller, cursor.candidate, cursor.validation).exists { case (step, candidate, validation) =>
+        _original_compiler_source(cursor, step.identity, candidate, validation)._1.payload.candidate.exists(snapshot =>
+          cursor.compilerAttempts.contains(step.identity -> snapshot.tree))
+      }
+
     def preferred(cursor: Cursor): Boolean = DeterministicRepair.stepContext(cursor.controller, cursor.candidate, cursor.validation)
       .exists { case (step, candidate, validation) =>
         val original = _original_compiler_source(cursor, step.identity, candidate, validation)
