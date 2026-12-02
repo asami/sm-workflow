@@ -25,7 +25,7 @@ import RepositorySyncRepairInventory.given
 /** Automatic file qualification and separate prior-worker lifecycle direction.
   * Native supersession retains the original issue and its UNKNOWN effects.
   * @since   Nov.  3, 2026
-  * @version Nov.  6, 2026
+  * @version Nov. 30, 2026
   */
 private[smworkflow] object RepositorySyncRepairScopeCorrection {
   val purpose = "repository-sync-repair-scope-correction"

@@ -10,7 +10,7 @@ import RepositorySyncPurpose as P
 
 /** Resolves only the existing host's unique admitted candidate policy.
   * @since   Nov. 17, 2026
-  * @version Nov. 29, 2026
+  * @version Dec.  2, 2026
   */
 private[smworkflow] object RepositorySyncSessionWorkspace {
   def resolveC(store: N.Store, progress: P.Progress, policy: Option[V.Policy]): Consequence[P.SessionWorkspace] = for {
@@ -73,12 +73,15 @@ private[smworkflow] object RepositorySyncSessionWorkspace {
       else Vector.empty
     slot = P.Slot(alias, checks ++ compile, action)
     result = P.SessionWorkspace(component, source, parent, alias, store.identity,
-      RepositorySyncPurposeRuntime.allocationIdentity(progress), slot)
+      allocationIdentity(store.phase, progress), slot)
     _ <- SessionCandidateWorkspaceReference.fromRecordC(record(result))
   } yield result
 
   def record(value: P.SessionWorkspace): SessionCandidateWorkspaceRecord =
     SessionCandidateWorkspaceRecord(value.component, value.source, value.parent, value.alias, value.session, value.candidate)
+
+  def allocationIdentity(phase: Option[String], progress: P.Progress): String =
+    N.phaseKey(phase, "", RepositorySyncPurposeRuntime.allocationIdentity(progress))
 
   /** Reopening keeps the current ordinary validation contract, as the historic
     * managed-candidate owner did. A saved slot cannot waive a new requirement. */
@@ -86,7 +89,11 @@ private[smworkflow] object RepositorySyncSessionWorkspace {
     retained <- progress.sessionWorkspace.map(Consequence.success)
       .getOrElse(N.invalid("Retained Session candidate binding is absent"))
     selected <- resolveC(store, progress, store.declaration.purposeValidation)
-    _ <- if (record(selected) == record(retained) && selected.slot == retained.slot) Consequence.unit
+    // Older Sessions already allocated their unprefixed directory. Its source,
+    // Session and slot must still match before reopening it.
+    legacy = selected.copy(candidate = RepositorySyncPurposeRuntime.allocationIdentity(progress))
+    _ <- if ((record(selected) == record(retained) || record(legacy) == record(retained)) &&
+      selected.slot == retained.slot) Consequence.unit
       else N.invalid("Retained Session candidate differs from current ordinary validation or host policy")
   } yield retained
 

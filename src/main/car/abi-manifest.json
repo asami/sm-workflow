@@ -142,6 +142,27 @@
       "operations": [
         {
           "service": "GoalPhaseService",
+          "name": "recordGoalPhaseWeeklyUsage",
+          "kind": "COMMAND",
+          "input": "GoalPhaseWeeklyUsageInput",
+          "output": "GoalPhaseAdvanceResult"
+        },
+        {
+          "service": "GoalPhaseService",
+          "name": "claimGoalPhaseStrategicAttempt",
+          "kind": "COMMAND",
+          "input": "GoalPhaseStrategicClaimInput",
+          "output": "GoalPhaseStrategicClaimResult"
+        },
+        {
+          "service": "GoalPhaseService",
+          "name": "reportGoalPhaseStrategicObservation",
+          "kind": "COMMAND",
+          "input": "GoalPhaseStrategicObservationInput",
+          "output": "GoalPhaseAdvanceResult"
+        },
+        {
+          "service": "GoalPhaseService",
           "name": "describeGoalPhaseReleaseRepairContinuation",
           "kind": "COMMAND",
           "input": "GoalPhaseReleaseRepairContinuationDescriptionInput",
@@ -1228,6 +1249,216 @@
       ],
       "types": [
         {
+          "name": "GoalPhaseWeeklyUsageInput",
+          "kind": "value",
+          "fields": [
+            {
+              "name": "sessionId",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "sourceRevision",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "callerIdentity",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "candidateHead",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "candidateTree",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "source",
+              "type": "WorkflowCodexSourceLocator",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "observedAt",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "rawExchange",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            }
+          ]
+        },
+        {
+          "name": "GoalPhaseStrategicClaimResult",
+          "kind": "value",
+          "fields": [
+            {
+              "name": "schemaVersion",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "status",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "sessionId",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "strategyReference",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "attemptIdentity",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "sourceRevision",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "pendingRevision",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "claimRevision",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "callerIdentity",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "participantIdentity",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "designInput",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            }
+          ]
+        },
+        {
+          "name": "GoalPhaseStrategicClaimInput",
+          "kind": "value",
+          "fields": [
+            {
+              "name": "sessionId",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "strategyReference",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "sourceRevision",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "pendingRevision",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "attemptIdentity",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "callerIdentity",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            }
+          ]
+        },
+        {
+          "name": "GoalPhaseStrategicObservationInput",
+          "kind": "value",
+          "fields": [
+            {
+              "name": "sessionId",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "strategyReference",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "sourceRevision",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "pendingRevision",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "attemptIdentity",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "observation",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            }
+          ]
+        },
+        {
           "name": "LocalPublicationRecoveryInput",
           "kind": "value",
           "fields": [
@@ -1935,6 +2166,12 @@
             },
             {
               "name": "localPublication",
+              "type": "Record",
+              "multiplicity": "?",
+              "required": false
+            },
+            {
+              "name": "invocationMetrics",
               "type": "Record",
               "multiplicity": "?",
               "required": false
@@ -2736,7 +2973,28 @@
               "type": "GoalPhaseReviewObservations",
               "multiplicity": "?",
               "required": false
+            },
+            {
+              "name": "contextAssessment",
+              "type": "GoalPhaseContextAssessment",
+              "multiplicity": "?",
+              "required": false
             }
+          ]
+        },
+        {
+          "name": "GoalPhaseContextAssessment",
+          "kind": "value",
+          "fields": [
+            { "name": "sufficiency", "type": "string", "multiplicity": "1", "required": true },
+            { "name": "requiredEvidence", "type": "string", "multiplicity": "*", "required": false },
+            { "name": "missingEvidence", "type": "string", "multiplicity": "*", "required": false },
+            { "name": "provenance", "type": "string", "multiplicity": "1", "required": true },
+            { "name": "requirementProvenance", "type": "string", "multiplicity": "1", "required": true },
+            { "name": "candidateHead", "type": "string", "multiplicity": "?", "required": false },
+            { "name": "candidateTree", "type": "string", "multiplicity": "?", "required": false },
+            { "name": "acquisitionSlots", "type": "int", "multiplicity": "1", "required": true },
+            { "name": "maxSelectionsPerSlot", "type": "int", "multiplicity": "1", "required": true }
           ]
         },
         {
@@ -2766,6 +3024,12 @@
               "type": "string",
               "multiplicity": "1",
               "required": true
+            },
+            {
+              "name": "invocationMetrics",
+              "type": "Record",
+              "multiplicity": "?",
+              "required": false
             }
           ]
         },
@@ -6419,6 +6683,72 @@
           ]
         },
         {
+          "name": "WorkflowTaskTaxonomy",
+          "kind": "value",
+          "fields": [
+            {
+              "name": "purpose",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "reasoningDifficulty",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "changeScope",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "contextBreadth",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "acquisition",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "continuity",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "quality",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "verifiability",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "failureImpact",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "taskForm",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            }
+          ]
+        },
+        {
           "name": "WorkflowSemanticWorkClassification",
           "kind": "value",
           "fields": [
@@ -6449,6 +6779,12 @@
             {
               "name": "nature",
               "type": "string",
+              "multiplicity": "?",
+              "required": false
+            },
+            {
+              "name": "taxonomy",
+              "type": "WorkflowTaskTaxonomy",
               "multiplicity": "?",
               "required": false
             }

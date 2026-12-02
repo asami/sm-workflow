@@ -20,7 +20,8 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Real normal CLI and typed SBT in isolated repositories. Semantic judgments
   * and effect authority are specification-owned, never live Human/review proof.
   * @since   Oct. 26, 2026
-  * @version Oct. 25, 2026
+  *  version Oct. 25, 2026
+  * @version Nov. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -85,7 +86,7 @@ final class IncrementalSbtDiagnosisCliSpec extends AnyWordSpec with Matchers wit
     val result = V.GoalPhaseWorkResult("completed", "Specification-owned diagnostic correction and actual behavioral tests",
       Vector.empty, None, None, Option.when(dispositions.nonEmpty)(V.GoalPhaseIssueReport(dispositions, Vector.empty)),
       None, None, None, None, None, dependencyValidation = None,
-      diagnosticRepair = manifest.map(m => GoalPhaseNativeMetadata.record(m.asJson)))
+      diagnosticRepair = manifest.map(m => GoalPhaseNativeMetadata.record(m.asJson)), contextAssessment = None)
     s.call("command", request.submitOperation.get, Vector("--sessionId", request.submitSessionId.get,
       "--result", json(result), "--resultReference", json(V.WorkflowArtifactReference(name, "1"))))
       .business[V.GoalPhaseWorkSubmissionResult]
@@ -107,6 +108,67 @@ final class IncrementalSbtDiagnosisCliSpec extends AnyWordSpec with Matchers wit
   }
 
   "Connected incremental SBT diagnosis" should {
+    "admit bounded issued implementation and review through the ordinary public operation" in {
+      val policy = GoalPhaseStepAssessment.Policy("finite-context-review", "code", "required", "off", "off", Vector.empty)
+      val s = F.freshStepAssessment("finite-context-public", TypedSbtHostPlanFixture.normalExecutable,
+        overridePolicy = Some(policy))
+      enableEvidence(s)
+      val task = s.ownTask("finite-context")
+      val start = s.start().business[V.GoalPhaseStartResult]
+      s.retain(task, start)
+      val implementation = s.advance(task).business[V.GoalPhaseAdvanceResult]
+      implementation.work.get.kind shouldBe "ImplementStep"
+      val context = implementation.issuedWorkContext.get
+      record(context.context).hcursor.get[String]("contextAcquisitionMode").toOption shouldBe Some("finite-v1")
+      val selections = Vector(
+        V.GoalPhaseDiagnosticSelection("owned", "source-file", "Read the retained base", None, None, None, Some(library)),
+        V.GoalPhaseDiagnosticSelection("outside", "source-file", "Check the ownership boundary", None, None, None, Some("docs/validation.md")))
+      val input = V.GoalPhaseDiagnosticInformationInput(context, IncrementalSbtDiagnosisInformation.contextSlotOne,
+        selections, Vector.empty, None)
+      // The editable file now differs from the retained base tree.
+      source(s, "value + \"\\n\" + \"edited\"")
+      val observed = information(s, input).business[V.GoalPhaseDiagnosticInformationResult]
+      observed.status shouldBe "delivered"
+      record(observed.items.head).hcursor.get[String]("candidateApplicability").toOption shouldBe Some("candidate-tree")
+      record(observed.items.head).noSpaces should not include "edited"
+      record(observed.items(1)).hcursor.get[String]("status").toOption shouldBe Some("unavailable")
+      information(s, input.copy(requestIdentity = "other")).exitCode should not be 0
+      val omitted = context.copy(context = GoalPhaseNativeMetadata.record(record(context.context).mapObject(_.remove("contextAssessment"))))
+      information(s, input.copy(issuedWorkContext = omitted)).exitCode should not be 0
+
+      // Remove the ordinary, already registered Step tree capability; no substitute
+      // selection or unscoped File access may supply the requested content.
+      val configPath = s.root.resolve(".textus/config.json")
+      val savedConfig = Files.readString(configPath)
+      val config = parse(savedConfig).toOption.get
+      val program = parse(config.hcursor.get[String]("textus.subsystem.process-execution.plan").toOption.get).toOption.get
+      val capability = TypedGitHostPlanFixture.capability(org.goldenport.cncf.processexecution.GitOperationKind.TreeEntries, Some("goal-step-1"))
+      val restricted = program.mapObject(fields => fields.add("grants", fields("grants").get.mapArray(_.map { grant =>
+        grant.mapObject(g => g.add("capabilities", g("capabilities").get.mapArray(_.filterNot(_.asString.contains(capability)))))
+      })))
+      Files.writeString(configPath, config.mapObject(_.add("textus.subsystem.process-execution.plan", Json.fromString(restricted.noSpaces))).noSpaces)
+      val denied = information(s, input.copy(requestIdentity = IncrementalSbtDiagnosisInformation.contextSlotTwo,
+        selections = Vector(selections.head))).business[V.GoalPhaseDiagnosticInformationResult]
+      denied.status shouldBe "no-new-information"
+      record(denied.items.head).hcursor.get[String]("status").toOption shouldBe Some("unavailable")
+      Files.writeString(configPath, savedConfig)
+
+      source(s, "value + \"\\n\" + \"\"")
+      tests(s, false)
+      submit(s, implementation, "finite-context-implementation").accepted shouldBe true
+      val review = s.advance(task).business[V.GoalPhaseAdvanceResult]
+      review.work.get.kind shouldBe "ReviewStep"
+      val reviewContext = review.issuedWorkContext.get
+      record(reviewContext.context).hcursor.get[String]("contextAcquisitionMode").toOption shouldBe Some("finite-v1")
+      val reviewInput = V.GoalPhaseDiagnosticInformationInput(reviewContext, IncrementalSbtDiagnosisInformation.contextSlotOne,
+        selections, Vector.empty, None)
+      source(s, "value + \"MUTATED-AFTER-REVIEW\"")
+      val reviewed = information(s, reviewInput).business[V.GoalPhaseDiagnosticInformationResult]
+      reviewed.status shouldBe "delivered"
+      record(reviewed.items.head).hcursor.get[String]("candidateApplicability").toOption shouldBe Some("candidate-tree")
+      record(reviewed.items.head).noSpaces should not include "MUTATED-AFTER-REVIEW"
+      record(reviewed.items(1)).hcursor.get[String]("status").toOption shouldBe Some("unavailable")
+    }
     Vector("Compile", "Test").foreach { configuration =>
       s"retain a real $configuration compilation failure and continue information, repair and nonempty behavioral admission" in {
         Given("a fresh isolated normal host with the delivered runtime repair policy, managed Evidence and Journal")
@@ -160,7 +222,7 @@ final class IncrementalSbtDiagnosisCliSpec extends AnyWordSpec with Matchers wit
           V.GoalPhaseDiagnosticSelection("broader", "suite-context", "Inspect broader setup while retaining unknown suite attribution", Some(failedCheck.identity), Some(stream),
             Some(occurrence.hcursor.get[Int]("firstLine").toOption.get), None),
           V.GoalPhaseDiagnosticSelection("missing", "source-file", "Establish that a related optional source is unavailable", None, None, None, Some("src/main/scala/Absent.scala")))
-        val input = V.GoalPhaseDiagnosticInformationInput(context, "compiler-context", selected, Vector.empty, None)
+        val input = V.GoalPhaseDiagnosticInformationInput(context, IncrementalSbtDiagnosisInformation.contextSlotOne, selected, Vector.empty, None)
         val delivered = information(s, input).business[V.GoalPhaseDiagnosticInformationResult]
         delivered.status shouldBe "delivered"
         delivered.issuedWorkContext shouldBe context
@@ -180,19 +242,15 @@ final class IncrementalSbtDiagnosisCliSpec extends AnyWordSpec with Matchers wit
         tests(s, false)
         val retained = information(s, input).business[V.GoalPhaseDiagnosticInformationResult]
         retained.items shouldBe delivered.items
-        val refreshed = information(s, input.copy(requestIdentity = "updated-source", selections = Vector(selected(1))))
-          .business[V.GoalPhaseDiagnosticInformationResult]
-        record(refreshed.items.head).noSpaces should include("reverse")
+        val refreshed = information(s, input.copy(requestIdentity = IncrementalSbtDiagnosisInformation.contextSlotTwo,
+          selections = Vector(selected(1)))).business[V.GoalPhaseDiagnosticInformationResult]
+        record(refreshed.items.head).noSpaces should not include "reverse"
+        record(refreshed.items.head).hcursor.get[String]("candidateApplicability").toOption shouldBe Some("candidate-tree")
         refreshed.recording.get.evidence should not be Some(evidence)
-        val unavailable = information(s, input.copy(requestIdentity = "unavailable-context", selections = Vector(selected.last)))
-          .business[V.GoalPhaseDiagnosticInformationResult]
-        unavailable.status shouldBe "no-new-information"
-        unavailable.recording.get.status shouldBe "stored"
-        val history = information(s, input.copy(requestIdentity = "replacement-history", selections = Vector.empty))
-          .business[V.GoalPhaseDiagnosticInformationResult]
-        history.status shouldBe "history"
-        history.historyStatus shouldBe "found"
-        history.history.exists(r => record(r).noSpaces.contains(evidence.identity)) shouldBe true
+        information(s, input.copy(requestIdentity = "third-slot")).exitCode should not be 0
+        information(s, input.copy(selections = Vector.empty)).exitCode should not be 0
+        val omitted = context.copy(context = GoalPhaseNativeMetadata.record(record(context.context).mapObject(_.remove("contextAssessment"))))
+        information(s, input.copy(issuedWorkContext = omitted)).exitCode should not be 0
         val read = s.readEvidence(V.EvidenceReadInput(evidence.identity, Some(evidence.revision))).business[V.EvidenceReadResult]
         read.status shouldBe "found"
         val foreign = input.copy(issuedWorkContext = context.copy(expectedRevision = "999999"))

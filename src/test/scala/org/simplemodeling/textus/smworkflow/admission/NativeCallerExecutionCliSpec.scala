@@ -12,7 +12,8 @@ import NativeWorkflowCliFixture as F
 /** Independent ordinary CncfMain commands consume actual standard wire output.
   * Executor outcomes remain specification data, not installed provider evidence.
   * @since   Oct. 16, 2026
-  * @version Oct. 25, 2026
+  *  version Oct. 25, 2026
+  * @version Nov. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -40,6 +41,20 @@ final class NativeCallerExecutionCliSpec extends AnyWordSpec with Matchers with 
     invocation.argv(index + 1).split('.').last
   }
 
+  "Public caller profile controls" should {
+    "preserve opaque names and reject ambiguous entries" in {
+      val normalize = org.simplemodeling.textus.smworkflow.caller.NativeWorkflowCallerExecution.normalizePublicControls _
+      def profile(controls: Json): Json = Json.obj("selected" -> Json.obj("controls" -> controls))
+      val entry = Json.obj("name" -> Json.fromString("reasoningEffort"), "value" -> Json.fromString("bounded"))
+      val exact = Json.obj("reasoningEffort" -> Json.fromString("bounded"))
+      normalize(profile(Json.arr(entry))).toOption.get.hcursor.downField("selected").downField("controls").focus shouldBe Some(exact)
+      normalize(profile(exact)).toOption.get.hcursor.downField("selected").downField("controls").focus shouldBe Some(exact)
+      normalize(profile(Json.arr(entry, entry))).isLeft shouldBe true
+      normalize(profile(Json.arr(Json.obj("name" -> Json.fromString("x"))))).isLeft shouldBe true
+      normalize(Json.obj("selected" -> Json.obj("controls" -> exact, "controls_entries" -> Json.arr(entry)))).isLeft shouldBe true
+    }
+  }
+
   "Normal host execution command loop" should afterWord(
     "in spec:native-host-execution, examples:C1,C2, rules:R6,R7,R8,R9, phase:6") {
     "C1 retain actual standard issued output and consume completion evidence in a separate named semantic Submit" in {
@@ -55,6 +70,10 @@ final class NativeCallerExecutionCliSpec extends AnyWordSpec with Matchers with 
       Then("the Request is correlated to the retained canonical task and its actual issued requirement has standard wire names")
       request.kind shouldBe "Request"
       request.sessionId shouldBe scenario.retrieve(task)
+      request.invocationMetrics.get.getString("operation") shouldBe Some("advance")
+      request.invocationMetrics.get.getString("phase_session") shouldBe Some(started.sessionId)
+      val metrics = wire.hcursor.downField("invocation_metrics")
+      metrics.get[String]("phase_session").toOption.orElse(metrics.get[String]("phaseSession").toOption) shouldBe Some(started.sessionId)
       wire.hcursor.downField("issued_work_context").succeeded shouldBe true
       request.issuedWorkContext.get.executionRequirement.getString("reasoning_class") shouldBe Some("CodingProgrammingStandard")
       scenario.plan.steps.head.workClassification.get.review.kind shouldBe GoalPhaseWorkClassification.Kind.REVIEW
@@ -76,7 +95,7 @@ final class NativeCallerExecutionCliSpec extends AnyWordSpec with Matchers with 
       completed.completionEvidence.get.execution.get.profileIdentity shouldBe primary.identity
 
       Given("R8: the actual returned generated completionEvidence and independently supplied compatible semantic result/reference")
-      val result = V.GoalPhaseWorkResult("completed", "Specification-owned assigned semantic work", Vector.empty, None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None)
+      val result = V.GoalPhaseWorkResult("completed", "Specification-owned assigned semantic work", Vector.empty, None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
       When("a separate ordinary Goal Submit uses the issued named route and that exact completionEvidence")
       val submitted = scenario.call("command", request.submitOperation.get, Vector("--sessionId", request.submitSessionId.get,
         "--result", json(result.toRecord()).noSpaces, "--resultReference", json(artifact.toRecord()).noSpaces,
@@ -87,6 +106,8 @@ final class NativeCallerExecutionCliSpec extends AnyWordSpec with Matchers with 
       acknowledgement.outcome shouldBe "accepted"
       acknowledgement.message.trim should not be empty
       acknowledgement.sessionId shouldBe started.sessionId
+      acknowledgement.invocationMetrics.get.getString("operation") shouldBe Some("submit")
+      acknowledgement.invocationMetrics.get.getString("phase_session") shouldBe Some(started.sessionId)
       _operations(scenario) shouldBe Vector("startGoalPhase", "advanceGoalPhase", "prepareExecution", "recordExecution", "submitGoalPhaseWorkResult")
       scenario.invocations.map(_.pid).distinct.size shouldBe scenario.invocations.size
       scenario.invocations.foreach(_.argv should contain("org.goldenport.cncf.CncfMain"))

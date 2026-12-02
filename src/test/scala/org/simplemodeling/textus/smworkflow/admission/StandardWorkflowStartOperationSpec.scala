@@ -18,8 +18,8 @@ import SplitPhaseExplicitPartitionFixture.take
 /** A managed host may have storage/process policy without pinning any Phase
   * or Plan. Business selection below is specification input, not live Human
   * evidence. Subject calls are the actual public Start/Advance Operations.
-  * @since Oct. 27, 2026
-  * @version Nov. 17, 2026
+  * @since   Oct. 27, 2026
+  * @version Nov. 28, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
@@ -79,7 +79,7 @@ final class StandardWorkflowStartOperationSpec extends AnyWordSpec with Matchers
         proposal: Option[GoalPhasePlanRevision.Proposal] = None): V.GoalPhaseWorkResult = {
         val assigned = work.work.get.issues.toVector.flatMap(_.issues).filter(issue => issue.status != "RESOLVED")
         V.GoalPhaseWorkResult(outcome, "SPECIFICATION-OWNED necessary Phase repair", Vector.empty,
-          None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None)
+          None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
           .copy(planRevision = GoalPhasePlanRevision.publicProposal(proposal), issueReport = Some(V.GoalPhaseIssueReport(
             assigned.map(issue => V.GoalPhaseIssueDisposition(issue.identity,
               if (outcome == "decision-needed") "BLOCKED" else "FIXED", "Exact assigned test correction", None)), Vector.empty)))

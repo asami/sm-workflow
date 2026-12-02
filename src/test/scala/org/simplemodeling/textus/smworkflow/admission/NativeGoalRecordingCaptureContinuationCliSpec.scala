@@ -18,7 +18,7 @@ import SplitPhaseExplicitPartitionFixture.take
   * Reviews and authority are SPECIFICATION-OWNED fixture inputs. No production
   * Session or native row is edited and no source-classpath CLI is substituted.
   * @since   Oct. 30, 2026
-  * @version Oct. 30, 2026
+  * @version Nov. 28, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
@@ -38,7 +38,7 @@ final class NativeGoalRecordingCaptureContinuationCliSpec extends AnyWordSpec wi
     unused: Option[String] = None): V.GoalPhaseWorkResult = V.GoalPhaseWorkResult(outcome,
     "SPECIFICATION-OWNED assigned source correction and independent review", Vector.empty, None, None, issues,
     None, None, None, None, None, dependencyValidation = None,
-    diagnosticRepair = None)
+    diagnosticRepair = None, contextAssessment = None)
   private final class Cli(s: F.Scenario, executable: Path, image: Path) {
     def call(service: String, operation: String, parameters: Vector[String]): F.Result =
       s.callInstalled(executable, service, operation, parameters, Some(image), Some(s.root.resolve(".textus/assembly.yaml")))

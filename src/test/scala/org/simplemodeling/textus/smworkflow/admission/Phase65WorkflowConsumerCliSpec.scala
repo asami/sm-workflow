@@ -15,7 +15,8 @@ import SplitPhaseExplicitPartitionFixture.take
   * Start consent, semantic answers and effect authority do not qualify an
   * external AI/Human provider or a newly published installed generation.
   * @since   Oct. 24, 2026
-  * @version Oct. 25, 2026
+  *  version Oct. 25, 2026
+  * @version Nov. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -57,7 +58,7 @@ final class Phase65WorkflowConsumerCliSpec extends AnyWordSpec with Matchers wit
         |}
         |""".stripMargin)
       val implementation = V.GoalPhaseWorkResult("completed", "Specification-owned bounded code and behavior", Vector.empty,
-        None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None)
+        None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
       s.call("command", issued.submitOperation.get, Vector("--sessionId", issued.submitSessionId.get,
         "--result", json(implementation), "--resultReference", json(V.WorkflowArtifactReference("p65-q4-goal-answer", "1"))))
         .business[V.GoalPhaseWorkSubmissionResult].accepted shouldBe true

@@ -15,13 +15,13 @@ import org.goldenport.record.Record
 import org.simplemodeling.textus.smworkflow.value as V
 import scala.util.control.NonFatal
 import BoundedWorkRuntime.{Host, Payload}
-import GoalPhaseApiReview.{BoundedRecordResult, BoundedRecordTask}
+import GoalPhaseApiReview.BoundedRecordTask
 import StandaloneFixExecution as S
 import S.given
 
 /** The bounded Task owner retains the provider and file intents before either effect.
   * @since   Nov. 29, 2026
-  * @version Nov. 29, 2026
+  * @version Nov. 30, 2026
   */
 private[admission] object BoundedWorkIncludedAi {
   enum Status {
@@ -30,7 +30,9 @@ private[admission] object BoundedWorkIncludedAi {
 
   enum Reason(val code: String) {
     case ProviderSelected extends Reason("provider-selected")
-    case RunnerUnavailable extends Reason("bounded-runner-unavailable")
+    case RunnerUnavailable extends Reason("typed-dispatch-runner-unavailable")
+    case RequiredRunnerUnavailable extends Reason("required-ai-routing-runner-unavailable")
+    case InvalidRoutingPolicy extends Reason("invalid-ai-routing-policy")
     case ScopeUnsupported extends Reason("scope-unsupported")
     case IndependentReviewUnavailable extends Reason("independent-review-unavailable")
     case RepairReviewRequired extends Reason("repair-independent-review-required")
@@ -62,7 +64,8 @@ private[admission] object BoundedWorkIncludedAi {
   final case class Reply(result: S.Result, worker: String, patch: Option[Patch])
   final case class Attempt(boundary: Boundary, status: Status, reason: Reason,
     origin: Option[String] = None, evidence: Option[Json] = None, reply: Option[Reply] = None,
-    limitBytes: Option[Int] = None, observedBytes: Option[Long] = None, resultRevision: Long = 0L) {
+    limitBytes: Option[Int] = None, observedBytes: Option[Long] = None, resultRevision: Long = 0L,
+    dispatchDecision: Option[WorkflowAiDispatch.Decision] = None) {
     def identity: String = boundary.session + ":bounded-included-ai:" + boundary.stage + ":" + boundary.sourceRevision
     def inputReference: String = boundary.session + ":standalone-state:" + boundary.sourceRevision
     def resultReference: ContextReference = ContextReference(boundary.session + ":standalone-state:" + resultRevision, "1")
@@ -157,9 +160,18 @@ private[admission] object BoundedWorkIncludedAi {
   private def _start_c(plan: Execution, record: InstanceRecord, payload: Payload, boundary: Boundary):
       Consequence[V.StandaloneFixView] = {
     val repair = boundary.stage == "Repair"
-    val initial = Attempt(boundary, Status.ProviderIntent, Reason.ProviderSelected)
-    val runner = GoalPhaseApiReview.boundedRunner(plan.core, includedOnly = true)
-    val prepared = _ineligible(plan, payload, repair).orElse(Option.when(runner.isEmpty)(Reason.RunnerUnavailable)) match {
+    val selection = WorkflowAiDispatch.selectTypedRunner(plan.core)
+    val runner = selection.toOption.map(_._1)
+    val usingPhase = selection.toOption.exists(_._2)
+    val unavailable = selection.left.toOption match {
+      case Some(WorkflowAiDispatch.RunnerRefusal.RequiredUnavailable) => Reason.RequiredRunnerUnavailable
+      case Some(WorkflowAiDispatch.RunnerRefusal.InvalidPolicy) => Reason.InvalidRoutingPolicy
+      case _ => Reason.RunnerUnavailable
+    }
+    val eligibility = _ineligible(plan, payload, repair)
+    val decision = _decision(payload, repair, runner.nonEmpty, eligibility.isEmpty && boundary.tree.nonEmpty)
+    val initial = Attempt(boundary, Status.ProviderIntent, Reason.ProviderSelected, dispatchDecision = decision)
+    val prepared = eligibility.orElse(Option.when(decision.isEmpty)(unavailable)) match {
       case Some(reason) => Consequence.success[Either[Skip, Prepared]](Left(Skip(reason)))
       case None => _prepare_c(plan, record, payload, repair).recoverWith(_ =>
         Consequence.success(Left(Skip(Reason.IncompleteContext))))
@@ -168,11 +180,46 @@ private[admission] object BoundedWorkIncludedAi {
       case Left(skip) => _fallback_c(plan, record, payload, initial.copy(status = Status.NoSend, reason = skip.reason,
         limitBytes = skip.limitBytes, observedBytes = skip.observedBytes))
       case Right(packagevalue) => runner match {
-        case Some(provider) => _dispatch_c(plan, record, payload, initial.copy(origin = Some(packagevalue.origin)),
-          packagevalue, provider, repair)
-        case None => _fallback_c(plan, record, payload, initial.copy(status = Status.NoSend, reason = Reason.RunnerUnavailable))
+        case Some(provider) => for {
+          limit <- GoalPhaseApiReview.packageLimitC(plan.core)
+          encoded = _encode_bounded(boundary, initial, packagevalue.prompt, limit)
+          result <- encoded match {
+            case Left(reason) => _fallback_c(plan, record, payload, initial.copy(status = Status.NoSend,
+              reason = if (reason.contains("exceeds limit")) Reason.Oversize else Reason.IncompleteContext))
+            case Right(prompt) => _dispatch_c(plan, record, payload, initial.copy(origin = Some(packagevalue.origin)),
+              packagevalue.copy(prompt = prompt), provider, repair, usingPhase)
+          }
+        } yield result
+        case None => _fallback_c(plan, record, payload, initial.copy(status = Status.NoSend, reason = unavailable))
       }
     }
+  }
+
+  private def _encode_bounded(boundary: Boundary, attempt: Attempt, prompt: String, limit: Int): Either[String, String] = {
+    val input = boundary.scope
+    for {
+      decision <- attempt.dispatchDecision.toRight("Shared dispatch decision is unavailable")
+      kind <- WorkflowAiThinkingPolicy.WorkKind.fromWire(boundary.stage)
+      policy = GoalPhaseDispatchPolicy.Capture(GoalPhaseDispatchPolicy.revision, decision.role,
+        GoalPhaseDispatchPolicy.chain(decision.role), "DELEGATED", None, GoalPhaseDispatchPolicy.defaultEdges)
+      scope = WorkflowAiDispatch.Scope(attempt.identity, kind, input.objective, boundary.tree,
+        input.conditions ++ input.checks, input.sourceReferences.map(r => r.identity + "@" + r.revision), "StandaloneFixResult")
+      work = WorkflowAiDispatch.UnitOfWork(scope, policy, Vector.empty, Vector(prompt))
+      encoded <- WorkflowAiDispatch.encode(work, WorkflowAiDispatch.Route(decision.transport, decision.model, decision.effort),
+        limit, _ => false)
+    } yield encoded.packet.noSpaces
+  }
+
+  private def _decision(payload: Payload, repair: Boolean, capability: Boolean, contextAvailable: Boolean): Option[WorkflowAiDispatch.Decision] = {
+    val stage = if (repair) "Repair" else "Review"
+    val input = payload.state.input
+    for {
+      requirement <- StandaloneFixNativeRun.executionRequirementC(input, stage).toOption
+      classification = input.workClassification.flatMap(_ => StandaloneFixNativeRun._classification_c(input, stage).toOption)
+      decision <- WorkflowAiDispatch.includedClassifiedDecision(
+        if (repair) WorkflowAiThinkingPolicy.WorkKind.Repair else WorkflowAiThinkingPolicy.WorkKind.Review, classification,
+        requirement, capability, independent = true, contextAvailable = contextAvailable)
+    } yield decision
   }
 
   private def _ineligible(plan: Execution, payload: Payload, repair: Boolean): Option[Reason] = {
@@ -185,6 +232,7 @@ private[admission] object BoundedWorkIncludedAi {
     }
     if (state.candidate.isEmpty) Some(Reason.IncompleteContext)
     else if (input.reviewOrigin.nonEmpty || reevaluation || payload.supersededWork.nonEmpty ||
+      (repair && (payload.delegateRepairContinuation.nonEmpty || GoalTaskRepairContinuation.hasScopedDirection(payload))) ||
       (repair && (input.kind != "code" || state.receipts.lastOption.exists(_.sbt.exists(facts =>
         facts.kind == WorkflowSbtValidation.Kind.FixCheck && facts.outcome == WorkflowSbtValidation.Outcome.Failed)))))
       Some(Reason.ScopeUnsupported)
@@ -259,7 +307,7 @@ private[admission] object BoundedWorkIncludedAi {
         corrected <- DelegateTaskDeliveryProjection.checkpointsC(plan.storage, record, record, payload, plan.core, 2L)
       } yield first.flatMap(_.managedDependency).fold(Set.empty[ContextReference]) { initial =>
         val lineage = corrected.map(_._1)
-        val admitted = lineage.flatMap(_.target.managedSuccessor)
+        val admitted = lineage.flatMap(checkpoint => checkpoint.target.managedSuccessor.orElse(checkpoint.target.business.managedDependency))
         if (admitted.lastOption.getOrElse(initial) == active) {
           val adjustments = lineage.filter(_.target.additionalOwnedPaths.nonEmpty)
           (Vector(initial.work) ++ adjustments.map(_.reference) ++ admitted.map(_.work)).toSet
@@ -437,13 +485,16 @@ private[admission] object BoundedWorkIncludedAi {
   private def _bytes(value: String): Long = value.getBytes(UTF_8).length.toLong
 
   private def _dispatch_c(plan: Execution, record: InstanceRecord, payload: Payload, initial: Attempt,
-    prepared: Prepared, runner: AiRunner, repair: Boolean): Consequence[V.StandaloneFixView] = for {
+    prepared: Prepared, runner: AiRunner, repair: Boolean, phaseRouting: Boolean): Consequence[V.StandaloneFixView] = for {
+    _ <- if (initial.dispatchDecision == _decision(payload, repair, capability = true, contextAvailable = true))
+      Consequence.unit else Consequence.stateConflict("Included AI dispatch has no matching retained policy decision")
     _ <- plan.owner.freshC(payload, plan.core)
     intended <- plan.owner.saveC(plan.host, plan.storage, record, payload.copy(includedAi = Some(initial)), plan.core)
     task = BoundedRecordTask(if (repair) "program-repair" else "independent-review", initial.identity,
       initial.identity + ":continuation", initial.inputReference, prepared.prompt,
-      if (repair) _repair_schema else _review_schema, includedOnly = true)
-    outcome = _invoke(plan, payload, initial, prepared, runner, task, repair)
+      if (repair) _repair_schema else _review_schema, requestedModel = initial.dispatchDecision.map(_.model),
+      includedOnly = true, executionClass = initial.dispatchDecision.flatMap(_.executionClass))
+    outcome = _invoke_phase(plan, payload, initial, prepared, runner, task, repair, phaseRouting)
       .copy(resultRevision = intended.revision.next.value)
     next <- outcome.status match {
       case Status.Refused | Status.Rejected | Status.Failed => _fallback_c(plan, intended, payload, outcome)
@@ -455,42 +506,60 @@ private[admission] object BoundedWorkIncludedAi {
     }
   } yield next
 
-  private def _invoke(plan: Execution, payload: Payload, initial: Attempt, prepared: Prepared,
-    runner: AiRunner, task: BoundedRecordTask, repair: Boolean): Attempt = try {
-    var refusal = Option.empty[Json]
-    def _capture_refusal_(failure: org.goldenport.Conclusion): Unit =
-      refusal = GoalPhaseApiReview.boundedFailureEvidence(failure)
-    GoalPhaseApiReview.boundedRecord(runner, task, _capture_refusal_, _capture_refusal_)(using plan.core.executionContext) match {
-      case BoundedRecordResult.Completed(response) => _returned(payload, initial, prepared, response, repair)
-      case BoundedRecordResult.Declined =>
-        val reason = refusal.flatMap(_.hcursor.get[String]("ai.usage.allowance_refusal").toOption) match {
-          case Some("known-exhausted") => Reason.AllowanceExhausted
-          case Some("no-verified-candidate") => Reason.NoVerifiedAllowance
-          case _ => Reason.ProviderDeclined
+  private def _invoke_phase(plan: Execution, payload: Payload, initial: Attempt, prepared: Prepared,
+    runner: AiRunner, task: BoundedRecordTask, repair: Boolean, phaseRouting: Boolean): Attempt = try {
+    val decision = initial.dispatchDecision.get
+    val input = initial.boundary.scope
+    val kind = if (repair) WorkflowAiThinkingPolicy.WorkKind.ProgramRepair else WorkflowAiThinkingPolicy.WorkKind.IndependentReview
+    val scope = WorkflowAiDispatch.Scope(initial.identity, kind,
+      input.objective, initial.boundary.tree, input.conditions ++ input.checks,
+      input.sourceReferences.map(r => r.identity + "@" + r.revision), "StandaloneFixResult")
+    val work = WorkflowAiDispatch.GenericWork(scope, task.continuation, task.schema, None,
+      decision.executionClass.getOrElse("standard-work"), 86400000L, 0L, 65536,
+      WorkflowAiDispatch.reviewMaximumBytes, requestedModel = if (phaseRouting) WorkflowAiDispatch.phaseRequestedModel(decision) else Some(decision.model),
+      phaseRoutingCapability = Option.when(phaseRouting)(WorkflowAiDispatch.phaseRoutingCapability),
+      workKind = Option.when(phaseRouting)(kind))
+    WorkflowAiDispatch.dispatchRetainedC(runner, work, () => Consequence.success(task.prompt), plan.core)(using plan.core.executionContext) match {
+      case Consequence.Success(value) =>
+        val evidence = Json.obj(value.metadata.toVector.map { case (key, item) => key -> Json.fromString(item) }*)
+        value.disposition match {
+          case WorkflowAiDispatch.Disposition.ApiCompleted => _returned(payload, initial, prepared,
+            AiRecordResponse(value.record, value.model.map(_.wire), value.metadata), repair, phaseRouting = phaseRouting)
+          case WorkflowAiDispatch.Disposition.Unavailable | WorkflowAiDispatch.Disposition.ApiDeclined =>
+            val reason = value.reason.map(_.wire).orElse(value.metadata.get("ai.usage.allowance_refusal")) match {
+              case Some("known-exhausted") => Reason.AllowanceExhausted
+              case Some("no-verified-candidate") => Reason.NoVerifiedAllowance
+              case _ => Reason.ProviderDeclined
+            }
+            initial.copy(status = Status.Refused, reason = reason, evidence = Some(evidence))
+          case WorkflowAiDispatch.Disposition.ApiFailed => initial.copy(status = Status.Failed, reason = Reason.ProviderFailed, evidence = Some(evidence))
+          case _ => initial.copy(status = Status.Uncertain, reason = Reason.ProviderUncertain, evidence = Some(evidence))
         }
-        initial.copy(status = Status.Refused, reason = reason, evidence = refusal)
-      case BoundedRecordResult.Blocked(_) =>
-        initial.copy(status = Status.Refused, reason = Reason.ProviderBlocked, evidence = refusal)
-      case BoundedRecordResult.Failed(conclusion) =>
-        initial.copy(status = Status.Failed, reason = Reason.ProviderFailed,
-          evidence = GoalPhaseApiReview.boundedFailureEvidence(conclusion))
-      case BoundedRecordResult.Uncertain(conclusion) =>
-        initial.copy(status = Status.Uncertain, reason = Reason.ProviderUncertain,
-          evidence = GoalPhaseApiReview.boundedFailureEvidence(conclusion))
-      case BoundedRecordResult.Unbound(_, _, _) =>
-        initial.copy(status = Status.Uncertain, reason = Reason.ProviderUnbound)
+      case Consequence.Failure(conclusion) => initial.copy(status = Status.Uncertain, reason = Reason.ProviderUncertain,
+        evidence = Some(WorkflowAiDispatch.conclusionEvidence(conclusion)))
     }
-  } catch {
-    case NonFatal(_) => initial.copy(status = Status.Uncertain, reason = Reason.ProviderUncertain)
-  }
+  } catch { case NonFatal(_) => initial.copy(status = Status.Uncertain, reason = Reason.ProviderUncertain) }
 
   private def _returned(payload: Payload, initial: Attempt, prepared: Prepared,
-    response: AiRecordResponse, repair: Boolean): Attempt = {
-    val evidence = GoalPhaseApiReview.boundedRecordEvidence(response)
-    val worker = evidence.flatMap { facts =>
+    response: AiRecordResponse, repair: Boolean, phaseRouting: Boolean = false): Attempt = {
+    val evidence = if (phaseRouting) Some(Json.obj(response.metadata.toVector.map { case (key, value) =>
+      key -> Json.fromString(value) }*)) else GoalPhaseApiReview.boundedRecordEvidence(response)
+    val legacyWorker = evidence.flatMap { facts =>
       facts.hcursor.get[String]("openai.response_id").toOption
         .orElse(facts.hcursor.downField("providerHttp").get[String]("requestId").toOption)
     }.filter(id => id.nonEmpty && !id.exists(_.isControl)).map("openai:" + _)
+    val worker = if (!phaseRouting) legacyWorker else {
+      val provider = response.metadata.get("ai.execution.provider")
+      val direct = response.metadata.get("ai.provider.http.request-id").filter(id => id.nonEmpty && !id.exists(_.isControl))
+      val active = response.metadata.get("ai.task.route_attempts").flatMap(io.circe.parser.parse(_).toOption)
+        .flatMap(_.hcursor.get[String]("active_attempt_id").toOption).filter(id => id.nonEmpty && !id.exists(_.isControl))
+      if (!WorkflowAiDispatch.phaseReceiptValid(response.metadata, initial.identity, initial.identity + ":continuation", response.model)) None
+      else provider match {
+        case Some("ollama") => direct.orElse(active).map("ollama:" + _)
+        case Some("openai") => direct.map("openai:" + _).orElse(legacyWorker)
+        case _ => None
+      }
+    }
     val witnessed = initial.copy(evidence = evidence)
     worker match {
       case None => witnessed.copy(status = Status.Uncertain, reason = Reason.ProviderUnbound)

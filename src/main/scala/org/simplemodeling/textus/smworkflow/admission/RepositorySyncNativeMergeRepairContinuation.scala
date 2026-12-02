@@ -28,7 +28,7 @@ import RepositorySyncRepairBudgetContinuation as B
   * proposal admission; explicit Advance owns fixed effects and fresh review.
   * @since   Oct. 15, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 29, 2026
+  * @version Nov. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object RepositorySyncNativeMergeRepairContinuation {
@@ -164,11 +164,18 @@ private[smworkflow] object RepositorySyncNativeMergeRepairContinuation {
       val core = source.store.core
       val current = source.session.started.current
       val continuation = _continuation_id(source).value
-      val binding = A.Binding(source.store.identity, current.revision.value, _attempt_kind, continuation,
-        input.review.indexTree, M.inputCodec.encode(input))
       for {
         required <- RepositorySyncDefinitionBinding.nativeRepairOperationC
-        runner = GoalPhaseApiReview.boundedRunner(core, includedOnly = true)
+        selection = WorkflowAiDispatch.selectTypedRunner(core)
+        runner = selection.toOption.map(_._1)
+        usingPhase = selection.toOption.exists(_._2)
+        requirement = ExecutionRequirement(Vector(CapabilityRequirement(required.identity.capability)), RiskLevel("SOURCE_MERGE"),
+          ReasoningLevel.Standard, false)
+        decision = WorkflowAiDispatch.includedClassifiedDecision(WorkflowAiThinkingPolicy.WorkKind.Repair, declaration.executionClassifications.map(_.repair),
+          requirement, runner.nonEmpty,
+          independent = input.review.priorReview.nonEmpty, contextAvailable = _complete_context(input))
+        binding = A.Binding(source.store.identity, current.revision.value, _attempt_kind, continuation,
+          input.review.indexTree, M.inputCodec.encode(input), decision)
         packet <- if (input.review.interruption.nonEmpty || RepositorySyncPurposeOwnership.work(input).nonEmpty ||
             required.metadata.completionContract.requiredFacts.nonEmpty || required.metadata.evidenceContract.requiredEvidence.nonEmpty)
           Consequence.success(Left("unsupported-work-shape"))
@@ -176,17 +183,27 @@ private[smworkflow] object RepositorySyncNativeMergeRepairContinuation {
         else if (source.basis.validated.payload.validation.flatMap(_.inputs).exists(inputs =>
             inputs.unknownPaths.nonEmpty || inputs.binaryPaths.nonEmpty || inputs.submoduleChanges))
           Consequence.success(Left("unsupported-work-shape: unresolved input classification or non-text context"))
-        else if (runner.isEmpty) Consequence.success(Left("bounded-runner-unavailable"))
-        else _provider_packet_c(source, input)
+        else if (decision.isEmpty) Consequence.success(Left(selection.left.toOption.map(_.wire).getOrElse("typed-dispatch-runner-or-policy-unavailable")))
+        else _provider_packet_c(source, input, decision.get)
         output <- packet match {
           case Left(reason) => _fallback_c(source, input, issued, "Native OpenAI repository repair " + continuation +
             " at package preflight was not dispatched (" + reason + ").")
           case Right(prompt) => for {
             actual <- runner.map(Consequence.success).getOrElse(N.invalid("included repair lost its bounded provider binding"))
             task = GoalPhaseApiReview.BoundedRecordTask("program-repair", A.identity(binding), continuation,
-              A.identity(binding) + ":input", prompt, _repair_schema, includedOnly = true)
-            attempt <- A.startC(source.session.storage, F.advanceOperation, declaration.configuration, core, current,
-              binding, Right(actual -> task))
+              A.identity(binding) + ":input", prompt, _repair_schema, requestedModel = decision.map(_.model),
+              includedOnly = true, executionClass = decision.flatMap(_.executionClass))
+            attempt <- {
+              val scope = WorkflowAiDispatch.Scope(A.identity(binding), WorkflowAiThinkingPolicy.WorkKind.ProgramRepair, "Repair the retained repository candidate",
+                Some(binding.candidate), Vector("Respect the admitted repair scope"), Vector(task.inputReference), "RepositorySyncRepairResult")
+              val work = WorkflowAiDispatch.GenericWork(scope, continuation, task.schema, None,
+                decision.flatMap(_.executionClass).getOrElse("standard-work"), 86400000L, 0L, 65536,
+                WorkflowAiDispatch.reviewMaximumBytes, requestedModel = decision.flatMap(d => if (usingPhase) WorkflowAiDispatch.phaseRequestedModel(d) else Some(d.model)),
+                phaseRoutingCapability = Option.when(usingPhase)(WorkflowAiDispatch.phaseRoutingCapability),
+                workKind = Option.when(usingPhase)(WorkflowAiThinkingPolicy.WorkKind.ProgramRepair))
+              A.startGenericC(source.session.storage, F.advanceOperation, declaration.configuration, core, current,
+                binding, actual, work, () => Consequence.success(task.prompt))
+            }
             raw <- sourceC(source.store.identity, core)
             correction <- RepositorySyncRepairScopeCorrection.selectedC(raw)
             value <- _continue_attempt_c(raw.copy(correction = correction), attempt, issued, None, false)
@@ -195,7 +212,8 @@ private[smworkflow] object RepositorySyncNativeMergeRepairContinuation {
       } yield output
     }
 
-    private def _provider_packet_c(source: Source, input: M.Request): Consequence[Either[String, String]] = for {
+    private def _provider_packet_c(source: Source, input: M.Request,
+      decision: WorkflowAiDispatch.Decision): Consequence[Either[String, String]] = for {
       limit <- GoalPhaseApiReview.packageLimitC(source.store.core)
       observed <- _provider_diffs_c(source, input.review)
     } yield observed.map { review =>
@@ -207,8 +225,14 @@ private[smworkflow] object RepositorySyncNativeMergeRepairContinuation {
         "If the presented context cannot support a safe repair, return decision insufficient-context, a rationale and no replacements.\n" +
         M.inputCodec.encode(input.copy(review = review)).noSpaces
     }.flatMap { prompt =>
-      val measured = prompt.getBytes(UTF_8).length
-      Either.cond(measured <= limit, prompt, s"package-size-limit, request bytes=$measured, limit bytes=$limit")
+      val review = input.review
+      val scope = WorkflowAiDispatch.Scope(_continuation_id(source).value, WorkflowAiThinkingPolicy.WorkKind.RepositoryRepair,
+        "Repair the retained merge findings or failed check", Some(review.indexTree),
+        input.findings.map(f => f.identity + ": " + f.rationale) ++ input.files.map(_.path),
+        Vector(review.localTip, review.remoteTip, review.validatedRevision) ++ review.checks.map(_.identity),
+        "RepositorySyncRepairResult")
+      WorkflowAiDispatch.encodeMaterialized(scope, decision, Vector(prompt), limit)
+        .map(_.packet.noSpaces).left.map(reason => "package-size-limit or incomplete scope: " + reason)
     }
 
     private def _provider_diffs_c(source: Source, review: RepositorySyncNativeMergeReview.Request):
@@ -386,10 +410,9 @@ private[smworkflow] object RepositorySyncNativeMergeRepairContinuation {
       outcome <- attempt.outcome.filter(_.status == "returned").map(Consequence.success)
         .getOrElse(N.invalid("included repair requires its returned provider result"))
       proposal <- _provider_proposal(input, outcome, selectedpolicy).fold(N.invalid, Consequence.success)
-      response <- A.responseIdentity(outcome).map(Consequence.success)
+      worker <- A.workerIdentity(outcome).map(Consequence.success)
         .getOrElse(N.invalid("included repair requires an attributable provider response"))
       reference = A.resultReference(attempt.binding)
-      worker = "openai:" + response
       model = outcome.evidence.flatMap(_.hcursor.get[String]("ai.execution.model").toOption)
       evidence = ExecutionEvidence(Vector(reference), Some(worker), model, execution = Some(
         ExecutionObservation(ExecutionPlacement.Delegated, origin, worker, _provider_selection)))

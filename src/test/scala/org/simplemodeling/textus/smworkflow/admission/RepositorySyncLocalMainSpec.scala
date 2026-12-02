@@ -1,6 +1,7 @@
 /**
  * @since   Nov. 17, 2026
- * @version Nov. 26, 2026
+ *  version Nov. 26, 2026
+ * @version Dec.  2, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -22,6 +23,7 @@ import org.simplemodeling.textus.smworkflow.{SmWorkflowComponent, value as V}
 import SplitPhaseExplicitPartitionFixture.take
 import RepositorySyncNativeMergeValidation as C
 import RepositorySyncProgramImpact as P
+import RepositorySyncPurpose as Purpose
 
 /** Every repository and effect is specification-owned and local. Remote means
   * the isolated bare fixture, never a live GitHub endpoint or another checkout.
@@ -253,6 +255,72 @@ final class RepositorySyncLocalMainSpec extends AnyWordSpec with GivenWhenThen w
   }
 
   "Native canonical main integration" should {
+    "allocate distinct Purpose candidates when both local-first worktrees have uncommitted changes" in {
+      Given("two admitted clones with a pending documentation change in each checkout")
+      val scenario = "Clone"
+      val root = Files.createTempDirectory(Files.createDirectories(Path.of("target/local-main-spec").toAbsolutePath), "dirty-purposes-")
+      val mapping = RepositorySyncLocalMain.mappings.name -> Map(sourceWorkspace -> mainWorkspace).asJson.noSpaces
+      _with_runtime_(root, scenario, hostParameters = documents + mapping) { (owner, component, actor, prepare) =>
+        prepare(_.setupC(_setup_commands_(root, scenario).size))
+        val sourceText = "pending source document\n"
+        val mainText = "pending canonical document\n"
+        Files.writeString(root.resolve("work/docs/source-pending.md"), sourceText)
+        Files.writeString(root.resolve("repository/docs/main-pending.md"), mainText)
+
+        def invoke[A: org.goldenport.convert.ValueReader](operation: String, properties: List[Property]): A =
+          read_value[A](take(owner.executeOperationResponseInContext(Request.of(component = component.name,
+            service = "RepositorySyncService", operation = operation, properties = properties), actor)))
+        val session = invoke[V.RepositorySyncStartResult]("startRepositorySync", List(Property("input", Record.data(
+          "repositoryIdentity" -> "source-repository", "syncMode" -> "FULL_STATE"), None))).sessionId
+        def advance() = invoke[V.RepositorySyncAdvanceResult]("advanceRepositorySync", List(Property("sessionId", session, None)))
+        def submitPurpose(checkout: String, path: String, text: String): Unit = {
+          var work = Option.empty[WorkflowInteraction[Purpose.Request, Nothing]]
+          prepare(_.repositoryWorkC(InstanceIdentity(session), RepositorySyncPurposeContinuation.completionOperation,
+            Purpose.inputCodec).map(value => { work = Some(value); () }))
+          val assigned = work.get.current.asInstanceOf[WorkflowContinuation.WorkOrder[Purpose.Request]].request
+          val input = assigned.input.get.value
+          input.root shouldBe root.resolve(checkout).toString
+          input.files.map(_.path) shouldBe Vector(path)
+          val proposal = Purpose.Result("resolved", "Preserve the documentation change", Vector(Purpose.Group(
+            "document-purpose", "Preserve documentation", "docs: preserve " + checkout + " document", Vector.empty,
+            Vector(Purpose.Content(path, Some(text))), Vector.empty, "One independently authored document")), Vector.empty)
+          val reference = ContextReference("scope-" + checkout, "1")
+          val reply = ContinuationResult(work.get.handle, assigned.runId, assigned.continuationId, assigned.expectedRevision,
+            assigned.context.snapshot, TypedValue(assigned.resultType.get.value, proposal), reference, Vector.empty,
+            ExecutionEvidence(Vector(reference), Some("local-main-purpose-specification")))
+          invoke[V.RepositorySyncConflictSubmissionResult]("submitRepositoryPurposeResult",
+            take(NativeWorkflowOperationInputFixture.submissionC(reply))).accepted shouldBe true
+        }
+
+        When("ordinary Advance installs the first Purpose in each successive checkout of the same Session")
+        advance().kind shouldBe "Request"
+        submitPurpose("work", "docs/source-pending.md", sourceText)
+        val source = advance()
+        val main = if (source.kind == "Request") source else advance()
+        main.kind shouldBe "Request"
+        submitPurpose("repository", "docs/main-pending.md", mainText)
+        advance().condition shouldBe Some("LocalMainIntegrated")
+
+        Then("the two candidate directories are distinct and both original worktrees keep their commits")
+        prepare(call => for {
+          from <- _stage_c(call, session, "local-main-source-purpose-1-allocated")
+          to <- _stage_c(call, session, "local-main-local-purpose-1-allocated")
+        } yield {
+          val fromWorkspace = from.payload.purposes.get.sessionWorkspace.get
+          val toWorkspace = to.payload.purposes.get.sessionWorkspace.get
+          fromWorkspace.session shouldBe session
+          toWorkspace.session shouldBe session
+          fromWorkspace.source shouldBe sourceWorkspace
+          toWorkspace.source shouldBe mainWorkspace
+          fromWorkspace.candidate shouldBe "local-main-source-purpose-1"
+          toWorkspace.candidate shouldBe "local-main-local-purpose-1"
+          ()
+        })
+        Files.readString(root.resolve("work/docs/source-pending.md")) shouldBe sourceText
+        Files.readString(root.resolve("repository/docs/main-pending.md")) shouldBe mainText
+        Files.readString(root.resolve("repository/docs/source-pending.md")) shouldBe sourceText
+      }
+    }
     for (scenario <- Vector("RegressionOverlap", "RegressionDisjoint", "RegressionSameTree")) {
       s"validate both contributed input frontiers and retain independent review through $scenario aggregate convergence" in {
         Given("isolated local and remote source contributions with a real remote conflict and declared bounded checks")

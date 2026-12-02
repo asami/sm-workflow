@@ -62,7 +62,7 @@ private[admission] object DelegateTaskRequesterRoutingFixture extends Matchers {
 /** Cheap pure admission and managed public operations; no destination program
   * or SBT program is installed or executed by this specification.
   * @since   Nov.  5, 2026
-  * @version Nov. 23, 2026
+  * @version Nov. 28, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
@@ -156,7 +156,7 @@ final class DelegateTaskRequesterRoutingSpec extends AnyWordSpec with GivenWhenT
       Given("a SPECIFICATION-OWNED caller repository with no destination checkout, mapping, checks or publication target")
       val root = Files.createTempDirectory(Files.createDirectories(
         Path.of("target/sm-workflow/work/delegate-requester").toAbsolutePath), "caller-").toRealPath()
-      val implementation = V.WorkflowSemanticWorkClassification("CODING", "SIMPLE", "ENGINEERING", "SMALL", None)
+      val implementation = V.WorkflowSemanticWorkClassification("CODING", "SIMPLE", "ENGINEERING", "SMALL", None, None)
       val repair = implementation.copy(complexity = "COMPLEX", nature = Some("hardest"))
       val review = implementation.copy(kind = "REVIEW", complexity = "STANDARD")
       val request = input("managed-requester").copy(workClassification = Some(V.WorkflowTaskWorkClassification(implementation, repair, review)))

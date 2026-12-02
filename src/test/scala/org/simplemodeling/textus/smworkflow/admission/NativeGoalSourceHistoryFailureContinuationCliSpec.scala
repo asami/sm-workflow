@@ -22,7 +22,7 @@ import SplitPhaseExplicitPartitionFixture.take
   * operations and read-only codec observations. Review metadata is owned by
   * this specification, not an actual Human or product independent reviewer.
   * @since   Nov.  8, 2026
-  * @version Nov.  8, 2026
+  * @version Nov. 28, 2026
   */
 @DoNotDiscover
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -269,7 +269,7 @@ final class NativeGoalSourceHistoryFailureContinuationCliSpec extends NativeGoal
     val reference = V.WorkflowArtifactReference("spec-owned-formal-history-independent-review", "1")
     val execution = V.WorkflowExecutionEvidence(Vector(reference), Some("spec-owned-independent-reviewer"), None, None)
     val result = V.GoalPhaseWorkResult("accept", "Specification-owned independent review of both preserved declarations", Vector.empty,
-      None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None)
+      None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
     def _file_(name: String, value: RecordPresentable): String = {
       val path = root.resolve("formal-history-" + name + ".json")
       Files.writeString(path, _json(value), UTF_8, StandardOpenOption.CREATE_NEW)

@@ -107,7 +107,7 @@ private[admission] trait NativeGoalSourceHistoryCliFixture extends Matchers with
     Files.writeString(source, text, UTF_8)
     additionalEdits.foreach(path => Files.writeString(Path.of(scenario.host.target.root).resolve(path),
       "Specification-owned addition\n", UTF_8))
-    val result = V.GoalPhaseWorkResult("completed", "Fixture-owned semantic edit of HistoryExample value", Vector.empty, None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None)
+    val result = V.GoalPhaseWorkResult("completed", "Fixture-owned semantic edit of HistoryExample value", Vector.empty, None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
     val reference = V.WorkflowArtifactReference("fixture-cli-source-history-implementation", "1")
     val submitted = _call_(request.submitOperation.get,
       Vector("--sessionId", request.submitSessionId.get,

@@ -25,7 +25,7 @@ import RepositorySyncManagedGitObservation as G
   * controller digest or AI-supplied plan admission is introduced.
   * @since   Oct.  6, 2026
   *  version Oct. 29, 2026
-  * @version Nov. 29, 2026
+  * @version Nov. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeRun {
@@ -87,7 +87,8 @@ private[smworkflow] object GoalPhaseNativeRun {
     phaseFixCheck: Boolean = true,
     workflowFixCheck: Boolean = true,
     phaseFixCheckAll: Boolean = true,
-    stepFixCheck: Boolean = true)
+    stepFixCheck: Boolean = true,
+    optimizationProfile: Option[GoalPhaseOperatingProfiles.Optimization] = None)
   final case class SelectedPlan(selectionIdentity: String, participantIdentity: String,
     plan: O.Plan, documents: Option[GoalPhaseDocumentSource.Bound] = None)
   trait PlanPort {
@@ -103,7 +104,8 @@ private[smworkflow] object GoalPhaseNativeRun {
     sourceMetrics: Option[GoalPhasePhaseMetrics.Endpoint] = None,
     dependencyDelivery: Option[DependencyDevelopmentDelivery.Binding] = None,
     managedDependencyRoute: Option[DependencyDevelopmentDelivery.Route] = None,
-    plannedStepCommitPolicy: Option[GoalPhaseNativeClosure.Policy] = None)
+    plannedStepCommitPolicy: Option[GoalPhaseNativeClosure.Policy] = None,
+    optimizationProfile: Option[GoalPhaseOperatingProfiles.Optimization] = None)
   final case class Session(storage: WorkflowComponentStorage,
     started: WorkflowManagedMechanicalTransition.Retained[Payload], participantIdentity: String,
     current: InstanceRecord)
@@ -120,7 +122,8 @@ private[smworkflow] object GoalPhaseNativeRun {
         val metrics = if (value.sourceMetrics.isEmpty) profile.remove("sourceMetrics") else profile
         val delivery = if (value.dependencyDelivery.isEmpty) metrics.remove("dependencyDelivery") else metrics
         val route = if (value.managedDependencyRoute.isEmpty) delivery.remove("managedDependencyRoute") else delivery
-        if (value.plannedStepCommitPolicy.isEmpty) route.remove("plannedStepCommitPolicy") else route
+        val commit = if (value.plannedStepCommitPolicy.isEmpty) route.remove("plannedStepCommitPolicy") else route
+        if (value.optimizationProfile.isEmpty) commit.remove("optimizationProfile") else commit
       }))
     def decode(value: Json): Either[String, Payload] = for {
       wire <- Option(value).toRight("native ordered Start is missing")
@@ -145,6 +148,10 @@ private[smworkflow] object GoalPhaseNativeRun {
         (), "native ordered Start managed dependency route is invalid")
       _ <- Either.cond(!wire.hcursor.downField("payload").downField("plannedStepCommitPolicy").focus.contains(Json.Null) &&
         payload.plannedStepCommitPolicy.forall(_.validateC.isSuccess), (), "native ordered Start Step commit policy is invalid")
+      _ <- Either.cond(!wire.hcursor.downField("payload").downField("optimizationProfile").focus.contains(Json.Null) &&
+        payload.optimizationProfile != null && payload.optimizationProfile.forall(p => GoalPhaseOperatingProfiles.optimizationValid(p) &&
+          p.identity != GoalPhaseOperatingProfiles.OptimizationLevel.Unspecified),
+        (), "native ordered Start optimization profile is invalid")
     } yield payload
   }
 
@@ -182,7 +189,7 @@ private[smworkflow] object GoalPhaseNativeRun {
         p.dependencyWorkEdge.exists(id => p.definition.edges.exists(e => e.identity == id && e.provider.repository == plan.repository)))
         .flatMap(DependencyDevelopmentDelivery.binding),
       DependencyDevelopmentDelivery.startRoute(plan.repository, d.managedDevelopment, core),
-      d.closureInstallation.filter(_ => d.plannedStepCommits).map(_.policy))
+      d.closureInstallation.filter(_ => d.plannedStepCommits).map(_.policy), d.optimizationProfile)
     // Ordinary native Git facts and explicit plan references, not source hashes.
     cause = CausationReference("ordered-goal-start:" + token(admitted.plan.identity) + ":" +
       token(admitted.plan.revision) + ":" + base.head + ":" + base.tree)
@@ -267,6 +274,8 @@ private[smworkflow] object GoalPhaseNativeRun {
           o != null && o.current != null && o.current.contextIdentity != p)) ||
         d.retainedObservations == null || d.retainedObservations.exists(p => !GoalPhaseRetainedObservations.valid(p)) ||
         d.operatingProfile == null || d.operatingProfile.exists(value => !GoalPhaseOperatingProfiles.validateNameC(value).isSuccess) ||
+        d.optimizationProfile == null || !d.optimizationProfile.forall(p => GoalPhaseOperatingProfiles.optimizationValid(p) &&
+          p.identity != GoalPhaseOperatingProfiles.OptimizationLevel.Unspecified) ||
         d.executionProfiles == null || d.executionProfiles.exists(_ == null) || d.findingRecordingPolicy == null ||
         d.validationRecovery == null || d.validationRecovery.exists(_ == null) || d.journalPolicy == null ||
         d.releaseRepairContinuation == null || d.releaseRepairContinuation.exists(i => i == null || !i.validateC.isSuccess) ||
@@ -329,7 +338,7 @@ private[smworkflow] object GoalPhaseNativeRun {
             Set("ensureLocalPublication", "collectLocalPublication", "collectLatestLocalPublication")(core.action.request.operation) ||
             core.action.request.service.contains("GoalPhaseService") &&
           Set(startOperation.operation, advanceOperation.operation, completionOperation.operation,
-            "runGoalPhaseApiReview",
+            "runGoalPhaseApiReview", "reportGoalPhaseStrategicObservation", "claimGoalPhaseStrategicAttempt", "recordGoalPhaseWeeklyUsage",
             IncrementalSbtDiagnosisInformation.operation,
             GoalPhaseValidationRecovery.describeOperation, GoalPhaseValidationRecovery.recoveryOperation,
             GoalPhaseSourceHistoryRecovery.describeOperation, GoalPhaseSourceHistoryRecovery.recoveryOperation,

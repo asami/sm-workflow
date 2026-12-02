@@ -15,7 +15,7 @@ import org.goldenport.record.Record
 /** Passive endpoint observations in the owning native records. Metrics never
   * select work, authorize an effect, acquire usage or change a close outcome.
   * @since   Oct. 29, 2026
-  * @version Nov. 28, 2026
+  * @version Nov. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhasePhaseMetrics {
@@ -28,12 +28,14 @@ private[smworkflow] object GoalPhasePhaseMetrics {
   /** A retained observation, never a model/AI estimate. coveredExecutions is an
     * explicit producer inclusion contract; absent inclusion knowledge is unsafe.
     */
+  final case class RetainedCost(currency: String, amount: BigDecimal, basis: String, sourceReference: String,
+    allocation: Option[Int] = None, reusableDesign: Boolean = false)
   final case class UsageObservation(identity: String, revision: Long, phaseSession: String,
     execution: String, destination: String, role: String, model: Option[String],
     intervalStart: String, intervalEnd: String, inputTokens: Option[Long], outputTokens: Option[Long],
     cachedInputTokens: Option[Long] = None, reasoningOutputTokens: Option[Long] = None,
     inclusion: String = "unknown", coveredExecutions: Vector[String] = Vector.empty,
-    coverage: String = "partial", status: String = "unknown")
+    coverage: String = "partial", status: String = "unknown", retainedCost: Option[RetainedCost] = None)
   final case class Usage(destination: String, coverage: String, reason: String,
     inputTokens: Option[Long], outputTokens: Option[Long], cachedInputTokens: Option[Long],
     reasoningOutputTokens: Option[Long], totalTokens: Option[Long], observations: Vector[UsageObservation],
@@ -178,6 +180,220 @@ private[smworkflow] object GoalPhasePhaseMetrics {
   given Decoder[ValidationObservation] = deriveDecoder
   given Encoder[CountRow] = deriveEncoder
   given Decoder[CountRow] = deriveDecoder
+
+  /** A logical assignment is counted once, regardless of repeated route or
+    * execution observations. This is deliberately separate from call counts. */
+  final case class WorkOpportunity(identity: String, purpose: String, step: Option[String],
+    project: Option[String], route: Option[String], outcome: Option[String])
+  final case class WorkOpportunitySummary(opportunities: Vector[WorkOpportunity], rows: Vector[CountRow],
+    coverage: String, reason: String)
+  given Encoder[WorkOpportunity] = deriveEncoder
+  given Decoder[WorkOpportunity] = deriveDecoder
+  given Encoder[WorkOpportunitySummary] = deriveEncoder
+  given Decoder[WorkOpportunitySummary] = deriveDecoder
+
+  /** Inputs to this projection must come from authenticated retained owners;
+    * this type does not itself authenticate a caller-supplied reference. */
+  final case class ChildEffect(owner: String, session: String, identity: String,
+    project: String, kind: String)
+  private[admission] def childEffectRows(effects: Vector[ChildEffect]): Vector[CountRow] = {
+    val allowed = Set("requester-receipt", "requester-adoption", "destination-return",
+      "dependency-implementation-or-repair", "dependency-validation", "dependency-independent-review",
+      "dependency-commit", "dependency-publication")
+    val valid = effects.filter(e => e != null && Vector(e.owner, e.session, e.identity, e.project).forall(s =>
+      s != null && s.nonEmpty && s.trim == s) && allowed(e.kind))
+    val grouped = valid.groupBy(e => (e.owner, e.session, e.identity, e.kind))
+    val unique = grouped.values.flatMap { values =>
+      Option.when(values.distinct.size == 1)(values.head)
+    }.toVector
+    val conflicting = grouped.values.exists(_.distinct.size != 1) || valid.size != effects.size
+    val groups = unique.groupBy(e => (e.project, e.kind)).toVector.sortBy(_._1)
+    def row(scope: String, kind: String, count: Int) = CountRow(
+      "child:" + scope + ":" + kind, "retained-effect", Some(count), None, None,
+      None, Some(count), None, None, None, "partial",
+      if (conflicting) "Conflicting or malformed identities omitted; unobserved child work remains unknown"
+      else "Authenticated retained effects only; unobserved child work remains unknown")
+    groups.map { case ((project, kind), values) => row("project:" + project, kind, values.size) } ++
+      unique.groupBy(_.kind).toVector.sortBy(_._1).map { case (kind, values) => row("total", kind, values.size) }
+  }
+
+  def unknownInvocation(session: String, operation: String): Record = GoalPhaseNativeMetadata.record(Json.obj(
+    "schemaVersion" -> Json.fromString("sm-workflow.goal-phase-invocation-metrics.v1"),
+    "phaseSession" -> Json.fromString(session), "operation" -> Json.fromString(operation),
+    "coverage" -> Json.fromString("unavailable"),
+    "reason" -> Json.fromString("No directly attributable work observation is available for this invocation"),
+    "opportunities" -> Json.arr(), "counts" -> Json.arr()))
+
+  /** One public operation's directly observed assignment. The count describes
+    * selection/admission, never completed model calls or other effects. */
+  def invocationWork(session: String, operation: String, continuation: String, purpose: String,
+    step: Option[String], project: Option[String], result: Option[String],
+    route: Option[RouteFact] = None, childEffects: Vector[ChildEffect] = Vector.empty): Record = {
+    val selectedroute = route.filter(r => r.phaseSession == session && r.continuation == continuation &&
+      r.disposition == "selected").map(_.route)
+    val counts = Vector(CountRow(
+      "work:" + project.getOrElse("unknown") + ":" + purpose + ":" + selectedroute.getOrElse("unknown"),
+      "logical-work", Some(1), Some(1), None, None,
+      result.map(x => if (_work_completed(x)) 1 else 0), None, None,
+      Option.when(result.isEmpty)(1), "partial",
+      "One issued assignment; Submit admission is not a validation or Phase completion")) ++ childEffectRows(childEffects)
+    GoalPhaseNativeMetadata.record(Json.obj(
+      "schemaVersion" -> Json.fromString("sm-workflow.goal-phase-invocation-metrics.v1"),
+      "phaseSession" -> Json.fromString(session), "operation" -> Json.fromString(operation),
+      "coverage" -> Json.fromString("partial"),
+      "reason" -> Json.fromString("Issued work and authenticated linked effects only; missing child detail remains unknown"),
+      "opportunities" -> Json.arr(Json.obj(
+        "identity" -> Json.fromString(continuation), "purpose" -> Json.fromString(purpose),
+        "step" -> step.asJson, "project" -> project.asJson,
+        "route" -> selectedroute.asJson,
+        "selection" -> Json.fromString("selected"), "result" -> result.asJson)),
+      "counts" -> counts.asJson))
+  }
+
+  private def _work_completed(outcome: String): Boolean =
+    Set("completed", "accept", "repair", "clean", "suspicious").contains(outcome)
+
+  /** A returned validation view may include receipts from earlier calls. Keep
+    * the actual selection and receipts as context without assigning their
+    * execution to this call unless an exact event boundary is available. */
+  def withInvocationValidation(session: String, previous: Option[Record],
+    validation: org.simplemodeling.textus.smworkflow.value.GoalPhaseNativeValidationView): Record = {
+    val fallback = unknownInvocation(session, "advance")
+    val base = previous.orElse(Some(fallback)).flatMap(_.toJsonStringC.toOption).flatMap(io.circe.parser.parse(_).toOption).getOrElse(Json.obj())
+    GoalPhaseNativeMetadata.record(base.mapObject(_.add("retainedValidation", Json.obj(
+      "sourceRevision" -> Json.fromString(validation.sourceRevision),
+      "scope" -> Json.fromString(validation.scopeIdentity),
+      "selected" -> Json.fromValues(validation.selectedChecks.map(c => Json.obj(
+        "identity" -> Json.fromString(c.identity), "kind" -> Json.fromString(c.kind)))),
+      "receipts" -> Json.fromValues(validation.checks.map(c => Json.obj(
+        "identity" -> Json.fromString(c.identity), "termination" -> Json.fromString(c.termination),
+        "exitCode" -> c.exitCode.asJson))),
+      "invocationAttribution" -> Json.fromString("unknown")))))
+  }
+
+  /** Attribute only a confirmed contiguous extension of this invocation's original Session. */
+  def withInvocationValidationDelta[A](session: String, previous: Option[Record],
+    validation: org.simplemodeling.textus.smworkflow.value.GoalPhaseNativeValidationView,
+    sameSession: Boolean, originalRevision: Long, latestRevision: Long,
+    originalHistory: Vector[A], latestHistory: Vector[A], event: A => (Long, String)): Option[Record] = {
+    val contiguous = sameSession && latestRevision >= originalRevision &&
+      latestHistory.take(originalHistory.size) == originalHistory
+    if (!contiguous) previous
+    else Some(withInvocationValidationEvents(session, previous, validation,
+      latestHistory.drop(originalHistory.size).map(event).filter(_._1 > originalRevision)))
+  }
+
+  /** Native check-intent history identifies selected attempts; an intent does
+    * not prove process start. A result event is associated only by the same
+    * selected index and attempt ordinal. */
+  def withInvocationValidationEvents(session: String, previous: Option[Record],
+    validation: org.simplemodeling.textus.smworkflow.value.GoalPhaseNativeValidationView,
+    events: Vector[(Long, String)]): Record = {
+    val observed = "^ordered-validation:check-(intent|result)-([0-9]+)(?:-retry-([0-9]+))?$".r
+    val parsed = events.flatMap { case (revision, cause) => cause match {
+      case observed(role, index, attempt) => for {
+        n <- index.toIntOption
+        a <- Option(attempt).fold(Some(0))(_.toIntOption)
+        check <- validation.selectedChecks.lift(n)
+      } yield (role, n, a, revision, check.identity, check.kind)
+      case _ => None
+    }}
+    val intents = parsed.filter(_._1 == "intent").groupBy(x => (x._2, x._3))
+    val results = parsed.filter(_._1 == "result").groupBy(x => (x._2, x._3))
+    val lastresult = parsed.filter(_._1 == "result").groupMapReduce(_._2)(_._4)(math.max)
+    val attempts = intents.toVector.sortBy(_._2.head._4).flatMap { case (key, values) =>
+      if (values.size != 1) None else {
+        val intent = values.head
+        val paired = results.getOrElse(key, Vector.empty) match {
+          case Vector(result) if result._4 > intent._4 => Some(result._4)
+          case _ => None
+        }
+        // The public view carries the latest receipt for a check. It can
+        // describe an attempt only when that attempt produced the latest
+        // retained result and no newer intent superseded it in this call.
+        val receipt = paired.filter(revision => lastresult.get(intent._2).contains(revision) &&
+          !parsed.exists(row => row._1 == "intent" && row._2 == intent._2 && row._4 > revision)).flatMap { _ =>
+          validation.checks.filter(_.identity == intent._5) match {
+            case Vector(value) => Some(value)
+            case _ => None
+          }
+        }
+        val outcome = receipt.flatMap(_.sbt).map(_.outcome)
+        val started = receipt.flatMap { value =>
+          if (outcome.contains("not-executed")) Some(false)
+          else Option.when(value.processObservation.nonEmpty &&
+            Set("exited", "cancelled", "timed-out").contains(value.termination))(true)
+        }
+        Some(Json.obj("identity" -> Json.fromString(session + ":validation-intent:" + intent._4),
+          "check" -> Json.fromString(intent._5), "kind" -> Json.fromString(intent._6),
+          "attempt" -> Json.fromInt(intent._3), "intentRevision" -> Json.fromLong(intent._4),
+          "resultRevision" -> paired.asJson, "processStarted" -> started.asJson, "outcome" -> outcome.asJson))
+      }
+    }
+    val initial = withInvocationValidation(session, previous, validation)
+    val base = initial.toJsonStringC.toOption.flatMap(io.circe.parser.parse(_).toOption).getOrElse(Json.obj())
+    val existing = base.hcursor.get[Vector[Json]]("validationAttempts").getOrElse(Vector.empty)
+    val combined = (existing ++ attempts).groupBy(_.hcursor.get[String]("identity").getOrElse(""))
+      .toVector.sortBy(_._1).flatMap { case (id, rows) => Option.when(id.nonEmpty && rows.distinct.size == 1)(rows.head) }
+    val counts = base.hcursor.get[Vector[Json]]("counts").getOrElse(Vector.empty)
+      .filterNot(_.hcursor.get[String]("identity").toOption.exists(_.startsWith("validation:invocation-attempt:")))
+    val rows = combined.groupBy(_.hcursor.get[String]("kind").getOrElse("unknown")).toVector.sortBy(_._1).map {
+      case (kind, items) =>
+        val started = items.flatMap(_.hcursor.get[Boolean]("processStarted").toOption)
+        val outcomes = items.flatMap(_.hcursor.get[String]("outcome").toOption)
+        val completed = outcomes.count(Set("succeeded", "admission-empty"))
+        val failed = outcomes.count(_ == "failed")
+        val skipped = outcomes.count(_ == "not-executed")
+        CountRow("validation:invocation-attempt:" + kind, "check-attempt", None, Some(items.size), None,
+          Option.when(started.contains(true) || started.size == items.size)(started.count(identity)),
+          Option.when(completed > 0 || outcomes.size == items.size)(completed),
+          Option.when(failed > 0 || outcomes.size == items.size)(failed),
+          Option.when(skipped > 0 || outcomes.size == items.size)(skipped),
+          Some(items.size - completed - failed - skipped), "partial",
+          "Same-call native intents and attributable results only").asJson
+    }
+    GoalPhaseNativeMetadata.record(base.mapObject(_.add("validationAttempts", Json.fromValues(combined))
+      .add("counts", Json.fromValues(counts ++ rows))))
+  }
+
+  def workOpportunities(session: String, project: String, requests: Vector[C.NativeWork],
+    routes: Vector[RouteFact]): WorkOpportunitySummary = {
+    val grouped = requests.filter(_.continuationIdentity.exists(_.nonEmpty)).groupBy(_.continuationIdentity.get)
+    val rows = grouped.toVector.sortBy(_._1).map { (identity, values) =>
+      val purposes = values.map(_.kind).distinct
+      val steps = values.map(_.stepIdentity).distinct
+      val outcomes = values.flatMap(_.outcome).distinct
+      val relevant = routes.filter(r => r.phaseSession == session && r.continuation == identity &&
+        r.source.nonEmpty && r.revision >= 0)
+      val decisions = relevant.groupBy(r => (r.owner, r.route)).values.toVector.map { group =>
+        val current = group.filter(_.revision == group.map(_.revision).max)
+        Option.when(current.map(r => (r.disposition, r.reason)).distinct.size == 1)(current.head)
+      }
+      val selected = decisions.flatten.filter(_.disposition == "selected").map(_.route).distinct
+      WorkOpportunity(identity, if (purposes.size == 1) purposes.head else "unknown",
+        if (steps.size == 1) steps.head else None, Option(project).filter(_.nonEmpty),
+        if (selected.size == 1 && decisions.forall(_.nonEmpty)) selected.headOption else None,
+        if (outcomes.size == 1) outcomes.headOption else None)
+    }
+    def count_(identity: String, values: Vector[WorkOpportunity]): CountRow = {
+      val completed = values.count(_.outcome.exists(_work_completed))
+      val blocked = values.count(_.outcome.exists(Set("blocked", "declined", "decision-needed")))
+      val unknown = values.size - completed - blocked
+      CountRow(identity, "logical-work", Some(values.size), Some(values.size), None, None,
+        Option.when(completed > 0 || unknown == 0)(completed), None, None, Some(unknown), "partial",
+        s"Retained assignments only. Unfinished=$blocked. Missing child assignments remain unknown.")
+    }
+    val byroute = rows.groupBy(r => (r.project.getOrElse("unknown"), r.purpose, r.route.getOrElse("unknown")))
+      .toVector.sortBy(_._1).map { case ((owner, kind, route), values) =>
+        count_("work:" + owner + ":" + kind + ":" + route, values)
+      }
+    val totals = rows.groupBy(_.purpose).toVector.sortBy(_._1).map { case (kind, values) =>
+      count_("work:total:" + kind, values)
+    }
+    val counts = totals ++ byroute ++ childEffectRows(requests.flatMap(_.childEffects))
+    WorkOpportunitySummary(rows, counts, if (counts.nonEmpty) "partial" else "unavailable",
+      "Only identity-bound retained assignments are counted; pending or child work without an admitted reference remains unknown")
+  }
 
   def validationCounts(raw: Vector[ValidationObservation]): Vector[CountRow] = {
     val kinds = Vector("compile", "admission", "test-only", "full", "fix-check")
@@ -355,7 +571,8 @@ private[smworkflow] object GoalPhasePhaseMetrics {
     retainedObservations: Option[GoalPhaseRetainedObservations.Retained] = None, calls: Option[Calls] = None,
     deterministicRepairs: Option[Repairs] = None, operationalTime: Option[OperationalTime] = None,
     operations: Option[C.Operational] = None, selectionCounts: Option[Vector[CountRow]] = None,
-    routeObservations: Option[Vector[RouteFact]] = None)
+    routeObservations: Option[Vector[RouteFact]] = None,
+    workOpportunities: Option[WorkOpportunitySummary] = None)
 
   given Encoder[ResourceTreeQueryLimits] = deriveEncoder
   given Decoder[ResourceTreeQueryLimits] = deriveDecoder
@@ -363,7 +580,10 @@ private[smworkflow] object GoalPhasePhaseMetrics {
   given Decoder[Scope] = deriveDecoder
   given Encoder[Endpoint] = deriveEncoder
   given Decoder[Endpoint] = deriveDecoder
-  given Encoder[UsageObservation] = deriveEncoder
+  given Encoder[RetainedCost] = deriveEncoder
+  given Decoder[RetainedCost] = deriveDecoder
+  given Encoder[UsageObservation] = deriveEncoder[UsageObservation].mapJson(_.mapObject(
+    _.filter { case (key, value) => key != "retainedCost" || !value.isNull }))
   given Decoder[UsageObservation] = deriveDecoder
   given Encoder[Usage] = deriveEncoder
   given Decoder[Usage] = deriveDecoder
@@ -375,7 +595,8 @@ private[smworkflow] object GoalPhasePhaseMetrics {
     val withoutTime = if (withoutRepairs("operationalTime").exists(_.isNull)) withoutRepairs.remove("operationalTime") else withoutRepairs
     val withoutOperations = if (withoutTime("operations").exists(_.isNull)) withoutTime.remove("operations") else withoutTime
     val withoutCounts = if (withoutOperations("selectionCounts").exists(_.isNull)) withoutOperations.remove("selectionCounts") else withoutOperations
-    if (withoutCounts("routeObservations").exists(_.isNull)) withoutCounts.remove("routeObservations") else withoutCounts
+    val withoutRoutes = if (withoutCounts("routeObservations").exists(_.isNull)) withoutCounts.remove("routeObservations") else withoutCounts
+    if (withoutRoutes("workOpportunities").exists(_.isNull)) withoutRoutes.remove("workOpportunities") else withoutRoutes
   })
   private val _summary_decoder: Decoder[Summary] = deriveDecoder
   given Decoder[Summary] = Decoder.instance { cursor =>
@@ -668,6 +889,7 @@ private[smworkflow] object GoalPhasePhaseMetrics {
     val routes = (bound.toVector.flatMap(_.routes.toVector.flatten) ++ requests.flatMap(_.callerRouteObservation))
       .distinct.sortBy(r => (r.continuation, r.owner, r.revision, r.source))
     summary.copy(usage = totals, calls = callsSummary, routeObservations = Option.when(routes.nonEmpty)(routes),
+      workOpportunities = Some(workOpportunities(summary.phaseSession, plan.repository, requests, routes)),
       selectionCounts = summary.selectionCounts.map(rows => withRouteRows(withCallRows(rows, callsSummary), routes)), operationalTime = Some(operationalTime(summary.start.map(_.observedAt), Some(summary.end.observedAt),
       summary.operationalTime.toVector.flatMap(_.spans) ++ spans)), comparison = work.map(_.workClass).distinct.sorted.map { cls =>
       val projected = GoalPhaseWorkComparison.project(summary.phaseSession,

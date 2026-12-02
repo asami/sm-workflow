@@ -249,12 +249,19 @@ private[smworkflow] object GoalPhaseQualification {
     } yield selection
   }
 
+  private[admission] def retainedRequiredMatches(state: O.State, captured: Vector[Check]): Boolean = {
+    val expected = if (state.cursor == state.plan.steps.size) state.phaseValidationChecks else state.stepValidationChecks
+    captured.map(_.identity) == expected
+  }
+
   private def _historical_target_c(source: Source, captured: Target): Consequence[Target] = for {
     _ <- if (source != null && source.from.lifecycle == Lifecycle.Active && source.from.suspension.isEmpty &&
         source.from.currentProgression.contains(ProgressionReference("phase." + validationStage(source.controller))) &&
         source.controller.stage.toString == validationStage(source.controller) &&
         noConsumption(source.candidate.payload) && triageCompatible(source.controller) && targetValid(captured)) Consequence.unit
       else F.invalid("Historical qualification requires its active unsuspended exact Validation source")
+    _ <- if (retainedRequiredMatches(source.controller, captured.required)) Consequence.unit
+      else F.invalid("Historical qualification changes the checks selected at its actual Validation frontier")
     candidate <- source.candidate.payload.candidate.map(Consequence.success).getOrElse(F.invalid("Historical qualification candidate is absent"))
   } yield Target(source.from.identity.value, source.from.definition.workflowIdentity.value,
     source.from.definition.workflowRevision.value, source.session.participantIdentity, source.from.revision.value,
@@ -280,13 +287,13 @@ private[smworkflow] object GoalPhaseQualification {
       _.map(Consequence.success).getOrElse(F.invalid("Qualification history has no retained selection")))
     captured = retained.receipt.payload.value.target
     _ <- if (!R.automatic(captured) || (source.controller.releaseRepairActive &&
-        source.controller.stage == O.Stage.PhaseValidation)) Consequence.unit
+      source.controller.stage == O.Stage.PhaseValidation)) Consequence.unit
       else F.invalid("Automatic TestOnly selection crosses its Release repair")
-    t <- if (historyOnly || R.automatic(captured))
-      _historical_target_c(source, captured) else targetC(source, d, core)
+    saved = retained.receipt.next
+    historical = historyOnly || saved.revision.value < source.session.current.revision.value
+    t <- if (historical || R.automatic(captured)) _historical_target_c(source, captured) else targetC(source, d, core)
     _ <- captured.priorReleaseFull.fold(Consequence.unit)(GoalPhaseNativeValidation.retainedReleaseFullC(
       source.session, core, source.from, captured.required, captured.scope, _))
-    saved = retained.receipt.next
     actual <- GoalPhaseNativeHistory.prefixC(source.session.current, saved.revision)
     expected <- source.from.appendC(source.from.revision,
       F.history(source.from, "phase." + validationStage(source.controller), cause(source.from)))

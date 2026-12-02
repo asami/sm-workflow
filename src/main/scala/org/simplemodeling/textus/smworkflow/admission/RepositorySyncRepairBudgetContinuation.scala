@@ -26,8 +26,7 @@ import RepositorySyncPurpose as P
 /** Explicit finite Human allowance over the original cumulative repair history.
   * Adoption is passive; ordinary Advance owns the next paired repair issue.
   * @since   Nov.  4, 2026
-  *  version Nov.  4, 2026
-  * @version Nov.  6, 2026
+  * @version Nov. 30, 2026
   */
 private[smworkflow] object RepositorySyncRepairBudgetContinuation {
   val purpose = "repository-sync-repair-budget-continuation"

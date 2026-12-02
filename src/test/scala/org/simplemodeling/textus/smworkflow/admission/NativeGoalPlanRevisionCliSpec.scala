@@ -19,7 +19,8 @@ import GoalPhaseOrderedProgression as O
   * external reviewer provenance or Phase acceptance. E4 exercises an actual
   * scoped Step commit after independently admitted specification-owned review.
   * @since   Oct. 18, 2026
-  * @version Oct. 27, 2026
+  *  version Oct. 27, 2026
+  * @version Nov. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -124,7 +125,7 @@ final class NativeGoalPlanRevisionCliSpec extends AnyWordSpec with Matchers with
         scenario.plan.steps.head.copy(purpose = _purpose, checks = Vector(check))))
     val proposed = R.Proposal("specification-plan-proposal", "1", "SPECIFICATION-OWNED explicit requirement/design gap", revised)
     val result = V.GoalPhaseWorkResult("decision-needed", "Explicit current-Step design decision", Vector.empty,
-      None, None, None, R.publicProposal(Some(proposed)), None, None, None, None, dependencyValidation = None, diagnosticRepair = None)
+      None, None, None, R.publicProposal(Some(proposed)), None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
     When("a separate ordinary semantic Submit reports that proposal without changing source or executing checks")
     _submit(scenario, initial, result, "proposal")
     Then("the requesting semantic result is accepted and grants no consent, check or Plan adoption")
@@ -205,7 +206,7 @@ final class NativeGoalPlanRevisionCliSpec extends AnyWordSpec with Matchers with
       Files.writeString(Path.of(scenario.host.target.root).resolve("value.txt"), "expected\n", UTF_8)
       When("ordinary semantic Submit and Advance perform actual selected checks before independent review")
       _submit(scenario, implementation, V.GoalPhaseWorkResult("completed", "SPECIFICATION-OWNED remaining-purpose implementation",
-        Vector.empty, None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None), "remaining-implementation")
+        Vector.empty, None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None), "remaining-implementation")
       val checked = scenario.advance(selected.task)
       val review = checked.business[V.GoalPhaseAdvanceResult]
       Then("one real successful Test is retained and the current Step still requires independent acceptance")
@@ -222,7 +223,7 @@ final class NativeGoalPlanRevisionCliSpec extends AnyWordSpec with Matchers with
       Given("a separately observed SPECIFICATION-OWNED independent acceptance of this exact candidate and its successful checks")
       val reviewresult = V.GoalPhaseWorkResult("accept", "SPECIFICATION-OWNED independent remaining-purpose acceptance",
         Vector.empty, None, None, review.work.get.issues.map(_ => V.GoalPhaseIssueReport(Vector.empty, Vector.empty)), None, None, None, None, None,
-        dependencyValidation = None, diagnosticRepair = None)
+        dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
       val reviewreference = _reference("remaining-review")
       val reviewexecution = V.WorkflowExecutionEvidence(Vector(reviewreference), Some("specification-independent-reviewer"), None, None)
       When("normal review preparation/import and semantic Submit retain the independent review")
@@ -368,7 +369,7 @@ final class NativeGoalPlanRevisionCliSpec extends AnyWordSpec with Matchers with
       When("the fixture authors the two owned business documents and ordinary decision-needed Submit supplies that complete proposal")
       val documents = _write_documents(scenario, revised)
       _submit(scenario, initial, V.GoalPhaseWorkResult("decision-needed", "Explicit current document requirement decision",
-        Vector.empty, None, None, None, R.publicProposal(Some(proposed)), None, None, None, None, dependencyValidation = None, diagnosticRepair = None), "document-proposal")
+        Vector.empty, None, None, None, R.publicProposal(Some(proposed)), None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None), "document-proposal")
       Then("the ordinary semantic result grants no adoption or execution and leaves the fixture product uncorrected")
       Files.readString(repository.resolve("value.txt"), UTF_8) shouldBe "initial\n"
       _executions(scenario) shouldBe empty
@@ -438,7 +439,7 @@ final class NativeGoalPlanRevisionCliSpec extends AnyWordSpec with Matchers with
       When("ordinary completed Submit precedes a separate Advance that performs its selected typed SBT Test")
       Files.writeString(repository.resolve("value.txt"), "expected\n", UTF_8)
       _submit(scenario, implementation, V.GoalPhaseWorkResult("completed", "SPECIFICATION-OWNED document requirement correction",
-        Vector.empty, None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None), "document-implementation")
+        Vector.empty, None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None), "document-implementation")
       _executions(scenario) shouldBe empty
       val checked = scenario.advance(task)
       val review = checked.business[V.GoalPhaseAdvanceResult]
@@ -532,7 +533,7 @@ final class NativeGoalPlanRevisionCliSpec extends AnyWordSpec with Matchers with
       When("ordinary semantic Submit precedes a separate Advance that executes the actual selected typed SBT Test")
       Files.writeString(Path.of(scenario.host.target.root).resolve("value.txt"), "expected\n", UTF_8)
       _submit(scenario, implementation, V.GoalPhaseWorkResult("completed", "SPECIFICATION-OWNED expected-newline correction",
-        Vector.empty, None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None), "implementation")
+        Vector.empty, None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None), "implementation")
       _executions(scenario) shouldBe empty
       val checked = scenario.advance(selected.task)
       val review = checked.business[V.GoalPhaseAdvanceResult]

@@ -26,7 +26,7 @@ import SplitPhaseExplicitPartitionFixture.take
   * and Git closure. All semantic/review/closure inputs are specification-owned.
   * The same scenario uses the selected installed command without source fallback.
   * @since   Nov.  3, 2026
-  * @version Nov. 19, 2026
+  * @version Nov. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -158,7 +158,7 @@ class NativeGoalCurrentInventoryCliSpec extends AnyWordSpec with Matchers with G
   private def _result(outcome: String, proposal: Option[R.Proposal] = None): V.GoalPhaseWorkResult =
     V.GoalPhaseWorkResult(outcome, "SPECIFICATION-OWNED " + outcome, Vector.empty,
       None, None, None, R.publicProposal(proposal), None, None, None, None,
-      dependencyValidation = None, diagnosticRepair = None)
+      dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
   private val _findings = Vector("SPECIFICATION-OWNED: the existing build and new source are required for the selected product",
     "SPECIFICATION-OWNED: implementation and its validation remain incomplete")
   private def _configuredResult(outcome: String, proposal: Option[R.Proposal] = None): V.GoalPhaseWorkResult =

@@ -1,6 +1,7 @@
 /**
  * @since   Nov. 17, 2026
- * @version Nov. 30, 2026
+ *  version Nov. 18, 2026
+ * @version Dec.  1, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -521,4 +522,142 @@ final class GoalPhaseQualificationOperationSpec extends AnyWordSpec with GivenWh
       }
     }
   }
+  "The retained focused program binding" should {
+    "require the exact root, grant, identity and suite binding" in {
+      import GoalPhaseReleaseFocusedTests as R
+      val component = org.simplemodeling.textus.smworkflow.SmWorkflowComponent.componentId.name
+      val workspace = "sm-workflow-repository-validation-8"
+      def plan(root: String, access: String, identity: String, suite: String): Json = Json.obj(
+        "grants" -> Json.arr(Json.obj("componentId" -> Json.fromString(component),
+          "capabilities" -> Json.arr(Json.fromString("test-capability")))),
+        "workspaces" -> Json.arr(Json.obj("root" -> Json.fromString(root), "identity" -> Json.fromString(workspace))),
+        "workspaceGrants" -> Json.arr(Json.obj("componentId" -> Json.fromString(component),
+          "access" -> Json.fromString(access), "workspaceId" -> Json.fromString(workspace))),
+        "sbtPrograms" -> Json.arr(Json.obj("operation" -> Json.fromString("test-only"),
+          "target" -> Json.fromString(workspace), "identity" -> Json.fromString(identity),
+          "capability" -> Json.fromString("test-capability"), "testClasses" -> Json.arr(Json.fromString(suite)))))
+      val expected = R.Program(8, "fixture-program", Vector("example.FixtureSpec"))
+      R.programs(plan("/repo", "manage", "fixture-program", "example.FixtureSpec"), "/repo") shouldBe Vector(expected)
+      R.programs(plan("/other", "manage", "fixture-program", "example.FixtureSpec"), "/repo") shouldBe empty
+      R.programs(plan("/repo", "read", "fixture-program", "example.FixtureSpec"), "/repo") shouldBe empty
+      R.programs(plan("/repo", "manage", "other-program", "example.FixtureSpec"), "/repo") should not contain expected
+      R.programs(plan("/repo", "manage", "fixture-program", "example.OtherSpec"), "/repo") should not contain expected
+    }
+  }
+  "Retained Release qualification" should {
+    "match the required checks as selected at the saved Step frontier" in {
+      import GoalPhaseOrderedProgression as O
+      import GoalPhaseNativeValidation.Check
+      import WorkflowSbtValidation.Kind
+      val compile = Check("compile", 1, Kind.Compile)
+      val admission = Check("test-admission", 2, Kind.Test, testScope = Some("admission"))
+      val fixCheck = Check("fix-check", 3, Kind.FixCheck)
+      val declared = Vector(compile, admission, fixCheck)
+      val plan = O.Plan("retained-plan", "1", "phase-2", "repository",
+        Vector(O.Step("step-1", "Change the product", Vector("value.txt"), Vector.empty, declared.map(_.identity))),
+        Vector("compile", "test"))
+      val base = O.Snapshot("a" * 40, "b" * 40)
+      val start = take(O.startC(plan, base))
+      val work = start.next match {
+        case issued: O.Semantic => issued
+        case other => fail("Expected implementation work: " + other)
+      }
+      val implemented = take(start.acceptC(O.SemanticCompleted(work.key, "Changed the product")))
+      val candidate = take(implemented.acceptC(O.CandidateObserved(base.copy(tree = "c" * 40))))
+      val omitted = take(candidate.suppressStepFixCheckC(Vector(fixCheck.identity)))
+
+      Q.retainedRequiredMatches(candidate, declared) shouldBe true
+      Q.retainedRequiredMatches(omitted, Vector(compile, admission)) shouldBe true
+      Q.retainedRequiredMatches(omitted, declared) shouldBe false
+      Q.retainedRequiredMatches(omitted, Vector(admission, compile)) shouldBe false
+      Q.retainedRequiredMatches(omitted, Vector(admission)) shouldBe false
+    }
+
+    "reopen a historical Admission failure when the current report confirms the same cases" in {
+      import GoalPhaseNativeValidation.{Check, Payload}
+      import WorkflowSbtValidation.{AdmissionCase, Facts, Kind, Outcome}
+      import RepositorySyncNativeMergeValidation.Receipt
+      import org.goldenport.cncf.processexecution.{ProcessExecutionCapture, ProcessExecutionResult, ProcessExecutionTermination}
+
+      Given("an old InvalidReport for two distinct suites with equal test counts")
+      def _capture_(text: String): ProcessExecutionCapture = {
+        val bytes = text.getBytes(java.nio.charset.StandardCharsets.UTF_8).toVector
+        ProcessExecutionCapture(bytes, bytes.size.toLong, false)
+      }
+      def _token_(text: String): String = java.util.Base64.getUrlEncoder.withoutPadding()
+        .encodeToString(text.getBytes(java.nio.charset.StandardCharsets.UTF_8))
+      val cases = Vector(AdmissionCase("example.FirstSpec", "first"), AdmissionCase("example.SecondSpec", "second"))
+      val rows = cases.map(row => _token_(row.suite) + ":" + _token_(row.test))
+      val summary = Vector("[info] Total number of tests run: 1", "[info] Suites: completed 1, aborted 0",
+        "[info] Tests: succeeded 1, failed 0, canceled 0, ignored 0, pending 0", "[info] All tests passed.")
+      val output = (Vector("CNCF-ADMISSION-V1 selected " + rows.mkString(",")) ++
+        rows.flatMap(row => Vector("CNCF-ADMISSION-V1 succeeded " + row) ++ summary) :+
+        "CNCF-ADMISSION-V1 completed").mkString("\n")
+      val process = ProcessExecutionResult(ProcessExecutionTermination.Exited(0), _capture_(output), _capture_(""),
+        Vector.empty, 7L, "selected-sbt")
+      val facts = Facts(Kind.Test, Outcome.Unverified, None, Some("InvalidReport"),
+        testScope = Some("admission"), admissionCases = Some(cases))
+      val compile = Receipt("compile", "exited", Some(0), "", "", Some(Facts(Kind.Compile, Outcome.Succeeded, None, None)))
+      val admission = Receipt("test-admission", "exited", Some(0), output, "", Some(facts), Some(process))
+      val selected = Vector(Check("compile", 1, Kind.Compile), Check("test-admission", 2, Kind.Test, testScope = Some("admission")))
+      val original = Payload("37", "S1", GoalPhaseOrderedProgression.Snapshot("a" * 40, "b" * 40),
+        selected, Vector(compile, admission), Some("failed"))
+
+      When("ordinary persistence reopens the original terminal receipt")
+      val wire = GoalPhaseNativeValidation.codec.encode(original)
+      val retained = GoalPhaseNativeValidation.codec.decode(wire).fold(fail(_), identity)
+
+      Then("the original bytes, failure and exact case association remain authoritative")
+      GoalPhaseNativeValidation.codec.encode(retained) shouldBe wire
+      retained.outcome shouldBe Some("failed")
+      retained.receipts.last.sbt shouldBe Some(facts)
+      GoalPhaseNativeValidation.successful(retained.receipts, selected) shouldBe false
+      val crossed = admission.copy(sbt = Some(facts.copy(admissionCases = Some(cases.reverse))))
+      GoalPhaseNativeValidation.codec.decode(GoalPhaseNativeValidation.codec.encode(
+        original.copy(receipts = Vector(compile, crossed)))).isLeft shouldBe true
+
+      When("a saved same-capture correction follows the archived failure")
+      val successor = org.goldenport.cncf.workflow.WorkflowInstancePersistence.InstanceRevision(39L)
+      val correctedCheck = admission.copy(sbt = Some(facts.copy(outcome = Outcome.Succeeded, reason = None)))
+      val corrected = original.copy(sourceRevision = "39", receipts = Vector(compile, correctedCheck), outcome = None)
+      GoalPhaseNativeValidation.retainedAdmissionCorrectionMatches(retained, corrected, successor) shouldBe true
+
+      Then("a different capture, case association or native source is refused")
+      val changedCapture = correctedCheck.copy(processObservation = Some(process.copy(safeProgramIdentity = "other-sbt")))
+      GoalPhaseNativeValidation.retainedAdmissionCorrectionMatches(retained,
+        corrected.copy(receipts = Vector(compile, changedCapture)), successor) shouldBe false
+      val changedCases = correctedCheck.copy(sbt = correctedCheck.sbt.map(_.copy(admissionCases = Some(cases.reverse))))
+      GoalPhaseNativeValidation.retainedAdmissionCorrectionMatches(retained,
+        corrected.copy(receipts = Vector(compile, changedCases)), successor) shouldBe false
+      GoalPhaseNativeValidation.retainedAdmissionCorrectionMatches(retained,
+        corrected.copy(sourceRevision = "38"), successor) shouldBe false
+    }
+
+    "preserve the original FULL proof and reject crossed or malformed selections" in {
+      import GoalPhaseReleaseFocusedTests as R
+      val compile = GoalPhaseNativeValidation.Check("compile", 1, WorkflowSbtValidation.Kind.Compile)
+      val full = GoalPhaseNativeValidation.Check("test", 2, WorkflowSbtValidation.Kind.Test)
+      val program = R.Program(8, "fixture-program", Vector("example.FixtureSpec"))
+      val old = GoalPhaseOrderedProgression.Snapshot("a" * 40, "b" * 40)
+      val current = GoalPhaseOrderedProgression.Snapshot("a" * 40, "c" * 40)
+      val proof = R.PriorFull(10, 12, old, "test", Vector("example.FixtureSpec"))
+      val selected = R.Selection(Vector(program), Vector("compile", program.check.identity))
+      val target = Q.Target("session", "workflow", "1", "participant", 20, "plan", "1", "phase:25.4",
+        1, current, 19, R.policyIdentity, "1", selected.capture, Vector(compile, full), Vector(program.check),
+        Some(selected.order), Some(proof))
+      val value = Q.Selection(target)
+      Q.codec.decode(Q.codec.encode(value)) shouldBe Right(value)
+      Q.orderedChecks(target) shouldBe Vector(compile, program.check)
+      Q.codec.decode(Q.codec.encode(Q.Selection(target.copy(priorReleaseFull = Some(proof.copy(check = "other")))))).isLeft shouldBe true
+      Q.codec.decode(Q.codec.encode(Q.Selection(target.copy(priorReleaseFull = Some(proof.copy(candidate = current)))))).isLeft shouldBe true
+      val malformed = Q.codec.encode(value).mapObject(_.add("extra", Json.fromBoolean(true)))
+      Q.codec.decode(malformed).isLeft shouldBe true
+      val ordinary = target.copy(policyIdentity = "ordinary", hostPlan = "{\"scope\":true}",
+        executionOrder = Some(Vector("compile", "test", program.check.identity)), priorReleaseFull = None)
+      val encoded = Q.codec.encode(Q.Selection(ordinary))
+      encoded.hcursor.downField("payload").downField("target").downField("priorReleaseFull").focus shouldBe None
+      Q.codec.decode(encoded) shouldBe Right(Q.Selection(ordinary))
+    }
+  }
+
 }

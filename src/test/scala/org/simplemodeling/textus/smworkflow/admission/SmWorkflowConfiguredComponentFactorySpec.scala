@@ -21,7 +21,7 @@ import org.scalatest.wordspec.AnyWordSpec
   * not native workflow implementations or independent host-evidence fixtures.
   * @since   Oct.  6, 2026
   *  version Oct. 24, 2026
-  * @version Nov. 21, 2026
+  * @version Nov. 29, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
@@ -79,6 +79,68 @@ final class SmWorkflowConfiguredComponentFactorySpec extends AnyWordSpec with Ma
       }
       one.instanceId should not be two.instanceId
       observed.head._3 should not be theSameInstanceAs(observed.last._3)
+    }
+
+    "install the normal source only with its explicit policy and consume actual caller facts" in {
+      import io.circe.Json
+      import GoalPhaseStrategicTaskDesign.*
+      val ceiling = ThreeWorkflowRuntimeParameters.strategicWeeklyCeiling
+      val age = ThreeWorkflowRuntimeParameters.strategicWeeklyMaximumAge
+      val factory = new SmWorkflowConfiguredComponentFactory(Vector(limitKey, ceiling, age), Vector.empty,
+        (_, _, _) => Consequence.success(services), publication, enableNormalStrategicSource = true).primaryFactory
+      val host = subsystem("bundle-normal-strategy")
+      val configured = create(host, "one", "23").withInstanceMetadata(ComponentInstanceMetadata(owner.name, "one",
+        Map(limitKey.name -> "23", ceiling.name -> "0.8", age.name -> "120"), componentId = Some(owner)))
+      val built = take(factory.createPrimaryC(configured))
+      val strategy = built.port.get[IssuedAssessmentSource].get
+      built.port.get[SubscriptionReceiptSource].isDefined shouldBe true
+      val plan = GoalPhaseOrderedProgression.Plan("plan", "3", "25.4", "repo",
+        Vector(GoalPhaseOrderedProgression.Step("S1", "work", Vector("src/a"), Vector.empty, Vector("compile"))), Vector("full"))
+      val request = GoalPhaseNativeWork.Request("session", "42", "RepairStep", Some("S1"), 1, "repair", plan,
+        GoalPhaseOrderedProgression.Snapshot("base", "base-tree"), Vector.empty,
+        Some(GoalPhaseOrderedProgression.Snapshot("head", "tree")), None, None)
+      val at = "2026-10-23T00:00:00Z"
+      val now = java.time.Instant.parse(at).getEpochSecond
+      val page = Json.obj("thread" -> Json.obj("id" -> Json.fromString("thread")), "turns" -> Json.arr(
+        Json.obj("id" -> Json.fromString("turn"), "items" -> Json.arr(Json.obj("type" -> Json.fromString("mcpToolCall"),
+          "id" -> Json.fromString("item"), "server" -> Json.fromString("codex_app"),
+          "tool" -> Json.fromString("get_usage_limits"), "status" -> Json.fromString("completed"))))))
+      val reply = Json.obj("ordinaryUsageAllowed" -> Json.True, "rateLimitsByLimitId" -> Json.obj("codex" -> Json.obj(
+        "limitId" -> Json.fromString("codex"), "spendControlReached" -> Json.False,
+        "primary" -> Json.obj("windowDurationMins" -> Json.fromInt(10080), "usedPercent" -> Json.fromInt(25),
+          "resetsAt" -> Json.fromLong(now + 3600)))))
+      val exchange = Json.obj("schema" -> Json.fromString("codex.caller-tool-exchange.v1"),
+        "callerIdentity" -> Json.fromString("caller"), "observedAt" -> Json.fromString(at),
+        "invocation" -> Json.obj("threadId" -> Json.fromString("thread"), "turnId" -> Json.fromString("turn"),
+          "itemId" -> Json.fromString("item"), "server" -> Json.fromString("codex_app"),
+          "tool" -> Json.fromString("get_usage_limits")), "publicPage" -> page, "directReply" -> reply,
+        "capabilityObservations" -> Json.arr(Json.obj("model" -> Json.fromString("gpt-6.1-sol"),
+          "effort" -> Json.fromString("medium"), "availability" -> Json.fromString("available"),
+          "source" -> Json.fromString("caller-capability"))))
+      val fact = WeeklyFact("session", "40", "participant", "caller", "thread", "turn", "item", at,
+        exchange.noSpaces, "RepairStep", "S1", 1, Candidate("head", "tree"))
+      val result = take(strategy.assessmentWithWeekly(request, Some(fact), now)).get
+      selectIssued(request, result) shouldBe Right(IssuedResolution.Pending(Decision.Design("gpt-6.1-sol", "codex-subscription")))
+      take(strategy.assessmentWithWeekly(request, None, now)) shouldBe None
+      val absent = take(factory.createPrimaryC(create(host, "two", "23")))
+      absent.port.get[IssuedAssessmentSource] shouldBe None
+    }
+
+    "install only explicitly supplied strategic sources without manufacturing observations" in {
+      val assessment = new GoalPhaseStrategicTaskDesign.IssuedAssessmentSource {
+        def assessment(request: GoalPhaseNativeWork.Request) = Consequence.success(None)
+      }
+      val receipt = new GoalPhaseStrategicTaskDesign.SubscriptionReceiptSource {
+        def observe(intent: GoalPhaseStrategicTaskDesign.StrategicAttemptIntent, raw: io.circe.Json) = Consequence.success(None)
+      }
+      val sources = GoalPhaseStrategicTaskDesign.HostSources(assessment, receipt)
+      val configured = new SmWorkflowConfiguredComponentFactory(Vector(limitKey), Vector.empty,
+        (_, _, _) => Consequence.success(services), publication, Some(sources)).primaryFactory
+      val built = take(configured.createPrimaryC(create(subsystem("bundle-strategic"), "one", "23")))
+      built.port.get[GoalPhaseStrategicTaskDesign.IssuedAssessmentSource].get should be theSameInstanceAs assessment
+      built.port.get[GoalPhaseStrategicTaskDesign.SubscriptionReceiptSource].get should be theSameInstanceAs receipt
+      take(assessment.assessment(null)) shouldBe None
+      take(receipt.observe(null, io.circe.Json.Null)) shouldBe None
     }
 
     "never call the bundle binder when canonical required parameters are missing or malformed" in {

@@ -181,7 +181,7 @@ final class GoalPhaseStepTestReportRepairOperationSpec extends AnyWordSpec with 
           V.GoalPhaseIssueDisposition(issue.identity, "UNRESOLVED", "The report problem persists in the fixture", None))
         val result = V.GoalPhaseWorkResult("completed", "Fixture repair submitted", Vector.empty, None, None,
           Option.when(entries.nonEmpty)(V.GoalPhaseIssueReport(entries, Vector.empty)), None, None, None, None, None,
-          dependencyValidation = None, diagnosticRepair = None)
+          dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
         e.invoke[V.GoalPhaseWorkSubmissionResult](repair.submitOperation.get, List(
           Property("sessionId", repair.submitSessionId.get, None), Property("result", result.toRecord(), None),
           Property("resultReference", V.WorkflowArtifactReference("fixture-report-first-repair", "1").toRecord(), None)))

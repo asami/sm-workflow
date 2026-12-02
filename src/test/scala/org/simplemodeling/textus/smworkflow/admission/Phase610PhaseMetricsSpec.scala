@@ -20,7 +20,7 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Real managed current-workspace acquisition plus retained-native completion
   * and passive caller-resource fixtures. Numeric fixtures are not live usage.
   * @since   Oct. 29, 2026
-  * @version Nov. 27, 2026
+  * @version Nov. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -36,6 +36,100 @@ final class Phase610PhaseMetricsSpec extends AnyWordSpec with Matchers with Give
   private def _usage(id: String, destination: String = "codex", input: Long = 100, output: Long = 50) =
     M.UsageObservation(id, 1, _session, id, destination, "parent", Some("spec-model"), _at, _at,
       Some(input), Some(output), Some(25), Some(10), "self-only")
+
+  "Retained work opportunities" should {
+    "deduplicate authenticated child effects and distinguish receipt, adoption and return" in {
+      val receipt = M.ChildEffect("requester", "requester-session", "receipt-1", "dependency", "requester-receipt")
+      val adoption = receipt.copy(identity = "adoption-1", kind = "requester-adoption")
+      val returned = M.ChildEffect("destination", "destination-session", "return-1", "dependency", "destination-return")
+      val rows = M.childEffectRows(Vector(receipt, receipt, adoption, returned, returned))
+      rows.find(_.identity == "child:project:dependency:requester-receipt").flatMap(_.total) shouldBe Some(1)
+      rows.find(_.identity == "child:total:requester-adoption").flatMap(_.total) shouldBe Some(1)
+      rows.find(_.identity == "child:total:destination-return").flatMap(_.total) shouldBe Some(1)
+      all(rows.map(_.coverage)) shouldBe "partial"
+      val conflicting = M.childEffectRows(Vector(receipt, receipt.copy(project = "other"), returned))
+      conflicting.exists(_.identity.endsWith(":requester-receipt")) shouldBe false
+      conflicting.forall(_.reason.contains("Conflicting")) shouldBe true
+    }
+
+    "bind selected validation attempts to same-call native intent and result revisions" in {
+      import org.simplemodeling.textus.smworkflow.value as V
+      val view = V.GoalPhaseNativeValidationView("4", "one", V.GoalPhaseNativeSnapshot("a", "b"),
+        Vector(V.GoalPhaseNativeValidationCheck("compile", "compile", None, None),
+          V.GoalPhaseNativeValidationCheck("test", "test", None, None)), Vector.empty, None,
+        Vector.empty, Vector.empty, None, None, None, Vector.empty, None)
+      val metrics = M.withInvocationValidationEvents(_session, None, view,
+        Vector(11L -> "ordered-validation:check-intent-1-retry-1",
+          12L -> "ordered-validation:check-result-1-retry-1"))
+      val json = io.circe.parser.parse(metrics.toJsonStringC.toOption.get).toOption.get
+      val attempt = json.hcursor.downField("validationAttempts").downN(0)
+      attempt.get[String]("check").toOption shouldBe Some("test")
+      attempt.get[Int]("attempt").toOption shouldBe Some(1)
+      attempt.get[Long]("resultRevision").toOption shouldBe Some(12L)
+      attempt.downField("processStarted").focus.forall(_.isNull) shouldBe true
+      val noIntent = M.withInvocationValidationEvents(_session, None, view,
+        Vector(12L -> "ordered-validation:check-result-0"))
+      val absent = io.circe.parser.parse(noIntent.toJsonStringC.toOption.get).toOption.get
+      absent.hcursor.get[Vector[io.circe.Json]]("validationAttempts").toOption.get shouldBe empty
+      val receipt = V.GoalPhaseNativeCheckReceipt("test", "exited", Some(0), "", "",
+        Some(V.WorkflowSbtValidationFacts("test", "succeeded", None, None, None)), None)
+      val current = M.withInvocationValidationEvents(_session, None, view.copy(checks = Vector(receipt)),
+        Vector(10L -> "ordered-validation:check-intent-1", 11L -> "ordered-validation:check-result-1",
+          12L -> "ordered-validation:check-intent-1-retry-1", 13L -> "ordered-validation:check-result-1-retry-1"))
+      val bound = io.circe.parser.parse(current.toJsonStringC.toOption.get).toOption.get.hcursor
+      bound.downField("validationAttempts").downN(0).get[String]("outcome").toOption shouldBe None
+      bound.downField("validationAttempts").downN(1).get[String]("outcome").toOption shouldBe Some("succeeded")
+      bound.downField("counts").downN(0).get[Int]("completed").toOption shouldBe Some(1)
+    }
+
+    "attribute an incomplete receipt only across the confirmed same-call history boundary" in {
+      import org.simplemodeling.textus.smworkflow.value as V
+      val receipt = V.GoalPhaseNativeCheckReceipt("compile", "termination-unconfirmed", None, "", "",
+        Some(V.WorkflowSbtValidationFacts("compile", "incomplete", None, None, None)), None)
+      val view = V.GoalPhaseNativeValidationView("4", "one", V.GoalPhaseNativeSnapshot("a", "b"),
+        Vector(V.GoalPhaseNativeValidationCheck("compile", "compile", None, None)), Vector(receipt), None,
+        Vector.empty, Vector.empty, None, None, None, Vector.empty, None)
+      val original = Vector(3L -> "ordered-validation:check-intent-0", 4L -> "ordered-validation:check-result-0")
+      val latest = original ++ Vector(5L -> "ordered-validation:check-intent-0-retry-1",
+        6L -> "ordered-validation:check-result-0-retry-1")
+      def project(same: Boolean, history: Vector[(Long, String)]) =
+        M.withInvocationValidationDelta(_session, None, view, same, 4L, 6L, original, history, identity[(Long, String)])
+      val parsed = io.circe.parser.parse(project(true, latest).get.toJsonStringC.toOption.get).toOption.get.hcursor
+      val attempts = parsed.get[Vector[Json]]("validationAttempts").toOption.get
+      attempts.size shouldBe 1
+      val attempt = attempts.head.hcursor
+      attempt.get[Long]("intentRevision").toOption shouldBe Some(5L)
+      attempt.get[Long]("resultRevision").toOption shouldBe Some(6L)
+      attempt.get[String]("outcome").toOption shouldBe Some("incomplete")
+      attempt.downField("processStarted").focus.forall(_.isNull) shouldBe true
+      project(false, latest) shouldBe None
+      project(true, latest.drop(1)) shouldBe None
+    }
+
+    "keep a declined submitted assignment distinct from completed work" in {
+      val record = M.invocationWork(_session, "submit", "review:1", "ReviewStep", Some("one"),
+        Some("root"), Some("declined"))
+      val json = io.circe.parser.parse(record.toJsonStringC.toOption.get).toOption.get
+      val count = json.hcursor.downField("counts").downN(0)
+      count.get[Int]("selected").toOption shouldBe Some(1)
+      count.get[Int]("completed").toOption shouldBe Some(0)
+    }
+
+    "count an assignment once and leave conflicting routes and absent outcomes unknown" in {
+      val request = GoalPhaseWorkComparison.NativeWork(Some("one"), "ReviewStep", None, Some("review:1"))
+      val route = M.RouteFact(_session, "review:1", "api", 2, "receipt", "ReviewStep",
+        "openai-daily", "selected", "verified-daily-reservation", Some("one"))
+      val result = M.workOpportunities(_session, "root", Vector(request, request), Vector(route, route))
+      result.opportunities.size shouldBe 1
+      result.opportunities.head.route shouldBe Some("openai-daily")
+      result.rows.head.total shouldBe Some(1)
+      result.rows.head.completed shouldBe None
+      result.rows.head.unknown shouldBe Some(1)
+      val conflict = route.copy(source = "other", disposition = "excluded", reason = "unavailable")
+      M.workOpportunities(_session, "root", Vector(request), Vector(route, conflict))
+        .opportunities.head.route shouldBe None
+    }
+  }
 
   "Caller route decisions" should {
     "bind selected and excluded decisions to one issued continuation and deduplicate snapshots" in {
@@ -247,6 +341,48 @@ final class Phase610PhaseMetricsSpec extends AnyWordSpec with Matchers with Give
       totals.totals.find(_.category == "build-test").get.millis shouldBe Some(1500L)
       totals.totals.find(_.category == "human-wait").get.millis shouldBe Some(1000L)
       totals.totals.find(_.category == "human-wait").get.incompleteSpans shouldBe 1
+    }
+  }
+
+  "Comparable work economics" should {
+    "project attributable retained cost facts with failed attempts into the accepted work cohort" in {
+      import GoalPhaseWorkComparison as C
+      val cohort = C.Cohort("cohort", "Step", "coding", None, _at, "tree")
+      val work = Vector(C.Work("step", "Step", "coding", "accepted", Some(false), Some(_at), Some(_at),
+        Vector.empty, Vector("failed", "accepted")))
+      val failed = _usage("failed").copy(retainedCost = Some(M.RetainedCost("USD", BigDecimal(2),
+        "measured", "failed-receipt")))
+      val accepted = _usage("accepted").copy(retainedCost = Some(M.RetainedCost("USD", BigDecimal(4),
+        "estimated", "estimate-receipt")))
+      val summary = C.project(_session, cohort, work, Vector(failed, accepted))
+      summary.cost.flatMap(_.perAccepted) shouldBe Some(BigDecimal(6))
+      summary.cost.flatMap(_.measured) shouldBe Some(BigDecimal(2))
+      summary.cost.flatMap(_.estimated) shouldBe Some(BigDecimal(4))
+      C.project(_session, cohort, work, Vector(failed, accepted.copy(retainedCost = None)))
+        .cost.flatMap(_.perAccepted) shouldBe None
+    }
+    "include failed attempts and amortized design while retaining missing evidence" in {
+      import GoalPhaseWorkComparison as C
+      val facts = Vector(
+        C.CostFact("design", "design-attempt", "USD", Some(BigDecimal(8)), "measured", Some(4), reusableDesign = true),
+        C.CostFact("failed", "failed-attempt", "USD", Some(BigDecimal(2)), "measured", None),
+        C.CostFact("accepted", "accepted-attempt", "USD", Some(BigDecimal(4)), "estimated", None))
+      val ids = facts.map(_.execution).toSet
+      val result = C.compareCost("USD", ids, 1, facts, completeEvidence = true)
+      result.measured shouldBe Some(BigDecimal(4))
+      result.estimated shouldBe Some(BigDecimal(4))
+      result.perAccepted shouldBe Some(BigDecimal(8))
+      C.compareCost("USD", ids + "missing", 1, facts, completeEvidence = true).perAccepted shouldBe None
+      C.compareCost("USD", ids, 1, facts, completeEvidence = false).perAccepted shouldBe None
+      C.compareCost("USD", ids, 1, facts :+ facts.head.copy(amount = Some(BigDecimal(9))),
+        completeEvidence = true).perAccepted shouldBe None
+      val overlapping = facts :+ C.CostFact("estimated-failed", "failed-attempt", "USD",
+        Some(BigDecimal(3)), "estimated", None)
+      val comparison = C.compareCost("USD", ids, 1, overlapping, completeEvidence = true)
+      comparison.measured shouldBe Some(BigDecimal(4))
+      comparison.estimated shouldBe Some(BigDecimal(7))
+      comparison.perAccepted shouldBe None
+      comparison.limitations should not be empty
     }
   }
 

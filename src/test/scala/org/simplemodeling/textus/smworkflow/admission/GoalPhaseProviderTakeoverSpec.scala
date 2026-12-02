@@ -1,6 +1,6 @@
 /**
  * @since   Nov. 21, 2026
- * @version Nov. 21, 2026
+ * @version Nov. 28, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -59,6 +59,16 @@ final class GoalPhaseProviderTakeoverSpec extends AnyWordSpec with Matchers {
       val (last, furtherTakeover) = T.select(_dispatch, Vector(next, later))
       last.candidates shouldBe Vector("hardest")
       furtherTakeover.map(_.departedContinuation) shouldBe Some("continuation-4")
+    }
+
+    "retain the current editor when the completed work reports missing context or exploration" in {
+      import GoalPhaseRuntimeRepairControl.FailureCause
+      for (cause <- Vector(FailureCause.MissingContext, FailureCause.Exploration)) {
+        val failures = Vector(_failure(1), _failure(2)).map(_.copy(contextCause = cause))
+        T.select(_dispatch, failures) shouldBe (_dispatch -> None)
+      }
+      T.select(_dispatch, Vector(_failure(1), _failure(2).copy(contextCause = FailureCause.MissingContext))) shouldBe
+        (_dispatch -> None)
     }
 
     "apply the existing trend window only to complete comparable scoped diagnostics" in {
@@ -121,6 +131,10 @@ final class GoalPhaseProviderTakeoverSpec extends AnyWordSpec with Matchers {
         ContextReference("actual-result", "1"), Vector.empty, ExecutionEvidence(Vector.empty, Some("editor"),
           execution = Some(ExecutionObservation(ExecutionPlacement.Delegated, "caller", "editor", role))))
       val decline = returned("declined", "ordinary")
+      val assessment = NativeWorkflowIssuedWorkContext.contextAssessment(request)
+      assessment.sufficiency shouldBe GoalPhaseWorkClassification.ContextSufficiency.UNKNOWN
+      // Assessment alone cannot create an attributable provider completion.
+      T.select(_dispatch, Vector.empty) shouldBe (_dispatch -> None)
       W.admitProviderStopC(request, decline.result.value).isSuccess shouldBe true
       val next = T.declineC(request, decline).toOption.get.get
       next.successor.candidates shouldBe Vector("difficult", "hardest")
@@ -149,6 +163,16 @@ final class GoalPhaseProviderTakeoverSpec extends AnyWordSpec with Matchers {
       val view = I.View("compile", "compile", "1", _candidate, "exited", Some(1),
         "retained-console-capture", "recognized-patterns-only", Vector(source), Vector(group), 0,
         I.Execution("tests-not-selected", "reported-summary-only", None, None, None, Vector.empty))
+      import GoalPhaseRuntimeRepairControl.FailureCause
+      T.failureCause(Some(view), None) shouldBe FailureCause.Unknown
+      T.failureCause(Some(view.copy(sources = Vector(source.copy(sourceLoss = "truncated")))), None) shouldBe
+        FailureCause.OutputTruncated
+      T.failureCause(Some(view.copy(groups = Vector(group.copy(message = "output truncated")))), None) shouldBe
+        FailureCause.Unknown
+      T.failureCause(Some(view.copy(sources = Vector(source.copy(textStatus = "legacy-completeness-unknown")))), None) shouldBe
+        FailureCause.Unknown
+      val lost = Vector(_failure(1), _failure(2)).map(_.copy(contextCause = FailureCause.OutputTruncated))
+      T.select(_dispatch, lost) shouldBe (_dispatch -> None)
       T._diagnostics(view).get.size shouldBe 1
       T._diagnostics(view.copy(sources = Vector(source.copy(sourceLoss = "truncated")))) shouldBe None
       T._diagnostics(view.copy(sources = Vector(source.copy(textStatus = "legacy-completeness-unknown")))) shouldBe None

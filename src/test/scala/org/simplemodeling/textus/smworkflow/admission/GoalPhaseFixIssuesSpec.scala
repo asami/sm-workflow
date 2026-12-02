@@ -18,7 +18,8 @@ import RepositorySyncNativeMergeValidation as R
 /** Pure business examples use actual-shaped receipts, never genuine host acts.
   * @since   Oct. 18, 2026
   *  version Oct. 26, 2026
-  * @version Nov. 18, 2026
+  *  version Nov. 18, 2026
+  * @version Dec.  1, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -60,6 +61,69 @@ final class GoalPhaseFixIssuesSpec extends AnyWordSpec with Matchers with GivenW
       O.Step("S2", "Review the next behavior", Vector("two.scala"), Vector.empty, Vector("compile")))
     _request("ReviewStep", Some(resolved)).copy(selectedPlan = plan, stepIdentity = Some("S2"),
       completed = Vector(O.ClosedStep("S1", O.Commit("d" * 40, _base.head, _candidate.tree), "review-first-resolved")))
+  }
+
+  "Native accumulated Phase deferrals" should {
+    "retain two adopted findings across a later checked candidate and reject altered attribution" in {
+      import GoalPhaseAcceptanceBoundary as A
+      import org.goldenport.cncf.workflow.ContextReference
+      val conditions = Vector(A.Condition("one", "phase", true, "First condition"),
+        A.Condition("two", "phase", true, "Second condition"))
+      val raw = _plan.copy(acceptance = Some(A.Adoption("Selected usage", conditions)))
+      val plan = _take(A.captureC(None, raw))
+      def key(s: O.State): O.WorkKey = s.next.asInstanceOf[O.Semantic].key
+      val start = _take(O.startC(plan, _base))
+      val implemented = _take(start.acceptC(O.SemanticCompleted(key(start), "Implemented")))
+      val candidate = O.Snapshot(_base.head, "d" * 40)
+      val observed = _take(implemented.acceptC(O.CandidateObserved(candidate)))
+      val checked = _take(observed.acceptC(O.ChecksObserved(candidate, Vector("compile"), "step-check", true)))
+      val reviewed = _take(checked.acceptC(O.ReviewAdmitted(key(checked), candidate, "step-check", "step-review", O.ReviewOutcome.Accept)))
+      val pending = _take(reviewed.acceptC(O.ClosureIntentSaved(candidate, "step-intent")))
+      val closed = _take(pending.acceptC(O.StepCommitObserved("step-intent", O.Commit("e" * 40, _base.head, candidate.tree))))
+      val phaseCandidate = closed.tipSnapshot
+      val phaseObserved = _take(closed.acceptC(O.CandidateObserved(phaseCandidate)))
+      val phase = _take(phaseObserved.acceptC(O.ChecksObserved(phaseCandidate, Vector("compile"), "phase-check", true)))
+      def request(s: O.State, ledger: Option[State]): W.Request = W.Request("instance", "17", "ReviewPhase", None,
+        s.generation, "Review the phase", s.plan, s.base, s.completed, s.candidate, s.checksReceipt, None, issues = ledger)
+      def decision(id: String, finding: String, report: Option[Report] = None): W.Result = W.Result("decision-needed",
+        "Unmet condition", Vector(finding), acceptance = Some(A.Report(Vector(A.Observation(id, "unsatisfied", "Observed unmet")), Vector.empty)),
+        issueReport = report)
+      def adopt(s: O.State, id: String, revision: String): (O.State, O.State) = {
+        val paused = _take(s.acceptC(O.ReviewAdmitted(key(s), s.candidate.get, s.checksReceipt.get, "review-" + id, O.ReviewOutcome.Human)))
+        val next = s.plan.copy(revision = revision,
+          acceptance = s.plan.acceptance.map(a => a.copy(conditions = a.conditions.map(c => if (c.identity == id) c.copy(required = false) else c))),
+          effectiveAcceptance = s.plan.effectiveAcceptance.map(a => a.copy(conditions = a.conditions.map(c => if (c.identity == id) c.copy(required = false) else c))))
+        (paused, _take(paused.adoptPhaseAcceptanceDeferralC(next, "human-" + id, None)))
+      }
+      val firstRequest = request(phase, None)
+      val firstResult = decision("one", "first finding")
+      val firstLedger = _take(completedC(firstRequest, firstResult, "review-one"))
+      val (firstPaused, firstAdopted) = adopt(phase, "one", "2")
+      val firstProof = _take(adoptedDeferralC(firstRequest, firstResult, ContextReference("review-one", "18"), firstPaused, firstAdopted, firstLedger))
+      val firstIssue = firstLedger.get.issues.head
+      val firstNotReviewed = Disposition(firstIssue.identity, "NOT_REVIEWED", "Previously deferred", None)
+      val secondRequest = request(firstAdopted, firstLedger)
+      val secondResult = decision("two", "second finding", Some(Report(Vector(firstNotReviewed))))
+      val secondLedger = _take(completedC(secondRequest, secondResult, "review-two"))
+      val (secondPaused, secondAdopted) = adopt(firstAdopted, "two", "3")
+      val secondProof = _take(adoptedDeferralC(secondRequest, secondResult, ContextReference("review-two", "19"), secondPaused, secondAdopted, secondLedger))
+      val issues = secondLedger.get.issues
+      val dispositions = issues.map(i => Disposition(i.identity, "NOT_REVIEWED", "Still unmet", None))
+      val report = Report(dispositions, Some(Vector(Deferral(issues(0).identity, Vector("one")), Deferral(issues(1).identity, Vector("two")))))
+      val acceptance = A.Report(conditions.map(c => A.Observation(c.identity, "unsatisfied", "Still unmet")), Vector.empty)
+      val result = W.Result("accept", "Qualified with adopted optional issues", Vector.empty, acceptance = Some(acceptance), issueReport = Some(report))
+      val later = request(secondAdopted, secondLedger).copy(generation = secondAdopted.generation + 1,
+        candidate = Some(O.Snapshot("f" * 40, "1" * 40)), checksReceipt = Some("later-check"))
+      val proofs = Vector(firstProof, secondProof)
+      completedAccumulatedC(later, result, "later-review", proofs).isSuccess shouldBe true
+      completedAccumulatedC(later, result, "later-review", Vector(secondProof)).isSuccess shouldBe false
+      val changed = secondLedger.map(s => s.copy(issues = s.issues.updated(0, s.issues.head.copy(summary = "altered finding"))))
+      completedAccumulatedC(later.copy(issues = changed), result, "later-review", proofs).isSuccess shouldBe false
+      val requiredPlan = later.selectedPlan.copy(acceptance = later.selectedPlan.acceptance.map(a => a.copy(
+        conditions = a.conditions.map(c => if (c.identity == "one") c.copy(required = true) else c))))
+      completedAccumulatedC(later.copy(selectedPlan = requiredPlan), result, "later-review", proofs).isSuccess shouldBe false
+      completedAccumulatedC(later.copy(instanceIdentity = "other"), result, "later-review", proofs).isSuccess shouldBe false
+    }
   }
 
   "Strict tracked issue contracts" should {

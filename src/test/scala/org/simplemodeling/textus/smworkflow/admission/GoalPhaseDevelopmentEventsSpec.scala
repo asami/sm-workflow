@@ -31,8 +31,8 @@ import SplitPhaseExplicitPartitionFixture.take
 import DevelopmentOperationalView as V
 
 /** Pure envelope checks and actual managed native producer/retained-read fixtures.
-  * @since Oct. 25, 2026
-  * @version Oct. 25, 2026
+  * @since   Oct. 25, 2026
+  * @version Nov. 28, 2026
   * @author ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -187,7 +187,7 @@ final class GoalPhaseDevelopmentEventsSpec extends AnyWordSpec with Matchers wit
             summary = "SPECIFICATION-OWNED dependency scope request", findings = Vector.empty,
             acceptance = None, fixAssessment = None, issueReport = None, planRevision = None, reviewObservations = None,
             dependencyProposal = GoalPhaseDependencyScope.publicProposal(Some(proposal)), completionConditions = None,
-            repairFindingSources = None, dependencyValidation = None, diagnosticRepair = None)
+            repairFindingSources = None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
           val proposed = e.native.invoke[Generated.GoalPhaseWorkSubmissionResult]("submitGoalPhaseWorkResult", List(
             Property("sessionId", Native.sessionId, None), Property("result", result.toRecord(), None),
             Property("resultReference", Generated.WorkflowArtifactReference("fixture-proposal-" + choice, "1").toRecord(), None)))
@@ -243,11 +243,7 @@ final class GoalPhaseDevelopmentEventsSpec extends AnyWordSpec with Matchers wit
   }
 }
 
-/** Test-owned first installation; never replayed when the normal host reopens.
-  * @since Oct. 25, 2026
-  * @version Oct. 25, 2026
-  * @author ASAMI, Tomoharu
-  */
+// Test-owned first installation; never replayed when the normal host reopens.
 private[admission] object DevelopmentEventHostFixture extends Matchers {
   def initialize(path: Path): Unit = {
     Files.exists(path) shouldBe false

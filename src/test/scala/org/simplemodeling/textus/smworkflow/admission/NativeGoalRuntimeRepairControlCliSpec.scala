@@ -29,7 +29,7 @@ import SplitPhaseExplicitPartitionFixture.take
   * No real Session, independent provider or genuine Human consent is claimed.
   * @since   Oct. 25, 2026
   *  version Oct. 26, 2026
-  * @version Nov. 21, 2026
+  * @version Nov. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -150,7 +150,7 @@ final class NativeGoalRuntimeRepairControlCliSpec extends AnyWordSpec with Match
       work.stepIdentity.get, "Original owned documentation purpose remains unresolved", Vector("docs/phase.md"))))
     V.GoalPhaseWorkResult(outcome, "SPECIFICATION-OWNED " + work.kind + " " + outcome, findings, acceptance,
       None, Option.when(work.kind != "ImplementStep" && work.issues.nonEmpty)(V.GoalPhaseIssueReport(dispositions, Vector.empty)),
-      None, None, None, None, GoalPhasePurposeRepair.publicSources(sources), dependencyValidation = None, diagnosticRepair = None)
+      None, None, None, None, GoalPhasePurposeRepair.publicSources(sources), dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
   }
   private def _checks(scenario: F.Scenario): Vector[String] =
     Files.readString(scenario.root.resolve("sbt-executions.txt")).linesIterator.toVector

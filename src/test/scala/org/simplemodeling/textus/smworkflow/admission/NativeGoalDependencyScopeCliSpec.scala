@@ -14,7 +14,8 @@ import GoalPhaseDependencyScope as D
 /** Ordinary command wiring with SPECIFICATION-OWNED semantics and answers.
   * No genuine Human/provider execution, dependency edit or acceptance is claimed.
   * @since   Oct. 19, 2026
-  * @version Oct. 26, 2026
+  *  version Oct. 26, 2026
+  * @version Nov. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -81,7 +82,7 @@ final class NativeGoalDependencyScopeCliSpec extends AnyWordSpec with Matchers w
       Vector("Retain current callers and expose the selected operation"),
       Vector(ContextReference("specification-dependent-work", "1")), Vector.empty, authorizationBoundary = boundary)
     val result = V.GoalPhaseWorkResult("decision-needed", "SPECIFICATION-OWNED dependency direction needed",
-      Vector.empty, None, None, None, None, None, D.publicProposal(Some(proposal)), None, None, dependencyValidation = None, diagnosticRepair = None)
+      Vector.empty, None, None, None, None, None, D.publicProposal(Some(proposal)), None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
     When("ordinary semantic Submit precedes Advance that saves the actual ordered Human question")
     val submitted = scenario.call("command", initial.submitOperation.get,
       Vector("--sessionId", initial.submitSessionId.get, "--result", json(result.toRecord()).noSpaces,
@@ -170,7 +171,7 @@ final class NativeGoalDependencyScopeCliSpec extends AnyWordSpec with Matchers w
     Vector("edit-source", "validate", "independent-review"), Vector("forbidden.scala"))
   private def _propose(selected: Selected, request: V.GoalPhaseAdvanceResult, proposal: D.Proposal, name: String): F.Result = {
     val result = V.GoalPhaseWorkResult("decision-needed", "SPECIFICATION-OWNED necessary dependency inventory update",
-      Vector.empty, None, None, None, None, None, D.publicProposal(Some(proposal)), None, None, dependencyValidation = None, diagnosticRepair = None)
+      Vector.empty, None, None, None, None, None, D.publicProposal(Some(proposal)), None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
     selected.scenario.call("command", request.submitOperation.get,
       Vector("--sessionId", request.submitSessionId.get, "--result", json(result.toRecord()).noSpaces,
         "--resultReference", json(_reference(name).toRecord()).noSpaces))

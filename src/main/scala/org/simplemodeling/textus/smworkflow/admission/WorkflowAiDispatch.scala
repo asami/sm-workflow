@@ -1,0 +1,596 @@
+/**
+ * @since   Nov. 29, 2026
+ *  version Nov. 30, 2026
+ * @version Dec.  1, 2026
+ */
+package org.simplemodeling.textus.smworkflow.admission
+
+import io.circe.{Codec, Json}
+import io.circe.syntax.*
+import java.nio.charset.StandardCharsets.UTF_8
+import java.util.function.Supplier
+import org.goldenport.{Conclusion, Consequence}
+import org.goldenport.observation.Descriptor
+import org.goldenport.cncf.context.ExecutionContext
+import org.goldenport.cncf.spi.ai.runner.{AiRecordRequest, AiRecordResponse, AiRunner, AiRunnerRequirement}
+import org.goldenport.datatype.{ExternalId, IdentifierBase, SpecialId}
+import org.goldenport.protocol.Property
+import org.goldenport.record.Record
+import scala.concurrent.duration.{FiniteDuration, MILLISECONDS}
+
+/** Shared, effect-free boundary for a classified unit. Provider authorization,
+  * reservation and the retained execution intent remain with their owners.
+  */
+private[smworkflow] object WorkflowAiDispatch {
+  import WorkflowAiThinkingPolicy.{ThinkingModel, WorkKind}
+
+  val reviewMaximumBytes = 512 * 1024
+  val phaseRoutingCapability = "textus-ai.phase-25.4-routing.v1"
+
+  /** The Phase host must advertise both contracts on the selected runner. */
+  def phaseRunner(core: org.goldenport.cncf.action.ActionCall.Core): Option[AiRunner] = {
+    import org.goldenport.cncf.spi.ComponentSelector
+    import org.goldenport.cncf.spi.ai.runner.AiRunnerSocketSet
+    core.component.flatMap(_.port.entries.collectFirst { case socket: AiRunnerSocketSet => socket })
+      .flatMap(_.aiRunner(ComponentSelector(capabilities = Set("textus-ai.generic-dispatch.v1", phaseRoutingCapability)))(using core.executionContext).toOption)
+  }
+
+  enum RunnerRefusal(val wire: String) {
+    case RequiredUnavailable extends RunnerRefusal("required-ai-routing-runner-unavailable")
+    case InvalidPolicy extends RunnerRefusal("invalid-ai-routing-policy")
+    case Unavailable extends RunnerRefusal("typed-dispatch-runner-unavailable")
+  }
+
+  /** Host policy and producer capability are separate facts. The selected
+    * mode is returned with the runner and must travel with that selection. */
+  def selectTypedRunner(core: org.goldenport.cncf.action.ActionCall.Core): Either[RunnerRefusal, (AiRunner, Boolean)] = {
+    import org.goldenport.cncf.spi.ComponentSelector
+    import org.goldenport.cncf.spi.ai.runner.AiRunnerSocketSet
+    val policy = core.component match {
+      case Some(component) => component.initializationParameters.resolve(ThreeWorkflowRuntimeParameters.aiRoutingPolicy) match {
+        case Consequence.Success(value) => Right(value.value.nonEmpty)
+        case Consequence.Failure(_) => Left(RunnerRefusal.InvalidPolicy)
+      }
+      case None => Right(false)
+    }
+    policy.flatMap { required =>
+      phaseRunner(core).map(runner => (runner, true)).orElse {
+        if (required) None
+        else core.component.flatMap(_.port.entries.collectFirst { case socket: AiRunnerSocketSet => socket })
+          .flatMap(_.aiRunner(ComponentSelector(capabilities = Set("textus-ai.generic-dispatch.v1")))(using core.executionContext).toOption)
+          .map(runner => (runner, false))
+      }.toRight(if (required) RunnerRefusal.RequiredUnavailable else RunnerRefusal.Unavailable)
+    }
+  }
+
+  def typedRunner(core: org.goldenport.cncf.action.ActionCall.Core): Option[(AiRunner, Boolean)] =
+    selectTypedRunner(core).toOption
+
+  /** Only the ordinary synthetic included-review preference can be relaxed;
+    * stronger execution classes and explicit selections retain their model. */
+  def phaseRequestedModel(decision: Decision): Option[String] =
+    if (decision != null && decision.model == "gpt-6-astra" &&
+      decision.reason == "Included bounded review capability verified; allowance remains provider-owned" &&
+      decision.executionClass.exists(Set("simple-work", "simple-thinking", "standard-work"))) None
+    else Option(decision).map(_.model)
+
+  final case class Scope(identity: String, kind: WorkKind, purpose: String, candidate: Option[String],
+    acceptance: Vector[String], evidence: Vector[String], resultType: String,
+    base: Option[String] = None, requiredPaths: Vector[String] = Vector.empty) derives Codec.AsObject
+  final case class Reference(identity: String, revision: String) derives Codec.AsObject
+  final case class UnitOfWork(scope: Scope, dispatch: GoalPhaseDispatchPolicy.Capture,
+    references: Vector[Reference], content: Vector[String]) derives Codec.AsObject
+  final case class Route(provider: String, model: String, effort: String) derives Codec.AsObject
+  final case class GenericWork(scope: Scope, workIdentity: String, schema: Record, caller: Option[Route], reasoning: String,
+    maxLatencyMillis: Long, budgetMicrounits: Long, maxOutputCharacters: Int,
+    maxInputBytes: Int, requestedModel: Option[String] = None,
+    requiredCapabilities: Vector[String] = Vector.empty, requiredTools: Vector[String] = Vector.empty,
+    contextAccess: String = "supplied-content", phaseRoutingCapability: Option[String] = None,
+    workKind: Option[WorkKind] = None)
+  final case class GenericOutcome(disposition: Disposition, apiDisposition: Option[ApiDisposition], reason: Option[OutcomeReason],
+    caller: Option[Caller], record: Record, model: Option[ModelId], metadata: Map[String, String])
+
+  /** An identity issued by the workflow or named in a workflow result contract. */
+  sealed abstract class WorkflowAiId(value: String) extends SpecialId(value, WorkflowAiId.MAX_UTF8_BYTES)
+
+  object WorkflowAiId {
+    val MAX_UTF8_BYTES: Int = 4096
+    def isValidValue(value: String): Boolean = IdentifierBase.isBoundedValue(value, MAX_UTF8_BYTES)
+  }
+
+  final case class RequestId private[WorkflowAiDispatch] (wire: String) extends WorkflowAiId(wire)
+  final case class WorkId private[WorkflowAiDispatch] (wire: String) extends WorkflowAiId(wire)
+  final case class OutputContractId private[WorkflowAiDispatch] (wire: String) extends WorkflowAiId(wire)
+  final case class InputPayload private[WorkflowAiDispatch] (wire: String)
+  object InputPayload {
+    def fromWireC(value: String): Consequence[InputPayload] =
+      if (Option(value).exists(_.nonEmpty)) Consequence.success(InputPayload(value))
+      else Consequence.operationIllegal("ai.task.encoder", "AI input payload is absent")
+  }
+  final case class ModelId private[WorkflowAiDispatch] (wire: String) extends ExternalId(wire)
+  final case class OutcomeReason private[WorkflowAiDispatch] (wire: String)
+  final case class ReasoningEffort private[WorkflowAiDispatch] (wire: String)
+  final case class CapabilityId private[WorkflowAiDispatch] (wire: String) extends ExternalId(wire)
+  final case class ToolId private[WorkflowAiDispatch] (wire: String) extends ExternalId(wire)
+  final case class ReasoningClass private[WorkflowAiDispatch] (wire: String)
+  final case class Caller private[WorkflowAiDispatch] (model: ModelId, effort: ReasoningEffort)
+  final case class CostBudgetMicrounits(value: Long) {
+    require(value >= 0)
+  }
+  final case class OutputCharacterLimit(value: Int) {
+    require(value > 0)
+  }
+  final case class InputByteLimit(value: Int) {
+    require(value > 0)
+  }
+  final case class Limits private[WorkflowAiDispatch] (maxLatency: FiniteDuration, costBudget: CostBudgetMicrounits,
+    outputLimit: OutputCharacterLimit, inputLimit: InputByteLimit) {
+    require(maxLatency != null && maxLatency.toMillis > 0 && maxLatency.toMillis <= 86400000L)
+  }
+  enum ContextAccess(val wire: String) {
+    case SuppliedContent extends ContextAccess("supplied-content")
+    case CallerLocal extends ContextAccess("caller-local")
+  }
+
+  enum Disposition(val wire: String) {
+    case ApiCompleted extends Disposition("api-completed")
+    case CallerExecution extends Disposition("caller-execution")
+    case Unavailable extends Disposition("unavailable")
+    case ApiDeclined extends Disposition("api-declined")
+    case ApiFailed extends Disposition("api-failed")
+    case ApiUncertain extends Disposition("api-uncertain")
+  }
+
+  enum ApiDisposition(val wire: String) {
+    case Declined extends ApiDisposition("api-declined")
+    case Failed extends ApiDisposition("api-failed")
+    case Uncertain extends ApiDisposition("api-uncertain")
+  }
+
+  final case class Work private[WorkflowAiDispatch] (requestId: RequestId, workId: WorkId, outputContractId: OutputContractId,
+    schema: WorkflowAiOutputSchema, thinking: Option[ThinkingModel],
+    contextAccess: ContextAccess, kind: Option[WorkKind], capabilities: Vector[CapabilityId],
+    tools: Vector[ToolId], limits: Limits, phaseRouting: Boolean, legacyModel: Option[ModelId],
+    legacyReasoning: ReasoningClass, caller: Option[Caller])
+
+  private def _valid_wire_text(value: String): Boolean =
+    Option(value).exists(v => v.nonEmpty && v == v.trim && !v.exists(_.isControl))
+
+  private[admission] def _retained_work_c(work: GenericWork, thinking: Option[ThinkingModel]): Consequence[Work] =
+    if (work != null && work.scope != null && WorkflowAiId.isValidValue(work.scope.identity) &&
+        WorkflowAiId.isValidValue(work.workIdentity) && WorkflowAiId.isValidValue(work.scope.resultType) &&
+        work.schema != null && _valid_wire_text(work.reasoning) &&
+        work.caller != null && work.requestedModel != null && work.requiredCapabilities != null && work.requiredTools != null &&
+        work.phaseRoutingCapability != null && work.workKind != null &&
+        work.phaseRoutingCapability.forall(_ == phaseRoutingCapability) &&
+        work.workKind.forall(kind => kind != null && kind.generic) &&
+        (work.workKind.isEmpty || work.phaseRoutingCapability.nonEmpty) &&
+        (work.requiredCapabilities ++ work.requiredTools).forall(ExternalId.isValidValue) &&
+        work.caller.forall(r => r != null && r.provider == "codex" && ExternalId.isValidValue(r.model) && _valid_wire_text(r.effort)) &&
+        work.requestedModel.forall(ExternalId.isValidValue) && ContextAccess.values.exists(_.wire == work.contextAccess) &&
+        work.maxLatencyMillis > 0 && work.maxLatencyMillis <= 86400000L && work.budgetMicrounits >= 0 &&
+        work.maxOutputCharacters > 0 && work.maxInputBytes > 0 && work.maxInputBytes <= reviewMaximumBytes)
+      WorkflowAiOutputSchema._read_c(work.schema).map(schema => Work(
+        requestId = RequestId(work.scope.identity),
+        workId = WorkId(work.workIdentity),
+        outputContractId = OutputContractId(work.scope.resultType),
+        schema = schema,
+        thinking = thinking,
+        contextAccess = ContextAccess.values.find(_.wire == work.contextAccess).get,
+        kind = work.workKind,
+        capabilities = work.requiredCapabilities.map(CapabilityId.apply),
+        tools = work.requiredTools.map(ToolId.apply),
+        limits = Limits(FiniteDuration(work.maxLatencyMillis, MILLISECONDS), CostBudgetMicrounits(work.budgetMicrounits),
+          OutputCharacterLimit(work.maxOutputCharacters), InputByteLimit(work.maxInputBytes)),
+        phaseRouting = work.phaseRoutingCapability.nonEmpty,
+        legacyModel = work.requestedModel.map(ModelId.apply),
+        legacyReasoning = ReasoningClass(work.reasoning),
+        caller = work.caller.map(route => Caller(ModelId(route.model), ReasoningEffort(route.effort)))))
+    else Consequence.operationIllegal("ai.task.invalid", "Invalid workflow AI dispatch request")
+
+  private[admission] val _conclusion_codes = Set("unclassified", "ai.task.invalid", "ai.task.encoder",
+    "ai.task.declined", "ai.task.failed", "ai.task.dispatch", "ai.task.generic.encoder",
+    "ai.task.generic.preparation", "ai.output.schema", "ai.input-budget", "ai.cost-budget", "ai.dispatch.adapter")
+
+  /** Preserve ordered causal codes without copying provider messages or prompts. */
+  def conclusionEvidence(value: Conclusion): Json = Json.obj("conclusionCauses" -> Json.fromValues(
+    value.causes.map { cause =>
+      val operations = cause.observation.cause.descriptor.facets.collect {
+        case Descriptor.Facet.Operation(name) if _conclusion_codes(name) => name
+      }
+      Json.obj("code" -> Json.fromString(operations.headOption.getOrElse("unclassified")))
+    }))
+
+  /** Executes an already selected record request without modifying its wire
+    * shape or adding selection and admission to legacy compatibility calls. */
+  def executeRecordC(runner: AiRunner, request: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] =
+    runner.generateRecord(request)
+
+  /** One request through the producer's generic admission. The supplier is
+    * deliberately lazy: only the selected producer may materialize content.
+    * A failure or uncertain outcome is never retried by this entry point. */
+  def dispatchRetainedC(runner: AiRunner, work: GenericWork, encode: () => Consequence[String],
+      core: org.goldenport.cncf.action.ActionCall.Core)(using ExecutionContext): Consequence[GenericOutcome] =
+    Consequence.run {
+      WorkflowAiThinkingPolicy._select_c(core, work).flatMap(thinking => _retained_work_c(work, thinking))
+        .flatMap(request => dispatchC(runner, request, () => encode().flatMap(InputPayload.fromWireC)))
+    }
+
+  def dispatchRetainedC(runner: AiRunner, work: GenericWork, encode: () => Consequence[String])
+      (using ExecutionContext): Consequence[GenericOutcome] =
+    _retained_work_c(work, None).flatMap(request => dispatchC(runner, request, () => encode().flatMap(InputPayload.fromWireC)))
+
+  def dispatchC(runner: AiRunner, request: Work, encode: () => Consequence[InputPayload])
+      (using ExecutionContext): Consequence[GenericOutcome] = Consequence.run {
+    _dispatch_wire_c(runner, request, encode)
+  }.leftMap(original => original ++ Consequence.operationIllegal[Unit]("ai.dispatch.adapter",
+    "Generic workflow dispatch failed").conclusion)
+
+  private def _dispatch_wire_c(runner: AiRunner, intent: Work, encode: () => Consequence[InputPayload])
+      (using ExecutionContext): Consequence[GenericOutcome] = {
+    val thinking = intent.thinking
+    def _invalid_ = Consequence.operationIllegal("ai.task.invalid", "Invalid generic workflow dispatch or response")
+    def _valid_(s: String) = _valid_wire_text(s)
+    if (runner == null || encode == null) return _invalid_
+    val fields = Vector(
+      "id" -> intent.requestId.value.asJson, "workIdentity" -> intent.workId.value.asJson,
+      "resultIdentity" -> intent.outputContractId.value.asJson, "contextAccess" -> intent.contextAccess.wire.asJson,
+      "reasoning" -> thinking.fold(intent.legacyReasoning.wire)(_.wire).asJson,
+      "requiredCapabilities" -> intent.capabilities.map(_.value).asJson,
+      "requiredTools" -> intent.tools.map(_.value).asJson, "maxLatencyMillis" -> intent.limits.maxLatency.toMillis.asJson,
+      "budgetMicrounits" -> intent.limits.costBudget.value.asJson, "maxOutputCharacters" -> intent.limits.outputLimit.value.asJson,
+      "maxInputBytes" -> intent.limits.inputLimit.value.asJson, "callerEligible" -> intent.caller.nonEmpty.asJson) ++
+      intent.kind.toVector.map(value => "workKind" -> value.wire.asJson) ++
+      (thinking match {
+        case Some(value) => Vector("thinkingModel" -> value.wire.asJson)
+        case None => intent.legacyModel.toVector.map(value => "requestedModel" -> value.wire.asJson) ++
+          intent.caller.toVector.flatMap(value => Vector("callerModel" -> value.model.wire.asJson, "callerEffort" -> value.effort.wire.asJson))
+      })
+    val supplier = new Supplier[Consequence[String]] { def get(): Consequence[String] =
+      if (intent.contextAccess == ContextAccess.CallerLocal)
+        Consequence.operationIllegal("ai.task.encoder", "Caller-local work has no API input payload")
+      else Consequence.run(encode()).map(_.wire)
+    }
+    val contract = "textus-ai.generic-dispatch.v1"
+    val request = AiRecordRequest("", intent.schema._wire_record, requirement = AiRunnerRequirement(purpose = Some("software-analysis")),
+      metadata = Map("ai.task.contract" -> contract, "ai.task.generic" -> Json.obj(fields*).noSpaces),
+      properties = Vector(Property("textus-ai.generic-dispatch.encoder", supplier, None)))
+    executeRecordC(runner, request).flatMap { response =>
+      val metadata = response.metadata
+      val disposition = metadata.get("ai.task.disposition")
+      val api = metadata.get("ai.task.api_disposition")
+      val reason = metadata.get("ai.task.reason")
+      val hasCallerFields = metadata.contains("ai.task.caller_model") || metadata.contains("ai.task.caller_effort")
+      val caller = for {
+        model <- metadata.get("ai.task.caller_model")
+        effort <- metadata.get("ai.task.caller_effort")
+        offered <- intent.caller if ExternalId.isValidValue(model) && _valid_(effort)
+        if thinking.nonEmpty || (offered.model.wire == model && offered.effort.wire == effort)
+      } yield Caller(ModelId(model), ReasoningEffort(effort))
+      val bound = metadata.get("ai.task.contract").contains(contract) &&
+        metadata.get("ai.task.id").contains(intent.requestId.value) &&
+        metadata.get("ai.task.thinking_model") == thinking.map(_.wire)
+      val structured = (api, metadata.get("ai.task.api_result")) match {
+        case (None, None) => true
+        case (Some(_), Some(raw)) =>
+        io.circe.parser.parse(raw).toOption.exists { json =>
+          val cursor = json.hcursor
+          cursor.get[String]("schema_version").contains("textus-ai.api-observation.v1") &&
+            cursor.get[String]("request_id").contains(intent.requestId.value) &&
+            cursor.get[String]("work_identity").contains(intent.workId.value) &&
+            cursor.get[String]("result_identity").contains(intent.outputContractId.value) &&
+            cursor.get[String]("disposition").toOption.exists(value => api.forall(_ == value)) &&
+            cursor.get[String]("reason").toOption == reason
+        }
+        case _ => false
+      }
+      val attemptsBound = metadata.get("ai.task.route_attempts").forall { raw =>
+        intent.phaseRouting && io.circe.parser.parse(raw).toOption.exists { json =>
+          val cursor = json.hcursor
+          cursor.get[String]("schema_version").contains("textus-ai.route-attempts.v1") &&
+            cursor.get[String]("request_id").contains(intent.requestId.value) &&
+            cursor.get[String]("work_identity").contains(intent.workId.value) &&
+            cursor.get[Vector[Json]]("attempts").toOption.exists { attempts =>
+              val entries = attempts.map(_.hcursor)
+              val ids = entries.flatMap(_.get[String]("attempt_id").toOption)
+              val wellformed = ids.size == entries.size && ids.forall(ExternalId.isValidValue) && ids.distinct.size == ids.size &&
+                entries.forall { entry =>
+                  entry.get[String]("route").toOption.exists(Set("local-ollama", "openai-daily", "openai-complimentary-monthly")) &&
+                    entry.get[String]("disposition").toOption.exists(Set("completed", "declined", "failed", "uncertain"))
+                }
+              val activeField = cursor.get[Option[String]]("active_attempt_id")
+              val active = activeField.toOption.flatten
+              wellformed && activeField.isRight && (if (disposition.contains("api-completed")) active.exists { id =>
+                entries.count(entry => entry.get[String]("attempt_id").contains(id) &&
+                  entry.get[String]("disposition").contains("completed")) == 1
+              } else active.isEmpty)
+            }
+        }
+      }
+      val known = disposition.exists {
+        case "caller-execution" => caller.nonEmpty && reason.exists(_valid_) &&
+          api.forall(Set("api-declined", "api-failed", "api-uncertain"))
+        case "api-completed" => api.isEmpty && !hasCallerFields && response.model.exists(ExternalId.isValidValue) &&
+          (thinking.nonEmpty || intent.legacyModel.forall(model => response.model.contains(model.wire))) &&
+          (if (intent.phaseRouting) phaseReceiptValid(metadata, intent.requestId.value, intent.workId.value, response.model)
+           else metadata.get("ai.execution.provider").contains("openai") &&
+             metadata.get("ai.usage.reservation_basis").contains("verified-daily-reservation"))
+        case "unavailable" | "api-declined" | "api-failed" | "api-uncertain" =>
+          api.isEmpty && !hasCallerFields && reason.exists(_valid_)
+        case _ => false
+      }
+      val typedDisposition = disposition.flatMap(name => Disposition.values.find(_.wire == name))
+      val typedApi = api.flatMap(name => ApiDisposition.values.find(_.wire == name))
+      if (!bound || !known || !structured || !attemptsBound || !response.model.forall(ExternalId.isValidValue) ||
+          typedDisposition.isEmpty || typedApi.size != api.size ||
+          (intent.phaseRouting && disposition.contains("api-completed") &&
+            !metadata.contains("ai.task.route_attempts"))) _invalid_
+      else Consequence.success(GenericOutcome(typedDisposition.get, typedApi, reason.map(OutcomeReason.apply),
+        caller, response.record, response.model.map(ModelId.apply), metadata))
+    }
+  }
+  /** A completed result is admitted only for the active, identity-bound route
+    * and the producer receipt must agree with the returned execution facts. */
+  def phaseReceiptValid(metadata: Map[String, String], request: String, work: String, model: Option[String]): Boolean =
+    metadata.get("ai.task.route_attempts").flatMap(raw => io.circe.parser.parse(raw).toOption).exists { json =>
+      val cursor = json.hcursor
+      val active = cursor.get[String]("active_attempt_id").toOption
+      val entries = cursor.get[Vector[Json]]("attempts").toOption.getOrElse(Vector.empty)
+      val matching = entries.filter(entry => entry.hcursor.get[String]("attempt_id").toOption == active)
+      val ids = entries.flatMap(_.hcursor.get[String]("attempt_id").toOption)
+      val entriesValid = ids.size == entries.size && ids.forall(id => id.nonEmpty && id == id.trim && !id.exists(_.isControl)) &&
+        ids.distinct.size == ids.size && entries.forall { entry =>
+          val item = entry.hcursor
+          item.get[String]("route").toOption.exists(Set("local-ollama", "openai-daily", "openai-complimentary-monthly")) &&
+            item.get[String]("disposition").toOption.exists(Set("completed", "declined", "failed", "uncertain"))
+        }
+      entriesValid && cursor.get[String]("schema_version").contains("textus-ai.route-attempts.v1") &&
+        cursor.get[String]("request_id").contains(request) && cursor.get[String]("work_identity").contains(work) &&
+        active.nonEmpty && matching.size == 1 && matching.headOption.exists { entry =>
+          val item = entry.hcursor
+          val receipt = item.downField("receipt")
+          def same(key: String): Boolean = receipt.get[Option[String]](key).toOption.flatten == metadata.get(key)
+          val route = item.get[String]("route").toOption
+          val provider = metadata.get("ai.execution.provider")
+          val basis = metadata.get("ai.usage.reservation_basis")
+          item.get[String]("disposition").contains("completed") &&
+            metadata.get("ai.execution.model") == model && model.exists(_.nonEmpty) &&
+            Vector("ai.execution.provider", "ai.execution.model", "ai.usage.reservation_basis").forall(same) &&
+            ((route.contains("local-ollama") && provider.contains("ollama") && basis.isEmpty) ||
+              (route.contains("openai-daily") && provider.contains("openai") && basis.contains("verified-daily-reservation")) ||
+              (route.contains("openai-complimentary-monthly") && provider.contains("openai") &&
+                basis.contains("verified-promotional-credit-reservation")))
+        }
+    }
+  enum DecisionSource(val wire: String) {
+    case TextusAi extends DecisionSource("textus-ai")
+  }
+  object DecisionSource {
+    given Codec[DecisionSource] = Codec.from(
+      io.circe.Decoder.decodeString.emap(text => values.find(_.wire == text).toRight("Unknown AI decision source")),
+      io.circe.Encoder.encodeString.contramap(_.wire))
+  }
+  final case class Decision(transport: String, role: String, model: String, effort: String, reason: String,
+    executionClass: Option[String] = None, source: Option[DecisionSource] = None)
+  object Decision {
+    given Codec.AsObject[Decision] = Codec.AsObject.from(
+      io.circe.generic.semiauto.deriveDecoder[Decision],
+      io.circe.generic.semiauto.deriveEncoder[Decision].mapJsonObject(fields =>
+        if (fields("source").contains(Json.Null)) fields.remove("source") else fields))
+  }
+  private val _resolved_caller_reason = "Textus AI selected the caller from the abstract thinking model"
+  private def _valid_execution_label(value: String): Boolean =
+    value.matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+
+  def retainedCaller(template: Decision, facts: Json): Option[Decision] = {
+    val fields = facts.hcursor
+    for {
+      model <- fields.get[String]("ai.task.caller_model").toOption.filter(_valid_execution_label)
+      effort <- fields.get[String]("ai.task.caller_effort").toOption.filter(_valid_execution_label)
+      if template.transport == "codex"
+      decision <- fields.get[String]("ai.task.thinking_model").toOption match {
+        case Some(thinking) if _valid_execution_label(thinking) =>
+          Some(template.copy(model = model, effort = effort, reason = _resolved_caller_reason,
+            source = Some(DecisionSource.TextusAi)))
+        case None => Option.when(template.model == model && template.effort == effort)(template)
+        case _ => None
+      }
+    } yield decision
+  }
+  final case class CallerChoice(decision: Decision, detail: String) derives Codec.AsObject
+
+  /** The active caller authority remains with the issuing workflow. The runner
+    * can select only a caller for this input, which has no encodable API material. */
+  def resolveCallerLocalC(core: org.goldenport.cncf.action.ActionCall.Core, work: GenericWork,
+      authorized: Decision)(accept: Decision => Boolean): Consequence[CallerChoice] = {
+    def _fallback_(reason: String): Consequence[CallerChoice] =
+      Consequence.success(CallerChoice(authorized, reason))
+    if (authorized.transport != "codex" || !accept(authorized))
+      return Consequence.operationIllegal("ai.task.invalid", "Caller-local work has no authorized caller")
+    WorkflowAiThinkingPolicy._select_c(core, work) match {
+      case Consequence.Failure(conclusion) => return Consequence.Failure(conclusion)
+      case Consequence.Success(_) => ()
+    }
+    selectTypedRunner(core) match {
+      case Left(reason) => _fallback_("Common AI dispatch unavailable: " + reason.wire)
+      case Right((runner, phase)) =>
+        val input = work.copy(caller = Some(Route("codex", authorized.model, authorized.effort)),
+          contextAccess = ContextAccess.CallerLocal.wire,
+          phaseRoutingCapability = Option.when(phase)(phaseRoutingCapability),
+          workKind = work.workKind.filter(_ => phase))
+        dispatchRetainedC(runner, input,
+          () => Consequence.operationIllegal("ai.task.encoder", "Caller-local work has no API payload"), core)(using core.executionContext) match {
+          case Consequence.Success(value) if value.disposition == Disposition.CallerExecution =>
+            val facts = Json.obj(value.metadata.toVector.map { case (key, fact) => key -> Json.fromString(fact) }*)
+            retainedCaller(authorized, facts).filter(accept) match {
+              case Some(chosen) =>
+                val reason = value.reason.map(_.wire).getOrElse(ContextAccess.CallerLocal.wire)
+                Consequence.success(CallerChoice(chosen, "Common AI dispatch selected caller execution: " + reason))
+              case None => _fallback_("Common AI dispatch returned a caller outside the issued policy")
+            }
+          case Consequence.Success(value) =>
+            val reason = value.reason.map(_.wire).getOrElse(value.disposition.wire)
+            _fallback_("Common AI dispatch returned " + value.disposition.wire + " for caller-local work: " + reason)
+          case Consequence.Failure(conclusion) =>
+            val codes = conclusionEvidence(conclusion).noSpaces
+            _fallback_("Common AI dispatch rejected caller-local work: " + codes)
+        }
+    }
+  }
+
+  private def executionClass(role: String): Option[String] = role match {
+    case "mechanical" => Some("simple-work")
+    case "small" => Some("simple-thinking")
+    case "ordinary" | "sol-medium" => Some("standard-work")
+    case "difficult" => Some("advanced-thinking")
+    case "hardest" => Some("deep-thinking")
+    case _ => None
+  }
+  // Versioned counterparts of the standard caller mapping. This is a policy
+  // choice, not evidence that an executor is available or an effect authorized.
+  private val standard = Map(
+    "mechanical" -> ("gpt-6-luna", "medium"), "small" -> ("gpt-6.1-terra", "medium"),
+    "ordinary" -> ("gpt-6.1-terra", "high"), "sol-medium" -> ("gpt-6.1-sol", "medium"),
+    "difficult" -> ("gpt-6.1-sol", "high"), "hardest" -> ("gpt-6.1-sol", "xhigh"))
+  def standardDecision(dispatch: GoalPhaseDispatchPolicy.Capture): Option[Decision] = {
+    if (!GoalPhaseDispatchPolicy.valid(dispatch) || dispatch.placement != "DELEGATED") None
+    else {
+      val candidates = dispatch.candidates.flatMap(role => standard.get(role).map { case (model, effort) =>
+        Candidate(role, Route("codex", model, effort), available = true, admittedByPolicy = true,
+          "Versioned standard policy selection; executor availability remains unverified")
+      })
+      select(dispatch, candidates).route.flatMap(route => candidates.find(_.route == route).map(c =>
+        Decision(route.provider, c.role, route.model, route.effort, c.reason)))
+    }
+  }
+  def decisionValid(dispatch: GoalPhaseDispatchPolicy.Capture, decision: Decision): Boolean =
+    decision != null && (standardDecision(dispatch).contains(decision) ||
+      (decision.source.contains(DecisionSource.TextusAi) && decision.transport == "codex" &&
+        _valid_execution_label(decision.model) && _valid_execution_label(decision.effort) &&
+        standardDecision(dispatch).exists(original => original.role == decision.role &&
+          original.executionClass == decision.executionClass)) ||
+      (GoalPhaseDispatchPolicy.valid(dispatch) && dispatch.placement == "DELEGATED" &&
+        dispatch.candidates.contains(decision.role) && decision.transport == "api" &&
+        decision.model == "gpt-6-astra" && decision.effort == "runtime-configured" && decision.executionClass == executionClass(decision.role) &&
+        Set("Included bounded review capability verified; allowance remains provider-owned",
+          "Included bounded review capability verified; allowance remains provider-owned; classification unavailable")(decision.reason)))
+  def includedReviewDecision(dispatch: GoalPhaseDispatchPolicy.Capture, capability: Boolean,
+    independent: Boolean, contextAvailable: Boolean): Option[Decision] = {
+    if (!capability || !independent || !contextAvailable || !GoalPhaseDispatchPolicy.valid(dispatch) ||
+        dispatch.placement != "DELEGATED") None
+    else {
+      val route = Route("api", "gpt-6-astra", "runtime-configured")
+      val reason = "Included bounded review capability verified; allowance remains provider-owned"
+      val selected = select(dispatch, Vector(Candidate(dispatch.role, route, available = true,
+        admittedByPolicy = true, reason = reason)))
+      selected.route.map(_ => Decision("api", dispatch.role, route.model, route.effort, reason, executionClass(dispatch.role)))
+    }
+  }
+  /** Bounded runtime owners supply their actual work kind and preflight facts.
+    * This observes only an installed capability; Textus AI still owns allowance. */
+  def includedOrdinaryDecision(kind: WorkKind, capability: Boolean, independent: Boolean,
+    contextAvailable: Boolean): Option[Decision] = {
+    if (kind != WorkKind.Review && kind != WorkKind.Repair) None
+    else {
+      val capture = GoalPhaseDispatchPolicy.Capture(GoalPhaseDispatchPolicy.revision, "ordinary",
+        GoalPhaseDispatchPolicy.chain("ordinary"), "DELEGATED", None, GoalPhaseDispatchPolicy.defaultEdges)
+      includedReviewDecision(capture, capability, independent, contextAvailable).map(d =>
+        d.copy(reason = d.reason + "; classification unavailable"))
+    }
+  }
+  def includedClassifiedDecision(kind: WorkKind, classification: Option[GoalPhaseWorkClassification.Classification],
+    requirement: org.goldenport.cncf.workflow.WorkflowProtocolV1.ExecutionRequirement,
+    capability: Boolean, independent: Boolean, contextAvailable: Boolean): Option[Decision] =
+    if (classification.isEmpty) includedOrdinaryDecision(kind, capability, independent, contextAvailable)
+    else GoalPhaseDispatchPolicy._capture_typed_c(Some(kind), classification, requirement, independent).toOption
+      .flatMap(policy => includedReviewDecision(policy, capability, independent, contextAvailable))
+  final case class Encoded(route: Route, scope: Scope, packet: Json, bytes: Int)
+  /** An owner-supplied capability observation, not a provider allowance grant. */
+  final case class Candidate(role: String, route: Route, available: Boolean, admittedByPolicy: Boolean, reason: String)
+  final case class Selection(route: Option[Route], reason: String)
+
+  /** Select only an observed eligible logical role. The provider remains
+    * responsible for its actual admission, reservation, and settlement. */
+  def select(dispatch: GoalPhaseDispatchPolicy.Capture, candidates: Vector[Candidate]): Selection = {
+    if (!GoalPhaseDispatchPolicy.valid(dispatch) || candidates == null || candidates.exists(c => c == null ||
+        c.route == null || !identifier(c.role) || !identifier(c.route.model) || !identifier(c.route.effort) ||
+        !Set("api", "codex")(c.route.provider) || !present(c.reason)))
+      Selection(None, "Invalid logical dispatch or capability observation")
+    else if (dispatch.placement == "RUNTIME") Selection(None, "Deterministic work requires no AI dispatch")
+    else {
+      val ordered = candidates.zipWithIndex.filter { case (candidate, _) =>
+        candidate.available && candidate.admittedByPolicy && dispatch.candidates.contains(candidate.role)
+      }.sortBy { case (candidate, index) =>
+        (dispatch.candidates.indexOf(candidate.role), if (candidate.route.provider == "api") 0 else 1, index)
+      }
+      ordered.headOption.fold(Selection(None, "No eligible observed route for the issued logical work")) {
+        case (candidate, _) => Selection(Some(candidate.route), candidate.reason)
+      }
+    }
+  }
+
+  private def present(s: String): Boolean = s != null && s.trim.nonEmpty
+  private def identifier(s: String): Boolean = present(s) && !s.exists(_.isControl)
+
+  /** Encode only an already selected route: this does not claim authorization or
+    * convert a missing allowance, token count, or provider response into success.
+    */
+  def encode(work: UnitOfWork, route: Route, maximumBytes: Int,
+    referenceAvailable: Reference => Boolean): Either[String, Encoded] = {
+    if (work == null || work.scope == null || route == null || work.references == null || work.content == null ||
+        !GoalPhaseDispatchPolicy.valid(work.dispatch) || referenceAvailable == null || !identifier(work.scope.identity) || work.scope.kind == null ||
+        !present(work.scope.purpose) || !identifier(work.scope.resultType) || work.scope.candidate == null ||
+        work.scope.candidate.exists(s => !identifier(s)) || work.scope.acceptance == null || work.scope.evidence == null ||
+        !work.scope.acceptance.forall(present) || !work.scope.evidence.forall(present) ||
+        work.scope.base == null || !work.scope.base.forall(identifier) || work.scope.requiredPaths == null ||
+        !work.scope.requiredPaths.forall(identifier) ||
+        !identifier(route.model) || !identifier(route.effort) || maximumBytes <= 0)
+      Left("Invalid classified AI work or route")
+    else if (work.dispatch.placement == "RUNTIME") Left("Deterministic work is not an AI dispatch")
+    else if (!Set("api", "codex")(route.provider)) Left("Unknown AI provider route")
+    else if (work.references.exists(r => r == null || !identifier(r.identity) || !identifier(r.revision) || !referenceAvailable(r)))
+      Left("A required revision-pinned reference is unavailable")
+    else if (!work.content.forall(_ != null) || (route.provider == "api" && work.content.isEmpty))
+      Left("Required content is unavailable")
+    else if (route.provider == "codex" && work.references.isEmpty) Left("Required revision-pinned references are unavailable")
+    else {
+      val packet = if (route.provider == "codex") Json.obj("scope" -> work.scope.asJson,
+        "references" -> work.references.distinct.asJson)
+      else Json.obj("scope" -> work.scope.asJson, "content" -> work.content.distinct.asJson)
+      val bytes = packet.noSpaces.getBytes(UTF_8).length
+      val limit = if (work.scope.kind.isReview) math.min(maximumBytes, reviewMaximumBytes) else maximumBytes
+      if (route.provider == "api" && bytes > limit) Left(s"Serialized AI packet exceeds limit: $bytes > $limit bytes")
+      else Right(Encoded(route, work.scope, packet, bytes))
+    }
+  }
+
+  /** Serialize an already admitted native review package without changing its
+    * public schema. The owner has checked complete diff, facts and references. */
+  def finalizeNativeReview(scope: Scope, packageText: String, maximumBytes: Int): Either[String, Encoded] = for {
+    _ <- Either.cond(scope != null && identifier(scope.identity) && present(scope.purpose) &&
+      (scope.kind == WorkKind.ReviewStep || scope.kind == WorkKind.ReviewPhase) && scope.candidate != null && scope.candidate.exists(identifier) &&
+      scope.acceptance != null && scope.acceptance.nonEmpty && scope.evidence != null && scope.evidence.nonEmpty,
+      (), "Incomplete native review scope")
+    packet <- io.circe.parser.parse(Option(packageText).getOrElse("")).left.map(_.message)
+    cursor = packet.hcursor
+    _ <- Either.cond(cursor.get[WorkKind]("kind").toOption.contains(scope.kind) &&
+      cursor.get[String]("purpose").toOption.contains(scope.purpose) &&
+      cursor.downField("candidate").get[String]("tree").toOption == scope.candidate &&
+      cursor.downField("contract").focus.exists(_.noSpaces == scope.acceptance.head) &&
+      cursor.get[String]("checksReceipt").toOption.exists(scope.evidence.contains), (), "Native package crosses its issued scope")
+    bytes = packet.noSpaces.getBytes(UTF_8).length
+    _ <- Either.cond(maximumBytes > 0 && bytes <= math.min(maximumBytes, reviewMaximumBytes), (),
+      s"Serialized AI packet exceeds limit: $bytes > ${math.min(maximumBytes, reviewMaximumBytes)} bytes")
+  } yield Encoded(Route("api", "gpt-6-astra", "runtime-configured"), scope, packet, bytes)
+
+  def encodeMaterialized(scope: Scope, decision: Decision, content: Vector[String], maximumBytes: Int): Either[String, Encoded] = {
+    if (decision == null) Left("Runtime dispatch decision is unavailable")
+    else {
+      val policy = GoalPhaseDispatchPolicy.Capture(GoalPhaseDispatchPolicy.revision, decision.role,
+        GoalPhaseDispatchPolicy.chain(decision.role), "DELEGATED", None, GoalPhaseDispatchPolicy.defaultEdges)
+      if (!decisionValid(policy, decision)) Left("Runtime dispatch decision is invalid")
+      else encode(UnitOfWork(scope, policy, Vector.empty, content), Route(decision.transport, decision.model, decision.effort),
+        maximumBytes, _ => false)
+    }
+  }
+}

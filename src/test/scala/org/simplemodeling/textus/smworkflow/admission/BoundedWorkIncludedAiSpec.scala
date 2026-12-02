@@ -4,7 +4,7 @@ import org.scalatest.wordspec.AnyWordSpec
 
 /** Connected executable specification for runtime-owned included AI in a local managed delivery.
   * @since   Nov. 29, 2026
-  * @version Nov. 29, 2026
+  * @version Nov. 30, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])

@@ -9,7 +9,7 @@ import org.goldenport.configuration.ConfigurationValue
 /** Logical future-work policy only. Concrete assignments and availability belong
   * to the versioned caller adapter; this object never discovers or starts models.
   * @since   Nov.  2, 2026
-  * @version Nov. 23, 2026
+  * @version Nov. 30, 2026
   */
 private[smworkflow] object GoalPhaseDispatchPolicy {
   val revision = "standard-2026-11-01"
@@ -60,7 +60,12 @@ private[smworkflow] object GoalPhaseDispatchPolicy {
     (value.placement != "RUNTIME" || value.role == "runtime") && (value.placement != "INLINE" || value.role == "parent")
 
   def captureC(kind: String, classification: Option[GoalPhaseWorkClassification.Classification],
-    requirement: ExecutionRequirement, isolated: Boolean, policy: Policy = defaultPolicy): Consequence[Capture] = {
+    requirement: ExecutionRequirement, isolated: Boolean, policy: Policy = defaultPolicy): Consequence[Capture] =
+    _capture_typed_c(WorkflowAiThinkingPolicy.WorkKind.fromWire(kind).toOption, classification, requirement, isolated, policy)
+
+  private[admission] def _capture_typed_c(kind: Option[WorkflowAiThinkingPolicy.WorkKind],
+    classification: Option[GoalPhaseWorkClassification.Classification], requirement: ExecutionRequirement,
+    isolated: Boolean, policy: Policy = defaultPolicy): Consequence[Capture] = {
     import GoalPhaseWorkClassification.*
     val nature = classification.flatMap(_.nature)
     val independent = requirement.reviewRequired || isolated ||
@@ -71,7 +76,7 @@ private[smworkflow] object GoalPhaseDispatchPolicy {
       else if (nature.contains("mechanical")) "mechanical"
       else if (classification.exists(c => c.kind == Kind.CODING && c.complexity == Complexity.SIMPLE)) "small"
       else if (Set(ReasoningLevel.Deep, ReasoningLevel.Critical)(requirement.reasoning) ||
-          (kind == "ReviewPhase" && classification.isEmpty)) "difficult"
+          (kind.contains(WorkflowAiThinkingPolicy.WorkKind.ReviewPhase) && classification.isEmpty)) "difficult"
       else "ordinary"
     val placement = if (role == "runtime") "RUNTIME" else if (role == "parent") "INLINE" else "DELEGATED"
     if (role == "runtime" && independent) Consequence.stateConflict("Deterministic work cannot replace an independent semantic assignment")

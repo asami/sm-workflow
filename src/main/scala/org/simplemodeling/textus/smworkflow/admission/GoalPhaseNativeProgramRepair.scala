@@ -20,7 +20,7 @@ import RepositorySyncManagedGitObservation as G
 
 /** Exact input and one managed File application for an ordinary Phase repair.
   * @since   Nov. 29, 2026
-  * @version Nov. 29, 2026
+  * @version Nov. 30, 2026
   */
 private[admission] object GoalPhaseNativeProgramRepair {
   val kind = "phase-repair"
@@ -103,21 +103,33 @@ private[admission] object GoalPhaseNativeProgramRepair {
     raw: String, input: S.Request, snapshot: O.Snapshot, paths: Vector[String], diff: String):
     Consequence[Either[String, (A.Binding, String)]] = for {
     limit <- GoalPhaseApiReview.packageLimitC(core)
-    observed <- (for {
-      _ <- GoalPhaseNativeCandidate.ownershipC(source, d, core, controller)
-      initial <- _observe_c(d, core, snapshot.head, snapshot.tree)
-      _ <- if (initial.forall(_.worktree == ' ') && paths.forall(path => initial.exists(_.path == path)))
-        Consequence.unit else F.invalid("repair requires the exact staged files with no prior worktree edits")
-      _ <- GoalPhaseNativeCandidate.primaryRepairPreflightC(core, d.candidatePaths, paths)
-      complete <- GoalPhaseNativeReviewPackage.completeFilesC(core, snapshot.tree, paths)
-      _ <- if (complete.map(_._1) == paths) Consequence.unit else F.invalid("repair files are not existing regular UTF-8 source")
-      material = Material(snapshot.head, snapshot.tree, candidate.record.revision.value, validation.record.revision.value,
-        initial, complete.map((path, text) => SourceFile(path, text)), raw, limit)
-      _ <- currentC(d, core, material, Vector.empty)
-    } yield material).map(Option(_)).recoverWith(_ => Consequence.success(None))
+    observed <- {
+      // Keep the precise failed preflight phase without admitting a provider
+      // call. Each phase still performs its original authoritative checks.
+      var phase = "ownership"
+      def checked[A](name: String)(action: => Consequence[A]): Consequence[A] = {
+        phase = name
+        action
+      }
+      (for {
+        _ <- checked("ownership")(GoalPhaseNativeCandidate.ownershipC(source, d, core, controller))
+        initial <- checked("candidate-identity")(_observe_c(d, core, snapshot.head, snapshot.tree))
+        _ <- checked("selected-worktree")(if (initial.filter(p => paths.contains(p.path)).forall(_.worktree == ' ') &&
+          paths.forall(path => initial.exists(_.path == path))) Consequence.unit
+          else F.invalid("repair requires the exact staged files with no prior worktree edits"))
+        _ <- checked("selected-file-authority")(GoalPhaseNativeCandidate.primaryRepairPreflightC(core, d.candidatePaths, paths))
+        complete <- checked("selected-file-content")(GoalPhaseNativeReviewPackage.completeFilesC(core, snapshot.tree, paths))
+        _ <- checked("selected-file-content")(if (complete.map(_._1) == paths) Consequence.unit
+          else F.invalid("repair files are not existing regular UTF-8 source"))
+        material = Material(snapshot.head, snapshot.tree, candidate.record.revision.value, validation.record.revision.value,
+          initial, complete.map((path, text) => SourceFile(path, text)), raw, limit)
+        _ <- checked("current-worktree")(currentC(d, core, material, Vector.empty))
+      } yield Right(material): Either[String, Material]).recoverWith(_ =>
+        Consequence.success(Left("scope-unavailable: " + phase)))
+    }
     result <- observed match {
-      case None => Consequence.success(Left("scope-unavailable: exact candidate and existing owned worktree files are required"))
-      case Some(material) =>
+      case Left(reason) => Consequence.success(Left(reason))
+      case Right(material) =>
         val prompt = _prompt(input, material, diff)
         val bytes = prompt.getBytes(UTF_8).length
         if (bytes > limit) Consequence.success(Left(s"package-size-limit: request=$bytes bytes, limit=$limit bytes"))
@@ -144,8 +156,8 @@ private[admission] object GoalPhaseNativeProgramRepair {
 
   def proposal(progress: Progress, input: S.Request): Option[Proposal] = for {
     outcome <- progress.attempt.outcome.filter(_.status == "returned")
-    response <- A.responseIdentity(outcome)
-    _ <- workC(progress.material).toOption.filter(contractSupported(_, input, Some("openai:" + response)))
+    worker <- A.workerIdentity(outcome)
+    _ <- workC(progress.material).toOption.filter(contractSupported(_, input, Some(worker)))
     json <- outcome.result
     expected = Set("outcome", "summary", "files", "issues") ++ Option.when(input.selectedPlan.effectiveAcceptance.nonEmpty)("acceptance")
     fields <- json.asObject.filter(_.keys.toSet == expected)
@@ -173,7 +185,7 @@ private[admission] object GoalPhaseNativeProgramRepair {
 
   def applyC(source: F.Session, d: F.Declaration, core: ActionCall.Core, progress: Progress,
     proposal: Proposal): Consequence[Applied] = for {
-    adapter <- source.storage.bindMechanicalC(F.advanceOperation, _codec)
+    adapter <- source.storage.bindMechanicalC(F.advanceOperation, applicationCodec)
     value = _application(progress, proposal)
     _ <- currentC(d, core, progress.material, Vector.empty)
     intended <- _save_c(adapter, d, core, progress.attempt.record, value, "intent")
@@ -190,7 +202,7 @@ private[admission] object GoalPhaseNativeProgramRepair {
 
   def retainedApplicationC(source: F.Session, core: ActionCall.Core, progress: Progress,
     proposed: Option[Proposal]): Consequence[Option[Applied]] = for {
-    adapter <- source.storage.bindMechanicalC(F.advanceOperation, _codec)
+    adapter <- source.storage.bindMechanicalC(F.advanceOperation, applicationCodec)
     attempt = A.identity(progress.attempt.binding)
     intent <- adapter.loadRetainedC(_reference(attempt, "intent"))(using core.executionContext)
     result <- adapter.loadRetainedC(_reference(attempt, "result"))(using core.executionContext)
@@ -270,7 +282,7 @@ private[admission] object GoalPhaseNativeProgramRepair {
   private def _reference(attempt: String, event: String): WorkflowMechanicalTransition.Reference =
     WorkflowMechanicalTransition.Reference(attempt + ":file-" + event, "1")
 
-  private val _codec = new WorkflowResultJsonV1.PayloadCodec[Application] {
+  private[admission] val applicationCodec = new WorkflowResultJsonV1.PayloadCodec[Application] {
     val typeIdentity = "GoalPhaseNativeProgramRepairApplication"
     def encode(value: Application): Json = value.asJson
     def decode(value: Json): Either[String, Application] = value.as[Application].left.map(_.message).flatMap(result =>
@@ -284,7 +296,7 @@ private[admission] object GoalPhaseNativeProgramRepair {
     expected <- previous.appendC(previous.revision, entry)
     program = ConsequenceT.pure[[X] =>> org.goldenport.cncf.Program[UnitOfWorkOp, X], Unit](())
     persisted <- adapter.executeC(WorkflowMechanicalTransition.Intent(d.configuration, reference, previous,
-      previous.revision, entry, TypedValue(_codec.typeIdentity, value)), program)(using core.executionContext)
+      previous.revision, entry, TypedValue(applicationCodec.typeIdentity, value)), program)(using core.executionContext)
     _ <- if (persisted.receipt.current == previous && persisted.receipt.next == expected && persisted.receipt.payload.value == value)
       Consequence.unit else F.invalid("File application checkpoint differs from the actual selected transition")
   } yield expected

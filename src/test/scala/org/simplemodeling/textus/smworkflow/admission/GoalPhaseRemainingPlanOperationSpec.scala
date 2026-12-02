@@ -24,7 +24,8 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Managed SQL, normal Operations and real Git/SBT own the isolated episode.
   * Human direction and semantic responses are specification-owned inputs.
   * @since   Oct. 20, 2026
-  * @version Oct. 28, 2026
+  *  version Oct. 28, 2026
+  * @version Nov. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -126,7 +127,7 @@ final class GoalPhaseRemainingPlanOperationSpec extends AnyWordSpec with GivenWh
       displayed.foreach(display => prepare(call => for {
         prepared <- NativeReviewPreparation.goalC(display.work.get.review.get.reviewContext.get,
           V.GoalPhaseWorkResult(outcome, value.summary, Vector.empty, None, None, None, None, None, None, None, None,
-            dependencyValidation = None, diagnosticRepair = None),
+            dependencyValidation = None, diagnosticRepair = None, contextAssessment = None),
           V.WorkflowArtifactReference(reference.identity, reference.revision),
           V.WorkflowExecutionEvidence(Vector(V.WorkflowArtifactReference(reference.identity, reference.revision)), evidence.workerIdentity, None, None),
           "normal-development-host", call.executionContext.clock.instant().minusSeconds(60))

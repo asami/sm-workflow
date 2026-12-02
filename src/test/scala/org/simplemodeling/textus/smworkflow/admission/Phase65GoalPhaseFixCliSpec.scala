@@ -18,7 +18,8 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Actual public CLI/SBT/Git on an isolated specification-owned repository.
   * Fixture reviews and _authority are explicit test data, not genuine AI proof.
   * @since   Oct. 24, 2026
-  * @version Oct. 25, 2026
+  *  version Oct. 25, 2026
+  * @version Nov. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -50,7 +51,7 @@ final class Phase65GoalPhaseFixCliSpec extends AnyWordSpec with Matchers with Gi
     report: Option[V.GoalPhaseIssueReport] = None): V.GoalPhaseWorkResult =
     V.GoalPhaseWorkResult(outcome, "Specification-owned assigned work", findings,
       None, None, report, None, None, None, None,
-      repairFindingSources = None, dependencyValidation = None, diagnosticRepair = None)
+      repairFindingSources = None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
   private def _submit(s: F.Scenario, request: V.GoalPhaseAdvanceResult, value: V.GoalPhaseWorkResult,
     ref: V.WorkflowArtifactReference, execution: Option[V.WorkflowExecutionEvidence] = None): Unit = {
     val response = _call(s, request.submitOperation.get, Vector("--sessionId", request.submitSessionId.get,

@@ -477,6 +477,7 @@ OperationResult
 | retainedWork | WorkflowRetainedWorkReference | ? |
 | controlSummary | record | ? |
 | retainedMaterials | WorkflowRetainedFieldReference | * |
+| invocationMetrics | org.goldenport.record.Record | ? |
 
 ## GoalPhaseClosureRecoveryDescriptionInput
 
@@ -2504,6 +2505,71 @@ OperationResult
 | initialPhaseRepair | WorkflowArtifactReference | ? |
 | stepTestReportRepair | WorkflowArtifactReference | ? |
 
+## GoalPhaseWeeklyUsageInput
+
+- input-kind :: COMMAND
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| sessionId | string | 1 |
+| sourceRevision | string | 1 |
+| callerIdentity | string | 1 |
+| candidateHead | string | 1 |
+| candidateTree | string | 1 |
+| source | WorkflowCodexSourceLocator | 1 |
+| observedAt | string | 1 |
+| rawExchange | string | 1 |
+
+## GoalPhaseStrategicClaimResult
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| schemaVersion | string | 1 |
+| status | string | 1 |
+| sessionId | string | 1 |
+| strategyReference | string | 1 |
+| attemptIdentity | string | 1 |
+| sourceRevision | string | 1 |
+| pendingRevision | string | 1 |
+| claimRevision | string | 1 |
+| callerIdentity | string | 1 |
+| participantIdentity | string | 1 |
+| designInput | string | 1 |
+
+## GoalPhaseStrategicClaimInput
+
+- input-kind :: COMMAND
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| sessionId | string | 1 |
+| strategyReference | string | 1 |
+| sourceRevision | string | 1 |
+| pendingRevision | string | 1 |
+| attemptIdentity | string | 1 |
+| callerIdentity | string | 1 |
+
+## GoalPhaseStrategicObservationInput
+
+- input-kind :: COMMAND
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| sessionId | string | 1 |
+| strategyReference | string | 1 |
+| sourceRevision | string | 1 |
+| pendingRevision | string | 1 |
+| attemptIdentity | string | 1 |
+| observation | string | 1 |
+
 ## GoalPhaseApiReviewInput
 
 - input-kind :: COMMAND
@@ -2555,6 +2621,23 @@ OperationResult
 | repairFindingSources | GoalPhaseRepairFindingSources | ? |
 | dependencyValidation | org.goldenport.record.Record | ? |
 | diagnosticRepair | org.goldenport.record.Record | ? |
+| contextAssessment | GoalPhaseContextAssessment | ? |
+
+## GoalPhaseContextAssessment
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| sufficiency | string | 1 |
+| requiredEvidence | string | * |
+| missingEvidence | string | * |
+| provenance | string | 1 |
+| requirementProvenance | string | 1 |
+| candidateHead | string | ? |
+| candidateTree | string | ? |
+| acquisitionSlots | int | 1 |
+| maxSelectionsPerSlot | int | 1 |
 
 ## GoalPhaseRepairFindingSources
 
@@ -2710,6 +2793,7 @@ OperationResult
 | outcome | string | 1 |
 | message | string | 1 |
 | journalRecording | JournalRecordingState | ? |
+| invocationMetrics | org.goldenport.record.Record | ? |
 
 ## GoalPhaseFindingObservationSource
 
@@ -8178,11 +8262,95 @@ Own the selected Phase's entry, assigned semantic/Human completion, mechanical p
 
 ### OPERATION
 
+#### recordGoalPhaseWeeklyUsage
+
+##### DESCRIPTION
+
+Retain the actual caller-attributed weekly usage exchange at the exact current unsuspended ready ReviewStep or RepairStep frontier, origin and candidate. A later ordinary Advance assesses freshness under its host policy. The observation does not authorize or start an executor or establish model availability.
+
+##### TYPE
+
+COMMAND
+
+##### INPUT
+
+###### TYPE
+
+GoalPhaseWeeklyUsageInput
+
+##### PARAMETER
+
+| name | type | multiplicity |
+|------+------|--------------|
+| input | GoalPhaseWeeklyUsageInput | 1 |
+
+##### OUTPUT
+
+###### TYPE
+
+GoalPhaseAdvanceResult
+
+#### claimGoalPhaseStrategicAttempt
+
+##### DESCRIPTION
+
+Retain exactly one caller-attributed claim for the current subscription intent. Return the claim only after the atomic transition succeeds. This operation does not launch any worker; later reads do not issue another claim. The Session participant is checked by the owning native host.
+
+##### TYPE
+
+COMMAND
+
+##### INPUT
+
+###### TYPE
+
+GoalPhaseStrategicClaimInput
+
+##### PARAMETER
+
+| name | type | multiplicity |
+|------+------|--------------|
+| input | GoalPhaseStrategicClaimInput | 1 |
+
+##### OUTPUT
+
+###### TYPE
+
+GoalPhaseStrategicClaimResult
+
+#### reportGoalPhaseStrategicObservation
+
+##### DESCRIPTION
+
+Retain one caller-attributed observation against the exact pending subscription intent and native source. This does not verify launch, model, entitlement or directive and does not authorize execution, replay or acceptance.
+
+##### TYPE
+
+COMMAND
+
+##### INPUT
+
+###### TYPE
+
+GoalPhaseStrategicObservationInput
+
+##### PARAMETER
+
+| name | type | multiplicity |
+|------+------|--------------|
+| input | GoalPhaseStrategicObservationInput | 1 |
+
+##### OUTPUT
+
+###### TYPE
+
+GoalPhaseAdvanceResult
+
 #### runGoalPhaseApiReview
 
 ##### DESCRIPTION
 
-Run one explicitly requested supplied-input review against the currently issued GoalPhase review. When boundedTask is true, select the advertised bounded-task producer and require its task-bound response; absence selects the historical runner. The selection does not grant allowance. The caller owns attempt retention and no-replay; returned work is submitted separately through normal Admission. If typed validation or conversion fails, the FAILED response retains the original provider record in providerRecord; it is not typed work for Admission.
+Run one explicitly requested supplied-input review against the currently issued GoalPhase review through the shared typed AI dispatch and its configured routing policy. The boundedTask input remains accepted for compatibility and does not select a different runner. A review already owned by a native attempt cannot be dispatched again by this operation. The caller owns attempt retention and no-replay; returned work is submitted separately through normal Admission. If typed validation or conversion fails, the FAILED response retains the original provider record in providerRecord; it is not typed work for Admission.
 
 ##### TYPE
 
@@ -8210,7 +8378,7 @@ GoalPhaseApiReviewResult
 
 ##### DESCRIPTION
 
-Resolve one batched NeedInformation request against the exact currently issued RepairStep with retained failed-check context. Select failure-context, cause-chain, suite-context, execution-context, full-output or source-file with a reason. Retained logs are immutable; source-file reads use the managed repository File workspace and identify current observation with candidate applicability unverified. Empty selections restore a finite page of delivered Evidence references for a replacement worker; historyAfter continues that page. knownEvidence suppresses repeat payloads only for an exact retained batch already known to the caller. Persist requested facts and unavailable results in Common Evidence and its Journal producer. This operation neither completes work nor advances the Session, executes SBT, grants file authority or consumes repair allowance.
+Resolve a reasoned NeedInformation batch against the exact current issued work. When its authenticated issuedWorkContext contains contextAcquisitionMode finite-v1, ImplementStep, ReviewStep and RepairStep use exactly context-assessment-slot-1 followed optionally by context-assessment-slot-2; each requires 1–20 selections, and the second requires the first retained batch for the same work and candidate. A source-file reads only the retained candidate tree through the existing selected Step Git authority; absent capability, ownership or source is unavailable. Failure-context, cause-chain, suite-context, execution-context, full-output and compile-package selectors retain their existing actual check-failure boundaries. Earlier retained RepairStep requests without this mode preserve their legacy diagnostic route, including its current File observations and history paging. knownEvidence suppresses repeat payloads only for an exact retained batch. Persist requested facts and unavailable results in Common Evidence and its Journal producer. This operation neither completes work nor advances the Session, executes SBT, grants file authority or consumes repair allowance.
 
 ##### TYPE
 
@@ -14846,6 +15014,23 @@ StandaloneFixView
 
 # VALUE
 
+## WorkflowTaskTaxonomy
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| purpose | string | 1 |
+| reasoningDifficulty | string | 1 |
+| changeScope | string | 1 |
+| contextBreadth | string | 1 |
+| acquisition | string | 1 |
+| continuity | string | 1 |
+| quality | string | 1 |
+| verifiability | string | 1 |
+| failureImpact | string | 1 |
+| taskForm | string | 1 |
+
 ## WorkflowSemanticWorkClassification
 
 ### ATTRIBUTE
@@ -14857,6 +15042,7 @@ StandaloneFixView
 | domain | string | 1 |
 | footprint | string | 1 |
 | nature | string | ? |
+| taxonomy | WorkflowTaskTaxonomy | ? |
 
 ## WorkflowTaskWorkClassification
 

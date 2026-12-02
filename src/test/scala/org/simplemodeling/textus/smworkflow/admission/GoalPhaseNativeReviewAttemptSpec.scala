@@ -10,8 +10,9 @@ import org.scalatest.wordspec.AnyWordSpec
 import org.simplemodeling.textus.smworkflow.value as V
 import GoalPhaseNativeReviewAttempt as A
 
-/** @since   Nov. 29, 2026
-  * @version Nov. 29, 2026
+/**
+  * @since   Nov. 29, 2026
+  * @version Nov. 30, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])

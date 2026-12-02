@@ -1,6 +1,6 @@
 /**
  * @since   Nov. 27, 2026
- * @version Nov. 27, 2026
+ * @version Nov. 28, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -85,7 +85,7 @@ exit 97
           "  def selected(" + arguments + "): Boolean = " + expression + "\n}\n"
         Files.writeString(source, original)
         val result = V.GoalPhaseWorkResult("completed", "Specification-owned resolved membership consumer", Vector.empty,
-          None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None)
+          None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
         val reference = V.WorkflowArtifactReference("packaged-vector-membership-implementation", "1")
         scenario.call("command", issued.submitOperation.getOrElse(fail("Missing submit operation")), Vector("--sessionId",
           issued.submitSessionId.getOrElse(fail("Missing submit Session")), "--result",

@@ -26,7 +26,7 @@ import RepositorySyncNativeProgressStore as N
   * reason belong to the same review source and do not authorize repository effects.
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 29, 2026
+  * @version Nov. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object RepositorySyncNativeMergeReviewContinuation {
@@ -177,19 +177,36 @@ private[smworkflow] object RepositorySyncNativeMergeReviewContinuation {
         selectedwork <- RepositorySyncNativeExecution.bindIssuedC(projected.work, RepositorySyncNativeExecution.Work.Review,
           declaration.executionClassifications, declaration.executionProfiles, declaration.executionOrigin)
         selected = projected.copy(work = selectedwork)
-        result <- GoalPhaseApiReview.boundedRunner(core, includedOnly = true) match {
-          case None => _fallback_c(selected, native, "bounded-runner-unavailable")
-          case Some(runner) => _provider_prompt_c(selected).flatMap {
+        order <- _order_c(selectedwork)
+        selection = WorkflowAiDispatch.selectTypedRunner(core)
+        runner = selection.toOption.map(_._1)
+        usingPhase = selection.toOption.exists(_._2)
+        decision = WorkflowAiDispatch.includedClassifiedDecision(WorkflowAiThinkingPolicy.WorkKind.Review, declaration.executionClassifications.map(_.review),
+          order.requirement, runner.nonEmpty,
+          independent = order.requirement.disposition.exists(d => d.placement == ExecutionPlacement.Delegated &&
+            d.independence == ExecutionIndependence.Required), contextAvailable = input.indexTree.nonEmpty)
+        result <- runner.filter(_ => decision.nonEmpty) match {
+          case None => _fallback_c(selected, native, selection.left.toOption.map(_.wire).getOrElse("typed-dispatch-runner-unavailable"))
+          case Some(runner) => _provider_prompt_c(selected, decision.get).flatMap {
             case Left(reason) => _fallback_c(selected, native, reason)
             case Right(prompt) => for {
-              order <- _order_c(selectedwork)
               raw <- WorkflowWorkOrderJsonV1.encodeC(selectedwork, S.inputCodec)
               binding = A.Binding(source.store.identity, _review_predecessor(source, mode).revision.value,
-                REVIEW_ATTEMPT_KIND, order.request.continuationId.value, input.indexTree, Json.fromString(raw))
+                REVIEW_ATTEMPT_KIND, order.request.continuationId.value, input.indexTree, Json.fromString(raw), decision)
               task = GoalPhaseApiReview.BoundedRecordTask("independent-review", A.identity(binding), binding.continuation,
-                A.identity(binding) + ":input", prompt, _review_schema(mode), includedOnly = true)
-              attempt <- A.startC(source.session.storage, F.advanceOperation, declaration.configuration, core,
-                _review_predecessor(source, mode), binding, Right(runner -> task))
+                A.identity(binding) + ":input", prompt, _review_schema(mode), requestedModel = decision.map(_.model),
+                includedOnly = true, executionClass = decision.flatMap(_.executionClass))
+              attempt <- {
+                val scope = WorkflowAiDispatch.Scope(A.identity(binding), WorkflowAiThinkingPolicy.WorkKind.IndependentReview, "Review the retained repository candidate",
+                  Some(binding.candidate), Vector("Review the issued candidate independently"), Vector(task.inputReference), "RepositorySyncReviewResult")
+                val work = WorkflowAiDispatch.GenericWork(scope, binding.continuation, task.schema, None,
+                  decision.flatMap(_.executionClass).getOrElse("standard-work"), 86400000L, 0L, 65536,
+                  WorkflowAiDispatch.reviewMaximumBytes, requestedModel = decision.flatMap(d => if (usingPhase) WorkflowAiDispatch.phaseRequestedModel(d) else Some(d.model)),
+                  phaseRoutingCapability = Option.when(usingPhase)(WorkflowAiDispatch.phaseRoutingCapability),
+                  workKind = Option.when(usingPhase)(WorkflowAiThinkingPolicy.WorkKind.IndependentReview))
+                A.startGenericC(source.session.storage, F.advanceOperation, declaration.configuration, core,
+                  _review_predecessor(source, mode), binding, runner, work, () => Consequence.success(task.prompt))
+              }
               resumed <- _resume_review_c(source, mode, native, attempt, None)
             } yield resumed
           }
@@ -300,7 +317,7 @@ private[smworkflow] object RepositorySyncNativeMergeReviewContinuation {
         })
     }
 
-    private def _provider_prompt_c(plan: Plan): Consequence[Either[String, String]] = for {
+    private def _provider_prompt_c(plan: Plan, decision: WorkflowAiDispatch.Decision): Consequence[Either[String, String]] = for {
       order <- _order_c(plan.work)
       ready <- if (!_independent(order)) Consequence.success(Left("independence-unavailable"))
         else if (plan.input.interruption.nonEmpty || !_matches_source(plan.source, plan.input) ||
@@ -314,8 +331,13 @@ private[smworkflow] object RepositorySyncNativeMergeReviewContinuation {
           case false => Consequence.success(Left("incomplete-context: prior review delta"))
           case true => GoalPhaseApiReview.packageLimitC(plan.source.store.core).map { limit =>
             val prompt = _review_prompt(plan.input)
-            val bytes = prompt.getBytes(UTF_8).length
-            if (bytes <= limit) Right(prompt) else Left(s"package-size-limit: request=$bytes bytes, limit=$limit bytes")
+            val input = plan.input
+            val scope = WorkflowAiDispatch.Scope(order.request.continuationId.value, WorkflowAiThinkingPolicy.WorkKind.RepositoryReview,
+              "Independently review the captured merge candidate", Some(input.indexTree),
+              input.selectedChecks ++ input.changedPaths, Vector(input.localTip, input.remoteTip, input.validatedRevision) ++
+                input.checks.map(_.identity), "RepositorySyncReviewResult")
+            WorkflowAiDispatch.encodeMaterialized(scope, decision, Vector(prompt), limit)
+              .map(_.packet.noSpaces).left.map(reason => "package-size-limit or incomplete scope: " + reason)
           }
         }
     } yield ready
@@ -333,13 +355,12 @@ private[smworkflow] object RepositorySyncNativeMergeReviewContinuation {
     private def _provider_result(plan: Plan, retained: A.Retained): Option[ContinuationResult[S.Result]] = for {
       order <- _order_c(plan.work).toOption.filter(_independent)
       outcome <- retained.outcome.filter(_.status == "returned")
-      response <- A.responseIdentity(outcome)
+      worker <- A.workerIdentity(outcome)
       model <- outcome.evidence.flatMap(_.hcursor.get[String]("ai.execution.model").toOption)
       json <- outcome.result
       result <- _review_result(json).filter(value => S.admitC(plan.input, value, policy).isSuccess)
       request = order.request
       reference = A.resultReference(retained.binding)
-      worker = "openai:" + response
       disposition <- order.requirement.disposition.filter(_.originContextIdentity != worker)
       evidence = ExecutionEvidence(Vector(reference), Some(worker), Some(model), execution = Some(
         ExecutionObservation(ExecutionPlacement.Delegated, disposition.originContextIdentity, worker, "native-openai-included-review")))

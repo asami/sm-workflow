@@ -27,7 +27,7 @@ import GoalPhaseNativeWork as W
   * Specification WorkOrders/metadata are explicitly fixtures; connected native
   * failure-to-repair adoption remains the later integrated acceptance boundary.
   * @since   Oct. 25, 2026
-  * @version Oct. 25, 2026
+  * @version Nov. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -117,6 +117,56 @@ final class IncrementalSbtDiagnosisInformationSpec extends AnyWordSpec with Matc
         Some(V.JournalEntryReference(DevelopmentJournalEvidence.identity(a.identity), "1")), CommonEvidence.observation(a, o).sourceReference)))
 
   "Reasoned information batches" should {
+    "retain two ordered opt-in slots for the same issued work and candidate" in {
+      val store = new Memory
+      val files = new Sources
+      val scoped = _context.copy(context = _context.context ++ Record.data(
+        "contextAssessment" -> Record.data("sufficiency" -> "UNKNOWN")))
+      val first = _input(Vector(_file("first")), I.contextSlotOne).copy(issuedWorkContext = scoped)
+      val second = _input(Vector(_file("second")), I.contextSlotTwo).copy(issuedWorkContext = scoped)
+      _deliver(store, files, second).isSuccess shouldBe false
+      val saved = take(_deliver(store, files, first))
+      files.content = "changed after first slot"
+      take(_deliver(store, files, first))._1 shouldBe saved._1
+      files.reads shouldBe Vector("src/Reader.scala")
+      take(_deliver(store, files, second))._1.items.head.text shouldBe Some(files.content)
+      val failure = _work().checkFailure.get
+      val changed = _work().copy(checkFailure = Some(failure.copy(
+        validation = failure.validation.copy(candidate = _candidate.copy(tree = "c" * 40)))))
+      _deliver(store, files, second, changed).isSuccess shouldBe false
+      _deliver(new Memory, files, first, _work().copy(checkFailure = None)).isSuccess shouldBe false
+      store.writes shouldBe 2
+    }
+    "enforce finite acquisition from the retained request, including legacy compatibility" in {
+      val old = _work()
+      val current = old.copy(finiteContextAcquisition = Some(true))
+      val first = _input(Vector(_file("file")), I.contextSlotOne)
+      I.admitModeC(current, first).isSuccess shouldBe true
+      I.admitModeC(current, first.copy(requestIdentity = "third")).isSuccess shouldBe false
+      I.admitModeC(current, first.copy(selections = Vector.empty)).isSuccess shouldBe false
+      I.admitModeC(old, first.copy(requestIdentity = "legacy")).isSuccess shouldBe true
+      val assessed = _context.copy(context = _context.context ++ Record.data(
+        "contextAssessment" -> Record.data("sufficiency" -> "UNKNOWN")))
+      I.sameWorkC(assessed, _context, requireAssessment = true).isSuccess shouldBe false
+      val oldWire = W.inputCodec.encode(old)
+      W.inputCodec.decode(oldWire) shouldBe Right(old)
+      val retainedLegacy = W.inputCodec.decode(oldWire).toOption.get
+      val legacyFiles = new Sources
+      val legacyStore = new Memory
+      val legacyFirst = _input(Vector(_file("file")), "legacy-first")
+      take(_deliver(legacyStore, legacyFiles, legacyFirst, retainedLegacy))._1.items.head.text shouldBe Some(legacyFiles.content)
+      legacyFiles.content = "historical mutable observation"
+      take(_deliver(legacyStore, legacyFiles, legacyFirst.copy(requestIdentity = "legacy-second"), retainedLegacy))
+        ._1.items.head.text shouldBe Some("historical mutable observation")
+      val newWire = W.inputCodec.encode(current)
+      W.inputCodec.decode(newWire) shouldBe Right(current)
+      Vector("ImplementStep", "ReviewStep", "RepairStep").foreach { kind =>
+        val issued = current.copy(kind = kind, checkFailure = None, candidate = None)
+        I.failedCandidate(issued) shouldBe Some(issued.originalBase)
+        I.admitModeC(issued, first).isSuccess shouldBe true
+      }
+      _deliver(new Memory, new Sources, first.copy(requestIdentity = "third"), current).isSuccess shouldBe false
+    }
     "return independent semantic units and explicit unavailable items without changing work or failure history" in {
       Given("a fixture issued repair with one immutable failed check")
       val work = _work()
@@ -209,6 +259,21 @@ final class IncrementalSbtDiagnosisInformationSpec extends AnyWordSpec with Matc
 
     "compare the entire canonical context and validate batch identity without altering the original work" in {
       I.sameWorkC(_context, _context).isSuccess shouldBe true
+      val assessed = _context.copy(context = _context.context ++ Record.data(
+        "contextAssessment" -> Record.data("sufficiency" -> "UNKNOWN")))
+      I.sameWorkC(assessed, _context).isSuccess shouldBe true
+      I.sameWorkC(assessed, _context, requireAssessment = true).isSuccess shouldBe false
+      I.sameWorkC(assessed, assessed.copy(context = assessed.context ++ Record.data(
+        "contextAssessment" -> Record.data("sufficiency" -> "SESSION_DEPENDENT")))).isSuccess shouldBe false
+      val current = assessed.copy(context = assessed.context ++ Record.data(
+        "capabilityRequirements" -> Record.data("capabilities" -> Vector("source"))))
+      // The saved issued input predates the additive projection, but still
+      // carries the assessment required by a finite context slot.
+      I.sameWorkC(current, assessed, requireAssessment = true).isSuccess shouldBe true
+      I.sameWorkC(current, current.copy(context = current.context ++ Record.data(
+        "capabilityRequirements" -> Record.data("capabilities" -> Vector("different")))),
+        requireAssessment = true).isSuccess shouldBe false
+      I.sameWorkC(current, _context, requireAssessment = true).isSuccess shouldBe false
       val publicJson = take(GoalPhaseNativeMetadata.normalizePublicJson(
         io.circe.parser.parse(take(_context.toRecord().toJsonStringC)).toOption.get)
         .fold(Consequence.stateConflict(_), Consequence.success))

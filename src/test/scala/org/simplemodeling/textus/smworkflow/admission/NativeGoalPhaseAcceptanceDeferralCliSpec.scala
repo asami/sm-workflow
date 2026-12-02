@@ -142,7 +142,7 @@ abstract class GoalPhaseAcceptanceDeferralCliExamples extends AnyWordSpec with M
     V.GoalPhaseWorkResult(outcome, "SPECIFICATION-OWNED assigned acceptance result",
       if (Set("repair", "decision-needed")(outcome)) Vector(finding) else Vector.empty,
       Some(V.GoalPhaseAcceptanceReport(observations, Vector.empty)), None, issues, R.publicProposal(proposal),
-      None, None, None, None, dependencyValidation = None, diagnosticRepair = None)
+      None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
   }
   private final case class Pending(episode: Episode, review: V.GoalPhaseAdvanceResult, question: F.Result,
     proposal: R.Proposal, checks: Vector[String], head: String, index: String)

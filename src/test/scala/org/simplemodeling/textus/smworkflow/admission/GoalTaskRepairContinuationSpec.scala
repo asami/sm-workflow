@@ -27,8 +27,8 @@ import GoalTaskRepairContinuation as R
 
 /** Test-owned terminal check facts exercise the real domain stop rule. They are
   * never represented as installed qualification or genuine user consent.
-  * @since Nov.  5, 2026
-  * @version Nov.  5, 2026
+  * Fixture introduced Nov.  5, 2026.
+  * Fixture last updated Nov.  5, 2026.
   */
 private[smworkflow] object GoalTaskRepairContinuationFixture {
   def take[A](result: Consequence[A]): A = result.toOption.get
@@ -69,8 +69,9 @@ private[smworkflow] object GoalTaskRepairContinuationFixture {
 }
 
 /** Managed same-Task continuation behavior.
-  * @since Nov.  5, 2026
-  * @version Nov. 23, 2026
+  * @since   Nov.  5, 2026
+  *  version Nov. 30, 2026
+  * @version Dec.  1, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
@@ -490,6 +491,8 @@ final class GoalTaskRepairContinuationSpec extends AnyWordSpec with GivenWhenThe
         issued.get.issuedWorkContext.get.requiredOperation shouldBe "goal-task-repair-capability"
         val pending = episode.current(session)
         val retained = episode.payload(session, pending.revision.value - 1)
+        pending.revision shouldBe after.revision.next
+        issued.get.message should include ("Repair Provider not dispatched; Codex selected (scope-unsupported)")
         retained shouldBe payload
         retained.implementationWorkers shouldBe Some(Vector("spec-implementer", "spec-repairer"))
         episode.resume(direction.get).outcome shouldBe "already-resumed"

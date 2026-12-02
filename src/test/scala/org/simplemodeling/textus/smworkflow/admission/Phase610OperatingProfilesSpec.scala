@@ -22,6 +22,9 @@ import org.simplemodeling.model.datatype.EntityCollectionId
 import org.simplemodeling.textus.smworkflow.SmWorkflowComponent
 import org.simplemodeling.textus.smworkflow.runtime.RepositoryGitRuntimePrograms
 import org.simplemodeling.textus.smworkflow.value.GoalPhaseStartInput
+import org.simplemodeling.textus.smworkflow.value as V
+import org.goldenport.convert.ValueReader
+import org.goldenport.record.Record
 import org.scalatest.GivenWhenThen
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
@@ -30,12 +33,12 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Specification-owned configurations and Operation construction only. No live
   * model, execution observation, workflow storage or accepted Phase is inferred.
   * @since   Oct. 29, 2026
-  * @version Nov.  6, 2026
+  * @version Nov. 30, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
-final class Phase610OperatingProfilesSpec extends AnyWordSpec with Matchers with GivenWhenThen {
+final class Phase610OperatingProfilesSpec extends AnyWordSpec with Matchers with GivenWhenThen with ThreeWorkflowManagedRepositoryFixture {
   private val _key = GoalPhaseOperatingProfiles.declaration.name
   private val _input = GoalPhaseStartInput("6.10", "sm-workflow")
   private val _store = WorkflowStoreIdentity("spec-profiles")
@@ -87,8 +90,9 @@ final class Phase610OperatingProfilesSpec extends AnyWordSpec with Matchers with
     val factory = new SmWorkflowConfiguredComponentFactory(GoalPhaseOperatingProfiles.declarations, Vector.empty,
       (creation, parameters, _) => for {
         configured <- GoalPhaseOperatingProfiles.configuredC(parameters)
+        optimization <- GoalPhaseOperatingProfiles.configuredOptimizationC(parameters)
         mappings <- GoalPhaseOperatingProfiles.mappingsC(parameters)
-        bound <- GoalPhaseNativeServiceAssembly.bindC(creation, d.copy(operatingProfile = configured, operatingMappings = d.operatingMappings ++ mappings), _plans)
+        bound <- GoalPhaseNativeServiceAssembly.bindC(creation, d.copy(operatingProfile = configured, optimizationProfile = optimization, operatingMappings = d.operatingMappings ++ mappings), _plans)
       } yield {
         service = Some(bound)
         Vector(bound)
@@ -250,9 +254,16 @@ final class Phase610OperatingProfilesSpec extends AnyWordSpec with Matchers with
         val resolved = take(GoalPhaseOperatingProfiles.captureFreshC(GoalPhaseOperatingProfiles.context(declaration),
           _business.kind, GoalPhaseDispatchPolicy.classification(_business), order.requirement, None))
         val bound = take(GoalPhaseOperatingProfiles.bindFreshC(original, declaration, None))
-        Then("requirement and capture are identical without a second resolver or persisted host context")
+        Then("the binder adds only the issued scope and unspecified optimization to the shared capture")
         _order(bound).requirement shouldBe resolved._1
-        _capture(bound) shouldBe resolved._2
+        val capture = _capture(bound)
+        val expectedScope = WorkflowAiDispatch.Scope("spec-work", WorkflowAiThinkingPolicy.WorkKind.ImplementStep,
+          "Specification implementation", None, Vector("focused"), Vector("spec-profiles@1", "spec-instance@2"),
+          "GoalPhaseWorkResult", Some("a" * 40), Vector("src/example.scala"))
+        capture.workScope shouldBe Option.when(resolved._2.dispatchDecision.nonEmpty)(expectedScope)
+        capture.optimizationProfile shouldBe Some(GoalPhaseOperatingProfiles.optimization(
+          GoalPhaseOperatingProfiles.OptimizationLevel.Unspecified))
+        capture.copy(workScope = None, optimizationProfile = None) shouldBe resolved._2
       }
       Given("an invalid logical context or a context that contradicts its concrete origin")
       val context = GoalPhaseOperatingProfiles.context(_mapped)
@@ -333,6 +344,81 @@ final class Phase610OperatingProfilesSpec extends AnyWordSpec with Matchers with
       val malformed = GoalPhaseNativeWork.inputCodec.encode(_order(captured).request.input.get.value)
         .mapObject(_.add("schemaVersion", Json.fromString("sm-workflow.goal-phase-native-work-request.v2")))
       GoalPhaseNativeWork.inputCodec.decode(malformed).isLeft shouldBe true
+    }
+    "retain a distinct optimization choice in Start and issued work without changing execution constraints" in {
+      val oldStart = GoalPhaseNativeRun.Payload("participant", "/spec/repository", "main", _plan, _business.originalBase)
+      val baselineWork = take(GoalPhaseOperatingProfiles.bindFreshC(_work(), _mapped, None))
+      GoalPhaseNativeRun.codec.decode(GoalPhaseNativeRun.codec.encode(oldStart)) shouldBe Right(oldStart)
+      _capture(baselineWork).optimizationProfile shouldBe Some(GoalPhaseOperatingProfiles.optimization(GoalPhaseOperatingProfiles.OptimizationLevel.Unspecified))
+      Vector(GoalPhaseOperatingProfiles.OptimizationLevel.Baseline, GoalPhaseOperatingProfiles.OptimizationLevel.Standard,
+        GoalPhaseOperatingProfiles.OptimizationLevel.Aggressive).foreach { name =>
+        val choice = GoalPhaseOperatingProfiles.optimization(name)
+        val saved = oldStart.copy(optimizationProfile = Some(choice))
+        val restored = GoalPhaseNativeRun.codec.decode(GoalPhaseNativeRun.codec.encode(saved)).toOption.get
+        val work = take(GoalPhaseOperatingProfiles.bindFreshC(_work(), _mapped, None,
+          optimizationProfile = restored.optimizationProfile))
+        val retained = take(WorkflowWorkOrderJsonV1.decodeC(
+          take(WorkflowWorkOrderJsonV1.encodeC(work, GoalPhaseNativeWork.inputCodec)), GoalPhaseNativeWork.inputCodec))
+        _capture(retained).optimizationProfile shouldBe Some(choice)
+        _order(retained).requirement shouldBe _order(baselineWork).requirement
+        _capture(retained).copy(optimizationProfile = _capture(baselineWork).optimizationProfile) shouldBe _capture(baselineWork)
+        choice.availableMechanisms shouldBe empty
+      }
+      val invalid = oldStart.copy(optimizationProfile = Some(GoalPhaseOperatingProfiles.optimization(GoalPhaseOperatingProfiles.OptimizationLevel.Standard).copy(revision = 2)))
+      GoalPhaseNativeRun.codec.decode(GoalPhaseNativeRun.codec.encode(invalid)).isLeft shouldBe true
+      GoalPhaseOperatingProfiles.declarations.map(_.name) should contain ("sm-workflow.goal-phase.optimization-profile")
+      _service(Map("sm-workflow.goal-phase.optimization-profile" -> ConfigurationValue.StringValue("invalid"))).isSuccess shouldBe false
+      _service(Map("sm-workflow.goal-phase.optimization-profile" -> ConfigurationValue.StringValue("baseline"))).isSuccess shouldBe true
+    }
+    "capture the Start choice across a host reopen and issue the same public child work" in {
+      for (selected <- Vector(Some("standard"), None)) {
+        val root = Files.createTempDirectory("p254-optimization-start-").toRealPath()
+        val input = GoalPhaseStartInput("p254-profile", "sm-workflow")
+        val check = GoalPhaseNativeValidation.Check("compile", 1, WorkflowSbtValidation.Kind.Compile)
+        val normal = ThreeWorkflowNormalHostFixture.definition(root)
+        val host = normal.copy(goal = normal.goal.copy(input = input, candidatePaths = Vector("example.scala"),
+          stepValidation = normal.goal.stepValidation.copy(checks = Vector(check)),
+          phaseValidation = normal.goal.phaseValidation.copy(checks = Vector(check))))
+        val plan = GoalPhaseOrderedProgression.Plan("profile-fixture", "1", input.phaseIdentity,
+          input.repositoryIdentity, Vector(GoalPhaseOrderedProgression.Step("step-1", "Fixture work",
+            Vector("example.scala"), Vector.empty, Vector(check.identity))), Vector(check.identity), repairLimit = 4)
+        val key = GoalPhaseOperatingProfiles.optimizationDeclaration.name
+        var session = ""
+        _with_runtime_(root, "Goal", Some(host), selected.map(key -> _).toMap) { (owner, component, actor, prepare) =>
+          prepare(call => for {
+            _ <- call.setupC(_setup_commands_(root, "Goal").size)
+            selection = _goal_selection_(input, "profile-selection", "profile-start")
+            _ <- call.createC("goal_selection", NativeWorkflowStartBusinessKey(NativeWorkflowStartInput.Goal(input),
+              selection.participantIdentity), Record.data(ProfileSelectionJsonV1.storageField ->
+              take(ProfileSelectionJsonV1.encodeStorageC(selection))))
+            _ <- call.createC("goal_plans", selection.selectionId, Record.data(GoalPhaseSelectedPlanJsonV1.storageField ->
+              take(GoalPhaseSelectedPlanJsonV1.encodeStorageC(GoalPhaseNativeRun.SelectedPlan(selection.selectionId,
+                selection.participantIdentity, plan)))))
+          } yield ())
+          val request = Request.of(component = component.name, service = "GoalPhaseService", operation = "startGoalPhase",
+            properties = NativeWorkflowOperationInputFixture.goal(input))
+          session = read_value[V.GoalPhaseStartResult](take(owner.executeOperationResponseInContext(request, actor))).sessionId
+        }
+        _with_runtime_(root, "Goal", Some(host), Map(key -> "aggressive")) { (owner, component, actor, _) =>
+          def advance(): V.GoalPhaseAdvanceResult = {
+            val request = Request.of(component = component.name, service = "GoalPhaseService", operation = "advanceGoalPhase",
+              properties = NativeWorkflowOperationInputFixture.advance(session))
+            read_value[V.GoalPhaseAdvanceResult](take(owner.executeOperationResponseInContext(request, actor)))
+          }
+          val issued = advance()
+          val replay = advance()
+          issued.work.map(_.kind) shouldBe Some("ImplementStep")
+          issued.work.get.selectedPlan.steps.head.checks shouldBe Vector("compile")
+          issued.work.get.selectedPlan.phaseChecks shouldBe Vector("compile")
+          val profile = issued.work.get.operatingProfile.get.getRecord("optimizationProfile")
+          selected match {
+            case Some(name) => profile.get.getString("identity") shouldBe Some(name)
+            case None => profile.get.getString("identity") shouldBe Some("unspecified")
+          }
+          replay.work.get.operatingProfile shouldBe issued.work.get.operatingProfile
+          replay.sessionId shouldBe session
+        }
+      }
     }
     "retain an unclassified logical dispatch through request and WorkOrder recollection without weakening concrete mapping" in {
       Given("a fresh standard assignment without optional Plan classification and its existing actual caller origin")

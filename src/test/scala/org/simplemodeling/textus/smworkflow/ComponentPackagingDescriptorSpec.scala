@@ -13,7 +13,8 @@ import org.simplemodeling.textus.smworkflow.value as V
 /**
  * @since   Oct.  2, 2026
  *  version Oct. 28, 2026
- * @version Nov. 22, 2026
+ *  version Nov. 30, 2026
+ * @version Dec.  1, 2026
  * @author  ASAMI, Tomoharu
  */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -212,6 +213,7 @@ final class ComponentPackagingDescriptorSpec extends AnyWordSpec with Matchers w
       names("GoalPhaseService") should contain theSameElementsAs Vector(
         "startGoalPhase", "advanceGoalPhase", "submitGoalPhaseWorkResult", "submitGoalPhaseOrderedDecision", "submitGoalPhaseFindingRecording",
         "describeGoalPhaseStepReview", "requestGoalPhaseStepReview",
+        "recordGoalPhaseWeeklyUsage", "claimGoalPhaseStrategicAttempt", "reportGoalPhaseStrategicObservation",
         "describeGoalPhaseReleaseRepairContinuation", "recoverGoalPhaseReleaseRepairContinuation",
         "describeGoalPhaseFailedPhaseRepair", "adoptGoalPhaseFailedPhaseRepair",
         "describeGoalPhaseValidationRepair", "adoptGoalPhaseValidationRepair", "reconstructGoalPhaseDevelopment")
@@ -279,6 +281,9 @@ final class ComponentPackagingDescriptorSpec extends AnyWordSpec with Matchers w
         "reconstructGoalPhaseDevelopment" -> "GoalPhaseDevelopmentReconstructionInput",
         "describeGoalPhaseStepReview" -> "GoalPhaseStepReviewDescriptionInput",
         "requestGoalPhaseStepReview" -> "GoalPhaseStepReviewRequestInput",
+        "recordGoalPhaseWeeklyUsage" -> "GoalPhaseWeeklyUsageInput",
+        "claimGoalPhaseStrategicAttempt" -> "GoalPhaseStrategicClaimInput",
+        "reportGoalPhaseStrategicObservation" -> "GoalPhaseStrategicObservationInput",
         "describeGoalPhaseFailedPhaseRepair" -> "GoalPhaseFailedPhaseRepairDescriptionInput",
         "adoptGoalPhaseFailedPhaseRepair" -> "GoalPhaseFailedPhaseRepairAdoptionInput",
         "describeGoalPhaseValidationRepair" -> "GoalPhaseValidationRepairDescriptionInput",
@@ -402,8 +407,8 @@ final class ComponentPackagingDescriptorSpec extends AnyWordSpec with Matchers w
       valueFields("GoalPhaseFindingRecordingCompleted") shouldBe Vector("request", "resultReference", "result")
       valueFields("GoalPhaseFindingRecordingSubmissionResult") shouldBe Vector("sessionId", "accepted", "outcome", "message")
       valueFields("GoalPhaseWorkResult") shouldBe Vector("outcome", "summary", "findings", "acceptance", "fixAssessment",
-        "issueReport", "planRevision", "reviewObservations")
-      valueFields("GoalPhaseAdvanceResult").takeRight(4) shouldBe Vector("validation", "repairProgress", "findingRecording", "localPublication")
+        "issueReport", "planRevision", "reviewObservations", "contextAssessment")
+      valueFields("GoalPhaseAdvanceResult").takeRight(5) shouldBe Vector("validation", "repairProgress", "findingRecording", "localPublication", "invocationMetrics")
       names("LocalPublicationService") should contain theSameElementsAs Vector("ensureLocalPublication", "collectLocalPublication",
         "describeLocalPublicationRecovery", "admitLocalPublicationRecovery", "advanceLocalPublicationRecovery")
       text(operation("LocalPublicationService", "ensureLocalPublication"), "input") shouldBe "LocalPublicationInput"

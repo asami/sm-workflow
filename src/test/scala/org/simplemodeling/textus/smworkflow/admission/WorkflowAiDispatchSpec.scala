@@ -1,0 +1,471 @@
+/**
+ * @since   Nov. 29, 2026
+ *  version Nov. 30, 2026
+ * @version Dec.  1, 2026
+ */
+package org.simplemodeling.textus.smworkflow.admission
+
+import org.goldenport.Consequence
+import org.goldenport.cncf.action.ActionCall
+import org.goldenport.cncf.cli.RunMode
+import org.goldenport.cncf.component.{ComponentCreate, ComponentDescriptor, ComponentOrigin}
+import org.goldenport.cncf.context.ExecutionContext
+import org.goldenport.cncf.path.AliasResolver
+import org.goldenport.cncf.spi.ai.runner.{AiChatRequest, AiChatResponse, AiGenerateRequest, AiGenerateResponse,
+  AiRecordRequest, AiRecordResponse, AiRunner}
+import org.goldenport.cncf.subsystem.Subsystem
+import org.goldenport.cncf.testutil.RuntimeBindingAdmissionFixture
+import org.goldenport.configuration.{Configuration, ConfigurationTrace, ConfigurationValue, ResolvedConfiguration}
+import org.goldenport.record.Record
+import org.scalatest.matchers.should.Matchers
+import org.scalatest.wordspec.AnyWordSpec
+import org.simplemodeling.textus.smworkflow.SmWorkflowComponent
+
+@org.goldenport.cncf.validation.annotation.ValidationSpecification(
+  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
+final class WorkflowAiDispatchSpec extends AnyWordSpec with Matchers {
+  import WorkflowAiDispatch.*
+  import WorkflowAiThinkingPolicy.{ThinkingModel, WorkKind}
+  private val capture = GoalPhaseDispatchPolicy.Capture(GoalPhaseDispatchPolicy.revision, "ordinary",
+    GoalPhaseDispatchPolicy.chain("ordinary"), "DELEGATED", None, GoalPhaseDispatchPolicy.defaultEdges)
+  private val scope = Scope("work:1", WorkKind.ReviewStep, "Review the candidate", Some("tree:1"),
+    Vector("acceptance"), Vector("evidence"), "GoalPhaseWorkResult")
+  private val work = UnitOfWork(scope, capture, Vector(Reference("source", "tree:1")), Vector("diff", "diff"))
+
+  "The shared AI encoding boundary" should {
+    "decode and retain the existing wire name for a typed work scope" in {
+      val codec = summon[io.circe.Codec.AsObject[Scope]]
+      val wire = codec(scope)
+      wire.hcursor.get[String]("kind") shouldBe Right("ReviewStep")
+      codec.decodeJson(wire).map(_.kind) shouldBe Right(WorkKind.ReviewStep)
+      codec.decodeJson(wire.mapObject(_.add("kind", io.circe.Json.fromString("UnregisteredReview")))).isLeft shouldBe true
+    }
+
+    "select the abstract model from the workflow definitions for the current kind" in {
+      val key = WorkflowAiThinkingPolicy._declaration
+      ThreeWorkflowRuntimeParameters.declarations should contain(key)
+      val request = GenericWork(scope, "continuation:1", Record.dataAuto("type" -> "object"), None,
+        "high", 60000L, 0L, 4096, reviewMaximumBytes, workKind = Some(WorkKind.IndependentReview))
+      val factory = new SmWorkflowConfiguredComponentFactory(Vector(key), Vector.empty,
+        (_, _, _) => Consequence.success(Vector(SmWorkflowComponent.GoalPhaseStepReviewServiceService)))
+      val id = SmWorkflowComponent.componentId
+      val descriptor = ComponentDescriptor(name = Some(id.name), componentName = Some(id.name),
+        version = Some("0.1.0"), schemaVersion = Some(3), componentId = Some(id))
+      def _select_(values: Map[String, ConfigurationValue], work: GenericWork = request) = {
+        val subsystem = RuntimeBindingAdmissionFixture.admit(Subsystem(name = "ai-thinking-policy", version = None,
+          configuration = ResolvedConfiguration(Configuration(values), ConfigurationTrace.empty),
+          aliasResolver = AliasResolver.empty, runMode = RunMode.Command))
+        factory.primaryFactory.createPrimaryC(ComponentCreate(subsystem, ComponentOrigin.Builtin, Vector(descriptor)))
+          .flatMap(component => WorkflowAiThinkingPolicy._select_c(
+            ActionCall.Core(null, ExecutionContext.create(), Some(component), None), work))
+      }
+      def _binding_(specific: String) = Map(key.name -> ConfigurationValue.ObjectValue(Map(
+        "ReviewStep" -> ConfigurationValue.StringValue(specific),
+        "independent-review" -> ConfigurationValue.StringValue("standard-thinking"))))
+      _select_(_binding_("independent-technical-review")).toOption.flatten shouldBe Some(ThinkingModel.IndependentTechnicalReview)
+      _select_(_binding_("strategic-design")).toOption.flatten shouldBe Some(ThinkingModel.StrategicDesign)
+      val phase = request.copy(scope = scope.copy(kind = WorkKind.ReviewPhase))
+      _select_(_binding_("independent-technical-review"), phase).toOption.flatten shouldBe Some(ThinkingModel.StandardThinking)
+      _select_(Map.empty).toOption.flatten shouldBe Some(ThinkingModel.IndependentTechnicalReview)
+      WorkKind.values.foreach { kind =>
+        _select_(Map.empty, request.copy(scope = scope.copy(kind = kind))).toOption.flatten shouldBe
+          Some(WorkflowAiThinkingPolicy.standardModel(kind))
+      }
+      _select_(_binding_("unknown-model")).isSuccess shouldBe false
+      _select_(_binding_("independent-technical-review"), phase.copy(workKind = None)).isSuccess shouldBe false
+
+      // An explicit but incomplete mapping fails before producer or lazy input is touched.
+      val subsystem = RuntimeBindingAdmissionFixture.admit(Subsystem(name = "ai-thinking-missing", version = None,
+        configuration = ResolvedConfiguration(Configuration(Map(key.name -> ConfigurationValue.ObjectValue(Map(
+          "classification" -> ConfigurationValue.StringValue("lightweight-thinking"))))), ConfigurationTrace.empty),
+        aliasResolver = AliasResolver.empty, runMode = RunMode.Command))
+      val component = factory.primaryFactory.createPrimaryC(ComponentCreate(subsystem, ComponentOrigin.Builtin, Vector(descriptor))).toOption.get
+      val core = ActionCall.Core(null, ExecutionContext.create(), Some(component), None)
+      var invoked = false
+      var encoded = false
+      val runner = new AiRunner {
+        def generate(req: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] =
+          Consequence.operationInvalid("unexpected generate")
+        def chat(req: AiChatRequest)(using ExecutionContext): Consequence[AiChatResponse] =
+          Consequence.operationInvalid("unexpected chat")
+        def generateRecord(req: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] = {
+          invoked = true
+          Consequence.operationInvalid("unexpected producer invocation")
+        }
+      }
+      val kinds = Vector(WorkKind.ReviewStep, WorkKind.ImplementStep, WorkKind.TriageStep, WorkKind.RepairStep)
+      kinds.foreach { kind =>
+        val fresh = request.copy(scope = scope.copy(kind = kind))
+        dispatchRetainedC(runner, fresh, () => { encoded = true; Consequence.success("body") }, core)(using core.executionContext).isSuccess shouldBe false
+        val caller = Decision("codex", "ordinary", "model", "medium", "authorized")
+        resolveCallerLocalC(core, fresh, caller)(_ => true).isSuccess shouldBe false
+      }
+      invoked shouldBe false
+      encoded shouldBe false
+
+      val standardSubsystem = RuntimeBindingAdmissionFixture.admit(Subsystem(name = "ai-thinking-standard", version = None,
+        configuration = ResolvedConfiguration(Configuration(Map.empty), ConfigurationTrace.empty),
+        aliasResolver = AliasResolver.empty, runMode = RunMode.Command))
+      val standardComponent = factory.primaryFactory.createPrimaryC(ComponentCreate(standardSubsystem, ComponentOrigin.Builtin, Vector(descriptor))).toOption.get
+      val standardCore = ActionCall.Core(null, ExecutionContext.create(), Some(standardComponent), None)
+      var observed = Vector.empty[String]
+      val typedRunner = new AiRunner {
+        def generate(req: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] =
+          Consequence.operationInvalid("unexpected generate")
+        def chat(req: AiChatRequest)(using ExecutionContext): Consequence[AiChatResponse] =
+          Consequence.operationInvalid("unexpected chat")
+        def generateRecord(req: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] = {
+          val fields = io.circe.parser.parse(req.metadata("ai.task.generic")).toOption.get.hcursor
+          val model = fields.get[String]("thinkingModel").toOption.get
+          observed :+= model
+          fields.downField("requestedModel").focus shouldBe None
+          Consequence.success(AiRecordResponse(Record.empty, None, Map(
+            "ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> scope.identity,
+            "ai.task.thinking_model" -> model, "ai.task.disposition" -> "unavailable", "ai.task.reason" -> "fixture")))
+        }
+      }
+      kinds.foreach { kind =>
+        val fresh = request.copy(scope = scope.copy(kind = kind), phaseRoutingCapability = Some(phaseRoutingCapability))
+        dispatchRetainedC(typedRunner, fresh, () => { encoded = true; Consequence.success("body") }, standardCore)(using standardCore.executionContext).isSuccess shouldBe true
+      }
+      observed shouldBe kinds.map(WorkflowAiThinkingPolicy.standardModel(_).wire)
+      encoded shouldBe false
+    }
+
+    "send the abstract model and retain the caller resolved by Textus AI" in {
+      given ExecutionContext = ExecutionContext.create()
+      val old = GenericWork(scope, "continuation:1", Record.dataAuto("type" -> "object"),
+        Some(Route("codex", "previous-release", "medium")), "high", 60000L, 0L, 4096,
+        reviewMaximumBytes, requestedModel = Some("previous-api-release"))
+      val abstractModel = ThinkingModel.IndependentTechnicalReview
+      val typed = _retained_work_c(old, Some(abstractModel)).toOption.get
+      val oversized = old.copy(scope = scope.copy(identity = "a" * (WorkflowAiId.MAX_UTF8_BYTES + 1)))
+      _retained_work_c(oversized, Some(abstractModel)).isSuccess shouldBe false
+      val requestid: WorkflowAiId = typed.requestId
+      requestid.value shouldBe "work:1"
+      val runner = new AiRunner {
+        def generate(req: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] =
+          Consequence.operationInvalid("unexpected generate")
+        def chat(req: AiChatRequest)(using ExecutionContext): Consequence[AiChatResponse] =
+          Consequence.operationInvalid("unexpected chat")
+        def generateRecord(req: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] = {
+          val request = io.circe.parser.parse(req.metadata("ai.task.generic")).toOption.get.hcursor
+          request.get[String]("thinkingModel").toOption shouldBe Some("independent-technical-review")
+          request.get[Long]("maxLatencyMillis").toOption shouldBe Some(60000L)
+          request.get[Long]("budgetMicrounits").toOption shouldBe Some(0L)
+          request.get[Int]("maxOutputCharacters").toOption shouldBe Some(4096)
+          request.get[Int]("maxInputBytes").toOption shouldBe Some(reviewMaximumBytes)
+          request.downField("requestedModel").focus shouldBe None
+          request.downField("callerModel").focus shouldBe None
+          request.downField("callerEffort").focus shouldBe None
+          Consequence.success(AiRecordResponse(Record.empty, None, Map(
+            "ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> scope.identity,
+            "ai.task.thinking_model" -> "independent-technical-review", "ai.task.disposition" -> "caller-execution",
+            "ai.task.reason" -> "caller-local", "ai.task.caller_model" -> "current-textus-binding",
+            "ai.task.caller_effort" -> "high")))
+        }
+      }
+      val returned = dispatchC(runner, typed, () => fail("Caller selection does not encode API input")).toOption.get
+      returned.caller.map(_.model.wire) shouldBe Some("current-textus-binding")
+    }
+
+    "never materialize caller-local content even if a producer requests the encoder" in {
+      given ExecutionContext = ExecutionContext.create()
+      val local = GenericWork(scope.copy(kind = WorkKind.ImplementStep), "continuation:local",
+        Record.dataAuto("type" -> "object"), Some(Route("codex", "current-model", "high")),
+        "standard-work", 60000L, 0L, 4096, reviewMaximumBytes, contextAccess = "caller-local",
+        phaseRoutingCapability = Some(phaseRoutingCapability), workKind = Some(WorkKind.Implementation))
+      var encoded = false
+      val runner = new AiRunner {
+        def generate(req: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] =
+          Consequence.operationInvalid("unexpected generate")
+        def chat(req: AiChatRequest)(using ExecutionContext): Consequence[AiChatResponse] =
+          Consequence.operationInvalid("unexpected chat")
+        def generateRecord(req: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] = {
+          val fields = io.circe.parser.parse(req.metadata("ai.task.generic")).toOption.get.hcursor
+          fields.get[String]("contextAccess") shouldBe Right("caller-local")
+          fields.get[String]("workKind") shouldBe Right("implementation")
+          val supplier = req.properties.find(_.name == "textus-ai.generic-dispatch.encoder").get.value
+            .asInstanceOf[java.util.function.Supplier[Consequence[String]]]
+          supplier.get().isSuccess shouldBe false
+          Consequence.success(AiRecordResponse(Record.empty, None, Map(
+            "ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> scope.identity,
+            "ai.task.disposition" -> "caller-execution", "ai.task.reason" -> "caller-local",
+            "ai.task.caller_model" -> "current-model", "ai.task.caller_effort" -> "high")))
+        }
+      }
+      val result = dispatchRetainedC(runner, local, () => { encoded = true; Consequence.success("private") })
+      result.toOption.map(_.disposition) shouldBe Some(Disposition.CallerExecution)
+      encoded shouldBe false
+    }
+
+    "bind the generic ABI, retain an API uncertainty and leave encoding lazy for a caller decision" in {
+      val execution = ExecutionContext.create()
+      val selected = Route("codex", "gpt-6.1-sol", "high")
+      val task = GenericWork(scope, "continuation:1", Record.dataAuto("type" -> "object"), Some(selected), "high",
+        60000L, 0L, 4096, reviewMaximumBytes, requestedModel = Some("gpt-6-astra"))
+      var encoded = 0
+      var requests = Vector.empty[AiRecordRequest]
+      val runner = new AiRunner {
+        def generate(req: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] =
+          Consequence.operationInvalid("unexpected generate")
+        def chat(req: AiChatRequest)(using ExecutionContext): Consequence[AiChatResponse] =
+          Consequence.operationInvalid("unexpected chat")
+        def generateRecord(req: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] = {
+          requests :+= req
+          val fields = io.circe.parser.parse(req.metadata("ai.task.generic")).toOption.get.hcursor
+          fields.get[String]("id").toOption shouldBe Some(scope.identity)
+          fields.get[String]("workIdentity").toOption shouldBe Some("continuation:1")
+          fields.get[String]("resultIdentity").toOption shouldBe Some(scope.resultType)
+          fields.get[Long]("budgetMicrounits").toOption shouldBe Some(0L)
+          req.metadata.keySet shouldBe Set("ai.task.contract", "ai.task.generic")
+          req.properties.count(_.name == "textus-ai.generic-dispatch.encoder") shouldBe 1
+          Consequence.success(AiRecordResponse(Record.empty, None, Map(
+            "ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> scope.identity,
+            "ai.task.disposition" -> "caller-execution", "ai.task.api_disposition" -> "api-uncertain",
+            "ai.task.api_result" -> io.circe.Json.obj(
+              "schema_version" -> io.circe.Json.fromString("textus-ai.api-observation.v1"),
+              "request_id" -> io.circe.Json.fromString(scope.identity),
+              "work_identity" -> io.circe.Json.fromString("continuation:1"),
+              "result_identity" -> io.circe.Json.fromString(scope.resultType),
+              "disposition" -> io.circe.Json.fromString("api-uncertain"),
+              "reason" -> io.circe.Json.fromString("outcome unknown")).noSpaces,
+            "ai.task.reason" -> "outcome unknown", "ai.task.caller_model" -> selected.model,
+            "ai.task.caller_effort" -> selected.effort, "ai.usage.reservation_basis" -> "verified-daily-reservation",
+            "ai.usage.input_tokens" -> "19")))
+        }
+      }
+      val result = dispatchRetainedC(runner, task, () => { encoded += 1; Consequence.success("body") })(using execution).toOption.get
+      encoded shouldBe 0
+      requests.size shouldBe 1
+      result.caller.map(value => value.model.wire -> value.effort.wire) shouldBe Some(selected.model -> selected.effort)
+      result.apiDisposition shouldBe Some(WorkflowAiDispatch.ApiDisposition.Uncertain)
+      result.reason.map(_.wire) shouldBe Some("outcome unknown")
+      result.metadata("ai.usage.input_tokens") shouldBe "19"
+      dispatchRetainedC(runner, task.copy(caller = Some(selected.copy(effort = "medium"))),
+        () => Consequence.success("body"))(using execution).isSuccess shouldBe false
+      requests.size shouldBe 2
+    }
+    "gate the optional work kind and bind retained route evidence to the issued work" in {
+      val route = Route("codex", "gpt-6.1-sol", "high")
+      val base = GenericWork(scope, "continuation:1", Record.dataAuto("type" -> "object"), Some(route), "high",
+        60000L, 0L, 4096, reviewMaximumBytes)
+      var expectedKind = Option.empty[String]
+      var returnedWork = "continuation:1"
+      var calls = 0
+      val runner = new AiRunner {
+        def generate(req: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] =
+          Consequence.operationInvalid("unexpected generate")
+        def chat(req: AiChatRequest)(using ExecutionContext): Consequence[AiChatResponse] =
+          Consequence.operationInvalid("unexpected chat")
+        def generateRecord(req: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] = {
+          calls += 1
+          val payload = io.circe.parser.parse(req.metadata("ai.task.generic")).toOption.get.hcursor
+          payload.get[Option[String]]("workKind").toOption.flatten shouldBe expectedKind
+          val attempts = io.circe.Json.obj(
+            "schema_version" -> io.circe.Json.fromString("textus-ai.route-attempts.v1"),
+            "request_id" -> io.circe.Json.fromString(scope.identity),
+            "work_identity" -> io.circe.Json.fromString(returnedWork),
+            "attempts" -> io.circe.Json.arr()).noSpaces
+          val facts = Map("ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> scope.identity,
+            "ai.task.disposition" -> "caller-execution", "ai.task.reason" -> "no eligible API",
+            "ai.task.caller_model" -> route.model, "ai.task.caller_effort" -> route.effort) ++
+            expectedKind.map(_ => "ai.task.route_attempts" -> attempts)
+          Consequence.success(AiRecordResponse(Record.empty, None, facts))
+        }
+      }
+      val execution = ExecutionContext.create()
+      def run(value: GenericWork) = dispatchRetainedC(runner, value, () => Consequence.success("body"))(using execution)
+      run(base).isSuccess shouldBe true
+      run(base.copy(workKind = Some(WorkKind.Classification))).isSuccess shouldBe false
+      calls shouldBe 1
+      val opted = base.copy(phaseRoutingCapability = Some("textus-ai.phase-25.4-routing.v1"),
+        workKind = Some(WorkKind.Classification))
+      expectedKind = Some("classification")
+      run(opted).toOption.get.metadata should contain key "ai.task.route_attempts"
+      returnedWork = "other-work"
+      run(opted).isSuccess shouldBe false
+      run(opted.copy(workKind = Some(WorkKind.ReviewStep))).isSuccess shouldBe false
+    }
+    "bind a completed local or monthly result to its active producer receipt" in {
+      def metadata(route: String, provider: String, model: String, basis: Option[String]): Map[String, String] = {
+        val receipt = Map("ai.execution.provider" -> provider, "ai.execution.model" -> model) ++
+          basis.map("ai.usage.reservation_basis" -> _)
+        val entry = io.circe.Json.obj("attempt_id" -> io.circe.Json.fromString("attempt-2"),
+          "route" -> io.circe.Json.fromString(route), "disposition" -> io.circe.Json.fromString("completed"),
+          "receipt" -> io.circe.Json.obj(receipt.toVector.map { case (k, v) => k -> io.circe.Json.fromString(v) }*))
+        receipt + ("ai.task.route_attempts" -> io.circe.Json.obj(
+          "schema_version" -> io.circe.Json.fromString("textus-ai.route-attempts.v1"),
+          "request_id" -> io.circe.Json.fromString(scope.identity),
+          "work_identity" -> io.circe.Json.fromString("continuation:1"),
+          "active_attempt_id" -> io.circe.Json.fromString("attempt-2"),
+          "attempts" -> io.circe.Json.arr(entry)).noSpaces)
+      }
+      val local = metadata("local-ollama", "ollama", "gpt-oss:20b", None)
+      phaseReceiptValid(local, scope.identity, "continuation:1", Some("gpt-oss:20b")) shouldBe true
+      phaseReceiptValid(local.updated("ai.execution.model", "other"), scope.identity, "continuation:1", Some("other")) shouldBe false
+      phaseReceiptValid(local, scope.identity, "other", Some("gpt-oss:20b")) shouldBe false
+      val localFacts = io.circe.Json.obj(local.toVector.map { case (key, value) => key -> io.circe.Json.fromString(value) }*)
+      val localOutcome = NativeIncludedWorkAttempt.Outcome("returned", "included-provider-result", Some(localFacts))
+      NativeIncludedWorkAttempt.workerIdentity(localOutcome) shouldBe Some("ollama:attempt-2")
+      val changedFacts = localFacts.mapObject(_.add("ai.execution.model", io.circe.Json.fromString("other")))
+      NativeIncludedWorkAttempt.workerIdentity(localOutcome.copy(evidence = Some(changedFacts))) shouldBe None
+      val monthly = metadata("openai-complimentary-monthly", "openai", "terra", Some("verified-promotional-credit-reservation"))
+      phaseReceiptValid(monthly, scope.identity, "continuation:1", Some("terra")) shouldBe true
+      phaseReceiptValid(monthly.updated("ai.usage.reservation_basis", "unverified"), scope.identity, "continuation:1", Some("terra")) shouldBe false
+      val task = GoalPhaseApiReview.BoundedRecordTask("strategic-design", scope.identity, "continuation:1", "input",
+        "prompt", Record.dataAuto("type" -> "object"), Some("gpt-6-astra"))
+      def strategicFacts(m: Map[String, String]) = m ++ Map("ai.task.contract" -> "textus-ai.generic-dispatch.v1",
+        "ai.task.id" -> scope.identity, "ai.task.disposition" -> "api-completed")
+      val daily = metadata("openai-daily", "openai", "gpt-6-astra", Some("verified-daily-reservation"))
+      GoalPhaseApiReview.strategicBindingValid(task, AiRecordResponse(Record.empty, Some("gpt-6-astra"), strategicFacts(daily))) shouldBe true
+      GoalPhaseApiReview.strategicBindingValid(task, AiRecordResponse(Record.empty, Some("gpt-oss:20b"), strategicFacts(local))) shouldBe false
+      val astraMonthly = metadata("openai-complimentary-monthly", "openai", "gpt-6-astra", Some("verified-promotional-credit-reservation"))
+      GoalPhaseApiReview.strategicBindingValid(task, AiRecordResponse(Record.empty, Some("gpt-6-astra"), strategicFacts(astraMonthly))) shouldBe false
+    }
+    "materialize the typed supplier only on producer demand and reject a crossed response identity" in {
+      val execution = ExecutionContext.create()
+      val task = GenericWork(scope, "continuation:1", Record.dataAuto("type" -> "object"), None, "high",
+        60000L, 0L, 4096, reviewMaximumBytes, requestedModel = Some("gpt-6-astra"))
+      var count = 0
+      var calls = 0
+      var identity = scope.identity
+      val runner = new AiRunner {
+        def generate(req: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] =
+          Consequence.operationInvalid("unexpected generate")
+        def chat(req: AiChatRequest)(using ExecutionContext): Consequence[AiChatResponse] =
+          Consequence.operationInvalid("unexpected chat")
+        def generateRecord(req: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] = {
+          calls += 1
+          val supplier = req.properties.find(_.name == "textus-ai.generic-dispatch.encoder").get.value
+            .asInstanceOf[java.util.function.Supplier[Consequence[String]]]
+          supplier.get().toOption shouldBe Some("bounded content")
+          Consequence.success(AiRecordResponse(Record.empty, Some("gpt-6-astra"), Map(
+            "ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> identity,
+            "ai.task.disposition" -> "api-completed", "ai.execution.provider" -> "openai",
+            "ai.usage.reservation_basis" -> "verified-daily-reservation", "ai.usage.output_tokens" -> "7")))
+        }
+      }
+      def content() = { count += 1; Consequence.success("bounded content") }
+      val result = dispatchRetainedC(runner, task, () => content())(using execution).toOption.get
+      count shouldBe 1
+      calls shouldBe 1
+      result.disposition shouldBe WorkflowAiDispatch.Disposition.ApiCompleted
+      result.metadata("ai.usage.output_tokens") shouldBe "7"
+      identity = "another-work"
+      dispatchRetainedC(runner, task, () => content())(using execution).isSuccess shouldBe false
+      calls shouldBe 2
+    }
+    "append adapter context to a failed producer without exposing its message" in {
+      val runner = new AiRunner {
+        def generate(req: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] =
+          Consequence.operationInvalid("unexpected generate")
+        def chat(req: AiChatRequest)(using ExecutionContext): Consequence[AiChatResponse] =
+          Consequence.operationInvalid("unexpected chat")
+        def generateRecord(req: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] =
+          Consequence.operationIllegal("ai.task.encoder", "private source text")
+      }
+      val task = GenericWork(scope, "continuation:1", Record.dataAuto("type" -> "object"), None, "high",
+        60000L, 0L, 4096, reviewMaximumBytes)
+      val result = dispatchRetainedC(runner, task, () => Consequence.success("body"))(using ExecutionContext.create())
+      val causes = result match {
+        case Consequence.Failure(conclusion) => conclusionEvidence(conclusion)
+        case _ => fail("Expected the producer failure")
+      }
+      causes.hcursor.get[Vector[io.circe.Json]]("conclusionCauses").toOption.get
+        .map(_.hcursor.get[String]("code").toOption.get) shouldBe Vector("ai.task.encoder", "ai.dispatch.adapter")
+      causes.noSpaces should not include "private source text"
+    }
+    "bind the standard role to a concrete retained decision without claiming availability" in {
+      val decision = standardDecision(capture).get
+      decision.role shouldBe "ordinary"
+      decision.transport shouldBe "codex"
+      decision.model shouldBe "gpt-6.1-terra"
+      decision.effort shouldBe "high"
+      decision.reason should include ("unverified")
+      decisionValid(capture, decision) shouldBe true
+      decisionValid(capture, decision.copy(model = "different")) shouldBe false
+      val small = capture.copy(role = "small", candidates = GoalPhaseDispatchPolicy.chain("small"))
+      val difficult = capture.copy(role = "hardest", candidates = GoalPhaseDispatchPolicy.chain("hardest"))
+      val first = standardDecision(small).get
+      val second = standardDecision(difficult).get
+      first.model should not be second.model
+      first.effort should not be second.effort
+      decisionValid(small, first) shouldBe true
+      decisionValid(difficult, second) shouldBe true
+    }
+    "relax only ordinary synthetic model preferences" in {
+      val ordinary = includedReviewDecision(capture, capability = true, independent = true, contextAvailable = true).get
+      phaseRequestedModel(ordinary) shouldBe None
+      phaseRequestedModel(ordinary.copy(executionClass = Some("advanced-thinking"))) shouldBe Some("gpt-6-astra")
+      phaseRequestedModel(ordinary.copy(executionClass = Some("deep-thinking"))) shouldBe Some("gpt-6-astra")
+      phaseRequestedModel(ordinary.copy(reason = "explicit requirement")) shouldBe Some("gpt-6-astra")
+      phaseRequestedModel(ordinary.copy(model = "required-model")) shouldBe Some("required-model")
+    }
+    "select an included review only with capability, independent work and context" in {
+      val api = includedReviewDecision(capture, capability = true, independent = true, contextAvailable = true).get
+      api.transport shouldBe "api"
+      api.model shouldBe "gpt-6-astra"
+      api.effort shouldBe "runtime-configured"
+      decisionValid(capture, api) shouldBe true
+      includedReviewDecision(capture, capability = false, independent = true, contextAvailable = true) shouldBe None
+      includedReviewDecision(capture, capability = true, independent = false, contextAvailable = true) shouldBe None
+      includedReviewDecision(capture, capability = true, independent = true, contextAvailable = false) shouldBe None
+    }
+    "read old captures and preserve the exact new decision on round trip" in {
+      import io.circe.syntax.*
+      val original = GoalPhaseOperatingProfiles.Capture(
+        GoalPhaseOperatingProfiles.Selection("standard", "1", "default"), None,
+        Some("caller-standard"), Some(capture.revision), None, None, None, Some(capture))
+      val legacy = original.asJson
+      legacy.hcursor.downField("dispatchDecision").focus shouldBe None
+      legacy.as[GoalPhaseOperatingProfiles.Capture].toOption.get shouldBe original
+      val current = original.copy(dispatchDecision = standardDecision(capture))
+      current.asJson.as[GoalPhaseOperatingProfiles.Capture].toOption.get shouldBe current
+      GoalPhaseOperatingProfiles.captureValid(current) shouldBe true
+      GoalPhaseOperatingProfiles.captureValid(current.copy(dispatchDecision =
+        current.dispatchDecision.map(_.copy(effort = "different")))) shouldBe false
+    }
+    "select only a policy-admitted observed route and preserve an explicit refusal" in {
+      val api = Route("api", "free-model", "medium")
+      val codex = Route("codex", "subscribed-model", "high")
+      val candidates = Vector(Candidate("ordinary", api, true, false, "allowance not admitted"),
+        Candidate("ordinary", codex, true, true, "authorized subscription"))
+      select(capture, candidates).route shouldBe Some(codex)
+      select(capture, candidates.map(_.copy(admittedByPolicy = false))).route shouldBe None
+    }
+    "keep the same scope and deduplicate API content while preserving Codex references" in {
+      val api = encode(work, Route("api", "model", "high"), reviewMaximumBytes, _ => true).toOption.get
+      val codex = encode(work, Route("codex", "model", "high"), 1, _ => true).toOption.get
+      api.scope shouldBe codex.scope
+      api.packet.hcursor.get[Vector[String]]("content").toOption.get shouldBe Vector("diff")
+      codex.packet.hcursor.downField("references").focus.get.asArray.get.size shouldBe 1
+      api.bytes shouldBe api.packet.noSpaces.getBytes(java.nio.charset.StandardCharsets.UTF_8).length
+    }
+    "preserve multiline business purpose and acceptance" in {
+      val multiline = work.copy(scope = scope.copy(purpose = "Review line one\nline two",
+        acceptance = Vector("first condition\nsecond line")))
+      val encoded = encode(multiline, Route("api", "model", "medium"), reviewMaximumBytes, _ => true).toOption.get
+      encoded.scope shouldBe multiline.scope
+    }
+    "encode the same bounded repair contract for the API and pinned Codex handoff" in {
+      val repairScope = Scope("repair:1", WorkKind.Repair, "Correct the failed compile", Some("tree:repair"),
+        Vector("compile succeeds", "owned paths only"), Vector("validation:1@7"), "StandaloneFixResult")
+      val repair = UnitOfWork(repairScope, capture, Vector(Reference("source.scala", "tree:repair")),
+        Vector("diagnostic and exact candidate source", "diagnostic and exact candidate source"))
+      val api = encode(repair, Route("api", "gpt-6-astra", "runtime-configured"), reviewMaximumBytes, _ => true).toOption.get
+      val codex = encode(repair, Route("codex", "gpt-6.1-terra", "high"), reviewMaximumBytes, _ => true).toOption.get
+      api.scope shouldBe codex.scope
+      api.packet.hcursor.get[Vector[String]]("content").toOption.get shouldBe Vector("diagnostic and exact candidate source")
+      codex.packet.hcursor.downField("references").focus.get.asArray.get.size shouldBe 1
+      encode(repair, Route("codex", "gpt-6.1-terra", "high"), reviewMaximumBytes, _ => false).isLeft shouldBe true
+    }
+    "refuse missing references and a too-large API review without rerouting" in {
+      encode(work.copy(references = Vector(Reference("missing", "tree:1"))),
+        Route("codex", "model", "high"), reviewMaximumBytes, _ => false).isLeft shouldBe true
+      val large = work.copy(content = Vector("x" * reviewMaximumBytes))
+      encode(large, Route("api", "model", "high"), reviewMaximumBytes, _ => true).isLeft shouldBe true
+      encode(large, Route("codex", "model", "high"), 1, _ => true).isRight shouldBe true
+    }
+  }
+}

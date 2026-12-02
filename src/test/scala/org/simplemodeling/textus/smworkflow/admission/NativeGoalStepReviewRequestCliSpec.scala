@@ -26,7 +26,7 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Actual OLD to NEW installed-image qualification in newly test-owned roots.
   * No image or real Session is modified. Reviewer/authority evidence is fixture-owned.
   * @since   Oct. 28, 2026
-  * @version Oct. 28, 2026
+  * @version Nov. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -135,7 +135,7 @@ final class NativeGoalStepReviewRequestCliSpec extends AnyWordSpec with Matchers
     V.GoalPhaseWorkResult(outcome, "Specification-owned " + work.kind + " " + outcome,
       if (outcome == "repair") Vector("Correct the selected documentation cleanup defect") else Vector.empty, acceptance,
       None, Option.when(work.kind != "ImplementStep" && work.issues.nonEmpty)(V.GoalPhaseIssueReport(dispositions, Vector.empty)),
-      None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None)
+      None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
   }
   private def _checks(scenario: F.Scenario): Vector[String] =
     Files.readString(scenario.root.resolve("sbt-executions.txt")).linesIterator.toVector

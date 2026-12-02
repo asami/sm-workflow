@@ -28,7 +28,7 @@ import D.given
   * review are SPECIFICATION-OWNED, never actual user/provider acceptance.
   * SQLite is read only; all progression uses the ordinary public lifecycle.
   * @since   Oct. 28, 2026
-  * @version Nov. 18, 2026
+  * @version Nov. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 private[admission] object ReleaseDependencyCliSpecification extends ThreeWorkflowManagedRepositoryFixture {
@@ -237,7 +237,7 @@ private[admission] object ReleaseDependencyCliSpecification extends ThreeWorkflo
       val findings = if (outcome == "repair") failures else Vector.empty
       val value = V.GoalPhaseWorkResult(outcome, "SPECIFICATION-OWNED semantic result", findings,
         Some(V.GoalPhaseAcceptanceReport(acceptance, Vector.empty)), None, issues, None, None, None, None,
-        repairFindingSources = None, dependencyValidation = None, diagnosticRepair = None)
+        repairFindingSources = None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
       NativeCallerExecutionFixture.json(value.toRecord())
     }
   }
@@ -1451,11 +1451,9 @@ final class NativeGoalReleaseDependencyValidationCliSpec extends AnyWordSpec wit
   }
 }
 
-/** Explicit source-owner qualification with a supplied disposable source template.
+/* Explicit source-owner qualification with a supplied disposable source template.
   * Source copying and local publication are not part of the bounded dependency suite.
-  * @since   Nov. 18, 2026
-  * @version Nov. 18, 2026
-  * @author  ASAMI, Tomoharu
+  * Since and version: Nov. 18, 2026. Author: ASAMI, Tomoharu.
   */
 @org.scalatest.DoNotDiscover
 @org.scalatest.tags.Slow
@@ -1476,10 +1474,8 @@ final class NativeGoalReleaseDependencyExplicitSpec extends AnyWordSpec with Mat
   }
 }
 
-/** Verify the actual compiled qualification registrations without running their bodies.
-  * @since   Nov. 18, 2026
-  * @version Nov. 18, 2026
-  * @author  ASAMI, Tomoharu
+/* Verify the actual compiled qualification registrations without running their bodies.
+  * Since and version: Nov. 18, 2026. Author: ASAMI, Tomoharu.
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])

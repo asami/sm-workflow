@@ -1,7 +1,8 @@
 /**
  * @since   Oct. 26, 2026
  *  version Oct. 27, 2026
- * @version Nov. 29, 2026
+ *  version Nov. 30, 2026
+ * @version Dec.  1, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -258,7 +259,7 @@ final class BoundedWorkExecutionAdmissionSpec extends AnyWordSpec with GivenWhen
 
     "admit complete public Task assignments and reject stage crossings before semantic issuance" in {
       Given("a direct code Task with explicitly distinct implementation, repair and independent review classifications")
-      val implementation = V.WorkflowSemanticWorkClassification("CODING", "SIMPLE", "ENGINEERING", "SMALL", None)
+      val implementation = V.WorkflowSemanticWorkClassification("CODING", "SIMPLE", "ENGINEERING", "SMALL", None, None)
       val repair = implementation.copy(complexity = "COMPLEX", nature = Some("hardest"))
       val review = implementation.copy(kind = "REVIEW", complexity = "STANDARD")
       val assignment = V.WorkflowTaskWorkClassification(implementation, repair, review)
@@ -302,8 +303,8 @@ final class BoundedWorkExecutionAdmissionSpec extends AnyWordSpec with GivenWhen
     "start a managed logical GoalTask and recollect its immutable pending work after host settings change" in {
       Given("an actual managed SQLite host and a passively prepared documentation Task with explicit stage intent")
       val root = Files.createTempDirectory(Files.createDirectories(Path.of("target/sm-workflow/work/bounded-logical").toAbsolutePath), "episode-").toRealPath()
-      val design = V.WorkflowSemanticWorkClassification("DESIGN", "COMPLEX", "ENGINEERING", "MEDIUM", None)
-      val review = V.WorkflowSemanticWorkClassification("REVIEW", "STANDARD", "ENGINEERING", "SMALL", None)
+      val design = V.WorkflowSemanticWorkClassification("DESIGN", "COMPLEX", "ENGINEERING", "MEDIUM", None, None)
+      val review = V.WorkflowSemanticWorkClassification("REVIEW", "STANDARD", "ENGINEERING", "SMALL", None, None)
       val classification = V.WorkflowTaskWorkClassification(design, design.copy(complexity = "STANDARD"), review)
       val input = V.GoalTaskInput("sm-workflow", "logical-task", "Retain the adopted documentation meaning",
         NonEmptyVector.of("docs/phase.md"), NonEmptyVector.of("test"), NonEmptyVector.of("behavior"),
@@ -351,12 +352,17 @@ final class BoundedWorkExecutionAdmissionSpec extends AnyWordSpec with GivenWhen
           .get[GoalPhaseOperatingProfiles.Capture]("operatingProfile").toOption.get
         publiccapture shouldBe normalized.operatingProfile.get
         issued.issuedWorkContext.get.executionRequirement.getRecord("disposition").get.getString("originContextIdentity") shouldBe Some("bounded-spec-caller")
-        When("the legacy caller is given this actual public logical Request and a valid specification-owned concrete mapping")
-        val refused = NativeWorkflowCallerExecution.prepareC(issued.issuedWorkContext.get, _take(mappingC()),
+        val dispatchDecision = capture.dispatchDecision.getOrElse(fail(captureclue + "; missing typed dispatch decision"))
+        capture.dispatchDecision shouldBe WorkflowAiDispatch.standardDecision(capture.dispatch.get)
+        dispatchDecision.transport shouldBe "codex"
+        dispatchDecision.role shouldBe "difficult"
+        profile.provider should not be dispatchDecision.transport
+        When("the caller is given this actual public Request and a deliberately mismatched concrete mapping")
+        val refused = NativeWorkflowCallerExecution.prepareC(issued.issuedWorkContext.get, _take(mappingC(classes :+ "DesignDeep")),
           origin.current.copy(contextIdentity = "bounded-spec-caller"))
-        Then("the retained logical-dispatch gate refuses before preparing any legacy harness session")
+        Then("the retained runtime decision rejects the mismatched caller session")
         refused.isSuccess shouldBe false
-        refused.toString should include("Retained logical dispatch requires the versioned goal-phase-dispatch caller adapter")
+        refused.toString should include("Caller execution session differs from the retained runtime dispatch decision")
       }
       val changed = logicalParameters ++ Map(GoalPhaseNativeExecution.logicalOrigin.name -> "later-caller",
         GoalPhaseDispatchPolicy.declaration.name -> Json.obj("revision" -> GoalPhaseDispatchPolicy.revision.asJson, "edges" -> Json.obj()).noSpaces)
@@ -368,6 +374,12 @@ final class BoundedWorkExecutionAdmissionSpec extends AnyWordSpec with GivenWhen
         Then("both pending Work and actual issued context remain exactly the stored assignment")
         recollected.work shouldBe issued.work
         recollected.issuedWorkContext shouldBe issued.issuedWorkContext
+        val retainedWorkJson = io.circe.parser.parse(_take(issued.work.get.toJsonStringC)).toOption.get
+        val retainedWork = GoalPhaseNativeMetadata.normalizePublicJson(retainedWorkJson).flatMap(_.as[S.Work].left.map(_.message))
+          .fold(reason => fail("Cannot recover retained work decision: " + reason), identity)
+        val decision = retainedWork.operatingProfile.flatMap(_.dispatchDecision)
+          .getOrElse(fail("Missing retained dispatch decision in " + retainedWorkJson.noSpaces))
+        decision.role shouldBe "difficult"
         val reference = V.WorkflowArtifactReference("logical-task-result", "1")
         val result = V.GoalTaskWorkResult("completed", "Specification-owned adopted documentation result", Vector.empty,
           NonEmptyVector.of(V.GoalTaskCondition("behavior", true, "Adopted condition retained")), Vector.empty, None, None)
@@ -379,13 +391,15 @@ final class BoundedWorkExecutionAdmissionSpec extends AnyWordSpec with GivenWhen
         When("actual Submit checks a crossed context and an execution outside the captured chain")
         val crossed = _submit_("difficult", issued.issuedWorkContext.get.copy(expectedRevision = "999"))
         val outside = _submit_("ordinary")
-        Then("both the crossed revision and the outside-chain execution refuse")
+        val nonselected = _submit_("hardest")
+        Then("the crossed revision, outside-chain and nonselected within-chain executions refuse")
         crossed.isSuccess shouldBe false
         outside.isSuccess shouldBe false
+        withClue("Nonselected role result: " + nonselected) { nonselected.isSuccess shouldBe false }
         When("the retained candidate submits with its original captured route")
-        val accepted = _submit_("hardest")
+        val accepted = _submit_(decision.role)
         Then("a retained candidate is admitted using the original capture despite changed live settings")
-        accepted.isSuccess shouldBe true
+        withClue("Selected role result: " + accepted) { accepted.isSuccess shouldBe true }
       }
     }
     "refuse first Advance without issuing work or changing native history when the admitted logical origin or policy was removed after Start" in {

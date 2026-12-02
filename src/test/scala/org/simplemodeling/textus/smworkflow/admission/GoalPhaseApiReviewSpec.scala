@@ -1,6 +1,7 @@
 /**
  * @since   Nov. 21, 2026
- * @version Nov. 27, 2026
+ *  version Nov. 30, 2026
+ * @version Dec.  1, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -8,13 +9,18 @@ import java.nio.charset.StandardCharsets.UTF_8
 import org.goldenport.Consequence
 import org.goldenport.cncf.context.ExecutionContext
 import org.goldenport.cncf.action.ActionCall
-import org.goldenport.cncf.component.{Component, ComponentId, ComponentInstanceId}
+import org.goldenport.cncf.component.{Component, ComponentId, ComponentInstanceId, ComponentCreate, ComponentDescriptor, ComponentOrigin}
+import org.goldenport.cncf.cli.RunMode
+import org.goldenport.cncf.path.AliasResolver
+import org.goldenport.cncf.subsystem.Subsystem
+import org.goldenport.cncf.testutil.RuntimeBindingAdmissionFixture
+import org.goldenport.configuration.{Configuration, ConfigurationTrace, ConfigurationValue, ResolvedConfiguration}
 import org.goldenport.cncf.processexecution.{GitBlobContent, GitPath}
 import org.goldenport.cncf.spi.{ResolvedSpiMember, SpiMemberMetadata}
 import org.goldenport.cncf.spi.ai.runner.{AiChatRequest, AiChatResponse, AiGenerateRequest, AiGenerateResponse, AiRecordRequest, AiRecordResponse, AiRunner, AiRunnerSocketSet}
 import org.goldenport.protocol.Property
 import org.goldenport.cncf.resource.{InMemoryUrlResourceProvider, ResourceAccessTestProfile, ResourceReference, ResourceUrlPolicy}
-import java.nio.file.Path
+import java.nio.file.{Files, Path}
 import org.goldenport.record.Record
 import org.scalatest.GivenWhenThen
 import org.scalatest.matchers.should.Matchers
@@ -23,8 +29,93 @@ import org.simplemodeling.textus.smworkflow.{SmWorkflowComponent, value as V}
 
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
-final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenWhenThen {
+final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenWhenThen with ThreeWorkflowManagedRepositoryFixture {
   "The supplied API review byte bound" should {
+    "refuse the public typed route when the component and its model mapping are unavailable for either compatibility flag" in {
+      val packet = """{"kind":"ReviewStep","purpose":"Independent review","candidate":{"tree":"tree-1"},"contract":{},"checksReceipt":"checks-1"}"""
+      val core = ActionCall.Core(null, ExecutionContext.create(), None, None)
+      for (bounded <- Vector(None, Some(false), Some(true))) {
+        val input = V.GoalPhaseApiReviewInput("session", "work", "attempt", "file:///tmp/review", bounded)
+        GoalPhaseApiReview.runTypedReviewC(core, input, "continuation", packet, 512 * 1024).isSuccess shouldBe false
+      }
+    }
+    "use the generic typed runner and preserve a completed or uncertain public review receipt" in {
+      val packet = """{"kind":"ReviewStep","purpose":"Independent review","candidate":{"tree":"tree-1"},"contract":{"acceptance":{}},"checksReceipt":"checks-1"}"""
+      var uncertain = false
+      var calls = 0
+      val runner = new AiRunner {
+        def generate(req: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] =
+          Consequence.operationInvalid("unexpected generate")
+        def chat(req: AiChatRequest)(using ExecutionContext): Consequence[AiChatResponse] =
+          Consequence.operationInvalid("unexpected chat")
+        def generateRecord(req: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] = {
+          calls += 1
+          req.metadata("ai.task.contract") shouldBe "textus-ai.generic-dispatch.v1"
+          val binding = io.circe.parser.parse(req.metadata("ai.task.generic")).toOption.get.hcursor
+          binding.get[String]("id").toOption shouldBe Some("attempt")
+          binding.get[String]("workIdentity").toOption shouldBe Some("continuation")
+          binding.get[String]("thinkingModel").toOption shouldBe Some("independent-technical-review")
+          val supplier = req.properties.find(_.name == "textus-ai.generic-dispatch.encoder").get.value
+            .asInstanceOf[java.util.function.Supplier[Consequence[String]]]
+          supplier.get().toOption shouldBe Some(packet)
+          val facts = Map("ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> "attempt",
+            "ai.task.thinking_model" -> "independent-technical-review", "ai.execution.provider" -> "openai", "ai.usage.reservation_basis" -> "verified-daily-reservation")
+          if (uncertain) Consequence.success(AiRecordResponse(Record.empty, Some("gpt-6-terra"), facts ++
+            Map("ai.task.disposition" -> "api-uncertain", "ai.task.reason" -> "provider-timeout")))
+          else Consequence.success(AiRecordResponse(Record.dataAuto("outcome" -> "accept", "summary" -> "review",
+            "findings" -> Vector.empty[String], "acceptance" -> Record.dataAuto("conditions" -> Vector.empty[String],
+              "advisories" -> Vector.empty[String])), Some("gpt-6-terra"), facts ++
+            Map("ai.task.disposition" -> "api-completed", "ai.usage.output_tokens" -> "7")))
+        }
+      }
+      val providerid = ComponentId("org.example.TypedReviewFixture")
+      val root = Files.createTempDirectory("typed-review-fixture-")
+      _with_runtime_(root, "Goal") { (_, _, execution, _) =>
+        val key = WorkflowAiThinkingPolicy._declaration
+        val subsystem = RuntimeBindingAdmissionFixture.admit(Subsystem(name = "typed-review-config", version = None,
+          configuration = ResolvedConfiguration(Configuration(Map.empty), ConfigurationTrace.empty),
+          aliasResolver = AliasResolver.empty, runMode = RunMode.Command))
+        val factory = new SmWorkflowConfiguredComponentFactory(Vector(key, ThreeWorkflowRuntimeParameters.aiRoutingPolicy), Vector.empty,
+          (_, _, _) => Consequence.success(Vector(SmWorkflowComponent.GoalPhaseStepReviewServiceService)))
+        val id = SmWorkflowComponent.componentId
+        val descriptor = ComponentDescriptor(name = Some(id.name), componentName = Some(id.name),
+          version = Some("0.1.0"), schemaVersion = Some(3), componentId = Some(id))
+        val missingSubsystem = RuntimeBindingAdmissionFixture.admit(Subsystem(name = "typed-review-missing", version = None,
+          configuration = ResolvedConfiguration(Configuration(Map(key.name -> ConfigurationValue.ObjectValue(Map(
+            "classification" -> ConfigurationValue.StringValue("lightweight-thinking"))))), ConfigurationTrace.empty),
+          aliasResolver = AliasResolver.empty, runMode = RunMode.Command))
+        val missingComponent = factory.primaryFactory.createPrimaryC(ComponentCreate(missingSubsystem, ComponentOrigin.Builtin, Vector(descriptor))).toOption.get
+        val missingSocket = new AiRunnerSocketSet {}
+        missingComponent.withPort(Component.Port.input(missingSocket).orElse(missingComponent.port))
+        missingSocket.installSpiMembers(Vector(ResolvedSpiMember[AiRunner](runner,
+          SpiMemberMetadata("ai-runner", "typed-review", ComponentInstanceId.default(providerid),
+            capabilities = Set("textus-ai.generic-dispatch.v1"), isDefault = true))))
+        val input = V.GoalPhaseApiReviewInput("session", "work", "attempt", "file:///tmp/review", Some(false))
+        GoalPhaseApiReview.runTypedReviewC(ActionCall.Core(null, execution, Some(missingComponent), None),
+          input, "continuation", packet, 512 * 1024).isSuccess shouldBe false
+        calls shouldBe 0
+        val component = factory.primaryFactory.createPrimaryC(ComponentCreate(subsystem, ComponentOrigin.Builtin, Vector(descriptor))).toOption.get
+        val socket = component.port.entries.collectFirst { case value: AiRunnerSocketSet => value }.getOrElse {
+          val created = new AiRunnerSocketSet {}
+          component.withPort(Component.Port.input(created).orElse(component.port))
+          created
+        }
+        socket.installSpiMembers(Vector(ResolvedSpiMember[AiRunner](runner,
+          SpiMemberMetadata("ai-runner", "typed-review", ComponentInstanceId.default(providerid),
+            capabilities = Set("textus-ai.generic-dispatch.v1"), isDefault = true))))
+        val core = ActionCall.Core(null, execution, Some(component), None)
+        val complete = GoalPhaseApiReview.runTypedReviewC(core, input, "continuation", packet, 512 * 1024).toOption.get
+        complete.status shouldBe "COMPLETED"
+        complete.model shouldBe Some("gpt-6-terra")
+        complete.metadata.flatMap(_.getString("ai.task.disposition")) shouldBe Some("api-completed")
+        uncertain = true
+        val pending = GoalPhaseApiReview.runTypedReviewC(core, input, "continuation", packet, 512 * 1024).toOption.get
+        pending.status shouldBe "UNCERTAIN"
+        pending.metadata.flatMap(_.getString("ai.task.disposition")) shouldBe Some("api-uncertain")
+        pending.metadata.flatMap(_.getString("ai.usage.reservation_basis")) shouldBe Some("verified-daily-reservation")
+        calls shouldBe 2
+      }
+    }
     "retain the API review operation in normal deferred declarations without publishing it to MCP" in {
       val name = "runGoalPhaseApiReview"
       val generated = SmWorkflowComponent.GoalPhaseServiceService.operations.operations.toVector.find(x => java.util.Objects.equals(x.name, name)).getOrElse(fail("Expected generated operation"))
@@ -264,6 +355,19 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
         .toOption.getOrElse(fail("Expected JSON"))
       json.hcursor.downField("providerHttp").focus shouldBe None
     }
+    "retain refusal causes without replaying an uncertain provider effect" in {
+      val quota = Consequence.serviceUnavailable("AI provider request failed: category=quota_exhausted status=429").conclusion
+      val unknown = Consequence.serviceUnavailable("opaque failure").conclusion
+      val policy = Consequence.operationIllegal("ai.cost-budget", "denied").conclusion
+      GoalPhaseApiReview.observedFailureCause(quota) shouldBe GoalPhaseRuntimeRepairControl.FailureCause.QuotaOrRefusal
+      GoalPhaseApiReview.observedFailureCause(policy) shouldBe GoalPhaseRuntimeRepairControl.FailureCause.QuotaOrRefusal
+      GoalPhaseApiReview.observedFailureCause(unknown) shouldBe GoalPhaseRuntimeRepairControl.FailureCause.Unknown
+      val uncertain = GoalPhaseApiReview.classifiedFailureEvidence(quota, uncertain = true).hcursor
+      uncertain.get[String]("failureCause").toOption shouldBe Some("QuotaOrRefusal")
+      uncertain.get[String]("remedy").toOption shouldBe Some("RetainRecovery")
+      GoalPhaseApiReview.classifiedFailureEvidence(policy, uncertain = false).hcursor.get[String]("remedy").toOption shouldBe
+        Some("RequestClarification")
+    }
     "recognize only typed budget policy refusals" in {
       for (reason <- Vector("ai.input-budget", "ai.cost-budget")) {
         val failure = Consequence.operationIllegal(reason, "budget refused")
@@ -399,6 +503,35 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
         val observed = nonstart.flatMap(GoalPhaseApiReview.boundedFailureEvidence).getOrElse(fail("Expected nonstart evidence"))
         observed.hcursor.downField("ai.usage.pre_dispatch_exhaustions").downArray.get[Boolean]("providerInvoked").toOption shouldBe Some(false)
       }
+
+      When("a retained strategic attempt requests the exact daily Astra route")
+      terminal = None
+      model = Some("gpt-6-astra")
+      metadata = Map("ai.task.contract" -> "textus-ai.bounded-task.v1", "ai.task.id" -> "strategy-attempt",
+        "ai.task.continuation" -> "strategy-continuation", "ai.task.input-reference" -> "work:strategy",
+        "ai.task.allowance-mode" -> "verified-daily", "ai.execution.provider" -> "openai", "ai.usage.reservation_basis" -> "verified-daily-reservation")
+      val strategy = GoalPhaseApiReview.BoundedRecordTask("strategic-design", "strategy-attempt", "strategy-continuation",
+        "work:strategy", "prompt", Record.dataAuto("type" -> "object"), Some("gpt-6-astra"))
+      GoalPhaseApiReview.boundedRecord(runner, strategy)(using execution)
+        .isInstanceOf[GoalPhaseApiReview.BoundedRecordResult.Completed] shouldBe true
+      captured.get.requirement.model shouldBe Some("gpt-6-astra")
+      GoalPhaseApiReview.boundedRecord(runner, strategy.copy(executionClass = Some("advanced-thinking")))(using execution)
+      captured.get.requirement.executionClass.map(_.id) shouldBe Some("advanced-thinking")
+      captured.get.metadata("ai.task.kind") shouldBe "strategic-design"
+      captured.get.metadata("ai.task.allowance-mode") shouldBe "verified-daily"
+      val ordinary = GoalPhaseApiReview.BoundedRecordTask("independent-review", "review-attempt", "review-continuation",
+        "work:review", "prompt", Record.dataAuto("type" -> "object"))
+      ordinary.binding.contains("ai.task.allowance-mode") shouldBe false
+      metadata = metadata.updated("ai.usage.reservation_basis", "verified-promotional-credit-reservation")
+      GoalPhaseApiReview.boundedRecord(runner, strategy)(using execution)
+        .isInstanceOf[GoalPhaseApiReview.BoundedRecordResult.Unbound] shouldBe true
+      metadata = metadata - "ai.usage.reservation_basis"
+      GoalPhaseApiReview.boundedRecord(runner, strategy)(using execution)
+        .isInstanceOf[GoalPhaseApiReview.BoundedRecordResult.Unbound] shouldBe true
+      model = Some("different-model")
+      metadata = metadata.updated("ai.usage.reservation_basis", "verified-daily-reservation")
+      GoalPhaseApiReview.boundedRecord(runner, strategy)(using execution)
+        .isInstanceOf[GoalPhaseApiReview.BoundedRecordResult.Unbound] shouldBe true
 
       When("the producer reports a final failure or an uncertain dispatch")
       metadata = Map("ai.execution.provider" -> "openai", "ai.execution.model" -> "observed-model",
@@ -839,7 +972,7 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
       _assemble_(Some("100644"), 75) shouldBe None
     }
 
-    "use exact declaration anchors for an unchanged Scala source when its full text will not fit" in {
+    "measure complete unchanged source without substituting lexical excerpts" in {
       Given("an issued change referring to declarations in a required candidate file")
       val changed = "src/Caller.scala"
       val unchanged = "src/StableContract.scala"
@@ -851,40 +984,34 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
       def _assemble_(candidate: String, limit: Int, before: String = "before") = {
         val diff = s"diff --git a/$changed b/$changed\nindex 0123456..abcdef0 100644\n--- a/$changed\n+++ b/$changed\n" +
           s"@@ -1 +1 @@\n-$before\n+$candidate\n"
-        GoalPhaseNativeReviewPackage.assembleC(Vector(changed), diff, limit, paths => {
+        GoalPhaseNativeReviewPackage.assembleMeasuredC(Vector(changed), diff, limit, paths => {
           paths.map(_.value) shouldBe Vector(changed, unchanged)
           Consequence.success(Vector(
             Some(("100644", "abcdef0123456789abcdef0123456789abcdef01", _blob_(candidate + "\n"))),
             Some(("100644", "0123456789abcdef0123456789abcdef01234567", _blob_(contract)))))
-        }, requiredPaths = Vector(unchanged)).toOption.flatten
+        }, requiredPaths = Vector(unchanged)).toOption.get
       }
 
-      When("the full declared source crosses the available byte budget")
-      val compact = _assemble_(reference, 1000).getOrElse(fail("Expected anchored excerpts to fit"))
-      Then("all matched declarations appear at actual candidate coordinates and the entry stays in order")
-      compact.map(_._1) shouldBe Vector(changed, unchanged)
-      val excerpt = compact.last._2
-      excerpt should startWith ("[Candidate lines 1-2]\npackage fixture\nimport context.Shared\n")
-      excerpt should include ("[Candidate lines 27-40]\n")
-      excerpt should include ("trait StableContract {\n  def exactCall: String\n")
-      excerpt should include ("[Candidate lines 60-72]\n")
-      excerpt should include ("  def separatedCall: Int\n")
-      excerpt should not include "trait StableContractSuffix"
-      _assemble_(reference, 4096) shouldBe Some(Vector(changed -> (reference + "\n"), unchanged -> contract))
-      _assemble_(reference, 150) shouldBe None
-      val withoutanchors = reference.replace("StableContract", "StableContractOther")
-        .replace("exactCall", "exactCaller").replace("separatedCall", "separatedCaller")
-      _assemble_(withoutanchors, 1000) shouldBe None
+      When("the complete required source crosses the available byte budget")
+      val narrow = _assemble_(reference, 1000)
+      val roomy = _assemble_(reference, 4096)
+      Then("the lower bound is reported and the entire source is retained when it fits")
+      narrow.files shouldBe None
+      narrow.minimumBytes.exists(_ > 1000L) shouldBe true
+      narrow.minimumBytes shouldBe roomy.minimumBytes
+      roomy.files shouldBe Some(Vector(changed -> (reference + "\n"), unchanged -> contract))
+      val exact = roomy.minimumBytes.get.toInt
+      _assemble_(reference, exact).files shouldBe roomy.files
+      _assemble_(reference, exact - 1).files shouldBe None
 
-      When("a replacement refers to one of the separated declarations only on the removed side")
+      When("one declaration is referenced only on the removed side")
       val previous = "def run(contract: StableContract) = contract.separatedCall"
       val current = "def run(contract: StableContract) = contract.exactCall"
-      val replaced = _assemble_(current, 1000, previous)
-      Then("the compact context still contains both declarations at their candidate coordinates")
-      replaced.map(_.last._2) shouldBe Some(excerpt)
+      Then("both declarations remain available in the complete required source")
+      _assemble_(current, 4096, previous).files shouldBe Some(Vector(changed -> (current + "\n"), unchanged -> contract))
     }
 
-    "include complete modified source if it fits and supplement the verified diff if it does not" in {
+    "include verified complete modified source only when it fits" in {
       Given("a complete issued text diff with a known candidate line inside a larger regular blob")
       val path = "src/Example.scala"
       val hash = "abcdef0123456789abcdef0123456789abcdef01"
@@ -900,22 +1027,15 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
         }).toOption.flatten
 
       When("the exact frozen material exceeds the remaining packet budget")
-      val whole = _assemble_(diff, 4096)
-      val excerpt = _assemble_(diff, 500).getOrElse(fail("Expected a bounded candidate range"))
-      Then("the excerpt points to the issued diff and includes only surrounding candidate lines")
-      whole shouldBe Some(Vector(path -> source))
-      excerpt.map(_._1) shouldBe Vector(path)
-      val text = excerpt.head._2
-      text should startWith ("[The issued diff contains the verified changed ranges. Supplementary candidate context follows.]\n")
-      text should include ("[Candidate lines 46-49]\n" + ("unchanged context\n" * 4))
-      text should include ("[Candidate lines 51-54]\n" + ("unchanged context\n" * 4))
-      text should not include "\nafter\n"
+      Then("the source is returned whole within budget and refused above budget")
+      _assemble_(diff, 4096) shouldBe Some(Vector(path -> source))
+      _assemble_(diff, 500) shouldBe None
       _assemble_(diff, 25) shouldBe None
-      _assemble_(diff.replace("+after", "+elsewhere"), 500) shouldBe None
-      _assemble_(diff.stripSuffix("+after\n"), 500) shouldBe None
-      _assemble_(diff, 500, mode = "120000") shouldBe None
-      _assemble_(diff, 500, objectid = "changed-object") shouldBe None
-      _assemble_(diff, 500, content = blob.copy(bytes = Vector.empty)) shouldBe None
+      _assemble_(diff.replace("+after", "+elsewhere"), 4096) shouldBe None
+      _assemble_(diff.stripSuffix("+after\n"), 4096) shouldBe None
+      _assemble_(diff, 4096, mode = "120000") shouldBe None
+      _assemble_(diff, 4096, objectid = "changed-object") shouldBe None
+      _assemble_(diff, 4096, content = blob.copy(bytes = Vector.empty)) shouldBe None
 
       Given("two validated nearby hunks with both a changed line and an unchanged line in the diff")
       val nearby = diff.take(diff.indexOf("@@")) + "@@ -49,2 +49,2 @@\n context-49\n-before\n+after\n" +
@@ -926,25 +1046,16 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
         case line => s"context-$line\n"
       }.mkString
       val nearbyblob = GitBlobContent(numbered.getBytes(UTF_8).toVector, Some(numbered))
-      When("the compact material gathers context around both hunks")
-      val nearbytext = _assemble_(nearby, 500, content = nearbyblob).flatMap(_.headOption).map(_._2)
-        .getOrElse(fail("Expected supplementary context for nearby hunks"))
-      Then("it merges the between-hunk context once and omits every line already present in the hunks")
-      nearbytext.linesIterator.filter(_.startsWith("context-")).toVector shouldBe
-        ((45 to 48) ++ (51 to 53) ++ (55 to 58)).map(line => s"context-$line").toVector
-      nearbytext should not include "\nafter\n"
-      nearbytext should not include "\nreplacement\n"
+      _assemble_(nearby, 4096, content = nearbyblob) shouldBe Some(Vector(path -> numbered))
+      _assemble_(nearby, 500, content = nearbyblob) shouldBe None
 
       Given("a modified source whose entire candidate text falls within a verified hunk")
       val covered = "complete candidate line " * 20
       val covereddiff = diff.take(diff.indexOf("@@")) + s"@@ -1 +1 @@\n-before\n+$covered\n"
       val coveredtext = covered + "\n"
       val coveredblob = GitBlobContent(coveredtext.getBytes(UTF_8).toVector, Some(coveredtext))
-      When("the full candidate text exceeds the budget but its hunk needs no supplementary source")
-      val marker = _assemble_(covereddiff, 200, content = coveredblob)
-      Then("the entry retains a distinct marker for the verified modified range")
-      marker shouldBe Some(Vector(path ->
-        "[The issued diff contains the verified changed ranges. No supplementary candidate lines.]"))
+      _assemble_(covereddiff, 4096, content = coveredblob) shouldBe Some(Vector(path -> coveredtext))
+      _assemble_(covereddiff, 200, content = coveredblob) shouldBe None
     }
 
     "represent a proven deletion without reading another source" in {

@@ -350,7 +350,9 @@ private[smworkflow] object GoalPhaseReleaseFocusedTests {
           case Resolution.Focused(selection, _) => target.executionOrder.contains(selection.order) && target.hostPlan == selection.capture
           case _ => false
         }) && target.priorReleaseFull.forall { prior =>
-          prior.sourceRevision > 0 && prior.resultRevision > prior.sourceRevision &&
+          prior != null && prior.candidate != null && prior.failedSuites != null &&
+            Vector(prior.candidate.head, prior.candidate.tree).forall(s => s != null && s.matches("(?:[0-9a-f]{40}|[0-9a-f]{64})")) &&
+            prior.sourceRevision > 0 && prior.resultRevision > prior.sourceRevision &&
             prior.resultRevision < target.frontierRevision && prior.candidate != target.candidate &&
             target.required.exists(c => c.identity == prior.check && c.kind == Kind.Test && !c.carLint) &&
             prior.failedSuites == prior.failedSuites.distinct.sorted &&

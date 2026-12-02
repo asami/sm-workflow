@@ -108,7 +108,7 @@ private[admission] abstract class GoalPhaseRepairInventoryCliFixture extends Any
   protected def _read(path: Path): Json = parse(Files.readString(path)).toOption.get
   protected def _result(outcome: String, proposal: Option[GoalPhasePlanRevision.Proposal] = None): V.GoalPhaseWorkResult =
     V.GoalPhaseWorkResult(outcome, "SPECIFICATION-OWNED exact Phase repair result", Vector.empty,
-      None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None)
+      None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
       .copy(planRevision = GoalPhasePlanRevision.publicProposal(proposal))
   protected def _issued_result(issued: V.GoalPhaseAdvanceResult, result: V.GoalPhaseWorkResult): V.GoalPhaseWorkResult = {
     val work = issued.work.get

@@ -8,22 +8,13 @@ import org.goldenport.cncf.processexecution.{GitBlobContent, GitObjectId, GitOpe
 
 /** Supply a complete issued patch with text observed from its frozen candidate tree.
   * @since   Nov. 29, 2026
-  * @version Nov. 29, 2026
+  * @version Nov. 30, 2026
   */
 private[admission] object GoalPhaseNativeReviewPackage {
   private val _regular_modes = Set("100644", "100755")
   private val _index = "index ([0-9a-f]{4,64})\\.\\.([0-9a-f]{4,64})(?: (100644|100755))?".r
   private val _hunk = "@@ -([0-9]+)(?:,([0-9]+))? \\+([0-9]+)(?:,([0-9]+))? @@(?: .*)?".r
   private val _no_line_end = "\\ No newline at end of file\n"
-  private val _context_lines = 6
-  private val _modified_context_lines = 4
-  private val _scala_name_part = "[\\p{L}\\p{M}\\p{Nd}_$]"
-  private val _scala_name = "[\\p{L}_$]" + _scala_name_part + "*"
-  private val _scala_reference = ("(?<!" + _scala_name_part + ")" + _scala_name + "(?!" + _scala_name_part + ")").r
-  private val _scala_declaration = ("^\\h*(?:(?:(?:private|protected)(?:\\[" + _scala_name +
-    "\\])?|abstract|case|final|implicit|inline|lazy|opaque|open|override|sealed|transparent|infix|erased)\\h+)*" +
-    "(?:class|trait|object|enum|def|val|var|type)\\h+(" + _scala_name + ")(?=$|[\\h\\[(:=\\r\\n])").r
-  private val _scala_header = "^\\h*(?:package|import)\\h+[\\w.]+\\h*\\r?\\n?$".r
 
   private enum Change {
     case Added, Modified, Deleted, ModeOnly
@@ -39,7 +30,6 @@ private[admission] object GoalPhaseNativeReviewPackage {
     def bytes: Int = Json.obj("name" -> Json.fromString(name),
       "content" -> Json.fromString(content)).noSpaces.getBytes(UTF_8).length
   }
-  private final case class Material(full: File, compact: Option[File])
   final case class MaterialObservation(files: Option[Vector[(String, String)]], minimumBytes: Option[Long])
 
   def deletedName(path: String): String = s"$path [deleted from candidate]"
@@ -59,7 +49,7 @@ private[admission] object GoalPhaseNativeReviewPackage {
 
   def measuredMaterialC(core: ActionCall.Core, tree: String, changedPaths: Vector[String],
     diff: String, limit: Int, requiredPaths: Vector[String]): Consequence[MaterialObservation] =
-    _assemble_c(changedPaths, diff, limit, paths => _read_c(core, tree, paths), requiredPaths)
+    assembleMeasuredC(changedPaths, diff, limit, paths => _read_c(core, tree, paths), requiredPaths)
 
   /** A source replacement can be compared only against its complete retained blob. */
   def completeFilesC(core: ActionCall.Core, tree: String, paths: Vector[String]): Consequence[Vector[(String, String)]] = for {
@@ -67,15 +57,15 @@ private[admission] object GoalPhaseNativeReviewPackage {
       prior.flatMap(found => GitPath.parseC(path).map(found :+ _)))
     observed <- _read_c(core, tree, selected)
   } yield paths.zip(observed).flatMap { (path, entry) =>
-    _whole_source(path, entry).map(value => value.full.name -> value.full.content)
+    _whole_source(path, entry).map(value => value.name -> value.content)
   }
 
   private[admission] def assembleC(changedPaths: Vector[String], diff: String, limit: Int,
     readC: Vector[GitPath] => Consequence[Vector[Option[(String, String, GitBlobContent)]]],
     requiredPaths: Vector[String] = Vector.empty): Consequence[Option[Vector[(String, String)]]] =
-    _assemble_c(changedPaths, diff, limit, readC, requiredPaths).map(_.files)
+    assembleMeasuredC(changedPaths, diff, limit, readC, requiredPaths).map(_.files)
 
-  private def _assemble_c(changedPaths: Vector[String], diff: String, limit: Int,
+  private[admission] def assembleMeasuredC(changedPaths: Vector[String], diff: String, limit: Int,
     readC: Vector[GitPath] => Consequence[Vector[Option[(String, String, GitBlobContent)]]],
     requiredPaths: Vector[String]): Consequence[MaterialObservation] = {
     val unavailable = MaterialObservation(None, None)
@@ -91,14 +81,11 @@ private[admission] object GoalPhaseNativeReviewPackage {
         if (rows.size != paths.size) unavailable
         else {
           val changed = patches.zip(rows).map((patch, row) => _source(patch, row))
-          lazy val references = patches.iterator.flatMap(_.hunks).flatMap(hunk => hunk.candidate.iterator ++ hunk.removed)
-            .flatMap(_scala_reference.findAllIn).toSet
+          // An owned source file is part of the issued review scope. A lexical
+          // name match cannot prove that an abbreviated declaration (or its
+          // dependencies) contains all material needed by the reviewer.
           val unchanged = extra.zip(rows.drop(patches.size)).map { (path, row) =>
-            _whole_source(path, row).map { material =>
-              val compact = Option.when(path.endsWith(".scala"))(_anchored_excerpt(material.full.content, references))
-                .flatten.map(text => File(path, text))
-              material.copy(compact = compact)
-            }
+            _whole_source(path, row)
           }
           _sequence(changed ++ unchanged).fold(unavailable)(_fit(_, limit))
         }
@@ -223,8 +210,8 @@ private[admission] object GoalPhaseNativeReviewPackage {
     }.nonEmpty
   }
 
-  private def _source(patch: Patch, entry: Option[(String, String, GitBlobContent)]): Option[Material] =
-    if (patch.change == Change.Deleted) Option.when(entry.isEmpty)(Material(File(deletedName(patch.path), ""), None))
+  private def _source(patch: Patch, entry: Option[(String, String, GitBlobContent)]): Option[File] =
+    if (patch.change == Change.Deleted) Option.when(entry.isEmpty)(File(deletedName(patch.path), ""))
     else for {
       (mode, objectid, blob) <- entry
       if _regular_modes(mode) && mode == patch.mode && patch.blob.forall(objectid.startsWith)
@@ -233,88 +220,23 @@ private[admission] object GoalPhaseNativeReviewPackage {
       if patch.hunks.forall(h => h.after.end <= lines.size && lines.slice(h.after.offset, h.after.end) == h.candidate)
       if patch.change != Change.Added || patch.hunks.head.after.count == lines.size
     } yield {
-      val compact = Option.when(patch.change == Change.Modified)(_modified_excerpt(lines, patch.hunks))
-        .flatten.map(text => File(patch.path, text))
       val content = if (patch.change == Change.Added) addedContent else text
-      Material(File(patch.path, content), compact)
+      File(patch.path, content)
     }
 
-  private def _whole_source(path: String, entry: Option[(String, String, GitBlobContent)]): Option[Material] = for {
+  private def _whole_source(path: String, entry: Option[(String, String, GitBlobContent)]): Option[File] = for {
     (mode, _, blob) <- entry
     if _regular_modes(mode)
     text <- _source_text(blob)
-  } yield Material(File(path, text), None)
+  } yield File(path, text)
 
   private def _source_text(blob: GitBlobContent): Option[String] =
     blob.text.filter(value => !value.contains('\u0000') && value.getBytes(UTF_8).toVector == blob.bytes)
 
-  private def _modified_excerpt(lines: Vector[String], hunks: Vector[Hunk]): Option[String] = {
-    val regions = hunks.zipWithIndex.flatMap { (hunk, index) =>
-      val changed = hunk.after
-      val context = _with_context(changed, lines.size, _modified_context_lines)
-      val previousend = hunks.lift(index - 1).fold(0)(_.after.end)
-      val nextstart = hunks.lift(index + 1).fold(lines.size)(_.after.offset)
-      val start = math.max(context.offset, previousend)
-      val end = math.min(context.end, nextstart)
-      Vector(Range(start, changed.offset - start), Range(changed.end, end - changed.end)).filter(_.count > 0)
-    }
-    if (regions.isEmpty) Some("[The issued diff contains the verified changed ranges. No supplementary candidate lines.]")
-    else _render_excerpt(lines, regions).map { excerpt =>
-      "[The issued diff contains the verified changed ranges. Supplementary candidate context follows.]\n" + excerpt
-    }
-  }
-
-  private def _anchored_excerpt(text: String, references: Set[String]): Option[String] = {
-    val lines = _lines(text)
-    val declarations = lines.zipWithIndex.flatMap { (line, index) =>
-      _scala_declaration.findFirstMatchIn(line).map(value => (index, value.group(1)))
-    }
-    val anchors = declarations.collect { case (index, name) if references(name) =>
-      _with_context(Range(index, 1), lines.size)
-    }
-    Option.when(anchors.nonEmpty) {
-      val headers = lines.indices.take(declarations.head._1).collect { case index
-          if _scala_header.pattern.matcher(lines(index)).matches() => Range(index, 1)
-      }
-      _render_excerpt(lines, headers.toVector ++ anchors)
-    }.flatten
-  }
-
-  private def _with_context(range: Range, size: Int, context: Int = _context_lines): Range = {
-    val start = math.max(0, range.offset - context)
-    val end = range.end + math.min(context, size - range.end)
-    Range(start, end - start)
-  }
-
-  private def _render_excerpt(lines: Vector[String], regions: Vector[Range]): Option[String] = {
-    val ranges = regions.sortBy(_.offset).foldLeft(Vector.empty[Range]) { (previous, range) =>
-      previous.lastOption.filter(_.end >= range.offset).fold(previous :+ range) { last =>
-        previous.updated(previous.size - 1, Range(last.offset, math.max(last.end, range.end) - last.offset))
-      }
-    }
-    Option.when(ranges.nonEmpty && ranges.forall(_.count > 0) && ranges.map(_.count.toLong).sum < lines.size) {
-      ranges.map { range =>
-        s"[Candidate lines ${range.offset + 1}-${range.end}]\n" + lines.slice(range.offset, range.end).mkString
-      }.mkString("\n")
-    }
-  }
-
-  private def _fit(files: Vector[Material], limit: Int): MaterialObservation = {
-    val sizes = files.map(_.full.bytes)
-    val total = sizes.map(_.toLong).sum + files.size + 1L
-    val alternatives = files.zip(sizes).zipWithIndex.flatMap { case ((file, size), index) =>
-      file.compact.map(compact => (index, compact, size - compact.bytes)).filter(_._3 > 0)
-    }.sortBy(value => -value._3)
-    val sizeswithselection = alternatives.scanLeft((total, Map.empty[Int, File])) { case ((size, selected), (index, compact, saving)) =>
-      (size - saving, selected.updated(index, compact))
-    }
-    val fits = sizeswithselection.find(_._1 <= limit).map { (_, selected) =>
-      files.zipWithIndex.map { (file, index) =>
-        val output = selected.getOrElse(index, file.full)
-        output.name -> output.content
-      }
-    }
-    MaterialObservation(fits, sizeswithselection.lastOption.map(_._1))
+  private def _fit(files: Vector[File], limit: Int): MaterialObservation = {
+    val size = files.map(_.bytes.toLong).sum + files.size + 1L
+    val complete = Option.when(size <= limit)(files.map(file => file.name -> file.content))
+    MaterialObservation(complete, Some(size))
   }
 
   private def _split_at(lines: Vector[String], prefix: String): (Vector[String], Vector[Vector[String]]) = {

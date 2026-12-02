@@ -187,7 +187,7 @@ final class DeterministicRepairSpec extends AnyWordSpec with Matchers with Given
         Files.writeString(root.resolve("repository/project/plugins.sbt"), "addSbtPlugin(\"ch.epfl.scala\" % \"sbt-scalafix\" % \"0.12.1\")\n")
       }
       _submit_(V.GoalPhaseWorkResult("completed", "Specification-owned formatting fixture", Vector.empty, None, None, None, None, None,
-        None, None, None, dependencyValidation = None, diagnosticRepair = None), implementation)
+        None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None), implementation)
       body(source, _advance_, _submit_, _history_)
     }
   }
@@ -314,7 +314,7 @@ while True:
           review.work.map(_.kind) shouldBe Some("ReviewStep")
           val conditions = Record.data("kind" -> "terminal-lf", "paths" -> Vector(_compiler_path))
           val verdict = V.GoalPhaseWorkResult("repair", "Remove only the extra terminal LF", Vector("Remove extra terminal LF in " + _compiler_path),
-            None, None, None, None, None, None, Some(conditions), None, dependencyValidation = None, diagnosticRepair = None)
+            None, None, None, None, None, None, Some(conditions), None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
           submit(verdict, review)
           When("normal Advance reconstructs the retained verdict and its original passed candidate")
           advance()
@@ -346,7 +346,7 @@ while True:
         val conditions = Record.data("kind" -> "terminal-lf", "paths" -> Vector(_compiler_path, ".scalafix.conf"))
         val verdict = V.GoalPhaseWorkResult("repair", "Remove only the two extra terminal LF sequences",
           Vector("Remove extra terminal LF in " + _compiler_path, "Remove extra terminal LF in .scalafix.conf"),
-          None, None, None, None, None, None, Some(conditions), None, dependencyValidation = None, diagnosticRepair = None)
+          None, None, None, None, None, None, Some(conditions), None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
         submit(verdict, review)
         When("ordinary Advance encounters the retained multi-file contract")
         val next = advance()
@@ -439,7 +439,7 @@ while True:
         Files.writeString(root.resolve("repository/project.yaml"),
           "validation:\n  metals:\n    enabled: true\n    serverIdentity: scala-metals-1-5-3\n    timeoutMillis: 1000\n")
         val result = V.GoalPhaseWorkResult("completed", "Fixture invalid import", Vector.empty,
-          None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None)
+          None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
         val reference = V.WorkflowArtifactReference("native-metals-implementation", "1")
         _invoke_[V.GoalPhaseWorkSubmissionResult]("submitGoalPhaseWorkResult", List(Property("sessionId", started.sessionId, None),
           Property("result", result.toRecord(), None), Property("resultReference", reference.toRecord(), None))).accepted shouldBe true
@@ -714,7 +714,7 @@ while True:
           Files.createDirectories(source.getParent)
           Files.writeString(source, original)
           val result = V.GoalPhaseWorkResult("completed", "Fixture failing Scala source", Vector.empty,
-            None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None)
+            None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
           val reference = V.WorkflowArtifactReference("bounded-compiler-fixture-implementation", "1")
           _invoke_[V.GoalPhaseWorkSubmissionResult]("submitGoalPhaseWorkResult", List(Property("sessionId", started.sessionId, None),
             Property("result", result.toRecord(), None), Property("resultReference", reference.toRecord(), None))).accepted shouldBe true
@@ -881,7 +881,7 @@ while True:
           |""".stripMargin)
         Files.writeString(repository.resolve("value.txt"), if (passes) "expected\n" else "incorrect\n")
         val result = V.GoalPhaseWorkResult("completed", "Fixture inputs for actual native validation", Vector.empty,
-          None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None)
+          None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
         val reference = V.WorkflowArtifactReference("circe-fixture-implementation", "1")
         scenario.call("command", implementation.submitOperation.getOrElse(fail("expected submit operation")), Vector("--sessionId", implementation.submitSessionId.getOrElse(fail("expected submit session")),
           "--result", NativeCallerExecutionFixture.json(result.toRecord()).noSpaces,
@@ -1265,7 +1265,7 @@ while True:
         Files.writeString(Path.of(scenario.host.target.root).resolve("project.yaml"),
           "validation:\n  metals:\n    enabled: true\n    serverIdentity: scala-metals-1-5-3\n    timeoutMillis: 1000\n")
         val result = V.GoalPhaseWorkResult("completed", "Fixture invalid import", Vector.empty,
-          None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None)
+          None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
         val reference = V.WorkflowArtifactReference("packaged-metals-implementation", "1")
         val operation = issued.submitOperation.getOrElse(fail("Issued work has no submission operation"))
         val session = issued.submitSessionId.getOrElse(fail("Issued work has no submission session"))
@@ -1330,7 +1330,7 @@ while True:
       state.work.map(_.kind) match {
         case Some(kind) if Set("ReviewStep", "ReviewPhase")(kind) =>
           val result = V.GoalPhaseWorkResult("accept", "Independent fixture accepts the actual candidate", Vector.empty,
-            None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None)
+            None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
           val reference = V.WorkflowArtifactReference("scalafix-terminal-" + kind + "-" + iteration, "1")
           val execution = V.WorkflowExecutionEvidence(Vector(reference), Some("scalafix-independent-reviewer"), None, None)
           val actual = output.business[V.GoalPhaseAdvanceResult]
@@ -1383,7 +1383,7 @@ while True:
         Files.createDirectories(source.getParent)
         Files.writeString(source, (if (changed) "final " else "") + "object RepairExample {}\n")
         val result = V.GoalPhaseWorkResult("completed", "Fixture selected source", Vector.empty,
-          None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None)
+          None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
         val reference = V.WorkflowArtifactReference("scalafix-metrics-implementation", "1")
         val submitted = scenario.call("command", issued.submitOperation.get, Vector("--sessionId", issued.submitSessionId.get,
           "--result", NativeCallerExecutionFixture.json(result.toRecord()).noSpaces,
@@ -1457,7 +1457,7 @@ while True:
           |""".stripMargin else header + (if (cleanup) "final " else "") + "object RepairExample {\n  val value=1\n}\n"
         Files.writeString(source, original)
         val result = V.GoalPhaseWorkResult("completed", "Fixture compile-clean candidate", Vector.empty,
-          None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None)
+          None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
         val reference = V.WorkflowArtifactReference("packaged-formatter-implementation", "1")
         val operation = issued.submitOperation.getOrElse(fail("Issued work has no submission operation"))
         val session = issued.submitSessionId.getOrElse(fail("Issued work has no submission session"))
@@ -1516,7 +1516,7 @@ while True:
       Files.createDirectories(source.getParent)
       Files.writeString(source, "object RepairExample {\n  def run { println(\"ok\") }\n}\n")
       val result = V.GoalPhaseWorkResult("completed", "Fixture procedure syntax", Vector.empty,
-        None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None)
+        None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
       val reference = V.WorkflowArtifactReference("packaged-procedure-implementation", "1")
       val operation = issued.submitOperation.getOrElse(fail("Issued work has no submission operation"))
       val session = issued.submitSessionId.getOrElse(fail("Issued work has no submission session"))
@@ -1554,7 +1554,7 @@ while True:
       val original = "object RepairExample {\n  def run { val value=1; println(value) }\n}\n"
       Files.writeString(source, original)
       val result = V.GoalPhaseWorkResult("completed", "Fixture diagnostic and formatter revalidation", Vector.empty,
-        None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None)
+        None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
       val reference = V.WorkflowArtifactReference("packaged-combined-rollback-implementation", "1")
       val submitted = scenario.call("command", work.submitOperation.getOrElse(fail("Missing submit operation")), Vector("--sessionId", work.submitSessionId.getOrElse(fail("Missing submit session")),
         "--result", NativeCallerExecutionFixture.json(result.toRecord()).noSpaces,
@@ -1595,7 +1595,7 @@ while True:
         "object RepairExample { val value=Try(1).map(Success(_)) }\n"
       Files.writeString(source, original)
       val result = V.GoalPhaseWorkResult("completed", "Fixture combined semantic candidate", Vector.empty,
-        None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None)
+        None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
       val reference = V.WorkflowArtifactReference("packaged-combined-semantic-implementation", "1")
       When("the actual packaged workflow handles the diagnostic and final candidate")
       val submitted = scenario.call("command", issued.submitOperation.getOrElse(fail("Missing submit operation")), Vector("--sessionId", issued.submitSessionId.getOrElse(fail("Missing submit session")),

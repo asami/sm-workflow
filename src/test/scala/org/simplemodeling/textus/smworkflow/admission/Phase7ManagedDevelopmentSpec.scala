@@ -31,7 +31,7 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Minimal real producer -> private repository -> immutable selection -> consumer
   * compilation. Fixture setup creates inputs; SBT effects use CNCF's native UoW.
   * @since   Nov. 12, 2026
-  * @version Nov. 27, 2026
+  * @version Nov. 30, 2026
   * @author ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -1781,6 +1781,10 @@ allowedKinds = ["text"]
       val file = root.resolve("b/repository").resolve(_provider_path)
       val calls = scala.collection.mutable.ArrayBuffer.empty[AiRecordRequest]
       val sends = scala.collection.mutable.ArrayBuffer.empty[String]
+      val kinds = scala.collection.mutable.ArrayBuffer.empty[String]
+      val prompts = scala.collection.mutable.ArrayBuffer.empty[String]
+      val ids = scala.collection.mutable.ArrayBuffer.empty[String]
+      val workIds = scala.collection.mutable.ArrayBuffer.empty[String]
       val provider = ComponentId("org.example.IncludedManagedAi")
       val suppliedconditions = Vector(Record.dataAuto("identity" -> "behavior", "satisfied" -> true,
         "detail" -> "The existing candidate and its focused checks establish behavior."))
@@ -1794,11 +1798,22 @@ allowedKinds = ["text"]
             Consequence.operationInvalid("The included fixture supports structured records only")
           def generateRecord(req: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] = {
             calls += req
-            val kind = req.metadata("ai.task.kind")
+            val wire = io.circe.parser.parse(req.metadata("ai.task.generic")).toOption.get.hcursor
+            val id = wire.get[String]("id").toOption.get
+            val workId = wire.get[String]("workIdentity").toOption.get
+            val supplier = req.properties.find(_.name == "textus-ai.generic-dispatch.encoder").get.value
+              .asInstanceOf[java.util.function.Supplier[Consequence[String]]]
+            val prompt = supplier.get().toOption.get
+            val packet = io.circe.parser.parse(prompt).toOption.get.hcursor
+            val kind = if (packet.downField("scope").get[String]("kind").toOption.contains("Repair")) "program-repair" else "independent-review"
+            kinds += kind
+            prompts += prompt
+            ids += id
+            workIds += workId
+            val generic = Map("ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> id)
             if (scenario == Scenario.Exhausted) {
-              val failure = Consequence.operationIllegal("ai.task.declined", "Fixture verified daily allowance is exhausted").conclusion
-              Consequence.Failure(failure.copy(observation = failure.observation.copy(properties =
-                Map("ai.usage.allowance_refusal" -> "known-exhausted"))))
+              Consequence.success(AiRecordResponse(Record.empty, None, generic ++ Map(
+                "ai.task.disposition" -> "api-declined", "ai.task.reason" -> "known-exhausted")))
             } else {
               sends += kind
               if (scenario == Scenario.Uncertain) Consequence.operationInvalid("Fixture has no confirmed response after a possible send")
@@ -1815,11 +1830,11 @@ allowedKinds = ["text"]
                 val allowance = if (review) Map("ai.usage.input_tokens" -> "17", "ai.usage.output_tokens" -> "9")
                   else Map("ai.usage.settlement_status" -> "pending")
                 val responseid = if (review) "resp_managed_fixture_" + sends.size else "chatcmpl-ManagedFixtureRepair02"
-                val receipt = req.metadata ++ Map("ai.execution.provider" -> "openai", "ai.execution.model" -> "gpt-5.6-terra",
+                val receipt = generic ++ Map("ai.task.disposition" -> "api-completed", "ai.execution.provider" -> "openai", "ai.execution.model" -> "gpt-6-astra",
                   "ai.usage.allowance_admission" -> "verified-included",
                   "ai.usage.reservation_basis" -> "verified-daily-reservation",
                   "openai.response_id" -> responseid) ++ allowance
-                Consequence.success(AiRecordResponse(record, Some("gpt-5.6-terra"), receipt))
+                Consequence.success(AiRecordResponse(record, Some("gpt-6-astra"), receipt))
               }
             }
           }
@@ -1831,7 +1846,7 @@ allowedKinds = ["text"]
         }
         socket.installSpiMembers(Vector(ResolvedSpiMember[AiRunner](runner,
           SpiMemberMetadata("ai-runner", provider.name, ComponentInstanceId.default(provider),
-            capabilities = Set("textus-ai.bounded-included-task.v1"), isDefault = true))))
+            capabilities = Set("textus-ai.generic-dispatch.v1"), isDefault = true))))
       }
       def _record_() = {
         var retained = Option.empty[InstanceRecord]
@@ -1868,10 +1883,9 @@ allowedKinds = ["text"]
       _check_results_(initial)
       initial.candidate.map(_.paths) shouldBe Some(Vector(_provider_path))
       if (scenario != Scenario.MissingBinding && scenario != Scenario.UnresolvedReference) {
-        calls.map(_.metadata("ai.task.kind")).toVector shouldBe Vector("independent-review")
-        calls.head.metadata("ai.task.contract") shouldBe "textus-ai.bounded-included-task.v1"
-        calls.head.requirement.provider shouldBe Some("openai")
-        calls.head.prompt should include ("def compatibility(value: Int, flag: Boolean")
+        kinds.toVector shouldBe Vector("independent-review")
+        calls.head.metadata("ai.task.contract") shouldBe "textus-ai.generic-dispatch.v1"
+        prompts.head should include ("def compatibility(value: Int, flag: Boolean")
       }
 
       scenario match {
@@ -1892,8 +1906,8 @@ allowedKinds = ["text"]
           repair.stage shouldBe "Inspect"
           repair.commit shouldBe None
           repair.ordinaryCount shouldBe initial.ordinaryCount + 1
-          calls.map(_.metadata("ai.task.kind")).toVector shouldBe Vector("independent-review", "program-repair")
-          calls.last.prompt should include (_compatibility_finding)
+          kinds.toVector shouldBe Vector("independent-review", "program-repair")
+          prompts.last should include (_compatibility_finding)
           Files.readString(file) shouldBe _provider_repaired
 
           When("ordinary Advance revalidates the changed candidate and performs the fresh independent judgment")
@@ -1908,12 +1922,12 @@ allowedKinds = ["text"]
           reviewed.priorReview.map(_.outcome) shouldBe Some("accept")
           reviewed.reviewReference should not be initial.reviewReference
           sends.toVector shouldBe Vector("independent-review", "program-repair", "independent-review")
-          calls.map(_.metadata("ai.task.id")).distinct.size shouldBe 3
-          calls.map(_.metadata("ai.task.continuation")).distinct.size shouldBe 3
+          ids.distinct.size shouldBe 3
+          workIds.distinct.size shouldBe 3
         case Scenario.Exhausted | Scenario.MissingBinding | Scenario.UnresolvedReference =>
           val reason = scenario match {
             case Scenario.Exhausted => "allowance-exhausted"
-            case Scenario.MissingBinding => "bounded-runner-unavailable"
+            case Scenario.MissingBinding => "typed-dispatch-runner-unavailable"
             case _ => "reference-context-unavailable"
           }
           first.kind shouldBe "Request"
@@ -1990,7 +2004,7 @@ allowedKinds = ["text"]
           purpose = ContextReference("current-approved-purpose", "2"), exactPaths = Some(approvedpaths))))
       val semantic = V.GoalPhaseWorkResult("decision-needed", "SPECIFICATION-OWNED approval for the current provider inventory",
         Vector.empty, None, None, None, None, None, Some(GoalPhaseNativeMetadata.record(fresh.asJson)), None, None,
-        dependencyValidation = None, diagnosticRepair = None)
+        dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
       val semanticreference = V.WorkflowArtifactReference("successor-route-proposal", "1")
       val executedevidence = V.WorkflowExecutionEvidence(Vector(semanticreference), Some("specification-route-implementer"),
         None, Some(V.WorkflowExecutionObservation("INLINE", BoundedWorkExecutionAdmissionFixture.origin.current.contextIdentity,
@@ -2302,7 +2316,7 @@ allowedKinds = ["text"]
         val parentreference = V.WorkflowArtifactReference("SPECIFICATION-OWNED-inventory-parent-stop", "1")
         val parentresult = V.GoalPhaseWorkResult("decision-needed", "SPECIFICATION-OWNED parent must reassess its provider work",
           Vector("The original provider decision is no longer current"), None, None, None, None, None, None, None, None,
-          dependencyValidation = None, diagnosticRepair = None)
+          dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
         val parentexecution = workerevidence.copy(references = Vector(parentreference), workerIdentity = Some("specification-inventory-parent-implementer"))
         read_value[V.GoalPhaseWorkSubmissionResult](take(invoke("GoalPhaseService", "submitGoalPhaseWorkResult", List(
           Property("sessionId", parentsession, None), Property("issuedWorkContext", parentcontext, None),
@@ -2603,7 +2617,7 @@ allowedKinds = ["text"]
             reference: V.WorkflowArtifactReference): Unit = {
             val semantic = V.GoalPhaseWorkResult("decision-needed", "SPECIFICATION-OWNED managed dependency proposal",
               Vector.empty, None, None, None, None, None, Some(GoalPhaseNativeMetadata.record(requested.asJson)), None, None,
-              dependencyValidation = None, diagnosticRepair = None)
+              dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
             read_value[V.GoalPhaseWorkSubmissionResult](take(invoke("GoalPhaseService", "submitGoalPhaseWorkResult", List(
               Property("sessionId", a.sessionId, None), Property("result", semantic, None),
               Property("issuedWorkContext", work.issuedWorkContext.get, None), Property("resultReference", reference, None),
@@ -2992,7 +3006,7 @@ allowedKinds = ["text"]
               "SPECIFICATION-OWNED direction to enable necessary external repair for this unchanged Phase purpose", revised)
             val result = V.GoalPhaseWorkResult("decision-needed", "SPECIFICATION-OWNED Phase permission direction",
               Vector.empty, None, None, None, GoalPhasePlanRevision.publicProposal(Some(proposed)), None, None, None, None,
-              dependencyValidation = None, diagnosticRepair = None)
+              dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
             val reference = V.WorkflowArtifactReference("phase-policy-enable-proposal", "1")
             read_value[V.GoalPhaseWorkSubmissionResult](take(invoke("GoalPhaseService", "submitGoalPhaseWorkResult", List(
               Property("sessionId", a.sessionId, None), Property("result", result, None), Property("issuedWorkContext", original.issuedWorkContext.get, None),
@@ -3040,7 +3054,7 @@ allowedKinds = ["text"]
               Vector("edit-source", "validate", "independent-review"), Vector.empty)))
           val result = V.GoalPhaseWorkResult("decision-needed", "SPECIFICATION-OWNED necessary external dependency proposal",
             Vector.empty, None, None, None, None, None, Some(GoalPhaseNativeMetadata.record(proposal.asJson)), None, None,
-            dependencyValidation = None, diagnosticRepair = None)
+            dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
           val reference = V.WorkflowArtifactReference("policy-semantic", "1")
           read_value[V.GoalPhaseWorkSubmissionResult](take(invoke("GoalPhaseService", "submitGoalPhaseWorkResult", List(
             Property("sessionId", a.sessionId, None), Property("result", result, None),
@@ -3454,7 +3468,7 @@ allowedKinds = ["text"]
               // This is the genuine fixture's original A semantic result. No A acceptance,
               // validation receipt or new Start is synthesized from B's delivery.
               val aResult = V.GoalPhaseWorkResult("completed", "SPECIFICATION-OWNED original consumer documentation authored after real selected compilation",
-                Vector.empty, None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None)
+                Vector.empty, None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
               val completed = read_value[V.GoalPhaseWorkSubmissionResult](take(invoke("GoalPhaseService", resumed.submitOperation.get,
                 List(Property("sessionId", resumed.submitSessionId.get, None), Property("result", aResult, None),
                   Property("issuedWorkContext", resumed.issuedWorkContext.get, None), Property("resultReference", V.WorkflowArtifactReference("connected-a-semantic", "1"), None),
@@ -3508,7 +3522,7 @@ allowedKinds = ["text"]
               ContextReference(context.continuationId, context.expectedRevision)))
             val semantic = V.GoalPhaseWorkResult("decision-needed", "SPECIFICATION-OWNED new managed delivery proposal",
               Vector.empty, None, None, None, None, None, Some(GoalPhaseNativeMetadata.record(refreshed.asJson)), None, None,
-              dependencyValidation = None, diagnosticRepair = None)
+              dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
             val resultreference = V.WorkflowArtifactReference("new-route-proposal", "1")
             read_value[V.GoalPhaseWorkSubmissionResult](_goal_("submitGoalPhaseWorkResult", List(
               Property("sessionId", session, None), Property("result", semantic, None),

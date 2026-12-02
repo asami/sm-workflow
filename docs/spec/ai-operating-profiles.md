@@ -630,3 +630,46 @@ Cross-cohort attribution exclusions or absent referenced usage downgrade affecte
 totals to partial/unavailable while retaining confirmed non-overlapping totals.
 No new benchmark, acquisition service, evidence-authentication shortcut or effect
 permission is introduced.
+
+### Work opportunities in native command results
+
+GoalPhase Advance and Submit expose `invocationMetrics` for the assignment and
+validation attempts attributable to that call. Only a result paired with its
+native intent and actual retained check receipt gives an attempt outcome. The
+returned validation view may also contain receipts from earlier calls. Their
+presence never counts as another execution. Submission reports the admitted
+assignment disposition independently of validation and Phase closure.
+
+Phase completion exposes `completion.metrics.workOpportunities` with separate
+purpose totals and project/route rows. The CLI renders these rows alongside
+retained validation and AI activity. Missing sources and unknown route or
+execution outcomes stay unknown.
+
+An observed DelegateTask receipt or adoption can expose
+`controlSummary.metricsCheckpoint`. Pass that exact reference in the original
+GoalPhase WorkOrder's `WorkflowExecutionEvidence.references` when submitting
+its result. This is a locator. The runtime verifies the actual requester
+history, WorkOrder and selected dependency edge before attributing metrics.
+The requester owns receipt and adoption. Only the attributable formal Return
+supports destination counts, and only expressly retained checks, review,
+commit, publication or semantic work add to those counts. A message that the
+assigned chat finished establishes receipt alone. Multiple references to the
+same effect do not add counts. Missing or unresolvable records leave coverage
+partial.
+
+### Goal Phase optimization intent
+
+The optional trusted Start configuration `sm-workflow.goal-phase.optimization-profile`
+accepts `baseline`, `standard`, or `aggressive`. It is separate from executor
+profiles, model and reasoning settings. Omission is unspecified, including for
+historical Starts; it is not an implicit baseline choice. A new Start retains the
+versioned choice and issued child work carries that retained value even if host
+configuration subsequently changes. A different choice requires a new Start.
+
+Version 1 records eligibility only: baseline has no optional mechanisms; standard
+is eligible for qualified reuse and bounded optimization; aggressive also admits
+proactive preparation as a policy candidate. No profile-specific optional mechanism
+is currently qualified as effective by this record. In particular, Phase 25.5
+optional template and cache behavior is not available merely because a profile is
+selected. The profile changes no required check, capability, Admission, retry,
+authorization, spending constraint, or model choice.

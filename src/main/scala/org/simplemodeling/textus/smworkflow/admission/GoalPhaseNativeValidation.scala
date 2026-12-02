@@ -9,8 +9,9 @@ import GoalPhaseDependencyValidation.given
 import org.goldenport.{Consequence, ConsequenceT}
 import org.goldenport.cncf.action.ActionCall
 import org.goldenport.cncf.unitofwork.UnitOfWorkOp
-import org.goldenport.cncf.processexecution.{SbtExecutionAttempt, SbtOperation, SbtTarget,
-  SbtTestScope, ValidationCheckExecutionAttempt, ValidationCheckId, ValidationCheckOperation, ValidationCheckPurpose, ValidationCheckTarget}
+import org.goldenport.cncf.processexecution.{ProcessExecutionTermination, SbtExecutionAttempt,
+  SbtOperation, SbtTarget, SbtTestScope,
+  ValidationCheckExecutionAttempt, ValidationCheckId, ValidationCheckOperation, ValidationCheckPurpose, ValidationCheckTarget}
 import org.goldenport.cncf.workspace.WorkspaceId
 import org.goldenport.cncf.workflow.*
 import org.goldenport.cncf.workflow.WorkflowInstancePersistence.*
@@ -124,8 +125,10 @@ private[smworkflow] object GoalPhaseNativeValidation {
         if (cursor.downField(key).focus.isEmpty) prior.mapObject(_.add(key, Json.arr())) else prior
       }
       _decoder.decodeJson(normalized).flatMap(value => if (!Vector("dependency", "dependencySource", "sourceConsumption", "qualification",
-          "admissionReuse", "fixCheckResumption").exists(name =>
-          cursor.downField(name).focus.exists(_.isNull)) && _valid_payload(value) && validLintRepairs(value)) Right(value)
+          "admissionReuse", "fixCheckResumption").exists(name => cursor.downField(name).focus.exists(_.isNull)) &&
+          value.admissionReuse.forall(proof => cursor.downField("admissionReuse").focus.contains(proof.asJson)) &&
+          value.fixCheckResumption.forall(proof => cursor.downField("fixCheckResumption").focus.contains(proof.asJson)) &&
+          _valid_payload(value) && validLintRepairs(value)) Right(value)
         else Left(DecodingFailure("Invalid native validation payload", cursor.history)))
     }
 
@@ -210,6 +213,39 @@ private[smworkflow] object GoalPhaseNativeValidation {
       receipts = original.receipts.updated(index, last.copy(sbt = Some(corrected))), outcome = None)
     if _valid_payload(effective) && successful(effective.receipts, effective.selected)
   } yield effective
+
+  /** Compare the immutable inputs of an already recorded check correction.
+    * The original report classification is history. The admitted successor
+    * supplies the effective classification without running the report reader again.
+    */
+  private[admission] def retainedAdmissionCorrectionMatches(original: Payload, corrected: Payload,
+    successor: InstanceRevision): Boolean = {
+    val index = original.receipts.size - 1
+    val prefix = original.receipts.take(index)
+    val last = original.receipts.lift(index)
+    val replacement = corrected.receipts.lift(index)
+    val check = original.selected.lift(index)
+    original.outcome.contains("failed") && corrected.outcome.isEmpty &&
+      original.sourceRevision.toLongOption.exists(revision => revision > 0 && revision < successor.value) &&
+      original.uncertainties.isEmpty && original.newAttempts.isEmpty && original.stopped.isEmpty &&
+      original.admissionFailures.isEmpty && original.dependency.isEmpty && original.dependencySource.isEmpty &&
+      original.qualification.isEmpty && original.sourceConsumption.isEmpty &&
+      check.exists(_.effectiveTestScope == SbtTestScope.Admission) &&
+      original.selected.take(index).exists(_.kind == WorkflowSbtValidation.Kind.Compile) &&
+      corrected == original.copy(sourceRevision = successor.value.toString, receipts = corrected.receipts, outcome = None) &&
+      corrected.receipts.size == original.receipts.size && corrected.receipts.take(index) == prefix &&
+      successful(corrected.receipts, corrected.selected) &&
+      last.zip(replacement).exists { (before, after) =>
+        before.group.isEmpty && before.externalCapture.isEmpty && before.processObservation.exists { process =>
+          process.termination == ProcessExecutionTermination.Exited(0) && !process.stdout.truncated && !process.stderr.truncated
+        } && before.copy(sbt = after.sbt) == after && before.sbt.zip(after.sbt).exists { (saved, effective) =>
+          saved.outcome == WorkflowSbtValidation.Outcome.Unverified &&
+          saved.admissionCases.forall(effective.admissionCases.contains) &&
+          effective == saved.copy(outcome = effective.outcome, reason = None, admissionCases = effective.admissionCases) &&
+          Set(WorkflowSbtValidation.Outcome.Succeeded, WorkflowSbtValidation.Outcome.AdmissionEmpty)(effective.outcome)
+        }
+      }
+  }
 
   private def _positive_revision(value: String): Option[Long] =
     Option(value).flatMap(_.toLongOption).filter(v => v > 0 && v.toString == value)
@@ -691,7 +727,7 @@ private[smworkflow] object GoalPhaseNativeValidation {
     seed <- _load_c(adapter, session, core, reassessment, admissionReassessmentKey).flatMap(
       _.filter(_.record == reassessment).map(Consequence.success)
         .getOrElse(F.invalid("Step Admission candidate association has no actual reassessment receipt")))
-    _ <- if (reassessedAdmissionPrefix(failed.payload, reassessment.revision.value.toString).contains(seed.payload))
+    _ <- if (retainedAdmissionCorrectionMatches(failed.payload, seed.payload, reassessment.revision))
       Consequence.unit else F.invalid("Step Admission candidate association changes its retained validation prefix")
   } yield revision -> seed
 
@@ -820,8 +856,10 @@ private[smworkflow] object GoalPhaseNativeValidation {
     _ <- documentpolicy.fold(Consequence.unit)(_.validateC(controller.plan, d.candidatePaths))
     _ <- GoalPhaseNativeFindingRecording.validatePathsC(recordingpaths, controller.plan, d.candidatePaths)
     step = if (whole) None else Some(controller.plan.steps(controller.cursor).identity)
+    frontier = from.getOrElse(candidate.record)
     qualification <- GoalPhaseQualification.forValidationC(session, d, core, candidate, controller,
-      from.getOrElse(candidate.record), historyOnly = historyonly || purpose == StorePurpose.ReadRetained)
+      frontier, historyOnly = historyonly || purpose == StorePurpose.ReadRetained ||
+        frontier.revision.value < session.current.revision.value)
     primary <- qualification match {
       case Some(q) => Consequence.success(GoalPhaseQualification.orderedChecks(q.target))
       case None => selectedChecksC(d, controller.plan, step, controller.phaseFixCheckDeferral.nonEmpty,
@@ -846,7 +884,6 @@ private[smworkflow] object GoalPhaseNativeValidation {
     scope = step.getOrElse("phase:" + controller.plan.phase)
     owned = if (whole) controller.plan.phaseOwnedPaths else controller.plan.steps(controller.cursor).ownedPaths
     _ <- L.bindingsC(selected, scope, owned, d.candidatePaths)
-    frontier = from.getOrElse(candidate.record)
     _ <- frontier.validateC
     _ <- candidate.record.validateC
     instances <- session.storage.bindInstancesC()(using core.executionContext)
@@ -1968,7 +2005,8 @@ private[smworkflow] object GoalPhaseNativeValidation {
       payload.qualification == initial.qualification && payload.admissionReuse == initial.admissionReuse &&
       payload.fixCheckResumption == initial.fixCheckResumption &&
       payload.dependency == initial.dependency && payload.dependencySource == initial.dependencySource &&
-      payload.sourceConsumption == initial.sourceConsumption
+      payload.sourceConsumption == initial.sourceConsumption &&
+      payload.admissionReuse == initial.admissionReuse && payload.fixCheckResumption == initial.fixCheckResumption
 
   private def _same_attempt_facts(left: Payload, right: Payload): Boolean =
     left.stopped == right.stopped && left.admissionFailures == right.admissionFailures &&
@@ -2116,12 +2154,12 @@ private[smworkflow] object GoalPhaseNativeValidation {
       .flatMap(b => b.checks.map(_.copy(dependency = Some(b.identity))))
   }
 
-  private def _valid_payload(payload: Payload): Boolean = payload != null && GoalPhaseQualification.payloadValid(payload) && _text(payload.sourceRevision) &&
+  private def _valid_payload(payload: Payload): Boolean = payload != null && payload.receipts != null && GoalPhaseQualification.payloadValid(payload) && GoalPhaseReleaseFocusedTests.receiptsMatch(payload) && _text(payload.sourceRevision) &&
     _text(payload.step) && payload.candidate != null &&
     Vector(payload.candidate.head, payload.candidate.tree).forall(value => value != null && value.matches("(?:[0-9a-f]{40}|[0-9a-f]{64})")) &&
     payload.selected != null && payload.selected.nonEmpty && payload.selected.forall(c => c != null && c.scopeValid) &&
     N.validateRuntimeC(payload.selected, payload.metadata, _authenticated_checks(payload)).isSuccess &&
-    payload.receipts != null && payload.stopped != null && GoalPhaseReleaseFocusedTests.receiptsMatch(payload) &&
+    payload.stopped != null &&
     N.validateBuildReceiptsC(payload.selected, payload.metadata, payload.receipts).isSuccess &&
     payload.dependency != null && payload.dependency.forall(GoalPhaseDependencyValidation.captureValid) &&
     payload.dependencySource != null && payload.dependencySource.forall(GoalPhaseDependencySourceRevision.captureValid) &&

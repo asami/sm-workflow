@@ -24,7 +24,7 @@ import SplitPhaseExplicitPartitionFixture.take
   * row or execution receipt is seeded, edited or manufactured.
   * @since   Oct. 26, 2026
   *  version Oct. 27, 2026
-  * @version Nov. 18, 2026
+  * @version Nov. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -62,7 +62,7 @@ final class NativeGoalPartialCommitClosureCliSpec extends AnyWordSpec with Match
     V.GoalPhaseWorkResult(outcome, "SPECIFICATION-OWNED exact accepted fixture result", Vector.empty,
       None, None, None, None, if (observations) Some(V.GoalPhaseReviewObservations(Vector(V.GoalPhaseReviewObservation("partial-note", "HYGIENE",
         "Retain the actual chain in the immutable journal", "Separate nonblocking specification observation")))) else None,
-      None, None, None, dependencyValidation = None, diagnosticRepair = None)
+      None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
 
   private final class Episode(val scenario: F.Scenario, val plan: O.Plan,
     val host: ThreeWorkflowRuntimeParameters.Definition, val wrapper: Path, var installations: Option[Path] = None) {
@@ -288,7 +288,7 @@ final class NativeGoalPartialCommitClosureCliSpec extends AnyWordSpec with Match
       original.selectedPlan.steps(1).ownedPaths should not contain inventory
       When("the old issued implementation reports the exact scope gap and ordinary Advance issues an unanswered question")
       episode.submit(oldnext, V.GoalPhaseWorkResult("decision-needed", "SPECIFICATION-OWNED ABI inventory is outside the current Step", Vector.empty,
-        None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None), "inventory-scope-gap")
+        None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None), "inventory-scope-gap")
       val oldquestioncall = episode.advance()
       val oldquestion = oldquestioncall.business[V.GoalPhaseAdvanceResult]
       Then("the old image retains a real unanswered Human without adding file ownership or running another check")

@@ -1,6 +1,6 @@
 /**
  * @since   Nov.  6, 2026
- * @version Nov.  8, 2026
+ * @version Nov. 28, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -48,7 +48,7 @@ final class NativeGoalPhaseDependencyApprovalLineageCliSpec extends AnyWordSpec 
       def propose(work: V.GoalPhaseAdvanceResult, proposal: D.Proposal, name: String): F.Result = {
         val result = V.GoalPhaseWorkResult("decision-needed", "Fixture dependency direction", Vector.empty,
           None, None, None, None, None, D.publicProposal(Some(proposal)), None, None,
-          dependencyValidation = None, diagnosticRepair = None)
+          dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
         val submitted = scenario.call("command", work.submitOperation.get, Vector("--sessionId", work.submitSessionId.get,
           "--result", json(result.toRecord()).noSpaces, "--resultReference",
           json(V.WorkflowArtifactReference("fixture-" + name, "1").toRecord()).noSpaces))

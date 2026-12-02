@@ -24,7 +24,7 @@ import org.simplemodeling.textus.smworkflow.{SmWorkflowComponent, value as V}
   * Historical reads deliberately do not require the current suspension to match;
   * Submit continues to enforce that separate live-frontier boundary.
   * @since   Nov.  8, 2026
-  * @version Nov. 17, 2026
+  * @version Nov. 30, 2026
   */
 private[smworkflow] object WorkflowRetainedWork {
   val schema = "sm-workflow.retained-work-reference.v1"
