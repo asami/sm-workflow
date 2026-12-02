@@ -3,7 +3,7 @@
 Status: planned; no implementation, Session or acceptance claimed.
 Selected: 2026-11-19 (Asia/Tokyo)
 Owner: sm-workflow development
-Scheduled: after [Phase 18](phase-18.md) and before [Phase 25.5](phase-25.5.md) in the [current roadmap](README.md#adopted-development-priority--2026-11-24).
+Scheduled: after [Phase 28.3](phase-28.3.md) and before [Phase 25.6](phase-25.6.md) in the [current roadmap](README.md#adopted-development-priority--2026-11-24).
 Predecessors: Phase 9 Acceptance-Bounded Convergence and Provider Routing; Phase 18 Tool-Neutral Validation.
 Checklist: [Phase 23 acceptance](phase-23-checklist.md).
 

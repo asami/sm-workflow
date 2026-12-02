@@ -2,7 +2,7 @@
 
 Status: planned; execution not started
 Planned: 2026-11-25 (Asia/Tokyo)
-Scheduled: after [Phase 23 strategic convergence](phase-23.md) and before [Phase 22](phase-22.md) in the [current roadmap](README.md#adopted-development-priority--2026-11-24).
+Scheduled: after [Phase 25.6 AI processing stabilization](phase-25.6.md) and before [Phase 22](phase-22.md) in the [current roadmap](README.md#adopted-development-priority--2026-11-24).
 Depends on: Phase 25.4 strategic judgement and typed Task Specification
 Checklist: [Phase 25.5 acceptance](phase-25.5-checklist.md)
 
