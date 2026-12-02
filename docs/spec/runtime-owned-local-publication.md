@@ -289,3 +289,41 @@ successor collects its result without replay. `collectLocalPublication` with the
 original identity continues to return UNKNOWN. Collect the successor separately
 by its own identity. The Human decision accepts unknown prior effects; it does
 not assert lifecycle completion, and it authorizes no future publication.
+
+## Private sbt plugin delivery
+
+A non-managed DelegateTask destination can bind its existing publication
+target to a private sbt plugin. The trusted target declaration supplies
+`privatePlugin` with `ownerWorkspace`, `repository`, `repositoryRoot`,
+`staging`, `program`, `requestIdentity`, `destinationSession`,
+`coordinate`, `scalaBinary` and `sbtBinary`. The exact active Session,
+original request and coordinate must agree with the destination contract.
+The owner workspace must be separate from the build workspace. Its
+repository and staging paths must be disjoint. The absolute repository
+path must match the declared owner workspace and relative repository path.
+
+The destination must have an accepted local commit and clean source at
+that commit and tree. Ordinary Advance starts the unique admitted CNCF
+`ScopedPublish` program on the existing build workspace. The operation
+passes a create-once `cncf.scoped-sbt-input.v1` file with a typed
+`privatePlugin` payload to the fixed `smDevelopmentArtifactPublish` task.
+The producer writes the exact sbt/Scala-cross-built Maven JAR and
+POM below the declared private repository. The target can be used only
+through its owning DelegateTask delivery.
+
+The retained output needs a successful typed terminal result from the
+selected program and one complete `SM_WORKFLOW_PRIVATE_PLUGIN_PUBLISHED_V1`
+receipt naming the selected commit, tree, coordinate, repository, binary
+versions and Maven paths. The runtime reads the private files through the
+admitted File workspace and checks the sizes, SHA-256 digests, plugin
+descriptor and POM coordinates. Only that verified result can advance to
+formal Return. Missing or crossed successful output is uncertain. A failed
+or uncertain writer is retained without replay.
+
+An existing contract with the explicit retained clause
+`Use a destination-owned task-private publication scoped to <absolute path>; no shared fallback.`
+requires that same directory at Advance and Return. If the previous runtime
+retained an ordinary publication admission rejection for the same clean
+source before launching SBT, preserve it and use a distinct private
+publication identity. An ordinary failure, success or unresolved outcome
+does not authorize that transition.

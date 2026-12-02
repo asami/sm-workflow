@@ -130,6 +130,87 @@ final class LocalPublicationSpec extends AnyWordSpec with Matchers with GivenWhe
     ConfirmedFailureSuccessor(ContextReference("same-retained-session", revision), previous, _clean,
       ContextReference("same-retained-session", "27"), "{\"program\":1}", "{\"targets\":2}")
 
+  "Private sbt plugin publication" should {
+    def binding = PrivateSbtPluginPublication.Binding("phase-private", "plugin", "/tmp/phase/plugin", "staging",
+      "private-plugin-program", "delegate-request", "delegate-session", "org.example:plugin:1.0-SNAPSHOT", "2.12", "1.0")
+    def target = _target.copy(privatePlugin = Some(binding))
+    def input = Input("delegate-publication", target.identity, Some(binding.destinationSession), explicit = true)
+    val prefix = "org/example/plugin_2.12_1.0/1.0-SNAPSHOT/plugin_2.12_1.0-1.0-SNAPSHOT"
+    def receipt = PrivateSbtPluginPublication.Receipt("sm-workflow.private-sbt-plugin-result.v1", "plugin-" + _clean.head,
+      _clean.head, _clean.tree, binding.coordinate, binding.repositoryRoot, "2.12", "1.0",
+      PrivateSbtPluginPublication.Artifact(prefix + ".jar", "a" * 64, 10),
+      PrivateSbtPluginPublication.Artifact(prefix + ".pom", "b" * 64, 20))
+    def observed(value: PrivateSbtPluginPublication.Receipt,
+      termination: ProcessExecutionTermination = ProcessExecutionTermination.Exited(0), duplicate: Boolean = false,
+      program: String = binding.program): SbtExecutionAttempt = {
+      val line = PrivateSbtPluginPublication.marker + value.asJson.noSpaces + "\n"
+      val bytes = (if (duplicate) line + line else line).getBytes(java.nio.charset.StandardCharsets.UTF_8).toVector
+      SbtExecutionAttempt.Observed(SbtExecutionResult(SbtTarget(take(WorkspaceId.parseC(target.workspace))),
+        SbtOperation.ScopedPublish, ProcessExecutionResult(termination,
+          ProcessExecutionCapture(bytes, bytes.size.toLong, false), ProcessExecutionCapture(Vector.empty, 0L, false),
+          Vector.empty, 0L, program)))
+    }
+    def memory(facts: SbtExecutionAttempt): Memory = new Memory {
+      next = facts
+      override def observePrivatePluginC(request: Request, actual: ProcessExecutionResult) =
+        PrivateSbtPluginPublication.receiptC(request, binding, actual).map(Some(_))
+    }
+    "admit the exact typed receipt and collect it without another launch" in {
+      Given("an accepted source and a selected private publisher result")
+      val retained = memory(observed(receipt))
+      When("the owner runs and collects the same publication")
+      val first = take(LocalPublication.ensureC(input, target, "actor", retained))
+      Then("the real result is attributable to the original request, source, metadata and output root")
+      first.status shouldBe "published"
+      first.privatePlugin shouldBe Some(receipt)
+      take(LocalPublication.ensureC(input, target, "actor", retained)) shouldBe first
+      retained.starts shouldBe 1
+    }
+    "retain uncertainty instead of adopting crossed or ambiguous publication output" in {
+      Given("receipt claims with wrong source, coordinate, layout, root, or producer identity")
+      val invalid = Vector(observed(receipt.copy(commit = "c" * 40)),
+        observed(receipt.copy(coordinate = "org.example:other:1.0-SNAPSHOT")),
+        observed(receipt.copy(repositoryRoot = "/tmp/shared")),
+        observed(receipt.copy(pom = receipt.pom.copy(path = "shared.pom"))),
+        observed(receipt, duplicate = true), observed(receipt, program = "another-program"))
+      When("each claimed result is evaluated and collected")
+      Then("each is uncertain and no effect is replayed")
+      invalid.foreach { effect =>
+        val retained = memory(effect)
+        val result = take(LocalPublication.ensureC(input, target, "actor", retained))
+        result.status shouldBe "uncertain"
+        result.privatePlugin shouldBe None
+        take(LocalPublication.ensureC(input, target, "actor", retained)) shouldBe result
+        retained.starts shouldBe 1
+      }
+    }
+    "keep a nonzero exit failed even when it printed a matching receipt" in {
+      Given("a terminated private producer that may have written partial output")
+      val retained = memory(observed(receipt, ProcessExecutionTermination.Exited(1)))
+      When("the owner advances the same publication twice")
+      val result = take(LocalPublication.ensureC(input, target, "actor", retained))
+      Then("the failure remains and no successful receipt is adopted")
+      result.status shouldBe "failed"
+      result.privatePlugin shouldBe None
+      take(LocalPublication.ensureC(input, target, "actor", retained)) shouldBe result
+      retained.starts shouldBe 1
+    }
+    "preserve the old ordinary prelaunch rejection without treating it as an effect or a success" in {
+      Given("the original request retained by the earlier runtime at the same committed source")
+      val old = Request(input.copy(ownerSessionId = None, explicit = false), _target, _clean, "actor", "original", None, Vector.empty)
+      val rejected = Result("admission-rejected", "no admitted program", old)
+      When("the private successor evaluates the old outcome")
+      val wrongSource = rejected.copy(request = old.copy(source = _clean.copy(head = "c" * 40)))
+      Then("only absence or the same source's proven prelaunch rejection permits private selection")
+      PrivateSbtPluginPublication.legacyNonstartC(None, _clean).isSuccess shouldBe true
+      PrivateSbtPluginPublication.legacyNonstartC(Some(rejected), _clean).isSuccess shouldBe true
+      Vector(wrongSource, rejected.copy(status = "uncertain"), rejected.copy(status = "failed"),
+        rejected.copy(status = "published")).foreach { history =>
+        PrivateSbtPluginPublication.legacyNonstartC(Some(history), _clean).isSuccess shouldBe false
+      }
+    }
+  }
+
   "Declared committed non-input applicability" should {
     "decode only explicit producer declarations and preserve empty legacy policy text" in {
       Given("the ordinary host Component policy and one explicit versioned producer artifact declaration")

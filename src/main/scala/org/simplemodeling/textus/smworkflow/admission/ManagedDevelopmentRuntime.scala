@@ -299,7 +299,7 @@ private[smworkflow] object ManagedDevelopmentRuntime {
     _ <- if (envelope == expected) Consequence.unit else invalid("existing consumer input differs from its admitted immutable selection/build/owner")
   } yield RepositorySyncConsumedInputs.Subject(policy.definition, input, selection.publication, path, envelope)
 
-  private def rootsC(core: ActionCall.Core): Consequence[Map[String, String]] = for {
+  private[admission] def rootsC(core: ActionCall.Core): Consequence[Map[String, String]] = for {
     text <- core.executionContext.resolvedParameters.get("textus.subsystem.process-execution.plan")
       .flatMap(p => p.value match { case ConfigurationValue.StringValue(v) => Some(v); case _ => None })
       .map(Consequence.success).getOrElse(invalid("CNCF workspace graph is unavailable"))
@@ -845,7 +845,7 @@ private[smworkflow] object ManagedDevelopmentRuntime {
     case SbtExecutionAttempt.Uncertain(t, op, c) if t == target && op == operation => Execution("unknown", c.show.asJson)
     case _ => Execution("unknown", "SBT result crosses its exact target or operation".asJson)
   }
-  private final class ExecutionCall(val core: ActionCall.Core) extends ProcedureActionCall {
+  private[admission] final class ExecutionCall(val core: ActionCall.Core) extends ProcedureActionCall {
     def runC(target: SbtTarget, operation: SbtOperation): Consequence[SbtExecutionAttempt] =
       executeProgram(ConsequenceT.liftF(Free.liftF(UnitOfWorkOp.SbtExecAttempt(target, operation))))
     def deleteC(target: FileTarget, path: WorkspaceFilePath): Consequence[FileDeleteResult] =

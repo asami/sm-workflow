@@ -4,6 +4,7 @@ import cats.data.NonEmptyVector
 import io.circe.{Json, parser}
 import io.circe.syntax.*
 import java.nio.file.{Files, Path, StandardOpenOption}
+import scala.jdk.CollectionConverters.*
 import org.goldenport.cncf.processexecution.SbtOperation
 import org.goldenport.cncf.subsystem.GenericSubsystemDescriptor
 import org.goldenport.record.RecordPresentable
@@ -209,22 +210,43 @@ private[admission] object NativeCommonDelegateTaskFixture extends ThreeWorkflowM
     take(V.DelegateTaskView.createC(complete))
   }
 
-  def fresh(componentFile: Option[Path]): F.Scenario = {
+  val privatePluginComponent = "org.goldenport.cozy.CozyPlugin"
+  val privatePluginCoordinate = "org.goldenport:sbt-cozy:0.1.18-SNAPSHOT"
+
+  def fresh(componentFile: Option[Path], privateProducer: Option[Path] = None): F.Scenario = {
     val scenario = F.fresh("installed-common-delegate", bootstrapSelectedInput = false,
       sbtRepair = Some(TypedSbtHostPlanFixture.normalExecutable))
     val root = scenario.root
     Files.createDirectories(root.resolve("isolated-home/.textus"))
     val repository = Path.of(scenario.host.target.root)
     TypedSbtHostPlanFixture.buildAuthoring(root)
-    Files.writeString(repository.resolve("build.sbt"),
+    if (privateProducer.isEmpty) Files.writeString(repository.resolve("build.sbt"),
       "\norganization := \"org.example.sm-workflow-common-delegate-fixture\"\n" +
         "name := \"common-delegate-fixture\"\nversion := \"0.0.1-SNAPSHOT\"\n" +
         "publishLocal := { val result = publishLocal.value; IO.append(file(\"../publication-count.txt\"), \"published\\n\"); result }\n",
       StandardOpenOption.APPEND)
+    privateProducer.foreach { tooling =>
+      require(tooling.isAbsolute && tooling == tooling.toRealPath() && Files.isRegularFile(tooling.resolve("build.sbt")),
+        "Select the actual canonical external sbt publisher")
+      Files.writeString(repository.resolve("project/build.properties"), "sbt.version=1.12.6\n")
+      val build = repository.resolve("build.sbt")
+      val original = Files.readAllLines(build).asScala.toVector.filterNot(_.contains(" / unmanagedClasspath "))
+        .mkString("\n")
+      Files.writeString(build, original.replace("\"3.3.8\"", "\"2.12.20\"") + """
+        |organization := "org.goldenport"
+        |name := "sbt-cozy"
+        |version := "0.1.18-SNAPSHOT"
+        |sbtPlugin := true
+        |publishMavenStyle := true
+        |libraryDependencies += "org.scalatest" %% "scalatest" % "3.2.19" % Test
+        |""".stripMargin)
+      Files.writeString(repository.resolve("src/main/scala/PrivatePublicationFixturePlugin.scala"),
+        "package org.goldenport.cozy\nobject CozyPlugin extends sbt.AutoPlugin\n")
+    }
     // Fixed fixture baseline only, before any business request. Runtime owns the
     // later selected commit; these setup calls do not create native receipts.
     take(_run_setup_command_(Vector("-C", repository.toString, "add", "--", ".gitignore", "build.sbt",
-      "project/build.properties", "src/main", "docs")))
+      "project", "src/main", "docs")))
     take(_run_setup_command_(Vector("-C", repository.toString, "-c", "user.name=Fixture",
       "-c", "user.email=fixture@example.invalid", "commit", "-m", "Configure tiny common delegation fixture")))
     val configfile = root.resolve(".textus/config.json")
@@ -234,8 +256,8 @@ private[admission] object NativeCommonDelegateTaskFixture extends ThreeWorkflowM
       fields("records").get.mapArray(_ :+ Json.obj("componentId" -> SmWorkflowComponent.componentId.name.asJson,
         "storeName" -> "workflow".asJson, "collection" -> collection.asJson))))
     val policy = Json.obj("storeName" -> "workflow".asJson, "collection" -> collection.asJson,
-      "targets" -> Json.arr(Json.obj("identity" -> NativeCommonDelegateTaskFixture.publication.asJson,
-        "component" -> NativeCommonDelegateTaskFixture.component.asJson,
+      "targets" -> Json.arr(Json.obj("identity" -> (if (privateProducer.nonEmpty) "repository" else publication).asJson,
+        "component" -> (if (privateProducer.nonEmpty) privatePluginComponent else component).asJson,
         "workspace" -> TypedGitHostPlanFixture.workspace.asJson)))
     // Both host plans below replace F.fresh's plans, including its importer
     // collection/workspace grants. Rebuild that declaration against these
@@ -256,6 +278,37 @@ private[admission] object NativeCommonDelegateTaskFixture extends ThreeWorkflowM
     Files.writeString(configfile, installed.noSpaces)
     scenario.enablePreparedImportRetention()
     scenario
+  }
+
+  def admitPrivatePublisher(root: Path, session: String, tooling: Path): Unit = {
+    val owner = Files.createDirectories(root.resolve("phase-plugin-delivery"))
+    val configFile = root.resolve(".textus/config.json")
+    val config = parser.parse(Files.readString(configFile)).toOption.get
+    val plan = parser.parse(config.hcursor.get[String]("textus.subsystem.process-execution.plan").toOption.get).toOption.get
+    val policy = parser.parse(config.hcursor.get[String](LocalPublicationRuntime.declaration.name).toOption.get).toOption.get
+    val workspace = "specification-private-plugin"
+    val publisher = "specification-plugin-scoped-publish"
+    val output = Json.obj("ownerWorkspace" -> workspace.asJson, "repository" -> "repository".asJson,
+      "repositoryRoot" -> owner.resolve("repository").toString.asJson, "staging" -> "staging".asJson,
+      "program" -> publisher.asJson, "requestIdentity" -> "installed-common-request".asJson, "destinationSession" -> session.asJson,
+      "coordinate" -> privatePluginCoordinate.asJson, "scalaBinary" -> "2.12".asJson, "sbtBinary" -> "1.0".asJson)
+    val program = plan.hcursor.get[Vector[Json]]("sbtPrograms").toOption.get.find(row =>
+      row.hcursor.get[String]("operation").contains("publish-local") &&
+        row.hcursor.get[String]("target").contains(TypedGitHostPlanFixture.workspace)).get
+      .mapObject(fields => fields.add("operation", "scoped-publish".asJson).add("capability", publisher.asJson)
+        .add("identity", publisher.asJson).add("environment", fields("environment").getOrElse(Json.obj())
+          .mapObject(_.add("JAVA_TOOL_OPTIONS", ("-Dsbt.global.plugins=" + tooling).asJson))))
+    val updatedPlan = plan.mapObject(fields => fields
+      .add("workspaces", fields("workspaces").get.mapArray(_ :+ Json.obj("identity" -> workspace.asJson, "root" -> owner.toString.asJson)))
+      .add("workspaceGrants", fields("workspaceGrants").get.mapArray(_ :+ Json.obj("componentId" -> SmWorkflowComponent.componentId.name.asJson,
+        "workspaceId" -> workspace.asJson, "access" -> "manage".asJson)))
+      .add("sbtPrograms", fields("sbtPrograms").get.mapArray(_ :+ program))
+      .add("grants", fields("grants").get.mapArray(_.map(_.mapObject(grant => grant.add("capabilities",
+        grant("capabilities").get.mapArray(_ :+ publisher.asJson)))))))
+    val updatedPolicy = policy.mapObject(fields => fields.add("targets", fields("targets").get.mapArray(
+      _.map(_.mapObject(_.add("privatePlugin", output))))))
+    Files.writeString(configFile, config.mapObject(_.add("textus.subsystem.process-execution.plan", updatedPlan.noSpaces.asJson)
+      .add(LocalPublicationRuntime.declaration.name, updatedPolicy.noSpaces.asJson)).noSpaces)
   }
 }
 
@@ -285,27 +338,32 @@ private[admission] trait NativeCommonDelegateTaskQualification extends AnyWordSp
   private def _view(scenario: F.Scenario, result: F.Result): V.DelegateTaskView =
     NativeCommonDelegateTaskFixture.view(scenario, result, commonDelegateCall)
 
-  private def _fresh(): F.Scenario = NativeCommonDelegateTaskFixture.fresh(commonDelegateComponentFile)
-
-  protected def qualifyCommonDelegate(outcome: String, successor: Option[Path] = None): Unit = {
+  protected def qualifyCommonDelegate(outcome: String, successor: Option[Path] = None,
+    privateProducer: Option[Path] = None): Unit = {
       Given("one tiny isolated normal host with no runtime.definition and SPECIFICATION-OWNED request authority")
-      val scenario = _fresh()
+      val scenario = NativeCommonDelegateTaskFixture.fresh(commonDelegateComponentFile, privateProducer)
       val root = scenario.root
       val config = parser.parse(Files.readString(root.resolve(".textus/config.json"))).toOption.get
       config.hcursor.get[String](ThreeWorkflowRuntimeParameters.definition.name).toOption shouldBe None
       val conditions = NonEmptyVector.of("preserve-input-text", "append-one-terminator")
+      val privateMode = privateProducer.nonEmpty
+      val instructions = if (privateMode)
+        "Use a destination-owned task-private publication scoped to " + root.resolve("phase-plugin-delivery/repository") + "; no shared fallback."
+      else "SPECIFICATION-OWNED artifact return; consumer selection and activation remain separate"
       val request = V.DelegateTaskInput(scenario.host.goal.input.repositoryIdentity, "installed-common-request",
         "SPECIFICATION-OWNED author tiny LineWriter behavior and return the genuinely published source",
         NonEmptyVector.one(NativeCommonDelegateTaskFixture.testPath), NonEmptyVector.of("compile", "test-only"), conditions,
-        NonEmptyVector.one(V.WorkflowArtifactReference("SPECIFICATION-OWNED-original-request", "1")), successor.nonEmpty,
+        NonEmptyVector.one(V.WorkflowArtifactReference("SPECIFICATION-OWNED-original-request", "1")), successor.nonEmpty || privateMode,
         "code", "off", 10, "direct-instruction", Vector.empty,
         V.DelegateTaskContract("SPECIFICATION-OWNED-requester", "SPECIFICATION-OWNED-destination",
-          "SPECIFICATION-OWNED-requester", NativeCommonDelegateTaskFixture.component, "requester", "localized",
+          "SPECIFICATION-OWNED-requester", (if (privateMode) NativeCommonDelegateTaskFixture.privatePluginComponent else NativeCommonDelegateTaskFixture.component),
+          "requester", "localized",
           NonEmptyVector.of("dispatch", "implement", "validate", "review", "commit", "return", "adopt", "publishLocal"),
           Vector("remote-push"), NonEmptyVector.one(V.WorkflowArtifactReference("SPECIFICATION-OWNED-Human", "1")),
-          Some(NativeCommonDelegateTaskFixture.publication),
-          Vector("org.example.sm-workflow-common-delegate-fixture:common-delegate-fixture_3:0.0.1-SNAPSHOT"),
-          "SPECIFICATION-OWNED artifact return; consumer selection and activation remain separate", None, None, None), Vector.empty, None)
+          Some(if (privateMode) "repository" else NativeCommonDelegateTaskFixture.publication),
+          Vector(if (privateMode) NativeCommonDelegateTaskFixture.privatePluginCoordinate else
+            "org.example.sm-workflow-common-delegate-fixture:common-delegate-fixture_3:0.0.1-SNAPSHOT"),
+          instructions, None, None, None), Vector.empty, None)
       def _start_(input: V.DelegateTaskInput): V.DelegateTaskView = {
         val role = input.delegation.role
         val file = root.resolve(role + "-input.json")
@@ -350,6 +408,7 @@ private[admission] trait NativeCommonDelegateTaskQualification extends AnyWordSp
       val requester = _start_(request)
       val dispatch = _advance_(requester.sessionId)
       val destination = _start_(request.copy(delegation = request.delegation.copy(role = "destination")))
+      privateProducer.foreach(tooling => NativeCommonDelegateTaskFixture.admitPrivatePublisher(root, destination.sessionId, tooling))
       val implement = _advance_(destination.sessionId)
       withClue("Recovery qualification requires the actual selected candidate Component archive: ") {
         commonDelegateComponentFile should not be empty
@@ -433,13 +492,27 @@ private[admission] trait NativeCommonDelegateTaskQualification extends AnyWordSp
       acceptedwork.state.delivery.get.publication.get.ready shouldBe true
       acceptedwork.state.delivery.get.publication.get.request.source.head shouldBe scenario.candidateHead
       acceptedwork.state.delivery.get.publication.get.request.source.tree shouldBe acceptedwork.state.commit.get.tree
+      if (privateMode) {
+        val receipt = acceptedwork.state.delivery.get.publication.get.privatePlugin.get
+        receipt.coordinate shouldBe NativeCommonDelegateTaskFixture.privatePluginCoordinate
+        val repository = Path.of(receipt.repositoryRoot)
+        Vector(receipt.jar, receipt.pom).foreach(value => Files.isRegularFile(repository.resolve(value.path)) shouldBe true)
+      }
       acceptedwork.state.reviewReference.map(_.identity) shouldBe
-        successor.map(_ => "SPECIFICATION-OWNED-independent-delivery-review")
+        Option.when(successor.nonEmpty || privateMode)("SPECIFICATION-OWNED-independent-delivery-review")
       val checks = Files.readString(root.resolve("sbt-executions.txt"))
-      val publications = Files.readString(root.resolve("publication-count.txt"))
-      publications.linesIterator.toVector shouldBe Vector("published")
+      def _publication_invocations_(): Vector[String] =
+        if (privateMode) Files.readString(root.resolve("sbt-command-lines.txt")).linesIterator
+          .filter(_.contains("smDevelopmentArtifactPublish")).toVector
+        else Files.readString(root.resolve("publication-count.txt")).linesIterator.toVector
+      val publications = _publication_invocations_()
+      publications.size shouldBe 1
       val commands = Files.readString(root.resolve("sbt-command-lines.txt"))
       commands should include("testOnly " + NativeCommonDelegateTaskFixture.suite)
+      if (privateMode) {
+        commands should include("smDevelopmentArtifactPublish")
+        commands should not include ("publishLocal")
+      }
       val finalreport = deferredreport.map(c => c.copy(satisfied = true,
         detail = "SPECIFICATION-OWNED judgment binds the retained actual selected checks source commit and publication"))
       val finalresult = completed.copy(outcome = "accept", conditions = NonEmptyVector.fromVectorUnsafe(finalreport))
@@ -544,7 +617,7 @@ private[admission] trait NativeCommonDelegateTaskQualification extends AnyWordSp
           ready.ordinaryCount shouldBe human.ordinaryCount
         }
         Files.readString(root.resolve("sbt-executions.txt")) shouldBe checks
-        Files.readString(root.resolve("publication-count.txt")) shouldBe publications
+        _publication_invocations_() shouldBe publications
         scenario.candidateHead shouldBe acceptedwork.state.commit.get.identity
         scenario.candidateStatus shouldBe ""
       } else {
@@ -566,7 +639,7 @@ private[admission] trait NativeCommonDelegateTaskQualification extends AnyWordSp
       _state(_advance_(destination.sessionId)) shouldBe _state(observed)
       _state(_observe_(requester.sessionId, "result-received", destination.sessionId, returned.state)) shouldBe _state(received)
       Files.readString(root.resolve("sbt-executions.txt")) shouldBe checks
-      Files.readString(root.resolve("publication-count.txt")) shouldBe publications
+      _publication_invocations_() shouldBe publications
       scenario.candidateHead shouldBe acceptedwork.state.commit.get.identity
       scenario.candidateStatus shouldBe ""
       }
@@ -596,6 +669,25 @@ final class NativeCommonDelegateTaskCliSpec extends AnyWordSpec with NativeCommo
       s"defer initial obligations then retain actual focused checks commit publication and $outcome through normal owners" in {
         qualifyCommonDelegate(outcome)
       }
+    }
+  }
+}
+
+@DoNotDiscover
+@org.goldenport.cncf.validation.annotation.ValidationSpecification(
+  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
+final class NativePrivateSbtPluginDeliveryCliSpec extends AnyWordSpec with NativeCommonDelegateTaskQualification {
+  override protected lazy val commonDelegateExecutable: Path =
+    Path.of(sys.env("SM_WORKFLOW_SPEC_INSTALLED_COMMAND")).resolveSibling("cncf")
+  override protected def commonDelegateComponentFile: Option[Path] =
+    Some(Path.of(sys.env("SM_WORKFLOW_SPEC_COMPONENT_FILE")))
+  override protected def commonDelegateCall(scenario: F.Scenario, service: String, operation: String, arguments: Vector[String]): F.Result =
+    scenario.callInstalledCar(commonDelegateExecutable, commonDelegateComponentFile.get, "0.5.6-SNAPSHOT",
+      service, operation, Vector("--component-file=" + sys.env("SM_WORKFLOW_SPEC_AI_RUNTIME_COMPONENT_FILE")) ++ arguments)
+
+  "Installed private sbt plugin delivery" should {
+    "publish the accepted plugin with its fixed producer and retain it through normal Return" in {
+      qualifyCommonDelegate("accept", privateProducer = Some(Path.of(sys.env("SM_WORKFLOW_SPEC_PRIVATE_PLUGIN_PRODUCER"))))
     }
   }
 }

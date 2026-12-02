@@ -271,6 +271,12 @@ private[smworkflow] object DelegateTask {
     LocalPublication.Input(state.input.requestIdentity + ":delegate-publication:" + session,
       state.input.delegation.get.publicationTarget.get, None)
 
+  def privatePluginPublicationInput(session: String, state: S.State): LocalPublication.Input = {
+    val original = publicationInput(session, state)
+    original.copy(requestIdentity = original.requestIdentity + ":private-plugin",
+      ownerSessionId = Some(session), explicit = true)
+  }
+
   /** Qualify the effects retained by the destination owner before judgment or return. */
   def deliveryEffectsC(state: S.State): Consequence[Unit] = for {
     contract <- state.input.delegation.filter(c => valid(c) && c.role == "destination")
@@ -288,13 +294,19 @@ private[smworkflow] object DelegateTask {
   } yield ()
 
   private def _publication_ready(state: S.State, contract: Contract, commit: S.Commit, delivery: Delivery): Boolean =
-    (contract.publicationTarget, delivery.publication, delivery.managedPublication) match {
+    PrivateSbtPluginPublication.contractRootC(contract).toOption.exists { root =>
+      val privateMatch = root.forall(directory => delivery.publication.exists(_.request.target.privatePlugin.exists(_.repositoryRoot == directory)))
+      privateMatch && ((contract.publicationTarget, delivery.publication, delivery.managedPublication) match {
       case (None, None, None) => delivery.managedContinuation.isEmpty
       case (Some(target), Some(publication), None) =>
         delivery.managedContinuation match {
           case None => _local_publication_valid(publication) && publication.request.target.identity == target &&
             publication.request.target.component == contract.componentIdentity && publication.request.source.head == commit.identity &&
-            publication.request.source.tree == commit.tree
+            publication.request.source.tree == commit.tree && publication.request.target.privatePlugin.forall(binding =>
+              publication.status == "published" && PrivateSbtPluginPublication.retainedValid(publication) &&
+                publication.request.participant == state.participant && delivery.destinationSessionId.exists(session =>
+                  publication.request.input == privatePluginPublicationInput(session, state) &&
+                    PrivateSbtPluginPublication.admissionC(binding, contract, state.input, session).isSuccess))
           case Some(capture) => machinePublicationValid(state, commit, capture, publication) &&
             delivery.destinationSessionId.exists(session => publication.request.input == publicationInput(session, state).copy(explicit = true))
         }
@@ -305,6 +317,7 @@ private[smworkflow] object DelegateTask {
           contract.artifactCoordinates == Vector(publication.selected.organization + ":" + publication.selected.module + ":" + publication.selected.version) &&
           ManagedDevelopmentRuntime.retainedPublicationValid(publication)
       case _ => false
+      })
     }
 
   def machinePublicationValid(state: S.State, commit: S.Commit,

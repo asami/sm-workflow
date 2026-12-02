@@ -54,7 +54,10 @@ private[smworkflow] object LocalPublicationRuntime {
             if (outputs.exists(o => !o.asObject.exists(_.keys.toSet == Set("targetIdentity", "path", "selection"))))
               Left("Publication catalog output contains missing or undeclared fields")
             else normalized.hcursor.get[Vector[Json]]("targets").left.map(_.message).flatMap { targets =>
-          if (targets.exists(t => !t.asObject.exists(_.keys.forall(Set("identity", "component", "workspace", "dependency", "beforeChecks", "beforeSync")))))
+          if (targets.exists(t => !t.asObject.exists(_.keys.forall(Set("identity", "component", "workspace", "dependency", "beforeChecks", "beforeSync", "privatePlugin"))) ||
+              t.hcursor.downField("privatePlugin").focus.exists(value => !value.asObject.exists(_.keys.toSet ==
+                Set("ownerWorkspace", "repository", "repositoryRoot", "staging", "program", "requestIdentity", "destinationSession",
+                  "coordinate", "scalaBinary", "sbtBinary")))))
             Left("Publication target contains an undeclared field")
           else normalized.mapObject(_.add("targets", Json.fromValues(targets.map(t =>
             if (t.hcursor.downField("beforeChecks").focus.isEmpty) t.mapObject(_.add("beforeChecks", Json.False)) else t))))
@@ -73,7 +76,9 @@ private[smworkflow] object LocalPublicationRuntime {
         policy.targets != null && policy.targets.nonEmpty && policy.targets.forall(t => t != null &&
           t.identity != null && t.identity.nonEmpty && t.component != null && t.component.nonEmpty &&
           t.workspace != null && org.goldenport.cncf.workspace.WorkspaceId.parseC(t.workspace).isSuccess &&
-          t.dependency != null) && policy.targets.map(_.identity).distinct.size == policy.targets.size &&
+          t.dependency != null && t.privatePlugin != null && t.privatePlugin.forall(p =>
+            !t.beforeChecks && !t.beforeSync && t.dependency.isEmpty && p.ownerWorkspace != t.workspace &&
+              PrivateSbtPluginPublication.valid(p))) && policy.targets.map(_.identity).distinct.size == policy.targets.size &&
         policy.artifactInputs != null && policy.artifactInputs.forall(LocalPublicationSourceApplicability.declarationValid) &&
         policy.artifactInputs.map(_.targetIdentity).distinct.size == policy.artifactInputs.size &&
         policy.artifactInputs.forall(d => policy.targets.exists(_.identity == d.targetIdentity)) &&
@@ -112,7 +117,8 @@ private[smworkflow] object LocalPublicationRuntime {
     programs: ManagedDevelopmentRuntime.MachinePrograms)
 
   private[admission] def _port(core: ActionCall.Core, policy: Policy,
-    machine: Option[MachinePublication] = None): LocalPublication.Port = new LocalPublication.Port {
+    machine: Option[MachinePublication] = None,
+    privateSource: Option[LocalPublication.Source] = None): LocalPublication.Port = new LocalPublication.Port {
     private def _bound(key: String) = ComponentRecordStorage.bindForCallC(core, policy.storeName,
       policy.collection, DataStore.StringEntryId(key))
     def loadC(key: String): Consequence[Option[Json]] = _bound(key).flatMap(_.loadC()).flatMap {
@@ -139,14 +145,34 @@ private[smworkflow] object LocalPublicationRuntime {
       source = LocalPublication.Source(observed.head, tree.value, dirty)
       _ <- if (machine.forall(expected => source == expected.source && after.dirty.isEmpty)) Consequence.unit
         else Consequence.stateConflict("Machine-common publication source differs from the accepted clean commit/tree")
+      _ <- if (privateSource.forall(expected => source == expected && after.dirty.isEmpty)) Consequence.unit
+        else Consequence.stateConflict("Private plugin publication source differs from the accepted clean commit/tree")
     } yield source
     def executeC(target: LocalPublication.Target): Consequence[SbtExecutionAttempt] =
-      if (machine.isEmpty) WorkflowManagedProcessExecution.publishLocalAttemptC(core, target.workspace)
+      if (target.privatePlugin.nonEmpty)
+        Consequence.stateConflict("Private plugin publication requires its owning DelegateTask delivery")
+      else if (machine.isEmpty) WorkflowManagedProcessExecution.publishLocalAttemptC(core, target.workspace)
       else sourceC(target) match {
         case Consequence.Failure(failure) => WorkspaceId.parseC(target.workspace).map(workspace =>
           SbtExecutionAttempt.AdmissionRejected(SbtTarget(workspace), SbtOperation.PublishLocal, failure))
         case Consequence.Success(_) => WorkflowManagedProcessExecution.publishLocalAttemptC(core, target.workspace)
       }
+    override def executeRequestC(request: LocalPublication.Request): Consequence[SbtExecutionAttempt] =
+      request.target.privatePlugin match {
+        case Some(binding) if privateSource.contains(request.source) && request.input.ownerSessionId.contains(binding.destinationSession) =>
+          PrivateSbtPluginPublication.executeC(core, request, binding)
+        case _ => executeC(request.target)
+      }
+    override def observePrivatePluginC(request: LocalPublication.Request, actual: ProcessExecutionResult):
+        Consequence[Option[PrivateSbtPluginPublication.Receipt]] = request.target.privatePlugin match {
+      case Some(binding) if privateSource.contains(request.source) => for {
+        source <- sourceC(request.target)
+        _ <- if (source == request.source) Consequence.unit
+          else Consequence.stateConflict("Private plugin source changed after publication")
+        receipt <- PrivateSbtPluginPublication.observeC(core, request, binding, actual)
+      } yield Some(receipt)
+      case _ => Consequence.success(None)
+    }
     override def observeArtifactC(request: LocalPublication.Request, actual: ProcessExecutionResult):
         Consequence[Option[LocalPublication.ArtifactObservation]] = machine match {
       case None => Consequence.success(None)
@@ -192,16 +218,41 @@ private[smworkflow] object LocalPublicationRuntime {
     _ <- validateC(policy)
     target <- policy.targets.find(_.identity == input.targetIdentity).map(Consequence.success)
       .getOrElse(Consequence.configurationInvalid("Publication target is not declared by this host"))
+    _ <- if (target.privatePlugin.isEmpty) Consequence.unit
+      else Consequence.stateConflict("Private plugin publication requires its owning DelegateTask delivery")
     participant = SecuritySubject.from(core.executionContext.security).subjectId
     result <- LocalPublication.ensureC(input, target, participant, _port(core, policy, machine))
   } yield result
 
-  def ensureDeliveryC(core: ActionCall.Core, policy: Policy, input: LocalPublication.Input): Consequence[LocalPublication.Result] = for {
+  def ensureDeliveryC(core: ActionCall.Core, policy: Policy, input: LocalPublication.Input,
+    privateCommit: Option[StandaloneFixExecution.Commit] = None): Consequence[LocalPublication.Result] = for {
     _ <- validateC(policy)
     target <- policy.targets.find(_.identity == input.targetIdentity).map(Consequence.success)
       .getOrElse(Consequence.configurationInvalid("Publication target is not declared by this host"))
     participant = SecuritySubject.from(core.executionContext.security).subjectId
-    result <- LocalPublication.ensureDeliveryC(input, target, participant, _port(core, policy))
+    result <- target.privatePlugin match {
+      case None => LocalPublication.ensureDeliveryC(input, target, participant, _port(core, policy))
+      case Some(binding) => for {
+        commit <- privateCommit.map(Consequence.success)
+          .getOrElse(Consequence.stateConflict("Private plugin publication lacks accepted native closure"))
+        expected = LocalPublication.Source(commit.identity, commit.tree, Vector.empty)
+        port = _port(core, policy, privateSource = Some(expected))
+        legacyInput = input.copy(requestIdentity = input.requestIdentity.stripSuffix(":private-plugin"),
+          ownerSessionId = None, explicit = false)
+        legacy <- LocalPublication.collectC(legacyInput, target.copy(privatePlugin = None), participant, port)
+        _ <- PrivateSbtPluginPublication.legacyNonstartC(legacy, expected)
+        collected <- LocalPublication.collectC(input.copy(explicit = true), target, participant, port)
+        // Unlike an ordinary local build, a failed private writer may have
+        // left partial files. Collect its original result without retry.
+        result <- collected.filterNot(_.status == "prepared") match {
+          case Some(saved) => Consequence.success(saved)
+          case None => PrivateSbtPluginPublication.preflightC(core, target, binding).flatMap(_ =>
+            LocalPublication.ensureC(input.copy(explicit = true), target, participant, port))
+        }
+        _ <- result.privatePlugin.fold(Consequence.unit)(receipt =>
+          PrivateSbtPluginPublication.verifyFilesC(core, result.request, binding, receipt))
+      } yield result
+    }
   } yield result
 
   def collectC(core: ActionCall.Core, policy: Policy, input: LocalPublication.Input): Consequence[Option[LocalPublication.Result]] = for {

@@ -18,8 +18,11 @@ import org.goldenport.record.io.RecordDecoder
 private[smworkflow] object LocalPublication {
   val schema = "sm-workflow.local-publication.v1"
   final case class Target(identity: String, component: String, workspace: String,
-    dependency: Option[String] = None, beforeChecks: Boolean = false, beforeSync: Boolean = false)
+    dependency: Option[String] = None, beforeChecks: Boolean = false, beforeSync: Boolean = false,
+    privatePlugin: Option[PrivateSbtPluginPublication.Binding] = None)
   object Target {
+    given Encoder[Target] = io.circe.generic.semiauto.deriveEncoder[Target]
+      .mapJson(_.mapObject(_.filter { case (key, value) => key != "privatePlugin" || !value.isNull }))
     private val decoder: Decoder[Target] = io.circe.generic.semiauto.deriveDecoder
     given Decoder[Target] = Decoder.instance(cursor => decoder.decodeJson(
       if (cursor.downField("beforeSync").focus.isEmpty) cursor.value.mapObject(_.add("beforeSync", Json.False))
@@ -79,24 +82,26 @@ private[smworkflow] object LocalPublication {
   final case class Result(status: String, reason: String, request: Request,
     process: Option[Json] = None, nextPreparation: Option[String] = None,
     applicability: Option[LocalPublicationSourceApplicability.Fact] = None,
-    artifact: Option[ArtifactObservation] = None) {
+    artifact: Option[ArtifactObservation] = None,
+    privatePlugin: Option[PrivateSbtPluginPublication.Receipt] = None) {
     def ready: Boolean = status == "published" || status == "unnecessary"
   }
   object Result {
     given Encoder[Result] = io.circe.generic.semiauto.deriveEncoder[Result].mapJson(_.mapObject(_.filter {
-      case ("applicability" | "artifact", value) => !value.isNull
+      case ("applicability" | "artifact" | "privatePlugin", value) => !value.isNull
       case _ => true
     }))
     private val _decoder: Decoder[Result] = io.circe.generic.semiauto.deriveDecoder
     given Decoder[Result] = Decoder.instance(c =>
-      if (Vector("applicability", "artifact").exists(field => c.downField(field).focus.exists(_.isNull)) ||
-          !c.value.asObject.exists(_.keys.forall(Set("status", "reason", "request", "process", "nextPreparation", "applicability", "artifact"))))
+      if (Vector("applicability", "artifact", "privatePlugin").exists(field => c.downField(field).focus.exists(_.isNull)) ||
+          !c.value.asObject.exists(_.keys.forall(Set("status", "reason", "request", "process", "nextPreparation", "applicability", "artifact", "privatePlugin"))))
         Left(io.circe.DecodingFailure("Invalid publication applicability field", c.history))
       else _decoder(c).flatMap(r => if (r.applicability.forall(f => r.status == "unnecessary" &&
           r.process.isEmpty && r.nextPreparation.isEmpty && LocalPublicationSourceApplicability.valid(f) &&
           r.request.source == f.current && r.request.target == f.original.target &&
           r.request.participant == f.original.participant && r.request.input.ownerSessionId == f.original.input.ownerSessionId) &&
-          r.artifact.forall(a => r.status == "published" && r.process.nonEmpty && a.valid)) Right(r)
+          r.artifact.forall(a => r.status == "published" && r.process.nonEmpty && a.valid) &&
+          PrivateSbtPluginPublication.retainedValid(r)) Right(r)
         else Left(io.circe.DecodingFailure("Crossed publication applicability decision", c.history))))
   }
   enum Necessity {
@@ -153,8 +158,11 @@ private[smworkflow] object LocalPublication {
     def createC(key: String, value: Json): Consequence[Unit]
     def sourceC(target: Target): Consequence[Source]
     def executeC(target: Target): Consequence[SbtExecutionAttempt]
+    def executeRequestC(request: Request): Consequence[SbtExecutionAttempt] = executeC(request.target)
     def observeArtifactC(request: Request, actual: ProcessExecutionResult): Consequence[Option[ArtifactObservation]] =
       Consequence.success(None)
+    def observePrivatePluginC(request: Request, actual: ProcessExecutionResult):
+        Consequence[Option[PrivateSbtPluginPublication.Receipt]] = Consequence.success(None)
     def newIdentity(): String
     def sourceApplicabilityC(target: Target, previous: Result, current: Source):
       Consequence[Option[LocalPublicationSourceApplicability.Fact]] = Consequence.success(None)
@@ -257,11 +265,13 @@ private[smworkflow] object LocalPublication {
 
   private def _published_source(result: Result, target: Target, source: Source): Boolean =
     result.status == "published" && result.request.source.clean && result.request.source.head == source.head &&
+      result.request.target.privatePlugin == target.privatePlugin &&
       (result.request.target.component == target.component || result.request.source == source)
 
   private def _declared_applicability_c(latest: Option[Result], target: Target, source: Source,
     port: Port): Consequence[Option[LocalPublicationSourceApplicability.Fact]] =
-    latest.filter(_.request.target.component == target.component)
+    latest.filter(result => result.request.target.component == target.component &&
+      result.request.target.privatePlugin == target.privatePlugin)
       .fold(Consequence.success(Option.empty[LocalPublicationSourceApplicability.Fact]))(
         sourceApplicabilityC(_, source, port))
 
@@ -839,9 +849,10 @@ private[smworkflow] object LocalPublication {
 
   private def _complete_c(key: String, request: Request, port: Port,
     preparation: Boolean = true): Consequence[Result] = for {
-    observed <- port.executeC(request.target)
+    observed <- port.executeRequestC(request)
+    expected = if (request.target.privatePlugin.nonEmpty) SbtOperation.ScopedPublish else SbtOperation.PublishLocal
     result <- observed match {
-          case SbtExecutionAttempt.Observed(actual) if actual != null && actual.operation == SbtOperation.PublishLocal &&
+          case SbtExecutionAttempt.Observed(actual) if actual != null && actual.operation == expected &&
               actual.target.workspaceId.value == request.target.workspace =>
             val status = actual.outcome match {
               case SbtExecutionOutcome.Succeeded => "published"
@@ -849,17 +860,24 @@ private[smworkflow] object LocalPublication {
               case SbtExecutionOutcome.Failed(_) => "failed"
               case _ => "uncertain"
             }
-            val saved = Result(status, "Actual runtime-owned typed publishLocal outcome", request,
+            val kind = if (expected == SbtOperation.ScopedPublish) "private sbt plugin publication" else "publishLocal"
+            val saved = Result(status, "Actual runtime-owned typed " + kind + " outcome", request,
               Some(WorkflowSbtCapture.encode(actual.processResult)),
-              Option.when(preparation && status == "not-started")(port.newIdentity()))
+              Option.when(preparation && expected == SbtOperation.PublishLocal && status == "not-started")(port.newIdentity()))
             if (status != "published") Consequence.success(saved)
-            else port.observeArtifactC(request, actual.processResult).map(artifact => saved.copy(artifact = artifact))
+            else (for {
+              artifact <- port.observeArtifactC(request, actual.processResult)
+              plugin <- port.observePrivatePluginC(request, actual.processResult)
+              qualified = saved.copy(artifact = artifact, privatePlugin = plugin)
+              _ <- if (PrivateSbtPluginPublication.retainedValid(qualified)) Consequence.unit
+                else _invalid("private plugin receipt is missing or differs from its typed publication")
+            } yield qualified)
               .recoverWith(failure => Consequence.success(saved.copy(status = "uncertain", reason = failure.show)))
-          case SbtExecutionAttempt.AdmissionRejected(target, SbtOperation.PublishLocal, conclusion)
-              if target.workspaceId.value == request.target.workspace =>
+          case SbtExecutionAttempt.AdmissionRejected(target, operation, conclusion)
+              if operation == expected && target.workspaceId.value == request.target.workspace =>
             Consequence.success(Result("admission-rejected", conclusion.toString, request))
-          case SbtExecutionAttempt.Uncertain(target, SbtOperation.PublishLocal, conclusion)
-              if target.workspaceId.value == request.target.workspace =>
+          case SbtExecutionAttempt.Uncertain(target, operation, conclusion)
+              if operation == expected && target.workspaceId.value == request.target.workspace =>
             Consequence.success(Result("uncertain", conclusion.toString, request))
           case _ => _invalid("execution result differs from the selected typed publication")
     }

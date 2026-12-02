@@ -1452,6 +1452,12 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
   private def _deliver_c(h: Host, store: WorkflowComponentStorage, from: InstanceRecord, payload: Payload,
     core: ActionCall.Core): Consequence[V.StandaloneFixView] = for {
     contract <- payload.state.input.delegation.filter(DelegateTask.valid).map(Consequence.success).getOrElse(invalid("Delivery has no admitted contract"))
+    requiredPrivateRoot <- PrivateSbtPluginPublication.contractRootC(contract)
+    _ <- requiredPrivateRoot.fold(Consequence.unit)(root =>
+      if (payload.managedDependency.isEmpty && h.publication.toVector.flatMap(_.targets).exists(t =>
+        contract.publicationTarget.contains(t.identity) && t.component == contract.componentIdentity &&
+          t.privatePlugin.exists(_.repositoryRoot == root))) Consequence.unit
+      else invalid("Required private plugin binding is absent or crosses the retained repository; publication has not started"))
     observed <- G.observeC(core)
     _ <- if (observed.branch == payload.branch &&
       payload.state.commit.fold(observed.head == payload.baseHead)(_.identity == observed.head)) Consequence.unit
@@ -1492,7 +1498,17 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
       case Some(target) => h.publication.map { policy => for {
         selected <- policy.targets.find(t => t.identity == target && t.component == contract.componentIdentity && t.workspace == "sm-workflow-repository")
           .map(Consequence.success).getOrElse(invalid("Publication target does not own this delegated Component/workspace"))
-        result <- LocalPublicationRuntime.ensureDeliveryC(core, policy, DelegateTask.publicationInput(from.identity.value, payload.state))
+        _ <- selected.privatePlugin.fold(Consequence.unit)(binding => for {
+          _ <- PrivateSbtPluginPublication.admissionC(binding, contract, payload.state.input, from.identity.value)
+          root <- G.rootC(core)
+          _ <- if (root == payload.root && payload.state.commit.contains(commit) && S.committedResultValid(payload.state) &&
+            observed.head == commit.identity && observed.tree == commit.tree && observed.dirty.isEmpty) Consequence.unit
+            else invalid("Private plugin publication requires the clean accepted DelegateTask commit and tree")
+        } yield ())
+        input = if (selected.privatePlugin.nonEmpty) DelegateTask.privatePluginPublicationInput(from.identity.value, payload.state)
+          else DelegateTask.publicationInput(from.identity.value, payload.state)
+        result <- LocalPublicationRuntime.ensureDeliveryC(core, policy, input,
+          Option.when(selected.privatePlugin.nonEmpty)(commit))
       } yield Some(result) }.getOrElse(invalid("Required runtime-owned publication capability is not configured"))
     }
     ready = if (machine) publication.exists(_.status == "published") else managed.fold(publication.forall(_.ready))(_._2.nonEmpty)
