@@ -201,7 +201,8 @@ private[smworkflow] object CompletionRecordContinuation {
                 _ <- if (admitted.nonEmpty) Consequence.unit else Consequence.securityPermissionDenied("Closure continuation requires independently admitted exact same-owner authority; target data and passive preparation grant no authority")
                 _ <- ManagedDevelopmentRuntime.claimRegisteredWorktreeC(selected, d.managedDevelopment, source.root,
                   "completion:" + input.sessionId + ":" + input.terminalRevision.get)
-                plan <- CompletionRecords.captureC(selected, current.identity.value, source.family, source.scope, source.tree,
+                confirmed <- ManagedDevelopmentRuntime.bindRegisteredWorktreeC(selected, d.managedDevelopment, source.root)
+                plan <- CompletionRecords.captureC(confirmed, current.identity.value, source.family, source.scope, source.tree,
                   source.evidence, source.paths, source.owned, d.candidatePaths, allowApplied = true)
                 payload = Payload(actual, source, plan, input.authorityReference.get.identity, input.authorityReference.get.revision, "Prepared")
                 completed <- adapter.executeC(WorkflowTerminalClosureContinuation.Intent(native,
@@ -234,7 +235,8 @@ private[smworkflow] object CompletionRecordContinuation {
       case None =>
         val source = admitted.payload.value.source
         val claimant = "completion:" + current.identity.value + ":" + revision
-        ManagedDevelopmentRuntime.useRegisteredWorktreeC(core, d.managedDevelopment, source.root, claimant) {
+        ManagedDevelopmentRuntime.useRegisteredWorktreeC(core, d.managedDevelopment, source.root, claimant) { bound =>
+          val core = bound
           for {
             _ <- ManagedDevelopmentRuntime.claimRegisteredWorktreeC(core, d.managedDevelopment, source.root, claimant)
             attempts <- Consequence.success(current.history.count(_.causation.value.startsWith("completion-records:commit-intent-")))

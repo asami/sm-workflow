@@ -146,7 +146,8 @@ private[smworkflow] object DevelopmentDeliverySynchronization {
           result <- intent match {
             case Some(value) => value.as[Synchronization].fold(e => ManagedDevelopment.invalid(e.message), Consequence.success)
             case None => for {
-              observed <- RepositorySyncManagedGitObservation.observeInWorkspaceC(core, owner.workspace)
+              bound <- ManagedDevelopmentRuntime.bindRegisteredWorktreeC(core, Some(policy), owner.root)
+              observed <- RepositorySyncManagedGitObservation.observeInWorkspaceC(bound, owner.workspace)
               _ <- if (observed.branch == owner.selection.branch && observed.head == source.head &&
                 observed.tree == source.tree && observed.dirty.isEmpty) Consequence.unit
                 else ManagedDevelopment.invalid("Temporary source changed after accepted local completion")

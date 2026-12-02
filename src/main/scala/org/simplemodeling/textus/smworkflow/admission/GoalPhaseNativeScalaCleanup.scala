@@ -21,7 +21,8 @@ import WorkflowScalaToolProcess as Tool
 
 /** Ordered formatter effects in the candidate inspection that owns the selected sources.
   * @since   Nov. 24, 2026
-  * @version Nov. 27, 2026
+  *  version Nov. 27, 2026
+  * @version Dec.  2, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeScalaCleanup {
@@ -419,8 +420,10 @@ private[smworkflow] object GoalPhaseNativeScalaCleanup {
       fingerprint <- _fingerprint_c
       _ <- if (fingerprint == batch.fingerprint) Consequence.unit
         else F.invalid("The semantic cleanup compiler inputs changed")
-      key = hashText(Json.arr(fingerprint.asJson, root.asJson, check.identity.asJson, check.ordinal.asJson,
-        check.hostIdentity.asJson, config.scalaVersion.asJson, config.configuration.asJson).noSpaces)
+      keyinput = Vector(fingerprint.asJson, root.asJson, check.identity.asJson, check.ordinal.asJson,
+        check.hostIdentity.asJson, config.scalaVersion.asJson, config.configuration.asJson) ++
+        check.managedWorkspace.toVector.map(_.asJson)
+      key = hashText(Json.fromValues(keyinput).noSpaces)
       proof <- _reuse_c(scope, check.identity, key, files)
       available = proof.flatMap { expected =>
         _metadata_c(root, files) match {
@@ -489,7 +492,7 @@ private[smworkflow] object GoalPhaseNativeScalaCleanup {
         key, None, None, Map.empty, None, None))
       before <- _save_build_c(current, initial, "intent")
       attempt <- WorkflowManagedProcessExecution.repositoryValidationAttemptC(core, check.ordinal, check.kind,
-        check.hostIdentity, expectedWorkspaceRoot = Some(declaration.target.root))
+        check.managedWorkspace.orElse(check.hostIdentity), expectedWorkspaceRoot = Some(declaration.target.root))
       terminal = attempt match {
         case SbtExecutionAttempt.Observed(result) =>
           val outcome = result.processResult.termination match {

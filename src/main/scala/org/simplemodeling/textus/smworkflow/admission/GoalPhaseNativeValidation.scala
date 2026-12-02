@@ -34,17 +34,19 @@ import GoalPhaseCanonicalCheckConsumption as Q
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
   *  version Nov. 30, 2026
-  * @version Dec.  1, 2026
+  * @version Dec.  2, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeValidation {
   final case class Check(identity: String, ordinal: Int, kind: WorkflowSbtValidation.Kind = WorkflowSbtValidation.Kind.Test,
     metadata: Option[N.Profile] = None, hostIdentity: Option[String] = None,
     operation: Option[D.OperationReference] = None,
-    dependency: Option[String] = None, carLint: Boolean = false, testScope: Option[String] = None) {
+    dependency: Option[String] = None, carLint: Boolean = false, testScope: Option[String] = None,
+    managedWorkspace: Option[String] = None) {
+    def workspaceIdentity: String = managedWorkspace.getOrElse("sm-workflow-repository-validation-" + ordinal)
     def wireKind: String = if (carLint) "car-lint" else kind.wire
     def effectiveTestScope: org.goldenport.cncf.processexecution.SbtTestScope = if (testScope.contains("admission")) org.goldenport.cncf.processexecution.SbtTestScope.Admission else org.goldenport.cncf.processexecution.SbtTestScope.Full
-    def scopeValid: Boolean = testScope != null && metadata != null && operation != null && testScope.forall(s => kind == WorkflowSbtValidation.Kind.Test &&
+    def scopeValid: Boolean = managedWorkspace != null && managedWorkspace.forall(w => WorkspaceId.parseC(w).isSuccess) && testScope != null && metadata != null && operation != null && testScope.forall(s => kind == WorkflowSbtValidation.Kind.Test &&
       !carLint && metadata.isEmpty && operation.isEmpty && Set("full", "admission")(s))
     def carLintShape: Boolean = !carLint || (kind == WorkflowSbtValidation.Kind.Test && metadata.isEmpty &&
       hostIdentity.isEmpty && operation.isEmpty && dependency.isEmpty)
@@ -59,7 +61,8 @@ private[smworkflow] object GoalPhaseNativeValidation {
       val host = value.hostIdentity.fold(metadata)(h => metadata.mapObject(_.add("hostIdentity", h.asJson)))
       val operation = value.operation.fold(host)(o => host.mapObject(_.add("operation", o.asJson)))
       val dependency = value.dependency.fold(operation)(d => operation.mapObject(_.add("dependency", d.asJson)))
-      value.testScope.fold(dependency)(s => dependency.mapObject(_.add("testScope", s.asJson)))
+      val scope = value.testScope.fold(dependency)(s => dependency.mapObject(_.add("testScope", s.asJson)))
+      value.managedWorkspace.fold(scope)(w => scope.mapObject(_.add("managedWorkspace", w.asJson)))
     })
     given Decoder[Check] = Decoder.instance(cursor => for {
       identity <- cursor.get[String]("identity")
@@ -71,7 +74,8 @@ private[smworkflow] object GoalPhaseNativeValidation {
       operation <- N.optional[D.OperationReference](cursor, "operation")
       dependency <- N.optional[String](cursor, "dependency")
       scope <- N.optional[String](cursor, "testScope")
-      result = Check(identity, ordinal, kind, metadata, host, operation, dependency, carLint, scope)
+      workspace <- N.optional[String](cursor, "managedWorkspace")
+      result = Check(identity, ordinal, kind, metadata, host, operation, dependency, carLint, scope, workspace)
       _ <- Either.cond(result.scopeValid, (), io.circe.DecodingFailure("Invalid Test scope", cursor.history))
     } yield result)
   }
@@ -80,7 +84,7 @@ private[smworkflow] object GoalPhaseNativeValidation {
       if (id(identity) && revision > 0 && checks != null && checks.nonEmpty &&
           checks.forall(c => c != null && id(c.identity) && c.kind != null && c.ordinal > 0 &&
             c.metadata != null && c.hostIdentity != null && c.operation != null && c.dependency != null && c.dependency.isEmpty && c.hostIdentity.isEmpty && c.operation.isEmpty &&
-            c.carLintShape && c.scopeValid && c.metadata.forall(p => c.kind == WorkflowSbtValidation.Kind.TestOnly && N.profileValid(p))) &&
+            c.managedWorkspace.isEmpty && c.carLintShape && c.scopeValid && c.metadata.forall(p => c.kind == WorkflowSbtValidation.Kind.TestOnly && N.profileValid(p))) &&
           checks.map(_.identity).distinct.size == checks.size && checks.map(_.ordinal).distinct.size == checks.size)
         if (N.buildReferencesValid(checks)) Consequence.unit else F.invalid("native metadata build references are crossed")
       else F.invalid("native validation host bindings are incomplete")
@@ -302,7 +306,9 @@ private[smworkflow] object GoalPhaseNativeValidation {
         !selected.exists(_.kind == WorkflowSbtValidation.Kind.FixCheck))
       F.invalid("required Scala lint has no fixed FixCheck program before execution") else Consequence.unit
     _ <- validateCarLintSelectionC(selected, step.flatMap(id => plan.steps.find(_.identity == id)).flatMap(_.actionPolicy))
-  } yield selected
+    _ <- if (d.managedValidationWorkspace.isEmpty || selected.forall(c => c.metadata.isEmpty && !c.carLint))
+      Consequence.unit else F.invalid("Managed provider validation does not support metadata or CAR lint bindings")
+  } yield selected.map(c => c.copy(managedWorkspace = d.managedValidationWorkspace))
 
   private[admission] def validateCarLintSelectionC(selected: Vector[Check],
     assessment: Option[GoalPhaseStepAssessment.Policy]): Consequence[Unit] = {
@@ -1343,10 +1349,14 @@ private[smworkflow] object GoalPhaseNativeValidation {
   } yield next
 
   private def _workspace_c(check: Check, payload: Payload): Consequence[Option[String]] =
-    if (check.dependency.isEmpty && payload.sourceConsumption.nonEmpty)
+    if (check.managedWorkspace.nonEmpty && check.dependency.isEmpty && payload.sourceConsumption.nonEmpty)
+      F.invalid("Managed provider check cannot reuse a separate source-consumption binding")
+    else if (check.dependency.isEmpty && payload.sourceConsumption.nonEmpty)
       payload.sourceConsumption.get.programs.find(p => p.check == check.identity && p.kind == check.wireKind)
         .map(p => Consequence.success(Some(p.workspace)))
         .getOrElse(F.invalid("primary check has no admitted source-consumption route"))
+    else if (check.managedWorkspace.nonEmpty && check.dependency.isEmpty)
+      Consequence.success(check.managedWorkspace)
     else GoalPhaseNativeDependencyValidation.workspaceC(check, payload.dependency, payload.dependencySource)
 
   private def _source_program(check: Check, payload: Payload): Option[GoalPhaseDependencySourceRevision.CheckProgram] =

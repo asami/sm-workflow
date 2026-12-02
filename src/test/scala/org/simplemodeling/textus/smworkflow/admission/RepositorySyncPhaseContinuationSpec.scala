@@ -51,6 +51,46 @@ final class RepositorySyncPhaseContinuationSpec extends AnyWordSpec with GivenWh
   })
 
   "Phase-scoped existing continuation owners" should {
+    "read a converged terminal session when its registered checkout is unavailable" in {
+      Given("a native sync that has already pushed and converged")
+      val directory = root()
+      _with_runtime_(directory, "LocalAhead") { (owner, component, actor, prepare) =>
+        prepare(_.setupC(_setup_commands_(directory, "LocalAhead").size))
+        val input = ThreeWorkflowNormalHostFixture.definition(directory).repository.input
+        def invoke[A: org.goldenport.convert.ValueReader](operation: String, properties: List[Property]): A =
+          read_value[A](take(owner.executeOperationResponseInContext(Request.of(component = component.name,
+            service = "RepositorySyncService", operation = operation, properties = properties), actor)))
+        val session = invoke[V.RepositorySyncStartResult]("startRepositorySync", List(Property("input", Record.data(
+          "repositoryIdentity" -> input.repositoryIdentity, "syncMode" -> input.syncMode), None))).sessionId
+        val properties = List(Property("sessionId", session, None))
+        val completed = invoke[V.RepositorySyncAdvanceResult]("advanceRepositorySync", properties)
+        completed.kind shouldBe "Terminal"
+        // Retain the native instance and its history before making Git inaccessible.
+        var before = Option.empty[String]
+        prepare(call => call.currentC(InstanceIdentity(session)).map(value => {
+          before = Some(value.toString)
+          ()
+        }))
+        val checkout = directory.resolve("repository")
+        val dormant = directory.resolve("dormant-repository")
+        Files.move(checkout, dormant)
+        try {
+          When("the ordinary terminal result is collected twice without an active checkout")
+          val first = invoke[V.RepositorySyncAdvanceResult]("advanceRepositorySync", properties)
+          val second = invoke[V.RepositorySyncAdvanceResult]("advanceRepositorySync", properties)
+          Then("the retained convergence is readable without another Git conflict query or effect")
+          first shouldBe completed
+          second shouldBe completed
+          prepare(call => call.currentC(InstanceIdentity(session)).map(value => {
+            value.toString shouldBe before.get
+            ()
+          }))
+          Files.exists(directory.resolve("sbt-executions.txt")) shouldBe false
+          Files.exists(checkout) shouldBe false
+        } finally Files.move(dormant, checkout)
+      }
+    }
+
     "prove remote inclusion through actual merge parents and fail closed on incomplete traversal" in {
       val tip = "a" * 40
       val mergeParent = "b" * 40
@@ -64,6 +104,102 @@ final class RepositorySyncPhaseContinuationSpec extends AnyWordSpec with GivenWh
       ManagedDevelopmentRepositorySync.containsCommitC(tip, accepted, parents, 1).isSuccess shouldBe false
       ManagedDevelopmentRepositorySync.containsCommitC(tip, accepted, _ => Consequence.stateConflict("unavailable")).isSuccess shouldBe false
     }
+    "retain the automatic child claim across a later manual sync and fence an uncertain retirement" in {
+      import ManagedDevelopment.*
+      val rows = scala.collection.mutable.Map.empty[String, io.circe.Json]
+      val store = new Port {
+        val participant = "fixture-owner"
+        def loadC(key: String) = Consequence.success(rows.get(key))
+        def createC(key: String, value: io.circe.Json): Consequence[Unit] =
+          if (rows.contains(key)) Consequence.stateConflict("fixture record already exists")
+          else { rows(key) = value; Consequence.unit }
+        def sourceC(edge: Edge): Consequence[io.circe.Json] = Consequence.stateConflict("not used")
+        def executeC(edge: Edge, input: Input, selected: Option[Publication]): Consequence[Execution] =
+          Consequence.stateConflict("not used")
+        def publicationC(edge: Edge, input: Input, source: io.circe.Json): Consequence[Publication] =
+          Consequence.stateConflict("not used")
+        def consumerReportC(edge: Edge, input: Input, selected: Publication): Consequence[io.circe.Json] =
+          Consequence.stateConflict("not used")
+      }
+      val original = "fixture-source:selection:original-token"
+      val replacement = "fixture-source:selection:replacement-token"
+      take(registerWorktreeOwnerC(original, "phase-owner", store))
+      take(claimWorktreeC(original, "automatic-child", store))
+      take(releaseWorktreeC(original, "phase-owner", "phase-terminal:4", store))
+      take(claimWorktreeC(original, "manual-child", store))
+      take(releaseWorktreeC(original, "manual-child", "manual-terminal:8", store))
+      beginWorktreeRetirementC(original, store).isSuccess shouldBe false
+      take(worktreeFenceC(original, store)).claims.keySet shouldBe Set("automatic-child")
+      take(releaseWorktreeC(original, "automatic-child", "automatic-reconciled:9", store))
+      take(beginWorktreeRetirementC(original, store)).state shouldBe "retiring"
+      take(finishWorktreeRetirementC(original, "uncertain", "native outcome unavailable", store))
+      beginWorktreeRetirementC(original, store).isSuccess shouldBe false
+      finishWorktreeRetirementC(original, "retired", "late response", store).isSuccess shouldBe false
+      take(worktreeFenceC(replacement, store)).state shouldBe "unregistered"
+
+      Given("a completed owner and a conclusively unlaunched retirement")
+      val protectedBinding = "fixture-source:selection:protected-token"
+      take(registerWorktreeOwnerC(protectedBinding, "phase-owner", store))
+      take(releaseWorktreeC(protectedBinding, "phase-owner", "phase-terminal:4", store))
+      take(beginWorktreeRetirementC(protectedBinding, store))
+      val protectedFence = take(finishWorktreeRetirementC(protectedBinding, "protected", "prelaunch refusal", store))
+      When("a newly admitted RepositorySync Start takes its durable claim")
+      val reclaimed = take(ManagedDevelopmentRuntime.claimNewRepositorySyncStartC(protectedBinding, "repository-sync:new", store))
+      Then("the claim and reopening are atomic and the previous evidence remains in history")
+      reclaimed.state shouldBe "open"
+      reclaimed.claims shouldBe Map("repository-sync:new" -> "active")
+      reclaimed.released shouldBe protectedFence.released
+      rows.values.exists(_.hcursor.get[String]("retirementEvidence").toOption.contains("prelaunch refusal")) shouldBe true
+      ManagedDevelopmentRuntime.claimNewRepositorySyncStartC(protectedBinding, "repository-sync:new", store).isSuccess shouldBe false
+      ManagedDevelopmentRuntime.claimNewRepositorySyncStartC(protectedBinding, "repository-sync:other", store).isSuccess shouldBe false
+      take(claimWorktreeC(protectedBinding, "repository-sync:other", store)).claims.keySet shouldBe
+        Set("repository-sync:new", "repository-sync:other")
+      beginWorktreeRetirementC(protectedBinding, store).isSuccess shouldBe false
+      ManagedDevelopmentRuntime.claimNewRepositorySyncStartC(original, "repository-sync:other", store).isSuccess shouldBe false
+      take(releaseWorktreeC(protectedBinding, "repository-sync:other", "sync-terminal:2", store))
+      take(releaseWorktreeC(protectedBinding, "repository-sync:new", "sync-terminal:1", store))
+      ManagedDevelopmentRuntime.claimNewRepositorySyncStartC(protectedBinding, "repository-sync:new", store).isSuccess shouldBe false
+      take(beginWorktreeRetirementC(protectedBinding, store))
+      ManagedDevelopmentRuntime.claimNewRepositorySyncStartC(protectedBinding, "repository-sync:later", store).isSuccess shouldBe false
+      take(finishWorktreeRetirementC(protectedBinding, "failed", "effect failed", store))
+      ManagedDevelopmentRuntime.claimNewRepositorySyncStartC(protectedBinding, "repository-sync:later", store).isSuccess shouldBe false
+    }
+
+    "recheck the actual disposable source and remote before allowing retirement" in {
+      val directory = root()
+      _with_runtime_(directory, "Equal") { (_, _, _, prepare) =>
+        prepare(_.setupC(_setup_commands_(directory, "Equal").size))
+        prepare { setup =>
+          val core = setup.core
+          val repository = directory.resolve("repository").toRealPath().toString
+          val endpoint = directory.resolve("upstream.git").toString
+          val workspace = TypedGitHostPlanFixture.workspace
+          val selection = DependencyDevelopmentDelivery.TemporarySelection(workspace, "fixture-parent",
+            "disposable", "main", true)
+          for {
+            current <- RepositorySyncManagedGitObservation.observeC(core)
+            owner = DependencyDevelopmentDelivery.TemporaryOwner("fixture-phase", "7.2", "fixture-edge",
+              "fixture-provider", "fixture-repository", workspace, repository, "origin", "main", endpoint,
+              current.head, selection)
+            source = DependencyDevelopmentDelivery.AcceptedTemporarySource(owner, current.head, current.tree)
+            member = RepositorySyncDirectoryList.Member(owner.repository, workspace, repository, "main", "origin",
+              "main", endpoint, "fixture")
+            sync = RepositorySyncNativeConvergence.Result("fixture-sync", repository, "main", "origin", "main",
+              current.head, current.tree)
+            tip <- ManagedDevelopmentRepositorySync.verifiedRetirementSourceC(core, member, source, sync)
+            _ = tip shouldBe current.head
+            crossed = ManagedDevelopmentRepositorySync.verifiedRetirementSourceC(core,
+              member.copy(root = directory.resolve("replacement").toString), source, sync)
+            _ = crossed.isSuccess shouldBe false
+            _ = Files.writeString(directory.resolve("repository/p72-untracked"), "protected user content")
+            dirty = ManagedDevelopmentRepositorySync.verifiedRetirementSourceC(core, member, source, sync)
+            _ = dirty.isSuccess shouldBe false
+            _ = Files.exists(directory.resolve("repository/p72-untracked")) shouldBe true
+          } yield ()
+        }
+      }
+    }
+
     for (phase <- Vector("source", "local", "remote")) {
       s"describe and adopt an actual resultless $phase validation intent without crossing phases" in {
         val directory = root()
@@ -151,8 +287,14 @@ final class RepositorySyncPhaseContinuationSpec extends AnyWordSpec with GivenWh
               preserved <- RepositorySyncNativePreservation.preserveC(store, fetched._1, fetched._2.after.get)
               integrated <- RepositorySyncNativeIntegration.integrateC(store, preserved)
               checked <- C.advanceIntegratedC(store, integrated, checks)
+              beforeFailure <- RepositorySyncManagedGitObservation.observeC(core)
               attempted = RepositorySyncNativeConvergence.advanceC(store, checked, authority, Some(checks))
               _ = attempted.isSuccess shouldBe false
+              // A missing remote must not remove or rewrite the disposable checkout.
+              _ = Files.isDirectory(directory.resolve("repository")) shouldBe true
+              afterFailure <- RepositorySyncManagedGitObservation.observeC(core)
+              _ = afterFailure.head shouldBe beforeFailure.head
+              _ = afterFailure.tree shouldBe beforeFailure.tree
               _ = Files.move(retained, remote)
               description <- PC.describeC(session, d, definition, core, checks, _ => Consequence.unit)
               target <- PC.targetC(description.target)

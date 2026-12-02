@@ -1060,8 +1060,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       result <- if (!permitted || retained.current.lifecycle == Lifecycle.Completed)
         _advance_dispatch_c(identity, retained, core, releasedReview, permitted)
       else ManagedDevelopmentRuntime.useRegisteredWorktreeC(core, d.managedDevelopment,
-        retained.started.receipt.payload.value.root, "phase:" + identity) {
-        _advance_dispatch_c(identity, retained, core, releasedReview, permitted)
+        retained.started.receipt.payload.value.root, "phase:" + identity) { bound =>
+        _advance_dispatch_c(identity, retained, bound, releasedReview, permitted)
       }(_worktree_invocation_settled)
     } yield result.copy(invocationMetrics = result.invocationMetrics.orElse(Some(Metrics.unknownInvocation(identity, "advance"))))
 
@@ -4275,8 +4275,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] =
       if (source.current.lifecycle == Lifecycle.Completed) _advance_session_guarded_c(source, core)
       else ManagedDevelopmentRuntime.useRegisteredWorktreeC(core, d.managedDevelopment,
-        source.started.receipt.payload.value.root, "phase:" + source.current.identity.value) {
-        _advance_session_guarded_c(source, core)
+        source.started.receipt.payload.value.root, "phase:" + source.current.identity.value) { bound =>
+        _advance_session_guarded_c(source, bound)
       }(_worktree_invocation_settled)
 
     private def _advance_session_guarded_c(source: F.Session, core: ActionCall.Core):

@@ -170,10 +170,20 @@ private[smworkflow] object RepositorySyncManagedFetch {
     existing <- instances.loadC(identity)(using core.executionContext)
     _ <- if (existing.isEmpty) Consequence.unit else invalid("Start session already exists")
     policy <- ManagedDevelopmentRuntime.resolvedPolicyC(core)
+    beforeClaim <- ManagedDevelopmentRuntime.rebindRegisteredWorktreeC(core, policy, declaration.target.root.toString)
+    beforeRoot <- Git.rootC(beforeClaim)
+    before <- Git.observeC(beforeClaim)
+    _ <- if (beforeRoot == declaration.target.root.toString && before.branch == input.localBranch)
+      Consequence.unit else invalid("Start worktree or branch differs from the selected target")
     // Share Advance's durable Session claim before creating the native session.
     // Uncertain Start effects must leave the checkout protected.
-    _ <- ManagedDevelopmentRuntime.claimRegisteredWorktreeC(core, policy, declaration.target.root.toString,
+    _ <- ManagedDevelopmentRuntime.claimRegisteredWorktreeStartC(core, policy, declaration.target.root.toString,
       "repository-sync:" + identity.value)
+    confirmed <- ManagedDevelopmentRuntime.rebindRegisteredWorktreeC(core, policy, declaration.target.root.toString)
+    confirmedRoot <- Git.rootC(confirmed)
+    after <- Git.observeC(confirmed)
+    _ <- if (confirmedRoot == beforeRoot && after == before)
+      Consequence.unit else invalid("Start worktree changed after its durable claim")
     _ <- instances.createC(initial)(using core.executionContext)
     active <- instances.appendC(identity, initialRevision,
       history(initial, "sync.BoundaryAssessment", initial.causation.value))(using core.executionContext)

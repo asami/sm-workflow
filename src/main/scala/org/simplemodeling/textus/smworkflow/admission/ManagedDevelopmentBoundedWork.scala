@@ -198,19 +198,19 @@ private[smworkflow] object ManagedDevelopmentBoundedWork {
     } yield ()
   }
 
-  /** Validate the actual ordinal aliases consumed by bounded validation, including
-    * TestCompile/inventory preparation. Selecting B's Git workspace alone cannot
-    * retarget these aliases. An unavailable binding is a configuration failure. */
+  /** Validate each requested operation against the selected provider's existing
+    * workspace and exact root. A second workspace alias is neither required nor
+    * admitted here. An unavailable binding is a configuration failure. */
   def validationBindingsC(plan: Json, member: RepositorySyncDirectoryList.Member,
     checks: Vector[GoalPhaseNativeValidation.Check]): Consequence[Unit] = for {
     workspaces <- plan.hcursor.get[Vector[Json]]("workspaces").fold(e => invalid(e.message), Consequence.success)
     programs <- plan.hcursor.get[Vector[Json]]("sbtPrograms").fold(e => invalid(e.message), Consequence.success)
     _ <- checks.foldLeft(Consequence.unit) { (prior, check) => prior.flatMap { _ =>
-      val alias = "sm-workflow-repository-validation-" + check.ordinal
+      val alias = member.workspace
       val roots = workspaces.filter(_.hcursor.get[String]("identity").contains(alias))
       val bindings = programs.filter(p => p.hcursor.get[String]("target").contains(alias) &&
         p.hcursor.get[String]("operation").contains(check.kind.wire))
-      if (roots.size == 1 && roots.head.hcursor.get[String]("root").contains(member.root) && bindings.size == 1)
+      if (check.managedWorkspace.forall(_ == member.workspace) && roots.size == 1 && roots.head.hcursor.get[String]("root").contains(member.root) && bindings.size == 1)
         Consequence.unit
       else invalid("Managed B validation " + alias + "/" + check.kind.wire +
         " does not uniquely cover selected worktree " + member.root)

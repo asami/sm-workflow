@@ -20,7 +20,8 @@ import StandaloneFixExecution.given
 /** Ordinary public operations around the canonical CNCF continuation engine.
   * @since   Oct. 26, 2026
   *  version Oct. 27, 2026
-  * @version Nov. 23, 2026
+  *  version Nov. 23, 2026
+  * @version Dec.  2, 2026
   */
 private[smworkflow] object GoalTaskService {
   def bindC(creation: ComponentCreate, declaration: GoalPhaseNativeRun.Declaration): Consequence[spec.ServiceDefinition] =
@@ -223,11 +224,12 @@ private[admission] final class BoundedTaskService(N: BoundedWorkNativeRun) {
           _ <- S.admitResultC(hydratedWork, submitted.result.value)
           _ <- if (submitted.evidence.workerIdentity.exists(_.nonEmpty)) Consequence.unit
             else N.invalid("Actual semantic completion requires its worker identity, without inventing execution placement")
-          _ <- if (work.kind == "DeliveryAcceptance") N._delivery_fresh_c(payload, call)
-            else N.implementationFreshC(payload, call)
+          selected <- ManagedDevelopmentRuntime.bindRegisteredWorktreeC(call, h.managedDevelopment, payload.root)
+          _ <- if (work.kind == "DeliveryAcceptance") N._delivery_fresh_c(payload, selected)
+            else N.implementationFreshC(payload, selected)
           _ <- if (work.kind == "Review") for {
-            _ <- N.freshC(payload, call)
-            _ <- h.review.map(_.admitStandaloneC(call, hydratedWork, submitted)).getOrElse(N.invalid("Independent review evidence installation is absent"))
+            _ <- N.freshC(payload, selected)
+            _ <- h.review.map(_.admitStandaloneC(selected, hydratedWork, submitted)).getOrElse(N.invalid("Independent review evidence installation is absent"))
             _ <- if (submitted.evidence.workerIdentity.exists(w => w.nonEmpty && !payload.implementationWorker.contains(w) && !payload.implementationWorkers.getOrElse(Vector.empty).contains(w)))
               Consequence.unit else N.invalid("Review requires an actual different worker identity")
           } yield () else Consequence.unit

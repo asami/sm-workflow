@@ -303,11 +303,19 @@ private[smworkflow] object DependencyDevelopmentDelivery {
       case Vector(value) if value.workspace == selection.sourceWorkspace => Consequence.success(value)
       case _ => _invalid("temporary source repository is not uniquely bound")
     }
+    registrations <- plan.hcursor.get[Vector[Json]]("sessionCandidateWorkspaces").fold(e => _invalid(e.message), Consequence.success)
+    registration = registrations.filter(_.hcursor.get[String]("alias").contains(edge.provider.workspace))
+    _ <- registration match {
+      case Vector(value) if value.hcursor.get[String]("componentId").contains(SmWorkflowComponent.componentId.name) &&
+        value.hcursor.get[String]("managedSource").contains(selection.sourceWorkspace) &&
+        value.hcursor.get[String]("parent").contains(selection.destinationWorkspace) => Consequence.unit
+      case _ => _invalid("temporary provider alias has no unique matching managed workspace registration")
+    }
     expected = Path.of(parent).resolve(selection.relativePath).normalize
     _ <- if (Path.of(parent).isAbsolute && expected.startsWith(Path.of(parent)) &&
       expected != Path.of(parent) && expected != Path.of(consumer).normalize && expected.toString == member.root && member.workspace == edge.provider.workspace &&
       member.repositoryIdentity == edge.provider.repository && member.localBranch == selection.branch &&
-      origin.repositoryIdentity == member.repositoryIdentity && origin.root != member.root && origin.localBranch != member.localBranch &&
+      origin.root != member.root && origin.localBranch != member.localBranch &&
       origin.remote == member.remote && origin.remoteBranch == "main" && member.remoteBranch == "main" &&
       origin.endpoint == member.endpoint && _github_endpoint(origin.endpoint)) Consequence.unit
       else _invalid("temporary worktree mapping crosses its source, parent, provider, branch or GitHub main destination")

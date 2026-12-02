@@ -48,8 +48,8 @@ private[smworkflow] object RepositorySyncNativeProgression {
         conflicts, configuredvalidation, review, convergence, repair)
     else for {
       _ <- ManagedDevelopmentRuntime.claimRegisteredWorktreeC(core, policy, root, claimant)
-      result <- ManagedDevelopmentRuntime.useRegisteredWorktreeC(core, policy, root, claimant) {
-        _advance_session_c(identity, session, configured, definition, core, fetchAcknowledgement, acknowledgement,
+      result <- ManagedDevelopmentRuntime.useRegisteredWorktreeC(core, policy, root, claimant) { bound =>
+        _advance_session_c(identity, session, configured, definition, bound, fetchAcknowledgement, acknowledgement,
           conflicts, configuredvalidation, review, convergence, repair)
       }(result => Set("Terminal", "Request", "Human").contains(result.kind) ||
         (result.kind == "Wait" && result.condition.exists(Set("MergeAdmitted", "MergeValidated",

@@ -89,7 +89,8 @@ private[smworkflow] object GoalPhaseNativeRun {
     workflowFixCheck: Boolean = true,
     phaseFixCheckAll: Boolean = true,
     stepFixCheck: Boolean = true,
-    optimizationProfile: Option[GoalPhaseOperatingProfiles.Optimization] = None)
+    optimizationProfile: Option[GoalPhaseOperatingProfiles.Optimization] = None,
+    private[admission] val managedValidationWorkspace: Option[String] = None)
   final case class SelectedPlan(selectionIdentity: String, participantIdentity: String,
     plan: O.Plan, documents: Option[GoalPhaseDocumentSource.Bound] = None)
   trait PlanPort {
@@ -178,8 +179,9 @@ private[smworkflow] object GoalPhaseNativeRun {
     _ <- if (plan.phase == input.phaseIdentity && plan.repository == input.repositoryIdentity &&
         input.phaseIdentity == d.input.phaseIdentity && input.repositoryIdentity == d.input.repositoryIdentity)
       Consequence.unit else invalid("selected plan crosses its requested Phase/repository or host target")
-    root <- G.rootC(core)
-    observed <- G.observeC(core)
+    preflight <- ManagedDevelopmentRuntime.bindRegisteredWorktreeC(core, d.managedDevelopment, d.target.root.toString)
+    root <- G.rootC(preflight)
+    observed <- G.observeC(preflight)
     _ <- if (root == d.target.root.toString && observed.branch == d.target.localBranch && observed.dirty.isEmpty)
       Consequence.unit else invalid("ordered Phase requires its selected clean native root/branch")
     base = O.Snapshot(observed.head, observed.tree)
@@ -207,6 +209,11 @@ private[smworkflow] object GoalPhaseNativeRun {
     // Protect the registered checkout before the first durable Start effect.
     // A failed or uncertain create retains the claim for reconciliation.
     _ <- ManagedDevelopmentRuntime.claimRegisteredWorktreeC(core, d.managedDevelopment, root, "phase:" + identity.value)
+    confirmed <- ManagedDevelopmentRuntime.rebindRegisteredWorktreeC(core, d.managedDevelopment, root)
+    confirmedRoot <- G.rootC(confirmed)
+    confirmedObserved <- G.observeC(confirmed)
+    _ <- if (confirmedRoot == root && confirmedObserved == observed) Consequence.unit
+      else invalid("ordered Phase preflight changed after the durable worktree claim")
     _ <- instances.createC(initial)(using core.executionContext)
     active <- instances.appendC(identity, initialRevision, history(initial, "phase.Implementation", cause.value))(using core.executionContext)
     saved <- starts.executeC(WorkflowMechanicalTransition.Intent(d.configuration, reference(identity.value),

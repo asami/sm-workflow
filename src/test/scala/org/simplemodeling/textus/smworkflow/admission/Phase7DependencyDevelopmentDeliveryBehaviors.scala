@@ -7,6 +7,7 @@ import org.goldenport.cncf.workflow.ContextReference
 import org.scalatest.GivenWhenThen
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
+import org.simplemodeling.textus.smworkflow.SmWorkflowComponent
 import org.simplemodeling.textus.smworkflow.value as V
 import StandaloneFixExecution as S
 import S.given
@@ -317,22 +318,34 @@ private[admission] trait Phase7DependencyDevelopmentDeliveryBehaviors {
       Given("separate source, checkout-parent and provider workspace registrations")
       val member = RepositorySyncDirectoryList.Member("provider", edge.provider.workspace, _temporary_route.sourceRoot,
         _temporary_selection.branch, "origin", "main", "https://github.com/example/provider.git", "fixture")
-      def _repository_(workspace: String, branch: String, endpoint: String) = Json.obj(
-        "identity" -> "provider".asJson, "target" -> workspace.asJson, "localBranch" -> branch.asJson,
+      def _repository_(identity: String, workspace: String, branch: String, endpoint: String) = Json.obj(
+        "identity" -> identity.asJson, "target" -> workspace.asJson, "localBranch" -> branch.asJson,
         "remote" -> "origin".asJson, "remoteBranch" -> "main".asJson, "endpoint" -> endpoint.asJson)
-      val graph = Json.obj("workspaces" -> Vector(
+      val registration = Json.obj("alias" -> edge.provider.workspace.asJson,
+        "componentId" -> SmWorkflowComponent.componentId.name.asJson,
+        "managedSource" -> _temporary_selection.sourceWorkspace.asJson,
+        "parent" -> _temporary_selection.destinationWorkspace.asJson)
+      val graph = Json.obj("sessionCandidateWorkspaces" -> Vector(registration).asJson, "workspaces" -> Vector(
         Json.obj("identity" -> "provider-main".asJson, "root" -> "/fixture/provider".asJson),
         Json.obj("identity" -> "checkout-parent".asJson, "root" -> "/fixture/.codex-workflow/checkouts".asJson),
         Json.obj("identity" -> edge.consumer.workspace.asJson, "root" -> "/fixture/consumer".asJson),
         Json.obj("identity" -> edge.provider.workspace.asJson, "root" -> member.root.asJson)).asJson,
-        "gitRepositories" -> Vector(_repository_("provider-main", "main", member.endpoint),
-          _repository_(edge.provider.workspace, member.localBranch, member.endpoint)).asJson)
+        "gitRepositories" -> Vector(_repository_("provider-origin", "provider-main", "main", member.endpoint),
+          _repository_("provider", edge.provider.workspace, member.localBranch, member.endpoint)).asJson)
       When("the explicit relative path is resolved")
       val origin = take(D.temporaryMappingC(edge, member, _temporary_selection, graph))
       Then("creation starts from the canonical source workspace without selecting its local main as the destination")
       origin.workspace shouldBe "provider-main"
       origin.localBranch shouldBe "main"
       origin.remoteBranch shouldBe "main"
+      def withRegistrations(rows: Vector[Json]) = graph.mapObject(_.add("sessionCandidateWorkspaces", rows.asJson))
+      D.temporaryMappingC(edge, member, _temporary_selection, withRegistrations(Vector.empty)).isSuccess shouldBe false
+      D.temporaryMappingC(edge, member, _temporary_selection, withRegistrations(Vector(registration, registration))).isSuccess shouldBe false
+      Vector("componentId", "managedSource", "parent").foreach { key =>
+        val wrong = registration.mapObject(_.add(key, "wrong".asJson))
+        D.temporaryMappingC(edge, member, _temporary_selection, withRegistrations(Vector(wrong))).isSuccess shouldBe false
+        D.temporaryMappingC(edge, member, _temporary_selection, withRegistrations(Vector(registration, wrong))).isSuccess shouldBe false
+      }
       D.temporaryMappingC(edge, member.copy(root = "/fixture/unrelated"), _temporary_selection, graph).isSuccess shouldBe false
       D.temporaryMappingC(edge, member.copy(remoteBranch = "release"), _temporary_selection, graph).isSuccess shouldBe false
       D.temporaryMappingC(edge, member.copy(endpoint = "https://github.com/other/provider.git"), _temporary_selection, graph).isSuccess shouldBe false

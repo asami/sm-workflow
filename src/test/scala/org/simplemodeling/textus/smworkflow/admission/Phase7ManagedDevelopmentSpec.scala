@@ -236,13 +236,33 @@ final class Phase7ManagedDevelopmentSpec extends AnyWordSpec with GivenWhenThen 
       val member = RepositorySyncDirectoryList.Member(edge.provider.repository, "managed-b", "/fixture/b", "main",
         "origin", "main", "configured", "session")
       val checks = take(StandardWorkflowRuntime.standardChecksC(Vector("compile", "test-only")))
-      def plan(root: String) = Json.obj("workspaces" -> checks.map(c => Json.obj(
-        "identity" -> ("sm-workflow-repository-validation-" + c.ordinal).asJson, "root" -> root.asJson)).asJson,
-        "sbtPrograms" -> checks.map(c => Json.obj("target" -> ("sm-workflow-repository-validation-" + c.ordinal).asJson,
+      def plan(root: String) = Json.obj("workspaces" -> Vector(Json.obj(
+        "identity" -> member.workspace.asJson, "root" -> root.asJson)).asJson,
+        "sbtPrograms" -> checks.map(c => Json.obj("target" -> member.workspace.asJson,
           "operation" -> c.kind.wire.asJson)).asJson)
       ManagedDevelopmentBoundedWork.validationBindingsC(plan("/fixture/canonical"), member, checks).isSuccess shouldBe false
       ManagedDevelopmentBoundedWork.validationBindingsC(plan("/fixture/b"), member, checks).isSuccess shouldBe true
       ManagedDevelopmentBoundedWork.validationBindingsC(plan("/fixture/b").mapObject(_.add("sbtPrograms", Json.arr())), member, checks).isSuccess shouldBe false
+      val bound = take(StandardWorkflowRuntime.boundedChecksC(Vector("compile", "test-only"), false,
+        plan("/fixture/b"), member.root, managedWorkspace = Some(member.workspace)))
+      bound.map(_.workspaceIdentity) shouldBe Vector(member.workspace, member.workspace)
+      bound.map(_.ordinal) shouldBe Vector(1, 2)
+      val suite = "example.ManagedSpec"
+      val focused = bound(1).copy(identity = "test-only." + suite)
+      val focusedPlan = plan(member.root).mapObject(_.add("sbtPrograms", Vector(
+        Json.obj("target" -> member.workspace.asJson, "operation" -> "test-only".asJson,
+          "testClasses" -> Vector(suite).asJson)).asJson))
+      DelegateTask.focusedTestProgramC(focusedPlan, member.root, focused).isSuccess shouldBe true
+      DelegateTask.focusedTestProgramC(focusedPlan, "/fixture/other", focused).isSuccess shouldBe false
+      bound.head.asJson.as[GoalPhaseNativeValidation.Check].toOption shouldBe Some(bound.head)
+      bound.head.asJson.mapObject(_.add("managedWorkspace", Json.Null))
+        .as[GoalPhaseNativeValidation.Check].isLeft shouldBe true
+      val ordinary = checks.head.asJson
+      ordinary.hcursor.downField("managedWorkspace").focus shouldBe None
+      ordinary.as[GoalPhaseNativeValidation.Check].toOption.map(_.workspaceIdentity) shouldBe
+        Some("sm-workflow-repository-validation-1")
+      ManagedDevelopmentBoundedWork.validationBindingsC(plan("/fixture/b"), member,
+        bound.updated(0, bound.head.copy(managedWorkspace = Some("other")))).isSuccess shouldBe false
     }
 
     "reject stable modified and untracked post-commit publication sources" in {

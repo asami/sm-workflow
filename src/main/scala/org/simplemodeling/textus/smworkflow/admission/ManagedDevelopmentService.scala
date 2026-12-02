@@ -12,7 +12,8 @@ import org.simplemodeling.textus.smworkflow.value as V
 
 /** Public selectors narrow configured edges; they grant no paths, tasks or argv.
   * @since   Nov. 12, 2026
-  * @version Nov. 24, 2026
+  *  version Nov. 24, 2026
+  * @version Dec.  2, 2026
   * @author ASAMI, Tomoharu
   */
 private[smworkflow] object ManagedDevelopmentService {
@@ -74,6 +75,12 @@ private[smworkflow] object ManagedDevelopmentService {
       val core = c
       def execute(): Consequence[OperationResponse] = policy
         .map(p => for {
+          edge <- ManagedDevelopment.edgeC(p.definition, input)
+          root <- ManagedDevelopmentRuntime.workspaceRootC(core, edge.provider.workspace)
+          answer <- ManagedDevelopmentRuntime.useRegisteredWorktreeC(core, Some(p), root,
+            "managed-service:" + input.requestIdentity) { bound =>
+          val core = bound
+          for {
           phase <- if (kind == "publish" && input.providerPhase.nonEmpty) native.map(n => ProviderPhaseDelivery.beforePublishC(n, p, input, core))
             .getOrElse(ManagedDevelopment.invalid("canonical provider Phase storage binding is unavailable"))
             else Consequence.success(Option.empty[ProviderPhaseDelivery.Accepted])
@@ -86,8 +93,11 @@ private[smworkflow] object ManagedDevelopmentService {
           sync <- publication.fold(Consequence.success(Option.empty[GoalPhasePostCompletionSync.Synchronization]))(pub =>
             DevelopmentDeliverySynchronization.ensureC(core, p, input, pub, phase.map(_.synchronization), phase, mainRoute)
               .recoverWith(error => Consequence.success(GoalPhasePostCompletionSync.Synchronization("unknown", error.toString))).map(Some(_)))
-        } yield sync.fold(result)(s => result.copy(detail = result.detail.deepMerge(io.circe.Json.obj("synchronization" ->
-          { import io.circe.syntax.*; s.asJson })))))
+          } yield sync.fold(result)(s => result.copy(detail = result.detail.deepMerge(io.circe.Json.obj("synchronization" ->
+            { import io.circe.syntax.*; s.asJson }))))
+          }(result => Set("published", "selected-unverified", "verified", "adopted", "detached", "pruned").contains(result.status) &&
+            !result.detail.hcursor.downField("synchronization").get[String]("state").toOption.contains("unknown"))
+        } yield answer)
         .getOrElse(Consequence.success(ManagedDevelopment.Result("not-configured", io.circe.Json.obj())))
         .map(result => NativeWorkflowOperationOutput.response(V.ManagedDevelopmentResult(result.status,
           GoalPhaseNativeMetadata.record(io.circe.Json.obj("data" -> result.detail)))))
