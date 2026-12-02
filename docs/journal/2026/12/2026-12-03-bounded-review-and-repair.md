@@ -56,6 +56,45 @@ stderr, the diff and replaceable files, then asks for complete replacements.
    latency, review misses and false findings, and validated repair outcomes.
    Reuse the resulting evidence in P256-05 and P256-06 where applicable.
 
+## Additional evidence on local and OpenAI routes
+
+Construct the first request around the intended verdict or validated repair.
+For example, when a repair depends on a caller's error handling, include
+the diagnostic, affected method, relevant caller branch and failing assertion
+together. For re-review, include the finding, intervening changes and their
+validation evidence. Deduplicate source ranges and repeated log lines while
+preserving their attribution. Fetch additional evidence only when the model
+identifies a gap that remains after this preparation.
+
+Use a structured request for missing evidence as an intermediate outcome of
+review or repair. Bind it to the WorkOrder, candidate tree, criterion or
+diagnostic, and requested path/symbol/range or check receipt. sm-workflow
+resolves that request from the pinned tree or its attributable retained
+evidence, records what was supplied, and sends only the missing material as
+the new turn. Continue with the original instructions and acceptance criteria.
+A duplicate request with no new evidence, an unavailable range or a changed
+candidate yields an explicit gap. Apply the existing round and token budgets.
+
+For each local call, sm-workflow reconstructs the necessary context from its
+retained WorkOrder, criteria and prior evidence, then adds the newly requested
+material. Measure the final model input as encoded UTF-8, including instructions,
+response schema, carried context and new material. Enforce 100,000 bytes or
+the smaller configured limit before sending. If the complete input still exceeds
+the limit after deduplication, retain the gap and apply the existing routing policy.
+For
+OpenAI Responses, the adapter may continue a retrievable prior response with
+`previous_response_id`, or supply the necessary prior context explicitly when
+response retention is unavailable. Keep evidence resolution in sm-workflow.
+Check the effective model context and the route's input limit at each call.
+
+For each case sum actual input and output usage from every inference call,
+including the request for evidence, the final result, retries and fallback.
+Count repeated history whenever it appears in reported input usage; record
+cached tokens as a subset. Compare against supplying the needed evidence up
+front on the same candidate with the same model and criteria. If an oversized
+baseline cannot run, record its refusal and measured input size separately;
+leave its actual inference usage unavailable for the comparison.
+
 ## Decision on the local input ceiling
 
 Keep 100,000 bytes in production. For each distinct real request still at

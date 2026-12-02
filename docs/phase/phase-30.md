@@ -36,6 +36,24 @@ same byte and token checks to each follow-up round.
   returning one independent verdict. Qualify model-specific sizing and
   progressive evidence retrieval through the installed entry point.
 
+### Additional evidence during review and repair
+
+Aim to complete the assigned review or repair in the first turn. Select the
+evidence needed for its acceptance criteria, including known dependencies
+and relevant validation results. Remove duplicates and unrelated material,
+and keep evidence that must be judged together in the same request.
+For both local LLM and OpenAI API review and repair, let the model identify
+the missing evidence and the finding, criterion or diagnostic it would resolve.
+Continue the same WorkOrder against the same candidate tree. Supply only the
+missing ranges or retained check evidence as new material. Preserve earlier
+context through the route's supported continuation or bounded reconstruction.
+For local inference, sm-workflow carries forward the context needed to decide
+the original task. Before each call, measure the complete UTF-8 input, including
+instructions, carried context and additional evidence, against the 100,000-byte
+ceiling and any smaller configured limit.
+Compare the sum of actual input and output tokens over the entire exchange
+with a single-request baseline on the same case, including repeated context.
+
 ## Qualification
 
 Replay P254-06 capture 364 and attributable oversized program-repair and

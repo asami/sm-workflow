@@ -39,3 +39,19 @@ See the [plan](phase-30.md) and [implementation decision](../journal/2026/12/202
   outcomes and end-to-end elapsed time. Record the decision on raising the
   ceiling. Otherwise retain 100,000 bytes and record that the trial was
   not triggered.
+- [ ] P30-01–03 — Verify the first request omits duplicate and unrelated
+  material while retaining the evidence expected to resolve the task. In a
+  case whose outcome depends on a known caller and a failing test, include
+  both up front and verify completion without an extra retrieval round.
+- [ ] P30-01–03 — Exercise a missing-evidence round trip for both review and
+  repair on each route (local LLM and OpenAI API). Verify the follow-up adds
+  only the requested evidence from the pinned candidate, keeps the original
+  WorkOrder and criteria, and yields a review verdict or a validated repair.
+  For local review and repair, verify sm-workflow carries forward the necessary
+  context. With multibyte evidence, exercise a follow-up whose entire encoded
+  input totals 100,000 bytes and one totaling 100,001 bytes. Under the standard
+  profile only the former passes the byte gate, even when the new excerpt alone fits.
+  Exercise a changed candidate and an unavailable range; neither can satisfy
+  the outstanding request. Compare total input plus output tokens for all
+  calls, including repeated history and retries, with the same case supplied
+  up front. Record quality and mark unavailable usage explicitly.
