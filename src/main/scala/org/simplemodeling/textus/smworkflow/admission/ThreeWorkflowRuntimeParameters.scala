@@ -154,7 +154,7 @@ private[smworkflow] object ThreeWorkflowRuntimeParameters extends ThreeWorkflowL
       WorkflowAiThinkingPolicy._declaration, aiRoutingPolicy, completionPolicy, plannedStepCommits, phaseFixCheck,
       validationRepairCallerSource, strategicWeeklyCeiling,
       strategicWeeklyMaximumAge, developmentObservation, GoalPhaseQualification.declaration, LocalPublicationRuntime.declaration, ManagedDevelopmentRuntime.declaration,
-      WorkflowFixCheckPolicy.global, WorkflowFixCheckPolicy.phase, WorkflowFixCheckPolicy.step,
+      WorkflowFixCheckPolicy.global, WorkflowFixCheckPolicy.phase, WorkflowFixCheckPolicy.step, WorkflowConfigurationRecovery.key,
       ManagedDevelopmentRepositorySync.mainIntegration, RepositorySyncPolicies.uncommittedPolicy, RepositorySyncPolicies.fixCheck, RepositorySyncLocalMain.mappings,
       CommitHygiene.declaration, CompletionRecords.declaration)
   lazy val factory = new SmWorkflowConfiguredComponentFactory(declarations, Vector.empty,

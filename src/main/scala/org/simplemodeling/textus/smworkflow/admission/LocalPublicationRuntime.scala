@@ -169,9 +169,11 @@ private[smworkflow] object LocalPublicationRuntime {
         case Some(declaration) => for {
           plan <- LocalPublicationSourceApplicability.processPlanC(core)
           program <- LocalPublicationSourceApplicability.selectedProgram(plan, target).map(Consequence.success)
-            .getOrElse(Consequence.configurationInvalid("Applicability requires the selected fixed PublishLocal program"))
+            .getOrElse(WorkflowConfigurationRecovery.resolveC(core, WorkflowConfigurationRecovery.Missing(
+              "publish-local-applicability", "fixed-publish-local-program", "program-not-configured")))
           root <- LocalPublicationSourceApplicability.selectedRoot(plan, target).map(Consequence.success)
-            .getOrElse(Consequence.configurationInvalid("Applicability requires the selected canonical workspace root"))
+            .getOrElse(WorkflowConfigurationRecovery.resolveC(core, WorkflowConfigurationRecovery.Missing(
+              "publish-local-applicability", "canonical-workspace-root", "workspace-not-configured")))
           result <- LocalPublicationSourceApplicability.assessC(core, target.workspace, previous, current, declaration, program, root)
         } yield result
       }

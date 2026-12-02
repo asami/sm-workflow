@@ -32,6 +32,27 @@ import LocalPublication.*
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
 final class LocalPublicationSpec extends AnyWordSpec with Matchers with GivenWhenThen {
+  "The workflow configuration recovery policy" should {
+    "require an explicit continuation mode and an existing alternative before running it" in {
+      import WorkflowConfigurationRecovery.*
+      Given("a missing prerequisite and an ordinary selected fallback")
+      val missing = Missing("publish-local-applicability", "fixed-publish-local-program", "program-not-configured")
+      var observations = Vector.empty[String]
+      def retained(decision: String, fallback: Option[String]): Unit =
+        observations = observations :+ (decision + ":" + fallback.getOrElse("none"))
+      val fallback = Alternative("existing-check", () => {
+        observations = observations :+ "started"
+        Consequence.success("ordinary-result")
+      })
+      When("the owner evaluates the policy before the alternative is executed")
+      decideC(Mode.Error, missing, Some(fallback), retained).isSuccess shouldBe false
+      decideC(Mode.Continue, missing, None, retained).isSuccess shouldBe false
+      take(decideC(Mode.Continue, missing, Some(fallback), retained)) shouldBe "ordinary-result"
+      Then("only the explicit continued case starts the already admitted route and records that choice first")
+      observations shouldBe Vector("error:none", "error:none", "continue:existing-check", "started")
+    }
+  }
+
   private val _target = Target("producer", "org.example.Producer", "producer-workspace")
   private val _repository_target = Target("repository", "repository", "sm-workflow-repository")
   private val _clean = Source("a" * 40, "b" * 40, Vector.empty)

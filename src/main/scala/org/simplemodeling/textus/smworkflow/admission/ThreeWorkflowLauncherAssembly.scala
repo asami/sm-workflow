@@ -141,9 +141,9 @@ private[smworkflow] object ThreeWorkflowLauncherAssembly {
     host: RuntimeCompositionDecoder,
     strategicSources: Option[GoalPhaseStrategicTaskDesign.HostSources] = None): Component.BundleFactory = {
     require(host != null, "Three-workflow factory requires a trusted host decoder")
-    val fixcheck = Vector(WorkflowFixCheckPolicy.global, WorkflowFixCheckPolicy.phase, WorkflowFixCheckPolicy.step,
-      RepositorySyncPolicies.fixCheck)
-    val keys = declarations ++ fixcheck.filterNot(declarations.contains) :+ DelegateTaskDeliveryService.captureReadDeclaration
+    val common = Vector(WorkflowFixCheckPolicy.global, WorkflowFixCheckPolicy.phase, WorkflowFixCheckPolicy.step,
+      RepositorySyncPolicies.fixCheck, WorkflowConfigurationRecovery.key)
+    val keys = declarations ++ common.filterNot(declarations.contains) :+ DelegateTaskDeliveryService.captureReadDeclaration
     new SmWorkflowConfiguredComponentFactory(keys, routes, (creation, parameters, context) => for {
       selected <- host.decodeC(creation, parameters, context)
       services <- bindC(creation, selected)(using context)
