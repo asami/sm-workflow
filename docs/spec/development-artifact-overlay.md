@@ -473,8 +473,9 @@ An intent without an observed result remains unknown and is never rerun implicit
 
 An existing managed dependency requester can continue when a separately
 identified scoped Compile already verified the same selection. The original
-request must have a confirmed prelaunch rejection or the matching completed
-scoped publication with both its Compile intent and result absent. Call
+request must have a confirmed prelaunch rejection, a complete scoped Compile
+that exited nonzero, or the matching completed scoped publication with both its
+Compile intent and result absent. Call
 `describeDevelopmentConsumerVerificationRecovery` on `ManagedDevelopmentService`
 with `edgeIdentity`, the original `requestIdentity`, `publication`, `selection`
 and the successful `verificationRequestIdentity`. Include `publicationEdge`
@@ -483,11 +484,13 @@ when the original request specifies a separate publication edge.
 Use the same input with `adoptDevelopmentConsumerVerificationRecovery` once the
 description is eligible. The runtime checks both native intents and results,
 their participant, the active selection and publication, the consumer workspace
-and current source. It stores a receipt linking the two attempts. The original
-status still reports the rejection under the original ID and the successful
-verification under its own ID. Repeating the same adoption reuses the receipt.
-An unknown or launched original attempt, a failed or missing verification, or
-evidence from another source, publication or selection cannot be adopted.
+and current source. After a nonzero exit, it also rechecks the retained
+resolution report against the exact selected JAR and requires both invocations
+to have completed with their output retained. It stores a receipt linking the
+two attempts. The original status still reports the original outcome under its
+own ID. Repeating the same adoption reuses the receipt. Unknown, still active
+or incomplete attempts, failed or missing successor verification, and evidence
+from another source, publication, workspace, participant or selection cannot be adopted.
 
 Run the requester's usual `advanceDelegateTask` on its existing Session. It
 revalidates the retained verification and returns the original parent Phase

@@ -1606,10 +1606,10 @@ allowedKinds = ["text"]
     ConnectedFixture.exercise(root, "RouteSubtreeIncludedAi", managedIncludedAi = Some(outcome))
   }
 
-  private[admission] def exerciseManagedConsumerVerificationRecovery(leavePending: Boolean): Path = {
+  private[admission] def exerciseManagedConsumerVerificationRecovery(leavePending: Boolean, failedCompile: Boolean = false): Path = {
     val root = Files.createTempDirectory(Files.createDirectories(Path.of("target/phase7-managed-development").toAbsolutePath),
       "consumer-recovery-").toRealPath()
-    ConnectedFixture.exercise(root, consumerRecovery = Some(leavePending))
+    ConnectedFixture.exercise(root, consumerRecovery = Some(leavePending), failedConsumerCompile = failedCompile)
     root
   }
 
@@ -1681,6 +1681,69 @@ allowedKinds = ["text"]
     memory.calls shouldBe calls
     memory.rows.contains(ManagedDevelopment.key(definition, edge, "compile-recovery", original.requestIdentity)) shouldBe false
     rejected
+  }
+
+  private[admission] def exerciseFailedConsumerVerificationEvidence(): Unit = {
+    class VerificationMemory extends Memory {
+      var observedJar = "/owner/artifacts/jar"
+      var observedRoot = "/consumer"
+      override def consumerCompileRootC(edge: Edge, input: Input, selection: Selection): Consequence[String] =
+        Consequence.success(if (input.requestIdentity == "verified-consumer") observedRoot else "/consumer")
+      override def consumerReportC(e: Edge, i: Input, p: Publication): Consequence[Json] =
+        Consequence.success(Json.obj("results" -> Json.arr(Json.obj(
+          "configuration" -> "Compile".asJson, "outcome" -> "success".asJson,
+          "classpath" -> Vector(observedJar).asJson, "resolved" -> Json.arr(Json.obj(
+            "requested" -> e.requested.asJson, "selected" -> p.selected.asJson, "jars" -> Vector(observedJar).asJson))))))
+    }
+    val memory = new VerificationMemory
+    run("publish", memory).status shouldBe "published"
+    run("select", memory, input).status shouldBe "selected-unverified"
+    val verification = input.copy(requestIdentity = "verified-consumer")
+    val recovery = ConsumerVerificationRecoveryInput(input.edgeIdentity, input.requestIdentity,
+      input.publication, input.selection, verification.requestIdentity)
+    val capture = Json.obj("operation" -> "Compile".asJson, "workspace" -> edge.consumer.workspace.asJson,
+      "termination" -> "Exited(1)".asJson, "program" -> "fixed-consumer-compile".asJson,
+      "elapsedMillis" -> 2000L.asJson, "stdout" -> "[error] Compilation failed\n".asJson, "stderr" -> "".asJson)
+    memory.execution = Execution("failed", capture)
+    run("compile", memory).status shouldBe "failed"
+    memory.execution = Execution("succeeded", capture.mapObject(_.add("termination", "Exited(0)".asJson)))
+    run("compile", memory, verification).status shouldBe "verified"
+    val originalkey = ManagedDevelopment.key(definition, edge, "compile-result", input.requestIdentity)
+    val successkey = ManagedDevelopment.key(definition, edge, "compile-result", verification.requestIdentity)
+    val original = memory.rows(originalkey)
+    val success = memory.rows(successkey)
+    val calls = memory.calls
+
+    Given("an authentic legacy nonzero exit and its verified successor")
+    take(describeConsumerVerificationRecoveryC(definition, recovery, memory)).status shouldBe "eligible"
+    When("a required capture, terminal result, workspace or JAR no longer matches")
+    val invalidcaptures = Vector(
+      capture.mapObject(_.remove("stderr")),
+      capture.mapObject(_.add("captureComplete", false.asJson)),
+      capture.mapObject(_.add("termination", "OutputLimitExceeded(Stdout)".asJson)),
+      capture.mapObject(_.add("termination", "TerminationUnconfirmed".asJson)),
+      capture.mapObject(_.add("workspace", "another-workspace".asJson)))
+    invalidcaptures.foreach { value =>
+      memory.rows(originalkey) = Result("failed", value).asJson
+      adoptConsumerVerificationRecoveryC(definition, recovery, memory).isSuccess shouldBe false
+    }
+    memory.rows(originalkey) = original
+    memory.observedRoot = "/other"
+    adoptConsumerVerificationRecoveryC(definition, recovery, memory).isSuccess shouldBe false
+    memory.observedRoot = "/consumer"
+    memory.observedJar = "/owner/artifacts/foreign.jar"
+    val foreignreport = take(memory.consumerReportC(edge, verification, take(selectionC(definition, edge, input, memory)).publication))
+    memory.rows(successkey) = success.mapObject(_.add("detail",
+      success.hcursor.downField("detail").focus.get.mapObject(_.add("resolution", foreignreport))))
+    adoptConsumerVerificationRecoveryC(definition, recovery, memory).isSuccess shouldBe false
+    memory.rows(successkey) = success
+    memory.observedJar = "/owner/artifacts/jar"
+    Then("only the exact result is adopted and original attempts remain immutable")
+    take(adoptConsumerVerificationRecoveryC(definition, recovery, memory)).status shouldBe "adopted"
+    take(consumerVerificationC(definition, input, memory)).status shouldBe "verified"
+    memory.rows(originalkey) shouldBe original
+    memory.rows(successkey) shouldBe success
+    memory.calls shouldBe calls
   }
 
   private object ConnectedFixture extends ThreeWorkflowManagedRepositoryFixture {
@@ -2560,7 +2623,7 @@ allowedKinds = ["text"]
 
     private def _exercise_consumer_recovery(root: Path, settings: ThreeWorkflowRuntimeParameters.Definition,
       hostparameters: Map[String, String], requestersession: String, phasesession: String, original: V.GoalPhaseAdvanceResult,
-      input: Input, leavepending: Boolean): Unit = {
+      input: Input, leavepending: Boolean, failedcompile: Boolean): Unit = {
       val status = "readDevelopmentArtifactStatus"
       val compile = "compileDevelopmentConsumer"
       val describe = "describeDevelopmentConsumerVerificationRecovery"
@@ -2572,18 +2635,33 @@ allowedKinds = ["text"]
       val admittedconfig = Files.readString(config)
       val workdir = root.resolve(".textus/sm-workflow/work.d")
       val consumerinputs = workdir.resolve("inputs").resolve(input.edgeIdentity).resolve("consumer")
+      val originalstatus = if (failedcompile) "failed" else "admission-rejected"
 
       Given("the original A WorkOrder waiting for its already selected publication")
-      When("the same participant attempts Compile on a host without the fixed consumer Compile capability")
-      try _with_runtime_(root, "ConsumerRecoveryDenied", Some(settings), hostparameters, componentInstance = "default") {
+      When(if (failedcompile) "the same participant launches Compile with an invalid consumer source"
+        else "the same participant attempts Compile on a host without the fixed consumer Compile capability")
+      val consumersource = root.resolve("repository/src/main/scala/example/Consumer.scala")
+      val before = Files.readAllBytes(consumersource)
+      val hostscenario = if (failedcompile) "Connected" else "ConsumerRecoveryDenied"
+      try {
+        if (failedcompile)
+          Files.writeString(consumersource, "package example\nobject Consumer { val answer: Int = Provider.missingApi }\n")
+        _with_runtime_(root, hostscenario, Some(settings), hostparameters, componentInstance = "default") {
         (owner, component, actor, _) =>
           val refused = read_control_value[V.ManagedDevelopmentResult](take(owner.executeOperationResponseInContext(
             Request.of(component = component.name, service = "ManagedDevelopmentService", operation = compile,
               properties = List(Property("input", GoalPhaseNativeMetadata.record(input.asJson), None))), actor)))
-          Then("the native prelaunch rejection is retained without launching the Compile process")
-          refused.status shouldBe "admission-rejected"
-          Files.exists(consumerinputs.resolve(input.requestIdentity).resolve("result.json")) shouldBe false
-      } finally Files.writeString(config, admittedconfig)
+          Then("the native result records the actual failed outcome")
+          refused.status shouldBe originalstatus
+          if (failedcompile)
+            DevelopmentOperationalView.json(refused.detail).hcursor.downField("data")
+              .get[String]("termination").toOption shouldBe Some("Exited(1)")
+          else Files.exists(consumerinputs.resolve(input.requestIdentity).resolve("result.json")) shouldBe false
+        }
+      } finally {
+        Files.writeString(config, admittedconfig)
+        if (failedcompile) Files.write(consumersource, before)
+      }
 
       _with_runtime_(root, "Connected", Some(settings), hostparameters, componentInstance = "default") {
         (owner, component, actor, prepare) =>
@@ -2599,12 +2677,12 @@ allowedKinds = ["text"]
           retained.get
         }
 
-        When("the fixed consumer Compile is granted for the same workspace and succeeds under a separate request identity")
+        When("Compile succeeds in the same workspace under a separate request identity")
         _result_(compile, verification.asJson).status shouldBe "verified"
         Then("the original rejection and successful verification can be read independently")
         val refused = _result_(status, input.asJson)
         val verified = _result_(status, verification.asJson)
-        refused.status shouldBe "admission-rejected"
+        refused.status shouldBe originalstatus
         verified.status shouldBe "verified"
         read_value[V.DelegateTaskView](take(_advance_())).kind shouldBe "Wait"
         val waiting = _requester_record_()
@@ -2628,7 +2706,7 @@ allowedKinds = ["text"]
           val repeated = _result_(adopt, recovery)
           repeated.status shouldBe adopted.status
           DevelopmentOperationalView.json(repeated.detail) shouldBe DevelopmentOperationalView.json(adopted.detail)
-          Then("adoption preserves the original rejection, successful Compile, artifacts and requester history")
+          Then("adoption preserves the original outcome, successful Compile, artifacts and requester history")
           DevelopmentOperationalView.json(_result_(status, input.asJson).toRecord()) shouldBe DevelopmentOperationalView.json(refused.toRecord())
           DevelopmentOperationalView.json(_result_(status, verification.asJson).toRecord()) shouldBe DevelopmentOperationalView.json(verified.toRecord())
           tree(workdir) shouldBe artifacts
@@ -2660,7 +2738,8 @@ allowedKinds = ["text"]
 
     def exercise(root: Path, mode: String = "Connected", managedInventory: Option[Boolean] = None,
       consumerRecovery: Option[Boolean] = None, completionReply: Boolean = false, localReceiptRecovery: Boolean = false,
-      managedApprovalSuccessor: Option[Boolean] = None, managedIncludedAi: Option[BoundedWorkIncludedAiSpec.Scenario] = None): Unit = {
+      managedApprovalSuccessor: Option[Boolean] = None, managedIncludedAi: Option[BoundedWorkIncludedAiSpec.Scenario] = None,
+      failedConsumerCompile: Boolean = false): Unit = {
       val machine = mode == "RouteMachineLocal"
       val subtree = mode == "RouteSubtree" || mode == _included_ai_mode
       val offerededge = if (machine) _machine_edge(root) else connectedEdge
@@ -3626,7 +3705,7 @@ allowedKinds = ["text"]
             advance(requester.sessionId).kind shouldBe "Wait"
             if (consumerRecovery.nonEmpty) {
               _exercise_consumer_recovery(root, settings, hostparameters, requester.sessionId, a.sessionId, original,
-                operationInput, consumerRecovery.get)
+                operationInput, consumerRecovery.get, failedConsumerCompile)
             } else {
               artifactCall("compileDevelopmentConsumer").status shouldBe "verified"
               Files.writeString(root.resolve("repository/value.txt"), "source changed after consumer verification\n")

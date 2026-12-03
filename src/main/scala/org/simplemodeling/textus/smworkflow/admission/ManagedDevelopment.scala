@@ -731,9 +731,10 @@ private[smworkflow] object ManagedDevelopment {
             else invalid("original request has no matching scoped publication and participant")
         } yield Option.empty[String]
         case (Some(value), Some(raw)) if value.equals(intentJson(original, p)) => for {
-          rejected <- decodeC[Result](raw)
-          _ <- if (rejected.status == "admission-rejected" && rejected.detail.asString.exists(_.trim.nonEmpty))
-            Consequence.unit else invalid("original consumer Compile has effects or no confirmed prelaunch rejection")
+          previous <- decodeC[Result](raw)
+          _ <- if ((previous.status == "admission-rejected" && previous.detail.asString.exists(_.trim.nonEmpty)) ||
+            _terminated_consumer_failure(e, previous)) Consequence.unit
+            else invalid("original consumer Compile has no confirmed prelaunch rejection or complete nonzero exit")
           root <- p.consumerCompileRootC(e, original, selected)
         } yield Some(root)
         case _ => invalid("original consumer Compile has an unresolved or conflicting record")
@@ -755,6 +756,16 @@ private[smworkflow] object ManagedDevelopment {
       verifiedroot <- p.consumerCompileRootC(e, verification, selected)
       _ <- if (verifiedroot.nonEmpty && oldroot.forall(_ == verifiedroot)) Consequence.unit
         else invalid("consumer Compile requests cross their retained workspace binding")
+      _ <- if (!prior.exists(_.hcursor.get[String]("status").contains("failed"))) Consequence.unit else for {
+        _ <- if (!protection.uses.contains(useKey(e, original, "compile")) &&
+          !protection.uses.contains(useKey(e, verification, "compile")) &&
+          _complete_consumer_capture(execution.focus.getOrElse(Json.Null))) Consequence.unit
+          else invalid("consumer Compile recovery has an unresolved use or incomplete successor capture")
+        report <- p.consumerReportC(e, verification, publication)
+        _ <- if (detail.get[Json]("resolution").toOption.exists(_.equals(report)) &&
+          ManagedDevelopmentRuntime.consumerReportResolves(publication, report, exactJar = true)) Consequence.unit
+          else invalid("retained consumer verification no longer resolves the exact selected JAR")
+      } yield ()
       current <- p.consumerSourceC(e)
       _ <- if (!current.isNull && detail.get[Json]("consumerSource").toOption.exists(_.equals(current))) Consequence.unit
         else invalid("retained consumer verification is stale for the actual current consumer source")
@@ -768,6 +779,28 @@ private[smworkflow] object ManagedDevelopment {
           else invalid("original request already reserved a different consumer Compile or association")
       } yield ()
     } yield QualifiedVerification(receipt, verified, oldroot.isEmpty)
+  }
+
+  private def _terminated_consumer_failure(edge: Edge, result: Result): Boolean = {
+    val execution = result.detail.hcursor
+    val exit = execution.get[String]("termination").toOption.flatMap { value =>
+      Option.when(value.startsWith("Exited(") && value.endsWith(")"))(value.drop(7).dropRight(1))
+        .flatMap(_.toIntOption).filter(code => code != 0 && value == s"Exited($code)")
+    }
+    result.status == "failed" && exit.nonEmpty &&
+      execution.get[String]("operation").contains("Compile") &&
+      execution.get[String]("workspace").contains(edge.consumer.workspace) &&
+      execution.get[String]("program").exists(_.trim.nonEmpty) &&
+      execution.get[Long]("elapsedMillis").exists(_ >= 0L) &&
+      _complete_consumer_capture(result.detail)
+  }
+
+  // Older scoped Compile receipts kept only the decoded streams. The CNCF
+  // driver reports output-limit or incomplete termination separately from Exited.
+  private def _complete_consumer_capture(detail: Json): Boolean = {
+    val cursor = detail.hcursor
+    cursor.downField("captureComplete").focus.forall(_.asBoolean.contains(true)) &&
+      Vector("stdout", "stderr").forall(name => cursor.get[String](name).exists(!_.contains('\uFFFD')))
   }
 
   // Shared immutable choice for first-time Compile and recovery without an

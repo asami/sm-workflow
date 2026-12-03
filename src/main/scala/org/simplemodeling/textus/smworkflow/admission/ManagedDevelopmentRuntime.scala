@@ -1495,10 +1495,17 @@ private[smworkflow] object ManagedDevelopmentRuntime {
 
   def consumerReportValid(d: Definition, input: Input, selected: Publication, report: Json): Boolean = {
     val c = report.hcursor
+    c.get[String]("schema").toOption.contains("sbt-cozy.development-artifact-result.v1") &&
+      c.get[String]("kind").toOption.contains("consumer") && c.get[String]("scope").toOption.contains(d.scope) &&
+      c.get[String]("selection").toOption.contains(input.selection) && consumerReportResolves(selected, report, exactJar = false) &&
+      selected.edge.batch.flatMap(_.generator).forall(_ => generationReportValid(input, selected, report))
+  }
+
+  private[admission] def consumerReportResolves(selected: Publication, report: Json, exactJar: Boolean): Boolean = {
     val members = selected.batch.map(_.members).getOrElse(Vector(Member(selected.edge.requested, selected.selected,
       selected.jar, selected.ivy, selected.completion)))
     val expected = selected.edge.batch.map(_.consumerModules).getOrElse(Vector(selected.edge.requested))
-    val resolved = c.get[Vector[Json]]("results").toOption.exists(_.exists { row =>
+    report.hcursor.get[Vector[Json]]("results").toOption.exists(_.exists { row =>
       val r = row.hcursor
       val classpath = r.get[Vector[String]]("classpath").toOption.getOrElse(Vector.empty)
       val rows = r.get[Vector[Json]]("resolved").toOption.getOrElse(Vector.empty)
@@ -1506,13 +1513,10 @@ private[smworkflow] object ManagedDevelopmentRuntime {
         classpath.nonEmpty && expected.forall { requested => members.find(_.requested == requested).exists { member =>
           val matches = rows.filter(_.hcursor.get[Coordinate]("requested").toOption.contains(requested))
           matches.size == 1 && matches.head.hcursor.get[Coordinate]("selected").toOption.contains(member.selected) &&
-            matches.head.hcursor.get[Vector[String]]("jars").toOption.exists(jars => jars.nonEmpty && jars.forall(classpath.contains))
+            matches.head.hcursor.get[Vector[String]]("jars").toOption.exists(jars =>
+              jars.nonEmpty && jars.forall(classpath.contains) && (!exactJar || jars == Vector(member.jar)))
         }}
     })
-    c.get[String]("schema").toOption.contains("sbt-cozy.development-artifact-result.v1") &&
-      c.get[String]("kind").toOption.contains("consumer") && c.get[String]("scope").toOption.contains(d.scope) &&
-      c.get[String]("selection").toOption.contains(input.selection) && resolved &&
-      selected.edge.batch.flatMap(_.generator).forall(_ => generationReportValid(input, selected, report))
   }
 
   /** The adapter reconciles child origins with its actual SBT resolution. Native
@@ -1550,7 +1554,11 @@ private[smworkflow] object ManagedDevelopmentRuntime {
         "elapsedMillis" -> p.elapsedMillis.asJson,
         "stdout" -> new String(p.stdout.content.toArray, UTF_8).asJson,
         "stderr" -> new String(p.stderr.content.toArray, UTF_8).asJson)
-      Execution(if (r.outcome == SbtExecutionOutcome.Succeeded) "succeeded" else "failed", details)
+      val capture = if (operation == SbtOperation.Compile && target.scopedInput.nonEmpty) {
+        val complete = Vector(p.stdout, p.stderr).forall(c => !c.truncated && c.byteCount == c.content.size.toLong)
+        details.mapObject(_.add("captureComplete", complete.asJson))
+      } else details
+      Execution(if (r.outcome == SbtExecutionOutcome.Succeeded) "succeeded" else "failed", capture)
     case SbtExecutionAttempt.AdmissionRejected(t, op, c) if t == target && op == operation => Execution("admission-rejected", c.show.asJson)
     case SbtExecutionAttempt.Uncertain(t, op, c) if t == target && op == operation => Execution("unknown", c.show.asJson)
     case _ => Execution("unknown", "SBT result crosses its exact target or operation".asJson)

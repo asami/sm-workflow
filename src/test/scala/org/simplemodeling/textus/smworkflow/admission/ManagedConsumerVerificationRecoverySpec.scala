@@ -5,7 +5,7 @@ import org.scalatest.GivenWhenThen
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 
-/** Connected specification for recovering a managed consumer Compile admission rejection.
+/** Connected specifications for reassociating managed consumer Compile verification.
   * @since   Nov. 24, 2026
   * @version Nov. 27, 2026
   * @author ASAMI, Tomoharu
@@ -36,6 +36,10 @@ final class ManagedConsumerVerificationRecoverySpec extends AnyWordSpec with Mat
       Files.isRegularFile(root.resolve("managed-consumer-recovery-fixture.json")) shouldBe true
     }
 
+    "reassociate a legacy nonzero exit only with complete evidence for the exact workspace and selected JAR" in {
+      (new Phase7ManagedDevelopmentSpec).exerciseFailedConsumerVerificationEvidence()
+    }
+
     "refuse failed, uncertain and cross-participant Compile recoveries without executing effects" in {
       Given("retained Compile results for an exact consumer selection, including rejection, failure, uncertainty and verification")
       val fixture = new Phase7ManagedDevelopmentSpec
@@ -43,6 +47,21 @@ final class ManagedConsumerVerificationRecoverySpec extends AnyWordSpec with Mat
       val rejected = fixture.rejectManagedConsumerVerificationRecoveryCrossings()
       Then("each attempted recovery is refused")
       rejected.foreach(_.isSuccess shouldBe false)
+    }
+  }
+}
+
+@org.goldenport.cncf.validation.annotation.ValidationSpecification(
+  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
+final class ManagedFailedConsumerVerificationRecoverySpec extends AnyWordSpec with Matchers with GivenWhenThen {
+  "Managed consumer verification recovery" should {
+    "retain a native nonzero Compile and its verified successor for installed continuation" in {
+      Given("an isolated connected provider and requester fixture with a Scala compiler error")
+      val fixture = new Phase7ManagedDevelopmentSpec
+      When("the original Compile exits nonzero and a separate Compile of the corrected source verifies the same JAR")
+      val root = fixture.exerciseManagedConsumerVerificationRecovery(leavePending = true, failedCompile = true)
+      Then("the installed runtime can describe and adopt against both original records")
+      Files.isRegularFile(root.resolve("managed-consumer-recovery-fixture.json")) shouldBe true
     }
   }
 }
