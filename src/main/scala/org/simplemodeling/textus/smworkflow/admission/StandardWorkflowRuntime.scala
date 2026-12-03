@@ -503,7 +503,8 @@ private[smworkflow] object StandardWorkflowRuntime {
     normalpaths = paths ++ (if (declaration.runtimeCleanSync) supplied ++ inventory else Vector.empty[String])
     composed <- if (normalpaths.isEmpty && Set(RepositorySyncRepairBudgetContinuation.describeOperation,
         RepositorySyncRepairBudgetContinuation.adoptionOperation)(request.operation))
-      _repair_budget_paths_c(purposestore, session) else Consequence.success(normalpaths)
+      RepositorySyncRepairBudgetContinuation.retainedScopePathsC(purposestore, session.started.current, session.context)
+      else Consequence.success(normalpaths)
   } yield composed
 
   /** Each local-main hop and authenticated push adoption starts a fresh
@@ -520,41 +521,6 @@ private[smworkflow] object StandardWorkflowRuntime {
         revision.exists(source => afterRevision.forall(source > _) && history.exists(entry =>
           entry.revision.value == source && entry.currentProgression.exists(_.value == "sync.MergeValidated")))
       }
-  }
-
-  /** Retained budget paths compose only the passive budget Operations after
-    * normal scope is empty. The budget handler still authenticates the full
-    * direction, evidence and adjacent grant history before recollection. */
-  private def _repair_budget_paths_c(store: RepositorySyncNativeProgressStore.Store,
-    session: RepositorySyncManagedFetch.Session): Consequence[Set[String]] = {
-    val current = session.started.current
-    val prefix = "native-repository:" + store.identity + ":"
-    current.history.reverseIterator.find(entry => entry.suspension.isEmpty &&
-      entry.currentProgression.contains(ProgressionReference("sync.RepairBudgetContinuationAdmitted"))) match {
-      case None => Consequence.success(Set.empty[String])
-      case Some(entry) => for {
-        _ <- if (current.identity.value == store.identity && entry.causation.value.startsWith(prefix) &&
-            entry.causation.value.stripPrefix(prefix).matches("repair-budget-[1-9][0-9]*-adopted")) Consequence.unit
-          else invalid("Retained budget scope has no exact this-Session native adoption reference")
-        saved <- store.loadC(entry.causation.value.stripPrefix(prefix)).flatMap(_.map(Consequence.success)
-          .getOrElse(invalid("Retained budget scope adoption receipt is absent")))
-        actual <- RepositorySyncPurposeContentContinuation.prefixC(current, entry.revision.value.toString)
-        direction <- saved.payload.repairBudget.map(Consequence.success)
-          .getOrElse(invalid("Retained budget scope receipt has no direction"))
-        _ <- direction.asJson.as[RepositorySyncRepairBudgetContinuation.Direction]
-          .fold(error => invalid(error.message), _ => Consequence.unit)
-        target = direction.target
-        source <- RepositorySyncPurposeContentContinuation.prefixC(current, target.sourceRevision)
-        _ <- if (saved.record == actual && saved.record.identity == current.identity &&
-            saved.payload.stage == "RepairBudgetContinuationAdmitted" &&
-            entry.causation.value == prefix + RepositorySyncRepairBudgetContinuation.adoptionKey(target) &&
-            RepositorySyncRepairBudgetContinuation.validTarget(target) && target.sessionId == current.identity.value &&
-            target.context == session.context && target.root == store.original.repositoryRoot &&
-            target.review.instanceIdentity == current.identity.value && source.identity == current.identity &&
-            source.causation.value == target.sourceCause) Consequence.unit
-          else invalid("Retained budget composition scope crosses its actual source, Session or native history")
-      } yield target.review.changedPaths.toSet
-    }
   }
 
   private def _repository_session_c(request: Request, core: ActionCall.Core): Consequence[String] =

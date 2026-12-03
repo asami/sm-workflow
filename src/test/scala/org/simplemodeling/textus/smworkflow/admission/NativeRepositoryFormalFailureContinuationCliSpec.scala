@@ -15,6 +15,8 @@ import org.simplemodeling.textus.smworkflow.value as V
 import RepositorySyncNativeMergeValidation as C
 import RepositorySyncPurpose as P
 import RepositorySyncFormalFailureContinuation as N
+import RepositorySyncNativeProgressStore as ProgressStore
+import RepositorySyncRepairBudgetContinuation as B
 import SplitPhaseExplicitPartitionFixture.take
 
 /** Genuine normal SBT processes in a tiny product repository. The failure is
@@ -31,7 +33,12 @@ final class NativeRepositoryFormalFailureContinuationCliSpec extends NativeRepos
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
 final class NativeRepositoryLocalFormalFailureContinuationCliSpec extends NativeRepositoryFormalFailureContinuationCases(true)
 
-private[admission] abstract class NativeRepositoryFormalFailureContinuationCases(localHop: Boolean)
+@org.goldenport.cncf.validation.annotation.ValidationSpecification(
+  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
+final class NativeRepositoryLocalRepairBudgetCliSpec
+    extends NativeRepositoryFormalFailureContinuationCases(localHop = true, budgetOnly = true)
+
+private[admission] abstract class NativeRepositoryFormalFailureContinuationCases(localHop: Boolean, budgetOnly: Boolean = false)
     extends AnyWordSpec with Matchers with GivenWhenThen
     with NativeRepositoryContinuationCliFixture {
   private val _plan_key = GoalPhaseWholePhaseCandidateRecovery.processPlanKey
@@ -118,7 +125,13 @@ private[admission] abstract class NativeRepositoryFormalFailureContinuationCases
       git(scenario.root, "-C", contribution.toString, "add", "--", "docs/formal-contribution.md")
       git(scenario.root, "-C", contribution.toString, "commit", "-m", "Local contribution document")
     }
-    configure(scenario, _parameters(purpose) + (_plan_key -> _host_plan(scenario, purpose, localHop, broken = true).noSpaces))
+    val parameters = _parameters(purpose) + (_plan_key -> _host_plan(scenario, purpose, localHop, broken = true).noSpaces)
+    // A source-launched fixture has no CAR from which to mount Scala tool
+    // recipes. This episode uses only the explicitly registered SBT programs.
+    val configured = if (budgetOnly && !sys.props.contains("smworkflow.spec.installedCommand"))
+      parameters + ("textus.subsystem.process-execution.packaged-scala-tools" -> "[]")
+    else parameters
+    configure(scenario, configured)
     scenario
   }
   private def _host_plan(scenario: NativeWorkflowCliFixture.Scenario, purpose: Boolean, localHop: Boolean, broken: Boolean,
@@ -281,7 +294,7 @@ private[admission] abstract class NativeRepositoryFormalFailureContinuationCases
     }
   }
 
-  if (localHop) "RS-FORMAL-02 local-first public CLI" should {
+  if (localHop && !budgetOnly) "RS-FORMAL-02 local-first public CLI" should {
     "resume the repaired local hop after a formal Compile failure and retain all earlier effects" in {
       Given("a local-first merge repair whose previous candidate passed Compile and failed Test")
       val stage = episode_stage("formalFailure")
@@ -384,6 +397,149 @@ private[admission] abstract class NativeRepositoryFormalFailureContinuationCases
         advance(scenario, session).exitCode shouldBe 0
         _formal(scenario, session) shouldBe after
       }
+    }
+  }
+
+  private def _next_local_repair(scenario: NativeWorkflowCliFixture.Scenario, session: String,
+    exhausted: Boolean = false): NativeWorkflowCliFixture.Result = {
+    def reached(value: V.RepositorySyncAdvanceResult): Boolean =
+      if (exhausted) value.condition.contains("native-repair-limit")
+      else value.submitOperation.contains("submitNativeMergeRepair")
+    var output = advance(scenario, session)
+    var result = output.businessBounded[V.RepositorySyncAdvanceResult]
+    var steps = 0
+    while (!reached(result) && steps < 8) {
+      Set("Progress", "Wait") should contain(result.kind)
+      output = advance(scenario, session)
+      result = output.businessBounded[V.RepositorySyncAdvanceResult]
+      steps += 1
+    }
+    withClue(output.boundedDiagnostic) { reached(result) shouldBe true }
+    output
+  }
+
+  private def _submit_local_repair(scenario: NativeWorkflowCliFixture.Scenario, session: String,
+    issue: NativeWorkflowCliFixture.Result, text: String, suffix: String): Unit = {
+    val issued = issue.businessBounded[V.RepositorySyncAdvanceResult]
+    val repair = issued.retainedWork.fold(issued) { retained =>
+      val full = scenario.callService("WorkflowRetainedWorkService", "readWorkflowRetainedWork", Vector("--input", json(retained)))
+        .businessBounded[V.WorkflowRetainedWorkReadResult]
+      take(V.RepositorySyncAdvanceResult.createC(full.response))
+    }.repair.get
+    repair.validationFailure shouldBe Some("formal-test")
+    repair.files.exists(_.path == "value.txt") shouldBe true
+    val result = V.RepositorySyncNativeMergeRepairResult("repaired", "Update the isolated product input.",
+      repair.files.map(file => if (file.path == "value.txt") file.copy(text = text) else file), None)
+    val reference = V.WorkflowArtifactReference("local-formal-repair-result-" + suffix, "1")
+    scenario.repositoryCall("submitNativeMergeRepair", Vector("--sessionId", session, "--result", json(result),
+      "--resultReference", json(reference), "--executionEvidence",
+      json(V.WorkflowExecutionEvidence(Vector(reference), Some("local-formal-repair-author"), None, None))))
+      .business[V.RepositorySyncNativeMergeRepairSubmissionResult].accepted shouldBe true
+  }
+
+  private def _start_local(scenario: NativeWorkflowCliFixture.Scenario): String =
+    scenario.repositoryCall("startRepositorySync", Vector("--input",
+      """{"repositoryIdentity":"sm-workflow-repository","syncMode":"FULL_STATE","mainIntegration":"local-first"}"""))
+      .business[V.RepositorySyncStartResult].sessionId
+
+  private def _budget_direction(scenario: NativeWorkflowCliFixture.Scenario, session: String,
+    described: NativeWorkflowCliFixture.Result): V.RepositorySyncRepairBudgetContinuationAdoptionInput = {
+    val description = described.businessBounded[V.RepositorySyncRepairBudgetContinuationDescriptionResult]
+    val target = take(B.targetC(description.target))
+    val participant = target.context.participantIdentity
+    val directory = Files.createTempDirectory(scenario.root, "local-budget-direction-")
+    val reference = V.WorkflowArtifactReference(directory.getFileName.toString, "1")
+    val answer = V.RepositorySyncRepairBudgetContinuationAnswer("ContinueRepairs", 10, "Fixture-owned finite allowance")
+    val execution = V.WorkflowExecutionEvidence(Vector(reference), Some(participant), None, None)
+    val preparation = V.WorkflowEvidencePreparationInput("RepositorySync", "repair-budget-continuation",
+      described.invocation.stdout.toUri.toASCIIString, save(directory, "answer.json", json(answer)),
+      save(directory, "reference.json", json(reference)), save(directory, "execution.json", json(execution)),
+      "normal-development-host", java.time.Instant.now().toString, "entity:smworkflow.cli.host_evidence", Some(participant))
+    val prepared = scenario.prepareHostInput("prepareEvidence",
+      take(new org.goldenport.record.io.RecordDecoder().json(json(preparation))))
+    withClue(prepared.boundedDiagnostic) { prepared.exitCode shouldBe 0 }
+    scenario.selectPreparedImport(prepared)
+    V.RepositorySyncRepairBudgetContinuationAdoptionInput(session, description.target, answer.choice, 10,
+      answer.rationale, reference, execution)
+  }
+
+  private def _budget_checks(scenario: NativeWorkflowCliFixture.Scenario, session: String): Vector[(String, C.Receipt)] = {
+    val referencePrefix = session + ":native-"
+    val causes = current(scenario, session).history.map(entry => entry.revision.value -> entry.causation.value).toMap
+    val compact = stored(scenario).flatMap(raw => {
+      val record = parse(raw).toOption.map(_.hcursor).get
+      if (record.get[String]("schemaVersion").contains("cncf.workflow-mechanical-transition.v2") &&
+          record.get[String]("instance").contains(session)) {
+        val reference = record.downField("reference").get[String]("identity").toOption.get
+        val stage = reference.stripPrefix(referencePrefix)
+        if (reference.startsWith(referencePrefix) && stage.matches("local-main-local-(repair-[0-9]+-)?validation-result-[23]")) {
+          val revision = record.get[Long]("nextRevision").toOption.get
+          causes.get(revision) shouldBe Some("native-repository:" + session + ":" + stage)
+          val payload = ProgressStore.codec.decode(record.downField("payload").get[Json]("value").toOption.get).toOption.get
+          payload.validation.flatMap(_.receipts.lastOption).map(reference -> _)
+        } else None
+      } else None
+    })
+    (_formal(scenario, session) ++ compact).sortBy(_._1)
+  }
+
+  if (budgetOnly) "Local-first repair budget readback" should {
+    "use the already adopted local-hop grant to issue exactly one repair on the retained failed candidate" in {
+      val stage = episode_stage("localRepairBudget")
+      val reopened = Option.when(stage == "after")(reopen_episode("localRepairBudget", "local-repair"))
+      val scenario = reopened.fold(_scenario("local-repair-budget", purpose = false, localHop = true))(_._1)
+      val session = reopened.fold(_start_local(scenario))(_._2)
+      val repository = Path.of(scenario.host.target.root)
+      val adoption = if (reopened.nonEmpty) None else {
+        (1 to 3).foreach { number =>
+          _submit_local_repair(scenario, session, _next_local_repair(scenario, session), s"candidate $number\n", number.toString)
+        }
+        _next_local_repair(scenario, session, exhausted = true)
+        val described = scenario.repositoryCall(B.describeOperation, Vector("--sessionId", session))
+        val input = _budget_direction(scenario, session, described)
+        val target = take(B.targetC(input.target))
+        target.failedCause should include("local-main-local-repair-")
+        target.failedCheck.get.identity shouldBe "formal-test"
+        val before = current(scenario, session)
+        val result = scenario.repositoryCall(B.adoptionOperation, Vector("--input", json(input)))
+        val accepted = result.businessBounded[V.RepositorySyncRepairBudgetContinuationAdoptionResult]
+        (accepted.outcome, accepted.originalLimit, accepted.effectiveLimit, accepted.usedRepairs) shouldBe ("adopted", 3, 13, 3)
+        val saved = current(scenario, session)
+        saved.history.dropRight(1) shouldBe before.history
+        saved.causation.value should endWith(":local-main-local-" + B.adoptionKey(target))
+        Some(input -> result)
+      }
+      val original = current(scenario, session)
+      val originalChecks = _budget_checks(scenario, session)
+      originalChecks.count(value => value._2.identity == "formal-compile" && value._2.exitCode.contains(0)) shouldBe 4
+      originalChecks.count(value => value._2.identity == "formal-test" && value._2.exitCode.contains(1)) shouldBe 4
+      B.usedIdentities(original).size shouldBe 3
+      val index = git(scenario.root, "-C", repository.toString, "write-tree")
+      val result = advance(scenario, session)
+      if (stage == "before") {
+        result.exitCode should not be 0
+        result.boundedDiagnostic should include("repair budget stage has no native adoption reference")
+        current(scenario, session) shouldBe original
+        retain_episode("localRepairBudget", "local-repair", scenario, session, adoption.get._2.invocation.stdout)
+      } else {
+        val issued = result.businessBounded[V.RepositorySyncAdvanceResult]
+        issued.submitOperation shouldBe Some("submitNativeMergeRepair")
+        val currentIssue = current(scenario, session)
+        val used = B.usedIdentities(currentIssue)
+        used.take(3) shouldBe B.usedIdentities(original)
+        used.size shouldBe 4
+        currentIssue.history.take(original.history.size) shouldBe original.history
+        val repeated = advance(scenario, session).businessBounded[V.RepositorySyncAdvanceResult]
+        repeated.issuedWorkContext shouldBe issued.issuedWorkContext
+        current(scenario, session) shouldBe currentIssue
+        adoption.foreach { case (input, _) =>
+          scenario.repositoryCall(B.adoptionOperation, Vector("--input", json(input)))
+            .businessBounded[V.RepositorySyncRepairBudgetContinuationAdoptionResult].outcome shouldBe "already-adopted"
+          current(scenario, session) shouldBe currentIssue
+        }
+      }
+      _budget_checks(scenario, session) shouldBe originalChecks
+      git(scenario.root, "-C", repository.toString, "write-tree") shouldBe index
     }
   }
 }

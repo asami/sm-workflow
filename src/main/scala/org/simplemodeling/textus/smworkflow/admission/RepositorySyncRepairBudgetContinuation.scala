@@ -190,6 +190,44 @@ private[smworkflow] object RepositorySyncRepairBudgetContinuation {
     .filter(_.startsWith(current.identity.value + ":native-repair:"))
     .map(RepositorySyncRepairScopeCorrection.budgetIdentity).distinct
   def adoptionKey(target: Target): String = "repair-budget-" + target.frontierRevision + "-adopted"
+  private def _native_prefix(store: N.Store): String = "native-repository:" + store.identity + ":"
+  private def _adoption_cause(store: N.Store, key: String): String =
+    _native_prefix(store) + store.scoped("").key(key)
+  private def _is_adoption(store: N.Store, entry: HistoryEntry): Boolean =
+    entry.causation.value.startsWith(_adoption_cause(store, "repair-budget-"))
+  private def _load_adoption_c(store: N.Store, entry: HistoryEntry): Consequence[(N.Stage, Direction)] = for {
+    _ <- if (_is_adoption(store, entry)) Consequence.unit
+      else N.invalid("repair budget stage has no native adoption reference")
+    saved <- store.scoped("").loadC(entry.causation.value.stripPrefix(_native_prefix(store)))
+      .flatMap(_.map(Consequence.success).getOrElse(N.invalid("repair budget adoption history has no retained receipt")))
+    direction <- saved.payload.repairBudget.map(Consequence.success).getOrElse(N.invalid("repair budget receipt lacks its exact direction"))
+    _ <- if (saved.record.revision == entry.revision && saved.record.history.lastOption.contains(entry) &&
+        entry.causation.value == _adoption_cause(store, adoptionKey(direction.target))) Consequence.unit
+      else N.invalid("repair budget adoption reference crosses its exact retained history")
+  } yield saved -> direction
+
+  def retainedScopePathsC(store: N.Store, current: InstanceRecord, context: F.StartContext): Consequence[Set[String]] = {
+    if (current.identity.value != store.identity) return N.invalid("Retained budget scope crosses its instance")
+    RepositorySyncLocalMain.phaseHistory(current).reverseIterator.find(entry =>
+      entry.suspension.isEmpty && entry.currentProgression.contains(ProgressionReference("sync." + _stage)) &&
+        _is_adoption(store, entry)) match {
+      case None => Consequence.success(Set.empty[String])
+      case Some(entry) => for {
+        adoption <- _load_adoption_c(store, entry)
+        (saved, direction) = adoption
+        _ <- direction.asJson.as[Direction].fold(error => N.invalid(error.message), _ => Consequence.unit)
+        target = direction.target
+        actual <- _prefix_c(current, entry.revision.value.toString)
+        source <- _prefix_c(current, target.sourceRevision)
+        _ <- if (saved.record == actual && saved.payload.stage == _stage &&
+            validTarget(target) && target.sessionId == store.identity && target.context == context &&
+            target.root == store.original.repositoryRoot && target.review.instanceIdentity == store.identity &&
+            source.causation.value == target.sourceCause) Consequence.unit
+          else N.invalid("Retained budget composition scope crosses its actual source, Session or native history")
+      } yield target.review.changedPaths.toSet
+    }
+  }
+
   private[admission] def grantC(previous: Budget, direction: Direction, actualUsed: Vector[String]): Consequence[Budget] = for {
     _ <- if (previous != null && previous.usedIdentities != null && previous.originalLimit >= 0 &&
         previous.effectiveLimit >= previous.originalLimit && direction != null && validTarget(direction.target) &&
@@ -213,9 +251,8 @@ private[smworkflow] object RepositorySyncRepairBudgetContinuation {
   def budgetC(source: R.Source, originalLimit: Int): Consequence[Budget] =
     _budget_c(source.store, source.session.started.current, source.session.context, originalLimit)
   private def _budget_c(store: N.Store, current: InstanceRecord, context: F.StartContext, original: Int): Consequence[Budget] = {
-    val prefix = "native-repository:" + store.identity + ":repair-budget-"
     if (original < 0 || current.identity.value != store.identity) return N.invalid("repair budget original allowance or instance is invalid")
-    current.history.filter(entry => entry.currentProgression.contains(ProgressionReference("sync." + _stage)) &&
+    RepositorySyncLocalMain.phaseHistory(current).filter(entry => entry.currentProgression.contains(ProgressionReference("sync." + _stage)) &&
       entry.suspension.isEmpty).foldLeft(Consequence.success(Budget(original, original, Vector.empty))) { (prior, entry) => for {
       budget <- prior
       next <- if (entry.causation.value.startsWith(RepositorySyncRepairScopeCorrection.resumeCause))
@@ -223,10 +260,8 @@ private[smworkflow] object RepositorySyncRepairBudgetContinuation {
       else if (entry.causation.value.startsWith(_provider_history_prefix))
         _provider_history_c(store, current, entry).map(_ => budget)
       else for {
-      _ <- if (entry.causation.value.startsWith(prefix)) Consequence.unit else N.invalid("repair budget stage has no native adoption reference")
-      saved <- store.scoped("").loadC(entry.causation.value.stripPrefix("native-repository:" + store.identity + ":"))
-        .flatMap(_.map(Consequence.success).getOrElse(N.invalid("repair budget adoption history has no retained receipt")))
-      direction <- saved.payload.repairBudget.map(Consequence.success).getOrElse(N.invalid("repair budget receipt lacks its exact direction"))
+      adoption <- _load_adoption_c(store, entry)
+      (saved, direction) = adoption
       _ <- direction.asJson.as[Direction].fold(error => N.invalid(error.message), _ => Consequence.unit)
       target = direction.target
       component <- _component_c(store.core)
@@ -243,7 +278,6 @@ private[smworkflow] object RepositorySyncRepairBudgetContinuation {
           Set("sync.PurposeRepairRequired", "sync.ValidationRepairRequired", "sync.ReviewRepairRequired")
             .contains(before.currentProgression.map(_.value).getOrElse("")) &&
           after == saved.record && entry.revision == before.revision.next && saved.record.history.dropRight(1) == before.history &&
-          entry.causation.value == "native-repository:" + store.identity + ":" + adoptionKey(target) &&
           saved.payload == failed.payload.copy(stage = _stage, repairBudget = Some(direction))) Consequence.unit
         else N.invalid("repair budget grant crosses original selection, cumulative budget, failed source or adjacent native history")
       granted <- grantC(budget, direction, usedIdentities(before))
@@ -305,13 +339,10 @@ private[smworkflow] object RepositorySyncRepairBudgetContinuation {
 
   private def _provider_budget_c(store: N.Store, current: InstanceRecord, frontier: InstanceRecord,
     continuation: String, input: M.Request): Consequence[Unit] = {
-    val prefix = "native-repository:" + store.identity + ":"
     for {
-      _ <- if (frontier.causation.value.startsWith(prefix + "repair-budget-")) Consequence.unit
-        else N.invalid("provider repair requires its exact native budget grant or scope correction")
-      saved <- store.scoped("").loadC(frontier.causation.value.stripPrefix(prefix))
-        .flatMap(_.map(Consequence.success).getOrElse(N.invalid("provider repair budget grant is absent")))
-      direction <- saved.payload.repairBudget.map(Consequence.success).getOrElse(N.invalid("provider repair budget grant lacks its direction"))
+      entry <- frontier.history.lastOption.map(Consequence.success).getOrElse(N.invalid("provider repair budget frontier is absent"))
+      adoption <- _load_adoption_c(store, entry)
+      (saved, direction) = adoption
       target = direction.target
       review = input.review.copy(localDiff = target.review.localDiff, remoteDiff = target.review.remoteDiff,
         priorReview = target.review.priorReview)
@@ -402,13 +433,12 @@ private[smworkflow] object RepositorySyncRepairBudgetContinuation {
     _ <- if (actual == frontier) Consequence.unit else N.invalid("repair budget frontier crosses the actual native source")
     admitted <- if (!frontier.currentProgression.contains(ProgressionReference("sync." + _stage))) Consequence.success(false)
     else for {
-      entry <- frontier.history.reverse.find(entry => entry.suspension.isEmpty &&
+      entry <- RepositorySyncLocalMain.phaseHistory(frontier).reverse.find(entry => entry.suspension.isEmpty &&
         entry.currentProgression.contains(ProgressionReference("sync." + _stage)) &&
-        entry.causation.value.startsWith("native-repository:" + source.store.identity + ":repair-budget-"))
+        _is_adoption(source.store, entry))
         .map(Consequence.success).getOrElse(N.invalid("current budget marker has no native adoption history"))
-      saved <- source.store.loadC(entry.causation.value.stripPrefix("native-repository:" + source.store.identity + ":"))
-        .flatMap(_.map(Consequence.success).getOrElse(N.invalid("current repair budget marker has no receipt")))
-      direction <- saved.payload.repairBudget.map(Consequence.success).getOrElse(N.invalid("current budget marker lacks its direction"))
+      adoption <- _load_adoption_c(source.store, entry)
+      (saved, direction) = adoption
       target = direction.target
       _ <- budgetC(source, target.originalLimit)
       correction <- RepositorySyncRepairScopeCorrection.selectedC(source)
@@ -540,12 +570,13 @@ private[smworkflow] object RepositorySyncRepairBudgetContinuation {
     original <- port.originalRepairLimit.map(Consequence.success).getOrElse(N.invalid("repair budget original finite allowance is absent"))
     budget <- _budget_c(store, session.started.current, session.context, original)
     direction = Direction(target, input.choice, input.additionalRepairs, input.rationale, target.context.participantIdentity, reference)
-    saved <- session.started.current.history.find(_.causation.value == "native-repository:" + store.identity + ":" + adoptionKey(target)) match {
-      case None => Consequence.success(Option.empty[N.Stage])
-      case Some(_) => store.loadC(adoptionKey(target))
+    saved <- RepositorySyncLocalMain.phaseHistory(session.started.current)
+        .find(_.causation.value == _adoption_cause(store, adoptionKey(target))) match {
+      case None => Consequence.success(Option.empty[Direction])
+      case Some(entry) => _load_adoption_c(store, entry).map(value => Some(value._2))
     }
     outcome <- saved match {
-      case Some(previous) => if (previous.payload.repairBudget.contains(direction)) Consequence.success("already-adopted")
+      case Some(previous) => if (previous == direction) Consequence.success("already-adopted")
         else N.invalid("repair budget repeated adoption contradicts the actual saved direction")
       case None => for {
         observed <- _observe_c(input.sessionId, port, core)

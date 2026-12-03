@@ -310,8 +310,13 @@ Adoption appends only the existing managed mechanical transition at key
 `repair-budget-<frontierRevision>-adopted`, event `repair-budget-continuation`,
 stage `RepairBudgetContinuationAdmitted`. Its optional `repairBudget` direction
 preserves all original failed payload and Purpose fields. The field is absent
-on old schema-v3 rows and omitted when absent; explicit null is refused. A
-separate ordinary `advanceRepositorySync` authenticates that frontier and may
+on old schema-v3 rows and omitted when absent; explicit null is refused.
+A local-first hop qualifies the key through its existing native history namespace.
+Readback uses the grant for the current hop and counts issued repairs across the
+whole Session, including earlier hops.
+Public readback after the ordinary scope is empty uses the same retained
+current-hop adoption to recover its review paths.
+A separate ordinary `advanceRepositorySync` authenticates that frontier and may
 issue one new paired repair under the fixed source identity. Paired completion
 accepts that marker only for its actual issued assignment. Adoption changes no
 file selection, test/check selection, source content, result acceptance,
