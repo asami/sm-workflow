@@ -18,7 +18,8 @@ import GoalPhasePostCompletionSync.Synchronization
   * reconnect observes the intent/result and never replays Start or Advance.
   * Neither local delivery nor its queue waits for later child resolution.
   * @since   Nov. 12, 2026
-  * @version Nov. 18, 2026
+  *  version Nov. 18, 2026
+  * @version Dec.  2, 2026
   */
 private[smworkflow] object DevelopmentDeliverySynchronization {
   final case class Selection(repositoryIdentity: String, localBranch: String, trackingRemote: String,
@@ -108,6 +109,73 @@ private[smworkflow] object DevelopmentDeliverySynchronization {
       } yield retained
     }
   }
+  /** Follow the same admitted direct RepositorySync after the owning Phase
+    * closes. Record one exact child before calling its public owner. */
+  def afterPhaseC(core: ActionCall.Core, policy: Option[ManagedDevelopmentRuntime.Policy],
+    sources: Vector[DependencyDevelopmentDelivery.AcceptedTemporarySource]): Consequence[Vector[Synchronization]] =
+    policy.fold(Consequence.success(Vector.empty[Synchronization])) { selected =>
+      sources.foldLeft(Consequence.success(Vector.empty[Synchronization])) { (previous, source) => for {
+        earlier <- previous
+        synchronization <- _after_phase_source_c(core, selected, source).recoverWith(error =>
+          Consequence.success(Synchronization("deferred", "Temporary dependency synchronization: " + error.show)))
+      } yield earlier :+ synchronization }
+    }
+
+  private def _after_phase_source_c(core: ActionCall.Core, policy: ManagedDevelopmentRuntime.Policy,
+    source: DependencyDevelopmentDelivery.AcceptedTemporarySource): Consequence[Synchronization] = {
+    val owner = source.owner
+    if (!policy.repositorySyncEdge.contains(owner.edge))
+      Consequence.success(Synchronization("deferred", "No admitted automatic synchronization binding for " + owner.repository))
+    else for {
+      plan <- ManagedDevelopmentRuntime.executionPlanC(core)
+      member <- ManagedDevelopmentRepositorySync.selectC(Some(policy), owner.repository, plan,
+        Some(owner.root), Some("direct")).flatMap(_.map(Consequence.success)
+          .getOrElse(ManagedDevelopment.invalid("Temporary provider has no unique direct synchronization binding")))
+      locator <- ManagedDevelopmentRuntime.retirementLocatorC(core, policy, member)
+      _ <- if (locator.exists(_.source == source)) Consequence.unit
+        else ManagedDevelopment.invalid("Automatic synchronization has no exact accepted Phase source")
+      stem = ManagedDevelopmentRuntime.retirementLocatorKey(owner.repository, owner.workspace, owner.root,
+        owner.selection.branch, owner.remote, owner.remoteBranch, owner.endpoint) + ":phase-sync"
+      intentstore <- storageC(core, policy, stem + ":intent")
+      resultstore <- storageC(core, policy, stem + ":result")
+      retained <- loadC(resultstore)
+      response <- retained match {
+        case Some(value) => value.as[Synchronization].fold(e => ManagedDevelopment.invalid(e.message), Consequence.success)
+        case None => for {
+          intent <- loadC(intentstore)
+          result <- intent match {
+            case Some(value) => value.as[Synchronization].fold(e => ManagedDevelopment.invalid(e.message), Consequence.success)
+            case None => for {
+              bound <- ManagedDevelopmentRuntime.bindRegisteredWorktreeC(core, Some(policy), owner.root)
+              observed <- RepositorySyncManagedGitObservation.observeInWorkspaceC(bound, owner.workspace)
+              _ <- if (observed.branch == owner.selection.branch && observed.head == source.head &&
+                observed.tree == source.tree && observed.dirty.isEmpty) Consequence.unit
+                else ManagedDevelopment.invalid("Temporary source changed after accepted local completion")
+              operation = "advanceRepositorySync"
+              child = core.executionContext.idGeneration.opaqueId("sm-workflow-session")
+              pending = Synchronization("unknown", "Temporary provider synchronization is reserved for " + owner.repository,
+                Some(child), Some(operation))
+              _ <- intentstore.createC(Record.data("managedDevelopment" -> pending.asJson.noSpaces))
+              readback <- loadC(intentstore)
+              _ <- if (readback.contains(pending.asJson)) Consequence.unit
+                else ManagedDevelopment.invalid("Automatic synchronization reservation has no exact readback")
+              selection = Selection(owner.repository, owner.selection.branch, owner.remote,
+                owner.remoteBranch, owner.endpoint, "FULL_STATE")
+              actual <- runC(core, selection, child, Some("direct")).recoverWith(error =>
+                Consequence.success(pending.copy(reason = "Temporary provider synchronization did not return completion: " + error.show)))
+              _ <- resultstore.createC(Record.data("managedDevelopment" -> actual.asJson.noSpaces))
+            } yield actual
+          }
+        } yield result
+      }
+    } yield response
+  }
+
+  def afterPhaseMessage(values: Vector[Synchronization]): String = values.map { value =>
+    " Temporary dependency synchronization " + value.state + value.childSessionId.fold("")(id => " (" + id + ")") +
+      ": " + value.reason
+  }.mkString
+
   def readC(core: ActionCall.Core, policy: ManagedDevelopmentRuntime.Policy, publication: ManagedDevelopment.Publication):
     Consequence[Option[Synchronization]] = for {
     store <- storageC(core, policy, publication, "delivery-sync-result")
@@ -126,14 +194,16 @@ private[smworkflow] object DevelopmentDeliverySynchronization {
       else if (actual.kind == "Human") "human" else if (actual.kind == "Request") "request"
       else if (actual.outcome.exists(_.contains("failed"))) "failed" else "unknown"
   } yield Synchronization(status, "Actual single RepositorySync continuation returned " + actual.kind +
-    "; local publication remains usable and further work belongs to that child", Some(child),
+    ": " + actual.message + "; local publication remains usable and further work belongs to that child", Some(child),
     Option.unless(status == "succeeded")("advanceRepositorySync"))
 
   private def source(p: ManagedDevelopment.Publication, field: String): String = p.source.hcursor.get[String](field).toOption.getOrElse("")
   private def storageC(core: ActionCall.Core, policy: ManagedDevelopmentRuntime.Policy, p: ManagedDevelopment.Publication,
-    kind: String): Consequence[ComponentRecordStorage] = EntityCollectionId.parse(policy.collection).flatMap(id =>
-      ComponentRecordStorage.bindForCallC(core, policy.storeName, DataStore.CollectionId.EntityStore(id), DataStore.StringEntryId(
-        ManagedDevelopment.key(policy.definition, p.edge, kind, p.identity))))
+    kind: String): Consequence[ComponentRecordStorage] =
+    storageC(core, policy, ManagedDevelopment.key(policy.definition, p.edge, kind, p.identity))
+  private def storageC(core: ActionCall.Core, policy: ManagedDevelopmentRuntime.Policy,
+    key: String): Consequence[ComponentRecordStorage] = EntityCollectionId.parse(policy.collection).flatMap(id =>
+      ComponentRecordStorage.bindForCallC(core, policy.storeName, DataStore.CollectionId.EntityStore(id), DataStore.StringEntryId(key)))
   private def loadC(storage: ComponentRecordStorage): Consequence[Option[Json]] = storage.loadC().flatMap {
     case None => Consequence.success(None)
     case Some(row) => row.getString("managedDevelopment").map(text => io.circe.parser.parse(text)

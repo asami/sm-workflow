@@ -25,7 +25,8 @@ import RepositorySyncManagedGitObservation as G
   * projects completion first and passively observes the child's own persistence.
   * @since   Oct. 23, 2026
   *  version Oct. 29, 2026
-  * @version Nov. 29, 2026
+  *  version Nov. 29, 2026
+  * @version Dec.  3, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhasePostCompletionSync {
@@ -37,7 +38,8 @@ private[smworkflow] object GoalPhasePostCompletionSync {
   final case class Payload(input: R.Input, policy: String,
     direction: Option[GoalPhaseCompletionPolicyAdoption.Direction], synchronization: Synchronization,
     startReserved: Boolean, findings: N.State, developmentOccurredAt: Option[String] = None,
-    metrics: Option[GoalPhasePhaseMetrics.Summary] = None)
+    metrics: Option[GoalPhasePhaseMetrics.Summary] = None,
+    temporarySources: Vector[DependencyDevelopmentDelivery.AcceptedTemporarySource] = Vector.empty)
   private given Encoder[N.Pending] = deriveEncoder
   private given Decoder[N.Pending] = deriveDecoder
   private given Encoder[N.Completed] = deriveEncoder
@@ -49,7 +51,8 @@ private[smworkflow] object GoalPhasePostCompletionSync {
   private given Encoder[Payload] = deriveEncoder[Payload].mapJson(_.mapObject(fields =>
     {
       val occurred = if (fields("developmentOccurredAt").exists(_.isNull)) fields.remove("developmentOccurredAt") else fields
-      if (fields("metrics").exists(_.isNull)) occurred.remove("metrics") else occurred
+      val metrics = if (fields("metrics").exists(_.isNull)) occurred.remove("metrics") else occurred
+      if (fields("temporarySources").exists(_.asArray.exists(_.isEmpty))) metrics.remove("temporarySources") else metrics
     }))
   private given Decoder[Payload] = deriveDecoder
   val codec: WorkflowResultJsonV1.PayloadCodec[Payload] = new WorkflowResultJsonV1.PayloadCodec[Payload] {
@@ -59,7 +62,10 @@ private[smworkflow] object GoalPhasePostCompletionSync {
     def decode(value: Json): Either[String, Payload] = for {
       wire <- Option(value).toRight("Local completion is absent")
       version <- wire.hcursor.get[String]("schemaVersion").left.map(_.message)
-      payload <- wire.hcursor.get[Payload]("payload").left.map(_.message)
+      raw <- wire.hcursor.get[Json]("payload").left.map(_.message)
+      normalized = if (raw.hcursor.downField("temporarySources").succeeded) raw
+        else raw.mapObject(_.add("temporarySources", Json.arr()))
+      payload <- normalized.as[Payload].left.map(_.message)
       _ <- Either.cond(version == "sm-workflow.goal-phase-local-completion.v1" && payload.policy == localPolicy &&
         encode(payload) == wire && payload.synchronization.childSessionId.forall(_exact) &&
         payload.findings != null && payload.findings.pending != null && payload.findings.pending.isEmpty &&
@@ -81,8 +87,16 @@ private[smworkflow] object GoalPhasePostCompletionSync {
       case Some(value) => for {
         _ <- _validate_saved_c(session, value.receipt.next, value.receipt.payload.value)
         completed <- _complete_c(session, value.receipt.next, d, core, acknowledge)
+        _ <- _release_phase_borrower_c(session, d, core, completed)
+        locator <- ManagedDevelopmentRuntime.retainRetirementLocatorsC(core, d.managedDevelopment,
+          value.receipt.payload.value.temporarySources, completed).transform(_ => Consequence.success(true), _ => Consequence.success(false))
+        released <- (if (locator) ManagedDevelopmentRuntime.releaseTemporaryOwnerC(core, d.managedDevelopment,
+          value.receipt.payload.value.temporarySources, completed) else Consequence.stateConflict("retirement locator unavailable"))
+          .transform(_ => Consequence.success(true), _ => Consequence.success(false))
         observed <- _observe_c(session, d, core, value.receipt.payload.value)
-      } yield Some(_output(completed, d, core, value.receipt.payload.value, observed._1, observed._2))
+        result = _output(completed, d, core, value.receipt.payload.value, observed._1, observed._2)
+        dependencies <- _temporary_synchronization_c(d, core, value.receipt.payload.value, locator && released)
+      } yield Some(result.copy(message = result.message + dependencies))
     }
   } yield result
 
@@ -92,7 +106,8 @@ private[smworkflow] object GoalPhasePostCompletionSync {
     acknowledge: String => Consequence[Unit],
     profiles: Vector[GoalPhaseOperatingProfiles.Capture] = Vector.empty,
     requests: Vector[GoalPhaseWorkComparison.NativeWork] = Vector.empty,
-    retainedMetrics: Option[GoalPhasePhaseMetrics.Summary] = None): Consequence[V.GoalPhaseAdvanceResult] = for {
+    retainedMetrics: Option[GoalPhasePhaseMetrics.Summary] = None,
+    dependencyWorks: Vector[ManagedDevelopmentRuntime.CompletedDependencyWork] = Vector.empty): Consequence[V.GoalPhaseAdvanceResult] = for {
     _ <- if (usesLocalPolicy(session, direction) && from == session.current &&
         from.lifecycle == Lifecycle.Active && from.suspension.isEmpty) Consequence.unit
       else F.invalid("Local completion requires its actual adopted or newly captured policy and current frontier")
@@ -117,8 +132,10 @@ private[smworkflow] object GoalPhasePostCompletionSync {
       synchronization <- legacy.map(value => Consequence.success((Synchronization("unknown",
         "The existing child retains its own effects and continuation; it is never started again.", Some(value.childSessionId),
         Some("advanceRepositorySync")), false))).getOrElse(_select_c(session, d, core, selected))
+      temporarysources <- ManagedDevelopmentRuntime.acceptedTemporarySourcesC(core, d.managedDevelopment,
+        from.identity.value, selected.plan.phase, selected.plan, selected.completed, dependencyWorks)
       payload = Payload(selected, localPolicy, direction, synchronization._1, synchronization._2, findings,
-        d.developmentObservation.map(_ => core.executionContext.clock.instant().toString), metrics)
+        d.developmentObservation.map(_ => core.executionContext.clock.instant().toString), metrics, temporarysources)
       adapter <- session.storage.bindMechanicalC(F.advanceOperation, codec)
       saved <- adapter.executeC(WorkflowMechanicalTransition.Intent(d.configuration, reference(from.identity.value), from,
         from.revision, F.history(from, "phase.Closed", "ordered-local-completion:" + from.identity.value),
@@ -126,6 +143,12 @@ private[smworkflow] object GoalPhasePostCompletionSync {
           org.goldenport.cncf.Program[UnitOfWorkOp, X], Unit](()))(using core.executionContext)
       _ <- acknowledge("goal-local-completion-recorded")
       completed <- _complete_c(session, saved.receipt.next, d, core, acknowledge)
+      _ <- _release_phase_borrower_c(session, d, core, completed)
+      locator <- ManagedDevelopmentRuntime.retainRetirementLocatorsC(core, d.managedDevelopment,
+        payload.temporarySources, completed).transform(_ => Consequence.success(true), _ => Consequence.success(false))
+      released <- (if (locator) ManagedDevelopmentRuntime.releaseTemporaryOwnerC(core, d.managedDevelopment,
+        payload.temporarySources, completed) else Consequence.stateConflict("retirement locator unavailable"))
+        .transform(_ => Consequence.success(true), _ => Consequence.success(false))
       // Every error above is a real completion failure. Follow-up observations are best effort.
       failure = if (!payload.startReserved) None else try {
         acknowledge("goal-local-before-child-start").flatMap(_ => _start_child_c(d, core, payload, acknowledge))
@@ -134,8 +157,24 @@ private[smworkflow] object GoalPhasePostCompletionSync {
       observed <- _observe_c(session, d, core, payload)
       synchronization = failure.map(error => payload.synchronization.copy(state = "unknown",
         reason = "Child Start or Advance did not return confirmed completion: " + error)).getOrElse(observed._1)
-    } yield _output(completed, d, core, payload, synchronization, if (failure.isEmpty) observed._2 else None)
+      result = _output(completed, d, core, payload, synchronization, if (failure.isEmpty) observed._2 else None)
+      dependencies <- _temporary_synchronization_c(d, core, payload, locator && released)
+    } yield result.copy(message = result.message + dependencies)
   } yield output
+
+  private def _temporary_synchronization_c(d: F.Declaration, core: ActionCall.Core,
+    payload: Payload, ownerReleased: Boolean): Consequence[String] =
+    if (ownerReleased) DevelopmentDeliverySynchronization.afterPhaseC(core, d.managedDevelopment,
+      payload.temporarySources).map(DevelopmentDeliverySynchronization.afterPhaseMessage)
+    else Consequence.success(" Temporary worktree retirement intent or owner release is unavailable; local completion remains valid.")
+
+  private def _release_phase_borrower_c(session: F.Session, d: F.Declaration, core: ActionCall.Core,
+    completed: InstanceRecord): Consequence[Unit] =
+    if (completed.lifecycle == Lifecycle.Completed && completed.suspension.isEmpty && completed.currentProgression.isEmpty)
+      ManagedDevelopmentRuntime.releaseRegisteredWorktreeC(core, d.managedDevelopment,
+        session.started.receipt.payload.value.root, "phase:" + completed.identity.value,
+        completed.identity.value + "@" + completed.revision.value.toString + ":" + completed.causation.value)
+    else F.invalid("Phase borrower release requires the actual terminal frontier")
 
   /** Passive canonical completion reader for declared provider delivery. */
   def acceptedDeliveryC(storage: WorkflowComponentStorage, started: WorkflowManagedMechanicalTransition.Retained[F.Payload],
@@ -197,12 +236,10 @@ private[smworkflow] object GoalPhasePostCompletionSync {
     acknowledge: String => Consequence[Unit]): Consequence[Unit] = for {
     installation <- d.repositoryClosure.map(Consequence.success).getOrElse(F.invalid("Paired sync is unavailable"))
     _ <- R.invokeC[V.RepositorySyncStartResult](core, RepositorySyncManagedFetch.startOperation.operation,
-      List(Property("input", installation.declaration.input, None), Property("sessionId", payload.synchronization.childSessionId.get, None)) ++
-        RepositorySyncPolicies.phaseProperties(d.phaseFixCheckAll))
+      List(Property("input", installation.declaration.input, None), Property("sessionId", payload.synchronization.childSessionId.get, None)))
     _ <- acknowledge("goal-local-after-child-start")
     _ <- R.invokeC[V.RepositorySyncAdvanceResult](core, RepositorySyncManagedFetch.advanceOperation.operation,
-      List(Property("sessionId", payload.synchronization.childSessionId.get, None)) ++
-        RepositorySyncPolicies.phaseProperties(d.phaseFixCheckAll))
+      List(Property("sessionId", payload.synchronization.childSessionId.get, None)))
   } yield ()
 
   private def _observe_c(session: F.Session, d: F.Declaration, core: ActionCall.Core,

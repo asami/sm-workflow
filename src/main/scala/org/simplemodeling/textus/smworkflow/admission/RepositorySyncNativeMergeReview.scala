@@ -16,7 +16,8 @@ import WorkflowManagedProcessExecution as E
   * command/authority selection participates in this native route.
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 21, 2026
+  *  version Nov. 21, 2026
+  * @version Dec.  3, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object RepositorySyncNativeMergeReview {
@@ -39,20 +40,49 @@ private[smworkflow] object RepositorySyncNativeMergeReview {
   given Encoder[PriorReview] = deriveEncoder
   given Decoder[PriorReview] = deriveDecoder
   final case class Finding(identity: String, affectedPaths: Vector[String], rationale: String)
+  final case class OutstandingQuestion(identity: String, affectedPaths: Vector[String], question: String)
+  final case class ExaminedScope(paths: Vector[String], parentDiffs: Vector[String],
+    outstandingQuestions: Vector[OutstandingQuestion])
   /** A technical mapping proposal from the actual independently admitted review.
     * It is not acceptance; runtime recaptures inputs and checks coverage before
     * retaining validation and issuing a fresh independent detailed review.
     */
   final case class Result(decision: String, rationale: String, findings: Vector[Finding],
-    inputClassification: Option[RepositorySyncDocumentInputs.Policy] = None)
+    inputClassification: Option[RepositorySyncDocumentInputs.Policy] = None,
+    examinedScope: Option[ExaminedScope] = None)
 
   def fromPublicC(value: org.simplemodeling.textus.smworkflow.value.RepositorySyncNativeMergeReviewResult): Consequence[Result] = for {
-    classification <- value.inputClassification match {
-      case None => Consequence.success(Option.empty[RepositorySyncDocumentInputs.Policy])
+    _ <- if (value != null && value.inputClassification != null &&
+        value.findings != null && !value.findings.contains(null)) Consequence.unit
+      else invalid("public result or optional fields are null")
+    decoded <- value.inputClassification match {
+      case None => Consequence.success((Option.empty[RepositorySyncDocumentInputs.Policy], Option.empty[ExaminedScope]))
+      case Some(null) => invalid("input classification record is null")
       case Some(record) => record.toJsonStringC.flatMap(raw => io.circe.parser.parse(raw)
-        .left.map(_.message).flatMap(GoalPhaseNativeMetadata.normalizePublicJson).fold(invalid, RepositorySyncDocumentInputs.decodeC)).map(Some(_))
+        .left.map(_.message).flatMap(GoalPhaseNativeMetadata.normalizePublicJson).fold(invalid, _decodePublicInputC))
     }
-  } yield Result(value.decision, value.rationale, value.findings.map(f => Finding(f.identity, f.affectedPaths, f.rationale)), classification)
+  } yield Result(value.decision, value.rationale, value.findings.map(f => Finding(f.identity, f.affectedPaths, f.rationale)), decoded._1, decoded._2)
+
+  private def _decodePublicInputC(json: Json): Consequence[(Option[RepositorySyncDocumentInputs.Policy], Option[ExaminedScope])] = {
+    val cursor = json.hcursor
+    if (cursor.downField("classification").succeeded || cursor.downField("examinedScope").succeeded) {
+      val classification = cursor.downField("classification").focus
+      val scope = cursor.downField("examinedScope").focus
+      for {
+        _ <- if (json.asObject.exists(_.keys.forall(Set("classification", "examinedScope"))) &&
+            !classification.contains(Json.Null) && !scope.contains(Json.Null)) Consequence.unit
+          else invalid("invalid public classification and examined scope record")
+        policy <- classification match {
+          case None => Consequence.success(Option.empty[RepositorySyncDocumentInputs.Policy])
+          case Some(value) => RepositorySyncDocumentInputs.decodeC(value).map(Some(_))
+        }
+        examined <- scope match {
+          case None => Consequence.success(Option.empty[ExaminedScope])
+          case Some(value) => value.as[ExaminedScope].left.map(_.message).fold(invalid, Consequence.success).map(Some(_))
+        }
+      } yield (policy, examined)
+    } else RepositorySyncDocumentInputs.decodeC(json).map(value => (Some(value), None))
+  }
   trait EvidencePort {
     /** Resolve independently admitted actual reviewer evidence at this call.
       * AI-provided workerIdentity/decision alone is not an admission source.
@@ -134,7 +164,9 @@ private[smworkflow] object RepositorySyncNativeMergeReview {
 
   def admitC(input: Request, result: Result, policy: Policy): Consequence[Unit] = for {
     _ <- if (input.interruption.isEmpty) Consequence.unit else invalid("Purpose Test interruption has no review acceptance")
-    _ <- if (result != null && result.inputClassification != null && result.inputClassification.forall(p =>
+    _ <- if (result != null && result.examinedScope != null && result.examinedScope.forall(scope =>
+        input.judgmentMode == "detailed-review" && result.decision == "decision-needed" &&
+        validExaminedScope(input, scope)) && result.inputClassification != null && result.inputClassification.forall(p =>
         result.decision == "decision-needed" && input.judgmentMode == "detailed-review" && result.findings.isEmpty &&
           RepositorySyncDocumentInputs.validateC(p).isSuccess) && (!Set("accept", "clean")(result.decision) ||
         !input.uncertainties.exists(_.startsWith("Unexamined"))) && _ordinary_text(result.rationale) && result.rationale.trim.nonEmpty && result.findings != null &&
@@ -147,6 +179,25 @@ private[smworkflow] object RepositorySyncNativeMergeReview {
         (result.decision != "accept" || result.findings.isEmpty) && (result.decision != "repair" || result.findings.nonEmpty)) Consequence.unit
       else invalid("review result has unknown decision, missing rationale or out-of-coverage findings")
   } yield ()
+
+  private[admission] def validExaminedScope(input: Request, scope: ExaminedScope): Boolean =
+    input != null && scope != null && scope.paths != null && scope.parentDiffs != null &&
+      scope.outstandingQuestions != null && scope.paths.distinct == scope.paths &&
+      scope.paths.forall(input.changedPaths.contains) && scope.parentDiffs.distinct == scope.parentDiffs &&
+      scope.parentDiffs.forall(Set("local", "remote")) && scope.outstandingQuestions.size <= 128 &&
+      scope.outstandingQuestions.forall(q => q != null && id(q.identity) && q.affectedPaths != null &&
+        q.affectedPaths.nonEmpty && q.affectedPaths.distinct == q.affectedPaths &&
+        q.affectedPaths.forall(input.changedPaths.contains) && _ordinary_text(q.question) && q.question.trim.nonEmpty) &&
+      scope.outstandingQuestions.map(_.identity).distinct.size == scope.outstandingQuestions.size
+
+  private[admission] def fullyExamined(input: Request, result: Result): Boolean =
+    result != null && result.decision == "decision-needed" && result.findings != null && result.findings.isEmpty &&
+      result.examinedScope != null &&
+      result.examinedScope.exists(scope => validExaminedScope(input, scope) &&
+        scope.paths.toSet == input.changedPaths.toSet && scope.parentDiffs.toSet == Set("local", "remote") &&
+        scope.outstandingQuestions.isEmpty) &&
+      !input.uncertainties.exists(value => value.startsWith("Unexamined") &&
+        !value.startsWith("Unexamined unknown input:"))
 
   private final case class CapturedDiff(text: String, complete: Boolean, binary: Boolean)
   private final case class Diff(text: String, uncertainties: Vector[String])
@@ -220,12 +271,17 @@ private[smworkflow] object RepositorySyncNativeMergeReview {
     })))
   private given Encoder[Finding] = deriveEncoder
   private given Decoder[Finding] = deriveDecoder
+  private given Encoder[OutstandingQuestion] = deriveEncoder
+  private given Decoder[OutstandingQuestion] = deriveDecoder
+  private[admission] given Encoder[ExaminedScope] = deriveEncoder
+  private[admission] given Decoder[ExaminedScope] = deriveDecoder
   private given Encoder[Result] = deriveEncoder[Result].mapJson(_.mapObject(fields =>
-    if (fields("inputClassification").contains(Json.Null)) fields.remove("inputClassification") else fields))
+    Vector("inputClassification", "examinedScope").foldLeft(fields)((current, key) =>
+      if (current(key).contains(Json.Null)) current.remove(key) else current)))
   private val _result_decoder: Decoder[Result] = deriveDecoder
   private given Decoder[Result] = Decoder.instance(c =>
-    if (c.downField("inputClassification").focus.exists(_.isNull))
-      Left(io.circe.DecodingFailure("Present input classification cannot be null", c.history))
+    if (Vector("inputClassification", "examinedScope").exists(key => c.downField(key).focus.exists(_.isNull)))
+      Left(io.circe.DecodingFailure("Present input classification or examined scope cannot be null", c.history))
     else _result_decoder(c))
   private final class Codec[A](val typeIdentity: String, schema: String)(using Encoder[A], Decoder[A])
       extends WorkflowResultJsonV1.PayloadCodec[A] {

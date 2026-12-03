@@ -17,7 +17,8 @@ import NativeExternalEvidence.Purpose
   * actor, dummy verifier, success default or reply-decoded authority is used.
   * @since   Oct.  7, 2026
   *  version Oct. 27, 2026
-  * @version Nov. 20, 2026
+  *  version Nov. 20, 2026
+  * @version Dec.  3, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] final class ThreeWorkflowExternalEvidencePorts(reader: NativeExternalEvidence.Reader) {
@@ -448,6 +449,7 @@ private[smworkflow] object ThreeWorkflowExternalEvidencePorts {
       "identity" -> Json.fromString(f.identity), "affectedPaths" -> f.affectedPaths.asJson,
       "repairRationale" -> (if (result.decision == "repair") Json.fromString(f.rationale) else Json.Null)))))
       .mapObject(fields => result.inputClassification.fold(fields)(p => fields.add("inputClassification", p.asJson)))
+      .mapObject(fields => result.examinedScope.fold(fields)(scope => fields.add("examinedScope", scope.asJson)))
   private def _review_target[A](core: ActionCall.Core, kind: String, target: Json,
     value: ContinuationResult[A], verdict: Json): Json = reviewBinding(core.component.get.core.instanceId.canonicalKey,
       kind, target, Json.obj("handle" -> NativeHumanDecisionScope.handleJson(value.handle),

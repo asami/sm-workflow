@@ -18,7 +18,8 @@ import StandaloneFixExecution as S
 /** Composition over existing native WorkOrders, bounded checkpoints and local
   * artifact operations. This owns no queue, semantic executor or repair loop.
   * @since   Nov. 12, 2026
-  * @version Nov. 29, 2026
+  *  version Nov. 29, 2026
+  * @version Dec.  2, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object ManagedDevelopmentBoundedWork {
@@ -197,19 +198,19 @@ private[smworkflow] object ManagedDevelopmentBoundedWork {
     } yield ()
   }
 
-  /** Validate the actual ordinal aliases consumed by bounded validation, including
-    * TestCompile/inventory preparation. Selecting B's Git workspace alone cannot
-    * retarget these aliases. An unavailable binding is a configuration failure. */
+  /** Validate each requested operation against the selected provider's existing
+    * workspace and exact root. A second workspace alias is neither required nor
+    * admitted here. An unavailable binding is a configuration failure. */
   def validationBindingsC(plan: Json, member: RepositorySyncDirectoryList.Member,
     checks: Vector[GoalPhaseNativeValidation.Check]): Consequence[Unit] = for {
     workspaces <- plan.hcursor.get[Vector[Json]]("workspaces").fold(e => invalid(e.message), Consequence.success)
     programs <- plan.hcursor.get[Vector[Json]]("sbtPrograms").fold(e => invalid(e.message), Consequence.success)
     _ <- checks.foldLeft(Consequence.unit) { (prior, check) => prior.flatMap { _ =>
-      val alias = "sm-workflow-repository-validation-" + check.ordinal
+      val alias = member.workspace
       val roots = workspaces.filter(_.hcursor.get[String]("identity").contains(alias))
       val bindings = programs.filter(p => p.hcursor.get[String]("target").contains(alias) &&
         p.hcursor.get[String]("operation").contains(check.kind.wire))
-      if (roots.size == 1 && roots.head.hcursor.get[String]("root").contains(member.root) && bindings.size == 1)
+      if (check.managedWorkspace.forall(_ == member.workspace) && roots.size == 1 && roots.head.hcursor.get[String]("root").contains(member.root) && bindings.size == 1)
         Consequence.unit
       else invalid("Managed B validation " + alias + "/" + check.kind.wire +
         " does not uniquely cover selected worktree " + member.root)
@@ -371,6 +372,7 @@ private[smworkflow] object ManagedDevelopmentBoundedWork {
         (!checkinventory || input.ownedPaths.forall(effective.paths.contains))) Consequence.unit
       else invalid("destination crosses the selected route, source, approval or approved paths")
     _ <- D.readmittedC(route, effective, policy, core, host.publication)
+    _ <- ManagedDevelopmentRuntime.temporaryPreparedC(core, policy, route, work.instanceIdentity, work.selectedPlan.phase)
   } yield ()
 
   private def captureIssuedC(h: Host, storage: WorkflowComponentStorage, edge: Edge, reference: ContextReference,
@@ -790,6 +792,8 @@ private[smworkflow] object ManagedDevelopmentBoundedWork {
     compiled <- ManagedDevelopmentRuntime.machineConsumerC(core, policy, capture, admitted._2, published, state.input.requestIdentity)
     _ <- requesterC(host, capture, core)
     verified = compiled.status == "verified"
+    _ <- if (verified) ManagedDevelopmentRuntime.retainAcceptedTemporarySourceC(core, policy, capture, commit.identity, commit.tree)
+      else Consequence.unit
     next = state.copy(delivery = state.delivery.map(_.copy(publication = Some(published), managedConsumer = Some(compiled),
       managedContinuation = Some(capture))), message = if (verified)
       "Ordinary consumer compilation observed the machine-common JAR; dispatch the original A Request through its existing typed caller"
@@ -822,6 +826,13 @@ private[smworkflow] object ManagedDevelopmentBoundedWork {
     _ <- if (source.forall(actual => compiled.detail.hcursor.downField("consumerSource").focus.contains(actual)))
       Consequence.unit else invalid("Retained consumer verification is stale for A's actual current source")
     _ <- requesterC(host, capture, core)
+    _ <- if (selection.nonEmpty) for {
+      head <- publication.source.hcursor.get[String]("head").fold(e => invalid(e.message), Consequence.success)
+      tree <- publication.source.hcursor.get[String]("tree").fold(e => invalid(e.message), Consequence.success)
+      _ <- if (acceptedPublicationSource(publication.source, head, tree)) Consequence.unit
+        else invalid("accepted dependency publication has no clean source")
+      _ <- ManagedDevelopmentRuntime.retainAcceptedTemporarySourceC(core, policy, capture, head, tree)
+    } yield () else Consequence.unit
     next = if (selection.nonEmpty) state.copy(delivery = state.delivery.map(_.copy(
       managedPublication = Some(publication), managedConsumer = Some(compiled), managedContinuation = Some(capture))),
       message = "Exact native B publication and explicit consumer verification retained; dispatch the returned original A Request through its existing typed caller")

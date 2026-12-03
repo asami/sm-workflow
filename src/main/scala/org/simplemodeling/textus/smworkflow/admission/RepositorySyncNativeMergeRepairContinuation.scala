@@ -1,6 +1,7 @@
 package org.simplemodeling.textus.smworkflow.admission
 
 import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.file.Path
 import io.circe.Json
 import org.goldenport.{Consequence, ConsequenceT}
 import org.goldenport.cncf.action.{ActionCall, CommandAction}
@@ -21,6 +22,7 @@ import RepositorySyncFileEffect as P
 import RepositorySyncManagedFetch as F
 import RepositorySyncNativeConflictInput as I
 import RepositorySyncNativeMergeRepair as M
+import RepositorySyncNativeMergeValidation as V
 import RepositorySyncNativeProgressStore as N
 import RepositorySyncRepairBudgetContinuation as B
 
@@ -28,7 +30,8 @@ import RepositorySyncRepairBudgetContinuation as B
   * proposal admission; explicit Advance owns fixed effects and fresh review.
   * @since   Oct. 15, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 30, 2026
+  *  version Nov. 30, 2026
+  * @version Dec.  3, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object RepositorySyncNativeMergeRepairContinuation {
@@ -36,6 +39,67 @@ private[smworkflow] object RepositorySyncNativeMergeRepairContinuation {
   val closingType = StateMachineResultTypeReference("RepositorySyncNativeMergeRepairSubmissionResult")
   private[admission] final case class Source(session: F.Session, store: N.Store,
     basis: M.Basis, correction: Option[RepositorySyncRepairScopeCorrection.Saved] = None)
+
+  private final case class LintProposal(input: M.Request, result: M.Result)
+  private val _lint_proposal_codec = new WorkflowResultJsonV1.PayloadCodec[LintProposal] {
+    val typeIdentity = "RepositorySyncDeterministicLintProposal"
+    def encode(value: LintProposal): Json = Json.obj(
+      "input" -> M.inputCodec.encode(value.input), "result" -> M.resultCodec.encode(value.result))
+    def decode(value: Json): Either[String, LintProposal] = for {
+      _ <- Either.cond(value.asObject.exists(_.keys.toSet == Set("input", "result")), (), "Malformed deterministic lint proposal")
+      input <- value.hcursor.get[Json]("input").left.map(_.message).flatMap(M.inputCodec.decode)
+      result <- value.hcursor.get[Json]("result").left.map(_.message).flatMap(M.resultCodec.decode)
+      _ <- Either.cond(input.files.size == 1 && result.decision == "repaired", (), "Invalid deterministic lint proposal")
+    } yield LintProposal(input, result)
+  }
+
+  private def _lint_proposal_key(source: InstanceRecord): String =
+    "repair-" + source.revision.value + "-deterministic-lint-proposal"
+
+  /** The active repair retains its path order across a partially applied patch.
+    * This recovers invocation bindings only. Materialization owns effect observation.
+    */
+  private[admission] def retainedLintStagePathsC(session: F.Session, store: N.Store): Consequence[Option[Set[String]]] = {
+    val current = session.started.current
+    val proposal = Option.when(current.currentProgression.exists(p =>
+      Set("sync.RepairProposalAdmitted", "sync.MaterializingRepair")(p.value)))(
+      store.phaseHistory(current).reverseIterator.find(_.currentProgression.contains(
+        ProgressionReference("sync.RepairProposalAdmitted")))).flatten
+      .filter(_.causation.value.endsWith("-deterministic-lint-proposal"))
+    proposal match {
+      case None => Consequence.success(None)
+      case Some(entry) => for {
+        original <- GoalPhaseNativeHistory.prefixC(current, InstanceRevision(entry.revision.value - 1L))
+        saved <- _retained_lint_c(session, store, original)
+          .flatMap(_.map(Consequence.success).getOrElse(N.invalid("active deterministic lint repair has no attributable proposal")))
+        input = saved._2.input
+        paths = input.review.changedPaths
+        _ <- if (saved._1.revision == entry.revision && input.review.instanceIdentity == store.identity &&
+            input.validationFailure.nonEmpty && input.files.size == 1 && paths.contains(input.files.head.path) &&
+            paths.nonEmpty && paths.distinct == paths && paths.forall(I.relative))
+          Consequence.unit else N.invalid("deterministic lint repair scope crosses the retained merge proposal")
+      } yield Some(paths.toSet)
+    }
+  }
+
+  private def _retained_lint_c(session: F.Session, store: N.Store, source: InstanceRecord):
+    Consequence[Option[(InstanceRecord, LintProposal)]] = {
+    val current = session.started.current
+    val key = _lint_proposal_key(source)
+    val cause = "native-repository:" + store.identity + ":" + store.key(key)
+    val expected = current.history.find(_.revision == source.revision.next)
+    if (!expected.exists(_.causation.value == cause)) Consequence.success(None)
+    else for {
+      adapter <- session.storage.bindMechanicalC(F.advanceOperation, _lint_proposal_codec)
+      saved <- adapter.loadRetainedC(store.reference(key))(using store.core.executionContext)
+        .flatMap(_.map(Consequence.success).getOrElse(N.invalid("retained deterministic lint proposal is missing")))
+      receipt = saved.receipt
+      actual <- GoalPhaseNativeHistory.prefixC(current, source.revision.next)
+      _ <- if (receipt.current == source && actual == receipt.next &&
+          actual.currentProgression.contains(ProgressionReference("sync.RepairProposalAdmitted")))
+        Consequence.unit else N.invalid("retained deterministic lint proposal crosses its failure")
+    } yield Some(actual -> receipt.payload.value)
+  }
 
   private val _attempt_kind = "repository-repair"
   private val _provider_selection = "native-openai-included-repository-repair"
@@ -94,14 +158,18 @@ private[smworkflow] object RepositorySyncNativeMergeRepairContinuation {
       native <- _native_completion_c(source.session.storage)
       retained <- native.loadRetainedC(_continuation_id(source))(using core.executionContext)
       global <- WorkflowFixCheckPolicy.globalEnabledC(core)
-      fixcheckdisabled = !global || RepositorySyncPolicies.owningPhaseFixCheckSuppressed(core) ||
-        source.store.original.fixCheckSuppressed.contains(true)
+      fixcheckdisabled = !global || source.store.original.fixCheckSuppressed.contains(true)
       fixcheckfailure = source.basis.validationFailure.exists(id =>
         (source.basis.validated.payload.validation.toVector.flatMap(_.receipts) ++
           source.basis.validated.payload.purposes.toVector.flatMap(_.receipts)).exists(receipt =>
           receipt.identity == id && receipt.sbt.exists(fact =>
             fact.kind == WorkflowSbtValidation.Kind.FixCheck && fact.outcome == WorkflowSbtValidation.Outcome.Failed)))
-      output <- retained match {
+      lint <- _retained_lint_c(source.session, source.store, source.basis.next)
+      output <- if (lint.nonEmpty) {
+        if (existing.nonEmpty || retained.nonEmpty || source.correction.nonEmpty)
+          N.invalid("deterministic lint repair cannot replace issued or adopted repair work")
+        else _apply_lint_c(source, lint.get._1, lint.get._2)
+      } else retained match {
         case Some(value) => for {
           work <- existing.map(Consequence.success).getOrElse(N.invalid("repair completion has no actual paired issue"))
           input <- NativeWorkflowOperationOutput.workInputC(work)
@@ -135,13 +203,97 @@ private[smworkflow] object RepositorySyncNativeMergeRepairContinuation {
                 "Selected merge repair budget is exhausted; actual Human handling is required. No new repair or counter reset.", "native-repair-limit"))
             case None => for {
               _ <- _admit_frontier_c(source, source.session.started.current)
-              input <- captureC(source, source.correction.map(_.direction.paths))
-              value <- _route_fresh_c(source, input, issued)
+              value <- _scoped_lint_failure(source.basis) match {
+                case Some((check, receipt)) => _repair_lint_c(source, check, receipt)
+                case None => captureC(source, source.correction.map(_.direction.paths)).flatMap(_route_fresh_c(source, _, issued))
+              }
             } yield value
           }
         }
       }
     } yield output
+
+    private def _scoped_lint_failure(basis: M.Basis): Option[(V.Check, V.Receipt)] = for {
+      state <- basis.validated.payload.validation
+      receipt <- state.receipts.lastOption
+      check <- state.selected.find(item => basis.validationFailure.contains(item.identity) &&
+        receipt.identity == item.identity && item.kind == WorkflowSbtValidation.Kind.FixCheck && item.lintPaths.nonEmpty)
+    } yield check -> receipt
+
+    private def _lint_replacement(basis: M.Basis, check: V.Check, receipt: V.Receipt, root: Path,
+      file: M.File): Option[M.File] = for {
+      finding <- ScalaLintRepair.mergeFinding(receipt, check, basis.validated.payload.before.head)
+      path <- ScalaLintRepair.handwrittenPath(root, finding.reportedPath)
+      if file.path == path && check.lintPaths.exists(_.contains(path))
+      text <- ScalaLintRepair.rendered(finding, DeterministicRepair.Document(root.resolve(path).toUri.toString,
+        basis.input.indexTree, 0, file.text))
+    } yield M.File(path, text)
+
+    private def _repair_lint_c(source: Source, check: V.Check, receipt: V.Receipt): Consequence[RepositorySyncAdvanceResult] = {
+      val basis = source.basis
+      val current = source.session.started.current
+      val root = Path.of(source.store.original.repositoryRoot)
+      val attempted = source.store.phaseHistory(current).exists(entry =>
+        entry.causation.value.endsWith("-deterministic-lint-proposal"))
+      val path = for {
+        finding <- ScalaLintRepair.mergeFinding(receipt, check, basis.validated.payload.before.head)
+        path <- ScalaLintRepair.handwrittenPath(root, finding.reportedPath)
+        if check.lintPaths.exists(_.contains(path)) && basis.input.changedPaths.contains(path) &&
+          _current_policy(source).semanticPaths(path)
+      } yield path
+      if (attempted || path.isEmpty) _stop_lint_c(source, receipt,
+        if (attempted) "blocking diagnostic remains after deterministic repair"
+        else "no supported deterministic correction for the selected files")
+      else for {
+        input <- captureC(source, path.map(Vector(_)))
+        result <- _lint_replacement(basis, check, receipt, root, input.files.head) match {
+          case None => _stop_lint_c(source, receipt, "the captured correction does not match the selected source")
+          case Some(file) => for {
+            _ <- if (domain.statemachine.RepositorySyncBoundaryLifecycle.permits(
+              current.currentProgression.get.value.stripPrefix("sync."), "native-repair-proposal-admitted",
+              "RepairProposalAdmitted")) Consequence.unit else N.invalid("deterministic lint proposal has no current transition")
+            selectedpolicy <- _admitted_policy_c(source, input)
+            proposal = LintProposal(input, M.Result("repaired", "Apply the retained deterministic Scalafix correction.", Vector(file)))
+            _ <- M.admitC(input, proposal.result, selectedpolicy)
+            key = _lint_proposal_key(basis.next)
+            entry = HistoryEntry(HistorySequence(current.history.size.toLong + 1), current.revision.next, Lifecycle.Active,
+              Some(ProgressionReference("sync.RepairProposalAdmitted")), current.correlation,
+              CausationReference("native-repository:" + source.store.identity + ":" + source.store.key(key)),
+              current.derivedCompositeOccurrence, current.committedPredecessor, None)
+            _ <- if (current == basis.next) Consequence.unit else N.invalid("deterministic lint failure is no longer current")
+            adapter <- source.session.storage.bindMechanicalC(F.advanceOperation, _lint_proposal_codec)
+            _ <- adapter.executeC(WorkflowMechanicalTransition.Intent(source.store.declaration.configuration,
+              source.store.reference(key), current, current.revision, entry, TypedValue(_lint_proposal_codec.typeIdentity, proposal)),
+              ConsequenceT.pure[[X] =>> org.goldenport.cncf.Program[UnitOfWorkOp, X], Unit](()))(using source.store.core.executionContext)
+          } yield NativeWorkflowOperationOutput.repositoryWait(source.store.identity,
+            "Retained the deterministic FixCheck correction. The next ordinary Advance binds and materializes its selected path.",
+            "RepairProposalAdmitted")
+        }
+      } yield result
+    }
+
+    private def _apply_lint_c(source: Source, admitted: InstanceRecord, proposal: LintProposal): Consequence[RepositorySyncAdvanceResult] = for {
+      failed <- _scoped_lint_failure(source.basis).map(Consequence.success)
+        .getOrElse(N.invalid("deterministic lint proposal has no retained scoped failure"))
+      root = Path.of(source.store.original.repositoryRoot)
+      _ <- if (proposal.input.files.size == 1 && proposal.result.replacements.size == 1 &&
+          _lint_replacement(source.basis, failed._1, failed._2, root, proposal.input.files.head)
+            .contains(proposal.result.replacements.head)) Consequence.unit
+        else N.invalid("deterministic lint proposal no longer corresponds to its diagnostic and selected source")
+      selectedpolicy <- _admitted_policy_c(source, proposal.input)
+      selectedvalidation <- _validation_c(source.store)
+      pending <- RepositorySyncNativeMergeRepairMaterialization.advanceC(source.store, source.basis,
+        proposal.input, proposal.result, admitted, selectedpolicy)
+      output <- RepositorySyncNativeProgression.pendingMergeC(source.store, pending, Some(selectedvalidation), Some(review),
+        convergence, _namespace(source), Some(this))
+    } yield output
+
+    private def _stop_lint_c(source: Source, receipt: V.Receipt, reason: String): Consequence[RepositorySyncAdvanceResult] = for {
+      _ <- source.store.saveC(N.candidateKey(_namespace(source), "deterministic-lint-blocked"), "native-repair-decision-required",
+        source.session.started.current, source.basis.validated.payload.copy(stage = "RepairDecisionRequired"))
+      result <- N.invalid[RepositorySyncAdvanceResult]("FixCheck " + receipt.identity + " failed: " + reason +
+        ". The retained diagnostic and candidate require correction before synchronization.")
+    } yield result
 
     private def _fixcheck_deferred(identity: String): RepositorySyncAdvanceResult =
       NativeWorkflowOperationOutput.repositoryWait(identity,
@@ -485,8 +637,21 @@ private[smworkflow] object RepositorySyncNativeMergeRepairContinuation {
           next <- store.loadC(N.candidateKey(candidate.namespace, "validation-repair-required"))
             .flatMap(_.filter(_.payload == failure.payload.copy(stage = "ValidationRepairRequired"))
               .map(Consequence.success).getOrElse(N.invalid("check-origin repair has no actual admitted source")))
-          context <- RepositorySyncNativeMergeReview.captureCandidateC(store, failure,
-            RepositorySyncNativeMergeReview.Policy("check-origin-repair", 1))
+          lint <- _retained_lint_c(session, store, next.record)
+          context <- lint match {
+            case Some((_, proposal)) =>
+              val context = proposal.input.review
+              val validation = failure.payload.validation.get
+              if (context.instanceIdentity == store.identity &&
+                  context.validatedRevision == failure.record.revision.value.toString &&
+                  context.localTip == failure.payload.before.head && failure.payload.mergeHead.contains(context.remoteTip) &&
+                  failure.payload.indexTree.contains(context.indexTree) && context.checks == validation.receipts &&
+                  context.selectedChecks == validation.selected.map(_.identity))
+                Consequence.success(context)
+              else N.invalid("retained deterministic lint input differs from actual failed validation")
+            case None => RepositorySyncNativeMergeReview.captureCandidateC(store, failure,
+              RepositorySyncNativeMergeReview.Policy("check-origin-repair", 1))
+          }
         } yield M.Basis(failure, context, Vector.empty, next.record,
           Some(failure.payload.validation.get.receipts.last.identity))
         }

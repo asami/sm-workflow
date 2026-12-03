@@ -20,7 +20,8 @@ import DelegateTaskNativeRun as N
 
 /** Direction for an independently attested ended intent; never a process receipt.
   * @since   Nov. 12, 2026
-  * @version Nov. 19, 2026
+  *  version Nov. 19, 2026
+  * @version Dec.  2, 2026
   */
 private[smworkflow] object DelegateTaskValidationRecovery {
   val purpose = "delegate-task-validation-recovery"
@@ -184,7 +185,7 @@ private[smworkflow] object DelegateTaskValidationRecovery {
     _ <- if (facts.valid && facts.kind == check.kind) Consequence.unit
       else N.invalid("Retained artifact kind differs from the actual selected check")
     _ <- if (check.kind == WorkflowSbtValidation.Kind.TestOnly) for {
-      workspace <- org.goldenport.cncf.workspace.WorkspaceId.parseC("sm-workflow-repository-validation-" + check.ordinal)
+      workspace <- org.goldenport.cncf.workspace.WorkspaceId.parseC(check.workspaceIdentity)
       classes <- org.goldenport.cncf.processexecution.SbtValidationEstimate.selectedTestClassesC(core.executionContext,
         org.goldenport.cncf.processexecution.SbtTarget(workspace))
       _ <- if (facts.selection.forall(_.testClasses == classes) &&

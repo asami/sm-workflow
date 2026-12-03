@@ -10,7 +10,7 @@ import io.circe.Json
 
 /** Normal workflow preparation and execution; no process or SBT runner fallback.
   * @since   Oct. 30, 2026
-  * @version Oct. 30, 2026
+  * @version Dec.  2, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object EstimatedValidationExecution {
@@ -19,21 +19,23 @@ private[smworkflow] object EstimatedValidationExecution {
   val sharedKey = "sm-workflow.validation.shared-preparation-duration-millis"
   val cleanupKey = "sm-workflow.validation.cleanup-duration-millis"
   final case class Prepared(estimate: SbtValidationEstimate, compilation: SbtExecutionResult)
-  final case class Compilation(ordinal: Int, sourceTree: String, observation: Json)
+  final case class Compilation(ordinal: Int, sourceTree: String, observation: Json, workspace: Option[String] = None)
 
-  def compilationC(value: Compilation, ordinal: Int, sourceTree: String): Consequence[SbtExecutionResult] = for {
-    _ <- if (value != null && value.observation != null && value.ordinal == ordinal && value.sourceTree == sourceTree)
+  def compilationC(value: Compilation, ordinal: Int, sourceTree: String,
+    managedWorkspace: Option[String] = None): Consequence[SbtExecutionResult] = for {
+    _ <- if (value != null && value.observation != null && value.ordinal == ordinal && value.sourceTree == sourceTree && value.workspace == managedWorkspace)
       Consequence.unit else invalid("Retained preparation differs from the current candidate and check")
     process <- WorkflowSbtCapture.decode(value.observation).fold(invalid(_), Consequence.success)
     _ <- if (process.termination == ProcessExecutionTermination.Exited(0) &&
         WorkflowSbtCapture.valid(process, WorkflowSbtValidation.Facts(WorkflowSbtValidation.Kind.TestCompile,
           WorkflowSbtValidation.Outcome.Succeeded, None, None))) Consequence.unit
       else invalid("Retained preparation has no successful terminal TestCompile observation")
-    workspace <- WorkspaceId.parseC("sm-workflow-repository-validation-" + ordinal)
+    workspace <- WorkspaceId.parseC(managedWorkspace.getOrElse("sm-workflow-repository-validation-" + ordinal))
   } yield SbtExecutionResult(SbtTarget(workspace), SbtOperation.TestCompile, process)
 
-  def selectedC(core: ActionCall.Core, ordinal: Int, kind: WorkflowSbtValidation.Kind): Consequence[Boolean] = {
-    val workspace = "sm-workflow-repository-validation-" + ordinal
+  def selectedC(core: ActionCall.Core, ordinal: Int, kind: WorkflowSbtValidation.Kind,
+    managedWorkspace: Option[String] = None): Consequence[Boolean] = {
+    val workspace = managedWorkspace.getOrElse("sm-workflow-repository-validation-" + ordinal)
     core.executionContext.resolvedParameters.get(workspacesKey) match {
       case None => Consequence.success(false)
       case Some(parameter) => parameter.value match {
@@ -55,9 +57,9 @@ private[smworkflow] object EstimatedValidationExecution {
     * the owning workflow can retain it without manufacturing a check success.
     */
   def estimateC(core: ActionCall.Core, ordinal: Int, sourceRevision: String, reason: String,
-    compilation: Compilation): Consequence[Prepared] = for {
-        result <- compilationC(compilation, ordinal, sourceRevision)
-        workspace <- WorkspaceId.parseC("sm-workflow-repository-validation-" + ordinal)
+    compilation: Compilation, managedWorkspace: Option[String] = None): Consequence[Prepared] = for {
+        result <- compilationC(compilation, ordinal, sourceRevision, managedWorkspace)
+        workspace <- WorkspaceId.parseC(managedWorkspace.getOrElse("sm-workflow-repository-validation-" + ordinal))
         classes <- SbtValidationEstimate.selectedTestClassesC(core.executionContext, SbtTarget(workspace))
         path <- WorkspaceFilePath.parseC("target/sm-workflow/validation-inventory.json")
         captured <- WorkflowFileExecution.readTextC(core, FileTarget(workspace), path)

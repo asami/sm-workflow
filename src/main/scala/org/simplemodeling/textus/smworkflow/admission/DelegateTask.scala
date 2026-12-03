@@ -1,6 +1,7 @@
 /**
  * @since   Oct. 27, 2026
- * @version Nov. 29, 2026
+ *  version Nov. 29, 2026
+ * @version Dec.  2, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -125,7 +126,7 @@ private[smworkflow] object DelegateTask {
     check: GoalPhaseNativeValidation.Check): Consequence[Unit] = focusedTestSuite(check.identity) match {
     case None => Consequence.unit
     case Some(suite) =>
-      val workspace = "sm-workflow-repository-validation-" + check.ordinal
+      val workspace = check.workspaceIdentity
       val roots = plan.hcursor.get[Vector[Json]]("workspaces").getOrElse(Vector.empty)
         .filter(_.hcursor.get[String]("identity").contains(workspace))
       val programs = plan.hcursor.get[Vector[Json]]("sbtPrograms").getOrElse(Vector.empty).filter(program =>

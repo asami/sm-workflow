@@ -31,7 +31,8 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Minimal real producer -> private repository -> immutable selection -> consumer
   * compilation. Fixture setup creates inputs; SBT effects use CNCF's native UoW.
   * @since   Nov. 12, 2026
-  * @version Nov. 30, 2026
+  *  version Nov. 30, 2026
+  * @version Dec.  3, 2026
   * @author ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -81,6 +82,77 @@ final class Phase7ManagedDevelopmentSpec extends AnyWordSpec with GivenWhenThen 
   }
 
   "Minimal managed development" should {
+    "settle a validation Wait only after every selected check has an exit receipt" in {
+      val checks = Vector(
+        V.GoalPhaseNativeValidationCheck("compile", "compile", None, None),
+        V.GoalPhaseNativeValidationCheck("test-admission", "test", None, None))
+      val compile = V.GoalPhaseNativeCheckReceipt("compile", "exited", Some(0), "", "", None, None)
+      val admission = compile.copy(identity = "test-admission")
+      val validation = V.GoalPhaseNativeValidationView("8", "P72-02", V.GoalPhaseNativeSnapshot("a" * 40, "b" * 40),
+        checks, Vector(compile, admission), Some("passed"), Vector.empty, Vector.empty,
+        None, None, None, Vector.empty, None)
+      val waiting = NativeWorkflowOperationOutput.goalWait("phase", "Validation evidence retained", "phase.Validation")
+      def settled(value: V.GoalPhaseNativeValidationView) =
+        ManagedDevelopmentRuntime.settledValidationWait(waiting.copy(validation = Some(value)))
+
+      settled(validation) shouldBe true
+      settled(validation.copy(checks = Vector(compile), outcome = None)) shouldBe false
+      settled(validation.copy(checks = Vector(compile, admission.copy(termination = "unknown", exitCode = None)))) shouldBe false
+      ManagedDevelopmentRuntime.settledValidationWait(waiting.copy(condition = Some("phase.Closing"),
+        validation = Some(validation))) shouldBe false
+    }
+
+    "arbitrate identified worktree use and retirement through one retained fence" in {
+      val memory = new Memory
+      val binding = "source:selection:creation-token"
+      beginWorktreeRetirementC(binding, memory).isSuccess shouldBe false
+      take(registerWorktreeOwnerC(binding, "phase-owner", memory)).claims.keySet shouldBe Set("phase-owner")
+      take(claimWorktreeC(binding, "borrower", memory)).claims.keySet shouldBe Set("phase-owner", "borrower")
+      beginWorktreeRetirementC(binding, memory).isSuccess shouldBe false
+      releaseWorktreeC(binding, "phase-owner", "", memory).isSuccess shouldBe false
+      take(releaseWorktreeC(binding, "phase-owner", "phase-terminal:42", memory))
+      beginWorktreeRetirementC(binding, memory).isSuccess shouldBe false
+      val released = take(releaseWorktreeC(binding, "borrower", "request-terminal:7", memory))
+      released.released shouldBe Map("phase-owner" -> "phase-terminal:42", "borrower" -> "request-terminal:7")
+      take(beginWorktreeRetirementC(binding, memory)).state shouldBe "retiring"
+      claimWorktreeC(binding, "late-user", memory).isSuccess shouldBe false
+      beginWorktreeRetirementC(binding, memory).isSuccess shouldBe false
+      val unknown = take(finishWorktreeRetirementC(binding, "uncertain", "missing native receipt", memory))
+      unknown.retirementEvidence shouldBe Some("missing native receipt")
+      beginWorktreeRetirementC(binding, memory).isSuccess shouldBe false
+      finishWorktreeRetirementC(binding, "retired", "late response", memory).isSuccess shouldBe false
+      take(worktreeFenceC("another-creation-token", memory)).state shouldBe "unregistered"
+    }
+    "keep an in-flight invocation protected after its Phase reaches terminal" in {
+      val memory = new Memory
+      val binding = "source:selection:another-creation-token"
+      take(registerWorktreeOwnerC(binding, "owner", memory))
+      take(claimWorktreeC(binding, "phase:42", memory))
+      take(claimWorktreeC(binding, "invocation:phase:42:first", memory))
+      take(claimWorktreeC(binding, "invocation:phase:42:second", memory))
+      take(releaseWorktreeC(binding, "phase:42", "phase:42@9:terminal", memory))
+      take(releaseWorktreeC(binding, "owner", "owner@4:terminal", memory))
+      take(releaseWorktreeC(binding, "invocation:phase:42:first", "returned:first", memory))
+      beginWorktreeRetirementC(binding, memory).isSuccess shouldBe false
+      take(releaseWorktreeC(binding, "invocation:phase:42:second", "returned:second", memory))
+      take(beginWorktreeRetirementC(binding, memory)).state shouldBe "retiring"
+      claimWorktreeC(binding, "invocation:phase:42:late", memory).isSuccess shouldBe false
+    }
+    "fence both native Start claimants against retirement until terminal evidence" in {
+      val memory = new Memory
+      val binding = "source:selection:start-creation-token"
+      take(registerWorktreeOwnerC(binding, "owner", memory))
+      take(claimWorktreeC(binding, "phase:42", memory))
+      take(claimWorktreeC(binding, "repository-sync:7", memory))
+      take(releaseWorktreeC(binding, "owner", "owner-terminal", memory))
+      beginWorktreeRetirementC(binding, memory).isSuccess shouldBe false
+      take(releaseWorktreeC(binding, "phase:42", "phase-terminal", memory))
+      beginWorktreeRetirementC(binding, memory).isSuccess shouldBe false
+      take(releaseWorktreeC(binding, "repository-sync:7", "sync-terminal", memory))
+      take(beginWorktreeRetirementC(binding, memory)).state shouldBe "retiring"
+      claimWorktreeC(binding, "phase:late", memory).isSuccess shouldBe false
+      claimWorktreeC(binding, "repository-sync:late", memory).isSuccess shouldBe false
+    }
     "resolve only the admitted dependency source and preserve its native Session root" in {
       Given("an edge selecting B's managed checkout and a separate canonical checkout")
       def repository(workspace: String, identity: String, destination: String = "main") = Json.obj(
@@ -164,13 +236,33 @@ final class Phase7ManagedDevelopmentSpec extends AnyWordSpec with GivenWhenThen 
       val member = RepositorySyncDirectoryList.Member(edge.provider.repository, "managed-b", "/fixture/b", "main",
         "origin", "main", "configured", "session")
       val checks = take(StandardWorkflowRuntime.standardChecksC(Vector("compile", "test-only")))
-      def plan(root: String) = Json.obj("workspaces" -> checks.map(c => Json.obj(
-        "identity" -> ("sm-workflow-repository-validation-" + c.ordinal).asJson, "root" -> root.asJson)).asJson,
-        "sbtPrograms" -> checks.map(c => Json.obj("target" -> ("sm-workflow-repository-validation-" + c.ordinal).asJson,
+      def plan(root: String) = Json.obj("workspaces" -> Vector(Json.obj(
+        "identity" -> member.workspace.asJson, "root" -> root.asJson)).asJson,
+        "sbtPrograms" -> checks.map(c => Json.obj("target" -> member.workspace.asJson,
           "operation" -> c.kind.wire.asJson)).asJson)
       ManagedDevelopmentBoundedWork.validationBindingsC(plan("/fixture/canonical"), member, checks).isSuccess shouldBe false
       ManagedDevelopmentBoundedWork.validationBindingsC(plan("/fixture/b"), member, checks).isSuccess shouldBe true
       ManagedDevelopmentBoundedWork.validationBindingsC(plan("/fixture/b").mapObject(_.add("sbtPrograms", Json.arr())), member, checks).isSuccess shouldBe false
+      val bound = take(StandardWorkflowRuntime.boundedChecksC(Vector("compile", "test-only"), false,
+        plan("/fixture/b"), member.root, managedWorkspace = Some(member.workspace)))
+      bound.map(_.workspaceIdentity) shouldBe Vector(member.workspace, member.workspace)
+      bound.map(_.ordinal) shouldBe Vector(1, 2)
+      val suite = "example.ManagedSpec"
+      val focused = bound(1).copy(identity = "test-only." + suite)
+      val focusedPlan = plan(member.root).mapObject(_.add("sbtPrograms", Vector(
+        Json.obj("target" -> member.workspace.asJson, "operation" -> "test-only".asJson,
+          "testClasses" -> Vector(suite).asJson)).asJson))
+      DelegateTask.focusedTestProgramC(focusedPlan, member.root, focused).isSuccess shouldBe true
+      DelegateTask.focusedTestProgramC(focusedPlan, "/fixture/other", focused).isSuccess shouldBe false
+      bound.head.asJson.as[GoalPhaseNativeValidation.Check].toOption shouldBe Some(bound.head)
+      bound.head.asJson.mapObject(_.add("managedWorkspace", Json.Null))
+        .as[GoalPhaseNativeValidation.Check].isLeft shouldBe true
+      val ordinary = checks.head.asJson
+      ordinary.hcursor.downField("managedWorkspace").focus shouldBe None
+      ordinary.as[GoalPhaseNativeValidation.Check].toOption.map(_.workspaceIdentity) shouldBe
+        Some("sm-workflow-repository-validation-1")
+      ManagedDevelopmentBoundedWork.validationBindingsC(plan("/fixture/b"), member,
+        bound.updated(0, bound.head.copy(managedWorkspace = Some("other")))).isSuccess shouldBe false
     }
 
     "reject stable modified and untracked post-commit publication sources" in {
@@ -1748,7 +1840,17 @@ allowedKinds = ["text"]
             .add("commitMessage", Json.Null).add("commitIdentity", Json.Null)
             .add("selectedPaths", Vector(_worktree_addition).asJson))
         }
-      val sbt = array(compile, "sbtPrograms") ++ array(focused, "sbtPrograms") ++ artifacts
+      // Register the selected provider workspace when its validation root is B;
+      // retain the numbered checks and the distinct CanonicalAliases binding.
+      val providerChecks = if (validationRoot == root.resolve("b")) {
+        (array(compile, "sbtPrograms") ++ array(focused, "sbtPrograms")).map { program =>
+          val operation = program.hcursor.get[String]("operation").toOption.get
+          val identity = "managed-b-validation-" + operation
+          program.mapObject(_.add("target", "managed-b".asJson)
+            .add("identity", identity.asJson).add("capability", identity.asJson))
+        }
+      } else Vector.empty
+      val sbt = array(compile, "sbtPrograms") ++ array(focused, "sbtPrograms") ++ artifacts ++ providerChecks
       def repository(workspace: String, identity: String, endpoint: Path) = Json.obj("target" -> workspace.asJson,
         "capability" -> (workspace + "-git").asJson, "identity" -> identity.asJson,
         "gitExecutable" -> "/usr/bin/git".asJson, "localBranch" -> "main".asJson, "remote" -> "origin".asJson,
@@ -3630,6 +3732,7 @@ allowedKinds = ["text"]
       directories.foreach(path => Files.createDirectories(Path.of(path)))
       val parameters = Map(RepositorySyncDirectoryList.declaration.name -> directories.asJson.noSpaces,
         ManagedDevelopmentRuntime.declaration.name -> managed.asJson.noSpaces,
+        "textus.subsystem.storage.plan" -> managedStoragePlan.noSpaces,
         // This fixture's text file has no build consumer. Declare that host
         // fact explicitly: a docs/ path alone does not establish applicability.
         RepositorySyncDocumentInputs.declaration.name -> Json.obj(
@@ -4031,6 +4134,7 @@ allowedKinds = ["text"]
       Files.writeString(canonical.resolve("unrelated.txt"), "Unrelated canonical source is not a Git input.\n")
       val before = tree(canonical)
       val parameters = Map("sm-workflow.managed-development" -> policy.copy(repositorySyncEdge = Some(edge.identity)).asJson.noSpaces,
+        "textus.subsystem.storage.plan" -> managedStoragePlan.noSpaces,
         ManagedDevelopmentRepositorySync.mainIntegration.name -> "direct")
       var session = ""
       def json(response: org.goldenport.protocol.operation.OperationResponse): Json = response match {
@@ -4066,6 +4170,10 @@ allowedKinds = ["text"]
       }
     }
   }
+
+  private def managedStoragePlan: Json = ThreeWorkflowNormalHostFixture.storagePlan.mapObject(fields => fields.add("records",
+    (fields("records").get.asArray.get :+ Json.obj("componentId" -> SmWorkflowComponent.componentId.name.asJson,
+      "storeName" -> policy.storeName.asJson, "collection" -> policy.collection.asJson)).asJson))
 
   private def tree(path: Path): Map[String, Vector[Byte]] = if (!Files.exists(path)) Map.empty else {
     import scala.jdk.CollectionConverters.*

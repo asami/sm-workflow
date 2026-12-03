@@ -417,6 +417,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     issuedStepReviews: Set[(String, Long)] = Set.empty,
     metricProfiles: Vector[GoalPhaseOperatingProfiles.Capture] = Vector.empty,
     metricRequests: Vector[GoalPhaseWorkComparison.NativeWork] = Vector.empty,
+    dependencyWorks: Vector[ManagedDevelopmentRuntime.CompletedDependencyWork] = Vector.empty,
     providerFailures: Vector[GoalPhaseProviderTakeover.Failure] = Vector.empty,
     releaseDependency: Option[R.Progress] = None,
     prerequisiteRecovery: Option[GoalPhasePrerequisitePublicationRecovery.Progress] = None,
@@ -1052,9 +1053,22 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = for {
       retained <- F.retainedSessionC(identity, d, definition, core)
       _ <- WorkflowForceClosure.requireOpenC(retained.current)
+      _ <- if (retained.current.lifecycle == Lifecycle.Completed) Consequence.unit
+        else ManagedDevelopmentRuntime.claimRegisteredWorktreeC(core, d.managedDevelopment,
+          retained.started.receipt.payload.value.root, "phase:" + identity)
       permitted <- if (retained.current.lifecycle == Lifecycle.Completed) Consequence.success(true)
         else AssignedDevelopmentChatQueue.permitPhaseC(ProviderPhaseDelivery.Storage(d.configuration, d.instances, d.continuations), retained, core)
-      result <- if (!permitted) F.waitC(retained.current, "Assigned development chat waiting",
+      result <- if (!permitted || retained.current.lifecycle == Lifecycle.Completed)
+        _advance_dispatch_c(identity, retained, core, releasedReview, permitted)
+      else ManagedDevelopmentRuntime.useRegisteredWorktreeC(core, d.managedDevelopment,
+        retained.started.receipt.payload.value.root, "phase:" + identity) { bound =>
+        _advance_dispatch_c(identity, retained, bound, releasedReview, permitted)
+      }(_worktree_invocation_settled)
+    } yield result.copy(invocationMetrics = result.invocationMetrics.orElse(Some(Metrics.unknownInvocation(identity, "advance"))))
+
+    private def _advance_dispatch_c(identity: String, retained: F.Session, core: ActionCall.Core,
+      releasedReview: Option[String], permitted: Boolean): Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] =
+      if (!permitted) F.waitC(retained.current, "Assigned development chat waiting",
         "Another admitted request owns the active FIFO place; original Phase, work, history and repair counts are retained")
       else releasedReview match {
         case None => _advance_permitted_c(identity, retained, core)
@@ -1068,7 +1082,11 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           result <- _suspended_review_advance_c(plan, Some(resource), core)
         } yield result
       }
-    } yield result.copy(invocationMetrics = result.invocationMetrics.orElse(Some(Metrics.unknownInvocation(identity, "advance"))))
+
+    private def _worktree_invocation_settled(result: org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult): Boolean =
+      Set("Request", "Human").contains(result.kind) || ManagedDevelopmentRuntime.settledValidationWait(result) ||
+        (result.kind == "Terminal" && result.completion.exists(c => c.synchronization.state == "succeeded" ||
+          (c.synchronization.state == "deferred" && c.synchronization.childSessionId.isEmpty)))
 
     private def _advance_permitted_c(identity: String, retained: F.Session, core: ActionCall.Core):
       Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = for {
@@ -3291,6 +3309,10 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                       F.invalid("issued Step review has no Step identity") else Consequence.unit
                     result <- _next_cursor_c(cursor.copy(from = next, controller = state,
                       documents = prepared.input.documents,
+                      dependencyWorks = cursor.dependencyWorks ++ prepared.input.stepIdentity.toVector.map(step =>
+                        ManagedDevelopmentRuntime.CompletedDependencyWork(step, prepared.input.kind,
+                          value.completion.result.result.value.outcome,
+                          ContextReference(value.completion.result.continuationId.value, value.completion.result.expectedRevision.value.toString))),
                       operations = _semantic_operations(cursor.operations, prepared, next, value.completion.result.result.value.outcome),
                       metricProfiles = ((cursor.metricProfiles ++ prepared.input.operatingProfile): Vector[GoalPhaseOperatingProfiles.Capture]).distinct,
                       metricRequests = cursor.metricRequests :+ GoalPhaseWorkComparison.NativeWork(
@@ -4256,7 +4278,18 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       cursor.initialPhaseRepair.filter(_ => !cursor.priorReviews.exists(_.kind == "ReviewPhase"))
 
     private def _advance_session_c(source: F.Session, core: ActionCall.Core):
+      Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] =
+      if (source.current.lifecycle == Lifecycle.Completed) _advance_session_guarded_c(source, core)
+      else ManagedDevelopmentRuntime.useRegisteredWorktreeC(core, d.managedDevelopment,
+        source.started.receipt.payload.value.root, "phase:" + source.current.identity.value) { bound =>
+        _advance_session_guarded_c(source, bound)
+      }(_worktree_invocation_settled)
+
+    private def _advance_session_guarded_c(source: F.Session, core: ActionCall.Core):
       Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = for {
+        _ <- if (source.current.lifecycle == Lifecycle.Completed) Consequence.unit
+          else ManagedDevelopmentRuntime.claimRegisteredWorktreeC(core, d.managedDevelopment,
+            source.started.receipt.payload.value.root, "phase:" + source.current.identity.value)
         initial <- _initial_cursor_c(source)
         located <- _walk_c(source, initial, None, None, None, core)
         wire <- located match {
@@ -4282,7 +4315,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           case LocatedRecording(recording, _) => _recording_port.issuedC(recording, core)
             .flatMap(NativeWorkflowOperationOutput.goalRecordingRequestC(_, recording.findings))
           case Paused(cursor, _, true) => GoalPhaseNativeRepositoryClosure.advanceC(source, d, core,
-            cursor.repositoryFrontier.getOrElse(cursor.from), cursor.controller, acknowledgement, cursor.documentpolicy, N.managementPaths(cursor.findings), cursor.metricProfiles, cursor.metricRequests, cursor.recordingCandidate.flatMap(_.payload.metrics))
+            cursor.repositoryFrontier.getOrElse(cursor.from), cursor.controller, acknowledgement, cursor.documentpolicy, N.managementPaths(cursor.findings), cursor.metricProfiles, cursor.metricRequests, cursor.recordingCandidate.flatMap(_.payload.metrics), cursor.dependencyWorks)
             .map(NativeWorkflowOperationOutput.withFindingRecording(_, cursor.findings))
           case Paused(cursor, reason, false) if cursor.recordingCandidate.exists(saved =>
               C.resumable(saved, CompletionRecords.selected(d.completionRecords, "phase", cursor.controller.plan.phase))) =>
@@ -4328,6 +4361,27 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     }
 
     private def _frontier_c(source: F.Session, cursor: Cursor, core: ActionCall.Core):
+      Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = {
+      val selected = cursor.decisioncontext.flatMap(_.deliveryRoute)
+        .orElse(source.started.receipt.payload.value.managedDependencyRoute).filter(_.temporary.nonEmpty)
+      selected.filter(_ => Set(O.Stage.Implementation, O.Stage.Repair)(cursor.controller.stage)) match {
+        case None => _prepared_frontier_c(source, cursor, core)
+        case Some(route) => for {
+          policy <- d.managedDevelopment.map(Consequence.success).getOrElse(F.invalid("temporary dependency owner is absent"))
+          previouslyready <- ManagedDevelopmentRuntime.temporaryReadyC(core, policy, source.current.identity.value, route.edge.identity)
+          prepared <- DependencyDevelopmentDelivery.prepareRouteC(route, policy, source.current.identity.value,
+            cursor.controller.plan.phase, core)
+          // Commit preparation before issuing any later work that could fail.
+          result <- if (prepared.temporaryOwner.nonEmpty && previouslyready) _prepared_frontier_c(source, cursor, core)
+            else if (prepared.temporaryOwner.nonEmpty) F.waitC(cursor.from, "Temporary dependency prepared",
+              "The exact owned worktree and retire-after-sync intent are retained. Continue ordinary Advance; no semantic work has been issued yet.")
+            else ManagedDevelopmentRuntime.temporaryWaitReasonC(core, policy, source.current.identity.value, route.edge.identity)
+              .flatMap(reason => F.waitC(cursor.from, "Temporary dependency preparation is unresolved", reason))
+        } yield result
+      }
+    }
+
+    private def _prepared_frontier_c(source: F.Session, cursor: Cursor, core: ActionCall.Core):
       Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = {
       if (cursor.controller.awaitingHeldPhaseDeferral)
         return _wait_cursor_c(cursor, O.repairWindowHeldMessage)
@@ -4526,6 +4580,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         _general_repair_c(source, cursor, core, reason => _semantic_frontier_c(source, cursor, core, reason))
       case O.Stage.Repair if cursor.strategicAttempt.nonEmpty =>
         _semantic_frontier_c(source, cursor, core)
+      case O.Stage.Repair if cursor.stepTestReportRepair.nonEmpty =>
+        _general_repair_c(source, cursor, core, reason => _semantic_frontier_c(source, cursor, core, reason))
       case O.Stage.Repair =>
         def _local_tools_(fallback: => Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult]) =
           ScalaMetalsProcess.repairC(source, cursor.from, cursor.controller, cursor.candidate, cursor.validation,
@@ -4741,11 +4797,11 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           .flatMap(_after_native_c(source, cursor, _, core))
       case O.Stage.PhaseClosing if GoalPhasePostCompletionSync.usesLocalPolicy(source, cursor.completionDirection) =>
         GoalPhasePostCompletionSync.advanceC(source, d, core, cursor.from, cursor.controller,
-          cursor.completionDirection, cursor.legacyClosure, cursor.findings, acknowledgement, cursor.metricProfiles, cursor.metricRequests, cursor.recordingCandidate.flatMap(_.payload.metrics))
+          cursor.completionDirection, cursor.legacyClosure, cursor.findings, acknowledgement, cursor.metricProfiles, cursor.metricRequests, cursor.recordingCandidate.flatMap(_.payload.metrics), cursor.dependencyWorks)
           .map(NativeWorkflowOperationOutput.withFindingRecording(_, cursor.findings))
       case O.Stage.PhaseClosing => if (d.repositoryClosure.nonEmpty)
         GoalPhaseNativeRepositoryClosure.advanceC(source, d, core, cursor.repositoryFrontier.getOrElse(cursor.from), cursor.controller, acknowledgement,
-          cursor.documentpolicy, N.managementPaths(cursor.findings), cursor.metricProfiles, cursor.metricRequests, cursor.recordingCandidate.flatMap(_.payload.metrics))
+          cursor.documentpolicy, N.managementPaths(cursor.findings), cursor.metricProfiles, cursor.metricRequests, cursor.recordingCandidate.flatMap(_.payload.metrics), cursor.dependencyWorks)
           .map(NativeWorkflowOperationOutput.withFindingRecording(_, cursor.findings))
         else _wait_cursor_c(cursor, "Whole-Phase checks and review are retained; repository closure remains unavailable.")
       case O.Stage.Decision if cursor.controller.decisionSource.contains(O.Stage.InspectCandidate) &&
@@ -7137,14 +7193,23 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                       selected.requestedModel,
                       phaseRoutingCapability = Option.when(usingPhaseRunner)(WorkflowAiDispatch.phaseRoutingCapability),
                       workKind = Option.when(usingPhaseRunner)(WorkflowAiThinkingPolicy.WorkKind.CompilerRepair))
+                  intentreference = _compiler_reference(cursor.from, "intent").identity
+                  _ = GoalPhaseRepairExecutionLog.record(core, d, session, step.identity, value.candidate, reference,
+                    attempt, "openai", "selected", "bounded-compiler-task", Some(intentreference))
+                  _ = GoalPhaseRepairExecutionLog.record(core, d, session, step.identity, value.candidate, reference,
+                    attempt, "openai", "dispatch", "generic-runner-invoked", Some(intentreference))
                   output = WorkflowAiDispatch.dispatchRetainedC(provider, generic, () => Consequence.success(selected.prompt), core)
                   recorded = output match {
                     case Consequence.Success(generic) =>
-                      val observation = Json.obj(generic.metadata.toVector.map { case (key, value) =>
-                        key -> Json.fromString(value) }*)
-                      val evidence = Json.obj("model" -> generic.model.fold(Json.Null)(id => Json.fromString(id.wire)),
+                      val response = org.goldenport.cncf.spi.ai.runner.AiRecordResponse(generic.record,
+                        generic.model.map(_.wire), generic.metadata)
+                      val observation = GoalPhaseApiReview.boundedRecordEvidence(response).getOrElse(Json.obj())
+                      val route = Json.obj(Vector("ai.task.api_result", "ai.task.route_attempts").flatMap(key =>
+                        generic.metadata.get(key).map(value => key -> Json.fromString(value)))*)
+                      val evidence = observation.deepMerge(Json.obj(
+                        "model" -> generic.model.fold(Json.Null)(id => Json.fromString(id.wire)),
                         "provider" -> generic.metadata.get("ai.execution.provider").fold(Json.Null)(Json.fromString),
-                        "observation" -> observation)
+                        "observation" -> observation.deepMerge(route)))
                       generic.disposition match {
                         case WorkflowAiDispatch.Disposition.ApiCompleted => DeterministicRepair.compilerReplyC(value, generic.record) match {
                           case Consequence.Success(proposal) => initial.copy(outcome = Some("completed"),
@@ -7157,8 +7222,19 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                         case WorkflowAiDispatch.Disposition.ApiFailed => initial.copy(outcome = Some("failed"), evidence = Some(evidence))
                         case _ => initial.copy(outcome = Some("unknown"), evidence = Some(evidence))
                       }
-                    case Consequence.Failure(conclusion) => initial.copy(outcome = Some("unknown"),
-                      evidence = Some(WorkflowAiDispatch.conclusionEvidence(conclusion)))
+                    case Consequence.Failure(conclusion) =>
+                      val evidence = WorkflowAiDispatch.conclusionEvidence(conclusion)
+                      val codes = evidence.hcursor.get[Vector[Json]]("conclusionCauses").toOption.toVector.flatten
+                        .flatMap(_.hcursor.get[String]("code").toOption)
+                      val budgets = conclusion.causes.iterator.flatMap(GoalPhaseApiReview.blockedReason).toVector.distinct
+                      val providerEvidence = conclusion.causes.exists(_.observation.properties.keys.exists(key =>
+                        key.startsWith("ai.provider.") || key.startsWith("openai.") || key.startsWith("gemma.") ||
+                          key == "ai.execution.provider" || key == "ai.task.api_result" || key == "ai.task.route_attempts"))
+                      val reason = budgets.headOption.filter(_ => budgets.size == 1 && !providerEvidence &&
+                        codes.nonEmpty && codes.forall(code => code == budgets.head || code == "ai.dispatch.adapter"))
+                      val retainedEvidence = reason.fold(evidence)(value => evidence.mapObject(_.add("reason", Json.fromString(value))))
+                      initial.copy(outcome = Some(if (reason.nonEmpty) "blocked" else "unknown"),
+                        evidence = Some(retainedEvidence))
                   }
                   next <- BoundedCompilerSupport._compiler_save_c(adapter, d, core, cursor.from, intended, recorded, "result")
                   _ = recorded.outcome.foreach(outcome =>

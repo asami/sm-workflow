@@ -22,7 +22,8 @@ import WorkflowManagedProcessExecution as E
   * accepts a caller's success claim or runs an unrecorded retained intent again.
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 29, 2026
+  *  version Nov. 29, 2026
+  * @version Dec.  3, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object RepositorySyncNativeMergeValidation {
@@ -35,9 +36,9 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
   final case class Check(identity: String, ordinal: Int, kind: WorkflowSbtValidation.Kind = WorkflowSbtValidation.Kind.Test,
     workspace: Option[String] = None, setupRequired: Option[String] = None,
     metadata: Option[GoalPhaseNativeMetadata.Profile] = None, invocation: Option[Invocation] = None, ordinaryDiscovery: Boolean = false,
-    testScope: Option[String] = None) {
+    testScope: Option[String] = None, lintPaths: Option[Vector[String]] = None) {
     def effectiveTestScope: SbtTestScope = if (testScope.contains("admission")) SbtTestScope.Admission else SbtTestScope.Full
-    def scopeValid: Boolean = metadata != null && invocation != null && testScope != null && testScope.forall(scope => kind == WorkflowSbtValidation.Kind.Test &&
+    def scopeValid: Boolean = metadata != null && invocation != null && lintPaths != null && lintPaths.forall(paths => kind == WorkflowSbtValidation.Kind.FixCheck && paths.nonEmpty && paths.distinct == paths && paths.forall(org.simplemodeling.scalalint.ScalaLintDelta.pathValid)) && testScope != null && testScope.forall(scope => kind == WorkflowSbtValidation.Kind.Test &&
       scope == "admission" && !ordinaryDiscovery && metadata.isEmpty && invocation.isEmpty)
     def workspaceIdentity: String = workspace.getOrElse("sm-workflow-repository-validation-" + ordinal)
   }
@@ -50,7 +51,8 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
       val metadata = value.metadata.fold(setup)(profile => setup.mapObject(_.add("metadata", profile.asJson)))
       val invocation = value.invocation.fold(metadata)(invocation => metadata.mapObject(_.add("invocation", invocation.asJson)))
       val ordinary = if (value.ordinaryDiscovery) invocation.mapObject(_.add("ordinaryDiscovery", Json.True)) else invocation
-      value.testScope.fold(ordinary)(scope => ordinary.mapObject(_.add("testScope", scope.asJson)))
+      val scoped = value.testScope.fold(ordinary)(scope => ordinary.mapObject(_.add("testScope", scope.asJson)))
+      value.lintPaths.fold(scoped)(paths => scoped.mapObject(_.add("lintPaths", paths.asJson)))
     })
     given Decoder[Check] = Decoder.instance(cursor => for {
       identity <- cursor.get[String]("identity")
@@ -62,7 +64,8 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
       invocation <- GoalPhaseNativeMetadata.optional[Invocation](cursor, "invocation")
       ordinary <- GoalPhaseNativeMetadata.optional[Boolean](cursor, "ordinaryDiscovery")
       scope <- GoalPhaseNativeMetadata.optional[String](cursor, "testScope")
-      check = Check(identity, ordinal, kind, workspace, setup, metadata, invocation, ordinary.getOrElse(false), scope)
+      lint <- GoalPhaseNativeMetadata.optional[Vector[String]](cursor, "lintPaths")
+      check = Check(identity, ordinal, kind, workspace, setup, metadata, invocation, ordinary.getOrElse(false), scope, lint)
       _ <- Either.cond(check.scopeValid, (), DecodingFailure("Invalid repository Test scope", cursor.history))
       _ <- Either.cond(workspace.forall(value => org.goldenport.cncf.workspace.WorkspaceId.parseC(value).isSuccess), (),
         DecodingFailure("Invalid validation workspace", cursor.history))
@@ -112,7 +115,8 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
     processObservation: Option[ProcessExecutionResult] = None,
     group: Option[RepositorySyncProgramImpact.Group] = None,
     externalCapture: Option[WorkflowSbtCapture.ExternalReference] = None,
-    carLint: Option[GoalPhaseCarLint.Observation] = None)
+    carLint: Option[GoalPhaseCarLint.Observation] = None,
+    lintAttestation: Option[ScalaLintRepair.Attestation] = None)
   object Receipt {
     private val _car_lint_schema = "sm-workflow.native-car-lint-receipt.v1"
 
@@ -139,7 +143,8 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
         "identity" -> value.identity.asJson, "group" -> value.group.get.asJson)
       else if (value.processObservation.nonEmpty) Json.obj("schemaVersion" -> WorkflowSbtCapture.schema.asJson,
         "identity" -> value.identity.asJson, "sbt" -> value.sbt.get.asJson,
-        "process" -> WorkflowSbtCapture.encode(value.processObservation.get))
+        "process" -> WorkflowSbtCapture.encode(value.processObservation.get)).mapObject(fields =>
+          value.lintAttestation.fold(fields)(attestation => fields.add("lintAttestation", attestation.asJson)))
       else {
       val fields = Json.obj("identity" -> value.identity.asJson, "termination" -> value.termination.asJson,
         "exitCode" -> value.exitCode.asJson, "stdout" -> value.stdout.asJson, "stderr" -> value.stderr.asJson)
@@ -174,16 +179,19 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
     } yield Receipt(identity, "external-unhydrated", None, "", "", Some(facts), None, None, Some(reference))
     else if (cursor.downField("schemaVersion").focus.nonEmpty) for {
       schema <- cursor.get[String]("schemaVersion")
-      _ <- Either.cond(schema == WorkflowSbtCapture.schema && cursor.keys.exists(_.toSet ==
-        Set("schemaVersion", "identity", "sbt", "process")), (), DecodingFailure("Unknown or malformed raw SBT receipt", cursor.history))
+      _ <- Either.cond(schema == WorkflowSbtCapture.schema && cursor.keys.exists(keys =>
+        Set(Set("schemaVersion", "identity", "sbt", "process"),
+          Set("schemaVersion", "identity", "sbt", "process", "lintAttestation"))(keys.toSet)), (), DecodingFailure("Unknown or malformed raw SBT receipt", cursor.history))
       identity <- cursor.get[String]("identity")
       facts <- cursor.get[WorkflowSbtValidation.Facts]("sbt")
       raw <- cursor.get[Json]("process")
       process <- WorkflowSbtCapture.decode(raw).left.map(DecodingFailure(_, cursor.history))
+      attestation <- GoalPhaseNativeMetadata.optional[ScalaLintRepair.Attestation](cursor, "lintAttestation")
+      _ <- Either.cond(attestation.forall(a => ScalaLintRepair.valid(a) && a.checkIdentity == identity && facts.kind == WorkflowSbtValidation.Kind.FixCheck), (), DecodingFailure("Invalid lint attestation", cursor.history))
       _ <- Either.cond((id(identity) || (identity.startsWith("metadata:") && GoalPhaseNativeMetadata.runtimeIdentityValid(identity))) &&
         WorkflowSbtCapture.valid(process, facts), (), DecodingFailure("Contradictory raw SBT observation", cursor.history))
     } yield Receipt(identity, WorkflowSbtCapture.termination(process), WorkflowSbtCapture.exitCode(process),
-      WorkflowSbtCapture.text(process.stdout).value, WorkflowSbtCapture.text(process.stderr).value, Some(facts), Some(process))
+      WorkflowSbtCapture.text(process.stdout).value, WorkflowSbtCapture.text(process.stderr).value, Some(facts), Some(process), lintAttestation = attestation)
     else for {
       identity <- cursor.get[String]("identity")
       termination <- cursor.get[String]("termination")
@@ -345,40 +353,59 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
         }
       first <- store.loadC(N.candidateKey(namespace, "validation-intent-0"))
       retained = first.flatMap(_.payload.validation).flatMap(_.impact)
-      legacy = first.exists(value => value.record.revision == pending.record.revision.next &&
-        value.record.history.dropRight(1) == pending.record.history &&
-        value.payload.indexTree == pending.payload.indexTree &&
-        value.payload.mergeHead == pending.payload.mergeHead && value.payload.before == pending.payload.before &&
-        value.payload.after == pending.payload.after && value.payload.validation.exists(state =>
-          retainedLegacySelection(state, policy, inputs, pending.record.revision.value.toString,
-            store.declaration.hop.exists(_.cursor.phase == "remote"))))
-      _ <- if (retained.forall(old => current.exists(now => old.depth == now.depth && old.checks == now.checks)) || legacy) Consequence.unit
-        else N.invalid("Retained merge selection crosses the current parent/index logic or typed Test scope")
-      effective = if (legacy) retained else current
-      prior <- if (eligible && effective.nonEmpty && retained.forall(_native_)) policy.impact match {
-        case Some(value) => RepositorySyncProgramImpact.reuseLocalC(store, pending, policy, value, effective.get,
-          retained.toVector.flatMap(_.reused))
-        case None => Consequence.success(None)
-      } else Consequence.success(None)
-      local = prior.filter(value => value._1.checks == effective.toVector.flatMap(_.checks) &&
-        (!policy.assessment.exists(_.requiresLint(inputs.changedPaths)) || value._1.checks.exists(_.kind == WorkflowSbtValidation.Kind.FixCheck)))
-      _ <- if (retained.exists(_native_) && !local.exists(value => retained.exists(old =>
-          old.checks == value._1.checks && old.reused == value._1.reused)))
-        N.invalid("Retained local-hop reuse no longer matches its actual checked references and selected plan") else Consequence.unit
-      result <- if (local.nonEmpty) Consequence.success((Some(retained.getOrElse(local.get._1)), local.get._2))
-        else (effective, policy.impact) match {
-          case (Some(selection), Some(value)) if retained.exists(_.reused.nonEmpty) =>
-            RepositorySyncProgramImpact.reuseForTreeC(store, pending.payload.indexTree.get,
-              value, selection.copy(reused = Vector.empty), retained.toVector.flatMap(_.reused)).flatMap { (selected, receipts) =>
-                if (retained.exists(_.reused == selected.reused)) Consequence.success((Some(selected), receipts))
-                else N.invalid("Retained prior reuse no longer matches its actual evidence references")
+      comments <- (policy.impact, current) match {
+        case (Some(program), Some(selection)) if eligible &&
+            (first.isEmpty || retained.exists(_.commentParent.nonEmpty)) =>
+          RepositorySyncProgramImpact.reuseCommentParentC(store, pending, policy, program, selection)
+        case _ => Consequence.success(Option.empty[(RepositorySyncProgramImpact.Selection, Map[String, Receipt])])
+      }
+      result <- comments match {
+        case Some((selection, receipts)) if first.isEmpty || retained.exists(old =>
+            old.commentParent == selection.commentParent && old.checks == selection.checks && old.reused == selection.reused) =>
+          Consequence.success((Some(retained.getOrElse(selection)), receipts))
+        case _ if retained.exists(_.commentParent.nonEmpty) =>
+          N.invalid("Retained comment-only validation no longer matches the verified parent and its checks")
+        case Some(_) => N.invalid("Only a fresh or previously proved comment-only merge can reuse the parent checks")
+        case None =>
+          val legacy = first.exists(value => value.record.revision == pending.record.revision.next &&
+              value.record.history.dropRight(1) == pending.record.history &&
+              value.payload.indexTree == pending.payload.indexTree &&
+              value.payload.mergeHead == pending.payload.mergeHead && value.payload.before == pending.payload.before &&
+              value.payload.after == pending.payload.after && value.payload.validation.exists(state =>
+                retainedLegacySelection(state, policy, inputs, pending.record.revision.value.toString,
+                  store.declaration.hop.exists(_.cursor.phase == "remote"))))
+          for {
+            _ <- if (retained.forall(old => current.exists(now => old.depth == now.depth && (old.checks == now.checks || (old.lintScope.isEmpty &&
+                old.checks.filterNot(c => now.lintScope.contains(Vector.empty) && c.kind == WorkflowSbtValidation.Kind.FixCheck).map(_.copy(lintPaths = None)) == now.checks.map(_.copy(lintPaths = None)))))) || legacy) Consequence.unit
+              else N.invalid("Retained merge selection crosses the current parent/index logic or typed Test scope")
+            effective = if (legacy || retained.exists(_.lintScope.isEmpty)) retained else current
+            prior <- if (eligible && effective.nonEmpty && retained.forall(_native_)) policy.impact match {
+              case Some(value) => RepositorySyncProgramImpact.reuseLocalC(store, pending, policy, value, effective.get,
+                retained.toVector.flatMap(_.reused))
+              case None => Consequence.success(None)
+            } else Consequence.success(None)
+            local = prior.filter(value => value._1.checks == effective.toVector.flatMap(_.checks) &&
+              (!policy.assessment.exists(_.requiresLint(inputs.changedPaths)) || value._1.checks.exists(_.kind == WorkflowSbtValidation.Kind.FixCheck)))
+            _ <- if (retained.exists(_native_) && !local.exists(value => retained.exists(old =>
+                old.checks == value._1.checks && old.reused == value._1.reused)))
+              N.invalid("Retained local-hop reuse no longer matches its actual checked references and selected plan") else Consequence.unit
+            result <- if (local.nonEmpty) Consequence.success((Some(retained.getOrElse(local.get._1)), local.get._2))
+              else (effective, policy.impact) match {
+                case (Some(selection), Some(value)) if retained.exists(_.reused.nonEmpty) =>
+                  RepositorySyncProgramImpact.reuseForTreeC(store, pending.payload.indexTree.get,
+                    value, selection.copy(reused = Vector.empty), retained.toVector.flatMap(_.reused)).flatMap { (selected, receipts) =>
+                      if (retained.exists(_.reused == selected.reused)) Consequence.success((Some(selected), receipts))
+                      else N.invalid("Retained prior reuse no longer matches its actual evidence references")
+                    }
+                case (Some(selection), Some(value)) if selection.checks.nonEmpty && retained.isEmpty && !supplement && policy.dependencyInputs.isEmpty &&
+                    policy.setupRequired.isEmpty && !selection.checks.exists(_.setupRequired.nonEmpty) =>
+                  RepositorySyncProgramImpact.reuseForTreeC(store, pending.payload.indexTree.get, value, selection,
+                    missingEvidenceIsOptional = true)
+                    .map((selected, receipts) => (Some(selected), receipts))
+                case _ => Consequence.success((retained.orElse(current), Map.empty[String, Receipt]))
               }
-          case (Some(selection), Some(value)) if selection.checks.nonEmpty && retained.isEmpty && !supplement && policy.dependencyInputs.isEmpty &&
-              policy.setupRequired.isEmpty && !selection.checks.exists(_.setupRequired.nonEmpty) =>
-            RepositorySyncProgramImpact.reuseForTreeC(store, pending.payload.indexTree.get, value, selection)
-              .map((selected, receipts) => (Some(selected), receipts))
-          case _ => Consequence.success((retained.orElse(current), Map.empty[String, Receipt]))
-        }
+          } yield result
+      }
     } yield result
   }
 
@@ -415,7 +442,7 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
       case Some(value) => value.setupReason
       case None => setupReason(policy, inputs)
     }).orElse(_scoped_validation_setup(store.core, selection.toVector.flatMap(_.checks)))
-    if (setup.nonEmpty || !policy.assessment.exists(_.requiresLint(inputs.changedPaths)) ||
+    if (setup.nonEmpty || selection.exists(_.lintScope.contains(Vector.empty)) || !policy.assessment.exists(_.requiresLint(inputs.changedPaths)) ||
         pending.payload.requiredLint.nonEmpty || pending.payload.formalFailure.nonEmpty ||
         pending.payload.mergeCheckContinuation.nonEmpty || selection.exists(_.checks.exists(_.kind == WorkflowSbtValidation.Kind.FixCheck)))
       Consequence.success(setup)
@@ -529,7 +556,8 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
         // lint before its first SBT effect, even under a document-only claim.
         first <- store.loadC(N.candidateKey(namespace, "validation-intent-0"))
         _ <- if (merge && first.isEmpty && pending.payload.requiredLint.isEmpty && pending.payload.formalFailure.isEmpty && !mergecheck)
-          RepositorySyncRequiredLintContinuation.preflightC(store, pending, policy.assessment, inputs, checks)
+          RepositorySyncRequiredLintContinuation.preflightC(store, pending,
+            if (impact.exists(_.lintScope.contains(Vector.empty))) None else policy.assessment, inputs, checks)
           else Consequence.unit
         _ <- if (seed.isEmpty || (if (mergecheck) RepositorySyncMergeCheckContinuation.validPrefix(seed, checks)
           else if (merge && pending.payload.formalFailure.nonEmpty)
@@ -615,7 +643,7 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
                     } yield payload
                     case None if merge || RepositorySyncConsumedInputs.related(store.core) =>
                       E.repositoryValidationTargetedAttemptC(store.core, check.ordinal, check.kind, check.workspace,
-                        lintBase = Some(pending.payload.before.head), testScope = check.effectiveTestScope).flatMap { (target, attempt) =>
+                        lintBase = Some(pending.payload.before.head), testScope = check.effectiveTestScope, lintPaths = check.lintPaths).flatMap { (target, attempt) =>
                         _product_attempt_payload_c(prepared.payload, check, attempt, target, allowPreparedLint = true)
                       }
                     case None => E.repositoryValidationC(store.core, check.ordinal, check.kind,
@@ -699,7 +727,9 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
     _ <- E.attemptTargetC(actual, target, WorkflowManagedProcessExecution.validationOperation(check.kind))
     result <- actual match {
       case SbtExecutionAttempt.Observed(result) => sbtReceiptC(check.identity, check.kind, result)
-        .map(receipt => prepared.copy(validation = Some(state.copy(receipts = state.receipts :+ receipt))))
+        .map(receipt => prepared.copy(validation = Some(state.copy(receipts = state.receipts :+
+          receipt.copy(lintAttestation = if (check.kind == WorkflowSbtValidation.Kind.FixCheck)
+            target.lintInput.flatMap(ScalaLintRepair.attest(check.identity, _)) else None)))))
       case rejection: SbtExecutionAttempt.AdmissionRejected => RepositorySyncMergeCheckContinuation.preparationRefusalC(check, rejection, target)
         .map(refusal => prepared.copy(stage = "ValidationPreparationRejected", validationPreparation = Some(refusal)))
       case SbtExecutionAttempt.Uncertain(_, _, conclusion) if conclusion != null =>

@@ -7,6 +7,7 @@ import org.goldenport.cncf.workflow.ContextReference
 import org.scalatest.GivenWhenThen
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
+import org.simplemodeling.textus.smworkflow.SmWorkflowComponent
 import org.simplemodeling.textus.smworkflow.value as V
 import StandaloneFixExecution as S
 import S.given
@@ -19,7 +20,8 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Executable business specifications; fixture observations are not delivery
   * acceptance, native Human consent or an external-chat dispatch receipt.
   * @since   Nov. 12, 2026
-  * @version Nov. 18, 2026
+  *  version Nov. 18, 2026
+  * @version Dec.  2, 2026
   */
 private[admission] trait Phase7DependencyDevelopmentDeliveryBehaviors {
   self: AnyWordSpec with Matchers with GivenWhenThen =>
@@ -229,6 +231,278 @@ private[admission] trait Phase7DependencyDevelopmentDeliveryBehaviors {
       val legacy = plan.asJson
       legacy.hcursor.downField("deliverySynchronization").focus shouldBe None
     }
+  }
+
+  private val _temporary_selection = D.TemporarySelection("provider-main", "checkout-parent", "provider-p72", "work/phase-72", true)
+  private val _temporary_route = D.Route(edge, definition.scope, D.subtree, D.subtreeDestination(edge),
+    "/fixture/.codex-workflow/checkouts/provider-p72", _temporary_selection.branch, definition.ownerWorkspace,
+    "/fixture/artifacts", definition.repository, definition.staging, temporary = Some(_temporary_selection))
+  private val _temporary_tip = "a" * 40
+
+  private class TemporaryFixture extends D.TemporaryPort {
+    val remote = "origin"
+    val endpoint = "https://github.com/example/provider.git"
+    var records = Map.empty[String, Json]
+    var events = Vector.empty[String]
+    var tracking = _temporary_tip
+    var creation = D.TemporaryStatus.Succeeded
+    var observation = D.TemporaryStatus.Succeeded
+    var readyvalid = true
+    def loadC(key: String) = Consequence.success(records.get(key))
+    def createC(key: String, value: Json): Consequence[Unit] =
+      if (records.contains(key)) Consequence.stateConflict("SPECIFICATION-OWNED immutable record exists")
+      else { records = records.updated(key, value); Consequence.unit }
+    def admitC(owner: D.TemporaryOwner) = Consequence.unit
+    def remoteHeadC = { events :+= "remote-tip"; Consequence.success(_temporary_tip) }
+    def fetchC = { events :+= "fetch"; Consequence.success(D.TemporaryAttempt(D.TemporaryStatus.Succeeded, "SPECIFICATION-OWNED fetch receipt".asJson)) }
+    def trackingHeadC = { events :+= "tracking-tip"; Consequence.success(tracking) }
+    def createWorktreeC(owner: D.TemporaryOwner) = {
+      records("temporary-worktree:phase-session:dependency:create-intent") shouldBe owner.asJson
+      events :+= "create"
+      Consequence.success(D.TemporaryAttempt(creation, "SPECIFICATION-OWNED create outcome".asJson))
+    }
+    def validateReadyC(owner: D.TemporaryOwner): Consequence[Unit] =
+      if (readyvalid) Consequence.unit else Consequence.stateConflict("SPECIFICATION-OWNED replacement checkout")
+    def observeWorktreeC(owner: D.TemporaryOwner) = {
+      events :+= "observe"
+      Consequence.success(D.TemporaryAttempt(observation, "SPECIFICATION-OWNED exact linked worktree observation".asJson))
+    }
+  }
+
+  "Explicit temporary dependency worktree preparation" should {
+    "recognize only the identified creation receipt for its original selection" in {
+      val owner = D.TemporaryOwner("phase-session", "phase-72", edge.identity, edge.provider.identity,
+        edge.provider.repository, edge.provider.workspace, _temporary_route.sourceRoot, "origin", "main",
+        "https://github.com/example/provider.git", _temporary_tip, _temporary_selection)
+      val instance = Json.obj("source" -> _temporary_selection.sourceWorkspace.asJson,
+        "destination" -> _temporary_selection.destinationWorkspace.asJson,
+        "relativePath" -> _temporary_selection.relativePath.asJson, "branch" -> _temporary_selection.branch.asJson,
+        "token" -> "creation-token".asJson)
+      val execution = Json.obj("operation" -> "CreateManagedWorktree".asJson,
+        "workspace" -> _temporary_selection.sourceWorkspace.asJson, "outcome" -> "Succeeded".asJson)
+      val receipt = D.TemporaryAttempt(D.TemporaryStatus.Succeeded, Json.obj("instance" -> instance, "execution" -> execution))
+      D.identifiedCreationToken(owner, receipt) shouldBe Some("creation-token")
+      D.identifiedCreationToken(owner.copy(selection = _temporary_selection.copy(branch = "other")), receipt) shouldBe None
+      D.identifiedCreationToken(owner, receipt.copy(status = D.TemporaryStatus.Unknown)) shouldBe None
+      D.identifiedCreationToken(owner, receipt.copy(evidence = "legacy observation".asJson)) shouldBe None
+      D.identifiedCreationToken(owner, receipt.copy(evidence = Json.obj("instance" -> instance.mapObject(_.remove("token")), "execution" -> execution))) shouldBe None
+    }
+
+    "distinguish exact manual synchronization targets in the retirement locator" in {
+      def key(root: String, branch: String, remote: String, ref: String, endpoint: String) =
+        ManagedDevelopmentRuntime.retirementLocatorKey("provider", "provider-code", root, branch, remote, ref, endpoint)
+      val original = key("/fixture/worktree", "work/phase-72", "origin", "main", "https://github.com/example/provider.git")
+      key("/fixture/replacement", "work/phase-72", "origin", "main", "https://github.com/example/provider.git") should not be original
+      key("/fixture/worktree", "another", "origin", "main", "https://github.com/example/provider.git") should not be original
+      key("/fixture/worktree", "work/phase-72", "origin", "other", "https://github.com/example/provider.git") should not be original
+      key("/fixture/worktree", "work/phase-72", "origin", "main", "https://github.com/example/other.git") should not be original
+    }
+
+    "keep permanent and assigned-chat delivery unchanged and require explicit retirement intent" in {
+      Given("a historical binding without temporary selection")
+      val historical = D.Binding(edge.identity, D.subtree)
+      historical.asJson.hcursor.downField("temporary").focus shouldBe None
+      historical.asJson.as[D.Binding] shouldBe Right(historical)
+      When("the caller explicitly selects a temporary dependency binding")
+      val selected = historical.copy(temporary = Some(_temporary_selection))
+      Then("only the local route with a valid exact selection and retire-after-sync intent is eligible")
+      D.validateC(definition, Some(Vector(selected))).isSuccess shouldBe true
+      selected.asJson.as[D.Binding] shouldBe Right(selected)
+      D.validateC(definition, Some(Vector(selected.copy(mode = D.fixed)))).isSuccess shouldBe false
+      D.validateC(definition, Some(Vector(selected.copy(mode = D.assignedChat, chat = Some("owner"))))).isSuccess shouldBe false
+      D.temporarySelectionValid(_temporary_selection.copy(retireAfterSync = false)) shouldBe false
+      D.temporarySelectionValid(_temporary_selection.copy(relativePath = "../other")) shouldBe false
+    }
+
+    "resolve the checkout placement and GitHub main target through the existing workspace graph" in {
+      Given("separate source, checkout-parent and provider workspace registrations")
+      val member = RepositorySyncDirectoryList.Member("provider", edge.provider.workspace, _temporary_route.sourceRoot,
+        _temporary_selection.branch, "origin", "main", "https://github.com/example/provider.git", "fixture")
+      def _repository_(identity: String, workspace: String, branch: String, endpoint: String) = Json.obj(
+        "identity" -> identity.asJson, "target" -> workspace.asJson, "localBranch" -> branch.asJson,
+        "remote" -> "origin".asJson, "remoteBranch" -> "main".asJson, "endpoint" -> endpoint.asJson)
+      val registration = Json.obj("alias" -> edge.provider.workspace.asJson,
+        "componentId" -> SmWorkflowComponent.componentId.name.asJson,
+        "managedSource" -> _temporary_selection.sourceWorkspace.asJson,
+        "parent" -> _temporary_selection.destinationWorkspace.asJson)
+      val graph = Json.obj("sessionCandidateWorkspaces" -> Vector(registration).asJson, "workspaces" -> Vector(
+        Json.obj("identity" -> "provider-main".asJson, "root" -> "/fixture/provider".asJson),
+        Json.obj("identity" -> "checkout-parent".asJson, "root" -> "/fixture/.codex-workflow/checkouts".asJson),
+        Json.obj("identity" -> edge.consumer.workspace.asJson, "root" -> "/fixture/consumer".asJson),
+        Json.obj("identity" -> edge.provider.workspace.asJson, "root" -> member.root.asJson)).asJson,
+        "gitRepositories" -> Vector(_repository_("provider-origin", "provider-main", "main", member.endpoint),
+          _repository_("provider", edge.provider.workspace, member.localBranch, member.endpoint)).asJson)
+      When("the explicit relative path is resolved")
+      val origin = take(D.temporaryMappingC(edge, member, _temporary_selection, graph))
+      Then("creation starts from the canonical source workspace without selecting its local main as the destination")
+      origin.workspace shouldBe "provider-main"
+      origin.localBranch shouldBe "main"
+      origin.remoteBranch shouldBe "main"
+      def withRegistrations(rows: Vector[Json]) = graph.mapObject(_.add("sessionCandidateWorkspaces", rows.asJson))
+      D.temporaryMappingC(edge, member, _temporary_selection, withRegistrations(Vector.empty)).isSuccess shouldBe false
+      D.temporaryMappingC(edge, member, _temporary_selection, withRegistrations(Vector(registration, registration))).isSuccess shouldBe false
+      Vector("componentId", "managedSource", "parent").foreach { key =>
+        val wrong = registration.mapObject(_.add(key, "wrong".asJson))
+        D.temporaryMappingC(edge, member, _temporary_selection, withRegistrations(Vector(wrong))).isSuccess shouldBe false
+        D.temporaryMappingC(edge, member, _temporary_selection, withRegistrations(Vector(registration, wrong))).isSuccess shouldBe false
+      }
+      D.temporaryMappingC(edge, member.copy(root = "/fixture/unrelated"), _temporary_selection, graph).isSuccess shouldBe false
+      D.temporaryMappingC(edge, member.copy(remoteBranch = "release"), _temporary_selection, graph).isSuccess shouldBe false
+      D.temporaryMappingC(edge, member.copy(endpoint = "https://github.com/other/provider.git"), _temporary_selection, graph).isSuccess shouldBe false
+      D.temporaryMappingC(edge, member.copy(localBranch = "main"), _temporary_selection, graph).isSuccess shouldBe false
+      val aliased = graph.mapObject(_.add("workspaces", Json.fromValues(graph.hcursor.get[Vector[Json]]("workspaces").toOption.get.map { workspace =>
+        if (workspace.hcursor.get[String]("identity").contains(edge.consumer.workspace))
+          workspace.mapObject(_.add("root", member.root.asJson)) else workspace
+      })))
+      D.temporaryMappingC(edge, member, _temporary_selection, aliased).isSuccess shouldBe false
+    }
+
+    "persist the selected Phase, provider, exact worktree and advertised main before creation and reuse it on reconnect" in {
+      Given("an explicitly temporary local route with a verified remote tip")
+      val fixture = new TemporaryFixture
+      When("the owning Phase prepares the dependency and later reconnects")
+      val prepared = take(D.prepareTemporaryC(_temporary_route, "phase-session", "7.2", fixture))
+      val firstevents = fixture.events
+      val replayed = take(D.prepareTemporaryC(prepared, "phase-session", "7.2", fixture))
+      Then("the same durable binding is returned without another fetch or create")
+      replayed shouldBe prepared
+      fixture.events shouldBe firstevents
+      firstevents shouldBe Vector("remote-tip", "fetch", "tracking-tip", "create")
+      val owner = prepared.temporaryOwner.get
+      owner.session shouldBe "phase-session"
+      owner.phase shouldBe "7.2"
+      owner.provider shouldBe edge.provider.identity
+      owner.repository shouldBe edge.provider.repository
+      owner.root shouldBe _temporary_route.sourceRoot
+      owner.remoteBranch shouldBe "main"
+      owner.initialHead shouldBe _temporary_tip
+      owner.selection.retireAfterSync shouldBe true
+      D.prepareTemporaryC(prepared, "phase-session", "other-phase", fixture).isSuccess shouldBe false
+      D.prepareTemporaryC(prepared.copy(sourceRoot = "/fixture/replacement"), "phase-session", "7.2", fixture).isSuccess shouldBe false
+      fixture.events shouldBe firstevents
+    }
+
+    "retain an unknown creation without claiming ownership from an observation" in {
+      Given("creation may have completed but its attributable outcome is unknown")
+      val fixture = new TemporaryFixture
+      fixture.creation = D.TemporaryStatus.Unknown
+      fixture.observation = D.TemporaryStatus.Unknown
+      take(D.prepareTemporaryC(_temporary_route, "phase-session", "7.2", fixture)).temporaryOwner shouldBe None
+      val original = fixture.records("temporary-worktree:phase-session:dependency:create-result")
+      When("the same exact linked worktree becomes observable after reconnect")
+      fixture.observation = D.TemporaryStatus.Succeeded
+      val recovered = take(D.prepareTemporaryC(_temporary_route, "phase-session", "7.2", fixture))
+      Then("the unknown receipt and observation remain and no create or observation establishes ownership")
+      recovered.temporaryOwner shouldBe None
+      fixture.records("temporary-worktree:phase-session:dependency:create-result") shouldBe original
+      original.hcursor.get[String]("status") shouldBe Right("unknown")
+      fixture.events.count(_ == "create") shouldBe 1
+      fixture.events.count(_ == "fetch") shouldBe 1
+      fixture.events.count(_ == "observe") shouldBe 1
+    }
+
+    "retain an interrupted creation intent and reject a failed or mismatched selection without claiming success" in {
+      Given("a complete creation rejection, or a fetched main different from the selected remote tip")
+      val rejected = new TemporaryFixture
+      rejected.creation = D.TemporaryStatus.Rejected
+      take(D.prepareTemporaryC(_temporary_route, "phase-session", "7.2", rejected)).temporaryOwner shouldBe None
+      take(D.prepareTemporaryC(_temporary_route, "phase-session", "7.2", rejected)).temporaryOwner shouldBe None
+      rejected.events.count(_ == "create") shouldBe 1
+      rejected.events.contains("observe") shouldBe false
+      val mismatch = new TemporaryFixture
+      mismatch.tracking = "b" * 40
+      When("the preparation is attempted")
+      take(D.prepareTemporaryC(_temporary_route, "phase-session", "7.2", mismatch)).temporaryOwner shouldBe None
+      Then("no ready binding or unverified creation is admitted")
+      mismatch.events.contains("create") shouldBe false
+      rejected.records.contains("temporary-worktree:phase-session:dependency:ready") shouldBe false
+      mismatch.records.contains("temporary-worktree:phase-session:dependency:ready") shouldBe false
+    }
+
+    "reuse a durable observation after interruption before ready and reject a replacement checkout" in {
+      Given("the original creation and exact observation are retained before readiness is published")
+      val fixture = new TemporaryFixture
+      val prepared = take(D.prepareTemporaryC(_temporary_route, "phase-session", "7.2", fixture))
+      val observationkey = "temporary-worktree:phase-session:dependency:observation"
+      val original = fixture.records(observationkey)
+      fixture.records -= "temporary-worktree:phase-session:dependency:ready"
+      When("the same preparation resumes")
+      take(D.prepareTemporaryC(_temporary_route, "phase-session", "7.2", fixture)) shouldBe prepared
+      Then("it carries the saved observation without a second immutable create or Git mutation")
+      fixture.records(observationkey) shouldBe original
+      fixture.events.count(_ == "create") shouldBe 1
+      fixture.events.count(_ == "fetch") shouldBe 1
+      fixture.readyvalid = false
+      D.prepareTemporaryC(prepared, "phase-session", "7.2", fixture).isSuccess shouldBe false
+      fixture.events.count(_ == "create") shouldBe 1
+    }
+
+    "retain an interrupted creation with no receipt without claiming an existing checkout" in {
+      Given("the persisted create intent outlived a process that did not return a receipt")
+      val fixture = new TemporaryFixture
+      fixture.creation = D.TemporaryStatus.Unknown
+      fixture.observation = D.TemporaryStatus.Unknown
+      take(D.prepareTemporaryC(_temporary_route, "phase-session", "7.2", fixture)).temporaryOwner shouldBe None
+      fixture.records -= "temporary-worktree:phase-session:dependency:create-result"
+      val intent = fixture.records("temporary-worktree:phase-session:dependency:create-intent")
+      When("the exact original linked worktree would be observable")
+      fixture.observation = D.TemporaryStatus.Succeeded
+      take(D.prepareTemporaryC(_temporary_route, "phase-session", "7.2", fixture)).temporaryOwner shouldBe None
+      Then("no create is retried and the missing original receipt remains missing")
+      fixture.events.count(_ == "create") shouldBe 1
+      fixture.records("temporary-worktree:phase-session:dependency:create-intent") shouldBe intent
+      fixture.records.contains("temporary-worktree:phase-session:dependency:create-result") shouldBe false
+    }
+
+    "capture an accepted temporary source only for its exact Phase and worktree while keeping ordinary worktrees permanent" in {
+      Given("a prepared temporary binding and an accepted local closure candidate")
+      val fixture = new TemporaryFixture
+      val route = take(D.prepareTemporaryC(_temporary_route, "phase-session", "7.2", fixture))
+      val candidate = O.Snapshot("b" * 40, "c" * 40)
+      When("local closure records the accepted source")
+      val accepted = D.acceptedTemporarySources(Vector(route), "phase-session", "7.2", edge.provider.repository,
+        route.sourceRoot, route.sourceBranch, candidate)
+      Then("retirement intent is retained independently of any remote outcome")
+      accepted shouldBe Vector(D.AcceptedTemporarySource(route.temporaryOwner.get, candidate.head, candidate.tree))
+      D.acceptedTemporarySources(Vector(route), "another-session", "7.2", edge.provider.repository,
+        route.sourceRoot, route.sourceBranch, candidate) shouldBe empty
+      D.acceptedTemporarySources(Vector(route.copy(temporary = None, temporaryOwner = None)), "phase-session", "7.2",
+        edge.provider.repository, route.sourceRoot, route.sourceBranch, candidate) shouldBe empty
+    }
+
+    "select the last attributable delivery in Work order and fence ambiguity" in {
+      val fixture = new TemporaryFixture
+      val owner = take(D.prepareTemporaryC(_temporary_route, "phase-session", "7.2", fixture)).temporaryOwner.get
+      val ref = org.goldenport.cncf.workflow.ContextReference("work-a", "11")
+      val capture = GoalPhaseDependencyValidation.ManagedCapture("component", "participant", "phase-session",
+        org.goldenport.cncf.workflow.ContextReference("phase-7.2", "3"), "P72-01", 1L, ref, edge)
+      val fact = ManagedDevelopmentRuntime.AcceptedDependencySource(owner, capture, "b" * 40, "c" * 40)
+      ManagedDevelopmentRuntime.acceptedTemporaryMatch(fact, owner, capture, "b" * 40, "c" * 40, true) shouldBe true
+      ManagedDevelopmentRuntime.acceptedTemporaryMatch(fact, owner, capture, "d" * 40, "e" * 40, true) shouldBe false
+      ManagedDevelopmentRuntime.acceptedTemporaryMatch(fact, owner, capture, "b" * 40, "c" * 40, false) shouldBe false
+      val workA = ManagedDevelopmentRuntime.CompletedDependencyWork("P72-01", "ImplementStep", "completed", ref)
+      val workB = ManagedDevelopmentRuntime.CompletedDependencyWork("P72-01", "RepairStep", "completed",
+        org.goldenport.cncf.workflow.ContextReference("work-b", "12"))
+      val other = ManagedDevelopmentRuntime.CompletedDependencyWork("P72-02", "ImplementStep", "completed",
+        org.goldenport.cncf.workflow.ContextReference("work-c", "13"))
+      val review = ManagedDevelopmentRuntime.CompletedDependencyWork("P72-01", "ReviewStep", "completed",
+        org.goldenport.cncf.workflow.ContextReference("review", "14"))
+      val selected = ManagedDevelopmentRuntime.completedDependencyWorks(Vector(workA, workB, other, review), Set("P72-01", "P72-02"))
+      selected shouldBe Vector(workA, workB, other)
+      ManagedDevelopmentRuntime.completedDependencyWorks(Vector(workA, workB.copy(outcome = "declined")), Set("P72-01")) shouldBe Vector(workA)
+      ManagedDevelopmentRuntime.completedDependencyWorks(Vector(other), Set("P72-01")) shouldBe empty
+      import ManagedDevelopmentRuntime.DependencyEvidence as Evidence
+      val later = fact.copy(capture = capture.copy(work = workB.reference), head = "d" * 40, tree = "e" * 40)
+      val withUnrelatedRepair = ManagedDevelopmentRuntime.finalDependencySource(Vector(Evidence.Proven(fact), Evidence.Absent))
+      withUnrelatedRepair shouldBe Some(fact)
+      val withNewDelivery = ManagedDevelopmentRuntime.finalDependencySource(Vector(Evidence.Proven(fact), Evidence.Proven(later)))
+      withNewDelivery shouldBe Some(later)
+      ManagedDevelopmentRuntime.acceptedTemporaryMatch(withNewDelivery.get, owner, withNewDelivery.get.capture,
+        "b" * 40, "c" * 40, true) shouldBe false
+      ManagedDevelopmentRuntime.finalDependencySource(Vector(Evidence.Proven(fact), Evidence.Ambiguous, Evidence.Absent)) shouldBe None
+      ManagedDevelopmentRuntime.finalDependencySource(Vector(Evidence.Proven(fact), Evidence.Ambiguous, Evidence.Proven(later))) shouldBe Some(later)
+    }
+
   }
 
 }

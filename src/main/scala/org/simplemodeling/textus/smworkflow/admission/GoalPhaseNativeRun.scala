@@ -25,7 +25,8 @@ import RepositorySyncManagedGitObservation as G
   * controller digest or AI-supplied plan admission is introduced.
   * @since   Oct.  6, 2026
   *  version Oct. 29, 2026
-  * @version Nov. 30, 2026
+  *  version Nov. 30, 2026
+  * @version Dec.  2, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeRun {
@@ -88,7 +89,8 @@ private[smworkflow] object GoalPhaseNativeRun {
     workflowFixCheck: Boolean = true,
     phaseFixCheckAll: Boolean = true,
     stepFixCheck: Boolean = true,
-    optimizationProfile: Option[GoalPhaseOperatingProfiles.Optimization] = None)
+    optimizationProfile: Option[GoalPhaseOperatingProfiles.Optimization] = None,
+    private[admission] val managedValidationWorkspace: Option[String] = None)
   final case class SelectedPlan(selectionIdentity: String, participantIdentity: String,
     plan: O.Plan, documents: Option[GoalPhaseDocumentSource.Bound] = None)
   trait PlanPort {
@@ -177,18 +179,20 @@ private[smworkflow] object GoalPhaseNativeRun {
     _ <- if (plan.phase == input.phaseIdentity && plan.repository == input.repositoryIdentity &&
         input.phaseIdentity == d.input.phaseIdentity && input.repositoryIdentity == d.input.repositoryIdentity)
       Consequence.unit else invalid("selected plan crosses its requested Phase/repository or host target")
-    root <- G.rootC(core)
-    observed <- G.observeC(core)
+    preflight <- ManagedDevelopmentRuntime.bindRegisteredWorktreeC(core, d.managedDevelopment, d.target.root.toString)
+    root <- G.rootC(preflight)
+    observed <- G.observeC(preflight)
     _ <- if (root == d.target.root.toString && observed.branch == d.target.localBranch && observed.dirty.isEmpty)
       Consequence.unit else invalid("ordered Phase requires its selected clean native root/branch")
     base = O.Snapshot(observed.head, observed.tree)
     metrics = GoalPhasePhaseMetrics.capture(core, GoalPhasePhaseMetrics.scope(d), base)
+    dependencyroute <- DependencyDevelopmentDelivery.startRouteC(plan, d.managedDevelopment, identity.value, core)
     payload = Payload(selected.participantIdentity, root, observed.branch, plan, base, admitted.documents,
       Some(d.selectedCompletionPolicy), d.developmentObservation.map(_ => core.executionContext.clock.instant().toString),
       Some(GoalPhaseRuntimeRepairControl.version), d.invocationOperatingProfile, Some(metrics), d.managedDevelopment.filter(p =>
         p.dependencyWorkEdge.exists(id => p.definition.edges.exists(e => e.identity == id && e.provider.repository == plan.repository)))
         .flatMap(DependencyDevelopmentDelivery.binding),
-      DependencyDevelopmentDelivery.startRoute(plan.repository, d.managedDevelopment, core),
+      dependencyroute,
       d.closureInstallation.filter(_ => d.plannedStepCommits).map(_.policy), d.optimizationProfile)
     // Ordinary native Git facts and explicit plan references, not source hashes.
     cause = CausationReference("ordered-goal-start:" + token(admitted.plan.identity) + ":" +
@@ -200,6 +204,16 @@ private[smworkflow] object GoalPhaseNativeRun {
       predicted.revision.next.value, "GoalPhaseStarted", cause.value, core, payload.developmentStartedAt.map(java.time.Instant.parse))
     starts <- storage.bindMechanicalC(startOperation, codec)
     instances <- storage.bindInstancesC()(using core.executionContext)
+    existing <- instances.loadC(identity)(using core.executionContext)
+    _ <- if (existing.isEmpty) Consequence.unit else invalid("Start session already exists")
+    // Protect the registered checkout before the first durable Start effect.
+    // A failed or uncertain create retains the claim for reconciliation.
+    _ <- ManagedDevelopmentRuntime.claimRegisteredWorktreeC(core, d.managedDevelopment, root, "phase:" + identity.value)
+    confirmed <- ManagedDevelopmentRuntime.rebindRegisteredWorktreeC(core, d.managedDevelopment, root)
+    confirmedRoot <- G.rootC(confirmed)
+    confirmedObserved <- G.observeC(confirmed)
+    _ <- if (confirmedRoot == root && confirmedObserved == observed) Consequence.unit
+      else invalid("ordered Phase preflight changed after the durable worktree claim")
     _ <- instances.createC(initial)(using core.executionContext)
     active <- instances.appendC(identity, initialRevision, history(initial, "phase.Implementation", cause.value))(using core.executionContext)
     saved <- starts.executeC(WorkflowMechanicalTransition.Intent(d.configuration, reference(identity.value),

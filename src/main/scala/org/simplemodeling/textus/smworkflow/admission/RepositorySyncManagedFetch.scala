@@ -25,7 +25,8 @@ import WorkflowManagedProcessExecution as Process
   * Fetch and DB commits are separate effects: an uncertain call never retries.
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 29, 2026
+  *  version Nov. 29, 2026
+  * @version Dec.  3, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object RepositorySyncManagedFetch {
@@ -156,7 +157,7 @@ private[smworkflow] object RepositorySyncManagedFetch {
       case None => core.component.map(_.initializationParameters.resolve(RepositorySyncPolicies.fixCheck)
         .map(_.value.getOrElse(true))).getOrElse(Consequence.success(true))
     }
-    suppressed = !globalenabled || !siteenabled || RepositorySyncPolicies.owningPhaseFixCheckSuppressed(core)
+    suppressed = !globalenabled || !siteenabled
     context = StartContext(selected.selectionId, selected.idempotencyKey, selected.participantIdentity,
       input.repositoryIdentity, input.localBranch, input.trackingRemote, input.trackingBranch,
       input.remoteEndpointIdentity, input.syncMode)
@@ -166,6 +167,23 @@ private[smworkflow] object RepositorySyncManagedFetch {
       CorrelationReference(selected.idempotencyKey), CausationReference("managed-start:" + identity.value),
       None, None, None, Vector.empty).validateC
     instances <- storage.bindInstancesC()(using core.executionContext)
+    existing <- instances.loadC(identity)(using core.executionContext)
+    _ <- if (existing.isEmpty) Consequence.unit else invalid("Start session already exists")
+    policy <- ManagedDevelopmentRuntime.resolvedPolicyC(core)
+    beforeClaim <- ManagedDevelopmentRuntime.rebindRegisteredWorktreeC(core, policy, declaration.target.root.toString)
+    beforeRoot <- Git.rootC(beforeClaim)
+    before <- Git.observeC(beforeClaim)
+    _ <- if (beforeRoot == declaration.target.root.toString && before.branch == input.localBranch)
+      Consequence.unit else invalid("Start worktree or branch differs from the selected target")
+    // Share Advance's durable Session claim before creating the native session.
+    // Uncertain Start effects must leave the checkout protected.
+    _ <- ManagedDevelopmentRuntime.claimRegisteredWorktreeStartC(core, policy, declaration.target.root.toString,
+      "repository-sync:" + identity.value)
+    confirmed <- ManagedDevelopmentRuntime.rebindRegisteredWorktreeC(core, policy, declaration.target.root.toString)
+    confirmedRoot <- Git.rootC(confirmed)
+    after <- Git.observeC(confirmed)
+    _ <- if (confirmedRoot == beforeRoot && after == before)
+      Consequence.unit else invalid("Start worktree changed after its durable claim")
     _ <- instances.createC(initial)(using core.executionContext)
     active <- instances.appendC(identity, initialRevision,
       history(initial, "sync.BoundaryAssessment", initial.causation.value))(using core.executionContext)

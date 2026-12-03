@@ -3716,6 +3716,12 @@ OperationResult
 
 - input-kind :: COMMAND
 
+The optional inputClassification record accepts the existing plain classification
+record. To carry examined coverage, use an envelope with optional classification
+and examinedScope members. examinedScope contains paths, parentDiffs, and
+outstandingQuestions (each question has identity, affectedPaths, and question).
+Omitted members are absent; present null or malformed members are invalid.
+
 ### ATTRIBUTE
 
 | name | type | multiplicity |

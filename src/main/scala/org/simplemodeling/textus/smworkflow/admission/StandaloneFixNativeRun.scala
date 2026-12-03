@@ -64,8 +64,14 @@ private[smworkflow] object BoundedWorkRuntime {
     phaseWorktreeStart: Option[String] = None)
   private given Encoder[DelegateTaskCandidateContinuation.Checkpoint] = deriveEncoder
   private given Decoder[DelegateTaskCandidateContinuation.Checkpoint] = deriveDecoder
-  private given Encoder[EstimatedValidationExecution.Compilation] = deriveEncoder
-  private given Decoder[EstimatedValidationExecution.Compilation] = deriveDecoder
+  private given Encoder[EstimatedValidationExecution.Compilation] = deriveEncoder[EstimatedValidationExecution.Compilation]
+    .mapJson(_.mapObject(_.filter { case (key, value) => key != "workspace" || !value.isNull }))
+  private given Decoder[EstimatedValidationExecution.Compilation] = Decoder.instance(cursor => for {
+    ordinal <- cursor.get[Int]("ordinal")
+    tree <- cursor.get[String]("sourceTree")
+    observation <- cursor.get[Json]("observation")
+    workspace <- GoalPhaseNativeMetadata.optional[String](cursor, "workspace")
+  } yield EstimatedValidationExecution.Compilation(ordinal, tree, observation, workspace))
   private given Encoder[G.DirtyPath] = deriveEncoder
   private given Decoder[G.DirtyPath] = deriveDecoder
   given Encoder[Payload] = deriveEncoder[Payload].mapJson(_.mapObject(_.filter {
@@ -160,7 +166,12 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
       reference(from.identity.value, from.revision.next.value), from, from.revision,
       history(from, "standalone-state:" + from.revision.next.value, closureComplete(h, payload)),
       TypedValue(stateCodec.typeIdentity, selected)), empty)(using core.executionContext)
-  } yield saved.receipt.next
+    next = saved.receipt.next
+    _ <- if (next.lifecycle == Lifecycle.Completed && next.suspension.isEmpty && next.currentProgression.isEmpty)
+      ManagedDevelopmentRuntime.releaseRegisteredWorktreeC(core, h.managedDevelopment, payload.root,
+        "standalone:" + next.identity.value, next.identity.value + "@" + next.revision.value.toString + ":" + next.causation.value)
+      else Consequence.unit
+  } yield next
   def loadPayloadC(storage: WorkflowComponentStorage, id: String, revision: Long,
     core: ActionCall.Core): Consequence[Payload] = for {
     port <- storage.bindMechanicalC(advanceOperation, stateCodec)
@@ -474,14 +485,23 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
     _ <- if (delegation) deliverypolicy.fold(Consequence.unit)(DependencyDevelopmentDelivery.admitC(_, input)) else Consequence.unit
     deliverybinding = deliverypolicy.flatMap(DependencyDevelopmentDelivery.binding)
     state = DependencyDevelopmentDelivery.fixedState(deliverypolicy, initialState)
-    root <- G.rootC(core)
-    observed <- G.observeC(core)
+    preflight <- ManagedDevelopmentRuntime.bindRegisteredWorktreeC(core, h.managedDevelopment, h.root)
+    root <- G.rootC(preflight)
+    observed <- G.observeC(preflight)
     _ <- if (root == h.root && observed.branch == h.branch && (requester || prior.nonEmpty || observed.dirty.forall(d =>
       (S.owned(d.path, input.ownedPaths) && d.renamedFrom.forall(S.owned(_, input.ownedPaths))) ||
       (task && Set(' ', '?')(d.index) && !d.renamedFrom.exists(S.owned(_, input.ownedPaths)))))) Consequence.unit
       else invalid("Start preserves unrelated work by refusing a crossed repository or dirty scope")
     _ <- if (requester || prior.nonEmpty || !task || !observed.dirty.exists(d => S.owned(d.path, input.ownedPaths))) Consequence.unit
       else invalid("Task Start requires clean selected ownership so pre-existing edits cannot be silently captured")
+    _ <- ManagedDevelopmentRuntime.claimRegisteredWorktreeC(core, h.managedDevelopment, root, "standalone:" + identity.value)
+    _ <- if (preflight eq core) Consequence.unit else for {
+      confirmed <- ManagedDevelopmentRuntime.rebindRegisteredWorktreeC(preflight, h.managedDevelopment, root)
+      confirmedRoot <- G.rootC(confirmed)
+      confirmedObserved <- G.observeC(confirmed)
+      _ <- if (confirmedRoot == root && confirmedObserved == observed) Consequence.unit
+        else invalid("Task Start worktree changed after the durable Session claim")
+    } yield ()
     retainedStart <- prior match {
       case Some(current) => for {
         retained <- priorPayload.map(Consequence.success).getOrElse(invalid("Redelivery retained source is unavailable"))
@@ -527,6 +547,22 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
       case _ => invalid("No standalone instance belongs to this exact definition")
     }
     _ <- WorkflowForceClosure.requireOpenC(current)
+    _ <- if (current.lifecycle == Lifecycle.Completed) Consequence.unit
+      else ManagedDevelopmentRuntime.claimRegisteredWorktreeC(core, h.managedDevelopment, h.root, "standalone:" + id)
+    result <- if (current.lifecycle == Lifecycle.Completed)
+      _advance_retained_c(id, h, definition, core, storage, current)
+    else ManagedDevelopmentRuntime.useRegisteredWorktreeC(core, h.managedDevelopment, h.root, "standalone:" + id) { bound =>
+      _advance_retained_c(id, h, definition, bound, storage, current)
+    }(_worktree_invocation_settled)
+  } yield result
+
+  private def _worktree_invocation_settled(result: V.StandaloneFixView): Boolean =
+    Set("Request", "Dispatch", "Human", "Return", "Terminal", "DependencyChangeRequired").contains(result.kind) ||
+      result.kind == "Wait" && result.state.flatMap(_.getString("stage")).exists(
+        Set("AdmissionBlocked", "AwaitResult", "ResultReceived", "Adopted"))
+
+  private def _advance_retained_c(id: String, h: Host, definition: DefinitionBinding, core: ActionCall.Core,
+    storage: WorkflowComponentStorage, current: InstanceRecord): Consequence[V.StandaloneFixView] = for {
     closure <- if (task) CompletionRecordContinuation.retainedC(storage, current, core) else Consequence.success(None)
     result <- closure match {
       case Some(value) => for {
@@ -596,6 +632,8 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
     kind: WorkflowSbtValidation.Kind, actual: SbtExecutionAttempt, core: ActionCall.Core,
     depth: Int): Consequence[V.StandaloneFixView] = actual match {
     case SbtExecutionAttempt.Observed(result) => for {
+      _ <- if (result.target.workspaceId.value == check.workspaceIdentity) Consequence.unit
+        else invalid("Validation result differs from its selected workspace")
       facts <- WorkflowSbtValidation.factsC(kind, result)
       p = result.processResult
       receipt <- payload.validationCaptureReservation match {
@@ -713,7 +751,7 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
   private def _selected_program_c(policy: Json, check: GoalPhaseNativeValidation.Check): Consequence[Json] = for {
     programs <- policy.hcursor.downField("processExecution").get[Vector[Json]]("sbtPrograms")
       .fold(e => invalid(e.message), Consequence.success)
-    selected = programs.filter(p => p.hcursor.get[String]("target").contains("sm-workflow-repository-validation-" + check.ordinal) &&
+    selected = programs.filter(p => p.hcursor.get[String]("target").contains(check.workspaceIdentity) &&
       p.hcursor.get[String]("operation").contains(check.kind.wire))
     result <- if (selected.size == 1) Consequence.success(selected.head)
       else invalid("Capture capacity requires the unique actual ordinal and selected-kind fixed program")
@@ -784,15 +822,15 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
 
   private def _recovery_estimate_c(original: Payload, check: GoalPhaseNativeValidation.Check,
     core: ActionCall.Core): Consequence[Option[org.goldenport.cncf.processexecution.SbtValidationEstimate]] = for {
-    estimated <- EstimatedValidationExecution.selectedC(core, check.ordinal, check.kind)
+    estimated <- EstimatedValidationExecution.selectedC(core, check.ordinal, check.kind, check.managedWorkspace)
     retained = Option.when(original.state.stage == "Wait")(original.state.receipts.last).flatMap(_.sbt).flatMap(_.estimate)
     result <- if (retained.nonEmpty) Consequence.success(retained)
       else if (estimated) for {
-        compilation <- original.validationCompilations.toVector.flatten.find(c => c.ordinal == check.ordinal &&
+        compilation <- original.validationCompilations.toVector.flatten.find(c => c.ordinal == check.ordinal && c.workspace == check.managedWorkspace &&
           c.sourceTree == original.state.candidate.get.tree).map(Consequence.success)
           .getOrElse(invalid("Recovery requires the already retained successful TestCompile; preparation must not replay"))
         prepared <- EstimatedValidationExecution.estimateC(core, check.ordinal, original.state.candidate.get.tree,
-          "Adopted change-specific check: " + check.identity, compilation)
+          "Adopted change-specific check: " + check.identity, compilation, check.managedWorkspace)
       } yield Some(prepared.estimate) else Consequence.success(None)
   } yield result
 
@@ -1008,8 +1046,9 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
         _ <- probeRecoveryFileC(core, name)
         _ <- freshC(payload, core)
         savedIntent <- saveC(h, store, record, executing, core)
-        actual <- E.repositoryValidationAttemptC(core, check.ordinal, check.kind,
-          estimate = estimate, lintBase = Some(payload.baseHead))
+        actual <- E.repositoryValidationAttemptC(core, check.ordinal, check.kind, check.managedWorkspace,
+          estimate = estimate, lintBase = Some(payload.baseHead), expectedWorkspaceRoot = check.managedWorkspace.map(_ => java.nio.file.Paths.get(payload.root)),
+          testScope = if (check.managedWorkspace.nonEmpty) check.effectiveTestScope else org.goldenport.cncf.processexecution.SbtTestScope.Full)
         response <- observeValidationC(h, definition, store, savedIntent, executing, check, check.kind, actual, core, depth)
       } yield response
       case "Inspect" => for {
@@ -1064,16 +1103,19 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
         planned <- if (delegation && check.kind == WorkflowSbtValidation.Kind.TestOnly)
           _reserve_selected_c(h, record, payload, check, core, None).map(Some(_))
           else Consequence.success(None)
-        estimated <- EstimatedValidationExecution.selectedC(core, check.ordinal, check.kind)
+        estimated <- EstimatedValidationExecution.selectedC(core, check.ordinal, check.kind, check.managedWorkspace)
         compilation = payload.validationCompilations.toVector.flatten.find(c =>
-          c.ordinal == check.ordinal && c.sourceTree == s.candidate.get.tree)
+          c.ordinal == check.ordinal && c.workspace == check.managedWorkspace && c.sourceTree == s.candidate.get.tree)
         response <- if (estimated && compilation.isEmpty) for {
           intent <- S.intentC(s)
           preparing = payload.copy(state = intent.copy(stage = "ValidationPreparationIntent"))
           savedIntent <- saveC(h, store, record, preparing, core)
-          actual <- E.repositoryValidationAttemptC(core, check.ordinal, WorkflowSbtValidation.Kind.TestCompile)
+          actual <- E.repositoryValidationAttemptC(core, check.ordinal, WorkflowSbtValidation.Kind.TestCompile, check.managedWorkspace,
+            expectedWorkspaceRoot = check.managedWorkspace.map(_ => java.nio.file.Paths.get(payload.root)))
           response <- actual match {
             case SbtExecutionAttempt.Observed(result) if result.outcome == SbtExecutionOutcome.Succeeded => for {
+              _ <- if (result.target.workspaceId.value == check.workspaceIdentity) Consequence.unit
+                else invalid("Preparation result differs from its selected workspace")
               facts <- WorkflowSbtValidation.factsC(WorkflowSbtValidation.Kind.TestCompile, result)
               p = result.processResult
               receipt = RepositorySyncNativeMergeValidation.Receipt(check.identity + "-preparation",
@@ -1081,7 +1123,7 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
                 WorkflowSbtCapture.text(p.stdout).value, WorkflowSbtCapture.text(p.stderr).value, Some(facts), Some(p))
               references <- recordCheckEvidenceC(h, core, record.identity.value, savedIntent.revision.value, receipt)
               checkpoint = EstimatedValidationExecution.Compilation(check.ordinal, s.candidate.get.tree,
-                WorkflowSbtCapture.encode(p))
+                WorkflowSbtCapture.encode(p), check.managedWorkspace)
               retained = payload.copy(state = s.copy(evidenceReferences = s.evidenceReferences ++ references,
                 message = "Successful TestCompile retained before inventory observation; test bodies have not started"),
                 validationCompilations = Some(payload.validationCompilations.toVector.flatten :+ checkpoint))
@@ -1094,7 +1136,7 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
         } yield response
         else for {
           ready <- if (estimated) EstimatedValidationExecution.estimateC(core, check.ordinal, s.candidate.get.tree,
-            "Adopted change-specific check: " + check.identity, compilation.get).map(Some(_))
+            "Adopted change-specific check: " + check.identity, compilation.get, check.managedWorkspace).map(Some(_))
             else Consequence.success(None)
           executing <- if (planned.nonEmpty) _reserve_selected_c(h, record, payload, check, core, ready.map(_.estimate))
             else S.intentC(s).map(intent => payload.copy(state = intent))
@@ -1103,7 +1145,9 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
             case None => Consequence.unit
           }
           savedIntent <- saveC(h, store, record, executing, core)
-          actual <- E.repositoryValidationAttemptC(core, check.ordinal, check.kind, estimate = ready.map(_.estimate), lintBase = Some(payload.baseHead))
+          actual <- E.repositoryValidationAttemptC(core, check.ordinal, check.kind, check.managedWorkspace, estimate = ready.map(_.estimate),
+            lintBase = Some(payload.baseHead), expectedWorkspaceRoot = check.managedWorkspace.map(_ => java.nio.file.Paths.get(payload.root)),
+            testScope = if (check.managedWorkspace.nonEmpty) check.effectiveTestScope else org.goldenport.cncf.processexecution.SbtTestScope.Full)
           response <- observeValidationC(h, definition, store, savedIntent, executing, check, check.kind, actual, core, depth)
         } yield response
       } yield response

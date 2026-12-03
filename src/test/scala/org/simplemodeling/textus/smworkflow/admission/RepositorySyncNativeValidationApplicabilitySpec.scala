@@ -19,7 +19,8 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Actual selected facts, not policy metadata or re-encoded body certificates.
   * @since   Oct.  8, 2026
   *  version Oct. 24, 2026
-  * @version Nov. 29, 2026
+  *  version Nov. 29, 2026
+  * @version Dec.  3, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -77,6 +78,98 @@ final class RepositorySyncNativeValidationApplicabilitySpec extends AnyWordSpec 
   }
 
   "Shared native merge scope" should {
+    "prove an ordinary comment resolution against all changes from one parent" in {
+      val comment = _source_change("src/Input.scala", "1", "2")
+      val logic = _source_change("src/Other.scala", "3", "4")
+      val texts = Map("1" * 40 -> "object Input {} // local\n", "2" * 40 -> "object Input {} // resolved\n",
+        "3" * 40 -> "object Other { val n = 1 }\n", "4" * 40 -> "object Other { val n = 2 }\n")
+      def _proves_(changes: Vector[GitTreeChange], blobs: Map[String, String] = texts): Boolean =
+        take(RepositorySyncProgramImpact.commentOnlyChangesC(changes, id => Consequence.success(blobs.get(id.value))))
+
+      _proves_(Vector(comment)) shouldBe true
+      _proves_(Vector.empty) shouldBe false
+      _proves_(Vector(comment, logic)) shouldBe false
+      _proves_(Vector(comment, _source_change("build.sbt", "3", "4"))) shouldBe false
+      _proves_(Vector(comment.copy(newMode = "100755"))) shouldBe false
+      _proves_(Vector(comment), texts.updated("2" * 40, "object Input {} // scalafix:off\n")) shouldBe false
+      _proves_(Vector(comment), texts - ("2" * 40)) shouldBe false
+    }
+
+    "keep the actual parent check scope and require all selected check receipts" in {
+      import RepositorySyncProgramImpact as Impact
+      val compile = V.Check("compile", 1, WorkflowSbtValidation.Kind.Compile)
+      val full = V.Check("test", 2, WorkflowSbtValidation.Kind.Test)
+      val lint = V.Check("lint", 3, WorkflowSbtValidation.Kind.FixCheck)
+      val admission = full.copy(testScope = Some("admission"))
+      val selected = Impact.Selection("ADMISSION", "Selected checks", Vector(compile, admission, lint), Vector.empty)
+      val receipts = Vector(compile, full).map(check => V.Receipt(check.identity, "exited", Some(0), "", "",
+        Some(WorkflowSbtValidation.Facts(check.kind, WorkflowSbtValidation.Outcome.Succeeded, None, None))))
+      val evidence = Impact.Evidence("a" * 40, "validation", "closure", Vector(compile, full), receipts, None,
+        ordinaryInputs = true)
+
+      Impact.commentCoverage(selected, evidence).map(_.map(_._1)) shouldBe Some(Vector(compile, full))
+      Impact.commentCoverage(selected, evidence.copy(receipts = receipts.take(1))) shouldBe None
+      Impact.commentCoverage(selected, evidence.copy(ordinaryInputs = false)) shouldBe None
+      val refs = Vector(compile, full).map(check => Impact.Reuse(check.identity, "validation", "closure", None))
+      val proved = selected.copy(depth = "FULL", checks = Vector(compile, full), reused = refs,
+        lintScope = Some(Vector.empty), commentParent = Some(Impact.CommentParent("b" * 40, "a" * 40, Vector("src/Input.scala"))))
+      proved.asJson.as[Impact.Selection] shouldBe Right(proved)
+      proved.copy(reused = refs.dropRight(1)).asJson.as[Impact.Selection].isLeft shouldBe true
+    }
+
+    "scope FixCheck to composed Scala files independently of test depth" in {
+      Given("one carried file and one file whose final content differs from both parents")
+      val carried = _source_change("src/Carried.scala", "1", "2")
+      val left = _source_change("src/Combined.scala", "3", "4")
+      val right = _source_change("src/Combined.scala", "3", "5")
+      val combined = _source_change("src/Combined.scala", "3", "6")
+      val texts = Map("4" * 40 -> "object A { val a = 1 }\n", "5" * 40 -> "object A { val b = 2 }\n",
+        "6" * 40 -> "object A { val a = 1; val b = 2 }\n")
+      When("either parent order is compared with the exact candidate")
+      val scopes = Vector((Vector(carried, left), Vector(right)), (Vector(right), Vector(carried, left))).map { (a, b) =>
+        take(RepositorySyncProgramImpact.mergeLintPathsC(a, b, Vector(carried, combined),
+          id => Consequence.success(texts.get(id.value)), (_, _, _) => false))
+      }
+      val lint = V.Check("lint", 4, WorkflowSbtValidation.Kind.FixCheck)
+      val initial = RepositorySyncProgramImpact.Selection("FULL", "reason", Vector(lint), Vector.empty)
+      Then("only the composed file is sent and FULL is unchanged")
+      scopes shouldBe Vector.fill(2)(Vector("src/Combined.scala"))
+      val selected = RepositorySyncProgramImpact.scopedLintSelection(initial, scopes.head)
+      selected.depth shouldBe "FULL"
+      selected.checks.head.lintPaths shouldBe Some(scopes.head)
+      RepositorySyncProgramImpact.scopedLintSelection(initial, Vector.empty).checks shouldBe empty
+    }
+
+    "exclude a carried addition and a verified history-only update" in {
+      Given("an added source carried from one parent and an exact authorized history change")
+      val added = GitTreeChange("000000", "100644", None, Some(take(GitObjectId.parseC("2" * 40))),
+        "A", take(GitPath.parseC("src/Added.scala")))
+      val left = _source_change("src/History.scala", "3", "4")
+      val candidate = _source_change("src/History.scala", "3", "5")
+      val texts = Map("4" * 40 -> "old", "5" * 40 -> "new")
+      When("the bound history rule proves the exact parent and candidate contents")
+      val selected = take(RepositorySyncProgramImpact.mergeLintPathsC(Vector(added, left), Vector.empty,
+        Vector(added, candidate), id => Consequence.success(texts.get(id.value)),
+        (path, before, after) => path == "src/History.scala" && before == "old" && after == "new"))
+      Then("neither file is sent to FixCheck")
+      selected shouldBe empty
+    }
+
+    "exclude proven ordinary comments and retain uncertain source changes" in {
+      Given("one parent with the same logic and a candidate containing only an ordinary comment")
+      val left = _source_change("src/A.scala", "1", "2")
+      val candidate = _source_change("src/A.scala", "1", "3")
+      val texts = Map("2" * 40 -> "object A {}\n", "3" * 40 -> "object A {} // note\n")
+      When("the content is available and then unavailable")
+      val proven = take(RepositorySyncProgramImpact.mergeLintPathsC(Vector(left), Vector.empty, Vector(candidate),
+        id => Consequence.success(texts.get(id.value)), (_, _, _) => false))
+      val unknown = take(RepositorySyncProgramImpact.mergeLintPathsC(Vector(left), Vector.empty, Vector(candidate),
+        _ => Consequence.success(None), (_, _, _) => false))
+      Then("only the uncertain case remains eligible")
+      proven shouldBe empty
+      unknown shouldBe Vector("src/A.scala")
+    }
+
     "select Admission for separate files carried from either parent in either merge stage" in {
       Given("complete base-to-parent and base-to-candidate source changes with declared coverage")
       val first = _source_change("src/First.scala", "1", "2")
