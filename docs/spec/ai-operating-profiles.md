@@ -645,6 +645,14 @@ purpose totals and project/route rows. The CLI renders these rows alongside
 retained validation and AI activity. Missing sources and unknown route or
 execution outcomes stay unknown.
 
+Count a repair completed without AI as one repair opportunity, even when
+the runtime resolved it before issuing semantic work. Use the retained repair
+episode and its accepted, successfully revalidated changes. The
+`without-ai:<tool>` route identifies Metals, Scalafix, or the built-in repair
+that delivered the retained change. Join multiple verified tool names with
+`+` within the same episode. AI invocations, unknown AI execution, and changes
+that were rolled back do not establish a repair completed without AI.
+
 An observed DelegateTask receipt or adoption can expose
 `controlSummary.metricsCheckpoint`. Pass that exact reference in the original
 GoalPhase WorkOrder's `WorkflowExecutionEvidence.references` when submitting

@@ -6,7 +6,7 @@ import java.time.{Duration, Instant}
 /** Observational comparable cohorts, using retained records only. Unknown time,
   * usage and first-pass history remain unknown, never zero or a success claim.
   * @since   Nov.  2, 2026
-  * @version Nov. 30, 2026
+  * @version Dec.  3, 2026
   */
 private[smworkflow] object GoalPhaseWorkComparison {
   final case class Cohort(identity: String, unit: String, workClass: String, windowStart: Option[String],
@@ -127,18 +127,32 @@ private[smworkflow] object GoalPhaseWorkComparison {
     }
   }
 
+  private def _retained_repair_tools(repairs: GoalPhasePhaseMetrics.Repairs): Map[String, String] =
+    repairs.observations.groupBy(_.identity).valuesIterator.filter(_.distinct.size == 1).map(_.head)
+      .filter(r => r.identity.nonEmpty && r.changed.contains(true) && r.revalidated.contains(true) &&
+        r.retained.contains(true) && r.rolledBack.contains(false) && r.candidate.nonEmpty && r.validation.nonEmpty)
+      .flatMap(r => r.tool.filter(Set("scalafix", "metals", "scalafmt", "built-in")).map(r.identity -> _)).toMap
+
+  private def _without_ai(episode: RepairEpisode, tools: Map[String, String]): Vector[String] =
+    if (episode.attempts.nonEmpty && episode.resolution.nonEmpty && episode.aiRepair.contains(false))
+      episode.applications.flatMap(tools.get).distinct.sorted
+    else Vector.empty
+
+  private[admission] def resolvedWithoutAiRoutes(operations: Operational,
+    repairs: GoalPhasePhaseMetrics.Repairs): Vector[(RepairEpisode, Vector[String])] = {
+    val tools = _retained_repair_tools(repairs)
+    operations.episodes.map(episode => episode -> _without_ai(episode, tools)).filter(_._2.nonEmpty)
+  }
+
   def operational(facts: NativeOperations, repairs: GoalPhasePhaseMetrics.Repairs): Operational = {
-    val definite = repairs.observations.groupBy(_.identity).values.filter(_.distinct.size == 1).map(_.head)
-      .filter(r => r.tool.exists(Set("scalafix", "metals", "scalafmt", "built-in")) &&
-        r.changed.contains(true) && r.revalidated.contains(true) && r.retained.contains(true) &&
-        r.rolledBack.contains(false) && r.candidate.nonEmpty && r.validation.nonEmpty).map(_.identity).toSet
+    val tools = _retained_repair_tools(repairs)
     val groups = facts.episodes.groupBy(_.identity)
     val unique = groups.values.filter(_.distinct.size == 1).map(_.head).toVector.sortBy(_.identity)
     val observed = unique.filter(_.attempts.nonEmpty)
     val resolved = observed.filter(_.resolution.nonEmpty)
-    val deterministic = resolved.count(e => e.aiRepair.contains(false) && e.applications.exists(definite))
+    val deterministic = resolved.count(e => _without_ai(e, tools).nonEmpty)
     val uncertain = unique.count(e => e.attempts.isEmpty || e.aiRepair.isEmpty ||
-      (e.resolution.nonEmpty && e.aiRepair.contains(false) && !e.applications.exists(definite))) +
+      (e.resolution.nonEmpty && e.aiRepair.contains(false) && !e.applications.exists(tools.contains))) +
       groups.values.count(_.distinct.size != 1)
     val runs = facts.runs.groupBy(_.identity).values.filter(_.distinct.size == 1).map(_.head).toVector
     val rework = Vector("compile", "test", "lint", "review").map { stage =>

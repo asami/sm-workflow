@@ -15,7 +15,7 @@ import org.goldenport.record.Record
 /** Passive endpoint observations in the owning native records. Metrics never
   * select work, authorize an effect, acquire usage or change a close outcome.
   * @since   Oct. 29, 2026
-  * @version Nov. 30, 2026
+  * @version Dec.  3, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhasePhaseMetrics {
@@ -357,9 +357,10 @@ private[smworkflow] object GoalPhasePhaseMetrics {
   }
 
   def workOpportunities(session: String, project: String, requests: Vector[C.NativeWork],
-    routes: Vector[RouteFact]): WorkOpportunitySummary = {
+    routes: Vector[RouteFact], deterministic: Option[(C.Operational, Repairs)] = None): WorkOpportunitySummary = {
+    val owner = Option(project).filter(_.nonEmpty)
     val grouped = requests.filter(_.continuationIdentity.exists(_.nonEmpty)).groupBy(_.continuationIdentity.get)
-    val rows = grouped.toVector.sortBy(_._1).map { (identity, values) =>
+    val assignments = grouped.toVector.sortBy(_._1).map { (identity, values) =>
       val purposes = values.map(_.kind).distinct
       val steps = values.map(_.stepIdentity).distinct
       val outcomes = values.flatMap(_.outcome).distinct
@@ -371,17 +372,24 @@ private[smworkflow] object GoalPhasePhaseMetrics {
       }
       val selected = decisions.flatten.filter(_.disposition == "selected").map(_.route).distinct
       WorkOpportunity(identity, if (purposes.size == 1) purposes.head else "unknown",
-        if (steps.size == 1) steps.head else None, Option(project).filter(_.nonEmpty),
+        if (steps.size == 1) steps.head else None, owner,
         if (selected.size == 1 && decisions.forall(_.nonEmpty)) selected.headOption else None,
         if (outcomes.size == 1) outcomes.headOption else None)
     }
+    val repairs = deterministic.toVector.flatMap { (operations, retained) =>
+      C.resolvedWithoutAiRoutes(operations, retained).map { (episode, tools) =>
+        WorkOpportunity("repair-episode:" + episode.identity, "RepairStep",
+          Some(episode.scope), owner, Some("without-ai:" + tools.mkString("+")), Some("completed"))
+      }
+    }
+    val rows = (assignments ++ repairs).sortBy(_.identity)
     def count_(identity: String, values: Vector[WorkOpportunity]): CountRow = {
       val completed = values.count(_.outcome.exists(_work_completed))
       val blocked = values.count(_.outcome.exists(Set("blocked", "declined", "decision-needed")))
       val unknown = values.size - completed - blocked
       CountRow(identity, "logical-work", Some(values.size), Some(values.size), None, None,
         Option.when(completed > 0 || unknown == 0)(completed), None, None, Some(unknown), "partial",
-        s"Retained assignments only. Unfinished=$blocked. Missing child assignments remain unknown.")
+        s"Retained work only. Unfinished=$blocked. Missing child assignments remain unknown.")
     }
     val byroute = rows.groupBy(r => (r.project.getOrElse("unknown"), r.purpose, r.route.getOrElse("unknown")))
       .toVector.sortBy(_._1).map { case ((owner, kind, route), values) =>
@@ -392,7 +400,7 @@ private[smworkflow] object GoalPhasePhaseMetrics {
     }
     val counts = totals ++ byroute ++ childEffectRows(requests.flatMap(_.childEffects))
     WorkOpportunitySummary(rows, counts, if (counts.nonEmpty) "partial" else "unavailable",
-      "Only identity-bound retained assignments are counted; pending or child work without an admitted reference remains unknown")
+      "Counts identity-bound assignments and proven repairs completed without AI; unobserved work remains unknown")
   }
 
   def validationCounts(raw: Vector[ValidationObservation]): Vector[CountRow] = {
@@ -889,7 +897,8 @@ private[smworkflow] object GoalPhasePhaseMetrics {
     val routes = (bound.toVector.flatMap(_.routes.toVector.flatten) ++ requests.flatMap(_.callerRouteObservation))
       .distinct.sortBy(r => (r.continuation, r.owner, r.revision, r.source))
     summary.copy(usage = totals, calls = callsSummary, routeObservations = Option.when(routes.nonEmpty)(routes),
-      workOpportunities = Some(workOpportunities(summary.phaseSession, plan.repository, requests, routes)),
+      workOpportunities = Some(workOpportunities(summary.phaseSession, plan.repository, requests, routes,
+        summary.operations.zip(summary.deterministicRepairs))),
       selectionCounts = summary.selectionCounts.map(rows => withRouteRows(withCallRows(rows, callsSummary), routes)), operationalTime = Some(operationalTime(summary.start.map(_.observedAt), Some(summary.end.observedAt),
       summary.operationalTime.toVector.flatMap(_.spans) ++ spans)), comparison = work.map(_.workClass).distinct.sorted.map { cls =>
       val projected = GoalPhaseWorkComparison.project(summary.phaseSession,

@@ -20,7 +20,7 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Real managed current-workspace acquisition plus retained-native completion
   * and passive caller-resource fixtures. Numeric fixtures are not live usage.
   * @since   Oct. 29, 2026
-  * @version Nov. 30, 2026
+  * @version Dec.  3, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -387,6 +387,38 @@ final class Phase610PhaseMetricsSpec extends AnyWordSpec with Matchers with Give
   }
 
   "Operational repair and rework projection" should {
+    "include proven non-AI repairs once per episode in Phase work opportunities" in {
+      import GoalPhaseWorkComparison as C
+      Given("retained outcomes for built-in, Metals, Scalafix, AI-assisted and rolled-back repairs")
+      def _episode_(id: String, effects: Vector[String], ai: Option[Boolean] = Some(false)) =
+        C.RepairEpisode(id, "step-" + id, "validation", "compile",
+          Vector("attempt-" + id), effects, ai, Some("revalidated-" + id))
+      def _application_(id: String, tool: String) =
+        M.RepairApplication(id, Some(tool), tool, Some(true), Some(true), Some(true), Some(false),
+          Some("accepted-tree"), Some("compile-receipt"), Vector("retained-repair"))
+      val builtin = _application_("builtin-effect", "built-in")
+      val metals = _application_("metals-effect", "metals")
+      val scalafix = _application_("scalafix-effect", "scalafix")
+      val rollback = _application_("rolled-back-effect", "built-in").copy(rolledBack = Some(true))
+      val episodes = Vector(
+        _episode_("builtin", Vector(builtin.identity, builtin.identity)),
+        _episode_("metals", Vector(metals.identity)),
+        _episode_("scalafix", Vector(scalafix.identity)),
+        _episode_("ai", Vector(builtin.identity), Some(true)),
+        _episode_("unknown-ai", Vector(builtin.identity), None),
+        _episode_("rollback", Vector(rollback.identity)))
+      val repairs = M.repairs(Vector(builtin, metals, scalafix, rollback), Set.empty)
+      val operational = C.operational(C.NativeOperations(episodes = episodes ++ episodes), repairs)
+      When("the Phase work counts are projected with no AI work assignment for these corrections")
+      val summary = M.workOpportunities(_session, "root", Vector.empty, Vector.empty, Some(operational -> repairs))
+      Then("the completed opportunities identify the repair routes and agree with the no-AI total")
+      summary.opportunities.flatMap(_.route).toSet shouldBe
+        Set("without-ai:built-in", "without-ai:metals", "without-ai:scalafix")
+      summary.opportunities.size shouldBe operational.resolvedWithoutAi
+      summary.rows.find(_.identity == "work:total:RepairStep").flatMap(_.completed) shouldBe Some(3)
+      summary.rows.find(_.identity == "work:root:RepairStep:without-ai:built-in").flatMap(_.completed) shouldBe Some(1)
+    }
+
     "group retained deterministic edits per episode and distinguish fallback, unresolved and absent proof" in {
       import GoalPhaseWorkComparison as C
       val facts = C.NativeOperations()
