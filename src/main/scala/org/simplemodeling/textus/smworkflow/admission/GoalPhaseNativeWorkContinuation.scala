@@ -4580,6 +4580,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         _general_repair_c(source, cursor, core, reason => _semantic_frontier_c(source, cursor, core, reason))
       case O.Stage.Repair if cursor.strategicAttempt.nonEmpty =>
         _semantic_frontier_c(source, cursor, core)
+      case O.Stage.Repair if _has_provider_decline(cursor) =>
+        _semantic_frontier_c(source, cursor, core)
       case O.Stage.Repair if cursor.stepTestReportRepair.nonEmpty =>
         _general_repair_c(source, cursor, core, reason => _semantic_frontier_c(source, cursor, core, reason))
       case O.Stage.Repair =>
@@ -5376,7 +5378,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         checkfailure <- _check_failure_context_c(cursor, semantic.key.kind.toString)
         publicationfailure <- _publication_failure_context_c(cursor, semantic.key.kind.toString)
         initial = _request(source, cursor, semantic, context, checkfailure, publicationfailure)
-        route <- if (cursor.nativeReview.nonEmpty || cursor.nativeProgramRepair.exists(_.complete)) Consequence.success(Right(initial))
+        route <- if (cursor.nativeReview.nonEmpty || cursor.nativeProgramRepair.exists(_.complete) ||
+            (initial.providerDecline.nonEmpty && cursor.strategicAttempt.isEmpty)) Consequence.success(Right(initial))
           else _strategic_route_c(source, cursor, semantic, initial, core)
         wire <- route match {
           case Left(wait) => Consequence.success(wait)
@@ -6194,6 +6197,11 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       } yield wire
     }
 
+    private def _has_provider_decline(cursor: Cursor): Boolean = cursor.controller.next match {
+      case semantic: O.Semantic => _provider_decline(cursor, semantic).nonEmpty
+      case _ => false
+    }
+
     private def _provider_decline(cursor: Cursor, semantic: O.Semantic): Option[GoalPhaseProviderTakeover.Decline] =
       cursor.lastresult.flatMap { case (prior, returned) =>
         Option.when(returned.result.value.outcome == "declined" &&
@@ -6820,8 +6828,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             _ <- if (plan.input.kind == "RepairStep") GoalPhaseNativeCandidate.ownershipC(source, d, call, plan.controller)
               else Consequence.unit
             _ <- if (submitted.result.value.outcome == "declined") for {
-              alternate <- GoalPhaseProviderTakeover.declineC(plan.input, submitted)
-              _ <- alternate.fold(Consequence.unit)(_ => _unchanged_decline_candidate_c(plan, call))
+              _ <- GoalPhaseProviderTakeover.declineC(plan.input, submitted)
+              _ <- _unchanged_decline_candidate_c(plan, call)
             } yield () else Consequence.unit
             _ <- if (!_is_review(plan.input) || GoalPhaseQualification.satisfied(d, plan.controller, plan.validation.map(_.payload)))
               Consequence.unit else F.invalid("Issued review predates required qualification; its checks cannot be rebound to a new suffix")

@@ -213,14 +213,18 @@ editor assignments.
 
 A delegated Step editor can return `declined` before making source edits, with a
 concrete summary and empty findings. Normal Submit records that returned
-assignment. Advance may issue another continuation of the same Step and
-generation using only the remaining roles in the captured chain. It verifies
+assignment and any attributable caller observation of the returned dispatch.
+A plain decline leaves the issue ledger unchanged. Advance may issue another
+continuation of the same Step and generation using only the remaining roles in
+the captured chain. It issues that WorkOrder directly while preserving any
+already-retained runtime attempt. It verifies
 that the Git candidate has stayed the same and retains the original checks and
 repair counts. A changed candidate requires ordinary review of the pending work
 instead of automatic transfer. Once the chain is exhausted, the existing
 Decision route records the unresolved work.
 
 A returned `blocked` identifies an obstacle to progress and goes to Decision.
+It also leaves the issue ledger unchanged.
 Unknown execution remains in the transport's uncertainty handling. Old
 continuations and the departed executor cannot complete the replacement.
 

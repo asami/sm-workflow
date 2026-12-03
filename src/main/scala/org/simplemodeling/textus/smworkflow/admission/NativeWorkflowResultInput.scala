@@ -139,6 +139,10 @@ private[smworkflow] object NativeWorkflowResultInput {
         source <- json.hcursor.get[String]("source").fold(e => _invalid(e.message), Consequence.success)
         revision <- json.hcursor.get[Long]("revision").fold(e => _invalid(e.message), Consequence.success)
         state <- json.hcursor.get[Json]("state").fold(e => _invalid(e.message), Consequence.success)
+        _ <- if (!record.getString("outcome").exists(Set("declined", "blocked")) ||
+            (state.hcursor.get[String]("schema").contains("sm-workflow.caller-dispatch.v1") &&
+              state.hcursor.get[String]("status").contains("RETURNED"))) Consequence.unit
+          else _invalid("provider decline or block requires a returned caller dispatch observation")
         session <- state.hcursor.downField("request").get[String]("session_id").toOption
           .orElse(state.hcursor.downField("request").get[String]("sessionId").toOption)
           .map(Consequence.success).getOrElse(_invalid("caller route observation has no session"))

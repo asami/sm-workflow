@@ -220,7 +220,9 @@ private[smworkflow] object GoalPhaseFixIssues {
     deferred = result.issueReport.toVector.flatMap(_.deferredIssues.toVector.flatten)
     _ <- _check(deferred.isEmpty || (request.kind == "ReviewPhase" && result.outcome == "accept"),
       "deferred issues require an accepting whole-Phase review")
-    next <- request.kind match {
+    next <- if (Set("declined", "blocked")(result.outcome))
+      W.admitProviderStopC(request, result).map(_ => current)
+    else request.kind match {
       case "ImplementStep" | "TriageStep" => _check(result.issueReport.isEmpty,
         "initial implementation cannot supply an issue report").map(_ => current)
       case "RepairStep" => _repair_c(request, result, current, reports, evidence)

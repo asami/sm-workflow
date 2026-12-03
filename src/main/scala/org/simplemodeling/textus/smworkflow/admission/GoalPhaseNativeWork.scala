@@ -418,7 +418,8 @@ private[smworkflow] object GoalPhaseNativeWork {
     if (request.stepIdentity.nonEmpty && Set("ImplementStep", "RepairStep")(request.kind) &&
         request.operatingProfile.flatMap(_.dispatch).exists(_.placement == "DELEGATED") &&
         Set("declined", "blocked")(result.outcome) && _bounded_text(result.summary) &&
-        result.copy(dependencyAdmission = None, contextAssessment = None) == Result(result.outcome, result.summary, Vector.empty))
+        result.copy(dependencyAdmission = None, contextAssessment = None, callerRouteObservation = None) ==
+          Result(result.outcome, result.summary, Vector.empty))
       Consequence.unit
     else F.invalid("Provider decline or block requires a current delegated Step and a plain attributable explanation")
 
