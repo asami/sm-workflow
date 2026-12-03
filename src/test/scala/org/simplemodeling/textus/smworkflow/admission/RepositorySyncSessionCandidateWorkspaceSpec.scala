@@ -33,9 +33,7 @@ import SplitPhaseExplicitPartitionFixture.take
   *  version Nov. 19, 2026
   * @version Dec.  2, 2026
   */
-@org.goldenport.cncf.validation.annotation.ValidationSpecification(
-  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
-final class RepositorySyncSessionCandidateWorkspaceSpec extends AnyWordSpec with GivenWhenThen
+abstract class RepositorySyncCandidateWorkspaceExamples extends AnyWordSpec with GivenWhenThen
     with Phase69ConfiguredRepositoryFixture {
   private val _alias = "purpose-candidate"
   private val _parent = "purpose-parent"
@@ -44,6 +42,9 @@ final class RepositorySyncSessionCandidateWorkspaceSpec extends AnyWordSpec with
   private val _checks = Vector(_compile, _product)
   private val _suite = "candidatefixture.ProductCheckSpec"
   private val _batch_suite = "org.simplemodeling.textus.smworkflow.fixture.BatchAdmissionSpec"
+  private val _observed_setup = "ObservedMaterializationSetup"
+  private val _observed_candidate = "ObservedMaterialization"
+  private val _batch_scenarios = Set("BatchAdmission", _observed_setup, _observed_candidate)
   private val _inputs = Vector("value.txt", "src", "build.sbt", "project")
   private val _coverage = RepositorySyncProgramImpact.Policy(_checks.map(check =>
     RepositorySyncProgramImpact.Coverage(check, Vector("value.txt"), _inputs,
@@ -67,12 +68,21 @@ final class RepositorySyncSessionCandidateWorkspaceSpec extends AnyWordSpec with
     }
     val git = TypedGitHostPlanFixture.plan(Target(root.resolve("repository"), "main", "origin", "main",
       root.resolve("upstream.git").toString))
-    val observations = git.hcursor.get[Vector[Json]]("gitPrograms").toOption.get.filter(row =>
-      Set("root", "head", "index-tree", "status", "check-pending-index", "pending-diff")(row.hcursor.get[String]("operation").toOption.get))
+    val recovery = scenario == _observed_setup || scenario == _observed_candidate
+    val existing = git.hcursor.get[Vector[Json]]("gitPrograms").toOption.get
+    val recoveryAliases = Set("repository-directories", "tree", "candidate-index-links", "candidate-index-changes",
+      "candidate-filters", "candidate-status")
+    val aliases = Set("root", "head", "index-tree", "status", "check-pending-index", "pending-diff") ++
+      (if (recovery) recoveryAliases else Set.empty[String])
+    val observations = existing.filter(row => aliases(row.hcursor.get[String]("operation").toOption.get))
       .map(row => row.mapObject(fields => fields.add("target", _alias.asJson)
         .add("identity", ("candidate-" + fields("operation").get.asString.get).asJson)
         .add("capability", ("candidate-" + fields("operation").get.asString.get).asJson)))
-    val ordinary = Set("DeclarationRead", "ValidationReconstruction", "BatchAdmission")(scenario)
+    val registered = base.hcursor.get[Vector[Json]]("gitPrograms").toOption.get
+    val sourceRecovery = if (!recovery) Vector.empty else existing.filter(row =>
+      Set("repository-directories", "candidate-index-changes")(row.hcursor.get[String]("operation").toOption.get) &&
+        !registered.exists(_.hcursor.get[String]("operation") == row.hcursor.get[String]("operation")))
+    val ordinary = Set("DeclarationRead", "ValidationReconstruction")(scenario) || _batch_scenarios(scenario)
     val sourceprograms = Vector(
       TypedSbtHostPlanFixture.plan(root, TypedSbtHostPlanFixture.normalExecutable, Vector(1), operation = SbtOperation.Compile),
       TypedSbtHostPlanFixture.plan(root, TypedSbtHostPlanFixture.normalExecutable, Vector(2),
@@ -86,14 +96,14 @@ final class RepositorySyncSessionCandidateWorkspaceSpec extends AnyWordSpec with
       })
     val sbt = if (ordinary) sourceprograms ++ candidateprograms else candidateprograms
     val owner = SmWorkflowComponent.componentId.name
-    val capabilities = (observations ++ sbt).map(_.hcursor.get[Json]("capability").toOption.get)
-    val policies = if (scenario == "MissingPolicy") Vector.empty else Vector(Json.obj(
+    val capabilities = (observations ++ sourceRecovery ++ sbt).map(_.hcursor.get[Json]("capability").toOption.get)
+    val policies = if (Set("MissingPolicy", _observed_setup)(scenario)) Vector.empty else Vector(Json.obj(
       "componentId" -> owner.asJson, "parent" -> _parent.asJson, "alias" -> _alias.asJson))
     val planned = base.mapObject(fields => fields.add("schema",
       (if (initialized) "cncf.runtime-process-execution.v8" else "cncf.runtime-process-execution.v7").asJson)
       .add("sessionCandidateWorkspaces", Json.fromValues(policies)).add("validationChecks", Json.arr())
       .add("sbtPrograms", Json.fromValues(sbt))
-      .add("gitPrograms", fields("gitPrograms").get.mapArray(_ ++ observations))
+      .add("gitPrograms", fields("gitPrograms").get.mapArray(_ ++ observations ++ sourceRecovery))
       .add("workspaces", fields("workspaces").get.mapArray(_ ++ Vector(
         Json.obj("identity" -> _parent.asJson, "root" -> parent.toString.asJson),
         Json.obj("identity" -> _alias.asJson, "root" -> placeholder.toString.asJson))))
@@ -134,7 +144,9 @@ final class RepositorySyncSessionCandidateWorkspaceSpec extends AnyWordSpec with
     Files.createDirectories(repository.resolve("src/test/scala"))
     Files.createDirectories(repository.resolve("docs"))
     Files.writeString(repository.resolve("project/build.properties"), "sbt.version=1.9.7\n")
-    Files.writeString(repository.resolve(".gitignore"), "target/\nproject/target/\nproject/project/\n.bsp/\n")
+    val ignored = "target/\nproject/target/\nproject/project/\n.bsp/\n" +
+      (if (Set(_observed_setup, _observed_candidate)(scenario)) "unowned-debug/\n" else "")
+    Files.writeString(repository.resolve(".gitignore"), ignored)
     Files.writeString(repository.resolve("build.sbt"), """scalaVersion := "2.12.18"
       |libraryDependencies += "org.scalatest" %% "scalatest" % "3.2.19" % Test
       |""".stripMargin)
@@ -163,10 +175,19 @@ final class RepositorySyncSessionCandidateWorkspaceSpec extends AnyWordSpec with
       |""".stripMargin)
     Files.writeString(repository.resolve("value.txt"), "incorrect\n")
     Files.writeString(repository.resolve("docs/purpose.md"), "original document\n")
-    if (scenario == "BatchAdmission") {
+    if (_batch_scenarios(scenario)) {
       TypedSbtHostPlanFixture.buildMetadata(root, classOf[RepositorySyncSessionCandidateWorkspaceSpec])
       val build = repository.resolve("build.sbt")
       Files.writeString(build, Files.readString(build).replace(classOf[RepositorySyncSessionCandidateWorkspaceSpec].getName, _batch_suite))
+      if (scenario == _observed_setup) Files.writeString(build,
+        """|val observedExtraOutput = taskKey[Unit]("Write a fixture validation output")
+           |observedExtraOutput := {
+           |  val output = baseDirectory.value / "extra" / "target"
+           |  IO.createDirectory(output)
+           |  IO.write(output / "compiled.txt", "fixture validation output")
+           |}
+           |Compile / compile := ((Compile / compile) dependsOn observedExtraOutput).value
+           |""".stripMargin, java.nio.file.StandardOpenOption.APPEND)
       Files.writeString(repository.resolve("src/test/scala/ProductCheck.scala"), """package org.simplemodeling.textus.smworkflow.fixture
         |
         |import candidatefixture.Value
@@ -195,19 +216,20 @@ final class RepositorySyncSessionCandidateWorkspaceSpec extends AnyWordSpec with
   override protected def _setup_commands_(root: Path, scenario: String): Vector[Vector[String]] = {
     val paths = Vector("docs/purpose.md", "src/main/scala/candidatefixture/Value.scala") ++
       Option.when(scenario == "DeclarationRead")("project.yaml") ++
-      Option.when(scenario == "BatchAdmission")("project/LabelledTests.scala")
+      Option.when(_batch_scenarios(scenario))("project/LabelledTests.scala")
     super._setup_commands_(root, "Equal").patch(2, Vector(Vector("-C", root.resolve("repository").toString,
       "add", "--") ++ paths), 0)
   }
 
-  private def _store_c(call: Setup, root: Path, identity: InstanceIdentity): Consequence[N.Store] = {
+  private def _store_c(call: Setup, root: Path, identity: InstanceIdentity,
+    coverage: RepositorySyncProgramImpact.Policy = _coverage): Consequence[N.Store] = {
     val definition = take(RepositorySyncDefinitionBinding.bindC)
     val declaration = F.Declaration(_configuration_, _collection_("instances"), _collection_("continuations"),
       ThreeWorkflowNormalHostFixture.definition(root).repository.input,
       Target(root.resolve("repository"), "main", "origin", "main", root.resolve("upstream.git").toString),
       documentInputs = Some(io.circe.parser.decode[RepositorySyncDocumentInputs.Policy](
         _parameters(root)(RepositorySyncDocumentInputs.declaration.name)).toOption.get),
-      purposeValidation = Some(StandardWorkflowRuntime.normalRepositoryValidation(Some(_coverage))))
+      purposeValidation = Some(StandardWorkflowRuntime.normalRepositoryValidation(Some(coverage))))
     for {
       session <- F.sessionC(identity.value, declaration, definition, call.core)
       store <- N.bindC(session, declaration, call.core, _ => Consequence.unit)
@@ -232,7 +254,189 @@ final class RepositorySyncSessionCandidateWorkspaceSpec extends AnyWordSpec with
       _product.copy(invocation = Some(C.Invocation(_product.identity, inventory, reference, "develop"))))
   }
 
-  "Session-owned Purpose candidate workspace" should {
+  protected final def observedMaterializationExample(): Unit = "Observed Purpose materialization" should {
+    "observe a clean managed Purpose after a lost materialization result without replay" in {
+      val root = _root("observe-materialization")
+      val repository = root.resolve("repository")
+      val source = "src/main/scala/candidatefixture/Value.scala"
+      val code = "package candidatefixture\nobject Value { val expected = \"batch value\\n\" }\n"
+      val value = "batch value\n"
+      val checks = Vector(_compile, _product.copy(kind = WorkflowSbtValidation.Kind.Test))
+      val policy = RepositorySyncProgramImpact.Policy(checks.map(check =>
+        RepositorySyncProgramImpact.Coverage(check, Vector("value.txt", "src"), _inputs, "Actual recovery fixture inputs")),
+        checks, Vector("build.sbt", "project"), "Ordinary program coverage", Vector.empty)
+      val outputRoots = Vector("target", "project/target", "project/project/target")
+      val extraOutput = "extra/target"
+      def settingsFor(roots: Vector[String]): Map[String, String] = _parameters(root) ++ Map(
+        RepositorySyncProgramImpact.declaration.name -> policy.asJson.noSpaces,
+        RepositorySyncObservedPurposeMaterialization.outputRoots.name -> roots.asJson.noSpaces)
+      val settings = settingsFor(outputRoots)
+      val input = Property("input", Record.data("syncMode" -> "FULL_STATE"), None)
+      var original = Option.empty[V.RepositoryDirectoryBatchResult]
+      _with_runtime_(root, _observed_setup, hostParameters = settings) { (owner, component, actor, prepare) =>
+        prepare(_.setupC(_setup_commands_(root, _observed_setup).size))
+        Files.writeString(repository.resolve(source), code)
+        Files.writeString(repository.resolve("value.txt"), value)
+        def invoke[A: org.goldenport.convert.ValueReader](operation: String, properties: List[Property]): A =
+          read_value[A](take(owner.executeOperationResponseInContext(Request.of(component = component.name,
+            service = "RepositorySyncService", operation = operation, properties = properties), actor)))
+        val issued = invoke[V.RepositoryDirectoryBatchResult](RepositorySyncDirectoryList.syncOperation, List(input))
+        val child = InstanceIdentity(issued.repositories.head.sessionId)
+        var work = Option.empty[WorkflowInteraction[P.Request, Nothing]]
+        prepare(_.repositoryWorkC(child, RepositorySyncPurposeContinuation.completionOperation, P.inputCodec)
+          .map(value => { work = Some(value); () }))
+        val actual = work.get
+        val request = actual.current.asInstanceOf[WorkflowContinuation.WorkOrder[P.Request]].request
+        val proposal = P.Result("resolved", "One process-qualified Purpose", Vector(
+          P.Group("code", "Update the compiled and runtime values", "Update both values", Vector.empty,
+            Vector(P.Content(source, Some(code)), P.Content("value.txt", Some(value))), Vector.empty,
+            "The two values must agree in the final ADMISSION run")), Vector.empty)
+        val reference = ContextReference("observed-materialization-author", "1")
+        val reply = ContinuationResult(actual.handle, request.runId, request.continuationId, request.expectedRevision,
+          request.context.snapshot, TypedValue(request.resultType.get.value, proposal), reference, Vector.empty,
+          ExecutionEvidence(Vector(reference), Some("observed-materialization-specification")))
+        invoke[V.RepositorySyncConflictSubmissionResult]("submitRepositoryPurposeResult",
+          take(NativeWorkflowOperationInputFixture.submissionC(reply))).accepted shouldBe true
+        val stopped = invoke[V.RepositoryDirectoryBatchResult](RepositorySyncDirectoryList.syncOperation,
+          List(Property("sessionId", issued.sessionId, None), input))
+        stopped.repositories.head.condition shouldBe Some("purpose-materialization-preflight")
+        original = Some(stopped)
+      }
+      val batch = original.get
+      val child = InstanceIdentity(batch.repositories.head.sessionId)
+      val selection = List(Property("sessionId", child.value, None))
+      var retained = Option.empty[N.Stage]
+      var destination = Option.empty[Path]
+      _with_runtime_(root, _observed_candidate, hostParameters = settings) { (owner, component, actor, prepare) =>
+        def invoke[A: org.goldenport.convert.ValueReader](operation: String, properties: List[Property]): A =
+          read_value[A](take(owner.executeOperationResponseInContext(Request.of(component = component.name,
+            service = "RepositorySyncService", operation = operation, properties = properties), actor)))
+        Given("the normal retained allocation and an actual Git effect whose result is not stored")
+        prepare(call => _store_c(call, root, child, policy).flatMap { store => for {
+          prepared <- store.loadC("purpose-1-prepared").map(_.get)
+          progress = prepared.payload.purposes.get
+          binding <- RepositorySyncSessionWorkspace.resolveC(store, progress, store.declaration.purposeValidation)
+          sourceId <- org.goldenport.cncf.workspace.WorkspaceId.parseC(binding.source)
+          parent <- org.goldenport.cncf.workspace.WorkspaceId.parseC(binding.parent)
+          alias <- org.goldenport.cncf.workspace.WorkspaceId.parseC(binding.alias)
+          allocating <- store.saveC("purpose-1-allocate-intent", "purpose-progress", prepared.record,
+            prepared.payload.copy(stage = "PurposeAllocating"))
+          selected <- WorkflowManagedProcessExecution.prepareSessionCandidateC(store.core, sourceId, parent, alias,
+            binding.session, binding.candidate)
+          allocated <- store.saveC("purpose-1-allocated", "purpose-progress", allocating.record,
+            allocating.payload.copy(stage = "PurposeAllocated", purposes = Some(progress.copy(sessionWorkspace = Some(binding)))))
+          candidate <- P.producerC(progress.candidate.get)
+          group = progress.plan.get.groups.head
+          id <- org.goldenport.cncf.processexecution.GitSelectionId.parseC(group.identity)
+          paths = group.content.map(c => take(org.goldenport.cncf.processexecution.GitPath.parseC(c.path)))
+          parameters = org.goldenport.cncf.processexecution.GitSelectionParameters(id, paths, Some(group.message))
+          intent <- store.saveC("purpose-1-materialize-intent", "purpose-progress", allocated.record,
+            allocated.payload.copy(stage = "PurposeMaterializing"))
+          materialized <- WorkflowManagedProcessExecution.executePurposeC(store.core.copy(executionContext = selected.context),
+            GitOperation.MaterializePurposeCandidate(id, candidate, alias), parameters)
+          _ <- materialized.valueC
+          read <- RepositorySyncSessionWorkspace.observationCoreC(store.core, binding)
+          path <- WorkflowManagedProcessExecution.executeGitC(read, GitOperation.Root, binding.alias).flatMap(_.valueC)
+        } yield {
+          retained = Some(intent)
+          destination = Some(Path.of(path))
+        } })
+        val untracked = destination.get.resolve("untracked.txt")
+        Files.writeString(untracked, "unrelated\n")
+        invoke[V.RepositorySyncAdvanceResult]("advanceRepositorySync", selection).condition shouldBe
+          Some("purpose-materialization-observation-required")
+        Files.delete(untracked)
+        val ignored = Files.createDirectory(destination.get.resolve("unowned-debug"))
+        val unknown = Files.writeString(ignored.resolve("trace.txt"), "unclaimed output\n")
+        invoke[V.RepositorySyncAdvanceResult]("advanceRepositorySync", selection).condition shouldBe
+          Some("purpose-materialization-observation-required")
+        Files.delete(unknown)
+        Files.delete(ignored)
+        val premature = Files.createDirectory(destination.get.resolve("target"))
+        val stale = Files.writeString(premature.resolve("previous.txt"), "before any validation\n")
+        invoke[V.RepositorySyncAdvanceResult]("advanceRepositorySync", selection).condition shouldBe
+          Some("purpose-materialization-observation-required")
+        Files.delete(stale)
+        Files.delete(premature)
+        Files.writeString(repository.resolve("value.txt"), "changed after preparation\n")
+        invoke[V.RepositorySyncAdvanceResult]("advanceRepositorySync", selection).condition shouldBe
+          Some("purpose-materialization-observation-required")
+        Files.writeString(repository.resolve("value.txt"), value)
+        prepare(_.currentC(child).map { current =>
+          _encoded_record(current) shouldBe _encoded_record(retained.get.record)
+          Files.exists(root.resolve("sbt-command-lines.txt")) shouldBe false
+          ()
+        })
+      }
+      def validationCommands: Vector[String] = Files.readString(root.resolve("sbt-command-lines.txt"))
+        .linesIterator.filter(Set("compile", "testAdmission")).toVector
+      var compile = Option.empty[N.Stage]
+      When("ordinary Advance compiles the observed candidate and encounters an undeclared output root")
+      _with_runtime_(root, _observed_candidate, hostParameters = settings) { (owner, component, actor, prepare) =>
+        val result = owner.executeOperationResponseInContext(Request.of(component = component.name,
+          service = "RepositorySyncService", operation = "advanceRepositorySync", properties = selection), actor)
+        result.toString should include("Observed candidate does not match the retained Git selection")
+        validationCommands shouldBe Vector("compile")
+        Files.isRegularFile(destination.get.resolve(extraOutput).resolve("compiled.txt")) shouldBe true
+        prepare(call => _store_c(call, root, child, policy).flatMap(_.loadC("purpose-1-check-0-result")).map { saved =>
+          compile = saved
+          saved.get.payload.purposes.get.receipts.last.exitCode shouldBe Some(0)
+          ()
+        })
+      }
+      _with_runtime_(root, _observed_candidate, hostParameters = settingsFor(outputRoots.dropRight(1) :+ extraOutput)) {
+        (owner, component, actor, _) =>
+          val result = owner.executeOperationResponseInContext(Request.of(component = component.name,
+            service = "RepositorySyncService", operation = "advanceRepositorySync", properties = selection), actor)
+          result.toString should include("removed an original root")
+          validationCommands shouldBe Vector("compile")
+      }
+      Then("adding the ignored output root permits normal continuation without another Compile")
+      _with_runtime_(root, _observed_candidate, hostParameters = settingsFor(outputRoots :+ extraOutput)) { (owner, component, actor, prepare) =>
+        def invoke[A: org.goldenport.convert.ValueReader](operation: String, properties: List[Property]): A =
+          read_value[A](take(owner.executeOperationResponseInContext(Request.of(component = component.name,
+            service = "RepositorySyncService", operation = operation, properties = properties), actor)))
+        val unknown = Files.createDirectories(destination.get.resolve("unowned-debug")).resolve("later.txt")
+        Files.writeString(unknown, "unrelated ignored output\n")
+        val refused = owner.executeOperationResponseInContext(Request.of(component = component.name,
+          service = "RepositorySyncService", operation = "advanceRepositorySync", properties = selection), actor)
+        refused.toString should include("Observed candidate does not match the retained Git selection")
+        validationCommands shouldBe Vector("compile")
+        Files.delete(unknown)
+        Files.delete(unknown.getParent)
+        val continuation = List(Property("sessionId", batch.sessionId, None), input)
+        val result = invoke[V.RepositoryDirectoryBatchResult](RepositorySyncDirectoryList.syncOperation, continuation)
+        withClue(result.toString) { result.outcome shouldBe "Completed" }
+        invoke[V.RepositoryDirectoryBatchResult](RepositorySyncDirectoryList.syncOperation, continuation) shouldBe result
+        validationCommands shouldBe Vector("compile", "testAdmission")
+        prepare(call => _store_c(call, root, child, policy).flatMap { store => for {
+          actual <- store.loadC("purpose-1-materialize-intent")
+          absent <- store.loadC("purpose-1-materialized")
+          observed <- store.loadC("purpose-1-materialization-observed").map(_.get)
+          actualCompile <- store.loadC("purpose-1-check-0-result").map(_.get)
+          current <- call.currentC(child)
+        } yield {
+          _encoded_record(actual.get.record) shouldBe _encoded_record(retained.get.record)
+          actual.get.payload shouldBe retained.get.payload
+          absent shouldBe None
+          val progress = observed.payload.purposes.get
+          progress.effects shouldBe retained.get.payload.purposes.get.effects
+          progress.sessionWorkspace.get.materialization shouldBe None
+          progress.sessionWorkspace.get.observedMaterialization.get.intentRevision shouldBe retained.get.record.revision.value
+          progress.sessionWorkspace.get.observedMaterialization.get.validationOutputs shouldBe outputRoots
+          _encoded_record(actualCompile.record) shouldBe _encoded_record(compile.get.record)
+          actualCompile.payload shouldBe compile.get.payload
+          current.history.count(_.currentProgression.contains(ProgressionReference("sync.PurposeMaterializing"))) shouldBe 1
+          current.history.count(_.currentProgression.contains(ProgressionReference("sync.PurposeAllocated"))) shouldBe 1
+          Files.readString(destination.get.resolve("value.txt")) shouldBe value
+          Files.isDirectory(destination.get.resolve("target")) shouldBe true
+          ()
+        } })
+      }
+    }
+  }
+
+  protected final def candidateWorkspaceExamples(): Unit = "Session-owned Purpose candidate workspace" should {
     "test the committed Purpose batch once before native synchronization" in {
       Given("two code Purposes and real managed Compile and Test programs for a clean automatic batch")
       val root = _root("batch-admission")
@@ -1069,4 +1273,16 @@ final class RepositorySyncSessionCandidateWorkspaceSpec extends AnyWordSpec with
       }
     }
   }
+}
+
+@org.goldenport.cncf.validation.annotation.ValidationSpecification(
+  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
+final class RepositorySyncSessionCandidateWorkspaceSpec extends RepositorySyncCandidateWorkspaceExamples {
+  candidateWorkspaceExamples()
+}
+
+@org.goldenport.cncf.validation.annotation.ValidationSpecification(
+  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
+final class RepositorySyncObservedPurposeMaterializationSpec extends RepositorySyncCandidateWorkspaceExamples {
+  observedMaterializationExample()
 }

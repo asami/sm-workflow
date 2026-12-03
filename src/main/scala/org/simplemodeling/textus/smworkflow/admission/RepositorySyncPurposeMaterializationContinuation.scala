@@ -251,6 +251,32 @@ private[smworkflow] object RepositorySyncPurposeMaterializationContinuation {
   private def _history_c(current: InstanceRecord, stage: N.Stage): Consequence[Unit] =
     prefixC(current, stage.record.revision.value.toString).flatMap(value =>
       if (value == stage.record) Consequence.unit else N.invalid("materialization receipt crosses immutable native history"))
+
+  /** The managed allocation supplies the destination; fixed-slot recovery
+    * still uses its separately authorized empty-destination continuation. */
+  def resultlessManagedIntentC(store: N.Store, attempt: String): Consequence[N.Stage] = {
+    val intentKey = attempt + "-materialize-intent"
+    val allocatedKey = attempt + "-allocated"
+    val prefix = "native-repository:" + store.identity + ":"
+    val historical = store.scoped("")
+    for {
+      intent <- _load_c(store, intentKey)
+      allocated <- _load_c(store, allocatedKey)
+      _ <- _history_c(intent.record, allocated)
+      _ <- if (historical.key(intentKey) == intentKey &&
+          intent.record.causation.value == prefix + intentKey && allocated.record.causation.value == prefix + allocatedKey &&
+          intent.record.lifecycle == Lifecycle.Active && intent.record.suspension.isEmpty &&
+          intent.record.currentProgression.contains(ProgressionReference("sync.PurposeMaterializing")) &&
+          allocated.payload.stage == "PurposeAllocated" && intent.payload == allocated.payload.copy(stage = "PurposeMaterializing") &&
+          intent.record.revision == allocated.record.revision.next && intent.payload.purposeMaterialization.isEmpty) Consequence.unit
+        else N.invalid("Purpose materialization intent crosses the adjacent managed allocation")
+      result <- historical.loadC(attempt + "-materialized")
+      failed <- historical.loadC(attempt + "-materialize-result")
+      _ <- if (result.isEmpty && failed.isEmpty) Consequence.unit
+        else N.invalid("Purpose materialization has an actual result and cannot use resultless observation")
+    } yield intent
+  }
+
   private def _preparation_c(store: N.Store, current: InstanceRecord, prepared: N.Stage): Consequence[Unit] =
     prepared.payload.purposeMaterialization match {
       case Some(direction) => _adoption_c(store, current, direction).flatMap(saved =>

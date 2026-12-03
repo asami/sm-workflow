@@ -401,6 +401,8 @@ private[smworkflow] object WorkflowManagedProcessExecution {
       case GitOperation.CheckPendingIndex(parent) => git_check_pending_index(target, parent)
       case GitOperation.PendingDiff(parent) => git_pending_diff(target, parent)
       case GitOperation.PendingPaths(parent) => git_pending_paths(target, parent)
+      case GitOperation.CandidateIndexChanges(tree) =>
+        ConsequenceT.liftF(Free.liftF(UnitOfWorkOp.GitExec(target, GitOperation.CandidateIndexChanges(tree))))
       case GitOperation.StageSelected(selection) => git_stage_selected(target, selection)
       case GitOperation.StageSelectedAll(selection) => git_stage_selected_all(target, selection)
       case GitOperation.CommitSelected(selection) => git_commit_selected(target, selection)

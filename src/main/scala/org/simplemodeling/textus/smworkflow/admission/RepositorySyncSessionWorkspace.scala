@@ -107,6 +107,43 @@ private[smworkflow] object RepositorySyncSessionWorkspace {
     context <- SessionCandidateWorkspace.observationContextC(core.executionContext, reference, record(value))
   } yield core.copy(executionContext = context)
 
+  def observeMaterializationC(core: ActionCall.Core, value: P.SessionWorkspace, candidate: P.Candidate,
+    attemptKey: String, intentRevision: Long, outputRoots: Vector[String]):
+      Consequence[RepositorySyncSessionWorkspaceReceipt.Observation] = for {
+    expected <- SessionCandidateWorkspaceReference.fromRecordC(record(value))
+    commit <- GitObjectId.parseC(candidate.commit)
+    tree <- GitObjectId.parseC(candidate.tree)
+    observed <- SessionCandidateWorkspace.observeMaterializedC(core.executionContext, expected, record(value), commit, tree)
+    _ <- if (observed.record == expected.record && observed.commit == commit && observed.tree == tree) Consequence.unit
+      else N.invalid("Candidate materialization observation crosses its retained allocation or candidate")
+  } yield RepositorySyncSessionWorkspaceReceipt.Observation(attemptKey, intentRevision, commit.value, tree.value, outputRoots)
+
+  def observedCoreC(core: ActionCall.Core, value: P.SessionWorkspace, candidate: P.Candidate,
+    validationOutputs: Vector[String]):
+      Consequence[ActionCall.Core] = for {
+    observation <- value.observedMaterialization.map(Consequence.success)
+      .getOrElse(N.invalid("Actual candidate workspace observation is absent"))
+    _ <- if (observation.commit == candidate.commit && observation.tree == candidate.tree) Consequence.unit
+      else N.invalid("Observed materialization candidate changed")
+    expected <- SessionCandidateWorkspaceReference.fromRecordC(record(value))
+    commit <- GitObjectId.parseC(observation.commit)
+    tree <- GitObjectId.parseC(observation.tree)
+    selected <- if (validationOutputs.isEmpty)
+      SessionCandidateWorkspace.reacquireObservedC(core.executionContext, expected, record(value), commit, tree)
+    else for {
+      outputs <- validationOutputs.foldLeft(Consequence.success(Vector.empty[WorkspaceRelativePath])) {
+        (prior, text) => for {
+          paths <- prior
+          path <- WorkspaceRelativePath.parseC(text)
+        } yield paths :+ path
+      }
+      acquired <- SessionCandidateWorkspace.reacquireObservedAfterValidationC(core.executionContext, expected,
+        record(value), commit, tree, outputs)
+    } yield acquired
+    _ <- if (selected.reference.record == expected.record && selected.alias.value == value.alias) Consequence.unit
+      else N.invalid("Reacquired observation crosses the retained candidate workspace")
+  } yield core.copy(executionContext = selected.context)
+
   def materializedCoreC(core: ActionCall.Core, value: P.SessionWorkspace, candidate: P.Candidate): Consequence[ActionCall.Core] = for {
     _ <- if (value.materialCandidate.contains(candidate)) Consequence.unit else N.invalid("Retained materialization candidate changed")
     material <- value.materialization.map(Consequence.success).getOrElse(N.invalid("Actual materialization receipt is absent"))

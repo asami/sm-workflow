@@ -9,6 +9,7 @@ import RepositorySyncManagedGitObservation as G
 import RepositorySyncNativeProgressStore as N
 import RepositorySyncNativeMergeValidation as C
 import RepositorySyncPurpose as P
+import RepositorySyncObservedPurposeMaterialization as O
 import WorkflowManagedProcessExecution as E
 
 /** Native ordered purpose effects use the existing mechanical intent/results.
@@ -218,7 +219,14 @@ private[smworkflow] object RepositorySyncPurposeRuntime {
           next <- _drive_c(store, materialized, policy, authority, review, finish)
         } yield next
       } yield output
-      case "PurposeMaterialized" if progress.sessionWorkspace.exists(_.root.isEmpty) => for {
+      case "PurposeMaterializing" if progress.sessionWorkspace.nonEmpty =>
+        O.recoverC(store, source, progress) match {
+          case Consequence.Success(observed) => _drive_c(store, observed, policy, authority, review, finish)
+          case Consequence.Failure(conclusion) =>
+            _wait_("Purpose Git result remains UNKNOWN. Existing candidate observation did not admit continuation: " +
+              conclusion.show, "purpose-materialization-observation-required")
+        }
+      case "PurposeMaterialized" if progress.sessionWorkspace.exists(w => w.root.isEmpty && w.observedMaterialization.isEmpty) => for {
         selected <- progress.sessionWorkspace.map(Consequence.success).getOrElse(N.invalid("Session workspace is absent"))
         _ <- if (selected.materialization.nonEmpty) Consequence.unit else N.invalid("Actual materialization receipt is absent")
         scoped <- RepositorySyncSessionWorkspace.observationCoreC(store.core, selected)
@@ -237,8 +245,7 @@ private[smworkflow] object RepositorySyncPurposeRuntime {
       case "PurposeMaterialized" => for {
         selected <- slot.map(Consequence.success).getOrElse(N.invalid("purpose slot mapping is absent"))
         candidate = progress.candidate.get
-        _ <- candidateWorkspaceC(store, selected, candidate, progress.sessionWorkspace)
-        scoped <- candidateCoreC(store, progress)
+        scoped <- _checked_workspace_c(store, selected, progress)
         parent <- GitObjectId.parseC(candidate.parent)
         tree <- GitObjectId.parseC(candidate.tree)
         delta <- E.executeGitC(store.core, GitOperation.TreeChanges(parent, tree)).flatMap(_.valueC)
@@ -300,7 +307,7 @@ private[smworkflow] object RepositorySyncPurposeRuntime {
         }
         else for {
           selected <- slot.map(Consequence.success).getOrElse(N.invalid("purpose validation slot is absent"))
-          _ <- candidateWorkspaceC(store, selected, progress.candidate.get, progress.sessionWorkspace)
+          _ <- candidateWorkspaceC(store, selected, progress)
           granted <- authority.map(Consequence.success).getOrElse(N.invalid("purpose commit has no current host authority"))
           _ <- granted.admitC(store.core, store.context, store.declaration.target, RepositorySyncNativeConvergence.Effect.PurposeCommit)
           candidate <- P.producerC(progress.candidate.get)
@@ -419,8 +426,7 @@ private[smworkflow] object RepositorySyncPurposeRuntime {
       for {
         _ <- RepositorySyncPurposeTestOnlyContinuation.authenticateC(store, source)
         _ <- RepositorySyncFormalFailureContinuation.authenticatePurposeAttemptC(store, source, policy)
-        _ <- candidateWorkspaceC(store, slot, progress.candidate.get, progress.sessionWorkspace)
-        scoped <- candidateCoreC(store, progress)
+        scoped <- _checked_workspace_c(store, slot, progress)
         _ <- slot.checkWorkspaces.get(check.identity).fold(Consequence.unit)(workspace => for {
           actual <- E.executeGitC(scoped, GitOperation.Root, workspace).flatMap(_.valueC)
           expected <- E.executeGitC(scoped, GitOperation.Root, slot.workspace).flatMap(_.valueC)
@@ -450,7 +456,7 @@ private[smworkflow] object RepositorySyncPurposeRuntime {
     } else for {
       _ <- RepositorySyncPurposeTestOnlyContinuation.authenticateC(store, source)
       _ <- RepositorySyncFormalFailureContinuation.authenticatePurposeAttemptC(store, source, policy)
-      _ <- candidateWorkspaceC(store, slot, progress.candidate.get, progress.sessionWorkspace)
+      _ <- candidateWorkspaceC(store, slot, progress)
       _ <- if (selected.zip(progress.receipts.drop(1)).forall((check, receipt) => C.productSuccessful(receipt, check))) Consequence.unit
         else N.invalid("retained failed/unknown purpose check cannot become success")
       // A foreign-tree group needs the current native input-equivalence owner,
@@ -506,8 +512,7 @@ private[smworkflow] object RepositorySyncPurposeRuntime {
         "Ordinary purpose validation failed or was refused; actual retained observations require their owning disposition", "purpose-check-failed"))
     for {
       _ <- RepositorySyncFormalFailureContinuation.authenticatePurposeAttemptC(store, source, policy)
-      _ <- candidateWorkspaceC(store, slot, candidate, progress.sessionWorkspace)
-      scoped <- candidateCoreC(store, progress)
+      scoped <- _checked_workspace_c(store, slot, progress)
       result <- if (group.build.isEmpty) for {
         intent <- save("build-intent", "PurposeChecking", source, group.copy(pending = Some("build")))
         actual <- E.discoveryBuildAttemptC(scoped, slot.workspace)
@@ -581,16 +586,31 @@ private[smworkflow] object RepositorySyncPurposeRuntime {
       for {
         workspace <- RepositorySyncSessionWorkspace.requireCurrentBindingC(store, progress)
         candidate <- progress.candidate.map(Consequence.success).getOrElse(N.invalid("Session candidate is absent"))
-        selected <- RepositorySyncSessionWorkspace.materializedCoreC(store.core, workspace, candidate)
+        selected <- if (workspace.observedMaterialization.nonEmpty) O.reacquireC(store, progress, workspace, candidate)
+          else RepositorySyncSessionWorkspace.materializedCoreC(store.core, workspace, candidate)
       } yield selected
     }
 
-  def candidateWorkspaceC(store: N.Store, slot: P.Slot, candidate: P.Candidate,
-    session: Option[P.SessionWorkspace] = None): Consequence[Unit] = for {
+  private def _checked_workspace_c(store: N.Store, slot: P.Slot, progress: P.Progress):
+      Consequence[org.goldenport.cncf.action.ActionCall.Core] =
+    if (progress.sessionWorkspace.exists(_.observedMaterialization.nonEmpty))
+      if (progress.sessionWorkspace.exists(_.slot == slot)) candidateCoreC(store, progress)
+      else N.invalid("Observed Purpose validation crosses its retained slot")
+    else _known_workspace_c(store, slot, progress.candidate.get, progress.sessionWorkspace).flatMap(_ =>
+      candidateCoreC(store, progress))
+
+  def candidateWorkspaceC(store: N.Store, slot: P.Slot, progress: P.Progress): Consequence[Unit] =
+    if (progress.sessionWorkspace.exists(_.observedMaterialization.nonEmpty))
+      _checked_workspace_c(store, slot, progress).map(_ => ())
+    else _known_workspace_c(store, slot, progress.candidate.get, progress.sessionWorkspace)
+
+  private def _known_workspace_c(store: N.Store, slot: P.Slot, candidate: P.Candidate,
+    session: Option[P.SessionWorkspace]): Consequence[Unit] = for {
     _ <- if (session.forall(value => value.session == store.identity && value.slot == slot &&
       value.source == RepositorySyncDirectoryList.workspace(store.core, "sm-workflow-repository"))) Consequence.unit
       else N.invalid("Retained candidate workspace crosses its Session or source")
-    core <- session.fold(Consequence.success(store.core))(value => RepositorySyncSessionWorkspace.materializedCoreC(store.core, value, candidate))
+    core <- session.fold(Consequence.success(store.core))(value =>
+      RepositorySyncSessionWorkspace.materializedCoreC(store.core, value, candidate))
     head <- E.executeGitC(core, GitOperation.Head, slot.workspace).flatMap(_.valueC)
     index <- E.executeGitC(core, GitOperation.IndexTree, slot.workspace).flatMap(_.valueC)
     dirty <- E.executeGitC(core, GitOperation.Status, slot.workspace).flatMap(_.valueC)
@@ -680,7 +700,7 @@ private[smworkflow] object RepositorySyncPurposeRuntime {
     candidate <- progress.candidate.map(Consequence.success).getOrElse(N.invalid("Failed Purpose candidate is absent"))
     slot <- RepositorySyncPurpose.slot(store.declaration.purposePolicy, store.context.repositoryIdentity, progress).map(Consequence.success)
       .getOrElse(N.invalid("Failed Purpose validation slot is absent"))
-    _ <- candidateWorkspaceC(store, slot, candidate, progress.sessionWorkspace)
+    _ <- candidateWorkspaceC(store, slot, progress)
     actual <- G.inspectC(store.core)
     _ <- store.scopeC(actual.observed)
     index <- G.indexTreeC(store.core)
@@ -699,7 +719,7 @@ private[smworkflow] object RepositorySyncPurposeRuntime {
     } yield () }
     after <- G.inspectC(store.core)
     afterIndex <- G.indexTreeC(store.core)
-    _ <- candidateWorkspaceC(store, slot, candidate, progress.sessionWorkspace)
+    _ <- candidateWorkspaceC(store, slot, progress)
     _ <- if (after == actual && afterIndex == index) Consequence.unit else N.invalid("Purpose original repository drifted during observation")
   } yield snapshot
 

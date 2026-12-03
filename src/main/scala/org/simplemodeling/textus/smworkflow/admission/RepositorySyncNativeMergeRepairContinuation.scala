@@ -403,18 +403,18 @@ private[smworkflow] object RepositorySyncNativeMergeRepairContinuation {
         case Some(progress) =>
           val setup = for {
             scoped <- RepositorySyncPurposeWorkspace.scopedStoreC(store, progress)
-            candidate <- progress.candidate.filter(c => c.parent == review.localTip && c.parent == review.remoteTip &&
+            _ <- progress.candidate.filter(c => c.parent == review.localTip && c.parent == review.remoteTip &&
                 c.tree == review.indexTree && review.priorReview.isEmpty).map(Consequence.success)
               .getOrElse(N.invalid("repair packet crosses its retained Purpose candidate"))
             slot <- RepositorySyncPurpose.slot(scoped.declaration.purposePolicy, scoped.context.repositoryIdentity, progress)
               .map(Consequence.success).getOrElse(N.invalid("repair packet has no retained Purpose workspace"))
-            _ <- RepositorySyncPurposeRuntime.candidateWorkspaceC(scoped, slot, candidate, progress.sessionWorkspace)
+            _ <- RepositorySyncPurposeRuntime.candidateWorkspaceC(scoped, slot, progress)
             core <- RepositorySyncPurposeRuntime.candidateCoreC(scoped, progress)
-          } yield (scoped, slot, candidate, core)
+          } yield (scoped, slot, core)
           setup match {
-            case Consequence.Success((scoped, slot, candidate, core)) => for {
+            case Consequence.Success((scoped, slot, core)) => for {
               observed <- _observe_provider_diffs_c(core, slot.workspace, review, "purpose-diff", "purpose-diff")
-              _ <- RepositorySyncPurposeRuntime.candidateWorkspaceC(scoped, slot, candidate, progress.sessionWorkspace)
+              _ <- RepositorySyncPurposeRuntime.candidateWorkspaceC(scoped, slot, progress)
             } yield observed
             case Consequence.Failure(_) => Consequence.success(Left("incomplete-context: verified Purpose workspace unavailable"))
           }

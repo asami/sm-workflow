@@ -19,7 +19,7 @@ import WorkflowSbtValidation.Kind
 
 /** Append one fixed behavioral check after the original complete process batch.
   * @since   Nov. 21, 2026
-  * @version Nov. 21, 2026
+  * @version Dec.  2, 2026
   */
 private[smworkflow] object RepositorySyncPurposeTestOnlyContinuation {
   val policy = "sm-workflow.repository-sync-purpose-additional-test-only.v1"
@@ -178,7 +178,7 @@ private[smworkflow] object RepositorySyncPurposeTestOnlyContinuation {
     progress <- source.payload.purposes.filter(p => p.assessment.isEmpty && p.review.isEmpty).map(Consequence.success)
       .getOrElse(N.invalid("An unassessed materialized Purpose is required"))
     candidate <- progress.candidate.map(Consequence.success).getOrElse(N.invalid("Purpose candidate is absent"))
-    retained <- progress.sessionWorkspace.filter(_.root.nonEmpty).map(Consequence.success)
+    retained <- progress.sessionWorkspace.filter(_.hasCandidateEvidence(candidate)).map(Consequence.success)
       .getOrElse(N.invalid("The materialized Session candidate binding is absent"))
     selection <- progress.selection.filter(_.depth == "FULL").map(Consequence.success)
       .getOrElse(N.invalid("A retained FULL Purpose selection is required"))
@@ -200,7 +200,7 @@ private[smworkflow] object RepositorySyncPurposeTestOnlyContinuation {
         RepositorySyncSessionWorkspace.record(retained) == RepositorySyncSessionWorkspace.record(resolved))
       Consequence.unit else N.invalid("Additional Purpose TestOnly cannot change the original workspace, order or any other check")
     program <- _fixed_program_c(store, retained, check)
-    _ <- RepositorySyncPurposeRuntime.candidateWorkspaceC(store, retained.slot, candidate, Some(retained))
+    _ <- RepositorySyncPurposeRuntime.candidateWorkspaceC(store, retained.slot, progress)
     target = Target(policy, store.identity, store.context, source.payload.root, source.record.revision.value.toString,
       source.record.causation.value, RepositorySyncPurposeRuntime.attemptPrefix(progress), candidate.commit, candidate.tree,
       retained.alias, selection.checks, check, program._1, program._2, program._3, _program_json(program._4))

@@ -271,13 +271,13 @@ review requirements, absent policy or any other mismatch fail closed while old
 evidence remains retained. Reopening does not replace the original Slot or grant
 approval for a changed policy.
 
-The existing `PurposeMaterializing` intent precedes both managed allocation and
-materialization. Before that intent, missing logical setup returns the concrete
+Managed allocation has its own intent and result. The subsequent
+`PurposeMaterializing` intent precedes Git materialization. Before allocation,
+missing logical setup returns the concrete
 `purpose-materialization-preflight` wait and preserves the prepared candidate.
 After intent, refusal or uncertainty retains the actual observation and unresolved
-effect; a crash stays UNKNOWN. Ordinary Advance neither allocates again nor
-replays materialization. The legacy Human direction for an empty fixed slot does
-not authorize recovery of this managed UNKNOWN.
+effect. Ordinary Advance uses the existing candidate when it can verify it
+read-only. The legacy Human direction for an empty fixed slot has its own scope.
 
 Native Purpose progress retains the logical component/source/parent/alias/Session/
 ordered-candidate reference, derived Slot and complete actual materialization
@@ -289,8 +289,28 @@ source, local-main or remote hop namespace. Purpose ordinals can start again at
 each hop in the same Session. Existing unprefixed references can reopen only
 under the same source, Session, attempt and selected Slot. Allocation failures
 retain and report the allocator's diagnostic without repeating the effect.
-Foreign, incomplete, occupied-empty and UNKNOWN selections fail closed. Next
-Purpose or new repaired candidate resets clear the current binding while all
+For a managed `PurposeMaterializing` intent without an actual Git result,
+ordinary `advanceRepositorySync --sessionId` checks the adjacent allocation
+and original candidate. CNCF observes the exact linked worktree, detached
+commit, tree and clean index and worktree. The original Git result stays UNKNOWN.
+The workflow appends a separate `purpose-materialization-observed` transition
+and uses the existing worktree for checks still owed. It validates the
+observation, rechecks source inputs and reacquires the workspace before using it.
+A failed observation waits with the existing intent.
+
+The source needs Root, RepositoryDirectories, Worktrees and CandidateIndexChanges
+grants. The candidate alias needs Root, RepositoryDirectories, Head, Tree,
+CandidateIndexLinks, CandidateIndexChanges, CandidateFilters and CandidateStatus.
+Set `sm-workflow.repository-sync.observed-validation-output-roots` on the owning
+host to exact repository-relative SBT output directories ending in `target`,
+such as `["target","project/target"]`. The first observation requires a clean
+worktree, including ignored files. An attributable validation exit on the same
+candidate allows Git-ignored files within the declared output roots during
+reacquisition. The host may add exact roots after such an exit, while retaining
+all originally declared roots. The observation and validation receipts remain
+unchanged.
+
+Next Purpose or new repaired candidate resets clear the current binding while all
 previous native rows remain immutable. Explicit fixed-slot policy and its
 existing recovery contract remain supported.
 
@@ -303,6 +323,10 @@ candidate through a real CNCF allocation solely as fixture arrangement, then
 requires normal native continuation to retain the actual exclusive-allocation
 refusal after its intent and remain passive on later Advance/recollection. That
 arrangement is never adopted as native materialization evidence.
+`RepositorySyncObservedPurposeMaterializationSpec` exercises an actual
+managed allocation and materialization with no saved Git result, refusal when
+the worktree or source drifts, and same-Session Compile and final ADMISSION
+without replay after extending the permitted output roots.
 `RepositorySyncDirectoryListPurposeSpec` remains
 the legacy fixed-slot compatibility control. Authored specifications are not a
 claim that these checks or installed consumer qualification have run.

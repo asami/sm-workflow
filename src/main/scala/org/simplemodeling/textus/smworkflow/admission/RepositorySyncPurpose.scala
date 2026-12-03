@@ -18,7 +18,8 @@ import WorkflowManagedProcessExecution as E
 /** Purpose proposals consume genuine work records and native content facts.
   * Neither grouping nor an old record establishes candidate acceptance.
   * @since   Oct. 28, 2026
-  * @version Nov. 29, 2026
+  *  version Nov. 29, 2026
+  * @version Dec.  2, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object RepositorySyncPurpose {
@@ -45,11 +46,26 @@ private[smworkflow] object RepositorySyncPurpose {
     materialization: Option[RepositorySyncSessionWorkspaceReceipt.Result] = None,
     materialCandidate: Option[Candidate] = None,
     root: Option[RepositorySyncSessionWorkspaceReceipt.Result] = None,
-    head: Option[RepositorySyncSessionWorkspaceReceipt.Result] = None)
+    head: Option[RepositorySyncSessionWorkspaceReceipt.Result] = None,
+    observedMaterialization: Option[RepositorySyncSessionWorkspaceReceipt.Observation] = None) {
+    def hasCandidateEvidence(value: Candidate): Boolean =
+      (materialCandidate.contains(value) && root.nonEmpty) ||
+        observedMaterialization.exists(o => o.commit == value.commit && o.tree == value.tree)
+  }
+  private given Encoder[SessionWorkspace] = io.circe.generic.semiauto.deriveEncoder[SessionWorkspace].mapJson(
+    _.mapObject(_.filter { case (name, value) => name != "observedMaterialization" || !value.isNull }))
+  private given Decoder[SessionWorkspace] = Decoder.instance { cursor =>
+    if (cursor.downField("observedMaterialization").focus.exists(_.isNull))
+      Left(io.circe.DecodingFailure("Purpose materialization observation cannot be explicitly null", cursor.history))
+    else io.circe.generic.semiauto.deriveDecoder[SessionWorkspace].tryDecode(cursor)
+  }
   private def validSessionWorkspace(value: SessionWorkspace): Boolean =
     value != null && value.slot != null && value.materialization != null && value.materialCandidate != null &&
       value.materialization.isDefined == value.materialCandidate.isDefined && value.root != null && value.head != null &&
       value.root.isEmpty == value.head.isEmpty && (value.root.isEmpty || value.materialization.nonEmpty) &&
+      value.observedMaterialization != null &&
+      value.observedMaterialization.forall(o => value.materialization.isEmpty && value.root.isEmpty &&
+        RepositorySyncSessionWorkspaceReceipt.validObservation(o)) &&
       value.alias == value.slot.workspace &&
       org.goldenport.cncf.workspace.SessionCandidateWorkspaceReference.fromRecordC(
         org.goldenport.cncf.workspace.SessionCandidateWorkspaceRecord(value.component, value.source,
@@ -227,7 +243,9 @@ private[smworkflow] object RepositorySyncPurpose {
     else _progress_decoder.decodeJson(if (cursor.downField("ordinaryGroups").focus.isEmpty)
       cursor.value.mapObject(_.add("ordinaryGroups", Json.obj())) else cursor.value).flatMap(value =>
       if (RepositorySyncPurposeOwnership.validProgress(value) && value.sessionWorkspace != null &&
-          value.sessionWorkspace.forall(validSessionWorkspace) && value.managedWorkspace != null &&
+          value.sessionWorkspace.forall(w => validSessionWorkspace(w) && w.observedMaterialization.forall(observed =>
+            value.candidate.exists(candidate => candidate.commit == observed.commit && candidate.tree == observed.tree))) &&
+          value.managedWorkspace != null &&
           !(value.sessionWorkspace.nonEmpty && value.managedWorkspace.nonEmpty) && value.ordinaryGroups != null &&
           value.ordinaryGroups.forall((identity, group) => identity != null && identity.nonEmpty && group != null && group.valid) &&
           value.interruption.forall(RepositorySyncPurposeTestInterruption.matchesProgress(value, _))) Right(value)

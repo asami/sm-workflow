@@ -5,14 +5,34 @@ import io.circe.generic.semiauto.{deriveDecoder, deriveEncoder}
 import org.goldenport.Consequence
 import org.goldenport.cncf.processexecution.*
 import org.goldenport.cncf.workspace.WorkspaceId
+import org.goldenport.cncf.workspace.WorkspaceRelativePath
 import RepositorySyncNativeProgressStore as N
 import RepositorySyncPurpose as P
 import RepositorySyncPurpose.given
 
 /** Finite persisted facts from the three actual Git results needed to
   * reacquire a materialized Session candidate. No later observation can turn
-  * a missing materialization receipt into a successful one. */
+  * a missing materialization receipt into a successful one.
+  * @since   Nov. 17, 2026
+  * @version Dec.  2, 2026
+  */
 private[smworkflow] object RepositorySyncSessionWorkspaceReceipt {
+  final case class Observation(attemptKey: String, intentRevision: Long, commit: String, tree: String,
+    validationOutputs: Vector[String])
+  object Observation {
+    given Encoder[Observation] = deriveEncoder
+    given Decoder[Observation] = deriveDecoder
+  }
+  def validObservation(value: Observation): Boolean =
+    value != null && value.attemptKey != null && value.attemptKey.matches("[a-z0-9][a-z0-9-]{0,255}") &&
+      value.intentRevision > 0 && GitObjectId.parseC(value.commit).isSuccess &&
+      GitObjectId.parseC(value.tree).isSuccess && validOutputRoots(value.validationOutputs)
+
+  def validOutputRoots(roots: Vector[String]): Boolean =
+    roots != null && roots.size <= 64 && roots.distinct == roots &&
+      roots.forall(path => path != null && WorkspaceRelativePath.parseC(path).isSuccess &&
+        path.split('/').last == "target")
+
   final case class Selection(identity: String, paths: Vector[String], message: Option[String])
   object Selection {
     given Encoder[Selection] = deriveEncoder

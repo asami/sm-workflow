@@ -7946,6 +7946,11 @@ on = native-purpose-materialization-continuation-admitted
 ##### TRANSITION
 
 to = PurposeMaterialized
+on = purpose-materialization-observed
+
+##### TRANSITION
+
+to = PurposeMaterialized
 on = purpose-progress
 
 ##### TRANSITION

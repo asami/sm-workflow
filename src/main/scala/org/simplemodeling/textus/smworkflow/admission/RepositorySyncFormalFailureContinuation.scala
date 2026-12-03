@@ -22,7 +22,8 @@ import RepositorySyncPurposeContentContinuation.{canonical, exact, ordinary, rev
 /** A genuine new validation attempt after explicit host-correction direction.
   * Formal failure and unknown old-worker effects retain separate provenance.
   * @since   Nov.  3, 2026
-  * @version Nov. 20, 2026
+  *  version Nov. 20, 2026
+  * @version Dec.  2, 2026
   */
 private[smworkflow] object RepositorySyncFormalFailureContinuation {
   val policy = "sm-workflow.repository-sync-formal-failure-continuation.v1"
@@ -255,7 +256,7 @@ private[smworkflow] object RepositorySyncFormalFailureContinuation {
 
   private def _reconstruction_checks(progress: P.Progress, check: C.Check, receipt: C.Receipt,
     validation: C.Policy, slot: P.Slot): Option[Vector[C.Check]] = for {
-    workspace <- progress.sessionWorkspace if workspace.materialCandidate == progress.candidate && workspace.root.nonEmpty
+    workspace <- progress.sessionWorkspace if progress.candidate.exists(workspace.hasCandidateEvidence)
     selection <- progress.selection if selection.depth == "FULL" && selection.checks == workspace.slot.checks
     if workspace.slot.actionPolicy.scalaLint == "off" && _unavailable_fix_check(receipt, check)
     if selection.reused.isEmpty && progress.reusable.isEmpty
@@ -550,7 +551,7 @@ private[smworkflow] object RepositorySyncFormalFailureContinuation {
     case Some(original) => for {
       slot <- target.purposeSlot.map(Consequence.success).getOrElse(N.invalid("formal Purpose slot is absent"))
       progress = original.copy(sessionWorkspace = _purpose_workspace(target, original))
-      _ <- RepositorySyncPurposeRuntime.candidateWorkspaceC(source.store, slot, progress.candidate.get, progress.sessionWorkspace)
+      _ <- RepositorySyncPurposeRuntime.candidateWorkspaceC(source.store, slot, progress)
       scoped <- RepositorySyncPurposeRuntime.candidateCoreC(source.store, progress)
       checks = if (target.continuationPolicy == reconstructionPolicy) attemptChecks(target) else source.checks
       _ <- checks.foldLeft(Consequence.unit)((prior, check) => prior.flatMap(_ =>
