@@ -15,6 +15,7 @@ PHASE-6 / S6-01 / S6-01D3D and S6-01D3F, finite caller rules.
 @version Nov.  3, 2026
 @version Nov.  5, 2026
 @version Nov. 12, 2026
+@version Dec.  3, 2026
 @author  ASAMI, Tomoharu
 """
 
@@ -96,9 +97,31 @@ SESSION_FILE = "workflow-session.json"
 EVENT_LINE_LIMIT = 16384
 ROUTING_STATE_LIMIT = 16 * 1024 * 1024
 REPAIR_EVENT_SCHEMA = "sm-workflow.repair-execution-event.v1"
+AI_OPPORTUNITY_EVENT_SCHEMA = "sm-workflow.ai-opportunity-event.v1"
+ROUTING_DISPOSITIONS = frozenset({
+    "completed", "declined", "failed", "uncertain", "not-dispatched", "returned", "returned-unusable",
+    "caller-execution", "terminated-failure", "rejected", "blocked", "unknown", "accepted", "repair", "decision-needed",
+    "selected",
+})
+ROUTING_DETAIL_KEYS = ("encodedBytes", "minimumBytes", "maximumBytes", "elapsedMillis", "httpStatus")
+ROUTING_FACT_TYPES = {
+    "candidate": "candidate",
+    "skip": "decision", "diagnostic-excluded": "decision", "selected": "decision", "deferred": "decision",
+    "configuration-error": "decision", "configuration-continue": "decision", "not-dispatched": "decision",
+    "not-started": "not-started", "dispatch": "dispatch-observed", "launched": "known-start",
+    "launch-unconfirmed": "launch-unconfirmed",
+}
 CALLER_DISPATCH_SCHEMA = "sm-workflow.caller-dispatch.v1"
 ROUTING_REASON_DETAILS = frozenset({
+    "ai.input-budget",
+    "ai.cost-budget",
     "incomplete-context: no attributable candidate and selected checks",
+    "scope-unavailable: ownership",
+    "scope-unavailable: candidate-identity",
+    "scope-unavailable: selected-worktree",
+    "scope-unavailable: selected-file-authority",
+    "scope-unavailable: selected-file-content",
+    "scope-unavailable: current-worktree",
     "unsupported-work-shape: nonordinary Step repair",
     "unsupported-work-shape: provider execution cannot satisfy the assigned completion contract",
 })
@@ -1645,8 +1668,8 @@ def routing_alias(value, camel, snake):
 
 def native_routing_events(path, session_id):
     """Read the current finite file prefix and project attributable events only."""
-    attempts, seen = {}, set()
-    keys = ("request", "attempt", "tool", "event", "reason", "evidence", "candidate", "alternative")
+    keys = ("request", "attempt", "tool", "event", "reason", "evidence", "candidate", "alternative",
+            "step", "checkout", "continuation", "workKind")
     with selected_regular_file(path) as (stream, remaining):
         discarding = False
         while remaining > 0:
@@ -1662,33 +1685,80 @@ def native_routing_events(path, session_id):
                 native = json_object(line)
             except (ValueError, CallerError, RecursionError):
                 continue  # A shared or actively written log can contain other output.
-            if native.get("schemaVersion") != REPAIR_EVENT_SCHEMA or native.get("session") != session_id:
+            schema = native.get("schemaVersion")
+            if schema not in (REPAIR_EVENT_SCHEMA, AI_OPPORTUNITY_EVENT_SCHEMA) or native.get("session") != session_id:
                 continue
-            event = routing_fields(native, (*keys, "timestamp", "step", "checkout"))
-            identity = tuple(event.get(key) for key in keys)
+            event = routing_fields(native, (*keys, "timestamp"))
+            if "tool" not in event or "event" not in event:
+                continue
+            if schema == AI_OPPORTUNITY_EVENT_SCHEMA:
+                event.update(routing_fields(native, ("opportunityId",)))
+                disposition = routing_text(native.get("disposition"))
+                if disposition in ROUTING_DISPOSITIONS:
+                    event["disposition"] = disposition
+                details = native.get("details")
+                if isinstance(details, dict):
+                    selected = {key: number for key in ROUTING_DETAIL_KEYS
+                                if type(number := details.get(key)) is int and 0 <= number <= 2**63 - 1}
+                    if selected:
+                        event["details"] = selected
+            opportunity_id = event.get("request") if schema == REPAIR_EVENT_SCHEMA else event.get("opportunityId")
+            identity = tuple((key, tuple(value.items()) if key == "details" else value)
+                             for key, value in event.items() if key != "timestamp")
             # Reason codes and retained process termination names are safe to display.
             reason = event.get("reason", "")
             if reason not in ROUTING_REASON_DETAILS and not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*(?:\(-?[0-9]+\))?", reason):
                 event.pop("reason", None)
-            if "tool" not in event or "event" not in event:
+            event["factType"] = ROUTING_FACT_TYPES.get(event["event"], "retained-event")
+            yield opportunity_id, identity, event
+
+
+def add_routing_attempt(attempts, request, attempt, event):
+    report = attempts.setdefault((request, attempt), {"events": []})
+    if request is not None:
+        report["request"] = request
+    if attempt is not None:
+        report["attempt"] = attempt
+    report["events"].append(event)
+
+
+def native_routing_report(paths, session_id):
+    attempts, opportunities, by_continuation, seen = {}, {}, {}, set()
+    for path in paths:
+        for opportunity_id, identity, event in native_routing_events(path, session_id):
+            if (opportunity_id, identity) in seen:
                 continue
-            if identity in seen:
+            seen.add((opportunity_id, identity))
+            request = event.pop("request", None)
+            attempt = event.pop("attempt", None)
+            add_routing_attempt(attempts, request, attempt, event)
+            if opportunity_id is None:
                 continue
-            seen.add(identity)
-            request, attempt = (event.pop(key, None) for key in keys[:2])
-            attempt_report = attempts.setdefault((request, attempt), {"events": []})
-            if request is not None:
-                attempt_report["request"] = request
-            if attempt is not None:
-                attempt_report["attempt"] = attempt
-            event["factType"] = {
-                "skip": "decision", "diagnostic-excluded": "decision", "selected": "decision", "deferred": "decision",
-                "configuration-error": "decision", "configuration-continue": "decision",
-                "not-dispatched": "decision", "dispatch": "dispatch-observed", "launched": "known-start",
-                "launch-unconfirmed": "launch-unconfirmed",
-            }.get(event["event"], "retained-event")
-            attempt_report["events"].append(event)
-    return list(attempts.values())
+            routes = opportunities.setdefault(opportunity_id, {})
+            add_routing_attempt(routes.setdefault(event["tool"], {}), request, attempt, event)
+            continuation = event.get("continuation")
+            if continuation is not None:
+                by_continuation.setdefault(continuation, set()).add(opportunity_id)
+    return list(attempts.values()), opportunities, by_continuation
+
+
+def routing_opportunities(opportunities, by_continuation, caller_work):
+    joined = {}
+    for continuation, work in caller_work.items():
+        matching = by_continuation.get(continuation, ())
+        authenticated = [row for row in work["observations"] if "routeSelection" in row]
+        if len(matching) == 1 and authenticated:
+            opportunity_id, = matching
+            joined.setdefault(opportunity_id, []).append(dict(work, observations=authenticated))
+    reports = []
+    for opportunity_id, routes in opportunities.items():
+        report = {"opportunityId": opportunity_id,
+                  "routes": [{"tool": tool, "attempts": list(attempts.values())}
+                             for tool, attempts in routes.items()]}
+        if opportunity_id in joined:
+            report["callerWork"] = joined[opportunity_id]
+        reports.append(report)
+    return reports
 
 
 def caller_routing_observation(state, session_id):
@@ -1748,18 +1818,20 @@ def caller_routing_observation(state, session_id):
 
 
 def routing_evidence_main(argv):
-    message = "routing-evidence requires --session-id and --log, with optional repeated --caller-state"
+    message = "routing-evidence requires --session-id and at least one --log, with optional repeated --caller-state"
     require(len(argv) >= 4 and len(argv) % 2 == 0, message)
-    options, states = {}, []
+    session_id, logs, states = None, [], []
     for flag, value in zip(argv[::2], argv[1::2]):
         if flag == "--caller-state":
             states.append(explicit_path(value))
+        elif flag == "--log":
+            logs.append(explicit_path(value))
         else:
-            require(flag in ("--session-id", "--log") and flag not in options, message)
-            options[flag] = value
-    session_id = routing_text(options.get("--session-id"))
-    require(session_id is not None and "--log" in options, message)
-    attempts = native_routing_events(explicit_path(options["--log"]), session_id)
+            require(flag == "--session-id" and session_id is None, message)
+            session_id = routing_text(value)
+            require(session_id is not None, message)
+    require(session_id is not None and logs, message)
+    attempts, opportunities, by_continuation = native_routing_report(logs, session_id)
     caller_work = {}
     for path in states:
         with selected_regular_file(path) as (stream, size):
@@ -1782,6 +1854,7 @@ def routing_evidence_main(argv):
         work["knownLaunches"] = list(work["knownLaunches"].values())
     display_observation({"recordType": "routing-evidence", "sessionId": session_id,
                          "coverage": "retained-observations", "nativeAttempts": attempts,
+                         "opportunities": routing_opportunities(opportunities, by_continuation, caller_work),
                          "callerWork": list(caller_work.values())})
     return 0
 

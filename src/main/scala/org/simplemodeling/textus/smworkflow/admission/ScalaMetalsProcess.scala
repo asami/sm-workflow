@@ -33,7 +33,8 @@ private[smworkflow] object ScalaMetalsProcess {
       alternative: Option[String] = None): Unit = {
       val session = source.identity.value
       GoalPhaseRepairExecutionLog.record(core, declaration, session, step, candidate, request,
-        session + ":scala-metals:" + attemptrevision, tool, event, reason, evidence, alternative = alternative)
+        session + ":scala-metals:" + attemptrevision, tool, event, reason, evidence,
+        workKind = Some("RepairStep"), alternative = alternative)
     }
 
     def skipBoth(reason: String): Unit = {
@@ -59,7 +60,7 @@ private[smworkflow] object ScalaMetalsProcess {
     DeterministicRepair.stepContext(controller, candidate, validation) match {
       case None => _fallback_("no-bound-step-candidate-validation")
       case Some((step, selected, checked)) =>
-        val request = checked.record.identity.value + ":ordered-validation:" + checked.payload.sourceRevision + ":validation"
+        val request = GoalPhaseCompilePackage.validationSource(checked.record.identity.value, checked.payload).identity
         val tree = checked.payload.candidate.tree
         val log = DiagnosticLog(core, declaration, frontier, step.identity, tree, request,
           frontier.revision.value.toString)
@@ -110,6 +111,7 @@ private[smworkflow] object ScalaMetalsProcess {
                 _after_tools_("no-admitted-compiler-material")
               } else if (previous.isEmpty && !remainingAfterMetals) {
                 val material = materials.find(ScalaMetalsRepair.productionDiagnostic(_).nonEmpty).getOrElse(materials.head)
+                log.record(_metals, "candidate", "concrete-compiler-diagnostic", Some(request))
                 val policy = policyC(core, material.workspace)
                 val missing = policy.toOption.filter(value => value.enabled && value.serverIdentity.forall(_ == serverIdentity))
                   .fold(Consequence.success(Option.empty[String]))(_ => _missing_executable_c(log, _metals, capability))
@@ -305,7 +307,8 @@ private[smworkflow] object ScalaMetalsProcess {
 
   private def _procedure_c(session: GoalPhaseNativeRun.Session, declaration: GoalPhaseNativeRun.Declaration,
     core: ActionCall.Core, frontier: InstanceRecord, step: String, material: CompilerMaterial,
-    log: DiagnosticLog): Consequence[Either[String, Saved]] =
+    log: DiagnosticLog): Consequence[Either[String, Saved]] = {
+    log.record(_scalafix, "candidate", "bounded-procedure-syntax", Some(log.request))
     WorkflowScalaLintAction.rewriteEligibilityC(core, declaration.target.root, material.workspace, "ProcedureSyntax") match {
       case Left(reason) =>
         log.record(_scalafix, "skip", reason, Some(log.request))
@@ -357,6 +360,7 @@ private[smworkflow] object ScalaMetalsProcess {
         } yield Right(Saved(next, recorded))
       }
     }
+  }
 
   /** Resolve the bounded Metals → Scalafix sequence in the existing history. */
   def attemptsSinceC(session: GoalPhaseNativeRun.Session, core: ActionCall.Core, frontier: InstanceRecord,
@@ -431,12 +435,8 @@ private[smworkflow] object ScalaMetalsProcess {
 
   private def _log_termination(log: DiagnosticLog, tool: String, termination: String,
     evidence: Option[String]): Unit = {
-    val event = termination match {
-      case "NotStarted" | "LaunchFailed" => "not-started"
-      case value if value.startsWith("Exited(") => "launched"
-      case _ => "launch-unconfirmed"
-    }
-    log.record(tool, event, termination, evidence)
+    val (event, reason) = GoalPhaseRepairExecutionLog.processTermination(termination)
+    log.record(tool, event, reason, evidence)
   }
 
   def policyC(core: ActionCall.Core, workspaceIdentity: String): Consequence[ScalaMetalsRepair.Policy] = for {

@@ -60,11 +60,19 @@ are exhausted, the runtime selects the ordinary AI or caller route. An unknown
 tool outcome remains a wait. Existing issued work keeps its original execution
 decision.
 
-Each decision has a fixed reason in the workflow response or the retained
-`target/sm-workflow/logs/repair-events.jsonl` stream. The stream groups by
-Session, validation or Work reference, candidate and attempt. A request inside
-the tool lifecycle describes the fixed companion process. It does not certify
-that a language server answered the requested code action.
+The checkout's `target/sm-workflow/logs/ai-opportunities.jsonl` records the
+routing evidence for diagnostic repair, semantic repair and review. Each event
+carries a Session, an opportunity ID derived from the originating validation or
+assigned work, a route and an attempt. The candidate tree identifies the source
+seen by that event. Events from different validations can refer to the same
+tree and still belong to different opportunities.
+
+Candidate, selection, skip, dispatch, observed launch and result are distinct
+facts. Provider results retain the disposition and a bounded reason when the
+provider supplies one that can be classified. A route may never be evaluated
+if an earlier route succeeds. The report includes only retained observations.
+For a fixed compiler tool, a process launch proves that the companion ran.
+Its result and subsequent revalidation establish what happened to the repair.
 
 | Decision | Examples of retained reasons |
 |----------|------------------------------|
@@ -96,10 +104,19 @@ disablement, untrusted input, permission denial, observed tool failure and
 unknown execution are handled by their existing rules. The runtime emits the
 configuration decision and available alternative before executing it.
 
-To inspect a retained run, invoke `scripts/native-goal-command.py routing-evidence
---session-id <session> --log <checkout>/target/sm-workflow/logs/repair-events.jsonl`
-with the caller's Python runner. Filter the report's events by `tool` and
-`event` to find the exact `reason` recorded by the eligibility decision.
+To inspect a retained run, use the caller's Python runner:
+
+```sh
+scripts/native-goal-command.py routing-evidence --session-id <session> \
+  --log <checkout>/target/sm-workflow/logs/ai-opportunities.jsonl
+```
+
+The `opportunities` view groups the route attempts and events by opportunity.
+Use `--caller-state` with a retained caller snapshot to include Codex launch
+receipts and in-flight observations. To read older events, pass
+`repair-events.jsonl` through `--log`. Repeat `--log` if a Session spans both
+files. Older events carry the associations and launch evidence available at
+the time of recording.
 
 The production rule selects the Scala action introduced in
 [Metals 1.5.3](https://scalameta.org/metals/blog/2025/05/13/strontium/#remove-invalid-imports-code-action)

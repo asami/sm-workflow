@@ -5131,6 +5131,10 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     private def _program_repair_source(cursor: Cursor): Option[(GoalPhaseNativeCandidate.Saved, GoalPhaseNativeValidation.Saved)] =
       cursor.candidate.zip(cursor.validation).orElse(cursor.programRepairSource)
 
+    private def _failed_validation_log_request(session: String, validation: GoalPhaseNativeValidation.Payload): Option[String] =
+      Option.when(validation.outcome.exists(Set("repair-required", "repair-limit-reached")))(
+        GoalPhaseCompilePackage.validationSource(session, validation).identity)
+
     private def _program_repair_history_c(source: F.Session, cursor: Cursor, core: ActionCall.Core): Consequence[WalkStep] = for {
       _ <- if (cursor.controller.stage == O.Stage.Repair && !cursor.controller.releaseRepairActive && cursor.nativeProgramRepair.isEmpty)
         Consequence.unit else F.invalid("Retained program repair crosses its ordinary RepairStep")
@@ -5173,12 +5177,18 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       val step = cursor.controller.plan.steps.lift(cursor.controller.cursor).map(_.identity)
         .getOrElse(cursor.controller.plan.phase)
       def _skip_(reason: String) = {
-        val work = source.current.identity.value + ":ordered-repair:" + cursor.from.revision.value
-        val candidate = _program_repair_source(cursor).flatMap(_._1.payload.candidate).map(_.tree).getOrElse("")
-        GoalPhaseRepairExecutionLog.disabledProviders(core, d, source.current.identity.value, step, candidate,
-          work, work, "RepairStep", None)
-        GoalPhaseRepairExecutionLog.record(core, d, source.current.identity.value, step, candidate,
-          work, work, "included-ai", "not-dispatched", reason, workKind = Some("RepairStep"))
+        val session = source.current.identity.value
+        val work = session + ":ordered-repair:" + cursor.from.revision.value
+        val pair = _program_repair_source(cursor)
+        val candidate = pair.flatMap(_._1.payload.candidate).map(_.tree).getOrElse("")
+        val validation = pair.flatMap(p => _failed_validation_log_request(session, p._2.payload))
+        val request = validation.getOrElse(work)
+        val (reasoncode, details) = GoalPhaseRepairExecutionLog.providerReason(reason, None)
+        GoalPhaseRepairExecutionLog.disabledProviders(core, d, session, step, candidate,
+          request, work, "RepairStep", None)
+        GoalPhaseRepairExecutionLog.record(core, d, session, step, candidate,
+          request, work, "included-ai", "not-dispatched", reasoncode, validation, workKind = Some("RepairStep"),
+          disposition = Some("not-dispatched"), details = details)
         val message = s"Phase Repair $step: API not-dispatched at preflight ($reason)."
         fallback(Some(message)).map(result => if (result.kind == "Wait") result.copy(message = message + " " + result.message) else result)
       }
@@ -5248,6 +5258,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                   case Left(reason) => _skip_(reason)
                   case Right(value) =>
                     val task = ProgramRepair.task(bound, value.packet.noSpaces).copy(requestedModel = Some(decision.model), executionClass = decision.executionClass)
+                    val request = _failed_validation_log_request(bound.session, validation.payload).getOrElse(bound.continuation)
+                    val attemptidentity = IncludedAttempt.identity(bound)
                     for {
                     attempt <- {
                       val caller = profile.dispatchDecision.filter(_.transport == "codex")
@@ -5260,10 +5272,13 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                         workKind = Option.when(usingPhaseRunner)(
                           WorkflowAiThinkingPolicy.WorkKind.ProgramRepair))
                       IncludedAttempt.startGenericC(source.storage, F.advanceOperation, d.configuration, core, cursor.from,
-                        bound, runner, generic, () => Consequence.success(value.packet.noSpaces))
+                        bound, runner, generic, () => Consequence.success(value.packet.noSpaces), onDispatch = intended =>
+                          GoalPhaseRepairExecutionLog.providerDispatch(core, d, bound.session, step, bound.candidate,
+                            request, bound.continuation, attemptidentity, "RepairStep", intended.identity.value + "@" + intended.revision.value,
+                            value.bytes.toLong, Some(generic.maxInputBytes.toLong)))
                     }
                     _ = attempt.outcome.foreach(outcome => GoalPhaseRepairExecutionLog.providerOutcome(core, d,
-                      bound.session, step, bound.candidate, bound.continuation, IncludedAttempt.identity(bound), bound.kind,
+                      bound.session, step, bound.candidate, request, bound.continuation, attemptidentity, "RepairStep",
                       outcome.status, outcome.reason, IncludedAttempt.resultReference(bound).identity, outcome.evidence))
                     wait <- F.waitC(attempt.record, "Native program repair provider outcome retained", IncludedAttempt.summary(attempt))
                     output <- _after_native_c(source, cursor, wait, core)
@@ -5377,9 +5392,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             _ = if (_owned_native_review(plan).isEmpty && _owned_program_repair(plan).isEmpty) {
               val session = source.current.identity.value
               val assignment = _assigned_id(plan.source, plan.input).value
+              val kind = plan.input.kind
               val origin = plan.input.checkFailure.map(failure =>
                 GoalPhaseCompilePackage.validationSource(session, failure.validation).identity).getOrElse(assignment)
-              val kind = plan.input.kind
               val step = plan.input.stepIdentity.getOrElse(cursor.controller.plan.phase)
               val tree = plan.input.candidate.map(_.tree).getOrElse("")
               val tool = if (kind == "RepairStep") "semantic-repair" else "semantic-work"
@@ -5451,14 +5466,19 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       }
       initial = NativeReviewAttempt.Attempt(binding, None)
       intended <- NativeReviewAttempt.saveC(source, d.configuration, core, cursor.from, initial)
+      evidence = intended.identity.value + "@" + intended.revision.value
       outcome = input match {
         case Left(skipped) => skipped
-        case Right((prompt, requireacceptance)) => _invoke_native_review(binding, prompt, requireacceptance, core, selection)
+        case Right((prompt, requireacceptance)) =>
+          GoalPhaseRepairExecutionLog.providerDispatch(core, d, binding.session, binding.step.getOrElse(binding.phase),
+            binding.candidate.tree, binding.continuation, binding.continuation, binding.attempt, binding.kind, evidence,
+            prompt.getBytes(java.nio.charset.StandardCharsets.UTF_8).length.toLong, packet.toOption.map(_._3.toLong))
+          _invoke_native_review(binding, prompt, requireacceptance, core, selection)
       }
       saved <- NativeReviewAttempt.saveC(source, d.configuration, core, intended, initial.copy(outcome = Some(outcome)))
       _ = GoalPhaseRepairExecutionLog.providerOutcome(core, d, binding.session, binding.step.getOrElse(binding.phase),
-        binding.candidate.tree, binding.continuation, binding.attempt, binding.kind, outcome.status,
-        NativeReviewAttempt.noSendDetail(outcome), saved.identity.value + "@" + saved.revision.value,
+        binding.candidate.tree, binding.continuation, binding.continuation, binding.attempt, binding.kind, outcome.status,
+        outcome.reason, saved.identity.value + "@" + saved.revision.value,
         outcome.receipt.map(_.facts))
       result <- F.waitC(saved, "Native review route retained", outcome.reason).flatMap(_after_native_c(source, cursor, _, core))
     } yield result
@@ -5584,7 +5604,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       input <- _native_review_input_c(plan, scope.binding, core, WorkflowAiDispatch.selectTypedRunner(core), released = true)
       result <- input match {
         case Left(skipped) => F.invalid("Review release was not accepted: " + NativeReviewAttempt.noSendDetail(skipped))
-        case Right((request, packet, _)) => for {
+        case Right((request, packet, limit)) => for {
           inspected <- plan.source.storage.bindWorkOrderSupersessionC(F.completionOperation, S.inputCodec,
             NativeReviewAttempt.codec)
           pending <- inspected.inspectC(ContinuationIdentity(scope.binding.continuation), plan.pending.identity)(using core.executionContext)
@@ -5592,8 +5612,20 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
               value.continuation.status == ContinuationRuntimePersistence.Status.Available && value.continuation.claimId.isEmpty))
             Consequence.unit else F.invalid("The issued review is no longer available for a release")
           nonce <- GoalPhaseSuspendedReviewRoute.claimC(core, policy, scope)
-          outcome = _invoke_released_review(scope.binding, request, packet, core)
+          binding = scope.binding
+          attempt = binding.attempt + ":released"
+          _ = GoalPhaseRepairExecutionLog.providerDispatch(core, d, binding.session, binding.step.getOrElse(binding.phase),
+            binding.candidate.tree, binding.continuation, binding.continuation, attempt, binding.kind,
+            plan.pending.identity.value + "@" + plan.pending.revision.value,
+            packet.getBytes(java.nio.charset.StandardCharsets.UTF_8).length.toLong, Some(limit.toLong))
+          outcome = _invoke_released_review(binding, request, packet, core)
           _ <- GoalPhaseSuspendedReviewRoute.saveC(core, policy, scope, outcome, nonce)
+          _ = GoalPhaseRepairExecutionLog.providerOutcome(core, d, binding.session, binding.step.getOrElse(binding.phase),
+            binding.candidate.tree, binding.continuation, binding.continuation, attempt, binding.kind, outcome.status,
+            outcome.reason, GoalPhaseSuspendedReviewRoute.resultReference(scope).identity, outcome.receipt.map { receipt =>
+              receipt.provider.fold(receipt.facts)(provider =>
+                receipt.facts.mapObject(_.add("ai.execution.provider", io.circe.Json.fromString(provider))))
+            })
           continued <- _finish_suspended_review_c(plan, policy, scope, Some(outcome), core)
         } yield continued
       }
@@ -5816,7 +5848,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         val application = _repair_apply_reference(transaction)
         Vector("metals", "scalafix").foreach { tool =>
           GoalPhaseRepairExecutionLog.record(core, d, transaction.session, validation.payload.step, transaction.candidate,
-            reference, application, tool, "deferred", "deterministic-edit-awaits-revalidation", Some(application))
+            reference, application, tool, "deferred", "deterministic-edit-awaits-revalidation", Some(application), Some("RepairStep"))
         }
       }
 
@@ -5839,24 +5871,24 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           !source.current.history.drop(cursor.from.history.size).exists(_.causation.value == "ordered-validation:validation")
         route <- _diagnostic_revalidation_route(cursor, step, transaction)
       } {
-        val (tool, request, attempt) = route
+        val (tool, request, attempt, continuation) = route
         val evidence = transaction.session + ":ordered-validation:" + validation.sourceRevision + ":validation"
         GoalPhaseRepairExecutionLog.record(core, d, transaction.session, step, snapshot.tree, request,
-          attempt, tool, "revalidation", outcome, Some(evidence))
+          attempt, tool, "revalidation", outcome, Some(evidence), Some("RepairStep"), continuation)
         if (outcome == "passed" && (tool == "metals" || tool == "scalafix")) {
           val remaining = Vector("local-ollama", "openai", "codex") ++ Option.when(tool == "metals")("scalafix")
           remaining.foreach(route => GoalPhaseRepairExecutionLog.record(core, d, transaction.session,
-            step, snapshot.tree, request, attempt, route, "skip", "compiler-correction-revalidated", Some(evidence)))
+            step, snapshot.tree, request, attempt, route, "skip", "compiler-correction-revalidated", Some(evidence), Some("RepairStep")))
         }
       }
 
     private def _diagnostic_revalidation_route(cursor: Cursor, step: String,
-      transaction: DeterministicRepair.Transaction): Option[(String, String, String)] = {
+      transaction: DeterministicRepair.Transaction): Option[(String, String, String, Option[String])] = {
       val compiler = cursor.compilerAttempts.get((step, transaction.candidate)).filter(saved =>
         saved.value.outcome.contains("completed") && saved.record.revision.value.toString == transaction.sourceRevision &&
           saved.value.proposal.exists(proposal =>
             java.util.Objects.equals(proposal.copy(sourceRevision = transaction.sourceRevision), transaction)))
-      compiler.map(saved => ("openai", saved.value.inputReference, saved.value.attempt)).orElse(for {
+      compiler.map(saved => ("included-ai", saved.value.inputReference, saved.value.attempt, Some(saved.value.continuation))).orElse(for {
         saved <- cursor.diagnosticTool
         (_, original) <- cursor.compilerOriginals.get(step)
         if saved.value.outcome.contains("completed") && saved.value.step == step &&
@@ -5868,7 +5900,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             saved.value.validationReference == original.record.revision.value.toString + ":" + finding.checkIdentity)
       } yield (saved.value.tool.fold("metals")(_ => "scalafix"),
         GoalPhaseCompilePackage.validationSource(transaction.session, original.payload).identity,
-        transaction.session + ":scala-metals:" + saved.value.sourceRevision))
+        transaction.session + ":scala-metals:" + saved.value.sourceRevision, None))
     }
 
     private def _after_validation_c(source: F.Session, cursor: Cursor,
@@ -6711,6 +6743,29 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                 submitted.result.value, submitted.resultReference)
               case _ => Consequence.success(None)
             }
+            _ = for {
+              call <- core
+              (work, _) <- admittedMetricsWork
+              route <- submitted.result.value.callerRouteObservation
+              if route.owner == "dispatch" && route.route == "codex" && route.disposition == "selected"
+              _ <- submitted.evidence.execution
+            } {
+              val session = record.identity.value
+              val continuation = submitted.continuationId.value
+              val request = work.checkFailure.map(failure =>
+                GoalPhaseCompilePackage.validationSource(session, failure.validation).identity).getOrElse(continuation)
+              val step = work.stepIdentity.getOrElse(work.selectedPlan.phase)
+              val candidate = work.candidate.map(_.tree).getOrElse("")
+              val evidence = Some(submitted.resultReference.identity)
+              val outcome = submitted.result.value.outcome
+              Vector("selected" -> "caller-route-admitted", "launch-unconfirmed" -> "caller-launch-receipt-not-retained-here",
+                "result" -> outcome)
+                .foreach { case (event, reason) =>
+                  val disposition = if (event == "result") Some(outcome) else Option.when(event == "selected")(route.disposition)
+                  GoalPhaseRepairExecutionLog.record(call, d, session, step, candidate, request, continuation,
+                    "codex", event, reason, evidence, Some(work.kind), Some(continuation), disposition = disposition)
+                }
+            }
             accepted = NativeWorkflowOperationOutput.accepted(submitted, record, journal)
             projected = accepted match {
               case value: org.simplemodeling.textus.smworkflow.value.GoalPhaseWorkSubmissionResult =>
@@ -7120,8 +7175,12 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       val session = source.current.identity.value
       val repair = session + ":ordered-repair:" + cursor.from.revision.value
       def _ordinary_(step: String, candidate: String, request: String, attempt: String, disposition: String, reason: String,
-        limit: Option[Int] = None, evidence: Option[String] = None): Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = {
-        GoalPhaseRepairExecutionLog.record(core, d, session, step, candidate, request, attempt, "openai", disposition, reason, evidence)
+        limit: Option[Int] = None, evidence: Option[String] = None, continuation: Option[String] = None):
+        Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = {
+        val (reasoncode, details) = GoalPhaseRepairExecutionLog.providerReason(reason, None)
+        GoalPhaseRepairExecutionLog.record(core, d, session, step, candidate, request, attempt, "included-ai",
+          disposition, reasoncode, evidence, Some("RepairStep"), continuation, disposition = Some(disposition),
+          details = details.copy(maximumBytes = details.maximumBytes.orElse(limit.filter(_ > 0).map(_.toLong))))
         val message = _fallback_message(step, disposition, reason, limit)
         fallback(Some(message)).map { result =>
           if (result.kind == "Wait") result.copy(message = message + " " + result.message) else result
@@ -7155,8 +7214,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                 proposal.copy(sourceRevision = cursor.from.revision.value.toString), step.ownedPaths.toSet)
               _ = saved.value.outcome.foreach(outcome =>
                 GoalPhaseRepairExecutionLog.record(core, d, session, step.identity, observed.value.candidate,
-                  observed.value.inputReference, observed.value.attempt, "openai", "adoption", outcome,
-                  Some(_repair_apply_reference(saved.value.transaction))))
+                  observed.value.inputReference, observed.value.attempt, "included-ai", "adoption", outcome,
+                  Some(_repair_apply_reference(saved.value.transaction)), Some("RepairStep"), Some(observed.value.continuation)))
               result <- F.waitC(saved.record, "Bounded compiler correction observed", "Continue with normal candidate validation.")
                 .flatMap(after)
             } yield result
@@ -7165,7 +7224,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                 val value = observed.value
                 val evidence = _compiler_reference(value.session, value.sourceRevision, "result").identity
                 _ordinary_(step.identity, originalcandidate, reference, value.attempt + ":ordinary-fallback",
-                  disposition, reason, evidence = Some(evidence))
+                  disposition, reason, evidence = Some(evidence), continuation = Some(value.continuation))
               case None => F.waitC(cursor.from, "Bounded compiler repair remains unresolved", "No alternative execution is authorized.")
             }
             case None if DeterministicRepair.compilerLocator(original._2.payload).isEmpty =>
@@ -7194,10 +7253,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                       phaseRoutingCapability = Option.when(usingPhaseRunner)(WorkflowAiDispatch.phaseRoutingCapability),
                       workKind = Option.when(usingPhaseRunner)(WorkflowAiThinkingPolicy.WorkKind.CompilerRepair))
                   intentreference = _compiler_reference(cursor.from, "intent").identity
-                  _ = GoalPhaseRepairExecutionLog.record(core, d, session, step.identity, value.candidate, reference,
-                    attempt, "openai", "selected", "bounded-compiler-task", Some(intentreference))
-                  _ = GoalPhaseRepairExecutionLog.record(core, d, session, step.identity, value.candidate, reference,
-                    attempt, "openai", "dispatch", "generic-runner-invoked", Some(intentreference))
+                  _ = GoalPhaseRepairExecutionLog.providerDispatch(core, d, session, step.identity, value.candidate,
+                    reference, continuation, attempt, "RepairStep", intentreference,
+                    selected.prompt.getBytes(java.nio.charset.StandardCharsets.UTF_8).length.toLong, Some(generic.maxInputBytes.toLong))
                   output = WorkflowAiDispatch.dispatchRetainedC(provider, generic, () => Consequence.success(selected.prompt), core)
                   recorded = output match {
                     case Consequence.Success(generic) =>
@@ -7237,9 +7295,20 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                         evidence = Some(retainedEvidence))
                   }
                   next <- BoundedCompilerSupport._compiler_save_c(adapter, d, core, cursor.from, intended, recorded, "result")
-                  _ = recorded.outcome.foreach(outcome =>
+                  resultreference = _compiler_reference(cursor.from, "result").identity
+                  _ = recorded.outcome.foreach { outcome =>
                     GoalPhaseRepairExecutionLog.record(core, d, session, step.identity, value.candidate, reference,
-                      attempt, "openai", "result", outcome, Some(_compiler_reference(cursor.from, "result").identity)))
+                      attempt, "included-ai", "result", outcome, Some(resultreference), Some("RepairStep"), Some(continuation),
+                      disposition = Some(outcome))
+                    val facts = output match {
+                      case Consequence.Success(received) =>
+                        recorded.evidence.flatMap(_.hcursor.get[Json]("observation").toOption).map(_.mapObject(
+                          _.add("ai.task.disposition", Json.fromString(received.disposition.wire))))
+                      case Consequence.Failure(conclusion) => GoalPhaseApiReview.boundedFailureEvidence(conclusion)
+                    }
+                    GoalPhaseRepairExecutionLog.recordProviderRoutes(core, d, session, step.identity, value.candidate,
+                      reference, continuation, attempt, "RepairStep", outcome, outcome, resultreference, facts)
+                  }
                   wire <- F.waitC(next, "Bounded compiler attempt retained", "Continue using its retained result.")
                     .flatMap(after)
                 } yield wire

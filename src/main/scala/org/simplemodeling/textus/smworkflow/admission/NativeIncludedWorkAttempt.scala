@@ -17,7 +17,8 @@ import GoalPhaseApiReview.{BoundedRecordResult, BoundedRecordTask}
 
 /** Retains the provider attempt at the owning native workflow frontier.
   * @since   Nov. 29, 2026
-  * @version Nov. 30, 2026
+  *  version Nov. 30, 2026
+  * @version Dec.  3, 2026
   */
 private[admission] object NativeIncludedWorkAttempt {
   final case class Binding(session: String, sourceRevision: Long, kind: String, continuation: String,
@@ -93,7 +94,8 @@ private[admission] object NativeIncludedWorkAttempt {
 
   def startGenericC(storage: WorkflowComponentStorage, operation: StateMachineOperationIdentity,
     configuration: Configuration, core: ActionCall.Core, original: InstanceRecord, binding: Binding,
-    runner: AiRunner, work: WorkflowAiDispatch.GenericWork, encode: () => Consequence[String]): Consequence[Retained] = for {
+    runner: AiRunner, work: WorkflowAiDispatch.GenericWork, encode: () => Consequence[String],
+    onDispatch: InstanceRecord => Unit = _ => ()): Consequence[Retained] = for {
     _ <- if (_valid_binding(binding) && original.identity.value == binding.session &&
       original.revision.value == binding.sourceRevision && work.scope.identity == identity(binding) &&
       work.workIdentity == binding.continuation && work.scope.candidate.contains(binding.candidate)) Consequence.unit
@@ -101,6 +103,7 @@ private[admission] object NativeIncludedWorkAttempt {
     adapter <- storage.bindMechanicalC(operation, _codec)
     initial = Attempt(binding, None)
     intended <- _save_c(adapter, configuration, core, original, initial, "intent")
+    _ = try onDispatch(intended) catch { case NonFatal(_) => () }
     outcome = try WorkflowAiDispatch.dispatchRetainedC(runner, work, encode, core)(using core.executionContext) match {
       case Consequence.Success(value) => _generic_outcome(value)
       case Consequence.Failure(conclusion) => Outcome("uncertain", "provider-result-unconfirmed",

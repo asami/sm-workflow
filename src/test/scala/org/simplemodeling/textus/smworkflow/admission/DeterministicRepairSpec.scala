@@ -43,6 +43,10 @@ final class DeterministicRepairSpec extends AnyWordSpec with Matchers with Given
     "apply the exact subprocess proposal through ordinary Step admission and real Scala 2 and 3 revalidation without AI"
   private val _installed_scalafix_default_case =
     "run default Scalafix after Metals returns no edit and revalidate a real Scala 3 migration repair"
+  private val _native_circe_repair_case =
+    "revalidate a real compiler correction and restore it after an independent Test failure"
+  private val _packaged_metals_case =
+    "log the Scala 3 dispatch while Metals runs, repair real Scala 2 and 3 imports, and reject an ineligible action"
 
   override def run(testName: Option[String], args: org.scalatest.Args): org.scalatest.Status =
     sys.props.get("smworkflow.spec.deterministicRepairOnly")
@@ -62,6 +66,17 @@ final class DeterministicRepairSpec extends AnyWordSpec with Matchers with Given
         val selected = testNames.filter(_.endsWith(_installed_scalafix_default_case))
         require(selected.size == 1 && testName.forall(selected.contains), "Select the installed default Scalafix case")
         super.run(selected.headOption, args)
+      case Some("native-circe-repair") =>
+        val selected = testNames.filter(_.endsWith(_native_circe_repair_case))
+        require(selected.size == 1 && testName.forall(selected.contains), "Select the native Circe repair case")
+        super.run(selected.headOption, args)
+      case Some("packaged-fixture-followup") =>
+        val expected = Set("The native Circe repair should " + _native_circe_repair_case,
+          "Packaged Metals repair should " + _packaged_metals_case)
+        val selected = testNames.filter(expected)
+        require(selected == expected && testName.forall(selected.contains), "Select the two packaged fixture follow-up cases")
+        val status = selected.toVector.sorted.map(name => super.run(Some(name), args))
+        new org.scalatest.CompositeStatus(status.toSet)
       case Some("structural-lint-formatter") =>
         val selected = testNames.filter(_.endsWith("format a compile-clean candidate (scala3=true, excluded=false)"))
         require(selected.size == 1, "structural-lint-formatter selection requires exactly one registered test")
@@ -84,7 +99,23 @@ final class DeterministicRepairSpec extends AnyWordSpec with Matchers with Given
     Files.writeString(path, config.mapObject(_.add("textus.subsystem.http-execution.plan", Json.fromString(plan.noSpaces))
       .add("textus.ai.bounded-task.openai", Json.fromString("false"))
       .add("textus.ai.bounded-task.gemma", Json.fromString("false"))
+      .add("textus.ai.bounded-task.local-ollama", Json.fromString("false"))
       .add("textus.ai.bounded-task.ollama", Json.fromString("false"))).spaces2)
+  }
+
+  private def _isolated_test_descriptor(scenario: F.Scenario): Path = {
+    val descriptor = scenario.root.resolve(".textus/test.yaml")
+    Files.writeString(descriptor, """kind: test-descriptor
+      |home:
+      |  mode: isolated
+      |  path: test-home
+      |  inherit:
+      |    runtime: false
+      |    repositories: true
+      |    credentials: false
+      |    local-data: false
+      |""".stripMargin)
+    descriptor
   }
 
   override protected def _prepare_sbt_build_(root: Path, scenario: String): Unit = {
@@ -534,11 +565,13 @@ while True:
               _repair_log_field(event, "reason") == reason)
           val metals = _event_("metals", "result", "no-action")
           val scalafix = _event_("scalafix", "skip", "scalafix-disabled")
-          val ai = _event_("openai", "not-dispatched", "typed-dispatch-runner-unavailable")
+          val ai = _event_("included-ai", "not-dispatched", "typed-dispatch-runner-unavailable")
           withClue(route.map(_repair_log_field(_, "reason"))) {
             metals should be >= 0
             scalafix should be > metals
             ai should be > scalafix
+            val opportunity = _repair_log_field(route(metals), "opportunityId")
+            Vector(route(scalafix), route(ai)).map(_repair_log_field(_, "opportunityId")) shouldBe Vector(opportunity, opportunity)
           }
         } else {
         Then("the native file update is revalidated and the same Step reaches independent review")
@@ -739,7 +772,7 @@ while True:
   }
 
   private def _repair_log_events(checkout: Path): Vector[Json] =
-    Files.readString(checkout.resolve("target/sm-workflow/logs/repair-events.jsonl")).linesIterator.map { line =>
+    Files.readString(checkout.resolve("target/sm-workflow/logs").resolve(GoalPhaseRepairExecutionLog.FILENAME)).linesIterator.map { line =>
       parse(line).fold(error => fail(error.message), identity)
     }.toVector
 
@@ -769,7 +802,7 @@ while True:
         var requestbinding = Map.empty[String, String]
         def _compiler_events_(attempt: String): Vector[Json] =
           _repair_log_events(checkout).filter(event =>
-            _repair_log_field(event, "tool") == "openai" && _repair_log_field(event, "attempt") == attempt)
+            _repair_log_field(event, "tool") == "included-ai" && _repair_log_field(event, "attempt") == attempt)
         val runner = new AiRunner {
           def generate(req: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] =
             Consequence.operationInvalid("Unexpected generate")
@@ -788,7 +821,7 @@ while True:
             result should not be empty
             req.requirement.tools shouldBe empty
             val events = _compiler_events_(id)
-            events.map(_repair_log_field(_, "event")) shouldBe Vector("selected", "dispatch")
+            events.map(_repair_log_field(_, "event")) shouldBe Vector("candidate", "selected", "dispatch")
             val reference = _repair_log_field(events.head, "request")
             events.map(_repair_log_field(_, "request")).distinct shouldBe Vector(reference)
             events.map(_repair_log_field(_, "candidate")).distinct.size shouldBe 1
@@ -881,12 +914,14 @@ while True:
           val log = _compiler_events_(attempt)
           val request = requestbinding("ai.task.input-reference")
           val order = log.map(_repair_log_field(_, "event"))
-          order shouldBe (Vector("selected", "dispatch", "result") ++
+          order shouldBe (Vector("candidate", "selected", "dispatch", "result") ++
             Option.when(mode == "completed")(Vector("adoption", "revalidation")).toVector.flatten)
           log.map(_repair_log_field(_, "session")).distinct shouldBe Vector(started.sessionId)
           log.map(_repair_log_field(_, "request")).distinct shouldBe Vector(request)
+          log.map(_repair_log_field(_, "opportunityId")).distinct shouldBe Vector(request)
+          log.map(_repair_log_field(_, "workKind")).distinct shouldBe Vector("RepairStep")
           log.map(_repair_log_field(_, "checkout")).distinct shouldBe Vector(checkout.toString)
-          val loggedresult = log(2)
+          val loggedresult = log(3)
           val expectedoutcome = if (mode == "unbound") "unknown" else mode
           _repair_log_field(loggedresult, "reason") shouldBe expectedoutcome
           _repair_log_field(loggedresult, "evidence") shouldBe (started.sessionId + ":bounded-compiler:" + attempt.split(":")(2) + ":result")
@@ -896,9 +931,9 @@ while True:
             second.work.map(_.kind) shouldBe Some("ReviewStep")
             Files.readString(source).linesIterator.toVector.lastOption shouldBe Some(original.trim.replace("\"bad\"", "42"))
             _history_().count((cause: String) => (cause: String) == (DeterministicRepair.applyIntentCause: String)) shouldBe 1
-            _repair_log_field(log(3), "reason") shouldBe "updated"
-            _repair_log_field(log(4), "reason") shouldBe "passed"
-            _repair_log_field(log(4), "candidate") should not be (_repair_log_field(loggedresult, "candidate"))
+            _repair_log_field(log(4), "reason") shouldBe "updated"
+            _repair_log_field(log(5), "reason") shouldBe "passed"
+            _repair_log_field(log(5), "candidate") should not be (_repair_log_field(loggedresult, "candidate"))
           } else {
             Files.readString(source).linesIterator.toVector.lastOption shouldBe Some(original.trim)
             _history_() should not contain (DeterministicRepair.applyIntentCause)
@@ -924,6 +959,7 @@ while True:
                 _repair_log_field(event, "tool") == "semantic-repair" && _repair_log_field(event, "request") == request)
               assignment.map(_repair_log_field(_, "event")) shouldBe Vector("issued")
               _repair_log_field(assignment.head, "evidence") should startWith (started.sessionId + ":ordered-repair:")
+              _repair_log_field(assignment.head, "opportunityId") shouldBe request
             }
             else {
               first.kind shouldBe "Wait"
@@ -998,13 +1034,27 @@ while True:
   }
 
   "The native Circe repair" should {
-    "revalidate a real compiler correction and restore it after an independent Test failure" in {
+    _native_circe_repair_case in {
+      Given("the packaged runtime and a workspace with an independent product check")
+      val car = Path.of(Files.readString(Path.of("target/sm-workflow/packaged-test-car.txt")).trim).toAbsolutePath.normalize
+      val command = F.candidateCommand(car)
       Vector(true, false).foreach { passes =>
         val scenario = F.fresh("circe-native-" + (if (passes) "pass" else "rollback"),
           sbtRepair = Some(TypedSbtHostPlanFixture.normalExecutable),
           repairContinuation = true,
           selectedGoalPaths = Some(Vector("src/test/scala/RepairExample.scala", "build.sbt", "value.txt", "docs/phase.md")))
         _install_empty_http_plan(scenario)
+        val configpath = scenario.root.resolve(".textus/config.json")
+        val config = parse(Files.readString(configpath)).fold(error => fail(error.message), identity)
+        val rule = PrimaryGenerationHistorySpecificationFixture.rule.mapObject(
+          _.add("sourceRoots", Json.arr(Json.fromString("src/test/scala"))))
+        Files.writeString(configpath, config.mapObject(_.add("sm-workflow.source.history.style", Json.fromString("goldenport"))
+          .add("sm-workflow.source.history.rule", rule)).spaces2)
+        val descriptor = _isolated_test_descriptor(scenario)
+        scenario.selectPackagedInstalled(F.PackagedInstalled(Path.of(command.head), car, Some(command(2)), Some(descriptor)))
+        val prepared = scenario.prepareHostInput("prepareGoalStart", scenario.selectedGoalPreparationInput.toRecord())
+        withClue(prepared.invocation.logs) { prepared.exitCode shouldBe 0 }
+        scenario.selectPreparedImport(prepared)
         val repository = Path.of(scenario.host.target.root)
         val source = repository.resolve("src/test/scala/RepairExample.scala")
         val original = """object RepairExample {
@@ -1033,6 +1083,7 @@ while True:
           "--result", NativeCallerExecutionFixture.json(result.toRecord()).noSpaces,
           "--resultReference", NativeCallerExecutionFixture.json(reference.toRecord()).noSpaces))
           .business[V.GoalPhaseWorkSubmissionResult].accepted shouldBe true
+        When("native validation attempts the Circe correction and runs the independent check")
         val advance = scenario.advance(task)
         val control = advance.business[V.GoalPhaseAdvanceResult]
         val next = scenario.readGoalPhaseResult(advance)
@@ -1043,6 +1094,7 @@ while True:
             case _ => fail("expected the canonical initial managed source history header")
           }
         }
+        Then("the correction is retained after a passing check and restored after a failing check")
         if (passes) {
           next.work.getOrElse(fail("expected review work")).kind shouldBe "ReviewStep"
           val validation = control.controlSummary.flatMap(_.getRecord("validation"))
@@ -1374,16 +1426,15 @@ while True:
   }
 
   "Packaged Metals repair" should {
-    "log the Scala 3 dispatch while Metals runs, repair real Scala 2 and 3 imports, and reject an ineligible action" in {
+    _packaged_metals_case in {
       Given("an isolated installed runtime and a Metals fixture that observes the Scala 3 log from inside codeAction")
       val car = Path.of(Files.readString(Path.of("target/sm-workflow/packaged-test-car.txt")).trim).toAbsolutePath.normalize
       val command = F.candidateCommand(car)
-      val installed = F.PackagedInstalled(Path.of(command.headOption.getOrElse(fail("Candidate command is empty"))), car, Some(command(2)))
       Vector((false, "completed"), (true, "completed"), (false, "refactor"),
         (false, "source"), (false, "unavailable")).foreach { (scala3, mode) =>
         val inspectlog = scala3 && mode == "completed"
         val server = if (inspectlog) metalsServerSource.replace("        if mode == \"timeout\":",
-          """        path = trace.parent / "repository" / "target/sm-workflow/logs/repair-events.jsonl"
+          s"""        path = trace.parent / "repository" / "target/sm-workflow/logs/${GoalPhaseRepairExecutionLog.FILENAME}"
             |        events = [json.loads(line) for line in path.read_text().splitlines()]
             |        metals = [event for event in events if event["tool"] == "metals"]
             |        dispatches = [event for event in metals if event["event"] == "dispatch"]
@@ -1396,7 +1447,9 @@ while True:
             |        if mode == "timeout":""".stripMargin) else metalsServerSource
         val scenario = F.freshPackagedMetals(car, scala3, server, mode)
         _install_empty_http_plan(scenario)
-        scenario.selectPackagedInstalled(installed)
+        val descriptor = _isolated_test_descriptor(scenario)
+        scenario.selectPackagedInstalled(F.PackagedInstalled(Path.of(command.headOption.getOrElse(fail("Candidate command is empty"))),
+          car, Some(command(2)), Some(descriptor)))
         val prepared = scenario.prepareHostInput("prepareGoalStart", scenario.selectedGoalPreparationInput.toRecord())
         withClue(prepared.invocation.logs) { prepared.exitCode shouldBe 0 }
         scenario.selectPreparedImport(prepared)
@@ -1409,6 +1462,8 @@ while True:
         Files.createDirectories(source.getParent)
         val invalid = if (scala3) "import MissingPackage.Member" else "import scala.DoesNotExist"
         Files.writeString(source, invalid + "\nobject RepairExample {}\n")
+        if (mode != "completed") Files.writeString(Path.of(scenario.host.target.root).resolve("project.yaml"),
+          "validation:\n  scalafix:\n    enabled: false\n")
         val result = V.GoalPhaseWorkResult("completed", "Fixture invalid import", Vector.empty,
           None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
         val reference = V.WorkflowArtifactReference("packaged-metals-implementation", "1")
@@ -1509,13 +1564,15 @@ while True:
 
   "Packaged Scalafix completion metrics" should {
     "retain one accepted revalidated edit and an independently observed unchanged pass" in {
+      Given("an isolated packaged runtime configured for the redundant syntax rule")
       Vector(true, false).foreach { changed =>
         val car = Path.of(Files.readString(Path.of("target/sm-workflow/packaged-test-car.txt")).trim).toAbsolutePath.normalize
         val command = F.candidateCommand(car)
         val scenario = F.freshPackagedMetals(car, false, metalsServerSource, "completed",
           scalafixRule = Some("RedundantSyntax"), terminalMetrics = true)
         _install_empty_http_plan(scenario)
-        scenario.selectPackagedInstalled(F.PackagedInstalled(Path.of(command.head), car, Some(command(2))))
+        val descriptor = _isolated_test_descriptor(scenario)
+        scenario.selectPackagedInstalled(F.PackagedInstalled(Path.of(command.head), car, Some(command(2)), Some(descriptor)))
         scenario.enablePreparedImportRetention()
         val preparation = scenario.prepareHostInput("prepareGoalStart", scenario.selectedGoalPreparationInput.toRecord())
         withClue(preparation.invocation.logs) { preparation.exitCode shouldBe 0 }
@@ -1535,7 +1592,9 @@ while True:
           "--result", NativeCallerExecutionFixture.json(result.toRecord()).noSpaces,
           "--resultReference", NativeCallerExecutionFixture.json(reference.toRecord()).noSpaces))
         submitted.business[V.GoalPhaseWorkSubmissionResult].accepted shouldBe true
+        When("the workflow completes the cleanup and records its metrics")
         val terminal = _terminal_scalafix_fixture(scenario, task)
+        Then("the metrics identify either a retained edit or the observed unchanged pass")
         terminal.outcome shouldBe Some("completed")
         val json = parse(take(terminal.completion.get.metrics.get.toJsonStringC)).fold(throw _, identity)
         val metrics = GoalPhaseNativeMetadata.normalizePublicJson(json).toOption.get.as[GoalPhasePhaseMetrics.Summary].toOption.get
@@ -1569,7 +1628,6 @@ while True:
       Given("an explicitly registered formatter and an isolated project")
       val car = Path.of(Files.readString(Path.of("target/sm-workflow/packaged-test-car.txt")).trim).toAbsolutePath.normalize
       val command = F.candidateCommand(car)
-      val installed = F.PackagedInstalled(Path.of(command.headOption.getOrElse(fail("Candidate command is empty"))), car, Some(command(2)))
         val cleanup = !scala3 && !excluded
         val scenario = F.freshPackagedMetals(car, scala3, metalsServerSource, "completed", formatter = true,
           excludeFormatter = excluded, scalafixRule = Option.when(cleanup)("RedundantSyntax"), history = cleanup,
@@ -1580,7 +1638,9 @@ while True:
           val config = parse(Files.readString(configPath)).fold(error => fail(error.message), identity)
           Files.writeString(configPath, config.mapObject(_.add("sm-workflow.fix-check", Json.fromBoolean(true))).spaces2)
         }
-        scenario.selectPackagedInstalled(installed)
+        val descriptor = _isolated_test_descriptor(scenario)
+        scenario.selectPackagedInstalled(F.PackagedInstalled(Path.of(command.headOption.getOrElse(fail("Candidate command is empty"))),
+          car, Some(command(2)), Some(descriptor)))
         val prepared = scenario.prepareHostInput("prepareGoalStart", scenario.selectedGoalPreparationInput.toRecord())
         withClue(prepared.invocation.logs) { prepared.exitCode shouldBe 0 }
         scenario.selectPreparedImport(prepared)
@@ -1666,17 +1726,7 @@ while True:
           "components:\n  - namespace: org.simplemodeling.textus\n    id: SmWorkflow\n    version: 0.1.1-SNAPSHOT\n",
           "components: []\n"))
       }
-      val descriptor = scenario.root.resolve(".textus/test.yaml")
-      Files.writeString(descriptor, """kind: test-descriptor
-        |home:
-        |  mode: isolated
-        |  path: test-home
-        |  inherit:
-        |    runtime: false
-        |    repositories: true
-        |    credentials: false
-        |    local-data: false
-        |""".stripMargin)
+      val descriptor = _isolated_test_descriptor(scenario)
       scenario.selectPackagedInstalled(F.PackagedInstalled(Path.of(command.head), car, Some(command(2)), Some(descriptor), companion))
       val prepared = scenario.prepareHostInput("prepareGoalStart", scenario.selectedGoalPreparationInput.toRecord())
       withClue(prepared.invocation.logs) { prepared.exitCode shouldBe 0 }
@@ -1731,7 +1781,9 @@ while True:
       val scenario = F.freshPackagedMetals(car, true, metalsServerSource, "completed", formatter = true,
         scalafixRule = Some("ProcedureSyntax"), rejectFormattedCandidate = true)
       _install_empty_http_plan(scenario)
-      scenario.selectPackagedInstalled(F.PackagedInstalled(Path.of(command.headOption.getOrElse(fail("Candidate command is empty"))), car, Some(command(2))))
+      val descriptor = _isolated_test_descriptor(scenario)
+      scenario.selectPackagedInstalled(F.PackagedInstalled(Path.of(command.headOption.getOrElse(fail("Candidate command is empty"))),
+        car, Some(command(2)), Some(descriptor)))
       val prepared = scenario.prepareHostInput("prepareGoalStart", scenario.selectedGoalPreparationInput.toRecord())
       withClue(prepared.invocation.logs) { prepared.exitCode shouldBe 0 }
       scenario.selectPreparedImport(prepared)
@@ -1772,7 +1824,9 @@ while True:
       val scenario = F.freshPackagedMetals(car, true, metalsServerSource, "completed", formatter = true,
         scalafixRule = Some("OrganizeImports"), history = true)
       _install_empty_http_plan(scenario)
-      scenario.selectPackagedInstalled(F.PackagedInstalled(Path.of(command.headOption.getOrElse(fail("Candidate command is empty"))), car, Some(command(2))))
+      val descriptor = _isolated_test_descriptor(scenario)
+      scenario.selectPackagedInstalled(F.PackagedInstalled(Path.of(command.headOption.getOrElse(fail("Candidate command is empty"))),
+        car, Some(command(2)), Some(descriptor)))
       val prepared = scenario.prepareHostInput("prepareGoalStart", scenario.selectedGoalPreparationInput.toRecord())
       withClue(prepared.invocation.logs) { prepared.exitCode shouldBe 0 }
       scenario.selectPreparedImport(prepared)

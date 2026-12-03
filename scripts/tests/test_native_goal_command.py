@@ -15,6 +15,7 @@ permissions and provenance remain with their existing owners.
 @version Oct. 15, 2026
 @version Oct. 16, 2026
 @version Nov.  3, 2026
+@version Dec.  3, 2026
 @author  ASAMI, Tomoharu
 """
 
@@ -953,6 +954,107 @@ class NativeGoalCommandSpecification(unittest.TestCase):
         self.assertEqual(past["observations"][0]["status"], "STARTED")
         self.assertNotIn("routeSelection", past["observations"][0])
         self.assertEqual(past["knownLaunches"], [])
+
+    def test_routing_evidence_reads_both_schemas_and_joins_only_authenticated_unique_continuations(self):
+        # Given two explicitly retained logs and caller states with the same Step and candidate tree.
+        legacy_path = self.root / "repair-events.jsonl"
+        opportunity_path = self.root / "ai-opportunity-events.jsonl"
+        legacy = {"schemaVersion": "sm-workflow.repair-execution-event.v1", "session": "session-a",
+                  "step": "step-1", "candidate": "1" * 40, "request": "historic-request",
+                  "attempt": "historic-attempt", "tool": "metals", "event": "launched", "reason": "Exited(0)",
+                  "timestamp": "2026-12-03T00:00:00Z"}
+        legacy_path.write_text(json.dumps(legacy) + "\n", encoding="utf-8")
+        candidate = dict(legacy, schemaVersion="sm-workflow.ai-opportunity-event.v1", opportunityId="repair-1",
+                         request="preflight-request", attempt="preflight-1", tool="openai-daily",
+                         event="candidate", reason="candidate-available", continuation="verified:1",
+                         workKind="RepairStep")
+        dispatched = dict(candidate, event="dispatch", reason="request-dispatched")
+        selected = dict(candidate, event="selected", disposition="selected")
+        not_started = dict(candidate, event="not-started", reason="context budget contains fixture-secret",
+                           disposition="not-dispatched",
+                           details={"encodedBytes": 4096, "minimumBytes": 512, "maximumBytes": 1024, "elapsedMillis": True,
+                                    "httpStatus": -1, "raw": "fixture-secret"})
+        skipped = dict(candidate, event="skip", reason="scope-unavailable: selected-file-authority")
+        result = dict(candidate, request="provider-request", attempt="provider-2", tool="openai-complimentary-monthly",
+                      event="route-result", disposition="completed", evidence="receipt-2",
+                      details={"httpStatus": 200, "elapsedMillis": 2**63})
+        ambiguous_a = dict(candidate, opportunityId="repair-2", continuation="ambiguous:1",
+                           disposition="unrecognized-disposition")
+        ambiguous_b = dict(ambiguous_a, opportunityId="repair-3")
+        unidentified = dict(candidate, opportunityId=None, request=None, attempt="unidentified")
+        rows = [dict(legacy, timestamp="2026-12-03T00:00:01Z"), candidate, selected, dispatched,
+                not_started, skipped, result,
+                ambiguous_a, ambiguous_b, unidentified]
+        opportunity_path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+        arguments = ["routing-evidence", "--session-id", "session-a", "--log", str(legacy_path),
+                     "--log", str(opportunity_path)]
+        for index, (continuation, authenticated) in enumerate(
+                (("verified:1", True), ("verified:1", False), ("ambiguous:1", True), ("unbound:1", True))):
+            state = {"schema": "sm-workflow.caller-dispatch.v1", "status": "PREPARED",
+                     "request": {"kind": "Request", "issuedWorkContext": {
+                         "runId": "session-a", "continuationId": continuation},
+                         "work": {"kind": "RepairStep", "stepIdentity": candidate["step"],
+                                  "candidate": {"tree": candidate["candidate"]}}}}
+            if authenticated:
+                state["routeSelection"] = {"schema": "sm-workflow.caller-route-selection.v1",
+                    "session": "session-a", "continuation": continuation, "kind": "RepairStep",
+                    "route": "codex", "disposition": "selected", "reason": "candidate-available"}
+            path = self.write_json(f"opportunity-caller-{index}.json", state)
+            arguments.extend(("--caller-state", str(path)))
+
+        # When the reporter projects both logs and the selected caller observations offline.
+        output, diagnostic = io.StringIO(), io.StringIO()
+        with patch.object(CALLER, "native_call") as native_call:
+            with redirect_stdout(output), redirect_stderr(diagnostic):
+                status = CALLER.main(arguments)
+
+        # Then legacy attempts, native facts, and caller observations retain their individual evidence.
+        native_call.assert_not_called()
+        self.assertEqual(status, 0)
+        self.assertEqual(diagnostic.getvalue(), "")
+        self.assertNotIn("fixture-secret", output.getvalue())
+        self.assertNotIn("unrecognized-disposition", output.getvalue())
+        report = json.loads(output.getvalue())
+        historical_attempt = report["nativeAttempts"][0]
+        self.assertEqual([row["timestamp"] for row in historical_attempt["events"]], [legacy["timestamp"]])
+        self.assertEqual(historical_attempt["events"][0]["factType"], "known-start")
+        self.assertEqual(report["nativeAttempts"][-1]["attempt"], "unidentified")
+        self.assertEqual([work["continuationId"] for work in report["callerWork"]],
+                         ["verified:1", "ambiguous:1", "unbound:1"])
+        self.assertEqual(len(report["callerWork"][0]["observations"]), 2)
+
+        # Then opportunities correlate recorded identities without collapsing equal candidate trees.
+        history, repair, ambiguous_first, ambiguous_second = report["opportunities"]
+        self.assertEqual([item["opportunityId"] for item in report["opportunities"]],
+                         ["historic-request", "repair-1", "repair-2", "repair-3"])
+        self.assertEqual(history["routes"], [{"tool": "metals", "attempts": [historical_attempt]}])
+        self.assertTrue(all("callerWork" not in item for item in (history, ambiguous_first, ambiguous_second)))
+        daily, monthly = repair["routes"]
+        self.assertEqual([daily["tool"], monthly["tool"]], ["openai-daily", "openai-complimentary-monthly"])
+        preflight_attempt, = daily["attempts"]
+        outcome_attempt, = monthly["attempts"]
+        self.assertEqual((preflight_attempt["request"], preflight_attempt["attempt"]),
+                         ("preflight-request", "preflight-1"))
+        self.assertEqual((outcome_attempt["request"], outcome_attempt["attempt"]),
+                         ("provider-request", "provider-2"))
+        self.assertEqual([row["factType"] for row in preflight_attempt["events"]],
+                         ["candidate", "decision", "dispatch-observed", "not-started", "decision"])
+        self.assertEqual(preflight_attempt["events"][1]["disposition"], "selected")
+        self.assertEqual(preflight_attempt["events"][-1]["reason"], "scope-unavailable: selected-file-authority")
+        preflight = preflight_attempt["events"][-2]
+        self.assertEqual(preflight["disposition"], "not-dispatched")
+        self.assertEqual(preflight["details"], {"encodedBytes": 4096, "minimumBytes": 512, "maximumBytes": 1024})
+        self.assertNotIn("reason", preflight)
+        outcome, = outcome_attempt["events"]
+        self.assertEqual({field: outcome[field] for field in
+                          ("disposition", "evidence", "continuation", "workKind", "details")},
+                         {"disposition": "completed", "evidence": "receipt-2", "continuation": "verified:1",
+                          "workKind": "RepairStep", "details": {"httpStatus": 200}})
+        joined, = repair["callerWork"]
+        self.assertEqual(joined["continuationId"], "verified:1")
+        observed, = joined["observations"]
+        self.assertEqual(observed["routeSelection"]["disposition"], "selected")
+        self.assertEqual(joined["knownLaunches"], [])
 
     def test_routing_evidence_refuses_symlink_inputs(self):
         # Given a redirected explicit log rather than the retained file itself.

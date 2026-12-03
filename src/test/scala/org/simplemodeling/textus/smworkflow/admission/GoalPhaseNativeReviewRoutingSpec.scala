@@ -106,6 +106,7 @@ final class GoalPhaseNativeReviewRoutingSpec extends AnyWordSpec with Matchers w
         val provider = ComponentId("org.example.NativeReviewFixture")
         var calls = Vector.empty[AiRecordRequest]
         var callerLocalWorks = Vector.empty[String]
+        var liverepairintents = Map.empty[String, String]
         val runner = new AiRunner {
           def generate(req: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] =
             Consequence.operationInvalid("Unexpected generate")
@@ -133,7 +134,19 @@ final class GoalPhaseNativeReviewRoutingSpec extends AnyWordSpec with Matchers w
             }
             calls :+= req
             _materialize(req)
-            thinking shouldBe (if (_isRepair(req)) "bounded-source-correction" else "independent-technical-review")
+            val program = _isRepair(req)
+            thinking shouldBe (if (program) "bounded-source-correction" else "independent-technical-review")
+            if (program) {
+              val path = root.resolve("repository/target/sm-workflow/logs").resolve(GoalPhaseRepairExecutionLog.FILENAME)
+              val events = Files.readString(path).linesIterator.map(line =>
+                parse(line).fold(error => fail(error.message), _.hcursor)).filter(event =>
+                event.get[String]("tool").contains("included-ai") && event.get[String]("attempt").contains(typedId)).toVector
+              events.map(_.get[String]("event").toOption) shouldBe Vector(Some("candidate"), Some("selected"), Some("dispatch"))
+              events.map(_.get[String]("continuation").toOption).distinct shouldBe Vector(wire.get[String]("workIdentity").toOption)
+              val evidence = events.map(_.get[String]("evidence").fold(error => fail(error.message), identity))
+              evidence.distinct.size shouldBe 1
+              liverepairintents += typedId -> evidence.head
+            }
             if (Set("generic-uncertain", "generic-repair-uncertain")(mode)) {
               val generic = parse(req.metadata("ai.task.generic")).toOption.get.hcursor
               val id = generic.get[String]("id").toOption.get
@@ -157,7 +170,6 @@ final class GoalPhaseNativeReviewRoutingSpec extends AnyWordSpec with Matchers w
                 "ai.task.caller_model" -> caller._1, "ai.task.caller_effort" -> caller._2,
                 "ai.usage.reservation_basis" -> "verified-daily-reservation", "ai.usage.input_tokens" -> "8")))
             }
-            val program = _isRepair(req)
             if (mode == "uncertain") Consequence.operationInvalid("Fixture transport cannot establish a final response")
             else if (mode == "declined" || repairing && !program && calls.size > 1) {
               Consequence.success(AiRecordResponse(Record.empty, None, Map(
@@ -297,6 +309,13 @@ final class GoalPhaseNativeReviewRoutingSpec extends AnyWordSpec with Matchers w
           }
           var history = Vector.empty[HistoryEntry]
           prepare(call => call.goalCurrentC(session).map(value => { history = value.history; () }))
+          Then("the dispatch seen by the repair runner refers to its persisted intent before any result event")
+          liverepairintents.keySet shouldBe calls.filter(_isRepair).map(_id).toSet
+          liverepairintents.foreach { case (attempt, evidence) =>
+            val intent = history.find(_.causation.value == attempt + ":intent")
+              .getOrElse(fail("The observed program repair dispatch has no retained intent"))
+            evidence shouldBe (session.value + "@" + intent.revision.value)
+          }
           var retainedReason = Option.empty[String]
           val repairDispatched = if (mode == "generic-repair-uncertain") calls.size >= 2
             else calls.exists(_isRepair)
