@@ -334,16 +334,31 @@ use the transport's existing event streaming/retention. Do not invent a helper
 action, wrapper or substitute Operation. Follow the
 [command stream contract](../../docs/spec/native-host-execution.md#command-stream-retention-and-forwarding).
 
-An invalid enabled-provider configuration blocks semantic dispatch and workflow
-continuation. Forward the `configuration-error` progress record when supplied,
-including the reported property key, runtime stage and retained stderr reference.
-Report the configuration source only when the runtime supplies it. Keep the
-existing Session and output for the operator to correct the effective settings.
-Do not disable OpenAI or the local LLM through a project or Phase override,
-dispatch Codex, advance, or restart to work around the configuration failure.
-An operator-configured disabled provider remains valid. Under valid settings,
-request-level ineligibility and exhausted allowance use the fallback selected by
-the runtime.
+### AI provider configuration errors
+
+Stop the Phase when the runtime rejects the effective AI provider configuration.
+Preserve the Session and failure output. Forward the `configuration-error`
+progress record and the retained stderr reference when supplied. Report the
+property, runtime stage and configuration source when known. Use the retained
+stderr if the command did not emit a progress record.
+
+Propose the smallest correction that allows the intended providers to run.
+Identify the missing or invalid setting and where to fix it, following the
+runtime's configuration contract. Show the affected scope, property and proposed
+nonsecret value or its required shape, and explain the expected routing effect.
+If a required value is unknown, identify how the operator can obtain it.
+
+Obtain explicit Human approval before applying a proposed configuration change.
+Disable a provider only if the operator explicitly chooses that routing change,
+including for a temporary Phase override. Any proposed routing profile or assembly
+change must follow the same approval rule. A general request to continue the Phase
+does not authorize configuration edits. Keep the Phase stopped until the setting
+is corrected or the operator chooses a different routing policy.
+
+Once the operator corrects the setting directly or approves the stated change,
+verify the effective configuration before resuming the existing Session. An
+operator-configured provider disablement is valid. Under valid settings,
+request-level ineligibility and exhausted allowance use the runtime-selected fallback.
 
 ## Visible subagent calls
 
