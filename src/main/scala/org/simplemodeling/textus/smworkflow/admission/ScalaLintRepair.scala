@@ -17,7 +17,8 @@ import GoalPhaseNativeWork as W
 
 /** Candidate-bound use of an already executed, read-only Scalafix check.
   * @since   Nov. 24, 2026
-  * @version Nov. 27, 2026
+  *  version Nov. 27, 2026
+  * @version Dec.  3, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object ScalaLintRepair {
@@ -93,40 +94,71 @@ private[smworkflow] object ScalaLintRepair {
       payload.receipts.zip(payload.selected).forall((receipt, check) => receipt.identity == check.identity)
     if (!eligible) None else payload.receipts.zip(payload.selected).lastOption.flatMap { (receipt, check) =>
       val proof = payload.lintRepairs.filter(_.checkIdentity == check.identity)
-      val captures = receipt.processObservation
-      val complete = captures.exists(p => !p.stdout.truncated && !p.stderr.truncated &&
-        WorkflowSbtCapture.text(p.stdout).textStatus == "complete" && WorkflowSbtCapture.text(p.stderr).textStatus == "complete")
+      val prefix = payload.receipts.zip(payload.selected).dropRight(1)
       if (check.kind != WorkflowSbtValidation.Kind.FixCheck || check.carLint || check.dependency.nonEmpty ||
-          receipt.group.nonEmpty || !complete || receipt.termination != "exited" || !receipt.exitCode.exists(_ != 0) ||
-          !RepositorySyncNativeMergeValidation.storedProductOutputValid(receipt) || proof.size != 1 || !proof.forall(value => valid(value) && value.diffBase == payload.candidate.head) ||
-          payload.receipts.zip(payload.selected).dropRight(1).exists((r, c) =>
-            !RepositorySyncNativeMergeValidation.productSuccessful(r, c.kind))) None
-      else {
-        // sbt may prefix CLI output; normalize only that literal rendering layer.
-        val rawrows = Vector(receipt.stdout, receipt.stderr).flatMap(_.split("\\r?\\n", -1).toVector)
-        val rows = rawrows.map(_.stripPrefix("[error] "))
-        val starts = rows.zipWithIndex.collect { case (row, index) if row.startsWith("--- ") => index }
-        starts match {
-          case Vector(index) if rows.lift(index + 1).contains("+++ <expected fix>") =>
-            val diff = rows.drop(index + 2).takeWhile(row => row.startsWith("@@ ") ||
-              row.startsWith(" ") || row.startsWith("-") || row.startsWith("+"))
-            val errors = rawrows.zipWithIndex.filter((row, _) => row.startsWith("[error]"))
-            val acceptederrors = errors.forall { (row, ordinal) =>
-              if (ordinal >= index && ordinal < index + 2 + diff.size) true
-              else row.stripPrefix("[error] ") match {
-                case value => value.matches("(?:\\([^\\r\\n]*scalafix\\) )?(?:scalafix\\.sbt\\.ScalafixFailed: )?(?:TestError|\\[TestError\\])") ||
-                  value.matches("Total time: [^\\r\\n]+")
-              }
-            }
-            if (diff.nonEmpty && diff.size <= 12 && diff.forall(_.length <= 4096) && acceptederrors &&
-              rows.count(_.startsWith("+++ ")) == 1 && rows.count(_.startsWith("@@ ")) == 1)
-              proof.headOption.map(item => Finding(check.identity, rows(index).stripPrefix("--- "), diff, item.recipe))
-            else None
-          case _ => None
-        }
+          prefix.exists((result, selected) => !RepositorySyncNativeMergeValidation.productSuccessful(result, selected.kind)))
+        None
+      else proof match {
+        case Vector(attestation) => _finding(receipt, check.identity, payload.candidate.head, attestation)
+        case _ => None
       }
     }
   }
+
+  private[admission] def mergeFinding(receipt: RepositorySyncNativeMergeValidation.Receipt,
+    check: RepositorySyncNativeMergeValidation.Check, base: String): Option[Finding] = for {
+    attestation <- receipt.lintAttestation
+    if check.kind == WorkflowSbtValidation.Kind.FixCheck && check.lintPaths.exists(_.nonEmpty) &&
+      RepositorySyncNativeMergeValidation.receiptMatches(receipt, check) &&
+      receipt.sbt.exists(_.outcome == WorkflowSbtValidation.Outcome.Failed)
+    selected <- _finding(receipt, check.identity, base, attestation)
+  } yield selected
+
+  private def _finding(receipt: RepositorySyncNativeMergeValidation.Receipt, identity: String,
+    base: String, proof: Attestation): Option[Finding] = {
+    val complete = receipt.processObservation.exists(p => !p.stdout.truncated && !p.stderr.truncated &&
+      WorkflowSbtCapture.text(p.stdout).textStatus == "complete" && WorkflowSbtCapture.text(p.stderr).textStatus == "complete")
+    if (receipt.identity != identity || receipt.group.nonEmpty || !complete ||
+        receipt.termination != "exited" || !receipt.exitCode.exists(_ != 0) ||
+        !RepositorySyncNativeMergeValidation.storedProductOutputValid(receipt) ||
+        !valid(proof) || proof.checkIdentity != identity || proof.diffBase != base) None
+    else {
+      // sbt may prefix CLI output; normalize only that literal rendering layer.
+      val rawrows = Vector(receipt.stdout, receipt.stderr).flatMap(_.split("\\r?\\n", -1).toVector)
+      val rows = rawrows.map(_.stripPrefix("[error] "))
+      val starts = rows.zipWithIndex.collect { case (row, index) if row.startsWith("--- ") => index }
+      starts match {
+        case Vector(index) if rows.lift(index + 1).contains("+++ <expected fix>") =>
+          val diff = rows.drop(index + 2).takeWhile(row => row.startsWith("@@ ") ||
+            row.startsWith(" ") || row.startsWith("-") || row.startsWith("+"))
+          val errors = rawrows.zipWithIndex.filter((row, _) => row.startsWith("[error]"))
+          val acceptederrors = errors.forall { (row, ordinal) =>
+            if (ordinal >= index && ordinal < index + 2 + diff.size) true
+            else row.stripPrefix("[error] ") match {
+              case value => value.matches("(?:\\([^\\r\\n]*scalafix\\) )?(?:scalafix\\.sbt\\.ScalafixFailed: )?(?:TestError|\\[TestError\\])") ||
+                value.matches("Total time: [^\\r\\n]+")
+            }
+          }
+          if (diff.nonEmpty && diff.size <= 12 && diff.forall(_.length <= 4096) && acceptederrors &&
+            rows.count(_.startsWith("+++ ")) == 1 && rows.count(_.startsWith("@@ ")) == 1)
+            Some(Finding(identity, rows(index).stripPrefix("--- "), diff, proof.recipe))
+          else None
+        case _ => None
+      }
+    }
+  }
+
+  private[admission] def handwrittenPath(root: Path, reportedPath: String): Option[String] = for {
+    reported <- Try(Path.of(reportedPath)).toOption
+    if root.isAbsolute && reported.isAbsolute && reported.normalize == reported && reported.startsWith(root)
+    path = root.relativize(reported).toString
+    if _handwritten_path(path)
+  } yield path
+
+  private def _handwritten_path(path: String): Boolean =
+    GoalPhasePurposeRepair.path(path) && path.endsWith(".scala") &&
+      (path.startsWith("src/main/scala/") || path.startsWith("src/test/scala/")) &&
+      !path.split('/').exists(part => Set("generated", "src_managed", "target")(part))
 
   private def _membership_line(line: String): Option[String] = {
     val expression = """(?<![A-Za-z0-9_.$])([A-Za-z_][A-Za-z0-9_]*)\.contains\(([A-Za-z_][A-Za-z0-9_]*|"[A-Za-z0-9 _.-]*")\)""".r
@@ -203,9 +235,7 @@ private[smworkflow] object ScalaLintRepair {
       validation.payload.dependency.isEmpty && validation.payload.dependencySource.isEmpty && validation.payload.sourceConsumption.isEmpty
 
   private def _handwritten(path: String, owned: Set[String], candidate: GoalPhaseNativeCandidate.Saved): Boolean =
-    GoalPhasePurposeRepair.path(path) && path.endsWith(".scala") && owned.contains(path) &&
-      (path.startsWith("src/main/scala/") || path.startsWith("src/test/scala/")) &&
-      !path.split('/').exists(part => Set("generated", "src_managed", "target")(part)) &&
+    _handwritten_path(path) && owned.contains(path) &&
       (GoalPhaseNativeCandidate.workPaths(candidate.payload): Vector[String]).contains(path)
 
   def prepareC(session: GoalPhaseNativeRun.Session, declaration: GoalPhaseNativeRun.Declaration, core: ActionCall.Core,
@@ -214,10 +244,8 @@ private[smworkflow] object ScalaLintRepair {
     val selected = for {
       located <- finding(validation.payload)
       root <- Try(Path.of(session.started.receipt.payload.value.root)).toOption
-      reported <- Try(Path.of(located.reportedPath)).toOption
-      if root.isAbsolute && reported.isAbsolute && reported.normalize == reported && reported.startsWith(root) &&
-        _ordinary(candidate, validation, source)
-      path = root.relativize(reported).toString
+      if _ordinary(candidate, validation, source)
+      path <- handwrittenPath(root, located.reportedPath)
       if _handwritten(path, owned, candidate)
     } yield (located, root, path)
     selected.fold(Consequence.success(Option.empty[Transaction])) { (located, root, path) =>

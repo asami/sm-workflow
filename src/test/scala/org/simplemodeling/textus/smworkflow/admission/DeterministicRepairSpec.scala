@@ -27,7 +27,8 @@ import SplitPhaseExplicitPartitionFixture.take
 
 /** Executable specification for bounded diagnostic proposals.
   * @since   Nov. 22, 2026
-  * @version Nov. 28, 2026
+  *  version Nov. 28, 2026
+  * @version Dec.  3, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -389,6 +390,16 @@ while True:
       ScalaLintRepair.rendered(finding.copy(diff = finding.diff.updated(2, "+object B {}")), document) shouldBe None
       ScalaLintRepair.attest(check.identity, input.copy(configJson = input.configJson.replace("true", "false"))) shouldBe None
       ScalaLintRepair.appendValid(Vector(proof), Vector(proof.copy(recipe = "unregistered")), check.identity) shouldBe false
+      val mergeCheck = RepositorySyncNativeMergeValidation.Check(check.identity, 1, check.kind,
+        lintPaths = Some(Vector("src/main/scala/A.scala")))
+      val mergeReceipt = _payload_(diff).receipts.head.copy(lintAttestation = Some(proof))
+      ScalaLintRepair.mergeFinding(mergeReceipt, mergeCheck, "a" * 40) shouldBe Some(finding)
+      ScalaLintRepair.mergeFinding(mergeReceipt, mergeCheck, "c" * 40) shouldBe None
+      ScalaLintRepair.mergeFinding(mergeReceipt, mergeCheck.copy(lintPaths = None), "a" * 40) shouldBe None
+      ScalaLintRepair.mergeFinding(mergeReceipt.copy(lintAttestation = None), mergeCheck, "a" * 40) shouldBe None
+      ScalaLintRepair.handwrittenPath(Path.of("/work"), finding.reportedPath) shouldBe Some("src/main/scala/A.scala")
+      ScalaLintRepair.handwrittenPath(Path.of("/other"), finding.reportedPath) shouldBe None
+      ScalaLintRepair.handwrittenPath(Path.of("/work"), "/work/src/main/scala/generated/A.scala") shouldBe None
       GoalPhaseNativeValidation.codec.decode(GoalPhaseNativeValidation.codec.encode(_payload_(diff))) shouldBe Right(_payload_(diff))
       val legacy = _payload_(diff).copy(lintRepairs = Vector.empty)
       GoalPhaseNativeValidation.codec.decode(GoalPhaseNativeValidation.codec.encode(legacy)) shouldBe Right(legacy)

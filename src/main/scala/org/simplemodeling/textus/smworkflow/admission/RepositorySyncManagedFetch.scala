@@ -26,7 +26,7 @@ import WorkflowManagedProcessExecution as Process
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
   *  version Nov. 29, 2026
-  * @version Dec.  2, 2026
+  * @version Dec.  3, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object RepositorySyncManagedFetch {
@@ -157,7 +157,7 @@ private[smworkflow] object RepositorySyncManagedFetch {
       case None => core.component.map(_.initializationParameters.resolve(RepositorySyncPolicies.fixCheck)
         .map(_.value.getOrElse(true))).getOrElse(Consequence.success(true))
     }
-    suppressed = !globalenabled || !siteenabled || RepositorySyncPolicies.owningPhaseFixCheckSuppressed(core)
+    suppressed = !globalenabled || !siteenabled
     context = StartContext(selected.selectionId, selected.idempotencyKey, selected.participantIdentity,
       input.repositoryIdentity, input.localBranch, input.trackingRemote, input.trackingBranch,
       input.remoteEndpointIdentity, input.syncMode)

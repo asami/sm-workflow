@@ -17,7 +17,8 @@ import org.simplemodeling.scalalint.{ScalaLintDelta, ScalaLintInput, ScalaLintPr
 
 /** Prepare optional typed FixCheck input from the Session candidate's lint policy.
   * @since   Nov. 19, 2026
-  * @version Nov. 24, 2026
+  *  version Nov. 24, 2026
+  * @version Dec.  3, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object WorkflowScalaLintAction {
@@ -108,8 +109,9 @@ private[smworkflow] object WorkflowScalaLintAction {
   } yield root
 
   def prepareC(core: ActionCall.Core, workspace: String, base: Option[String],
-    candidateGitWorkspace: Option[String] = None): Consequence[Option[SbtLintInput]] = for {
+    candidateGitWorkspace: Option[String] = None, lintPaths: Option[Vector[String]] = None): Consequence[Option[SbtLintInput]] = for {
     _ <- if (core != null && core.executionContext != null) Consequence.unit else invalid("owning call is absent")
+    _ <- if (lintPaths.isEmpty || base.nonEmpty) Consequence.unit else invalid("selected merge lint scope has no candidate base")
     input <- base.fold(Consequence.success(Option.empty[SbtLintInput])) { selectedbase =>
       val git = candidateGitWorkspace.getOrElse(RepositorySyncDirectoryList.workspace(core, "sm-workflow-repository"))
       for {
@@ -118,12 +120,16 @@ private[smworkflow] object WorkflowScalaLintAction {
         _ <- if (candidateGitWorkspace.nonEmpty) Consequence.unit else _verify_root_c(core, workspace, path)
         reader = new Reader(core, path, git)
         lint <- reader.textC(path.resolve("project.yaml")).flatMap(WorkflowProjectDeclaration.lintTextC)
-        input <- if (!lint.enabled) Consequence.success(Option.empty[SbtLintInput]) else for {
+        input <- if (!lint.enabled && lintPaths.nonEmpty) invalid("selected merge lint scope has no shared typed lint binding")
+          else if (!lint.enabled) Consequence.success(Option.empty[SbtLintInput]) else for {
           oid <- GitObjectId.parseC(selectedbase)
           captured <- WorkflowManagedProcessExecution.executeGitC(core, GitOperation.PendingDiff(oid), git).flatMap(_.valueC)
           _ <- if (!captured.isBinary) Consequence.unit else invalid("binary native delta cannot establish Scala lint attribution")
           diff = _history_delta(core, git, oid, captured.text)
-          delta <- scala.util.Try(ScalaLintDelta.fromDiff(diff)).fold(e => invalid(e.getMessage), Consequence.success)
+          all <- scala.util.Try(ScalaLintDelta.fromDiff(diff)).fold(e => invalid(e.getMessage), Consequence.success)
+          _ <- if (lintPaths.forall(paths => paths.nonEmpty && paths.distinct == paths && paths.forall(ScalaLintDelta.pathValid) && paths.forall(path => all.exists(_.path == path)))) Consequence.unit
+            else invalid("selected merge lint files do not match the actual candidate delta")
+          delta = lintPaths.fold(all)(paths => all.filter(file => paths.contains(file.path)))
           project <- reader.projectC(path.resolve(".scalafix.conf"))
           input <- inputForSelectionC(lint.selection, project, selectedbase, delta)
         } yield Some(input)

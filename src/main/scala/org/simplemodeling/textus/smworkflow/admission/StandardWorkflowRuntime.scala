@@ -26,7 +26,7 @@ import org.simplemodeling.textus.smworkflow.value.{GoalPhaseDevelopmentReconstru
   * @since   Oct. 27, 2026
   *  version Oct. 28, 2026
   *  version Nov. 29, 2026
-  * @version Dec.  2, 2026
+  * @version Dec.  3, 2026
   */
 private[smworkflow] object StandardWorkflowRuntime {
   private final case class Shared(persistence: GoalPhaseRuntimeParameters.Persistence,
@@ -264,7 +264,7 @@ private[smworkflow] object StandardWorkflowRuntime {
     policies <- if (request.operation == "startRepositorySync") for {
       record <- NativeWorkflowOperationInput.recordC(request, "input")
       selected <- RepositorySyncPolicies.resolveC(parameters, record, RepositorySyncPolicies.batchSelection(core))
-    } yield Some(RepositorySyncPolicies.forOwningPhase(core, selected)) else Consequence.success(retained.flatMap(_.policies))
+    } yield Some(selected) else Consequence.success(retained.flatMap(_.policies))
     participantSelection <- if (request.operation == "startRepositorySync" && policies.exists(selected =>
         RepositorySyncPolicies.route(selected, sourceTarget.localBranch, sourceTarget.remoteBranch) != "direct")) for {
       host <- RepositorySyncPurposeMaterializationContinuation.hostPlanC(sourceCall)
@@ -445,9 +445,11 @@ private[smworkflow] object StandardWorkflowRuntime {
     push <- RepositorySyncPushContinuation.selectedC(purposestore, session.started.current)
     boundary = repositoryReviewBoundary(session.started.current, push.map(_.stage.record.revision.value))
     purpose <- purposestore.currentPurposeC(session.started.current)
+    lintRepair <- RepositorySyncNativeMergeRepairContinuation.retainedLintStagePathsC(session, purposestore)
     paths <- if (session.started.current.lifecycle == Lifecycle.Completed)
       Consequence.success(Set.empty[String])
       else if (purpose.nonEmpty) Consequence.success(purpose.get.payload.purposes.get.candidate.toVector.flatMap(_.changes.map(_.path)).toSet)
+      else if (lintRepair.nonEmpty) Consequence.success(lintRepair.get)
       else boundary match {
       case Some(value) => for {
         issued <- session.storage.bindIssuedC(RepositorySyncNativeMergeReviewContinuation.completionOperation,

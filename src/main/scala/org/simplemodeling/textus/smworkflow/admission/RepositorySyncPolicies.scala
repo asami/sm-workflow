@@ -1,6 +1,7 @@
 /**
  * @since   Nov. 17, 2026
- * @version Nov. 29, 2026
+ *  version Nov. 29, 2026
+ * @version Dec.  3, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -61,20 +62,6 @@ private[smworkflow] object RepositorySyncPolicies {
       case value: BatchSelection => Some(value.selection)
       case _ => None
     })
-  private case object PhaseFixCheckOff extends RecordPresentable {
-    def toRecord(): Record = Record.data("fixCheck" -> false)
-  }
-  private val _phase_key = "sm-workflow.repository-sync.phase-fix-check"
-  private[admission] def phaseProperties(enabled: Boolean): List[Property] =
-    Option.when(!enabled)(Property(_phase_key, PhaseFixCheckOff, None)).toList
-  private[admission] def owningPhaseFixCheckSuppressed(core: ActionCall.Core): Boolean =
-    Option(core.action).exists(_.request.properties.exists(p => p.name == _phase_key && (p.value match {
-        case PhaseFixCheckOff => true
-        case _ => false
-      })))
-  private[admission] def forOwningPhase(core: ActionCall.Core, selection: Selection): Selection =
-    if (owningPhaseFixCheckSuppressed(core)) selection.copy(fixCheck = Some(false))
-    else selection
   def selectC(input: Record, configuredMain: Option[String], configuredDirty: Option[String]): Consequence[Selection] = for {
     _ <- if (input != null && !Vector("mainIntegration", "uncommittedPolicy").exists(name =>
         DevelopmentOperationalView.json(input).hcursor.downField(name).focus.exists(_.isNull))) Consequence.unit

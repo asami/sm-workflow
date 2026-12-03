@@ -12,7 +12,8 @@ import RepositorySyncNativeMergeValidation as V
   * An admission is neither a semantic review verdict nor Git effect authority.
   * @since   Oct. 24, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 29, 2026
+  *  version Nov. 29, 2026
+  * @version Dec.  3, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object RepositorySyncMergeAssessment {
@@ -80,7 +81,7 @@ private[smworkflow] object RepositorySyncMergeAssessment {
     _ <- V.preconditionsC(store, source)
     overlap = (localPaths.map(_.value).toSet intersect remotePaths.map(_.value).toSet).toVector.sorted
     changed = (localPaths ++ remotePaths).map(_.value).distinct.sorted
-    _ <- if (!policy.requiresLint(changed) || state.selected.exists(_.kind == WorkflowSbtValidation.Kind.FixCheck))
+    _ <- if (!policy.requiresLint(changed) || state.impact.exists(_.lintScope.contains(Vector.empty)) || state.selected.exists(_.kind == WorkflowSbtValidation.Kind.FixCheck))
       Consequence.unit else N.invalid("required merge lint has no selected actual fix-check result")
     contracts = changed.filter(path => policy.contractPaths.exists(prefix => path == prefix || path.startsWith(prefix + "/")))
     resolved = source.record.history.exists(_.currentProgression.exists(p =>

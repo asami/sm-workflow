@@ -26,7 +26,7 @@ import RepositorySyncManagedGitObservation as G
   * @since   Oct. 23, 2026
   *  version Oct. 29, 2026
   *  version Nov. 29, 2026
-  * @version Dec.  2, 2026
+  * @version Dec.  3, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhasePostCompletionSync {
@@ -236,12 +236,10 @@ private[smworkflow] object GoalPhasePostCompletionSync {
     acknowledge: String => Consequence[Unit]): Consequence[Unit] = for {
     installation <- d.repositoryClosure.map(Consequence.success).getOrElse(F.invalid("Paired sync is unavailable"))
     _ <- R.invokeC[V.RepositorySyncStartResult](core, RepositorySyncManagedFetch.startOperation.operation,
-      List(Property("input", installation.declaration.input, None), Property("sessionId", payload.synchronization.childSessionId.get, None)) ++
-        RepositorySyncPolicies.phaseProperties(d.phaseFixCheckAll))
+      List(Property("input", installation.declaration.input, None), Property("sessionId", payload.synchronization.childSessionId.get, None)))
     _ <- acknowledge("goal-local-after-child-start")
     _ <- R.invokeC[V.RepositorySyncAdvanceResult](core, RepositorySyncManagedFetch.advanceOperation.operation,
-      List(Property("sessionId", payload.synchronization.childSessionId.get, None)) ++
-        RepositorySyncPolicies.phaseProperties(d.phaseFixCheckAll))
+      List(Property("sessionId", payload.synchronization.childSessionId.get, None)))
   } yield ()
 
   private def _observe_c(session: F.Session, d: F.Declaration, core: ActionCall.Core,

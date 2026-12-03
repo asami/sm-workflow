@@ -32,7 +32,7 @@ import RepositorySyncManagedGitObservation as G
   * @since   Oct.  6, 2026
   *  version Oct. 29, 2026
   *  version Nov. 29, 2026
-  * @version Dec.  2, 2026
+  * @version Dec.  3, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeRepositoryClosure {
@@ -174,12 +174,10 @@ private[smworkflow] object GoalPhaseNativeRepositoryClosure {
           case Some((intent, payload, fresh)) => for {
             _ <- if (fresh) invokeC[V.RepositorySyncStartResult](core, Fetch.startOperation.operation,
               List(Property("input", _child_start_input(installation), None),
-                Property("sessionId", payload.childSessionId, None)) ++
-                RepositorySyncPolicies.phaseProperties(d.phaseFixCheckAll)).map(_ => ())
+                Property("sessionId", payload.childSessionId, None))).map(_ => ())
               else Consequence.unit
             child <- invokeC[V.RepositorySyncAdvanceResult](core, Fetch.advanceOperation.operation,
-              List(Property("sessionId", payload.childSessionId, None)) ++
-                RepositorySyncPolicies.phaseProperties(d.phaseFixCheckAll))
+              List(Property("sessionId", payload.childSessionId, None)))
             wire <- if (child.kind != "Terminal") Consequence.success(
               NativeWorkflowOperationOutput.goalChild(from.identity.value, child))
               else for {

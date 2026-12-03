@@ -23,7 +23,8 @@ import RepositorySyncNativeMergeValidation as V
   * References locate native records; they never supply successful receipts or
   * review acceptance. Exact consumed Git blobs, modes and paths decide reuse.
   * @since   Oct. 28, 2026
-  * @version Nov. 28, 2026
+  *  version Nov. 28, 2026
+  * @version Dec.  3, 2026
   */
 private[smworkflow] object RepositorySyncProgramImpact {
   final case class BuildRecord(workspace: String, binding: Option[SD.Binding], process: ProcessExecutionResult) {
@@ -221,7 +222,8 @@ private[smworkflow] object RepositorySyncProgramImpact {
       coverage = coverage, fullChecks = full, postReviewValidation = None, fixCheckOmitted = Some(true)))
   }
   final case class Reuse(check: String, validation: String, closure: String, review: Option[String])
-  final case class Selection(depth: String, reason: String, checks: Vector[V.Check], reused: Vector[Reuse]) {
+  final case class Selection(depth: String, reason: String, checks: Vector[V.Check], reused: Vector[Reuse],
+    lintScope: Option[Vector[String]] = None) {
     def fullCoverageSetupReason: Option[String] = Option.when(depth == "FULL" && checks.isEmpty)(
       "ValidationSetupRequired: this candidate requires FULL coverage but no checks remain for FULL")
     def setupReason: Option[String] = fullCoverageSetupReason.orElse(
@@ -247,7 +249,10 @@ private[smworkflow] object RepositorySyncProgramImpact {
   } yield policy.copy(postReviewValidation = binding))
   given Encoder[Reuse] = deriveEncoder
   given Decoder[Reuse] = deriveDecoder
-  given Encoder[Selection] = deriveEncoder
+  given Encoder[Selection] = deriveEncoder[Selection].mapJson(_.mapObject(_.filter {
+    case ("lintScope", value) => !value.isNull
+    case _ => true
+  }))
   given Decoder[Selection] = deriveDecoder
 
   val declaration: ComponentParameterKey[Policy] = ComponentParameterKey.optional(
@@ -359,7 +364,8 @@ private[smworkflow] object RepositorySyncProgramImpact {
       .getOrElse(N.invalid("Ordinary invocation changes a required mode variant"))
   } yield bound
 
-  def belongs(check: V.Check, requested: Vector[V.Check]): Boolean = check.invocation match {
+  def belongs(check: V.Check, requested: Vector[V.Check]): Boolean = if (requested.contains(check)) true
+    else if (check.lintPaths.nonEmpty) belongs(check.copy(lintPaths = None), requested) else check.invocation match {
     case None => requested.contains(check)
     case Some(invocation) => requested.exists(original => original.identity == invocation.hostIdentity &&
       original == check.copy(identity = original.identity, invocation = None)) && operationC(check).isSuccess
@@ -486,12 +492,51 @@ private[smworkflow] object RepositorySyncProgramImpact {
         left <- _delta_(base, pending.payload.before.head)
         right <- pending.payload.mergeHead.map(_delta_(base, _)).getOrElse(N.invalid("merge selection has no retained second parent"))
         candidate <- pending.payload.indexTree.map(_delta_(base, _)).getOrElse(N.invalid("merge selection has no retained candidate tree"))
-        selected <- mergeSelectionC(p, inputs, left, right, candidate, blob =>
-          WorkflowManagedProcessExecution.executeGitC(store.core, GitOperation.BlobContent(blob))
-            .map(_.valueC.toOption.flatMap(_.text)))
-      } yield selected
+        read = (blob: GitObjectId) => WorkflowManagedProcessExecution.executeGitC(store.core, GitOperation.BlobContent(blob))
+          .map(_.valueC.toOption.flatMap(_.text))
+        selected <- mergeSelectionC(p, inputs, left, right, candidate, read)
+        history = WorkflowSourceHistoryParameters.resolveC(store.core.executionContext).toOption.flatMap(_.rule)
+        scope <- mergeLintPathsC(left, right, candidate, read, (path, before, after) =>
+          history.exists(rule => WorkflowSourceHistoryRule.matchesDateUpdateC(rule, path, before, after).toOption.contains(true)))
+      } yield scopedLintSelection(selected, scope)
     }
   }
+
+  /** File-level lint attribution is separate from the whole-candidate test depth.
+    * Unknown or unsupported file evidence remains eligible rather than being silently excluded. */
+  private[admission] def mergeLintPathsC(left: Vector[GitTreeChange], right: Vector[GitTreeChange],
+    candidate: Vector[GitTreeChange], read: GitObjectId => Consequence[Option[String]],
+    history: (String, String, String) => Boolean): Consequence[Vector[String]] = {
+    val deltas = Vector(left, right, candidate)
+    val paths = deltas.flatten.map(_.path.value).filter(_.endsWith(".scala")).distinct.sorted
+    paths.foldLeft(Consequence.success(Vector.empty[String])) { (prior, path) => for {
+      selected <- prior
+      changes = deltas.map(_.filter(_.path.value == path))
+      all = changes.flatten
+      bases = all.map(c => c.oldMode -> c.oldBlob).distinct
+      regular = changes.forall(_.size <= 1) && bases.size == 1 && all.forall(c =>
+        Set("000000", "100644", "100755")(c.oldMode) && Set("000000", "100644", "100755")(c.newMode))
+      eligible <- if (!regular) Consequence.success(true) else {
+        val nodes = changes.map(_.headOption.map(c => c.newMode -> c.newBlob).getOrElse(bases.head))
+        val current = nodes(2)
+        if (current._2.isEmpty || nodes.take(2).contains(current)) Consequence.success(false)
+        else for {
+          text <- read(current._2.get)
+          equivalent <- nodes.take(2).foldLeft(Consequence.success(false)) { (previous, parent) => previous.flatMap {
+            case true => Consequence.success(true)
+            case false if parent._1 != current._1 || parent._2.isEmpty => Consequence.success(false)
+            case false => read(parent._2.get).map(before => text.exists(after => before.exists(value =>
+              ordinaryScalaCommentsEquivalent(value, after) || history(path, value, after))))
+          }}
+        } yield !equivalent
+      }
+    } yield if (eligible) selected :+ path else selected }
+  }
+
+  private[admission] def scopedLintSelection(selection: Selection, paths: Vector[String]): Selection =
+    selection.copy(checks = selection.checks.flatMap(check =>
+      if (check.kind != WorkflowSbtValidation.Kind.FixCheck) Vector(check)
+      else if (paths.isEmpty) Vector.empty else Vector(check.copy(lintPaths = Some(paths)))), lintScope = Some(paths))
 
   private def _full_selection(p: Policy, reason: String): Selection =
     Selection("FULL", "FULL: " + reason + "; " + p.reason,
