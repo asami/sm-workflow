@@ -51,6 +51,9 @@ For local inference, sm-workflow carries forward the context needed to decide
 the original task. Before each call, measure the complete UTF-8 input, including
 instructions, carried context and additional evidence, against the 100,000-byte
 ceiling and any smaller configured limit.
+For the OpenAI API route, the 512 KiB (524,288-byte) ceiling applies to each
+encoded input separately. The initial input and subsequent evidence requests
+may cumulatively exceed 512 KiB. Count any context resent in each input.
 Compare the sum of actual input and output tokens over the entire exchange
 with a single-request baseline on the same case, including repeated context.
 

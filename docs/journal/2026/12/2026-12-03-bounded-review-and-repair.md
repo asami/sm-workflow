@@ -86,6 +86,10 @@ OpenAI Responses, the adapter may continue a retrievable prior response with
 `previous_response_id`, or supply the necessary prior context explicitly when
 response retention is unavailable. Keep evidence resolution in sm-workflow.
 Check the effective model context and the route's input limit at each call.
+Apply the OpenAI route ceiling of 512 KiB (524,288 bytes) separately to the
+initial input and every follow-up, including any earlier material serialized
+again. Their cumulative byte count may exceed 512 KiB. Track that total for
+measurement and continue enforcing the model context and task token budgets.
 
 For each case sum actual input and output usage from every inference call,
 including the request for evidence, the final result, retries and fallback.

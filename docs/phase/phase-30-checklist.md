@@ -51,6 +51,10 @@ See the [plan](phase-30.md) and [implementation decision](../journal/2026/12/202
   context. With multibyte evidence, exercise a follow-up whose entire encoded
   input totals 100,000 bytes and one totaling 100,001 bytes. Under the standard
   profile only the former passes the byte gate, even when the new excerpt alone fits.
+  On the OpenAI route, exercise an initial 300 KiB input and a 250 KiB
+  follow-up including additional evidence. With token and allowance checks
+  satisfied, verify both pass the 512 KiB per-call byte gate even though the
+  cumulative input is 550 KiB. Include resent context in each measured input.
   Exercise a changed candidate and an unavailable range; neither can satisfy
   the outstanding request. Compare total input plus output tokens for all
   calls, including repeated history and retries, with the same case supplied
