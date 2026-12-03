@@ -17,7 +17,8 @@ import GoalPhaseApiReview.{BoundedRecordResult, BoundedRecordTask}
 
 /** Retains the provider attempt at the owning native workflow frontier.
   * @since   Nov. 29, 2026
-  * @version Nov. 30, 2026
+  *  version Nov. 30, 2026
+  * @version Dec.  3, 2026
   */
 private[admission] object NativeIncludedWorkAttempt {
   final case class Binding(session: String, sourceRevision: Long, kind: String, continuation: String,
@@ -70,7 +71,9 @@ private[admission] object NativeIncludedWorkAttempt {
         val facts = outcome.evidence.toVector.flatMap(GoalPhaseApiReview.boundedUsageSummary)
         val prior = outcome.evidence.toVector.flatMap(_.hcursor.get[String]("ai.task.api_disposition").toOption)
           .map("prior API=" + _)
-        work + " " + outcome.status + " (" + (Vector(outcome.reason) ++ prior ++ facts).mkString(", ") + ")."
+        val missing = outcome.result.toVector.flatMap(result => missingEvidence(retained.binding, result))
+          .map(value => "missing evidence=" + value.reason)
+        work + " " + outcome.status + " (" + (Vector(outcome.reason) ++ missing ++ prior ++ facts).mkString(", ") + ")."
     }
   }
 
@@ -86,7 +89,7 @@ private[admission] object NativeIncludedWorkAttempt {
     // Only the verified conditional transition above grants this call its send.
     outcome = selected match {
       case Left(reason) => Outcome("not-dispatched", reason)
-      case Right((runner, task)) => _invoke(core, runner, task.copy(includedOnly = true))
+      case Right((runner, task)) => _invoke(core, runner, task.copy(includedOnly = true), binding)
     }
     saved <- _save_c(adapter, configuration, core, intended, initial.copy(outcome = Some(outcome)), "result")
   } yield Retained(saved, binding, Some(outcome))
@@ -102,7 +105,7 @@ private[admission] object NativeIncludedWorkAttempt {
     initial = Attempt(binding, None)
     intended <- _save_c(adapter, configuration, core, original, initial, "intent")
     outcome = try WorkflowAiDispatch.dispatchRetainedC(runner, work, encode, core)(using core.executionContext) match {
-      case Consequence.Success(value) => _generic_outcome(value)
+      case Consequence.Success(value) => _generic_outcome(value, binding)
       case Consequence.Failure(conclusion) => Outcome("uncertain", "provider-result-unconfirmed",
         Some(WorkflowAiDispatch.conclusionEvidence(conclusion)))
     } catch { case NonFatal(_) => Outcome("uncertain", "provider-result-unconfirmed") }
@@ -191,7 +194,9 @@ private[admission] object NativeIncludedWorkAttempt {
   private def _valid_outcome(binding: Binding, outcome: Outcome): Boolean = outcome.evidence.forall(_.isObject) && (outcome.status match {
     case "not-dispatched" => (_skip_reasons(outcome.reason) || _refusal_reasons(outcome.reason)) && outcome.result.isEmpty
     case "returned" => outcome.reason == "included-provider-result" && (_included_receipt(outcome) || _phase_receipt(binding, outcome)) && outcome.result.exists(_.isObject)
-    case "returned-unusable" => _unusable_reasons(outcome.reason) && outcome.result.isEmpty &&
+    case "returned-unusable" => _unusable_reasons(outcome.reason) &&
+      (outcome.result.isEmpty || (outcome.reason == "provider-context-incomplete" &&
+        outcome.result.exists(missingEvidence(binding, _).nonEmpty))) &&
       (outcome.reason == "provider-terminal-failure" || _included_receipt(outcome) || _phase_receipt(binding, outcome))
     case "uncertain" => _uncertain_reasons(outcome.reason) && outcome.result.isEmpty
     case "caller-execution" => _text(outcome.reason) && outcome.result.isEmpty && outcome.evidence.nonEmpty
@@ -225,7 +230,7 @@ private[admission] object NativeIncludedWorkAttempt {
       })
   }
 
-  private def _generic_outcome(value: WorkflowAiDispatch.GenericOutcome): Outcome = {
+  private def _generic_outcome(value: WorkflowAiDispatch.GenericOutcome, binding: Binding): Outcome = {
     val evidence = Some(Json.obj(value.metadata.toVector.map { case (key, entry) => key -> Json.fromString(entry) }*))
     value.disposition match {
       case WorkflowAiDispatch.Disposition.CallerExecution => Outcome("caller-execution", value.reason.map(_.wire).getOrElse("missing reason"), evidence)
@@ -234,7 +239,8 @@ private[admission] object NativeIncludedWorkAttempt {
         if (!_included_receipt(bound) && !value.metadata.contains("ai.task.route_attempts")) bound
         else value.record.toJsonStringC.toOption.flatMap(io.circe.parser.parse(_).toOption).filter(_.isObject) match {
           case Some(result) if result.hcursor.get[String]("outcome").toOption.contains("insufficient-context") =>
-            Outcome("returned-unusable", "provider-context-incomplete", evidence)
+            Outcome("returned-unusable", "provider-context-incomplete", evidence,
+              Option.when(missingEvidence(binding, result).nonEmpty)(result))
           case Some(result) => Outcome("returned", "included-provider-result", evidence, Some(result))
           case None => Outcome("returned-unusable", "unsupported-provider-result", evidence)
         }
@@ -258,11 +264,11 @@ private[admission] object NativeIncludedWorkAttempt {
         "verified-promotional-credit-reservation"))
   }
 
-  private def _invoke(core: ActionCall.Core, runner: AiRunner, task: BoundedRecordTask): Outcome = try {
+  private def _invoke(core: ActionCall.Core, runner: AiRunner, task: BoundedRecordTask, binding: Binding): Outcome = try {
     var refusal = Option.empty[Json]
     def _capture_refusal_(failure: Conclusion): Unit = refusal = GoalPhaseApiReview.boundedFailureEvidence(failure)
     GoalPhaseApiReview.boundedRecord(runner, task, _capture_refusal_, _capture_refusal_)(using core.executionContext) match {
-      case BoundedRecordResult.Completed(response) => _returned(response)
+      case BoundedRecordResult.Completed(response) => _returned(response, binding)
       case BoundedRecordResult.Declined =>
         val reason = refusal.flatMap(_.hcursor.get[String]("ai.usage.allowance_refusal").toOption)
           .filter(Set("no-verified-candidate", "known-exhausted")).getOrElse("provider-declined")
@@ -278,18 +284,54 @@ private[admission] object NativeIncludedWorkAttempt {
     case NonFatal(_) => Outcome("uncertain", "provider-result-unconfirmed")
   }
 
-  private def _returned(response: AiRecordResponse): Outcome = {
+  private def _returned(response: AiRecordResponse, binding: Binding): Outcome = {
     val evidence = GoalPhaseApiReview.boundedRecordEvidence(response)
     val unbound = Outcome("uncertain", "provider-result-unbound", evidence)
     if (!_included_receipt(unbound) || !evidence.flatMap(_.hcursor.get[String]("ai.execution.model").toOption)
         .exists(response.model.contains)) unbound
     else response.record.toJsonStringC.toOption.flatMap(io.circe.parser.parse(_).toOption).filter(_.isObject) match {
       case Some(result) if result.hcursor.get[String]("outcome").toOption.contains("insufficient-context") =>
-        Outcome("returned-unusable", "provider-context-incomplete", evidence)
+        Outcome("returned-unusable", "provider-context-incomplete", evidence,
+          Option.when(missingEvidence(binding, result).nonEmpty)(result))
       case Some(result) => Outcome("returned", "included-provider-result", evidence, Some(result))
       case None => Outcome("returned-unusable", "unsupported-provider-result", evidence)
     }
   }
+
+  final case class MissingRange(path: String, firstLine: Int, lastLine: Int)
+  final case class MissingEvidence(reason: String, ranges: Vector[MissingRange])
+
+  /** Validate against retained source, not a provider-supplied path inventory. */
+  def missingEvidence(binding: Binding, result: Json): Option[MissingEvidence] = for {
+    _ <- Option.when(binding.kind == "phase-repair")(())
+    if binding.input.hcursor.get[String]("tree").toOption.contains(binding.candidate)
+    if result.noSpaces.getBytes(UTF_8).length <= 16384
+    _ <- result.asObject.filter(obj => obj.keys.toSet.subsetOf(Set("outcome", "summary", "files", "issues", "acceptance", "missingEvidence")))
+    if result.hcursor.get[String]("outcome").toOption.contains("insufficient-context")
+    request <- result.hcursor.downField("missingEvidence").focus
+    fields <- request.asObject.filter(_.keys.toSet == Set("candidate", "continuation", "reason", "ranges"))
+    if fields("candidate").flatMap(_.asString).contains(binding.candidate)
+    if fields("continuation").flatMap(_.asString).contains(binding.continuation)
+    reason <- fields("reason").flatMap(_.asString).filter(s => _text(s) && s.length <= 1024)
+    files <- binding.input.hcursor.get[Vector[Json]]("files").toOption
+    sources <- files.foldLeft(Option(Map.empty[String, String])) { (acc, file) => for {
+      prior <- acc
+      path <- file.hcursor.get[String]("path").toOption.filter(_text)
+      text <- file.hcursor.get[String]("text").toOption
+      if !prior.contains(path)
+    } yield prior.updated(path, text) }
+    values <- fields("ranges").flatMap(_.asArray).filter(v => v.nonEmpty && v.size <= 10)
+    ranges <- values.foldLeft(Option(Vector.empty[MissingRange])) { (acc, value) => for {
+      prior <- acc
+      obj <- value.asObject.filter(_.keys.toSet == Set("path", "firstLine", "lastLine"))
+      path <- obj("path").flatMap(_.asString)
+      source <- sources.get(path)
+      first <- obj("firstLine").flatMap(_.asNumber).flatMap(_.toInt)
+      last <- obj("lastLine").flatMap(_.asNumber).flatMap(_.toInt)
+      if first >= 1 && last >= first && last <= source.split("\\n", -1).length && last - first < 200
+    } yield prior :+ MissingRange(path, first, last) }
+    if ranges.distinct == ranges && ranges.map(r => r.lastLine - r.firstLine + 1).sum <= 500
+  } yield MissingEvidence(reason, ranges)
 
   private def _save_c(adapter: WorkflowManagedMechanicalTransition[Attempt], configuration: Configuration,
     core: ActionCall.Core, previous: InstanceRecord, attempt: Attempt, boundary: String): Consequence[InstanceRecord] = for {
