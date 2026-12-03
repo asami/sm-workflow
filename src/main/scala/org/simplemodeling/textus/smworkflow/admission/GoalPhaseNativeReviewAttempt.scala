@@ -17,11 +17,19 @@ import GoalPhaseOrderedProgression as O
 /** Owns the saved dispatch boundary for one independent native GoalPhase review.
   * @since   Nov. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec.  2, 2026
+  * @version Dec.  3, 2026
   */
 private[admission] object GoalPhaseNativeReviewAttempt {
   val intentCause = "ordered-native-review-api:intent"
   val resultCause = "ordered-native-review-api:result"
+
+  private val _result_not_admitted = "typed-result-not-admitted"
+  private val _rejection_stage = "review.result.rejection-stage"
+  private enum ResultRejection(val wire: String) {
+    case PublicResult extends ResultRejection("public-result")
+    case TypedConversion extends ResultRejection("typed-conversion")
+    case CanonicalResult extends ResultRejection("canonical-result")
+  }
 
   final case class Binding(session: String, sourceRevision: Long, kind: String, step: Option[String],
     plan: ContextReference, phase: String, repository: String, generation: Long, candidate: O.Snapshot,
@@ -59,7 +67,10 @@ private[admission] object GoalPhaseNativeReviewAttempt {
   def summary(value: Attempt): String = (value.outcome match {
     case None => "Native provider review remains UNKNOWN after its retained intent."
     case Some(outcome) if outcome.status == "uncertain" =>
-      "Native provider review remains UNKNOWN (" + outcome.reason + ")."
+      val stage = Option.when(outcome.reason == _result_not_admitted)(outcome.receipt)
+        .flatten.flatMap(_.facts.hcursor.get[String](_rejection_stage).toOption)
+        .filter(wire => ResultRejection.values.exists(_.wire == wire))
+      "Native provider review remains UNKNOWN (" + outcome.reason + stage.fold("")(", rejection stage=" + _) + ")."
     case Some(outcome) if outcome.status == "not-dispatched" =>
       "Native provider review was not dispatched (" + noSendDetail(outcome) + ")."
     case Some(outcome) if outcome.status == "caller-execution" =>
@@ -145,23 +156,28 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     if limit > 0 && bytes > limit && metadata.get[String]("ai.task.encoded_bytes").contains(bytes.toString)
   } yield s"Local model $model skipped because $bytes UTF-8 bytes exceed its $limit-byte input limit"
 
-  def genericObservation(binding: Binding, value: WorkflowAiDispatch.GenericOutcome): Outcome = {
-    val facts = Json.obj(value.metadata.toVector.map { case (key, entry) => key -> Json.fromString(entry) }*)
+  def genericObservation(binding: Binding, value: WorkflowAiDispatch.GenericOutcome, requireAcceptance: Boolean): Outcome = {
+    val metadata = value.metadata - _rejection_stage - "ai.provider.http.body"
+    val facts = Json.obj(metadata.toVector.map { case (key, entry) => key -> Json.fromString(entry) }*)
     val receipt = Some(Receipt(value.metadata.get("ai.execution.provider"), value.model.map(_.wire).orElse(
       value.metadata.get("ai.execution.model")), facts))
+    def _rejected_(stage: ResultRejection): Outcome =
+      Outcome("uncertain", _result_not_admitted, receipt.map(_.copy(
+        facts = facts.mapObject(_.add(_rejection_stage, Json.fromString(stage.wire))))))
     value.disposition match {
       case WorkflowAiDispatch.Disposition.CallerExecution => Outcome("caller-execution", value.reason.map(_.wire).getOrElse("missing reason"), receipt)
       case WorkflowAiDispatch.Disposition.ApiCompleted =>
         val public = GoalPhaseApiReview.providerResult(binding.attempt, binding.continuation, value.record,
-          value.model.map(_.wire), value.metadata, includedOnly = true)
+          value.model.map(_.wire), value.metadata, requireAcceptance = requireAcceptance, includedOnly = true)
         if (public.status == "COMPLETED") public.result.flatMap(_public_result_c(_).toOption) match {
           case Some(result) if _valid_result(result) => Outcome("completed", "included-provider-result", receipt, Some(result))
-          case _ => Outcome("uncertain", "typed-result-not-admitted", receipt)
+          case Some(_) => _rejected_(ResultRejection.CanonicalResult)
+          case None => _rejected_(ResultRejection.TypedConversion)
         }
         else if (public.status == "CONTEXT_INCOMPLETE" && public.result.isEmpty &&
           receipt.exists(_completed_receipt(binding, _, None)))
           Outcome("terminated-failure", "review-context-incomplete", receipt)
-        else Outcome("uncertain", "typed-result-not-admitted", receipt)
+        else _rejected_(ResultRejection.PublicResult)
       case _ => Outcome("uncertain", "provider-result-unconfirmed", receipt)
     }
   }
@@ -192,7 +208,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
         case "COMPLETED" if receipt.exists(_completed_receipt(binding, _, Some(resource))) =>
           value.result.flatMap(_public_result_c(_).toOption) match {
             case Some(result) if _valid_result(result) => Outcome("completed", "included-provider-result", receipt, Some(result))
-            case _ => Outcome("uncertain", "typed-result-not-admitted", receipt)
+            case _ => Outcome("uncertain", _result_not_admitted, receipt)
           }
         case "COMPLETED" => Outcome("uncertain", "provider-result-unbound", receipt)
         case "CONTEXT_INCOMPLETE" if value.result.isEmpty && receipt.exists(_completed_receipt(binding, _, Some(resource))) =>
@@ -307,7 +323,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
   private val _no_dispatch = Set(WorkflowAiDispatch.RunnerRefusal.RequiredUnavailable.wire, WorkflowAiDispatch.RunnerRefusal.InvalidPolicy.wire, "runtime-api-route-not-selected", "bounded-runner-unavailable", "typed-dispatch-runner-unavailable", "independent-disposition-unavailable",
     "complete-review-package-unavailable", "dependency-review-context-unavailable", "included-allowance-declined", "provider-budget-blocked",
     "no-verified-candidate", "known-exhausted")
-  private val _unknown = Set("provider-result-unconfirmed", "provider-result-unbound", "typed-result-not-admitted")
+  private val _unknown = Set("provider-result-unconfirmed", "provider-result-unbound", _result_not_admitted)
   private val _usage = Vector("input_tokens", "output_tokens", "total_tokens", "cached_input_tokens", "reasoning_tokens")
     .flatMap(key => Vector("ai.usage." + key, "ai.usage." + key + "_source")).toSet
   private val _facts = Set("ai.execution.provider", "ai.execution.model", "ai.execution.profile", "ai.execution.reasoning_effort", "openai.response_id",

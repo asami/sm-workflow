@@ -1,7 +1,7 @@
 /**
  * @since   Nov. 21, 2026
  *  version Nov. 30, 2026
- * @version Dec.  2, 2026
+ * @version Dec.  3, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -109,7 +109,7 @@ private[smworkflow] object GoalPhaseApiReview {
       "completionConditions" -> completionConditions, "planRevision" -> planRevision, "contextAssessment" -> contextAssessment))
   private[admission] val schema = reviewSchema(requireAcceptance = false)
   private val acceptanceSchema = reviewSchema(requireAcceptance = true)
-  private val _included_review_schema = reviewSchema(requireAcceptance = false, includedOnly = true)
+  private[admission] val includedReviewSchema = reviewSchema(requireAcceptance = false, includedOnly = true)
 
   private def normalized(s: String): Consequence[Json] =
     io.circe.jawn.JawnParser(allowDuplicateKeys = false).parse(s).left.map(_.message).flatMap(GoalPhaseNativeMetadata.normalizePublicJson)
@@ -460,10 +460,6 @@ private[smworkflow] object GoalPhaseApiReview {
     def _result_(status: String, reason: String) = V.GoalPhaseApiReviewResult(status, input.attemptIdentity,
       continuation, None, None, None, None, reason, None)
     val packetjson = io.circe.parser.parse(packageJson).toOption
-    val requireacceptance = packetjson.exists { value =>
-      val contract = field(value, "contract")
-      field(contract, "effectiveAcceptance").isObject || field(contract, "acceptance").isObject
-    }
     val scope = for {
       packet <- packetjson
       kindtext <- packet.hcursor.get[String]("kind").toOption
@@ -478,7 +474,7 @@ private[smworkflow] object GoalPhaseApiReview {
     scope match {
       case Some(value) =>
         val phase = WorkflowAiDispatch.selectTypedRunner(core).toOption.exists(_._2)
-        val selection = WorkflowAiDispatch.GenericWork(value, continuation, _included_review_schema, None,
+        val selection = WorkflowAiDispatch.GenericWork(value, continuation, includedReviewSchema, None,
           "standard-work", 86400000L, 0L, 65536, limit,
           phaseRoutingCapability = Option.when(phase)(WorkflowAiDispatch.phaseRoutingCapability),
           workKind = Option.when(phase)(WorkflowAiThinkingPolicy.WorkKind.IndependentReview))
@@ -493,12 +489,17 @@ private[smworkflow] object GoalPhaseApiReview {
       case Some(encoded) => WorkflowAiDispatch.selectTypedRunner(core) match {
         case Left(reason) => Consequence.success(_result_("UNAVAILABLE", reason.wire))
         case Right((runner, phase)) =>
-          val work = WorkflowAiDispatch.GenericWork(encoded.scope, continuation, _included_review_schema, None,
+          val (prompt, requireacceptance) = includedReviewPrompt(encoded.packet.noSpaces, limit) match {
+            case Left(bytes) => return Consequence.success(_result_("BLOCKED",
+              s"Serialized review prompt of $bytes UTF-8 bytes exceeds the ${math.min(limit, maximum)}-byte limit before dispatch"))
+            case Right(value) => value
+          }
+          val work = WorkflowAiDispatch.GenericWork(encoded.scope, continuation, includedReviewSchema, None,
             "standard-work", 86400000L, 0L, 65536, limit,
             phaseRoutingCapability = Option.when(phase)(WorkflowAiDispatch.phaseRoutingCapability),
             workKind = Option.when(phase)(WorkflowAiThinkingPolicy.WorkKind.IndependentReview))
           given ExecutionContext = core.executionContext
-          WorkflowAiDispatch.dispatchRetainedC(runner, work, () => Consequence.success(encoded.packet.noSpaces), core) match {
+          WorkflowAiDispatch.dispatchRetainedC(runner, work, () => Consequence.success(prompt), core) match {
             case Consequence.Failure(conclusion) => Consequence.success(failureResult(input.attemptIdentity, continuation, conclusion))
             case Consequence.Success(value) =>
               val facts = value.metadata - "ai.provider.http.body"
@@ -1001,39 +1002,50 @@ private[smworkflow] object GoalPhaseApiReview {
       metadata = metadata, properties = Vector(Property("ai.record.retry-limit", "0", None),
         Property("ai.record.capture-provider-http", "true", None))))
 
-  private[admission] def reviewWithSocketC(socket: Option[AiRunnerSocketSet], bounded: Boolean,
-    input: V.GoalPhaseApiReviewInput, continuation: String, packageJson: String,
-    includedOnly: Boolean = false, selectedModel: Option[String] = None,
-    selectedExecutionClass: Option[String] = None)(using ExecutionContext): Consequence[V.GoalPhaseApiReviewResult] = {
-    def _result_(status: String, message: String) = V.GoalPhaseApiReviewResult(status, input.attemptIdentity,
-      continuation, None, None, None, None, message, None)
-    val packet = normalized(packageJson).toOption
-    val requireAcceptance = packet.exists { packet =>
+  private def _review_prompt(packagejson: String, includedonly: Boolean): (String, Boolean) = {
+    val packet = normalized(packagejson).toOption
+    val requireacceptance = packet.exists { packet =>
       val contract = field(packet, "contract")
       field(contract, "effectiveAcceptance").isObject || field(contract, "acceptance").isObject
     }
-    val selectedSchema = if (includedOnly) _included_review_schema else if (requireAcceptance) acceptanceSchema else schema
-    val applicableConditions = for {
+    val applicableconditions = for {
       value <- packet
       kind <- field(value, "kind").asString
       effective = field(field(value, "contract"), "effectiveAcceptance")
       boundary <- effective.as[GoalPhaseAcceptanceBoundary.Effective].toOption
       _ <- GoalPhaseAcceptanceBoundary.validateEffectiveC(boundary).toOption
     } yield GoalPhaseAcceptanceBoundary.applicable(boundary, kind).map(_.identity)
-    val acceptanceInstructions = if (requireAcceptance) {
-      val report = (if (includedOnly) "For a review verdict, return" else "Return") +
+    val acceptanceinstructions = if (requireacceptance) {
+      val report = (if (includedonly) "For a review verdict, return" else "Return") +
         " acceptance with conditions and advisories arrays even when no conditions apply to this review.\n"
-      val scope = applicableConditions.fold("") { identities =>
+      val scope = applicableconditions.fold("") { identities =>
         if (identities.isEmpty) "For this issued review, acceptance.conditions must be an empty array.\n"
         else "Only these condition identities may appear in acceptance.conditions for this issued review: " +
           Json.fromValues(identities.map(Json.fromString)).noSpaces + ".\n"
       }
       report + scope
     } else ""
-    val contextinstructions = if (includedOnly) "If you need material beyond the supplied package to judge this work independently, return only outcome insufficient-context, a brief summary of the missing context, and an empty findings array. This is not a review verdict. When the supplied material is sufficient, follow the verdict instructions below.\n"
+    val contextinstructions = if (includedonly) "If you need material beyond the supplied package to judge this work independently, return only outcome insufficient-context, a brief summary of the missing context, and an empty findings array. This is not a review verdict. When the supplied material is sufficient, follow the verdict instructions below.\n"
       else ""
     val prompt = "Independently review only the supplied package. Do not use tools or external context. " +
-      contextinstructions + reviewResultInstructions + acceptanceInstructions + packageJson
+      contextinstructions + reviewResultInstructions + acceptanceinstructions + packagejson
+    (prompt, requireacceptance)
+  }
+
+  private[admission] def includedReviewPrompt(packageJson: String, limit: Int): Either[Long, (String, Boolean)] = {
+    val (prompt, requireacceptance) = _review_prompt(packageJson, includedonly = true)
+    val bytes = prompt.getBytes(UTF_8).length.toLong
+    Either.cond(bytes <= math.min(limit, maximum), (prompt, requireacceptance), bytes)
+  }
+
+  private[admission] def reviewWithSocketC(socket: Option[AiRunnerSocketSet], bounded: Boolean,
+    input: V.GoalPhaseApiReviewInput, continuation: String, packageJson: String,
+    includedOnly: Boolean = false, selectedModel: Option[String] = None,
+    selectedExecutionClass: Option[String] = None)(using ExecutionContext): Consequence[V.GoalPhaseApiReviewResult] = {
+    def _result_(status: String, message: String) = V.GoalPhaseApiReviewResult(status, input.attemptIdentity,
+      continuation, None, None, None, None, message, None)
+    val (prompt, requireacceptance) = _review_prompt(packageJson, includedOnly)
+    val selectedschema = if (includedOnly) includedReviewSchema else if (requireacceptance) acceptanceSchema else schema
     if (prompt.getBytes(UTF_8).length > maximum)
       return Consequence.success(_result_("BLOCKED", "Serialized review prompt exceeds the 512 KiB hard limit before dispatch"))
     val usebounded = bounded || includedOnly
@@ -1042,13 +1054,13 @@ private[smworkflow] object GoalPhaseApiReview {
       case None => _result_("UNAVAILABLE", if (socket.isEmpty) "AI runner socket unavailable before execution"
         else "AI runner unavailable before execution")
       case Some(value) if usebounded =>
-        val task = BoundedRecordTask("independent-review", input.attemptIdentity, continuation, input.workResource, prompt, selectedSchema,
+        val task = BoundedRecordTask("independent-review", input.attemptIdentity, continuation, input.workResource, prompt, selectedschema,
           requestedModel = selectedModel, includedOnly = includedOnly, executionClass = selectedExecutionClass)
         var declined = Option.empty[Conclusion]
         var blocked = Option.empty[Conclusion]
         boundedRecord(value, task, conclusion => declined = Some(conclusion), conclusion => blocked = Some(conclusion)) match {
           case BoundedRecordResult.Completed(response) => providerResult(input.attemptIdentity, continuation,
-            response.record, response.model, response.metadata, task.responseBinding, requireAcceptance, includedOnly)
+            response.record, response.model, response.metadata, task.responseBinding, requireacceptance, includedOnly)
           case BoundedRecordResult.Blocked(reason) => V.GoalPhaseApiReviewResult("BLOCKED", input.attemptIdentity,
             continuation, None, None, None, blocked.map(c => GoalPhaseNativeMetadata.record(classifiedFailureEvidence(c, uncertain = false))),
             reason, None)
@@ -1068,11 +1080,11 @@ private[smworkflow] object GoalPhaseApiReview {
             if (includedOnly) "Bounded review response did not establish its exact OpenAI included-allowance task binding"
             else "Bounded review response did not match its task binding", None)
         }
-      case Some(value) => _record_c(value, prompt, selectedSchema, None, Map.empty) match {
+      case Some(value) => _record_c(value, prompt, selectedschema, None, Map.empty) match {
         case Consequence.Failure(conclusion) => blockedReason(conclusion).fold(
           failureResult(input.attemptIdentity, continuation, conclusion))(_result_("BLOCKED", _))
         case Consequence.Success(response) => providerResult(input.attemptIdentity, continuation,
-          response.record, response.model, response.metadata, requireAcceptance = requireAcceptance)
+          response.record, response.model, response.metadata, requireAcceptance = requireacceptance)
       }
     }
     Consequence.success(result)

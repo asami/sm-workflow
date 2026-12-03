@@ -9,7 +9,8 @@ import org.simplemodeling.textus.smworkflow.runtime.RepositoryGitRuntimePrograms
   * No producer-private declaration, codec, binding or admission is constructed.
   * @since   Oct. 15, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 21, 2026
+  *  version Nov. 21, 2026
+  * @version Dec.  3, 2026
   * @author  ASAMI, Tomoharu
   */
 private[admission] object TypedGitHostPlanFixture {
@@ -20,11 +21,14 @@ private[admission] object TypedGitHostPlanFixture {
     GitOperationKind.Relation, GitOperationKind.MergeBase)
   val integration: Vector[GitOperationKind] = observations ++ Vector(GitOperationKind.RemoteTip,
     GitOperationKind.Fetch, GitOperationKind.FastForward, GitOperationKind.IndexTree, GitOperationKind.CheckPendingIndex)
+  // Managed worktree programs require an explicit destination and branch.
   val ordinary: Vector[GitOperationKind] = GitOperationKind.values.toVector.filterNot(kind =>
     Set(GitOperationKind.StageSelected, GitOperationKind.StageSelectedAll, GitOperationKind.CommitSelected,
       GitOperationKind.CheckSelectedIndex, GitOperationKind.SelectedIndexChanges, GitOperationKind.TreeEntries,
       GitOperationKind.CheckIgnore, GitOperationKind.PreparePurposeCandidate, GitOperationKind.MaterializePurposeCandidate,
-      GitOperationKind.CommitPurposeCandidate)(kind))
+      GitOperationKind.CommitPurposeCandidate, GitOperationKind.CreateManagedWorktree,
+      GitOperationKind.ObserveManagedWorktree, GitOperationKind.RetireManagedWorktree,
+      GitOperationKind.ReconnectManagedWorktree)(kind))
   val limits: Json = Json.obj(Vector("launchTimeoutMillis" -> 10000L, "executionTimeoutMillis" -> 30000L,
     "terminationGraceMillis" -> 1000L, "stdinBytes" -> 2097152L, "stdoutBytes" -> 131072L,
     "stderrBytes" -> 16384L, "argumentCount" -> 512L, "argumentBytes" -> 131072L,

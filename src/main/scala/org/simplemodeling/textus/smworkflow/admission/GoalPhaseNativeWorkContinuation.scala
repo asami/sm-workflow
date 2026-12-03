@@ -5388,12 +5388,15 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       prepared = captured.copy(input = chosenInput, work = captured.work.copy(current = chosenOrder))
       order <- _work_order_c(prepared)
       binding <- NativeReviewAttempt.bindingC(cursor.from, prepared.input, order)
-      input <- _native_review_input_c(prepared, binding, core, selection)
+      packet <- _native_review_input_c(prepared, binding, core, selection)
+      input = packet.flatMap { case (_, text, limit) =>
+        GoalPhaseApiReview.includedReviewPrompt(text, limit).left.map(bytes => NativeReviewAttempt.packageOversized(bytes, limit))
+      }
       initial = NativeReviewAttempt.Attempt(binding, None)
       intended <- NativeReviewAttempt.saveC(source, d.configuration, core, cursor.from, initial)
       outcome = input match {
         case Left(skipped) => skipped
-        case Right((request, packet)) => _invoke_native_review(binding, request, packet, core, selection)
+        case Right((prompt, requireacceptance)) => _invoke_native_review(binding, prompt, requireacceptance, core, selection)
       }
       saved <- NativeReviewAttempt.saveC(source, d.configuration, core, intended, initial.copy(outcome = Some(outcome)))
       _ = GoalPhaseRepairExecutionLog.providerOutcome(core, d, binding.session, binding.step.getOrElse(binding.phase),
@@ -5405,7 +5408,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
 
     private def _native_review_input_c(plan: Prepared, binding: NativeReviewAttempt.Binding, core: ActionCall.Core,
       selection: Either[WorkflowAiDispatch.RunnerRefusal, (org.goldenport.cncf.spi.ai.runner.AiRunner, Boolean)], released: Boolean = false):
-      Consequence[Either[NativeReviewAttempt.Outcome, (org.simplemodeling.textus.smworkflow.value.GoalPhaseApiReviewInput, String)]] = {
+      Consequence[Either[NativeReviewAttempt.Outcome, (org.simplemodeling.textus.smworkflow.value.GoalPhaseApiReviewInput, String, Int)]] = {
       import GoalPhaseApiReview.NativePackagePreparation
       def _skip_(reason: String) = Left(NativeReviewAttempt.skipped(reason))
       if (selection.isLeft) Consequence.success(_skip_(selection.left.toOption.map(_.wire).getOrElse(WorkflowAiDispatch.RunnerRefusal.Unavailable.wire)))
@@ -5433,7 +5436,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       } yield packet match {
         case NativePackagePreparation.Oversized(minimum, maximum) => Left(NativeReviewAttempt.packageOversized(minimum, maximum))
         case NativePackagePreparation.Unavailable => _skip_("complete-review-package-unavailable")
-        case NativePackagePreparation.Ready(text) if released => Right(request -> text)
+        case NativePackagePreparation.Ready(text) if released => Right((request, text, limit))
         case NativePackagePreparation.Ready(text) =>
           val finalized = for {
             json <- io.circe.parser.parse(text).toOption
@@ -5443,12 +5446,11 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
               Some(binding.candidate.tree), contract, plan.input.checksReceipt.toVector, "GoalPhaseWorkResult")
             encoded <- WorkflowAiDispatch.finalizeNativeReview(scope, text, limit).toOption
           } yield encoded.packet.noSpaces
-          finalized.map(value => Right(request -> value)).getOrElse(_skip_("complete-review-package-unavailable"))
+          finalized.map(value => Right((request, value, limit))).getOrElse(_skip_("complete-review-package-unavailable"))
       }
     }
 
-    private def _invoke_native_review(binding: NativeReviewAttempt.Binding,
-      request: org.simplemodeling.textus.smworkflow.value.GoalPhaseApiReviewInput, packet: String,
+    private def _invoke_native_review(binding: NativeReviewAttempt.Binding, prompt: String, requireacceptance: Boolean,
       core: ActionCall.Core, selection: Either[WorkflowAiDispatch.RunnerRefusal, (org.goldenport.cncf.spi.ai.runner.AiRunner, Boolean)]): NativeReviewAttempt.Outcome =
       try selection match {
         case Right((runner, usingPhaseRunner)) =>
@@ -5456,7 +5458,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             val fallback = binding.profile.flatMap(_.fallbackDecision).filter(_.transport == "codex")
             val scope = WorkflowAiDispatch.Scope(binding.attempt, kind, "Independent review", Some(binding.candidate.tree),
               Vector.empty, Vector(binding.checksReceipt), "GoalPhaseWorkResult")
-            val work = WorkflowAiDispatch.GenericWork(scope, binding.continuation, GoalPhaseApiReview.schema,
+            val work = WorkflowAiDispatch.GenericWork(scope, binding.continuation, GoalPhaseApiReview.includedReviewSchema,
               fallback.map(d => WorkflowAiDispatch.Route("codex", d.model, d.effort)),
               binding.profile.flatMap(_.dispatchDecision).flatMap(_.executionClass).getOrElse("standard-work"),
               86400000L, 0L, 65536, WorkflowAiDispatch.reviewMaximumBytes,
@@ -5464,10 +5466,10 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                 if (usingPhaseRunner) WorkflowAiDispatch.phaseRequestedModel(decision) else Some(decision.model)),
               phaseRoutingCapability = Option.when(usingPhaseRunner)(WorkflowAiDispatch.phaseRoutingCapability),
               workKind = Option.when(usingPhaseRunner)(WorkflowAiThinkingPolicy.WorkKind.IndependentReview))
-            WorkflowAiDispatch.dispatchRetainedC(runner, work, () => Consequence.success(packet), core)(using core.executionContext)
+            WorkflowAiDispatch.dispatchRetainedC(runner, work, () => Consequence.success(prompt), core)(using core.executionContext)
           }
           result match {
-            case Consequence.Success(value) => NativeReviewAttempt.genericObservation(binding, value)
+            case Consequence.Success(value) => NativeReviewAttempt.genericObservation(binding, value, requireAcceptance = requireacceptance)
             case Consequence.Failure(conclusion) => NativeReviewAttempt.Outcome("uncertain", "provider-result-unconfirmed",
               Some(NativeReviewAttempt.Receipt(None, None, WorkflowAiDispatch.conclusionEvidence(conclusion))))
           }
@@ -5525,7 +5527,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       input <- _native_review_input_c(plan, scope.binding, core, WorkflowAiDispatch.selectTypedRunner(core), released = true)
       result <- input match {
         case Left(skipped) => F.invalid("Review release was not accepted: " + NativeReviewAttempt.noSendDetail(skipped))
-        case Right((request, packet)) => for {
+        case Right((request, packet, _)) => for {
           inspected <- plan.source.storage.bindWorkOrderSupersessionC(F.completionOperation, S.inputCodec,
             NativeReviewAttempt.codec)
           pending <- inspected.inspectC(ContinuationIdentity(scope.binding.continuation), plan.pending.identity)(using core.executionContext)

@@ -13,7 +13,7 @@ import GoalPhaseNativeReviewAttempt as A
 /**
   * @since   Nov. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec.  2, 2026
+  * @version Dec.  3, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
@@ -89,6 +89,66 @@ final class GoalPhaseNativeReviewAttemptSpec extends AnyWordSpec with Matchers w
       retained.outcome.flatMap(_.receipt).flatMap(_.responseIdentity) shouldBe Some("resp_native_test")
       retained.outcome.flatMap(_.receipt).flatMap(_.facts.hcursor.get[String]("ai.usage.input_tokens").toOption) shouldBe Some("42")
       saved.noSpaces should not include ("sensitive unneeded body")
+    }
+
+    "wait after a completed API dispatch returns an invalid typed review" in {
+      Given("a completed generic dispatch bound to this review with an invalid business verdict")
+      val record = Record.dataAuto("outcome" -> "accepted", "summary" -> "unretained provider finding",
+        "findings" -> Vector.empty[String])
+      val facts = Map("ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> _binding.attempt,
+        "ai.execution.provider" -> "openai", "ai.execution.model" -> "gpt-6-astra",
+        "ai.usage.reservation_basis" -> "verified-daily-reservation", "openai.response_id" -> "resp_native_test",
+        "ai.provider.http.body" -> "unretained provider body")
+      val response = WorkflowAiDispatch.GenericOutcome(WorkflowAiDispatch.Disposition.ApiCompleted, None, None,
+        None, record, None, facts)
+
+      When("the runtime rejects the result once and rereads its saved observation")
+      val outcome = A.genericObservation(_binding, response, requireAcceptance = false)
+      val saved = A.codec.encode(A.Attempt(_binding, Some(outcome)))
+      val retained = A.codec.decode(saved).toOption.getOrElse(fail("Expected retained rejection"))
+
+      Then("the original failure reason and one closed stage survive without any provider content or new dispatch")
+      A.route(retained) shouldBe A.Route.Wait
+      retained.outcome.map(_.reason) shouldBe Some("typed-result-not-admitted")
+      retained.outcome.flatMap(_.result) shouldBe None
+      retained.outcome.flatMap(_.receipt).flatMap(_.responseIdentity) shouldBe Some("resp_native_test")
+      val stage = "review.result.rejection-stage"
+      retained.outcome.flatMap(_.receipt).flatMap(_.facts.hcursor.get[String](stage).toOption) shouldBe Some("public-result")
+      A.summary(retained) should include ("rejection stage=public-result")
+      saved.noSpaces should not include ("unretained provider")
+
+      When("a historical receipt has no rejection stage")
+      val historical = outcome.copy(receipt = outcome.receipt.map(receipt => receipt.copy(
+        facts = receipt.facts.mapObject(_.remove(stage)))))
+      val old = A.codec.decode(A.codec.encode(A.Attempt(_binding, Some(historical)))).toOption
+        .getOrElse(fail("Expected historical rejection to remain readable"))
+
+      Then("the original summary and wait route remain available")
+      A.summary(old) shouldBe "Native provider review remains UNKNOWN (typed-result-not-admitted)."
+      A.route(old) shouldBe A.Route.Wait
+    }
+
+    "keep an API verdict without its required acceptance report pending" in {
+      Given("a provider sends a valid verdict without the report required by the issued review")
+      val facts = Map("ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> _binding.attempt,
+        "ai.execution.provider" -> "openai", "ai.execution.model" -> "gpt-6-astra",
+        "ai.usage.reservation_basis" -> "verified-daily-reservation", "openai.response_id" -> "resp_native_test")
+      val verdict = Record.dataAuto("outcome" -> "accept", "summary" -> "Review complete", "findings" -> Vector.empty[String])
+      val response = WorkflowAiDispatch.GenericOutcome(WorkflowAiDispatch.Disposition.ApiCompleted, None, None,
+        None, verdict, None, facts)
+
+      When("the runtime checks the same verdict with and without the report requirement")
+      val rejected = A.genericObservation(_binding, response, requireAcceptance = true)
+      val unconfigured = A.genericObservation(_binding, response, requireAcceptance = false)
+      val retained = A.codec.decode(A.codec.encode(A.Attempt(_binding, Some(rejected)))).toOption
+        .getOrElse(fail("Expected the rejected verdict to remain observable"))
+
+      Then("only the configured review stays pending and the response identity is retained")
+      unconfigured.status shouldBe "completed"
+      A.route(retained) shouldBe A.Route.Wait
+      retained.outcome.map(_.reason) shouldBe Some("typed-result-not-admitted")
+      retained.outcome.flatMap(_.result) shouldBe None
+      retained.outcome.flatMap(_.receipt).flatMap(_.responseIdentity) shouldBe Some("resp_native_test")
     }
 
     "distinguish a verified allowance refusal from an unspecified decline" in {

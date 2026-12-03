@@ -25,7 +25,8 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Executable specification for the actual GoalPhase Advance review route.
   * @since   Nov. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec.  1, 2026
+  *  version Dec.  1, 2026
+  * @version Dec.  3, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.PackagedRuntimeTestDeclaration])
@@ -76,7 +77,7 @@ final class GoalPhaseNativeReviewRoutingSpec extends AnyWordSpec with Matchers w
         _.add("operation", Json.fromString("compile")))))))
 
   "The ordinary native GoalPhase review route" should {
-    Vector("completed", "declined", "context-incomplete", "uncertain", "review-repair", "generic-uncertain", "generic-repair-uncertain", "file-effect-uncertain", "legacy-only", "required-generic-only").foreach { mode =>
+    Vector("completed", "missing-acceptance", "declined", "context-incomplete", "uncertain", "review-repair", "generic-uncertain", "generic-repair-uncertain", "file-effect-uncertain", "legacy-only", "required-generic-only").foreach { mode =>
       s"exercise the $mode route without replay" in {
         Given("an isolated logical-dispatch Phase with a real candidate and a synthetic bounded OpenAI runner")
         val parent = Files.createDirectories(Path.of("target/sm-workflow/work/native-review-attempt").toAbsolutePath)
@@ -84,6 +85,7 @@ final class GoalPhaseNativeReviewRoutingSpec extends AnyWordSpec with Matchers w
         val input = V.GoalPhaseStartInput("native-review-fixture", "sm-workflow")
         val check = GoalPhaseNativeValidation.Check("compile", 1, WorkflowSbtValidation.Kind.Compile)
         val normal = ThreeWorkflowNormalHostFixture.definition(root)
+        val configuredacceptance = mode == "missing-acceptance"
         val repairing = Set("review-repair", "generic-repair-uncertain", "file-effect-uncertain")(mode)
         val expected = "object RepairExample { val value: Int = 42 }\n"
         val replacements = Vector(_source_path -> expected, _support_path -> "object RepairSupport { val value: Int = 42 }\n")
@@ -96,7 +98,8 @@ final class GoalPhaseNativeReviewRoutingSpec extends AnyWordSpec with Matchers w
           phaseValidation = normal.goal.phaseValidation.copy(checks = Vector(check))))
         val plan = GoalPhaseOrderedProgression.Plan("fixture-native-review", "1", input.phaseIdentity,
           input.repositoryIdentity, Vector(GoalPhaseOrderedProgression.Step("step-1", "Compile the isolated sources with value 42",
-            paths, Vector.empty, Vector(check.identity))), Vector(check.identity), repairLimit = 4)
+            paths, Vector.empty, Vector(check.identity))), Vector(check.identity), repairLimit = 4,
+          acceptance = Option.when(configuredacceptance)(GoalPhaseAcceptanceBoundary.Adoption("Verify the source change", Vector.empty)))
         val parameters = Map(GoalPhaseDispatchPolicy.declaration.name -> GoalPhaseDispatchPolicy.revision,
           GoalPhaseNativeExecution.logicalOrigin.name -> "fixture-native-review-origin") ++
           (if (mode == "required-generic-only") Map(ThreeWorkflowRuntimeParameters.aiRoutingPolicy.name -> "local-complimentary-priority") else Map.empty[String, String])
@@ -250,7 +253,9 @@ final class GoalPhaseNativeReviewRoutingSpec extends AnyWordSpec with Matchers w
             execution.copy(modelIdentity = Some("foreign-model"))).isSuccess shouldBe false
           val implemented = ContinuationResult(work.handle, order.request.runId, order.request.continuationId,
             order.request.expectedRevision, order.request.context.snapshot, TypedValue(GoalPhaseNativeWork.resultCodec.typeIdentity,
-              GoalPhaseNativeWork.Result("completed", "Fixture implementation", Vector.empty)), reference, Vector.empty, execution)
+              GoalPhaseNativeWork.Result("completed", "Fixture implementation", Vector.empty,
+                acceptance = Option.when(configuredacceptance)(GoalPhaseAcceptanceBoundary.Report(Vector.empty, Vector.empty)))),
+            reference, Vector.empty, execution)
           val checkout = root.resolve("repository")
           sources.foreach { (path, text) =>
             val file = checkout.resolve(path)
@@ -430,6 +435,13 @@ final class GoalPhaseNativeReviewRoutingSpec extends AnyWordSpec with Matchers w
               control.message should include ("review-context-incomplete")
               control.message should include ("output tokens=13")
               second.issuedWorkContext shouldBe first.issuedWorkContext
+              causes should not contain completion
+            case "missing-acceptance" =>
+              _materialized.get(request) should include ("For a review verdict, return acceptance")
+              first.kind shouldBe "Wait"
+              second.kind shouldBe "Wait"
+              second.message should include ("typed-result-not-admitted")
+              calls.size shouldBe 1
               causes should not contain completion
             case _ =>
               first.kind shouldBe "Wait"
