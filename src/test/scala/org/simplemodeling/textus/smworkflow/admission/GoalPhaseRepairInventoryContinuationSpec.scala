@@ -16,7 +16,8 @@ import SplitPhaseExplicitPartitionFixture.take
 
 /** Pure inventory contracts; the CLI specification owns native provenance.
   * @since   Oct. 27, 2026
-  * @version Nov.  6, 2026
+  *  version Nov.  6, 2026
+  * @version Dec.  3, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -49,6 +50,40 @@ final class GoalPhaseRepairInventoryContinuationSpec extends AnyWordSpec with Ma
   }
   private def _proposed(state: O.State): O.Plan = state.plan.copy(revision = "2",
     phaseRepairInventory = Vector("src/test/ProductSpec.scala"))
+
+  "Follow-up Phase repair context" should {
+    "require the same candidate qualified by a failed supplemental check after the actual Phase repair review" in {
+      Given("a native selected Compile and supplemental TestOnly with a real terminal failure shape")
+      val required = Vector(GoalPhaseNativeValidation.Check("compile", 1, WorkflowSbtValidation.Kind.Compile))
+      val focused = GoalPhaseNativeValidation.Check("focused", 2, WorkflowSbtValidation.Kind.TestOnly)
+      val candidate = _base.copy(tree = _oid('d'))
+      val target = GoalPhaseQualification.Target("inventory-session", "GoalPhase", "1", "participant", 9,
+        _plan.identity, _plan.revision, "phase:" + _plan.phase, 3, candidate, 8, "policy", "1",
+        """{"fixture":"fixed-checks"}""", required, Vector(focused))
+      val passed = GoalPhaseStepTestReportRepairFixture.receipt(required.head, unverified = false)
+      val failed = RepositorySyncNativeMergeValidation.Receipt(focused.identity, "exited", Some(1), "Test failed", "",
+        Some(WorkflowSbtValidation.Facts(focused.kind, WorkflowSbtValidation.Outcome.Failed, None, Some("FailedTests"))))
+      val validation = GoalPhaseNativeValidation.Payload("10", target.scope, candidate, required :+ focused,
+        Vector(passed, failed), Some("repair-required"), qualification = Some(GoalPhaseQualification.Selection(target)))
+      val prior = GoalPhaseNativeReview.Prior("ReviewPhase", None, 2, _base, "prior-accepted-check",
+        "prior-phase-review", "1", GoalPhaseNativeWork.Result("repair", "Independent repair finding", Vector("Fix the test")))
+      val review = GoalPhaseNativeReview.Context(Vector.empty, "", Vector.empty, priorReviews = Vector(prior))
+      val work = GoalPhaseNativeWork.Request(target.sessionId, "13", "RepairStep", None, 4,
+        "Repair the supplemental failure", _plan, _base, _closed.completed, None, None, Some(_directive),
+        review = Some(review), checkFailure = Some(GoalPhaseNativeWork.CheckFailureContext(
+          Vector("src/test/ProductSpec.scala"), "Fixture checked diff", validation)))
+      def withValidation(value: GoalPhaseNativeValidation.Payload): GoalPhaseNativeWork.Request =
+        work.copy(checkFailure = work.checkFailure.map(_.copy(validation = value)))
+      When("the retained validation candidate, session, or preceding review is crossed")
+      val crossed = Vector(withValidation(validation.copy(candidate = candidate.copy(tree = _oid('e')))),
+        withValidation(validation.copy(qualification = Some(GoalPhaseQualification.Selection(target.copy(sessionId = "other-session"))))),
+        withValidation(validation.copy(qualification = None)),
+        work.copy(review = None), work.copy(review = Some(review.copy(priorReviews = Vector(prior.copy(generation = 3))))))
+      Then("only the actual source context qualifies for inventory continuation")
+      K.phaseCheckFailure(work) shouldBe true
+      crossed.foreach(value => K.phaseCheckFailure(value) shouldBe false)
+    }
+  }
 
   "E5 omission-only classification inheritance" should {
     "preserve every source classification across shrinking optional-field omission combinations" in {

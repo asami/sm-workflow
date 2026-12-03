@@ -4168,7 +4168,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
 
         case _ => F.invalid("review has no actual current candidate and passed native checks")
       }
-      case "RepairStep" if cursor.phaseInventory.nonEmpty => Consequence.success(None)
+      case "RepairStep" if cursor.phaseInventory.nonEmpty =>
+        Consequence.success(cursor.phaseInventory.flatMap(_.actualRequest.review))
       case "RepairStep" if _current_primary_repair_cause(cursor).nonEmpty => Consequence.success(None)
       case "RepairStep" if _source_history_failure_provenance(cursor).nonEmpty => Consequence.success(None)
       case "RepairStep" if _step_test_report_provenance(cursor).nonEmpty => Consequence.success(None)

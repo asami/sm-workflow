@@ -21,7 +21,8 @@ import GoalPhasePlanRevision as R
 /** Native provenance for an inventory-only continuation of the already reserved
   * Phase repair. Decoded business values alone never construct a Source.
   * @since   Oct. 27, 2026
-  * @version Nov.  6, 2026
+  *  version Nov.  6, 2026
+  * @version Dec.  3, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseRepairInventoryContinuation {
@@ -78,14 +79,12 @@ private[smworkflow] object GoalPhaseRepairInventoryContinuation {
       controller.repairs <= controller.effectiveRepairLimit && controller.repairControl.flatMap(_.stop).isEmpty &&
       controller.generation < Long.MaxValue, "source is not an unexhausted all-closed reserved Phase repair Decision")
     _ <- W.admitSemanticResultC(input, result.result.value)
-    _ <- _check(input.kind == "RepairStep" && input.stepIdentity.isEmpty && input.review.isEmpty &&
+    _ <- _check(input.kind == "RepairStep" && input.stepIdentity.isEmpty &&
       input.instanceIdentity == from.identity.value && input.selectedPlan == controller.plan &&
       input.originalBase == controller.base && input.completed == controller.completed &&
       input.generation == controller.generation && input.repairDirective == controller.repairDirective &&
       input.repairProgress.contains(GoalPhaseRepairProgress.snapshot(controller)) &&
-      input.checkFailure.exists(failure => W.admitCheckFailureContextC(failure).isSuccess &&
-        failure.validation.step == "phase:" + controller.plan.phase && failure.validation.dependency.isEmpty &&
-        failure.validation.dependencySource.isEmpty && failure.initialPhaseRepair.nonEmpty) &&
+      phaseCheckFailure(input) &&
       result.result.typeIdentity == W.resultCodec.typeIdentity && result.result.value.outcome == "decision-needed" &&
       result.result.value.dependencyProposal.isEmpty && result.result.value.dependencyAdmission.isEmpty &&
       result.result.value.dependencyValidation.isEmpty && result.result.value.diagnosticRepair.isEmpty &&
@@ -115,6 +114,32 @@ private[smworkflow] object GoalPhaseRepairInventoryContinuation {
       _ <- deferredC(selected.human, selected.record, selected.answer)
     } yield () }
   } yield new Source(session, from, controller, input, result, human, deferred)
+
+  // The walker authenticates both parts of the issued request against the
+  // actual validation and review history before handing it to this owner.
+  private[admission] def phaseCheckFailure(input: W.Request): Boolean =
+    input.checkFailure.exists { failure =>
+      val validation = failure.validation
+      W.admitCheckFailureContextC(failure).isSuccess &&
+        validation.step == "phase:" + input.selectedPlan.phase && validation.dependency.isEmpty &&
+        validation.dependencySource.isEmpty && (input.review match {
+          case None => failure.initialPhaseRepair.nonEmpty
+          case Some(review) =>
+            failure.initialPhaseRepair.isEmpty && failure.stepTestReportRepair.isEmpty &&
+              validation.outcome.contains("repair-required") && validation.qualification.exists { qualification =>
+                val selected = qualification.target
+                selected.sessionId == input.instanceIdentity && selected.planIdentity == input.selectedPlan.identity &&
+                  selected.generation < input.generation &&
+                  review.priorReviews.findLast(_.kind == "ReviewPhase").exists { prior =>
+                    prior.result.outcome == "repair" && prior.generation < selected.generation
+                  } && validation.receipts.lastOption.exists { failed =>
+                    validation.selected.find(_.identity == failed.identity).exists { check =>
+                      selected.supplemental.exists(_.identity == check.hostIdentity.getOrElse(check.identity))
+                    }
+                  }
+              }
+        })
+    }
 
   private[admission] def selectC(session: F.Session, from: InstanceRecord, controller: O.State,
     last: Option[(W.Request, ContinuationResult[W.Result])]): Consequence[Option[Source]] =

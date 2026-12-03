@@ -32,7 +32,7 @@ import SplitPhaseExplicitPartitionFixture.take
   * selection uses the same fixture, with no production Human/provider claim.
   * @since   Oct. 27, 2026
   *  version Nov.  6, 2026
-  * @version Dec.  1, 2026
+  * @version Dec.  3, 2026
   * @author  ASAMI, Tomoharu
   */
 private[admission] abstract class GoalPhaseRepairInventoryCliFixture extends AnyWordSpec with GivenWhenThen
@@ -40,6 +40,7 @@ private[admission] abstract class GoalPhaseRepairInventoryCliFixture extends Any
   private val _product = "src/test/scala/ProductCheck.scala"
   private val _historypaths = Vector("src/test/scala/ReleaseHistoryMissing.scala", "src/test/scala/ReleaseHistorySuffix.scala")
   private val _primary = Path.of("").toAbsolutePath.normalize
+  protected def packaged_component: Option[Path] = None
   private val _coding = C.Classification(C.Kind.CODING, C.Complexity.STANDARD, C.Domain.PROGRAMMING, C.Footprint.SMALL)
   private val _review = _coding.copy(kind = C.Kind.REVIEW)
   private val _assignment = C.Assignment(_coding, _coding, _review)
@@ -138,23 +139,28 @@ private[admission] abstract class GoalPhaseRepairInventoryCliFixture extends Any
   protected final class Cli(val root: Path, val session: String) {
     private var _ordinal = 0
     private val _deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(40)
-    def call(service: String, operation: String, args: Vector[String]): F.Result = {
+    def call(service: String, operation: String, args: Vector[String],
+      installed: Option[String] = sys.props.get("smworkflow.spec.installedCommand")): F.Result = {
       require(_ordinal < 80 && System.nanoTime() < _deadline, "Finite inventory fixture operation budget exhausted")
       val index = _ordinal
       _ordinal += 1
       val logs = Files.createDirectories(root.resolve("inventory-cli-logs"))
       val stdout = logs.resolve(index + ".json")
       val stderr = logs.resolve(index + ".log")
-      val launcher = sys.props.get("smworkflow.spec.installedCommand") match {
+      val launcher = installed match {
         case Some(executable) =>
           val selected = Path.of(executable)
           require(selected.isAbsolute && Files.isExecutable(selected), "Select an absolute installed CLI")
           Vector(selected.toString, "--runtime-root", root.toString,
             "--textus.assembly.descriptor=" + root.resolve(".textus/assembly.yaml"))
-        case None => Vector(_primary.resolve("bin/launcher").toString, "--classpath-file",
-          _primary.resolve("target/cncf.d/runtime-classpath.txt").toString, "--main-class", "org.goldenport.cncf.CncfMain",
-          "--", "--force-exit", "--component-dev-dir", _primary.toString,
-          "--textus.assembly.descriptor=" + root.resolve(".textus/assembly.yaml"))
+        case None =>
+          val component = packaged_component.fold(Vector("--component-dev-dir", _primary.toString)) { car =>
+            val repository = Path.of(sys.props("user.home"), ".cncf", "local", "repository", "car")
+            Vector("--no-default-components", s"--component-file=$car", s"--repository-dir=$repository")
+          }
+          Vector(_primary.resolve("bin/launcher").toString, "--classpath-file",
+            _primary.resolve("target/cncf.d/runtime-classpath.txt").toString, "--main-class", "org.goldenport.cncf.CncfMain",
+            "--", "--force-exit") ++ component ++ Vector("--textus.assembly.descriptor=" + root.resolve(".textus/assembly.yaml"))
       }
       val argv = launcher ++ Vector("command", SmWorkflowComponent.componentId.name + "." + service + "." + operation) ++ args ++ Vector("--json")
       val builder = new ProcessBuilder(argv.asJava).directory(root.toFile).redirectOutput(stdout.toFile).redirectError(stderr.toFile)
@@ -282,6 +288,11 @@ private[admission] abstract class GoalPhaseRepairInventoryCliFixture extends Any
     val settings = _read(_primary.resolve("examples/source-history/goldenport-config.json")).asObject.get
     if (!focusedFixture(root))
       Files.writeString(config, _read(config).mapObject(fields => settings.toVector.foldLeft(fields)((saved, entry) => saved.add(entry._1, entry._2))).noSpaces)
+    if (packaged_component.nonEmpty)
+      Files.writeString(config, _read(config).mapObject(_
+        .add("textus.ai.profile", "codex-cli".asJson)
+        .add("textus.ai.bounded-task.openai", "false".asJson)
+        .add("textus.ai.bounded-task.local-ollama", "false".asJson)).noSpaces)
     if (sys.props.contains("smworkflow.spec.installedCommand")) Files.writeString(config, Vector(1, 2).foldLeft(_read(config))((value, ordinal) =>
       value.mapObject(_.add("cncf.sbt.runtime-binding.sm-workflow-repository-validation-" + ordinal, "installed".asJson))).noSpaces)
     val cli = new Cli(root, session)
@@ -311,6 +322,79 @@ private[admission] abstract class GoalPhaseRepairInventoryCliFixture extends Any
     take(K.targetC(record)) shouldBe target
     Vector("semanticRequest", "semanticResult", "pendingPrefix", "deferredAnswer").foreach(field =>
       target.asJson.hcursor.downField(field).succeeded shouldBe false)
+  }
+}
+
+@org.goldenport.cncf.validation.annotation.ValidationSpecification(
+  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.PackagedRuntimeTestDeclaration])
+final class NativeGoalPhaseFollowupRepairInventoryCliSpec extends GoalPhaseRepairInventoryCliFixture {
+  override protected def known_repair_limit: Int = 2
+  override protected lazy val packaged_component: Option[Path] =
+    Some(Path.of(Files.readString(Path.of("target/sm-workflow/packaged-test-car.txt")).trim))
+  override protected def _recovery_plan: O.Plan = {
+    val plan = super._recovery_plan
+    plan.copy(steps = plan.steps.map(step => step.copy(ownedPaths = step.ownedPaths :+ focusedSource)))
+  }
+
+  override protected def _issued_result(issued: V.GoalPhaseAdvanceResult, result: V.GoalPhaseWorkResult): V.GoalPhaseWorkResult =
+    if (result.outcome != "decision-needed") super._issued_result(issued, result)
+    else {
+      val issues = issued.work.get.issues.get.issues.filterNot(_.status == "RESOLVED")
+      issues.map(_.source).toSet shouldBe Set("REVIEW", "TEST")
+      result.copy(issueReport = Some(V.GoalPhaseIssueReport(issues.map(issue =>
+        V.GoalPhaseIssueDisposition(issue.identity, "BLOCKED", "The repair requires the exact test helper path", None)), Vector.empty)))
+    }
+
+  "A reserved follow-up Release repair" should afterWord(
+    "in spec:goal-phase-repair-inventory-continuation, example:E6, rules:R2,R3") {
+    "continue an inventory append after an admitted Phase review and failed supplemental TestOnly" in {
+      Given("a real successful FULL and an independent Phase review that reserved the first Release repair")
+      val episode = _episode("phase-inventory-focused-followup", integratedReviewRepair = true)
+      val cli = episode.cli
+      val suite = episode.root.resolve("repository").resolve(focusedSource)
+      val sentinel = "val ready = Files.isRegularFile(root.resolve(\"phase-ready\"))"
+      Files.readString(suite) should include(sentinel)
+      Files.writeString(suite, Files.readString(suite).replace(sentinel, "val ready = false"))
+      cli.submit(episode.repair, _result("completed"), "release-review-repair-complete")
+
+      val failed = cli.advance()
+      Files.readString(failed.invocation.stderr).linesIterator.exists(line =>
+        line.contains("\"operation\":\"test-only\"") && line.contains("\"termination\":\"Exited(1)\"")) shouldBe true
+      val followup = cli.view(failed)
+      followup.work.get.review shouldBe episode.repair.work.get.review
+      followup.work.get.checkFailure should not be empty
+      followup.repairProgress.get.ordinaryCount shouldBe 2
+      val executions = phaseExecutions(episode.root)
+      executions.size shouldBe 2
+
+      When("the follow-up assignment returns a typed append to its existing Phase inventory")
+      cli.submit(followup, _result("decision-needed", Some(_proposal)), "followup-inventory-proposal")
+      sys.props.get("smworkflow.spec.inventoryPreviousCommand").foreach { previous =>
+        val refused = cli.call("GoalPhaseService", "advanceGoalPhase", Vector("--sessionId", cli.session), Some(previous))
+        refused.exitCode should not be 0
+        Files.readString(refused.invocation.stderr) should include(
+          "source crosses its actual phase repair request, failure, result, base, progress or generation")
+      }
+      val next = cli.view(cli.advance())
+      Then("ordinary Advance preserves the exact review, check failure, and repair reservation")
+      next.kind shouldBe "Request"
+      next.submitSessionId shouldBe followup.submitSessionId
+      next.work.get.kind shouldBe "RepairStep"
+      next.work.get.selectedPlan.phaseRepairInventory shouldBe _proposal.plan.phaseRepairInventory
+      next.work.get.originalBase shouldBe followup.work.get.originalBase
+      next.work.get.completed shouldBe followup.work.get.completed
+      next.work.get.checkFailure shouldBe followup.work.get.checkFailure
+      next.work.get.review shouldBe followup.work.get.review
+      next.repairProgress shouldBe followup.repairProgress
+      cli.view(cli.advance()) shouldBe next
+      phaseExecutions(episode.root) shouldBe executions
+      cli.git(Vector("rev-parse", "HEAD")) shouldBe episode.closedtip
+      inKnownEpisode(episode.root, componentInstance = "default") { opened =>
+        val current = opened.current(cli.session)
+        current.history.take(episode.history.history.size) shouldBe episode.history.history
+        current.history.count(_.causation.value == K.causation) shouldBe 1
+      }
+    }
   }
 }
 

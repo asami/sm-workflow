@@ -31,8 +31,13 @@ R3. The native walker alone constructs the continuation source from an actual
 issued phase-wide RepairStep and accepted `decision-needed` result. It proves the
 contiguous native request, suspension and completion; exact Session, Plan, base,
 accepted prefix, generation, repair progress and original checked-failure context
-are required. Dependency/diagnostic work, unknown effects, stale records and
-foreign sources refuse. A typed `planRevision` that contains the exact inventory
+are required. The source can be the first failed Phase check with its original
+initial-repair marker or a reserved Release repair after an admitted Phase repair
+review and a matching failed supplemental check from the native qualification.
+The continued assignment retains the actual prior review and failed-check
+context for the latter. Those checks and review keep their original candidate
+and do not certify the future repair. Dependency/diagnostic work, unknown effects,
+stale records and foreign sources refuse. A typed `planRevision` that contains the exact inventory
 append is captured with original saved acceptance and admitted by one adjacent
 guarded mechanical receipt before another Human request. Every added path must
 be an exact current finite host `candidatePaths` entry. Registration does not
@@ -105,6 +110,12 @@ selection. An actual typed proposal continues without Human, fixes the product
 test outside original Step ownership, performs a fresh successful Test and
 independent fixture Phase review, and closes with a real selected-path release
 commit while preserving accepted history and counts.
+
+E6. `NativeGoalPhaseFollowupRepairInventoryCliSpec` exercises a Phase review
+followed by a failed supplemental TestOnly. The already reserved Release repair
+appends one file, carries the original review and failed-check context forward,
+and keeps the successful FULL and repair counts through ordinary Advance and
+readback. No check is run during the inventory continuation.
 
 E4. The native specification separately authors actual unanswered, Defer and
 Cancel frontiers; public describe/preparation/adoption, missing/crossed/extra
