@@ -9,7 +9,7 @@ import org.goldenport.cncf.processexecution.{GitBlobContent, GitObjectId, GitOpe
 /** Supply a complete issued patch with text observed from its frozen candidate tree.
   * @since   Nov. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec.  2, 2026
+  * @version Dec.  3, 2026
   */
 private[admission] object GoalPhaseNativeReviewPackage {
   private val _regular_modes = Set("100644", "100755")
@@ -51,6 +51,21 @@ private[admission] object GoalPhaseNativeReviewPackage {
   def measuredMaterialC(core: ActionCall.Core, tree: String, changedPaths: Vector[String],
     diff: String, limit: Int, requiredPaths: Vector[String]): Consequence[MaterialObservation] =
     assembleMeasuredC(changedPaths, diff, limit, paths => _read_c(core, tree, paths), requiredPaths)
+
+  /** Compare immutable trees; a failed observation must not look like an empty delta. */
+  def interveningC(core: ActionCall.Core, prior: GoalPhaseNativeReview.Prior,
+    candidate: GoalPhaseOrderedProgression.Snapshot, checks: String): Consequence[GoalPhaseNativeReview.InterveningEvidence] = {
+    def evidence(changes: Option[Vector[GoalPhaseNativeReview.ChangedBlob]], reason: Option[String]) =
+      GoalPhaseNativeReview.InterveningEvidence(prior.candidate, candidate, prior.resultIdentity,
+        prior.checksReceipt, checks, changes, reason)
+    val observed = for {
+      before <- GitObjectId.parseC(prior.candidate.tree)
+      after <- GitObjectId.parseC(candidate.tree)
+      changes <- WorkflowManagedProcessExecution.executeGitC(core, GitOperation.TreeChanges(before, after)).flatMap(_.valueC)
+    } yield evidence(Some(changes.map(change => GoalPhaseNativeReview.ChangedBlob(change.path.value,
+      change.oldMode, change.newMode, change.oldBlob.map(_.value), change.newBlob.map(_.value), change.status))), None)
+    observed.recoverWith(_ => Consequence.success(evidence(None, Some("immutable tree changes unavailable; broaden review"))))
+  }
 
   /** A source replacement can be compared only against its complete retained blob. */
   def completeFilesC(core: ActionCall.Core, tree: String, paths: Vector[String]): Consequence[Vector[(String, String)]] = for {

@@ -13,6 +13,24 @@ import io.circe.syntax.*
 final class GoalPhaseBoundedContextSpec extends AnyWordSpec {
   import GoalPhaseBoundedContext.*
 
+  "Intervening review evidence" should {
+    val old = GoalPhaseOrderedProgression.Snapshot("a" * 40, "b" * 40)
+    val current = GoalPhaseOrderedProgression.Snapshot("a" * 40, "c" * 40)
+    val evidence = GoalPhaseNativeReview.InterveningEvidence(old, current, "result@1", "checks@1", "checks@2",
+      Some(Vector(GoalPhaseNativeReview.ChangedBlob("a.scala", "100644", "100644", Some("d" * 40), Some("e" * 40), "M"))), None)
+    "distinguish a known empty delta from unavailable evidence" in {
+      assert(GoalPhaseNativeReview.interveningValid(evidence))
+      assert(GoalPhaseNativeReview.interveningValid(evidence.copy(changes = Some(Vector.empty))))
+      assert(GoalPhaseNativeReview.interveningValid(evidence.copy(changes = None, unavailableReason = Some("tree unavailable"))))
+      assert(!GoalPhaseNativeReview.interveningValid(evidence.copy(changes = None)))
+      assert(!GoalPhaseNativeReview.interveningValid(evidence.copy(unavailableReason = Some("unknown"))))
+      assert(!GoalPhaseNativeReview.interveningValid(evidence.copy(changes = Some(evidence.changes.get ++ evidence.changes.get))))
+      assert(!GoalPhaseNativeReview.interveningValid(evidence.copy(currentCandidate = current.copy(tree = "bad"))))
+      assert(!GoalPhaseNativeReview.interveningValid(evidence.copy(changes = Some(Vector(
+        GoalPhaseNativeReview.ChangedBlob("b.scala", "000000", "100644", None, Some("bad"), "A"))))))
+    }
+  }
+
   "Candidate-bound edits" should {
     val files = Vector("a.scala" -> "alpha beta gamma", "b.scala" -> "delta")
     "apply distinct edits to original text in reverse position order" in {

@@ -177,7 +177,8 @@ private[smworkflow] object GoalPhaseApiReview {
   private def reviewContext(review: Json): Json = Json.obj(
     (Vector("metadata", "priorReviews", "dependencyValidations").map { key =>
       key -> review.hcursor.downField(key).focus.getOrElse(Json.arr())
-    } ++ Vector("triageJudgment", "qualification").map(key => key -> field(review, key)))*)
+    } ++ Vector("triageJudgment", "qualification").map(key => key -> field(review, key)) ++
+      review.hcursor.downField("intervening").focus.filterNot(_.isNull).toVector.map("intervening" -> _))*)
 
   private[admission] def packageC(packageJson: String, actual: V.GoalPhaseAdvanceResult,
     workResource: String, limit: Int, reviewIssueScope: Option[Set[String]] = None): Consequence[Boolean] = {

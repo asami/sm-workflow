@@ -381,6 +381,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     findings: N.State = N.State(), recordingCandidate: Option[C.Saved] = None,
     adoptedDeferral: Vector[GoalPhaseFixIssues.AdoptedDeferral] = Vector.empty,
     priorReviews: Vector[GoalPhaseNativeReview.Prior] = Vector.empty,
+    interveningReview: Option[GoalPhaseNativeReview.InterveningEvidence] = None,
     completedCandidates: Vector[GoalPhaseNativeCandidate.Payload] = Vector.empty,
     inspectionSource: Option[InstanceRecord] = None,
     sourceHistoryRecoveryConsumed: Boolean = false,
@@ -2775,7 +2776,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         case Some(entry) if entry.causation.value == GoalPhaseNativeReviewAttempt.intentCause => for {
           retained <- GoalPhaseNativeReviewAttempt.retainedC(source.storage, source.current, cursor.from, core)
           anticipated <- GoalPhaseNativeReviewAttempt.anticipatedC(cursor.from)
-          bound = cursor.copy(from = anticipated)
+          bound = cursor.copy(from = anticipated, interveningReview = retained.value.binding.intervening)
           semantic <- cursor.controller.next match {
             case value: O.Semantic if _is_review_kind(value.key.kind.toString) => Consequence.success(value)
             case _ => F.invalid("native review dispatch has no preceding independent review frontier")
@@ -2783,6 +2784,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           context <- _review_context_c(bound, semantic.key.kind.toString)
           expected = _request(source, bound, semantic, context, None, None)
           _ <- if (cursor.nativeReview.isEmpty && retained.value.binding.matches(expected) &&
+              retained.value.binding.intervening.forall(e => context.exists(_.priorReviews.exists(prior =>
+                prior.candidate == e.priorCandidate && prior.resultIdentity == e.priorResult && prior.checksReceipt == e.priorChecks))) &&
               cursor.candidate.exists(_.payload.candidate == expected.candidate) &&
               cursor.validation.exists(_.payload.outcome.contains("passed"))) Consequence.unit
             else F.invalid("native review dispatch crosses its candidate, check receipt or semantic frontier")
@@ -4181,6 +4184,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
               validation.payload.metadata, priorreviews, qualification = validation.payload.qualification,
               dependencyValidations = cursor.completedDependencies ++ Vector(validation.payload)
                 .filter(p => p.dependency.nonEmpty || p.dependencySource.nonEmpty),
+              intervening = cursor.interveningReview.orElse(cursor.nativeReview.flatMap(_.value.binding.intervening)),
               triageJudgment = cursor.lastresult.flatMap { case (input, result) =>
                 if (input.candidate != cursor.controller.candidate || input.checksReceipt != cursor.controller.checksReceipt) None
                 else if (input.kind == "TriageStep") Some(GoalPhaseStepTriage.Judgment(result.resultReference,
@@ -5425,7 +5429,16 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     private def _start_native_review_c(source: F.Session, cursor: Cursor, semantic: O.Semantic,
       core: ActionCall.Core): Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = for {
       anticipated <- NativeReviewAttempt.anticipatedC(cursor.from)
-      draft <- _semantic_draft_c(source, cursor.copy(from = anticipated), semantic)
+      current <- cursor.candidate.flatMap(_.payload.candidate).map(Consequence.success)
+        .getOrElse(F.invalid("native re-review candidate is missing"))
+      prior = cursor.priorReviews.findLast(value => value.kind == semantic.key.kind.toString &&
+        (value.kind == "ReviewPhase" || cursor.controller.plan.steps.lift(cursor.controller.cursor).exists(step => value.step.contains(step.identity))))
+      checks <- cursor.controller.checksReceipt.map(Consequence.success)
+        .getOrElse(F.invalid("native re-review checks are missing"))
+      intervening <- prior.filter(_.candidate != current).map(value =>
+        GoalPhaseNativeReviewPackage.interveningC(core, value, current, checks).map(Some(_)))
+        .getOrElse(Consequence.success(None))
+      draft <- _semantic_draft_c(source, cursor.copy(from = anticipated, interveningReview = intervening), semantic)
       _ <- _preissue_c(draft, core)
       _ <- if (GoalPhaseQualification.satisfied(d, draft.controller, draft.validation.map(_.payload))) Consequence.unit
         else F.invalid("native review cannot dispatch before required qualification")

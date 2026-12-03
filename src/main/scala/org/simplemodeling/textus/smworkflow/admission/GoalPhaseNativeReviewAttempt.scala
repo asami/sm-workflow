@@ -1,7 +1,8 @@
 package org.simplemodeling.textus.smworkflow.admission
 
-import io.circe.Json
+import io.circe.{Decoder, Encoder, Json}
 import io.circe.generic.auto.*
+import io.circe.generic.semiauto.{deriveDecoder, deriveEncoder}
 import io.circe.syntax.*
 import org.goldenport.{Consequence, ConsequenceT}
 import org.goldenport.cncf.action.ActionCall
@@ -34,13 +35,18 @@ private[admission] object GoalPhaseNativeReviewAttempt {
   final case class Binding(session: String, sourceRevision: Long, kind: String, step: Option[String],
     plan: ContextReference, phase: String, repository: String, generation: Long, candidate: O.Snapshot,
     checksReceipt: String, attempt: String, continuation: String, revision: Long,
-    origin: Option[String], profile: Option[GoalPhaseOperatingProfiles.Capture]) {
+    origin: Option[String], profile: Option[GoalPhaseOperatingProfiles.Capture],
+    intervening: Option[GoalPhaseNativeReview.InterveningEvidence] = None) {
     def matches(input: S.Request): Boolean =
       input.instanceIdentity == session && input.sourceRevision == (revision - 1).toString &&
         input.kind == kind && input.stepIdentity == step && input.generation == generation &&
         input.selectedPlan.identity == plan.identity && input.selectedPlan.revision == plan.revision &&
         input.selectedPlan.phase == phase && input.selectedPlan.repository == repository &&
         input.candidate.contains(candidate) && input.checksReceipt.contains(checksReceipt)
+  }
+  object Binding {
+    given Encoder[Binding] = deriveEncoder
+    given Decoder[Binding] = deriveDecoder
   }
 
   final case class Receipt(provider: Option[String], model: Option[String], facts: Json) {
@@ -104,7 +110,8 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       ContextReference(input.selectedPlan.identity, input.selectedPlan.revision), input.selectedPlan.phase,
       input.selectedPlan.repository, input.generation, candidate, checks,
       _attempt(input.instanceIdentity, original.revision.value), order.request.continuationId.value,
-      order.request.expectedRevision.value.toLong, selected.map(_.originContextIdentity), input.operatingProfile)
+      order.request.expectedRevision.value.toLong, selected.map(_.originContextIdentity), input.operatingProfile,
+      input.review.flatMap(_.intervening))
     _ <- if (_valid_binding(binding) && binding.session == original.identity.value && binding.matches(input))
       Consequence.unit else F.invalid("review attempt crosses its anticipated WorkOrder")
   } yield binding
@@ -312,7 +319,8 @@ private[admission] object GoalPhaseNativeReviewAttempt {
   val codec: WorkflowResultJsonV1.PayloadCodec[Attempt] = new WorkflowResultJsonV1.PayloadCodec[Attempt] {
     val typeIdentity = "GoalPhaseNativeReviewAttempt"
     def encode(value: Attempt): Json = Json.obj("schemaVersion" -> Json.fromString("sm-workflow.native-review-attempt.v1"),
-      "payload" -> value.asJson)
+      "payload" -> value.asJson.mapObject(fields => fields.add("binding",
+        fields("binding").get.mapObject(binding => if (value.binding.intervening.isEmpty) binding.remove("intervening") else binding))))
     def decode(value: Json): Either[String, Attempt] = for {
       attempt <- value.hcursor.get[Attempt]("payload").left.map(_.message)
       _ <- Either.cond(encode(attempt) == value && _valid_binding(attempt.binding) &&
@@ -354,6 +362,8 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       Vector(binding.session, binding.plan.identity, binding.plan.revision, binding.phase, binding.repository,
         binding.candidate.head, binding.candidate.tree, binding.checksReceipt).forall(_text) &&
       binding.step.forall(_text) && binding.origin.forall(_text) && binding.profile.forall(GoalPhaseOperatingProfiles.captureValid) &&
+      binding.intervening != null && binding.intervening.forall(value => GoalPhaseNativeReview.interveningValid(value) &&
+        value.currentCandidate == binding.candidate && value.currentChecks == binding.checksReceipt) &&
       binding.attempt == _attempt(binding.session, binding.sourceRevision) &&
       binding.continuation == binding.session + ":ordered-review:" + (binding.revision - 1)
 
