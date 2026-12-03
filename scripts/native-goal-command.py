@@ -98,10 +98,20 @@ EVENT_LINE_LIMIT = 16384
 ROUTING_STATE_LIMIT = 16 * 1024 * 1024
 REPAIR_EVENT_SCHEMA = "sm-workflow.repair-execution-event.v1"
 AI_OPPORTUNITY_EVENT_SCHEMA = "sm-workflow.ai-opportunity-event.v1"
+CODEX_OPPORTUNITY_EVENT_SCHEMA = "sm-workflow.codex-opportunity-event.v1"
+CODEX_OPPORTUNITY_OUTCOMES = ("accept", "completed", "repair", "decision-needed", "returned")
+AI_OPPORTUNITY_WORKFLOWS = {
+    "GoalPhaseWorkResult": "goal-phase",
+    "DelegateTaskWorkResult": "delegate-task",
+    "StandaloneFixWorkResult": "standalone-fix",
+    "GoalTaskWorkResult": "goal-task",
+}
+AI_OPPORTUNITY_SCOPE_FIELDS = ("workflow", "checkout", "workKind", "continuation", "opportunityId")
+PHASE_ROUTING_KINDS = ("ImplementStep", "RepairStep", "ReviewStep", "ReviewPhase", "TriageStep")
 ROUTING_DISPOSITIONS = frozenset({
     "completed", "declined", "failed", "uncertain", "not-dispatched", "returned", "returned-unusable",
     "caller-execution", "terminated-failure", "rejected", "blocked", "unknown", "accepted", "repair", "decision-needed",
-    "selected",
+    "selected", "inline", "delegated", "unspecified",
 })
 ROUTING_DETAIL_KEYS = ("encodedBytes", "minimumBytes", "maximumBytes", "elapsedMillis", "httpStatus")
 ROUTING_FACT_TYPES = {
@@ -1666,10 +1676,8 @@ def routing_alias(value, camel, snake):
     return value.get(camel, value.get(snake))
 
 
-def native_routing_events(path, session_id):
-    """Read the current finite file prefix and project attributable events only."""
-    keys = ("request", "attempt", "tool", "event", "reason", "evidence", "candidate", "alternative",
-            "step", "checkout", "continuation", "workKind")
+def routing_log_rows(path, session_id):
+    """Read bounded JSON lines from the retained session's current file prefix."""
     with selected_regular_file(path) as (stream, remaining):
         discarding = False
         while remaining > 0:
@@ -1682,83 +1690,193 @@ def native_routing_events(path, session_id):
             if not accepted:
                 continue
             try:
-                native = json_object(line)
+                row = json_object(line)
             except (ValueError, CallerError, RecursionError):
                 continue  # A shared or actively written log can contain other output.
-            schema = native.get("schemaVersion")
-            if schema not in (REPAIR_EVENT_SCHEMA, AI_OPPORTUNITY_EVENT_SCHEMA) or native.get("session") != session_id:
-                continue
-            event = routing_fields(native, (*keys, "timestamp"))
-            if "tool" not in event or "event" not in event:
-                continue
-            if schema == AI_OPPORTUNITY_EVENT_SCHEMA:
-                event.update(routing_fields(native, ("opportunityId",)))
-                disposition = routing_text(native.get("disposition"))
-                if disposition in ROUTING_DISPOSITIONS:
-                    event["disposition"] = disposition
-                details = native.get("details")
-                if isinstance(details, dict):
-                    selected = {key: number for key in ROUTING_DETAIL_KEYS
-                                if type(number := details.get(key)) is int and 0 <= number <= 2**63 - 1}
-                    if selected:
-                        event["details"] = selected
-            opportunity_id = event.get("request") if schema == REPAIR_EVENT_SCHEMA else event.get("opportunityId")
-            identity = tuple((key, tuple(value.items()) if key == "details" else value)
-                             for key, value in event.items() if key != "timestamp")
-            # Reason codes and retained process termination names are safe to display.
-            reason = event.get("reason", "")
-            if reason not in ROUTING_REASON_DETAILS and not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*(?:\(-?[0-9]+\))?", reason):
-                event.pop("reason", None)
-            event["factType"] = ROUTING_FACT_TYPES.get(event["event"], "retained-event")
-            yield opportunity_id, identity, event
+            if row.get("session") == session_id:
+                yield row
 
 
-def add_routing_attempt(attempts, request, attempt, event):
-    report = attempts.setdefault((request, attempt), {"events": []})
+def native_routing_events(path, session_id):
+    """Project runtime-owned opportunities and their finite evidence."""
+    keys = ("request", "attempt", "tool", "event", "reason", "evidence", "candidate", "alternative",
+            "step", "checkout", "continuation", "workKind")
+    for native in routing_log_rows(path, session_id):
+        schema = native.get("schemaVersion")
+        if schema not in (REPAIR_EVENT_SCHEMA, AI_OPPORTUNITY_EVENT_SCHEMA):
+            continue
+        historical = schema == REPAIR_EVENT_SCHEMA or "workflow" not in native
+        event = routing_fields(native, (*keys, "timestamp"))
+        if "tool" not in event or "event" not in event:
+            continue
+        if schema == AI_OPPORTUNITY_EVENT_SCHEMA:
+            event.update(routing_fields(native, ("opportunityId",)))
+            workflow = routing_text(native.get("workflow"))
+            if not historical:
+                checkout = event.get("checkout")
+                if (workflow not in AI_OPPORTUNITY_WORKFLOWS.values() or checkout is None
+                        or not Path(checkout).is_absolute() or os.path.normpath(checkout) != checkout
+                        or "opportunityId" not in event):
+                    continue
+                event["workflow"] = workflow
+            disposition = routing_text(native.get("disposition"))
+            if disposition in ROUTING_DISPOSITIONS:
+                event["disposition"] = disposition
+            details = native.get("details")
+            if isinstance(details, dict):
+                selected = {key: number for key in ROUTING_DETAIL_KEYS
+                            if type(number := details.get(key)) is int and 0 <= number <= 2**63 - 1}
+                if selected:
+                    event["details"] = selected
+        opportunity_id = event.get("request") if schema == REPAIR_EVENT_SCHEMA else event.get("opportunityId")
+        identity = tuple((key, tuple(value.items()) if key == "details" else value)
+                         for key, value in event.items() if key != "timestamp")
+        # Reason codes and retained process termination names are safe to display.
+        reason = event.get("reason", "")
+        if reason not in ROUTING_REASON_DETAILS and not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*(?:\(-?[0-9]+\))?", reason):
+            event.pop("reason", None)
+        event["factType"] = ROUTING_FACT_TYPES.get(event["event"], "retained-event")
+        partition = (None, None, opportunity_id) if historical else (event["workflow"], event["checkout"], opportunity_id)
+        yield partition, identity, event
+
+
+def add_routing_attempt(attempts, request, attempt, event, partition=None):
+    report = attempts.setdefault((partition, request, attempt), {"events": []})
     if request is not None:
         report["request"] = request
     if attempt is not None:
         report["attempt"] = attempt
+    if partition is not None:
+        report["workflow"], report["checkout"], report["opportunityId"] = partition
     report["events"].append(event)
 
 
+def routing_scope_partition(scope):
+    workflow, checkout, _, _, opportunity_id = scope
+    return workflow, checkout, opportunity_id
+
+
 def native_routing_report(paths, session_id):
-    attempts, opportunities, by_continuation, seen = {}, {}, {}, set()
+    attempts, opportunities, by_continuation, caller_issuances, seen = {}, {}, {}, {}, set()
     for path in paths:
-        for opportunity_id, identity, event in native_routing_events(path, session_id):
-            if (opportunity_id, identity) in seen:
+        for partition, identity, event in native_routing_events(path, session_id):
+            workflow, _, opportunity_id = partition
+            continuation = event.get("continuation")
+            if opportunity_id is not None and continuation is not None:
+                if workflow is None:
+                    by_continuation.setdefault(continuation, set()).add(partition)
+                elif event["tool"] == "codex" and event.get("request") == opportunity_id:
+                    observed = (event["event"], event.get("reason"), event.get("disposition"))
+                    if observed in (("candidate", "caller-route-available", None),
+                                    ("selected", "caller-route-issued", "selected")):
+                        scope = tuple(event.get(key) for key in AI_OPPORTUNITY_SCOPE_FIELDS)
+                        attempt = event.get("attempt")
+                        if all(scope) and attempt is not None:
+                            caller_issuances.setdefault(scope, set()).add(attempt)
+            if (partition, identity) in seen:
                 continue
-            seen.add((opportunity_id, identity))
+            seen.add((partition, identity))
             request = event.pop("request", None)
             attempt = event.pop("attempt", None)
-            add_routing_attempt(attempts, request, attempt, event)
+            add_routing_attempt(attempts, request, attempt, event, partition if workflow is not None else None)
             if opportunity_id is None:
                 continue
-            routes = opportunities.setdefault(opportunity_id, {})
+            routes = opportunities.setdefault(partition, {})
             add_routing_attempt(routes.setdefault(event["tool"], {}), request, attempt, event)
-            continuation = event.get("continuation")
-            if continuation is not None:
-                by_continuation.setdefault(continuation, set()).add(opportunity_id)
-    return list(attempts.values()), opportunities, by_continuation
+    return list(attempts.values()), opportunities, by_continuation, caller_issuances
 
 
-def routing_opportunities(opportunities, by_continuation, caller_work):
-    joined = {}
-    for continuation, work in caller_work.items():
-        matching = by_continuation.get(continuation, ())
-        authenticated = [row for row in work["observations"] if "routeSelection" in row]
-        if len(matching) == 1 and authenticated:
-            opportunity_id, = matching
-            joined.setdefault(opportunity_id, []).append(dict(work, observations=authenticated))
+def routing_codex_log(paths, session_id, caller_issuances, known_caller_facts):
+    """Project caller facts only through a unique runtime issuance of the same scope."""
+    facts, seen = {}, set()
+    for path in paths:
+        for row in routing_log_rows(path, session_id):
+            if row.get("schemaVersion") != CODEX_OPPORTUNITY_EVENT_SCHEMA or row.get("tool") != "codex":
+                continue
+            scope = tuple(routing_text(row.get(key)) for key in AI_OPPORTUNITY_SCOPE_FIELDS)
+            if len(caller_issuances.get(scope, ())) != 1 or row.get("request") != scope[-1]:
+                continue
+            attempt = routing_text(row.get("attempt"))
+            prefix = f"{scope[-2]}:codex:"
+            if attempt is None or not attempt.startswith(prefix) or not re.fullmatch(r"(?:[1-9]|1[0-6])", attempt[len(prefix):]):
+                continue
+            event, reason, disposition = (routing_text(row.get(key)) for key in ("event", "reason", "disposition"))
+            observed = (event, reason, disposition)
+            if observed == ("launched", "caller-launch-observed", None) and row.get("disposition") is None:
+                fact_type = "known-start"
+            elif event == "result" and reason == disposition and reason in CODEX_OPPORTUNITY_OUTCOMES:
+                fact_type = "known-return"
+            elif observed in (("outcome-unknown", "caller-result-unconfirmed", "uncertain"),
+                              ("outcome-unknown", "caller-launch-unconfirmed", "uncertain")):
+                fact_type = "outcome-unknown"
+            elif observed in (("not-dispatched", "model-effort-unavailable", "not-dispatched"),
+                              ("skip", "model-effort-unavailable", "not-dispatched")):
+                fact_type = "decision"
+            else:
+                continue
+            identity = (scope, attempt, observed)
+            covered = (scope, attempt, event, disposition if event == "result" else None)
+            if identity in seen or covered in known_caller_facts:
+                continue
+            timestamp = routing_text(row.get("timestamp"))
+            if timestamp is None or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?Z", timestamp):
+                continue
+            seen.add(identity)
+            fact = dict(zip(AI_OPPORTUNITY_SCOPE_FIELDS, scope), attempt=attempt, tool="codex",
+                        event=event, reason=reason, factType=fact_type, timestamp=timestamp)
+            if disposition is not None:
+                fact["disposition"] = disposition
+            facts.setdefault(routing_scope_partition(scope), []).append(fact)
+    return facts
+
+
+def routing_opportunities(opportunities, joined, codex_facts):
     reports = []
-    for opportunity_id, routes in opportunities.items():
+    for partition, routes in opportunities.items():
+        workflow, checkout, opportunity_id = partition
         report = {"opportunityId": opportunity_id,
                   "routes": [{"tool": tool, "attempts": list(attempts.values())}
                              for tool, attempts in routes.items()]}
-        if opportunity_id in joined:
-            report["callerWork"] = joined[opportunity_id]
+        if workflow is not None:
+            report.update(workflow=workflow, checkout=checkout)
+        if partition in joined:
+            report["callerWork"] = routing_caller_work(joined[partition])
+        if partition in codex_facts:
+            report["callerEvents"] = codex_facts[partition]
         reports.append(report)
     return reports
+
+
+def caller_routing_scope(state, request, issued, work, session_id, continuation, kind):
+    """Distinguish an absent historical projection from a malformed explicit scope."""
+    keys = ("aiOpportunity", "ai_opportunity")
+    profiles = (work.get("operatingProfile"), work.get("operating_profile"))
+    nested = any(isinstance(profile, dict) and any(key in profile for key in keys) for profile in profiles)
+    direct = any(key in work for key in keys)
+    if not nested and not direct:
+        return False, None
+    if nested and direct:
+        return True, None
+    owner = routing_alias(work, "operatingProfile", "operating_profile") if nested else work
+    scope = routing_alias(owner, *keys) if isinstance(owner, dict) else None
+    if not isinstance(scope, dict) or len(scope) != 8:
+        return True, None
+    result_type = routing_text(routing_alias(request, "resultType", "result_type"))
+    workflow = AI_OPPORTUNITY_WORKFLOWS.get(result_type)
+    issued_type = routing_alias(issued, "resultType", "result_type")
+    if (workflow is None or scope.get("workflow") != workflow or nested != (workflow == "goal-phase")
+            or (("resultType" in issued or "result_type" in issued) and issued_type != result_type)):
+        return True, None
+    checkout = routing_text(scope.get("checkout"))
+    if (checkout is None or not Path(checkout).is_absolute() or os.path.normpath(checkout) != checkout
+            or checkout != state.get("repository")
+            or scope.get("session") != session_id or scope.get("continuation") != continuation
+            or kind is None or routing_alias(scope, "workKind", "work_kind") != kind
+            or routing_text(scope.get("step")) is None
+            or (scope.get("candidate") != "" and routing_text(scope.get("candidate")) is None)):
+        return True, None
+    opportunity = routing_text(routing_alias(scope, "opportunityId", "opportunity_id"))
+    return True, (workflow, checkout, kind, continuation, opportunity) if opportunity is not None else None
 
 
 def caller_routing_observation(state, session_id):
@@ -1776,6 +1894,9 @@ def caller_routing_observation(state, session_id):
     work = request.get("work")
     work = work if isinstance(work, dict) else {}
     kind = routing_text(work.get("kind"))
+    explicit, scope = caller_routing_scope(state, request, issued, work, session_id, continuation, kind)
+    if explicit and scope is None:
+        return None
     status = state.get("status")
     observation = {}
     if kind is not None:
@@ -1807,23 +1928,52 @@ def caller_routing_observation(state, session_id):
                 == (session_id, continuation, kind, "codex")
             and (decision.get("disposition"), decision.get("reason")) == disposition_by_status.get(status)):
         observation["routeSelection"] = routing_fields(decision, ("route", "disposition", "reason"))
-        if status in ("STARTED", "RETURNED") and isinstance(state.get("launch"), dict) and state["launch"]:
+        launch_states = ("STARTED", "RETURNED", "UNCERTAIN") if explicit else ("STARTED", "RETURNED")
+        if status in launch_states and isinstance(state.get("launch"), dict) and state["launch"]:
             launch_return = state.get("launchReturn")
             executor = routing_text(state.get("executorIdentity"))
             if isinstance(launch_return, dict) and executor is not None:
                 identities = [launch_return[key] for key in ("task_name", "agent_id") if key in launch_return]
                 if identities and all(identity == executor for identity in identities):
                     launch_identity = executor
-    return continuation, observation, launch_identity
+    if explicit:
+        if "routeSelection" not in observation:
+            return None
+        if status in ("STARTED", "RETURNED", "UNCERTAIN"):
+            if launch_identity is None or (status == "RETURNED" and not isinstance(state.get("semanticResult"), dict)):
+                return None
+            observation["factType"] = "known-return" if status == "RETURNED" else "known-start"
+            if status == "RETURNED":
+                outcome = state["semanticResult"].get("outcome")
+                observation["outcome"] = outcome if outcome in CODEX_OPPORTUNITY_OUTCOMES else "returned"
+        observation["workflow"], observation["checkout"] = scope[:2]
+    return continuation, observation, launch_identity, scope
+
+
+def retain_routing_caller_work(groups, key, continuation, observation, executor):
+    work = groups.setdefault(key, {"continuationId": continuation, "observations": [], "knownLaunches": {}})
+    if observation not in work["observations"]:
+        work["observations"].append(observation)
+    if executor is not None:
+        launch = work["knownLaunches"].setdefault(executor, {"executorIdentity": executor, "states": []})
+        if observation["status"] not in launch["states"]:
+            launch["states"].append(observation["status"])
+
+
+def routing_caller_work(groups):
+    return [dict(work, knownLaunches=list(work["knownLaunches"].values())) for work in groups.values()]
 
 
 def routing_evidence_main(argv):
-    message = "routing-evidence requires --session-id and at least one --log, with optional repeated --caller-state"
+    message = ("routing-evidence requires --session-id and at least one --log, "
+               "with optional repeated --caller-state and --caller-log")
     require(len(argv) >= 4 and len(argv) % 2 == 0, message)
-    session_id, logs, states = None, [], []
+    session_id, logs, states, caller_logs = None, [], [], []
     for flag, value in zip(argv[::2], argv[1::2]):
         if flag == "--caller-state":
             states.append(explicit_path(value))
+        elif flag == "--caller-log":
+            caller_logs.append(explicit_path(value))
         elif flag == "--log":
             logs.append(explicit_path(value))
         else:
@@ -1831,31 +1981,49 @@ def routing_evidence_main(argv):
             session_id = routing_text(value)
             require(session_id is not None, message)
     require(session_id is not None and logs, message)
-    attempts, opportunities, by_continuation = native_routing_report(logs, session_id)
-    caller_work = {}
+    attempts, opportunities, by_continuation, caller_issuances = native_routing_report(logs, session_id)
+    caller_work, joined, known_caller_facts = {}, {}, set()
     for path in states:
         with selected_regular_file(path) as (stream, size):
             require(size <= ROUTING_STATE_LIMIT, "caller state exceeds the read bound")
             raw = stream.read(ROUTING_STATE_LIMIT + 1)
         require(len(raw) <= ROUTING_STATE_LIMIT, "caller state exceeds the read bound")
-        result = caller_routing_observation(json_object(raw), session_id)
+        state = json_object(raw)
+        result = caller_routing_observation(state, session_id)
         if result is None:
             continue
-        continuation, observation, executor = result
-        work = caller_work.setdefault(continuation, {"continuationId": continuation,
-            "observations": [], "knownLaunches": {}})
-        if observation not in work["observations"]:
-            work["observations"].append(observation)
-        if executor is not None:
-            launch = work["knownLaunches"].setdefault(executor, {"executorIdentity": executor, "states": []})
-            if observation["status"] not in launch["states"]:
-                launch["states"].append(observation["status"])
-    for work in caller_work.values():
-        work["knownLaunches"] = list(work["knownLaunches"].values())
+        continuation, observation, executor, scope = result
+        partition = None
+        key = continuation
+        if scope is not None:
+            if len(caller_issuances.get(scope, ())) != 1:
+                continue
+            key, partition = scope, routing_scope_partition(scope)
+            prior = state.get("attempts")
+            if (executor is not None and isinstance(prior, list) and len(prior) < 16
+                    and all(isinstance(item, dict) and item.get("status") == "UNAVAILABLE"
+                            and item.get("executionStarted") is False for item in prior)):
+                attempt = f"{continuation}:codex:{len(prior) + 1}"
+                known_caller_facts.add((scope, attempt, "launched", None))
+                if observation["status"] == "RETURNED":
+                    known_caller_facts.add((scope, attempt, "result", observation["outcome"]))
+                elif observation["status"] == "UNCERTAIN":
+                    known_caller_facts.add((scope, attempt, "outcome-unknown", None))
+        elif observation.get("kind") in PHASE_ROUTING_KINDS and "routeSelection" in observation:
+            request = state["request"]
+            result_type = routing_alias(request, "resultType", "result_type")
+            matching = by_continuation.get(continuation, ())
+            if len(matching) == 1 and (result_type == "GoalPhaseWorkResult"
+                                       or not any(key in request for key in ("resultType", "result_type"))):
+                partition, = matching
+        retain_routing_caller_work(caller_work, key, continuation, observation, executor)
+        if partition is not None:
+            retain_routing_caller_work(joined.setdefault(partition, {}), key, continuation, observation, executor)
+    codex_facts = routing_codex_log(caller_logs, session_id, caller_issuances, known_caller_facts)
     display_observation({"recordType": "routing-evidence", "sessionId": session_id,
                          "coverage": "retained-observations", "nativeAttempts": attempts,
-                         "opportunities": routing_opportunities(opportunities, by_continuation, caller_work),
-                         "callerWork": list(caller_work.values())})
+                         "opportunities": routing_opportunities(opportunities, joined, codex_facts),
+                         "callerWork": routing_caller_work(caller_work)})
     return 0
 
 

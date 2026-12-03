@@ -32,7 +32,7 @@ import SplitPhaseExplicitPartitionFixture.take
   * compilation. Fixture setup creates inputs; SBT effects use CNCF's native UoW.
   * @since   Nov. 12, 2026
   *  version Nov. 30, 2026
-  * @version Dec.  3, 2026
+  * @version Dec.  4, 2026
   * @author ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -1786,12 +1786,34 @@ allowedKinds = ["text"]
         }
       }
     }
-    override protected def _setup_commands_(root: Path, scenario: String): Vector[Vector[String]] = {
+    private def _initial_setup_commands(root: Path, scenario: String): Vector[Vector[String]] = {
       val original = super._setup_commands_(root, "Goal")
       val sources = if (scenario == "RouteMachineLocal") Vector("src") else Vector("src", "project/plugins.sbt")
       original.patch(original.indexWhere(_.contains("commit")), Vector(Vector("-C", root.resolve("repository").toString,
         "add", "--") ++ sources), 0)
     }
+    private def _linked_provider_checkout(root: Path, scenario: String): Boolean =
+      scenario == _included_ai_mode && root.getFileName.toString == "b"
+    override protected def _setup_commands_(root: Path, scenario: String): Vector[Vector[String]] = {
+      val initial = _initial_setup_commands(root, scenario)
+      if (_linked_provider_checkout(root, scenario)) {
+        val primary = root.resolve("repository-primary").toString
+        initial ++ Vector(
+          Vector("-C", primary, "switch", "--detach"),
+          Vector("-C", primary, "worktree", "add", root.resolve("repository").toString, "main"))
+      } else initial
+    }
+    override protected def _setup_files_(root: Path, scenario: String, index: Int): Unit =
+      if (_linked_provider_checkout(root, scenario) && index == _initial_setup_commands(root, scenario).size) {
+        import scala.jdk.CollectionConverters.*
+        val repository = root.resolve("repository")
+        val primary = Files.createDirectory(root.resolve("repository-primary"))
+        val children = scala.util.Using.resource(Files.list(repository))(_.iterator().asScala.toVector)
+        children.foreach { child =>
+          Files.move(child, primary.resolve(child.getFileName))
+          ()
+        }
+      } else super._setup_files_(root, scenario, index)
     override protected def process_plan(root: Path, scenario: String, goal: ThreeWorkflowRuntimeParameters.Goal): Json = {
       val a = TypedGitHostPlanFixture.plan(Programs.Target(root.resolve("repository"), "main", "origin", "main", root.resolve("upstream.git").toString),
         goalPaths = goal.candidatePaths)
@@ -1880,18 +1902,39 @@ allowedKinds = ["text"]
       invoke: (String, String, List[Property]) => Consequence[OperationResponse],
       prepare: (Setup => Consequence[Unit]) => Unit): Unit = {
       import BoundedWorkIncludedAiSpec.Scenario
-      val file = root.resolve("b/repository").resolve(_provider_path)
+      val checkout = root.resolve("b/repository").toRealPath()
+      val file = checkout.resolve(_provider_path)
+      val log = checkout.resolve("target/sm-workflow/logs").resolve(GoalPhaseRepairExecutionLog.FILENAME)
       val calls = scala.collection.mutable.ArrayBuffer.empty[AiRecordRequest]
       val sends = scala.collection.mutable.ArrayBuffer.empty[String]
       val kinds = scala.collection.mutable.ArrayBuffer.empty[String]
       val prompts = scala.collection.mutable.ArrayBuffer.empty[String]
       val ids = scala.collection.mutable.ArrayBuffer.empty[String]
       val workIds = scala.collection.mutable.ArrayBuffer.empty[String]
+      val dispatches = scala.collection.mutable.ArrayBuffer.empty[Vector[String]]
       val provider = ComponentId("org.example.IncludedManagedAi")
       val suppliedconditions = Vector(Record.dataAuto("identity" -> "behavior", "satisfied" -> true,
         "detail" -> "The existing candidate and its focused checks establish behavior."))
 
+      def _field_(row: Json, name: String): String =
+        row.hcursor.get[String](name).fold(error => fail(error.message), identity)
+      def _events_(): Vector[Json] =
+        Files.readString(log).linesIterator
+          .map(line => io.circe.parser.parse(line).fold(error => fail(error.message), identity)).toVector
+          .filter(row => _field_(row, "session") == session)
+      def _opportunity_(rows: Vector[Json], id: String): Vector[Json] =
+        rows.filter(row => _field_(row, "opportunityId") == id)
+      def _route_events_(rows: Vector[Json], tool: String): Vector[String] =
+        rows.filter(row => _field_(row, "tool") == tool).map(row => _field_(row, "event"))
+      def _work_opportunity_(view: V.DelegateTaskView): Option[Json] = {
+        val work = view.work.map(DevelopmentOperationalView.json).getOrElse(fail("DelegateTask WorkOrder is absent"))
+        work.hcursor.downField("aiOpportunity").focus.orElse(work.hcursor.downField("ai_opportunity").focus)
+      }
+
       Given("an ordinary managed destination with one admitted Scala file and its own typed Compile and TestOnly")
+      Files.isRegularFile(checkout.resolve(".git")) shouldBe true
+      val implementrows = _events_()
+      val implementid = implementation.issuedWorkContext.get.continuationId
       if (scenario != Scenario.MissingBinding) {
         val runner = new AiRunner {
           def generate(req: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] =
@@ -1903,16 +1946,23 @@ allowedKinds = ["text"]
             val wire = io.circe.parser.parse(req.metadata("ai.task.generic")).toOption.get.hcursor
             val id = wire.get[String]("id").toOption.get
             val workId = wire.get[String]("workIdentity").toOption.get
+            val dispatch = _opportunity_(_events_(), id)
+            dispatches += _route_events_(dispatch, "included-ai")
+            dispatch.exists(row => _field_(row, "event") == "launched") shouldBe false
             val supplier = req.properties.find(_.name == "textus-ai.generic-dispatch.encoder").get.value
               .asInstanceOf[java.util.function.Supplier[Consequence[String]]]
             val prompt = supplier.get().toOption.get
             val packet = io.circe.parser.parse(prompt).toOption.get.hcursor
             val kind = if (packet.downField("scope").get[String]("kind").toOption.contains("Repair")) "program-repair" else "independent-review"
+            val thinking = wire.get[Option[String]]("thinkingModel").fold(error => fail(error.message), identity)
+            val expectedthinking = if (kind == "program-repair") "bounded-source-correction" else "independent-technical-review"
+            thinking.foreach(value => value shouldBe expectedthinking)
             kinds += kind
             prompts += prompt
             ids += id
             workIds += workId
-            val generic = Map("ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> id)
+            val generic = Map("ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> id) ++
+              thinking.map("ai.task.thinking_model" -> _)
             if (scenario == Scenario.Exhausted) {
               Consequence.success(AiRecordResponse(Record.empty, None, generic ++ Map(
                 "ai.task.disposition" -> "api-declined", "ai.task.reason" -> "known-exhausted")))
@@ -1979,9 +2029,25 @@ allowedKinds = ["text"]
             BoundedWorkExecutionAdmissionFixture.origin.current.contextIdentity, BoundedWorkExecutionAdmissionFixture.profile.identity))), None))))
       val (firstcontrol, first) = _advance_()
       val initial = DelegateTaskRequesterRoutingFixture.state(first)
+      val firstevents = _events_()
 
       Then("the runtime owns the first review opportunity on the actual candidate after both selected checks")
       first.sessionId shouldBe session
+      firstevents.map(row => _field_(row, "schemaVersion")).distinct shouldBe Vector("sm-workflow.ai-opportunity-event.v1")
+      firstevents.map(row => _field_(row, "workflow")).distinct shouldBe Vector("delegate-task")
+      firstevents.map(row => _field_(row, "checkout")).distinct shouldBe Vector(checkout.toString)
+      val implement = _opportunity_(implementrows, implementid)
+      implement.map(row => _field_(row, "workKind")).distinct shouldBe Vector("Implement")
+      val implementselection = implement.filter(row =>
+        _field_(row, "tool") == "caller-inline" && _field_(row, "event") == "selected")
+      implementselection.map(row => _field_(row, "continuation")) shouldBe Vector(implementid)
+      implementselection.map(row => _field_(row, "reason") -> _field_(row, "disposition")) shouldBe
+        Vector("caller-inline-issued" -> "inline")
+      implementation.issuedWorkContext.get.executionRequirement.getRecord("disposition")
+        .flatMap(_.getString("placement")) shouldBe Some("INLINE")
+      _route_events_(implement, "codex") shouldBe empty
+      implement.exists(row => _field_(row, "event") == "launched") shouldBe false
+      _work_opportunity_(implementation) shouldBe None
       _check_results_(initial)
       initial.candidate.map(_.paths) shouldBe Some(Vector(_provider_path))
       if (scenario != Scenario.MissingBinding && scenario != Scenario.UnresolvedReference) {
@@ -2026,6 +2092,19 @@ allowedKinds = ["text"]
           sends.toVector shouldBe Vector("independent-review", "program-repair", "independent-review")
           ids.distinct.size shouldBe 3
           workIds.distinct.size shouldBe 3
+          dispatches.toVector shouldBe Vector.fill(3)(Vector("candidate", "selected", "dispatch"))
+          val completed = _events_()
+          ids.toVector.zip(Vector("Review", "Repair", "Review")).foreach { case (id, kind) =>
+            val rows = _opportunity_(completed, id)
+            rows.map(row => _field_(row, "workKind")).distinct shouldBe Vector(kind)
+            val result = rows.filter(row => _field_(row, "tool") == "included-ai" && _field_(row, "event") == "result")
+            result.map(row => _field_(row, "disposition")) shouldBe Vector("returned")
+            val providerrows = rows.filter(row => _field_(row, "tool") == "openai-daily")
+            providerrows.filter(row => _field_(row, "event") == "launched").size shouldBe 1
+            val routed = providerrows.filter(row => _field_(row, "event") == "route-result")
+            routed.map(row => _field_(row, "disposition")) shouldBe Vector("completed")
+            _route_events_(rows, "codex") shouldBe empty
+          }
         case Scenario.Exhausted | Scenario.MissingBinding | Scenario.UnresolvedReference =>
           val reason = scenario match {
             case Scenario.Exhausted => "allowance-exhausted"
@@ -2038,21 +2117,54 @@ allowedKinds = ["text"]
           firstcontrol.message should include (reason)
           firstcontrol.message.toLowerCase(java.util.Locale.ROOT) should include ("review")
           sends shouldBe empty
+          val review = firstevents.filter(row => row.hcursor.get[String]("workKind").contains("Review"))
+          val reviewids = review.map(row => _field_(row, "opportunityId")).distinct
+          reviewids.size shouldBe 1
+          if (scenario == Scenario.Exhausted) reviewids shouldBe ids.toVector
+          val outcome = if (scenario == Scenario.Exhausted) "result" else "not-dispatched"
+          val disposition = if (scenario == Scenario.Exhausted) "declined" else "not-dispatched"
+          val provider = review.filter(row => _field_(row, "tool") == "included-ai" && _field_(row, "event") == outcome)
+          provider.map(row => _field_(row, "reason") -> _field_(row, "disposition")) shouldBe Vector(reason -> disposition)
+          val selection = review.filter(row => _field_(row, "tool") == "caller-delegated" && _field_(row, "event") == "selected")
+          val continuation = first.issuedWorkContext.get.continuationId
+          selection.map(row => _field_(row, "continuation")) shouldBe Vector(continuation)
+          selection.map(row => _field_(row, "reason") -> _field_(row, "disposition")) shouldBe
+            Vector("caller-delegated-issued" -> "delegated")
+          first.issuedWorkContext.get.executionRequirement.getRecord("disposition")
+            .flatMap(_.getString("placement")) shouldBe Some("DELEGATED")
+          _route_events_(review, "codex") shouldBe empty
+          review.exists(row => _field_(row, "event") == "launched") shouldBe false
+          _work_opportunity_(first) shouldBe None
+          Vector("workflow" -> "delegate-task", "session" -> first.sessionId, "checkout" -> checkout.toString,
+            "candidate" -> initial.candidate.get.tree, "workKind" -> initial.stage,
+            "continuation" -> continuation, "opportunityId" -> reviewids.head).foreach { case (name, expected) =>
+            _field_(selection.head, name) shouldBe expected
+          }
 
           When("the caller rereads the same ordinary fallback work")
           val retained = take(WorkflowInstanceRecordJsonV1.encodeC(_record_()))
           val (control, again) = _advance_()
           Then("the exact WorkOrder and its retained no-send reason remain visible without another provider attempt")
           again.issuedWorkContext shouldBe first.issuedWorkContext
+          _work_opportunity_(again) shouldBe None
           control.message should include (reason)
           take(WorkflowInstanceRecordJsonV1.encodeC(_record_())) shouldBe retained
           calls.size shouldBe (if (scenario == Scenario.Exhausted) 1 else 0)
           sends shouldBe empty
+          _events_() shouldBe firstevents
           Files.readString(file) shouldBe _provider_incompatible
         case Scenario.Uncertain =>
           first.kind shouldBe "Wait"
           first.issuedWorkContext shouldBe None
           firstcontrol.message.toLowerCase(java.util.Locale.ROOT) should (include ("unknown") or include ("uncertain"))
+          val review = _opportunity_(firstevents, ids.head)
+          val outcome = review.filter(row =>
+            _field_(row, "tool") == "included-ai" && _field_(row, "event") == "outcome-unknown")
+          outcome.map(row => _field_(row, "reason") -> _field_(row, "disposition")) shouldBe
+            Vector("provider-result-unconfirmed" -> "uncertain")
+          review.exists(row => _field_(row, "event") == "launched") shouldBe false
+          _route_events_(review, "codex") shouldBe empty
+          review.forall(row => row.hcursor.get[Option[String]]("alternative").contains(None)) shouldBe true
           val retained = take(WorkflowInstanceRecordJsonV1.encodeC(_record_()))
 
           When("the caller advances again while the provider outcome remains unresolved")
@@ -2063,8 +2175,11 @@ allowedKinds = ["text"]
           calls.size shouldBe 1
           sends.toVector shouldBe Vector("independent-review")
           take(WorkflowInstanceRecordJsonV1.encodeC(_record_())) shouldBe retained
+          _events_() shouldBe firstevents
           Files.readString(file) shouldBe _provider_incompatible
       }
+      Files.exists(root.resolve("b/repository-primary/target/sm-workflow/logs")
+        .resolve(GoalPhaseRepairExecutionLog.FILENAME)) shouldBe false
     }
 
     private def _exercise_approval_successor(root: Path, leavepending: Boolean, parentsession: String,

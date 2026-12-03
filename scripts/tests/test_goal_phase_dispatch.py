@@ -80,6 +80,215 @@ class DispatchSpec(unittest.TestCase):
     def prepare(self, facts=None):
         return A.prepare(self.request, self.mapping, self.facts if facts is None else facts, ROOT, ROOT)
 
+    def _codex_opportunity_request(self, checkout, phase):
+        request = copy.deepcopy(self.request)
+        work = request['work']
+        if not phase:
+            work['kind'] = 'Implement'
+        result_type = 'GoalPhaseWorkResult' if phase else 'DelegateTaskWorkResult'
+        session = 'phase:p30' if phase else 'delegate:managed-worktree%3Aphase-25'
+        continuation = session + ':work:1'
+        request['result_type'] = result_type
+        request['issued_work_context'].update(run_id=session, continuation_id=continuation, result_type=result_type)
+        scope = dict(checkout=str(checkout.resolve()), workflow='goal-phase' if phase else 'delegate-task',
+                     session=session, step='P30-03' if phase else work['kind'], candidate='a' * 40 if phase else '',
+                     opportunity_id=continuation + ':opportunity', work_kind=work['kind'], continuation=continuation)
+        owner = work['operating_profile'] if phase else work
+        owner['ai_opportunity'] = scope
+        return request, scope
+
+    def _codex_transition_cli(self, directory, operation, **args):
+        input_path = directory / 'transition-input.json'
+        input_path.write_text(json.dumps(args), encoding='utf-8')
+        result = subprocess.run([sys.executable, str(ROOT / 'scripts/goal-phase-dispatch.py'), operation, str(input_path)],
+                                capture_output=True, text=True, timeout=10, check=True)
+        return json.loads(result.stdout), result.stderr
+
+    def test_restore_should_allow_only_the_added_opportunity_for_historic_phase_and_delegate_state(self):
+        with tempfile.TemporaryDirectory() as directory:
+            checkout = Path(directory)
+            for phase in (True, False):
+                with self.subTest(phase=phase):
+                    # Given an original started Request retained before the public projection was added.
+                    reread, _ = self._codex_opportunity_request(checkout, phase)
+                    historic = copy.deepcopy(reread)
+                    owner = historic['work']['operating_profile'] if phase else historic['work']
+                    del owner['ai_opportunity']
+                    prepared = A.prepare(historic, self.mapping, self.facts, ROOT, checkout)
+                    retained = A.launched(prepared, prepared['launch'], {'task_name': 'actual-worker'})
+                    del retained['routeSelection']
+                    unchanged = copy.deepcopy(retained)
+
+                    # When the same issued work is reread with only the new telemetry projection.
+                    restored = A.restore(retained, reread)
+
+                    # Then the original Request, tool evidence and launch inputs remain exact.
+                    self.assertEqual(restored, unchanged)
+                    self.assertEqual(retained, unchanged)
+                    self.assertEqual(restored['request'], historic)
+                    self.assertFalse((checkout / 'target').exists())
+
+    def test_restore_should_refuse_crossed_or_changed_opportunity_and_other_request_changes(self):
+        # Given the same work retained before or after exposure of its telemetry projection.
+        with tempfile.TemporaryDirectory() as directory:
+            checkout = Path(directory)
+            projected, _ = self._codex_opportunity_request(checkout, False)
+            historic = copy.deepcopy(projected)
+            del historic['work']['ai_opportunity']
+            legacy_state = A.prepare(historic, self.mapping, self.facts, ROOT, checkout)
+            projected_state = A.prepare(projected, self.mapping, self.facts, ROOT, checkout)
+            crossed = copy.deepcopy(projected)
+            crossed['work']['ai_opportunity']['continuation'] = 'outside:continuation'
+            ambiguous = copy.deepcopy(projected)
+            ambiguous['work']['aiOpportunity'] = copy.deepcopy(ambiguous['work']['ai_opportunity'])
+            altered = copy.deepcopy(projected)
+            altered['work']['purpose'] = 'different issued task'
+            changed_scope = copy.deepcopy(projected)
+            changed_scope['work']['ai_opportunity']['opportunity_id'] = 'different:opportunity'
+
+            for retained, reread in ((legacy_state, crossed), (legacy_state, ambiguous), (legacy_state, altered),
+                                     (projected_state, historic), (projected_state, changed_scope)):
+                # When the reread crosses or changes retained work or an existing projection.
+                # Then it cannot be used to restore that state.
+                with self.assertRaisesRegex(ValueError, 'different issued Request'):
+                    A.restore(retained, reread)
+
+    def test_cli_should_write_codex_lifecycle_to_the_separate_log_in_each_admitted_checkout(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            for phase in (True, False):
+                with self.subTest(workflow='phase' if phase else 'delegation'):
+                    # Given an admitted checkout with a runtime-owned log and issued caller work.
+                    checkout = directory / ('phase' if phase else 'delegation')
+                    logs = checkout / 'target/sm-workflow/logs'
+                    logs.mkdir(parents=True)
+                    native_log = logs / 'ai-opportunities.jsonl'
+                    native_log.write_bytes(b'{"native":"original"}\n')
+                    request, scope = self._codex_opportunity_request(checkout, phase)
+                    request['work']['purpose'] = 'private prompt specimen'
+                    prepared = A.prepare(request, self.mapping, self.facts, ROOT, checkout)
+                    log = logs / 'codex-ai-opportunities.jsonl'
+                    tool_result = {'task_name': 'actual-worker'}
+                    self.assertEqual(A.launched(prepared, prepared['launch'], tool_result)['status'], 'STARTED')
+                    self.assertFalse(log.exists())
+
+                    # When the CLI sees a real start tool response and a return from that worker.
+                    started, launch_stderr = self._codex_transition_cli(directory, 'launched', state=prepared,
+                        arguments=prepared['launch'], result=tool_result)
+                    outcome = 'accept' if phase else 'completed'
+                    returned, return_stderr = self._codex_transition_cli(directory, 'complete', state=started,
+                        agent_id='actual-worker', semantic_result={'outcome': outcome, 'summary': 'private return specimen'})
+
+                    # Then stdout retains the transition and one bounded Codex attempt is recorded separately.
+                    self.assertEqual((started['status'], returned['status']), ('STARTED', 'RETURNED'))
+                    self.assertEqual((launch_stderr, return_stderr), ('', ''))
+                    self.assertEqual(native_log.read_bytes(), b'{"native":"original"}\n')
+                    raw = log.read_text(encoding='utf-8')
+                    rows = [json.loads(line) for line in raw.splitlines()]
+                    self.assertEqual([row['event'] for row in rows], ['launched', 'result'])
+                    for row in rows:
+                        self.assertEqual(row['schemaVersion'], 'sm-workflow.codex-opportunity-event.v1')
+                        for field in ('checkout', 'workflow', 'session', 'step', 'candidate', 'continuation'):
+                            self.assertEqual(row[field], scope[field])
+                        self.assertEqual(row['workKind'], scope['work_kind'])
+                        self.assertEqual(row['request'], scope['opportunity_id'])
+                        self.assertEqual(row['opportunityId'], scope['opportunity_id'])
+                        self.assertEqual(row['attempt'], scope['continuation'] + ':codex:1')
+                        self.assertEqual(row['tool'], 'codex')
+                        self.assertTrue(row['timestamp'].endswith('Z'))
+                    self.assertEqual(rows[-1]['disposition'], outcome)
+                    self.assertNotIn('private ', raw)
+
+    def test_cli_should_leave_no_codex_log_for_historical_or_crossed_scope(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            checkout = directory / 'checkout'
+            outside = directory / 'outside'
+            checkout.mkdir()
+            outside.mkdir()
+            invalid = {'checkout': str(outside), 'workflow': 'goal-task', 'session': 'other:session',
+                       'continuation': 'other:work', 'work_kind': 'Review', 'candidate': 'invalid\nvalue',
+                       'opportunity_id': 'sk-proj-example-that-must-not-be-logged'}
+            for field, value in [('missing', None), ('ambiguous', None), ('result_type', 'GoalTaskWorkResult'),
+                                 *invalid.items()]:
+                with self.subTest(field=field):
+                    # Given otherwise valid work carrying no attributable Codex log scope.
+                    request, scope = self._codex_opportunity_request(checkout, False)
+                    if field == 'missing':
+                        del request['work']['ai_opportunity']
+                    elif field == 'ambiguous':
+                        request['work']['operating_profile']['aiOpportunity'] = scope
+                    elif field == 'result_type':
+                        request['issued_work_context']['result_type'] = value
+                    else:
+                        scope[field] = value
+                    prepared = A.prepare(request, self.mapping, self.facts, ROOT, checkout)
+
+                    # When the CLI records the successful tool response.
+                    started, stderr = self._codex_transition_cli(directory, 'launched', state=prepared,
+                        arguments=prepared['launch'], result={'task_name': 'actual-worker'})
+
+                    # Then the transition succeeds and neither location acquires a log.
+                    self.assertEqual((started['status'], stderr), ('STARTED', ''))
+                    self.assertFalse((checkout / 'target').exists())
+                    self.assertFalse((outside / 'target').exists())
+
+    def test_cli_should_record_confirmed_fallback_and_keep_ambiguous_failures_unknown(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            checkout = directory / 'checkout'
+            checkout.mkdir()
+            # Given one unavailable model/effort followed by an eligible launch.
+            request, scope = self._codex_opportunity_request(checkout, False)
+            facts = copy.deepcopy(self.facts)
+            facts[0]['availability'] = 'unavailable'
+            prepared = A.prepare(request, self.mapping, facts, ROOT, checkout)
+            logs = checkout / 'target/sm-workflow/logs'
+
+            # When a confirmed rejection permits fallback and its subsequent actual launch loses the response.
+            fallback, _ = self._codex_transition_cli(directory, 'rejected', state=prepared, arguments=prepared['launch'],
+                rejection={'kind': 'model-effort-unavailable', 'executionStarted': False, 'source': 'tool'}, capabilities=facts)
+            started, _ = self._codex_transition_cli(directory, 'launched', state=fallback, arguments=fallback['launch'],
+                result={'task_name': 'actual-worker'})
+            lost, _ = self._codex_transition_cli(directory, 'uncertain', state=started, agent_id='actual-worker',
+                reason='private uncertainty specimen')
+            stopped, _ = self._codex_transition_cli(directory, 'rejected', state=prepared, arguments=prepared['launch'],
+                rejection={'kind': 'transport', 'executionStarted': False, 'source': 'private rejection specimen'},
+                capabilities=facts)
+
+            # Then only confirmed nonexecution is recorded as non-dispatch and both ambiguities stay unknown.
+            self.assertEqual((fallback['status'], lost['status'], stopped['status']), ('PREPARED', 'UNCERTAIN', 'STOPPED'))
+            raw = (logs / 'codex-ai-opportunities.jsonl').read_text(encoding='utf-8')
+            rows = [json.loads(line) for line in raw.splitlines()]
+            self.assertEqual([row['event'] for row in rows],
+                             ['skip', 'not-dispatched', 'launched', 'outcome-unknown', 'skip', 'outcome-unknown'])
+            self.assertEqual([row['attempt'] for row in rows],
+                             [scope['continuation'] + f':codex:{index}' for index in (1, 2, 3, 3, 1, 2)])
+            self.assertEqual(rows[-1]['disposition'], 'uncertain')
+            self.assertNotIn('private ', raw)
+            self.assertFalse((logs / 'ai-opportunities.jsonl').exists())
+
+    def test_cli_should_report_codex_log_symlink_failure_without_masking_dispatch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            checkout = directory / 'checkout'
+            outside = directory / 'outside'
+            checkout.mkdir()
+            outside.mkdir()
+            # Given matching work whose checkout log directory would escape through a symlink.
+            (checkout / 'target').symlink_to(outside, target_is_directory=True)
+            request, _ = self._codex_opportunity_request(checkout, True)
+            prepared = A.prepare(request, self.mapping, self.facts, ROOT, checkout)
+
+            # When the CLI records the actual launch.
+            started, stderr = self._codex_transition_cli(directory, 'launched', state=prepared,
+                arguments=prepared['launch'], result={'task_name': 'actual-worker'})
+
+            # Then dispatch succeeds, reports the append failure and leaves the other directory empty.
+            self.assertEqual(started['status'], 'STARTED')
+            self.assertEqual(stderr, 'sm-workflow could not write a Codex opportunity event\n')
+            self.assertEqual(list(outside.iterdir()), [])
+
     def test_retained_runtime_decision_controls_route_and_prevents_fallback(self):
         self.request['work']['kind'] = 'ImplementStep'
         self.request['work']['purpose'] = 'Implement the issued work'

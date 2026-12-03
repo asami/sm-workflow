@@ -96,7 +96,7 @@ private[smworkflow] object BoundedWorkRuntime {
   * @since   Oct. 26, 2026
   *  version Oct. 28, 2026
   *  version Nov. 30, 2026
-  * @version Dec.  2, 2026
+  * @version Dec.  4, 2026
   */
 private[smworkflow] object StandaloneFixNativeRun extends BoundedWorkNativeRun(false) {
   type Host = BoundedWorkRuntime.Host
@@ -575,7 +575,8 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
         issued <- storage.bindIssuedC(completionOperation, inputCodec)
         actual <- issued.loadC(ContinuationIdentity(suspension.continuationIdentity.value))(using core.executionContext)
           .flatMap(_.map(Consequence.success).getOrElse(invalid("Pending work is not retained")))
-        response <- requestViewC(current, actual, core)
+        payload <- retainedOpportunityPayloadC(storage, current, actual, core)
+        response <- requestViewC(current, actual, core, payload)
       } yield response
       case None => for {
         state <- if (current.causation.value.startsWith("standalone-completed:")) {
@@ -1195,10 +1196,10 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
       } yield response
       case "Implement" => for {
         source <- _implementation_source_c(h, store, record, payload, core)
-        response <- _issue_c(h, store, source._1, source._2, core)
+        response <- _route_included_ai_c(h, store, source._1, source._2, core)
       } yield response
       case "Review" => _route_included_ai_c(h, store, record, payload, core)
-      case "DeliveryAcceptance" => _issue_c(h, store, record, payload, core)
+      case "DeliveryAcceptance" => _route_included_ai_c(h, store, record, payload, core)
       case "RecordsReady" if task => recordsC(h, store, record, payload, core)
       case "NoChange" if task && recordPaths(h, payload).nonEmpty && payload.records.isEmpty => commitC(h, store, record, payload, core)
       case "CommitReady" => commitC(h, store, record, payload, core)
@@ -1225,7 +1226,7 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
   private def _route_included_ai_c(h: Host, store: WorkflowComponentStorage, from: InstanceRecord, payload: Payload,
     core: ActionCall.Core): Consequence[V.StandaloneFixView] =
     BoundedWorkIncludedAi.routeC(this, h, store, from, payload, core,
-      (record, selected, noSend) => _issue_c(h, store, record, selected, core, noSend))
+      (record, selected, exclusion) => _issue_c(h, store, record, selected, core, exclusion))
 
   private def captureC(h: Host, payload: Payload, core: ActionCall.Core, remainingOnly: Boolean = false): Consequence[Either[String, S.Candidate]] = for {
     native <- G.inspectC(core)
@@ -1592,7 +1593,7 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
     }
   }
   private def _issue_c(h: Host, store: WorkflowComponentStorage, from: InstanceRecord, payload: Payload,
-    core: ActionCall.Core, noSend: Option[String] = None): Consequence[V.StandaloneFixView] = for {
+    core: ActionCall.Core, exclusion: Option[BoundedWorkIncludedAi.CallerOnly]): Consequence[V.StandaloneFixView] = for {
     _ <- payload.supersededWork.fold(Consequence.unit)(old =>
       GoalTaskMalformedIssuedWorkRecovery.correctionCurrentC(h, store, old, from.identity.value, core))
     _ <- if (Set("Implement", "Repair")(payload.state.stage)) Consequence.unit
@@ -1636,18 +1637,25 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
         EvidenceReference(required.metadata.evidenceContract.identity), from.correlation)))
     handle <- WorkflowHandle.fromRecordC(SmWorkflowComponent.componentId, from)
     requirement <- executionRequirementC(payload.state.input, work.kind, work.deliveryReevaluation.nonEmpty)
+    nosend = BoundedWorkIncludedAi.callerNotice(from, payload, exclusion)
     interaction = WorkflowInteraction[S.Work, Nothing](handle, WorkflowContinuation.WorkOrder(
       ContinuationRequest(continuation.runId, continuation.continuationId, continuation.expectedRevision, required.identity,
         required.operation, Some(TypedValue(inputCodec.typeIdentity, work)), required.resultType, bundle,
         required.metadata.completionContract, required.metadata.evidenceContract, completionOperation),
-      requirement, MinimalPresentation(entry + " " + work.kind, payload.state.input.objective, reason = noSend)))
+      requirement, MinimalPresentation(entry + " " + work.kind, payload.state.input.objective, reason = nosend)))
     selected <- if (task) _bind_fresh_task_c(interaction, h)
       else GoalPhaseNativeExecution.bindIssuedC(interaction, h.profiles, h.origin)
     issued <- store.bindIssuedC(completionOperation, inputCodec)
     _ <- issued.suspendC(WorkflowInstanceAtomicTransitionV1.SuspensionIntent(WorkflowInstanceAtomicTransitionV1.schemaVersion,
       h.configuration, from, from.revision, historyentry, ContinuationRuntimePersistence.Record(continuation, ContinuationRuntimePersistence.Status.Available)), selected)(using core.executionContext)
     pending <- from.appendC(from.revision, historyentry)
-    response <- requestViewC(pending, selected, core)
+    _ = selected.current match {
+      case order: WorkflowContinuation.WorkOrder[S.Work] =>
+        val route = GoalPhaseRepairExecutionLog.callerRoute(order.requirement, order.request.input.flatMap(_.value.operatingProfile))
+        BoundedWorkIncludedAi.callerIssued(core, this, pending, payload, continuation.continuationId.value, exclusion, route)
+      case _ => ()
+    }
+    response <- requestViewC(pending, selected, core, Some(payload))
   } yield response
 
   /** Adapt only confirmed native outcomes to the existing Evidence vocabulary.
@@ -1726,7 +1734,33 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
       Some("Common Evidence or Journal projection failed; actual execution and commit remain retained"))) }
   }
 
-  def requestViewC(record: InstanceRecord, actual: WorkflowInteraction[S.Work, Nothing], core: ActionCall.Core): Consequence[V.StandaloneFixView] = actual.current match {
+  def retainedOpportunityPayloadC(storage: WorkflowComponentStorage, record: InstanceRecord,
+    actual: WorkflowInteraction[S.Work, Nothing], core: ActionCall.Core): Consequence[Option[Payload]] = {
+    val selected = for {
+      work <- NativeWorkflowOperationOutput.workInputC(actual).toOption
+      revision <- work.sourceRevision.toLongOption if revision > 0 && revision == record.revision.value - 1L
+      if work.session == record.identity.value
+    } yield (work, revision)
+    selected match {
+      case None => Consequence.success(None)
+      case Some((work, revision)) => (for {
+        _ <- GoalPhaseParticipantAdmission.admitC(work.state.participant, core.executionContext)
+        port <- storage.bindMechanicalC(advanceOperation, stateCodec)
+        saved <- port.loadRetainedC(reference(work.session, revision))(using core.executionContext)
+      } yield saved.filter { value =>
+        val retained = value.receipt.next
+        val payload = value.receipt.payload.value
+        val state = payload.state
+        retained.identity == record.identity && retained.definition == record.definition && retained.revision.value == revision &&
+          retained.history == record.history.take(retained.history.size) && state.input == work.state.input &&
+          state.stage == work.kind && state.generation == work.state.generation && state.candidate == work.state.candidate &&
+          state.participant == work.state.participant && scala.util.Try(java.nio.file.Path.of(payload.root)).isSuccess
+      }.map(_.receipt.payload.value)).recoverWith(_ => Consequence.success(None))
+    }
+  }
+
+  def requestViewC(record: InstanceRecord, actual: WorkflowInteraction[S.Work, Nothing], core: ActionCall.Core,
+    opportunityPayload: Option[Payload] = None): Consequence[V.StandaloneFixView] = actual.current match {
     case order: WorkflowContinuation.WorkOrder[S.Work] => for {
       work <- order.request.input.map(v => Consequence.success(v.value)).getOrElse(invalid("Actual work input missing"))
       _ <- GoalPhaseParticipantAdmission.admitC(work.state.participant, core.executionContext)
@@ -1734,7 +1768,13 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
       context <- NativeWorkflowIssuedWorkContext.fromIssuedC(actual,
         if (work.kind == "Review") NativeWorkflowIssuedWorkContext.Mode.Review else NativeWorkflowIssuedWorkContext.Mode.Implementation, inputCodec)
       review <- NativeReviewContext.standaloneC(core, actual)
-      raw <- recordC(work.copy(state = hydrated).asJson)
+      json = work.copy(state = hydrated).asJson
+      projected = if (GoalPhaseRepairExecutionLog.callerRoute(order.requirement, work.operatingProfile) ==
+          GoalPhaseRepairExecutionLog.CallerRoute.Codex) opportunityPayload.fold(json) { payload =>
+          val opportunity = BoundedWorkIncludedAi.callerOpportunity(this, record, payload, context.continuationId)
+          json.mapObject(_.add("aiOpportunity", opportunity.projection(context.continuationId)))
+        } else json
+      raw <- recordC(projected)
     } yield view(record, hydrated, "Request", order.presentation.reason.fold(hydrated.message)(reason =>
       hydrated.message + " " + reason)).copy(work = Some(raw), issuedWorkContext = Some(context),
       submitOperation = Some(completionOperation.operation), submitSessionId = Some(record.identity.value), resultType = Some(resultCodec.typeIdentity), reviewContext = review)

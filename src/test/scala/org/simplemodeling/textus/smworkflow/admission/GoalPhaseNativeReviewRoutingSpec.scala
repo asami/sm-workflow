@@ -25,8 +25,7 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Executable specification for the actual GoalPhase Advance review route.
   * @since   Nov. 29, 2026
   *  version Nov. 30, 2026
-  *  version Dec.  1, 2026
-  * @version Dec.  3, 2026
+  * @version Dec.  4, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.PackagedRuntimeTestDeclaration])
@@ -137,13 +136,19 @@ final class GoalPhaseNativeReviewRoutingSpec extends AnyWordSpec with Matchers w
             val program = _isRepair(req)
             thinking shouldBe (if (program) "bounded-source-correction" else "independent-technical-review")
             if (program) {
-              val path = root.resolve("repository/target/sm-workflow/logs").resolve(GoalPhaseRepairExecutionLog.FILENAME)
+              val checkout = root.resolve("repository").toAbsolutePath.normalize()
+              val path = checkout.resolve("target/sm-workflow/logs").resolve(GoalPhaseRepairExecutionLog.FILENAME)
               val events = Files.readString(path).linesIterator.map(line =>
-                parse(line).fold(error => fail(error.message), _.hcursor)).filter(event =>
-                event.get[String]("tool").contains("included-ai") && event.get[String]("attempt").contains(typedId)).toVector
-              events.map(_.get[String]("event").toOption) shouldBe Vector(Some("candidate"), Some("selected"), Some("dispatch"))
-              events.map(_.get[String]("continuation").toOption).distinct shouldBe Vector(wire.get[String]("workIdentity").toOption)
-              val evidence = events.map(_.get[String]("evidence").fold(error => fail(error.message), identity))
+                parse(line).fold(error => fail(error.message), _.hcursor)).toVector
+              events.map(_.get[String]("schemaVersion").toOption).distinct shouldBe
+                Vector(Some("sm-workflow.ai-opportunity-event.v1"))
+              events.map(_.get[String]("workflow").toOption).distinct shouldBe Vector(Some("goal-phase"))
+              events.map(_.get[String]("checkout").toOption).distinct shouldBe Vector(Some(checkout.toString))
+              val dispatch = events.filter(event =>
+                event.get[String]("tool").contains("included-ai") && event.get[String]("attempt").contains(typedId))
+              dispatch.map(_.get[String]("event").toOption) shouldBe Vector(Some("candidate"), Some("selected"), Some("dispatch"))
+              dispatch.map(_.get[String]("continuation").toOption).distinct shouldBe Vector(wire.get[String]("workIdentity").toOption)
+              val evidence = dispatch.map(_.get[String]("evidence").fold(error => fail(error.message), identity))
               evidence.distinct.size shouldBe 1
               liverepairintents += typedId -> evidence.head
             }
@@ -442,6 +447,13 @@ final class GoalPhaseNativeReviewRoutingSpec extends AnyWordSpec with Matchers w
               control.message should include ("input tokens=8")
             case "declined" =>
               first.work.map(_.kind) shouldBe Some("ReviewStep")
+              val profile = first.work.flatMap(_.operatingProfile).map(DevelopmentOperationalView.json)
+                .getOrElse(fail("GoalPhase review operating profile is absent"))
+              val opportunity = profile.hcursor.downField("aiOpportunity")
+              opportunity.get[String]("opportunityId").toOption shouldBe Some(continuation)
+              opportunity.get[String]("workflow").toOption shouldBe Some("goal-phase")
+              opportunity.get[String]("checkout").toOption shouldBe Some(checkout.toAbsolutePath.normalize().toString)
+              opportunity.get[String]("continuation").toOption shouldBe first.issuedWorkContext.map(_.continuationId)
               control.message should include ("known-exhausted")
               first.message should include ("known-exhausted")
               second.message should include ("known-exhausted")

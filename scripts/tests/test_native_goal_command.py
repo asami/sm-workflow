@@ -1056,6 +1056,287 @@ class NativeGoalCommandSpecification(unittest.TestCase):
         self.assertEqual(observed["routeSelection"]["disposition"], "selected")
         self.assertEqual(joined["knownLaunches"], [])
 
+    def _scoped_caller_routing_fixture(self, phase):
+        workflow = "goal-phase" if phase else "delegate-task"
+        checkout = str(self.root.resolve() / workflow)
+        session = "phase:31" if phase else "delegate:managed-worktree%3Aphase-25"
+        continuation, opportunity = session + ":work:1", session + ":opportunity:1"
+        kind = "ReviewStep" if phase else "Implement"
+        result_type = "GoalPhaseWorkResult" if phase else "DelegateTaskWorkResult"
+        scope = {"workflow": workflow, "checkout": checkout, "session": session, "workKind": kind,
+                 "continuation": continuation, "opportunityId": opportunity,
+                 "step": "P31-01" if phase else kind, "candidate": "1" * 40 if phase else ""}
+        owner = {"ai_opportunity": dict(scope, opportunity_id=opportunity, work_kind=kind)}
+        del owner["ai_opportunity"]["opportunityId"], owner["ai_opportunity"]["workKind"]
+        work = {"kind": kind, "operating_profile": owner} if phase else {"kind": kind, "aiOpportunity": scope}
+        request = {"kind": "Request", "work": work, "result_type": result_type,
+                   "issued_work_context": {"run_id": session, "continuation_id": continuation,
+                                            "result_type": result_type}}
+        prepared = {"schema": "sm-workflow.caller-dispatch.v1", "request": request, "status": "PREPARED",
+                    "repository": checkout, "launch": {"message": "private caller prompt"},
+                    "routeSelection": {"schema": "sm-workflow.caller-route-selection.v1", "session": session,
+                                       "continuation": continuation, "kind": kind, "route": "codex",
+                                       "disposition": "selected", "reason": "candidate-available"}}
+        candidate = dict(scope, schemaVersion="sm-workflow.ai-opportunity-event.v1", request=opportunity,
+                         attempt=continuation, tool="codex", event="candidate", reason="caller-route-available")
+        selected = dict(candidate, event="selected", reason="caller-route-issued", disposition="selected")
+        return prepared, candidate, selected
+
+    def _read_scoped_caller_routing(self, candidate, rows, states, caller_rows=None):
+        log = self.root / "scoped-ai-opportunity-events.jsonl"
+        original = "".join(json.dumps(row) + "\n" for row in rows).encode("utf-8")
+        log.write_bytes(original)
+        arguments = ["routing-evidence", "--session-id", candidate["session"], "--log", str(log)]
+        for index, state in enumerate(states):
+            arguments.extend(("--caller-state", str(self.write_json(f"scoped-caller-{index}.json", state))))
+        if caller_rows is not None:
+            caller_log = self.root / "codex-ai-opportunities.jsonl"
+            caller_bytes = "".join(json.dumps(row) + "\n" for row in caller_rows).encode("utf-8")
+            caller_log.write_bytes(caller_bytes)
+            arguments.extend(("--caller-log", str(caller_log)))
+        output, diagnostic = io.StringIO(), io.StringIO()
+        with patch.object(CALLER, "native_call") as native_call:
+            with redirect_stdout(output), redirect_stderr(diagnostic):
+                status = CALLER.main(arguments)
+        unchanged = log.read_bytes() == original
+        if caller_rows is not None:
+            unchanged = unchanged and caller_log.read_bytes() == caller_bytes
+        return status, output.getvalue(), diagnostic.getvalue(), unchanged, native_call
+
+    def test_routing_evidence_should_correlate_scoped_phase_and_delegate_caller_facts_without_writing(self):
+        for phase in (True, False):
+            with self.subTest(phase=phase):
+                # Given a Scala issuance pair and actual retained launch and return snapshots.
+                prepared, candidate, selected = self._scoped_caller_routing_fixture(phase)
+                started = dict(prepared, status="STARTED", executorIdentity="/root/worker",
+                               launchReturn={"task_name": "/root/worker", "raw": "private tool response"})
+                returned = dict(started, status="RETURNED",
+                                semanticResult={"outcome": "completed", "summary": "private worker return"})
+                unknown_workflow = dict(selected, workflow="private unknown workflow")
+
+                # When routing evidence projects the two sources from their explicit paths.
+                status, output, diagnostic, unchanged, native_call = self._read_scoped_caller_routing(
+                    candidate, [candidate, selected, unknown_workflow], [prepared, started, returned, returned])
+
+                # Then the paired issuance identifies one opportunity and only actual receipts prove execution.
+                self.assertEqual((status, diagnostic, unchanged), (0, "", True))
+                native_call.assert_not_called()
+                self.assertNotIn("private ", output)
+                report = json.loads(output)
+                opportunity, = report["opportunities"]
+                self.assertEqual(opportunity["opportunityId"], candidate["opportunityId"])
+                joined, = opportunity["callerWork"]
+                self.assertEqual(report["callerWork"], [joined])
+                observed = joined["observations"]
+                self.assertEqual([row["status"] for row in observed], ["PREPARED", "STARTED", "RETURNED"])
+                self.assertEqual([row.get("factType") for row in observed], [None, "known-start", "known-return"])
+                self.assertEqual([row["workflow"] for row in observed], [candidate["workflow"]] * 3)
+                self.assertEqual(joined["knownLaunches"], [
+                    {"executorIdentity": "/root/worker", "states": ["STARTED", "RETURNED"]}])
+                codex, = opportunity["routes"]
+                attempt, = codex["attempts"]
+                self.assertEqual([row["event"] for row in attempt["events"]], ["candidate", "selected"])
+                self.assertEqual([row.get("workflow") for row in attempt["events"]],
+                                 [candidate["workflow"], candidate["workflow"]])
+
+    def test_routing_evidence_should_exclude_crossed_scoped_caller_state_without_historical_fallback(self):
+        for field, crossed in (("checkout", "/other/checkout"), ("workflow", "delegate-task"),
+                               ("session", "other:session"), ("opportunity_id", "other:opportunity"),
+                               ("continuation", "other:continuation"), ("work_kind", "Implement"),
+                               ("step", None)):
+            with self.subTest(field=field):
+                # Given a malformed or crossed explicit Phase scope and an otherwise matching historic event.
+                prepared, candidate, selected = self._scoped_caller_routing_fixture(True)
+                prepared["request"]["work"]["operating_profile"]["ai_opportunity"][field] = crossed
+                historical = dict(candidate, opportunityId="historic-opportunity")
+                del historical["workflow"]
+
+                # When the reader checks both continuation-only and scoped native evidence.
+                status, output, diagnostic, unchanged, _ = self._read_scoped_caller_routing(
+                    candidate, [candidate, selected, historical], [prepared])
+
+                # Then neither opportunity receives the crossed caller state.
+                self.assertEqual((status, diagnostic, unchanged), (0, "", True))
+                report = json.loads(output)
+                self.assertEqual(report["callerWork"], [])
+                self.assertTrue(all("callerWork" not in opportunity for opportunity in report["opportunities"]))
+
+    def test_routing_evidence_should_require_one_issuer_and_the_actual_executor_receipt(self):
+        for scenario in ("other-route", "ambiguous-issuer", "crossed-executor", "missing-result"):
+            with self.subTest(scenario=scenario):
+                # Given same-scope inputs that lack a unique caller issuance or a verified return.
+                prepared, candidate, selected = self._scoped_caller_routing_fixture(False)
+                returned = dict(prepared, status="RETURNED", executorIdentity="/root/worker",
+                                launchReturn={"agent_id": "/root/worker"}, semanticResult={"outcome": "completed"})
+                rows = [candidate, selected]
+                if scenario == "other-route":
+                    rows = [dict(row, tool="included-ai") for row in rows]
+                elif scenario == "ambiguous-issuer":
+                    rows.append(dict(selected, attempt="another:attempt"))
+                elif scenario == "crossed-executor":
+                    returned["launchReturn"] = {"agent_id": "/root/other"}
+                else:
+                    del returned["semanticResult"]
+
+                # When the caller return is projected together with the native evidence.
+                status, output, diagnostic, unchanged, _ = self._read_scoped_caller_routing(
+                    candidate, rows, [returned])
+
+                # Then no joined or standalone caller fact claims the return.
+                self.assertEqual((status, diagnostic, unchanged), (0, "", True))
+                report = json.loads(output)
+                self.assertEqual(report["callerWork"], [])
+                opportunity, = report["opportunities"]
+                self.assertNotIn("callerWork", opportunity)
+
+    def test_routing_evidence_should_project_only_bounded_log_facts_from_the_issued_scope(self):
+        # Given a unique Scala Codex issuance and a separate log with matching and crossed facts.
+        _, candidate, selected = self._scoped_caller_routing_fixture(False)
+        launched = dict(candidate, schemaVersion="sm-workflow.codex-opportunity-event.v1",
+                        attempt=candidate["continuation"] + ":codex:1", timestamp="2026-12-04T00:00:00.100000Z",
+                        event="launched", reason="caller-launch-observed", raw="private launch body")
+        returned = dict(launched, event="result", reason="completed", disposition="completed")
+        crossed = [dict(launched, **{key: value}) for key, value in (
+            ("checkout", "/other/checkout"), ("workflow", "goal-phase"), ("workKind", "Repair"),
+            ("session", "other:session"), ("continuation", "other:work"), ("opportunityId", "other:opportunity"),
+            ("request", "other:request"), ("attempt", candidate["continuation"] + ":codex:17"),
+            ("reason", "private reason"), ("tool", "included-ai"), ("disposition", "private disposition"),
+            ("schemaVersion", "sm-workflow.ai-opportunity-event.v1"))]
+        repeated = dict(launched, timestamp="2026-12-04T00:00:01Z")
+
+        # When the report reads explicit log inputs without a retained caller snapshot.
+        status, output, diagnostic, unchanged, native_call = self._read_scoped_caller_routing(
+            candidate, [candidate, selected, returned], [], [launched, repeated, returned, *crossed])
+
+        # Then only the two matching Codex receipts are attached and both input logs retain their bytes.
+        self.assertEqual((status, diagnostic, unchanged), (0, "", True))
+        native_call.assert_not_called()
+        self.assertNotIn("private ", output)
+        report = json.loads(output)
+        self.assertEqual(report["callerWork"], [])
+        opportunity, = report["opportunities"]
+        self.assertEqual([row["event"] for row in opportunity["routes"][0]["attempts"][0]["events"]],
+                         ["candidate", "selected"])
+        facts = opportunity["callerEvents"]
+        self.assertEqual([(row["event"], row["factType"]) for row in facts],
+                         [("launched", "known-start"), ("result", "known-return")])
+        self.assertEqual([row["attempt"] for row in facts], [launched["attempt"]] * 2)
+        self.assertEqual([row["opportunityId"] for row in facts], [candidate["opportunityId"]] * 2)
+
+    def test_routing_evidence_should_prefer_retained_state_for_the_same_codex_attempt(self):
+        # Given a fallback attempt with a launch and return present in both skill evidence sources.
+        prepared, candidate, selected = self._scoped_caller_routing_fixture(True)
+        fallback = dict(candidate, schemaVersion="sm-workflow.codex-opportunity-event.v1",
+                        attempt=candidate["continuation"] + ":codex:1", timestamp="2026-12-04T00:00:00Z",
+                        event="not-dispatched", reason="model-effort-unavailable", disposition="not-dispatched")
+        launched = dict(fallback, attempt=candidate["continuation"] + ":codex:2",
+                        event="launched", reason="caller-launch-observed", disposition=None)
+        returned = dict(launched, event="result", reason="accept", disposition="accept")
+        different_outcome = dict(returned, reason="repair", disposition="repair")
+        saved = dict(prepared, status="RETURNED", attempts=[{"status": "UNAVAILABLE", "executionStarted": False}],
+                     executorIdentity="/root/worker", launchReturn={"task_name": "/root/worker"},
+                     semanticResult={"outcome": "accept", "summary": "private worker return"})
+
+        # When the report reads the retained result and the separate log together.
+        status, output, diagnostic, unchanged, _ = self._read_scoped_caller_routing(
+            candidate, [candidate, selected], [saved], [fallback, launched, returned, different_outcome])
+
+        # Then the matching outcome appears once, while the earlier non-dispatch and differing outcome remain visible.
+        self.assertEqual((status, diagnostic, unchanged), (0, "", True))
+        self.assertNotIn("private worker return", output)
+        opportunity, = json.loads(output)["opportunities"]
+        work, = opportunity["callerWork"]
+        self.assertEqual(work["knownLaunches"], [{"executorIdentity": "/root/worker", "states": ["RETURNED"]}])
+        self.assertEqual([row["factType"] for row in work["observations"]], ["known-return"])
+        self.assertEqual([row["outcome"] for row in work["observations"]], ["accept"])
+        self.assertEqual([(row["attempt"], row["event"], row["disposition"]) for row in opportunity["callerEvents"]],
+                         [(fallback["attempt"], "not-dispatched", "not-dispatched"),
+                          (different_outcome["attempt"], "result", "repair")])
+
+    def test_routing_evidence_should_keep_jsonl_result_when_retained_attempt_prefix_is_unconfirmed(self):
+        # Given a retained return with a non-confirmed prefix and a separately recorded result.
+        prepared, candidate, selected = self._scoped_caller_routing_fixture(False)
+        saved = dict(prepared, status="RETURNED", attempts=[{"status": "UNAVAILABLE", "executionStarted": True}],
+                     executorIdentity="/root/worker", launchReturn={"task_name": "/root/worker"},
+                     semanticResult={"outcome": "private outcome"})
+        result = dict(candidate, schemaVersion="sm-workflow.codex-opportunity-event.v1",
+                      attempt=candidate["continuation"] + ":codex:2", timestamp="2026-12-04T00:00:00Z",
+                      event="result", reason="returned", disposition="returned")
+
+        # When the report reads both sources.
+        status, output, diagnostic, unchanged, _ = self._read_scoped_caller_routing(
+            candidate, [candidate, selected], [saved], [result])
+
+        # Then the retained state projects a finite fallback outcome and cannot suppress the log result.
+        self.assertEqual((status, diagnostic, unchanged), (0, "", True))
+        self.assertNotIn("private outcome", output)
+        opportunity, = json.loads(output)["opportunities"]
+        work, = opportunity["callerWork"]
+        self.assertEqual([row["outcome"] for row in work["observations"]], ["returned"])
+        fact, = opportunity["callerEvents"]
+        self.assertEqual((fact["attempt"], fact["disposition"]), (result["attempt"], "returned"))
+
+    def test_routing_evidence_should_partition_shared_opportunity_id_by_checkout(self):
+        # Given matching session, opportunity and attempt IDs from two checkout-specific issuances.
+        prepared, candidate, selected = self._scoped_caller_routing_fixture(True)
+        second_checkout = str(self.root.resolve() / "second-checkout")
+        second_candidate = dict(candidate, checkout=second_checkout)
+        second_selected = dict(selected, checkout=second_checkout)
+        second_provider = dict(second_candidate, tool="included-ai", reason="provider-route-observed")
+        concrete = [dict(second_selected, tool="caller-" + placement,
+                         reason="caller-" + placement + "-issued", disposition=placement)
+                    for placement in ("inline", "delegated")]
+        started = dict(prepared, status="STARTED", attempts=[], executorIdentity="/root/worker",
+                       launchReturn={"task_name": "/root/worker"})
+        returned = dict(candidate, schemaVersion="sm-workflow.codex-opportunity-event.v1",
+                        attempt=candidate["continuation"] + ":codex:1", timestamp="2026-12-04T00:00:00Z",
+                        event="result", reason="accept", disposition="accept")
+
+        # When the reader correlates caller state and events attributed only to the first checkout.
+        status, output, diagnostic, unchanged, _ = self._read_scoped_caller_routing(
+            candidate, [candidate, selected, second_candidate, second_selected, second_provider, *concrete],
+            [started], [returned])
+
+        # Then each checkout has its own attempt and opportunity, and only the first has caller facts.
+        self.assertEqual((status, diagnostic, unchanged), (0, "", True))
+        report = json.loads(output)
+        first_attempt, second_attempt = report["nativeAttempts"]
+        self.assertEqual([attempt["checkout"] for attempt in (first_attempt, second_attempt)],
+                         [candidate["checkout"], second_checkout])
+        self.assertEqual([attempt["workflow"] for attempt in (first_attempt, second_attempt)], ["goal-phase"] * 2)
+        self.assertEqual([row["tool"] for row in first_attempt["events"]], ["codex", "codex"])
+        self.assertEqual([row["tool"] for row in second_attempt["events"]],
+                         ["codex", "codex", "included-ai", "caller-inline", "caller-delegated"])
+        self.assertEqual([row["disposition"] for row in second_attempt["events"][-2:]], ["inline", "delegated"])
+        first, second = report["opportunities"]
+        self.assertEqual([part["opportunityId"] for part in (first, second)], [candidate["opportunityId"]] * 2)
+        self.assertEqual([part["checkout"] for part in (first, second)], [candidate["checkout"], second_checkout])
+        self.assertEqual([part["workflow"] for part in (first, second)], ["goal-phase"] * 2)
+        self.assertEqual([route["tool"] for route in first["routes"]], ["codex"])
+        self.assertEqual([route["tool"] for route in second["routes"]],
+                         ["codex", "included-ai", "caller-inline", "caller-delegated"])
+        self.assertEqual(first["callerWork"][0]["knownLaunches"][0]["executorIdentity"], "/root/worker")
+        self.assertEqual(first["callerEvents"][0]["checkout"], candidate["checkout"])
+        self.assertNotIn("callerWork", second)
+        self.assertNotIn("callerEvents", second)
+
+    def test_routing_evidence_should_reject_caller_log_facts_with_ambiguous_native_issuance(self):
+        # Given a Codex log fact and two distinct native issuances for its scope.
+        _, candidate, selected = self._scoped_caller_routing_fixture(False)
+        launched = dict(candidate, schemaVersion="sm-workflow.codex-opportunity-event.v1",
+                        attempt=candidate["continuation"] + ":codex:1", timestamp="2026-12-04T00:00:00Z",
+                        event="launched", reason="caller-launch-observed")
+        duplicate_issuer = dict(selected, attempt="other:issuer")
+
+        # When the report reads both evidence sources.
+        status, output, diagnostic, unchanged, _ = self._read_scoped_caller_routing(
+            candidate, [candidate, selected, duplicate_issuer], [], [launched])
+
+        # Then no caller facts are attributed to the ambiguous opportunity.
+        self.assertEqual((status, diagnostic, unchanged), (0, "", True))
+        opportunity, = json.loads(output)["opportunities"]
+        self.assertNotIn("callerEvents", opportunity)
+
     def test_routing_evidence_refuses_symlink_inputs(self):
         # Given a redirected explicit log rather than the retained file itself.
         retained = self.root / "retained.jsonl"

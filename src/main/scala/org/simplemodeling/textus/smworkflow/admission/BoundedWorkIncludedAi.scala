@@ -4,6 +4,7 @@ import io.circe.{Decoder, Encoder, Json}
 import io.circe.generic.semiauto.{deriveDecoder, deriveEncoder}
 import io.circe.syntax.*
 import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.file.Path
 import org.goldenport.Consequence
 import org.goldenport.cncf.action.ActionCall
 import org.goldenport.cncf.spi.ai.runner.{AiRecordResponse, AiRunner}
@@ -16,16 +17,23 @@ import org.simplemodeling.textus.smworkflow.value as V
 import scala.util.control.NonFatal
 import BoundedWorkRuntime.{Host, Payload}
 import GoalPhaseApiReview.BoundedRecordTask
+import GoalPhaseRepairExecutionLog as OpportunityLog
 import StandaloneFixExecution as S
 import S.given
 
 /** The bounded Task owner retains the provider and file intents before either effect.
   * @since   Nov. 29, 2026
-  * @version Nov. 30, 2026
+  *  version Nov. 30, 2026
+  * @version Dec.  4, 2026
   */
 private[admission] object BoundedWorkIncludedAi {
   enum Status {
     case ProviderIntent, Returned, NoSend, Refused, Rejected, Failed, Uncertain, WriteIntent, Conflict, Accepted
+  }
+
+  enum CallerOnly(val reason: String) {
+    case UnsupportedWorkKind extends CallerOnly("unsupported-work-kind")
+    case NativeRetainedConstraint extends CallerOnly("native-retained-constraint")
   }
 
   enum Reason(val code: String) {
@@ -91,7 +99,7 @@ private[admission] object BoundedWorkIncludedAi {
   private final case class Prepared(prompt: String, files: Map[String, String], origin: String)
   private final case class Skip(reason: Reason, limitBytes: Option[Int] = None, observedBytes: Option[Long] = None)
   private final case class Execution(owner: BoundedWorkNativeRun, host: Host, storage: WorkflowComponentStorage,
-    core: ActionCall.Core, fallback: (InstanceRecord, Payload, Option[String]) => Consequence[V.StandaloneFixView])
+    core: ActionCall.Core, fallback: (InstanceRecord, Payload, Option[CallerOnly]) => Consequence[V.StandaloneFixView])
 
   private val _string = Record.dataAuto("type" -> "string")
   private val _strings = Record.dataAuto("type" -> "array", "items" -> _string)
@@ -119,22 +127,57 @@ private[admission] object BoundedWorkIncludedAi {
 
   def routeC(owner: BoundedWorkNativeRun, host: Host, storage: WorkflowComponentStorage, record: InstanceRecord,
     payload: Payload, core: ActionCall.Core,
-    fallback: (InstanceRecord, Payload, Option[String]) => Consequence[V.StandaloneFixView]): Consequence[V.StandaloneFixView] = {
+    fallback: (InstanceRecord, Payload, Option[CallerOnly]) => Consequence[V.StandaloneFixView]): Consequence[V.StandaloneFixView] = {
     val plan = Execution(owner, host, storage, core, fallback)
     val boundary = _boundary(record, payload)
-    payload.includedAi match {
+    val exclusion = _caller_only(record, payload)
+    if (exclusion.contains(CallerOnly.UnsupportedWorkKind)) fallback(record, payload, exclusion)
+    else payload.includedAi match {
       case Some(attempt) if attempt.status == Status.Returned =>
         if (_same_boundary(attempt.boundary, boundary)) _complete_c(plan, record, payload, attempt)
         else _fallback_c(plan, record, payload, attempt.copy(status = Status.Rejected,
           reason = Reason.CandidateChanged, reply = None))
       case Some(attempt) if _same_boundary(attempt.boundary, boundary) =>
         interruption(owner, record, payload).fold(fallback(record, payload, None))(Consequence.success)
-      case _ if _retained_repair(record, payload) =>
-        // This Repair consumes the exact admitted business checkpoint.
-        // Retain the no-send reason on its WorkOrder without advancing that checkpoint.
-        fallback(record, payload, Some(_message(Attempt(boundary, Status.NoSend, Reason.ScopeUnsupported))))
-      case _ => _start_c(plan, record, payload, boundary)
+      case _ => exclusion match {
+        case Some(value) => fallback(record, payload, Some(value))
+        case None => _start_c(plan, record, payload, boundary)
+      }
     }
+  }
+
+  private def _caller_only(record: InstanceRecord, payload: Payload): Option[CallerOnly] = payload.state.stage match {
+    case "Review" => None
+    case "Repair" => Option.when(_retained_repair(record, payload))(CallerOnly.NativeRetainedConstraint)
+    case _ => Some(CallerOnly.UnsupportedWorkKind)
+  }
+
+  def callerNotice(record: InstanceRecord, payload: Payload, exclusion: Option[CallerOnly]): Option[String] =
+    exclusion.collect { case CallerOnly.NativeRetainedConstraint =>
+      _message(Attempt(_boundary(record, payload), Status.NoSend, Reason.ScopeUnsupported))
+    }
+
+  private def _opportunity(owner: BoundedWorkNativeRun, boundary: Boundary, identity: String): OpportunityLog.Opportunity = {
+    val workflow = if (owner.delegation) OpportunityLog.Workflow.DelegateTask
+      else if (owner.task) OpportunityLog.Workflow.GoalTask else OpportunityLog.Workflow.StandaloneFix
+    OpportunityLog.Opportunity(Path.of(boundary.root), workflow, boundary.session, boundary.stage,
+      boundary.tree.getOrElse(""), identity, boundary.stage)
+  }
+
+  def callerOpportunity(owner: BoundedWorkNativeRun, record: InstanceRecord, payload: Payload,
+    continuation: String): OpportunityLog.Opportunity = {
+    val boundary = _boundary(record, payload)
+    val attempt = payload.includedAi.filter(value => _same_boundary(value.boundary, boundary) &&
+      Set(Status.NoSend, Status.Refused, Status.Rejected, Status.Failed)(value.status))
+    _opportunity(owner, boundary, attempt.fold(continuation)(_.identity))
+  }
+
+  def callerIssued(core: ActionCall.Core, owner: BoundedWorkNativeRun, record: InstanceRecord, payload: Payload,
+    continuation: String, exclusion: Option[CallerOnly], route: OpportunityLog.CallerRoute): Unit = {
+    val opportunity = callerOpportunity(owner, record, payload, continuation)
+    exclusion.foreach(value => OpportunityLog.providerPreflightRefused(core, opportunity, opportunity.opportunityId,
+      Some(continuation), value.reason, Some(continuation), None))
+    OpportunityLog.callerIssued(core, opportunity, continuation, route)
   }
 
   private def _retained_repair(record: InstanceRecord, payload: Payload): Boolean =
@@ -177,20 +220,20 @@ private[admission] object BoundedWorkIncludedAi {
         Consequence.success(Left(Skip(Reason.IncompleteContext))))
     }
     prepared.flatMap {
-      case Left(skip) => _fallback_c(plan, record, payload, initial.copy(status = Status.NoSend, reason = skip.reason,
+      case Left(skip) => _preflight_fallback_c(plan, record, payload, initial.copy(status = Status.NoSend, reason = skip.reason,
         limitBytes = skip.limitBytes, observedBytes = skip.observedBytes))
       case Right(packagevalue) => runner match {
         case Some(provider) => for {
           limit <- GoalPhaseApiReview.packageLimitC(plan.core)
           encoded = _encode_bounded(boundary, initial, packagevalue.prompt, limit)
           result <- encoded match {
-            case Left(reason) => _fallback_c(plan, record, payload, initial.copy(status = Status.NoSend,
+            case Left(reason) => _preflight_fallback_c(plan, record, payload, initial.copy(status = Status.NoSend,
               reason = if (reason.contains("exceeds limit")) Reason.Oversize else Reason.IncompleteContext))
             case Right(prompt) => _dispatch_c(plan, record, payload, initial.copy(origin = Some(packagevalue.origin)),
-              packagevalue.copy(prompt = prompt), provider, repair, usingPhase)
+              packagevalue.copy(prompt = prompt), provider, repair, usingPhase, limit)
           }
         } yield result
-        case None => _fallback_c(plan, record, payload, initial.copy(status = Status.NoSend, reason = unavailable))
+        case None => _preflight_fallback_c(plan, record, payload, initial.copy(status = Status.NoSend, reason = unavailable))
       }
     }
   }
@@ -485,7 +528,7 @@ private[admission] object BoundedWorkIncludedAi {
   private def _bytes(value: String): Long = value.getBytes(UTF_8).length.toLong
 
   private def _dispatch_c(plan: Execution, record: InstanceRecord, payload: Payload, initial: Attempt,
-    prepared: Prepared, runner: AiRunner, repair: Boolean, phaseRouting: Boolean): Consequence[V.StandaloneFixView] = for {
+    prepared: Prepared, runner: AiRunner, repair: Boolean, phaserouting: Boolean, limit: Int): Consequence[V.StandaloneFixView] = for {
     _ <- if (initial.dispatchDecision == _decision(payload, repair, capability = true, contextAvailable = true))
       Consequence.unit else Consequence.stateConflict("Included AI dispatch has no matching retained policy decision")
     _ <- plan.owner.freshC(payload, plan.core)
@@ -494,16 +537,28 @@ private[admission] object BoundedWorkIncludedAi {
       initial.identity + ":continuation", initial.inputReference, prepared.prompt,
       if (repair) _repair_schema else _review_schema, requestedModel = initial.dispatchDecision.map(_.model),
       includedOnly = true, executionClass = initial.dispatchDecision.flatMap(_.executionClass))
-    outcome = _invoke_phase(plan, payload, initial, prepared, runner, task, repair, phaseRouting)
-      .copy(resultRevision = intended.revision.next.value)
-    next <- outcome.status match {
-      case Status.Refused | Status.Rejected | Status.Failed => _fallback_c(plan, intended, payload, outcome)
-      case _ => for {
-        saved <- plan.owner.saveC(plan.host, plan.storage, intended, payload.copy(includedAi = Some(outcome)), plan.core)
-        result <- if (outcome.status == Status.Returned) _complete_c(plan, saved, payload, outcome)
-          else Consequence.success(plan.owner.view(saved, payload.state, "Wait", _message(outcome)))
-      } yield result
+    opportunity = _opportunity(plan.owner, initial.boundary, initial.identity)
+    outcome = OpportunityLog.withProviderDispatch(plan.core, opportunity, task.continuation, initial.identity,
+      _checkpoint_reference(intended), _bytes(task.prompt), Some(limit.toLong)) {
+      _invoke_phase(plan, payload, initial, prepared, runner, task, repair, phaserouting)
+        .copy(resultRevision = intended.revision.next.value)
     }
+    fallback = Set(Status.Refused, Status.Rejected, Status.Failed)(outcome.status)
+    selected = if (fallback) _fallback_payload(payload, outcome) else payload.copy(includedAi = Some(outcome))
+    saved <- plan.owner.saveC(plan.host, plan.storage, intended, selected, plan.core)
+    status = outcome.status match {
+      case Status.Returned => "returned"
+      case Status.Refused => "declined"
+      case Status.Rejected => "rejected"
+      case Status.Failed => "terminated-failure"
+      case _ => "uncertain"
+    }
+    reason = if (outcome.status == Status.Returned) "included-provider-result" else outcome.reason.code
+    _ = OpportunityLog.providerOutcome(plan.core, opportunity, task.continuation, initial.identity,
+      status, reason, outcome.resultReference.identity, outcome.evidence)
+    next <- if (fallback) plan.fallback(saved, selected, None)
+      else if (outcome.status == Status.Returned) _complete_c(plan, saved, payload, outcome)
+      else Consequence.success(plan.owner.view(saved, payload.state, "Wait", _message(outcome)))
   } yield next
 
   private def _invoke_phase(plan: Execution, payload: Payload, initial: Attempt, prepared: Prepared,
@@ -680,9 +735,27 @@ private[admission] object BoundedWorkIncludedAi {
 
   private def _fallback_c(plan: Execution, record: InstanceRecord, payload: Payload,
     attempt: Attempt): Consequence[V.StandaloneFixView] = {
-    val selected = payload.copy(state = payload.state.copy(message = _message(attempt)), includedAi = Some(attempt))
+    val selected = _fallback_payload(payload, attempt)
     plan.owner.saveC(plan.host, plan.storage, record, selected, plan.core).flatMap(saved => plan.fallback(saved, selected, None))
   }
+
+  private def _preflight_fallback_c(plan: Execution, record: InstanceRecord, payload: Payload,
+    attempt: Attempt): Consequence[V.StandaloneFixView] = {
+    val selected = _fallback_payload(payload, attempt)
+    plan.owner.saveC(plan.host, plan.storage, record, selected, plan.core).flatMap { saved =>
+      val opportunity = _opportunity(plan.owner, attempt.boundary, attempt.identity)
+      val sizes = OpportunityLog.Details(maximumBytes = attempt.limitBytes.map(_.toLong), minimumBytes = attempt.observedBytes)
+      OpportunityLog.providerPreflightRefused(plan.core, opportunity, attempt.identity, None,
+        attempt.reason.code, Some(_checkpoint_reference(saved)), attempt.evidence, sizes)
+      plan.fallback(saved, selected, None)
+    }
+  }
+
+  private def _checkpoint_reference(record: InstanceRecord): String =
+    record.identity.value + ":standalone-state:" + record.revision.value
+
+  private def _fallback_payload(payload: Payload, attempt: Attempt): Payload =
+    payload.copy(state = payload.state.copy(message = _message(attempt)), includedAi = Some(attempt))
 
   private def _message(attempt: Attempt): String = {
     val action = attempt.status match {

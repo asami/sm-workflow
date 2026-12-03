@@ -58,7 +58,7 @@ import RepositorySyncManagedGitObservation as G
   *  version Oct. 31, 2026
   *  version Oct. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec.  3, 2026
+  * @version Dec.  4, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeWorkContinuation {
@@ -5183,12 +5183,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         val candidate = pair.flatMap(_._1.payload.candidate).map(_.tree).getOrElse("")
         val validation = pair.flatMap(p => _failed_validation_log_request(session, p._2.payload))
         val request = validation.getOrElse(work)
-        val (reasoncode, details) = GoalPhaseRepairExecutionLog.providerReason(reason, None)
-        GoalPhaseRepairExecutionLog.disabledProviders(core, d, session, step, candidate,
-          request, work, "RepairStep", None)
-        GoalPhaseRepairExecutionLog.record(core, d, session, step, candidate,
-          request, work, "included-ai", "not-dispatched", reasoncode, validation, workKind = Some("RepairStep"),
-          disposition = Some("not-dispatched"), details = details)
+        val opportunity = GoalPhaseRepairExecutionLog.phaseOpportunity(d, session, step, candidate, request, "RepairStep")
+        GoalPhaseRepairExecutionLog.providerPreflightRefused(core, opportunity, work, None, reason, validation, None)
         val message = s"Phase Repair $step: API not-dispatched at preflight ($reason)."
         fallback(Some(message)).map(result => if (result.kind == "Wait") result.copy(message = message + " " + result.message) else result)
       }
@@ -5467,19 +5463,23 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       initial = NativeReviewAttempt.Attempt(binding, None)
       intended <- NativeReviewAttempt.saveC(source, d.configuration, core, cursor.from, initial)
       evidence = intended.identity.value + "@" + intended.revision.value
+      opportunity = GoalPhaseRepairExecutionLog.phaseOpportunity(d, binding.session, binding.step.getOrElse(binding.phase),
+        binding.candidate.tree, binding.continuation, binding.kind)
       outcome = input match {
         case Left(skipped) => skipped
         case Right((prompt, requireacceptance)) =>
-          GoalPhaseRepairExecutionLog.providerDispatch(core, d, binding.session, binding.step.getOrElse(binding.phase),
-            binding.candidate.tree, binding.continuation, binding.continuation, binding.attempt, binding.kind, evidence,
-            prompt.getBytes(java.nio.charset.StandardCharsets.UTF_8).length.toLong, packet.toOption.map(_._3.toLong))
-          _invoke_native_review(binding, prompt, requireacceptance, core, selection)
+          GoalPhaseRepairExecutionLog.withProviderDispatch(core, opportunity, binding.continuation, binding.attempt, evidence,
+            prompt.getBytes(java.nio.charset.StandardCharsets.UTF_8).length.toLong, packet.toOption.map(_._3.toLong)) {
+            _invoke_native_review(binding, prompt, requireacceptance, core, selection)
+          }
       }
       saved <- NativeReviewAttempt.saveC(source, d.configuration, core, intended, initial.copy(outcome = Some(outcome)))
-      _ = GoalPhaseRepairExecutionLog.providerOutcome(core, d, binding.session, binding.step.getOrElse(binding.phase),
-        binding.candidate.tree, binding.continuation, binding.continuation, binding.attempt, binding.kind, outcome.status,
-        outcome.reason, saved.identity.value + "@" + saved.revision.value,
-        outcome.receipt.map(_.facts))
+      resultref = saved.identity.value + "@" + saved.revision.value
+      _ = if (input.isLeft)
+        GoalPhaseRepairExecutionLog.providerPreflightRefused(core, opportunity, binding.attempt, Some(binding.continuation),
+          outcome.reason, Some(resultref), outcome.receipt.map(_.facts))
+      else GoalPhaseRepairExecutionLog.providerOutcome(core, opportunity, binding.continuation, binding.attempt,
+        outcome.status, outcome.reason, resultref, outcome.receipt.map(_.facts))
       result <- F.waitC(saved, "Native review route retained", outcome.reason).flatMap(_after_native_c(source, cursor, _, core))
     } yield result
 
@@ -5614,14 +5614,15 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           nonce <- GoalPhaseSuspendedReviewRoute.claimC(core, policy, scope)
           binding = scope.binding
           attempt = binding.attempt + ":released"
-          _ = GoalPhaseRepairExecutionLog.providerDispatch(core, d, binding.session, binding.step.getOrElse(binding.phase),
-            binding.candidate.tree, binding.continuation, binding.continuation, attempt, binding.kind,
+          opportunity = GoalPhaseRepairExecutionLog.phaseOpportunity(d, binding.session, binding.step.getOrElse(binding.phase),
+            binding.candidate.tree, binding.continuation, binding.kind)
+          outcome = GoalPhaseRepairExecutionLog.withProviderDispatch(core, opportunity, binding.continuation, attempt,
             plan.pending.identity.value + "@" + plan.pending.revision.value,
-            packet.getBytes(java.nio.charset.StandardCharsets.UTF_8).length.toLong, Some(limit.toLong))
-          outcome = _invoke_released_review(binding, request, packet, core)
+            packet.getBytes(java.nio.charset.StandardCharsets.UTF_8).length.toLong, Some(limit.toLong)) {
+            _invoke_released_review(binding, request, packet, core)
+          }
           _ <- GoalPhaseSuspendedReviewRoute.saveC(core, policy, scope, outcome, nonce)
-          _ = GoalPhaseRepairExecutionLog.providerOutcome(core, d, binding.session, binding.step.getOrElse(binding.phase),
-            binding.candidate.tree, binding.continuation, binding.continuation, attempt, binding.kind, outcome.status,
+          _ = GoalPhaseRepairExecutionLog.providerOutcome(core, opportunity, binding.continuation, attempt, outcome.status,
             outcome.reason, GoalPhaseSuspendedReviewRoute.resultReference(scope).identity, outcome.receipt.map { receipt =>
               receipt.provider.fold(receipt.facts)(provider =>
                 receipt.facts.mapObject(_.add("ai.execution.provider", io.circe.Json.fromString(provider))))
@@ -6232,12 +6233,19 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           " Strategic Take Over: " + reason + ".")
         val compilerNotice = if (plan.input.kind == "RepairStep") plan.compilerNoSendReason.fold("")(reason =>
           " Bounded compiler repair was not dispatched (" + reason + ").") else ""
-        result.copy(message = result.message + motivation + takeOver + compilerNotice,
+        val projected = result.issuedWorkContext.filter(_ => GoalPhaseRepairExecutionLog.isPhaseCodexCaller(plan.work)).fold(result) { context =>
+          GoalPhaseRepairExecutionLog.phaseCallerProjection(result, _caller_opportunity(plan, context.continuationId),
+            context.continuationId)
+        }
+        projected.copy(message = result.message + motivation + takeOver + compilerNotice,
           invocationMetrics = result.issuedWorkContext.map(context => Metrics.invocationWork(result.sessionId,
             "advance", context.continuationId, plan.input.kind, plan.input.stepIdentity,
             Some(plan.input.selectedPlan.repository), None)))
       }
     } yield output
+
+    private def _caller_opportunity(plan: Prepared, continuation: String): GoalPhaseRepairExecutionLog.Opportunity =
+      GoalPhaseRepairExecutionLog.phaseCallerOpportunity(d.target.root, plan.input, continuation, plan.nativeReview)
 
     private def _compiler_no_send_reason(cursor: Cursor): Option[String] = for {
       step <- cursor.controller.plan.steps.lift(cursor.controller.cursor).map(_.identity)
@@ -6393,6 +6401,15 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         _caller_local_decision_c(withfallback, core)
       else Consequence.success(withfallback)
       _ <- issued.suspendC(intent, observed.work)(using core.executionContext)
+      _ = observed.work.current match {
+        case order: WorkflowContinuation.WorkOrder[S.Request]
+            if _owned_native_review(observed).isEmpty && _owned_program_repair(observed).isEmpty &&
+              GoalPhaseRepairExecutionLog.isPhaseCodexCaller(observed.work) =>
+          val continuation = order.request.continuationId.value
+          GoalPhaseRepairExecutionLog.callerIssued(core, _caller_opportunity(observed, continuation), continuation,
+            GoalPhaseRepairExecutionLog.CallerRoute.Codex)
+        case _ => ()
+      }
     } yield observed
 
     /** Fresh caller-owned work goes through the same typed selection boundary.
@@ -6691,6 +6708,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       }
       var admittedTriage = Option.empty[S.Request]
       var admittedMetricsWork = Option.empty[(S.Request, String)]
+      var admittedopportunity = Option.empty[GoalPhaseRepairExecutionLog.Opportunity]
       val codec = new WorkflowCompletionServiceOperation.Codec[S.Result] {
         val resultTypeIdentity = S.resultCodec.typeIdentity
         def decodeC(request: ProtocolRequest) = for {
@@ -6731,6 +6749,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           _ <- IncrementalSbtDiagnosisRepair.admitInformationC(d, call, context, plan.input, submitted.result.value.diagnosticRepair)
         } yield {
           admittedMetricsWork = Some(plan.input -> source.participantIdentity)
+          admittedopportunity = Option.when(GoalPhaseRepairExecutionLog.isPhaseCodexCaller(plan.work))(
+            _caller_opportunity(plan, submitted.continuationId.value))
           submitted.copy(result = TypedValue(S.resultCodec.typeIdentity,
             submitted.result.value.copy(dependencyAdmission = admission)))
         }
@@ -6745,27 +6765,12 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             }
             _ = for {
               call <- core
-              (work, _) <- admittedMetricsWork
+              opportunity <- admittedopportunity
               route <- submitted.result.value.callerRouteObservation
               if route.owner == "dispatch" && route.route == "codex" && route.disposition == "selected"
               _ <- submitted.evidence.execution
-            } {
-              val session = record.identity.value
-              val continuation = submitted.continuationId.value
-              val request = work.checkFailure.map(failure =>
-                GoalPhaseCompilePackage.validationSource(session, failure.validation).identity).getOrElse(continuation)
-              val step = work.stepIdentity.getOrElse(work.selectedPlan.phase)
-              val candidate = work.candidate.map(_.tree).getOrElse("")
-              val evidence = Some(submitted.resultReference.identity)
-              val outcome = submitted.result.value.outcome
-              Vector("selected" -> "caller-route-admitted", "launch-unconfirmed" -> "caller-launch-receipt-not-retained-here",
-                "result" -> outcome)
-                .foreach { case (event, reason) =>
-                  val disposition = if (event == "result") Some(outcome) else Option.when(event == "selected")(route.disposition)
-                  GoalPhaseRepairExecutionLog.record(call, d, session, step, candidate, request, continuation,
-                    "codex", event, reason, evidence, Some(work.kind), Some(continuation), disposition = disposition)
-                }
-            }
+            } GoalPhaseRepairExecutionLog.callerResultAdmitted(call, opportunity, submitted.continuationId.value,
+              submitted.result.value.outcome, submitted.resultReference.identity)
             accepted = NativeWorkflowOperationOutput.accepted(submitted, record, journal)
             projected = accepted match {
               case value: org.simplemodeling.textus.smworkflow.value.GoalPhaseWorkSubmissionResult =>
@@ -7178,9 +7183,12 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         limit: Option[Int] = None, evidence: Option[String] = None, continuation: Option[String] = None):
         Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = {
         val (reasoncode, details) = GoalPhaseRepairExecutionLog.providerReason(reason, None)
-        GoalPhaseRepairExecutionLog.record(core, d, session, step, candidate, request, attempt, "included-ai",
-          disposition, reasoncode, evidence, Some("RepairStep"), continuation, disposition = Some(disposition),
-          details = details.copy(maximumBytes = details.maximumBytes.orElse(limit.filter(_ > 0).map(_.toLong))))
+        val sizes = details.copy(maximumBytes = details.maximumBytes.orElse(limit.filter(_ > 0).map(_.toLong)))
+        if (disposition == "not-dispatched" && continuation.isEmpty) {
+          val opportunity = GoalPhaseRepairExecutionLog.phaseOpportunity(d, session, step, candidate, request, "RepairStep")
+          GoalPhaseRepairExecutionLog.providerPreflightRefused(core, opportunity, attempt, continuation, reason, evidence, None, sizes)
+        } else GoalPhaseRepairExecutionLog.record(core, d, session, step, candidate, request, attempt, "included-ai",
+          disposition, reasoncode, evidence, Some("RepairStep"), continuation, disposition = Some(disposition), details = sizes)
         val message = _fallback_message(step, disposition, reason, limit)
         fallback(Some(message)).map { result =>
           if (result.kind == "Wait") result.copy(message = message + " " + result.message) else result

@@ -2,19 +2,89 @@ package org.simplemodeling.textus.smworkflow.admission
 
 import io.circe.{ACursor, Json}
 import io.circe.syntax.*
+import java.nio.file.Path
 import org.goldenport.cncf.action.ActionCall
 import org.goldenport.cncf.config.RuntimeConfig
 import org.goldenport.cncf.log.LogBackend
+import org.goldenport.cncf.workflow.WorkflowProtocolV1.{ExecutionPlacement, ExecutionRequirement, WorkflowContinuation, WorkflowInteraction}
+import org.goldenport.record.Record
+import org.simplemodeling.textus.smworkflow.value as V
 import scala.util.control.NonFatal
 
 /** Live correlation for bounded work and its available AI routes. Evidence references point to
   * the workflow's retained records.
   * @since   Nov. 28, 2026
-  * @version Dec.  3, 2026
+  * @version Dec.  4, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseRepairExecutionLog {
   val FILENAME = "ai-opportunities.jsonl"
+
+  enum Workflow(val wire: String) {
+    case GoalPhase extends Workflow("goal-phase")
+    case DelegateTask extends Workflow("delegate-task")
+    case StandaloneFix extends Workflow("standalone-fix")
+    case GoalTask extends Workflow("goal-task")
+  }
+
+  enum CallerRoute(val tool: String, val reason: String, val disposition: String) {
+    case Codex extends CallerRoute("codex", "caller-route-issued", "selected")
+    case Inline extends CallerRoute("caller-inline", "caller-inline-issued", "inline")
+    case Delegated extends CallerRoute("caller-delegated", "caller-delegated-issued", "delegated")
+    case Unspecified extends CallerRoute("caller", "caller-issued", "unspecified")
+  }
+
+  def callerRoute(requirement: ExecutionRequirement, profile: Option[GoalPhaseOperatingProfiles.Capture]): CallerRoute =
+    requirement.disposition.map(_.placement) match {
+      case Some(ExecutionPlacement.Delegated) if profile.exists(value =>
+          value.dispatch.exists(_.placement == "DELEGATED") && value.dispatchDecision.exists(_.transport == "codex")) =>
+        CallerRoute.Codex
+      case Some(ExecutionPlacement.Delegated) => CallerRoute.Delegated
+      case Some(ExecutionPlacement.Inline) => CallerRoute.Inline
+      case _ => CallerRoute.Unspecified
+    }
+
+  def isPhaseCodexCaller(work: WorkflowInteraction[GoalPhaseNativeWork.Request, Nothing]): Boolean = work.current match {
+    case order: WorkflowContinuation.WorkOrder[GoalPhaseNativeWork.Request] =>
+      callerRoute(order.requirement, order.request.input.flatMap(_.value.operatingProfile)) == CallerRoute.Codex
+    case _ => false
+  }
+
+  final case class Opportunity(checkout: Path, workflow: Workflow, session: String, step: String,
+    candidate: String, opportunityId: String, workKind: String) {
+    def projection(continuation: String): Json = Json.obj(
+      "checkout" -> checkout.toAbsolutePath.normalize().toString.asJson,
+      "workflow" -> workflow.wire.asJson,
+      "session" -> session.asJson,
+      "step" -> step.asJson,
+      "candidate" -> candidate.asJson,
+      "opportunityId" -> opportunityId.asJson,
+      "workKind" -> workKind.asJson,
+      "continuation" -> continuation.asJson)
+  }
+
+  def phaseOpportunity(declaration: GoalPhaseNativeRun.Declaration, session: String, step: String,
+    candidate: String, request: String, workKind: String): Opportunity =
+    Opportunity(declaration.target.root, Workflow.GoalPhase, session, step, candidate, request, workKind)
+
+  def phaseCallerOpportunity(checkout: Path, work: GoalPhaseNativeWork.Request, continuation: String,
+    review: Option[GoalPhaseNativeReviewAttempt.Retained]): Opportunity = {
+    val session = work.instanceIdentity
+    val validation = work.checkFailure.map(failure => GoalPhaseCompilePackage.validationSource(session, failure.validation).identity)
+    val reviewed = review.filter { value =>
+      val binding = value.value.binding
+      GoalPhaseNativeReviewAttempt.route(value.value) == GoalPhaseNativeReviewAttempt.Route.Codex &&
+        binding.matches(work.copy(sourceRevision = (binding.revision - 1L).toString))
+    }.map(_.value.binding.continuation)
+    Opportunity(checkout, Workflow.GoalPhase, session, work.stepIdentity.getOrElse(work.selectedPlan.phase),
+      work.candidate.map(_.tree).getOrElse(""), validation.orElse(reviewed).getOrElse(continuation), work.kind)
+  }
+
+  def phaseCallerProjection(result: V.GoalPhaseAdvanceResult, opportunity: Opportunity,
+    continuation: String): V.GoalPhaseAdvanceResult = result.copy(work = result.work.map { work =>
+    work.copy(operatingProfile = work.operatingProfile.map(profile => profile ++ Record.data(
+      "aiOpportunity" -> GoalPhaseNativeMetadata.record(opportunity.projection(continuation)))))
+  })
 
   private val _exit_termination = "Exited\\((-?[0-9]{1,10})\\)".r
 
@@ -39,19 +109,26 @@ private[smworkflow] object GoalPhaseRepairExecutionLog {
     session: String, step: String, candidate: String, request: String, attempt: String,
     tool: String, event: String, reason: String, evidence: Option[String] = None,
     workKind: Option[String] = None, continuation: Option[String] = None,
+    alternative: Option[String] = None, disposition: Option[String] = None, details: Details = Details()): Unit =
+    _record(core, phaseOpportunity(declaration, session, step, candidate, request, workKind.getOrElse("")),
+      attempt, tool, event, reason, evidence, continuation, alternative, disposition, details)
+
+  private def _record(core: ActionCall.Core, opportunity: Opportunity, attempt: String, tool: String,
+    event: String, reason: String, evidence: Option[String], continuation: Option[String],
     alternative: Option[String] = None, disposition: Option[String] = None, details: Details = Details()): Unit = try {
-    val checkout = declaration.target.root.toAbsolutePath.normalize()
+    val checkout = opportunity.checkout.toAbsolutePath.normalize()
     val line = Json.obj(
       "schemaVersion" -> "sm-workflow.ai-opportunity-event.v1".asJson,
       "timestamp" -> core.executionContext.clock.instant().toString.asJson,
       "checkout" -> checkout.toString.asJson,
-      "session" -> session.asJson,
-      "step" -> step.asJson,
-      "candidate" -> candidate.asJson,
-      "request" -> request.asJson,
-      "opportunityId" -> request.asJson,
+      "workflow" -> opportunity.workflow.wire.asJson,
+      "session" -> opportunity.session.asJson,
+      "step" -> opportunity.step.asJson,
+      "candidate" -> opportunity.candidate.asJson,
+      "request" -> opportunity.opportunityId.asJson,
+      "opportunityId" -> opportunity.opportunityId.asJson,
       "attempt" -> attempt.asJson,
-      "workKind" -> workKind.asJson,
+      "workKind" -> Option(opportunity.workKind).filter(_.nonEmpty).asJson,
       "continuation" -> continuation.asJson,
       "tool" -> tool.asJson,
       "event" -> event.asJson,
@@ -74,29 +151,74 @@ private[smworkflow] object GoalPhaseRepairExecutionLog {
   def disabledProviders(core: ActionCall.Core, declaration: GoalPhaseNativeRun.Declaration,
     session: String, step: String, candidate: String, request: String, attempt: String, workKind: String,
     continuation: Option[String]): Unit =
+    _disabled_providers(core, phaseOpportunity(declaration, session, step, candidate, request, workKind), attempt, continuation)
+
+  private def _disabled_providers(core: ActionCall.Core, opportunity: Opportunity, attempt: String,
+    continuation: Option[String]): Unit =
     for {
       subsystem <- core.component.flatMap(_.subsystem).toVector
       (provider, key) <- Vector("local-ollama" -> "textus.ai.bounded-task.local-ollama",
         "openai" -> "textus.ai.bounded-task.openai")
       if RuntimeConfig.getString(subsystem.configuration, key).contains("false")
-    } record(core, declaration, session, step, candidate, request, attempt, provider, "skip",
-      "provider-explicitly-disabled", Some("effective-configuration:" + key), Some(workKind), continuation)
+    } _record(core, opportunity, attempt, provider, "skip", "provider-explicitly-disabled",
+      Some("effective-configuration:" + key), continuation)
 
   def providerDispatch(core: ActionCall.Core, declaration: GoalPhaseNativeRun.Declaration,
     session: String, step: String, candidate: String, request: String, continuation: String, attempt: String,
-    workKind: String, evidence: String, bytes: Long, maximumBytes: Option[Long]): Unit = {
+    workKind: String, evidence: String, bytes: Long, maximumBytes: Option[Long]): Unit =
+    providerDispatch(core, phaseOpportunity(declaration, session, step, candidate, request, workKind), continuation,
+      attempt, evidence, bytes, maximumBytes)
+
+  def providerDispatch(core: ActionCall.Core, opportunity: Opportunity, continuation: String, attempt: String,
+    evidence: String, bytes: Long, maximumBytes: Option[Long]): Unit = {
     val details = Details(encodedBytes = Some(bytes), maximumBytes = maximumBytes)
     Vector("candidate" -> "included-ai-preflight-admitted", "selected" -> "included-ai-preflight-admitted",
       "dispatch" -> "generic-invocation-requested").foreach { case (event, reason) =>
-      record(core, declaration, session, step, candidate, request, attempt, "included-ai", event, reason,
-        Some(evidence), Some(workKind), Some(continuation), details = details)
+      _record(core, opportunity, attempt, "included-ai", event, reason, Some(evidence), Some(continuation), details = details)
     }
   }
+
+  def withProviderDispatch[A](core: ActionCall.Core, opportunity: Opportunity, continuation: String, attempt: String,
+    evidence: String, bytes: Long, maximumBytes: Option[Long])(invoke: => A): A = {
+    providerDispatch(core, opportunity, continuation, attempt, evidence, bytes, maximumBytes)
+    invoke
+  }
+
+  def providerPreflightRefused(core: ActionCall.Core, opportunity: Opportunity, attempt: String,
+    continuation: Option[String], reason: String, evidence: Option[String], facts: Option[Json],
+    sizes: Details = Details()): Unit = {
+    val (reasoncode, projected) = providerReason(reason, facts)
+    val details = projected.copy(encodedBytes = projected.encodedBytes.orElse(sizes.encodedBytes),
+      maximumBytes = projected.maximumBytes.orElse(sizes.maximumBytes), minimumBytes = projected.minimumBytes.orElse(sizes.minimumBytes))
+    _disabled_providers(core, opportunity, attempt, continuation)
+    Vector("candidate", "not-dispatched", "skip").foreach { event =>
+      _record(core, opportunity, attempt, "included-ai", event, reasoncode, evidence, continuation,
+        disposition = Option.when(event != "candidate")("not-dispatched"), details = details)
+    }
+  }
+
+  def callerIssued(core: ActionCall.Core, opportunity: Opportunity, continuation: String, route: CallerRoute): Unit = {
+    val evidence = Some(continuation)
+    if (route == CallerRoute.Codex)
+      _record(core, opportunity, continuation, route.tool, "candidate", "caller-route-available", evidence, evidence)
+    _record(core, opportunity, continuation, route.tool, "selected", route.reason, evidence, evidence,
+      disposition = Some(route.disposition))
+  }
+
+  def callerResultAdmitted(core: ActionCall.Core, opportunity: Opportunity, continuation: String,
+    outcome: String, evidence: String): Unit =
+    _record(core, opportunity, continuation, "codex", "result-admitted", outcome, Some(evidence), Some(continuation),
+      disposition = Some(outcome))
 
   /** Project finite, attributable provider facts from the existing retained
     * provider receipt. A route disposition is not a process-start receipt. */
   def providerOutcome(core: ActionCall.Core, declaration: GoalPhaseNativeRun.Declaration,
     session: String, step: String, candidate: String, request: String, continuation: String, attempt: String, workKind: String,
+    status: String, reason: String, evidence: String, facts: Option[Json]): Unit =
+    providerOutcome(core, phaseOpportunity(declaration, session, step, candidate, request, workKind), continuation,
+      attempt, status, reason, evidence, facts)
+
+  def providerOutcome(core: ActionCall.Core, opportunity: Opportunity, continuation: String, attempt: String,
     status: String, reason: String, evidence: String, facts: Option[Json]): Unit = {
     val event = status match {
       case "not-dispatched" => "not-dispatched"
@@ -104,25 +226,28 @@ private[smworkflow] object GoalPhaseRepairExecutionLog {
       case _ => "result"
     }
     val (reasoncode, details) = providerReason(reason, facts)
-    disabledProviders(core, declaration, session, step, candidate, request, attempt, workKind, Some(continuation))
-    record(core, declaration, session, step, candidate, request, attempt,
-      "included-ai", event, reasoncode, Some(evidence), Some(workKind), Some(continuation),
+    _disabled_providers(core, opportunity, attempt, Some(continuation))
+    _record(core, opportunity, attempt, "included-ai", event, reasoncode, Some(evidence), Some(continuation),
       disposition = Some(status), details = details)
-    recordProviderRoutes(core, declaration, session, step, candidate, request, continuation, attempt, workKind,
-      status, reason, evidence, facts)
+    _record_provider_routes(core, opportunity, continuation, attempt, status, reason, evidence, facts)
   }
 
   def recordProviderRoutes(core: ActionCall.Core, declaration: GoalPhaseNativeRun.Declaration,
     session: String, step: String, candidate: String, request: String, continuation: String, attempt: String,
     workKind: String, status: String, reason: String, evidence: String, facts: Option[Json]): Unit =
+    _record_provider_routes(core, phaseOpportunity(declaration, session, step, candidate, request, workKind),
+      continuation, attempt, status, reason, evidence, facts)
+
+  private def _record_provider_routes(core: ActionCall.Core, opportunity: Opportunity, continuation: String,
+    attempt: String, status: String, reason: String, evidence: String, facts: Option[Json]): Unit =
     for {
       receipt <- facts
       projected <- receipt.hcursor.downField("ai.task.route_attempts").focus match {
         case Some(envelope) => envelope.asString.toVector.flatMap(providerEvents)
         case None => legacyProviderEvents(receipt, attempt, status, reason)
       }
-    } record(core, declaration, session, step, candidate, request, projected.attempt, projected.route,
-      projected.event, projected.reason, Some(evidence), Some(workKind), Some(continuation),
+    } _record(core, opportunity, projected.attempt, projected.route,
+      projected.event, projected.reason, Some(evidence), Some(continuation),
       disposition = Some(projected.disposition), details = projected.details)
 
   final case class ProviderEvent(attempt: String, route: String, event: String,
@@ -251,9 +376,10 @@ private[smworkflow] object GoalPhaseRepairExecutionLog {
     "pre-dispatch-refusal", "terminal-provider-failure", "proposal-not-admitted", "proposal-no-longer-on-its-bound-frontier",
     "unsupported-repair-shape", "compiler-diagnostic-unavailable", "compiler-material-unavailable",
     "bounded-task-unavailable", "bounded-runner-unavailable", "ai.input-budget", "ai.cost-budget",
+    "unsupported-work-kind", "native-retained-constraint",
     "scope-unavailable: ownership", "scope-unavailable: candidate-identity", "scope-unavailable: selected-worktree",
     "scope-unavailable: selected-file-authority", "scope-unavailable: selected-file-content", "scope-unavailable: current-worktree")
-    ++ WorkflowAiDispatch.RunnerRefusal.values.map(_.wire)
+    ++ WorkflowAiDispatch.RunnerRefusal.values.map(_.wire) ++ BoundedWorkIncludedAi.Reason.values.map(_.code)
 
   def providerReason(reason: String, facts: Option[Json]): (String, Details) = {
     val reviewsize = for {

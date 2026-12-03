@@ -5,13 +5,14 @@ import io.circe.{Decoder, Encoder, Json}
 import io.circe.generic.semiauto.{deriveDecoder, deriveEncoder}
 import io.circe.syntax.*
 import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.file.Path
 import java.util.Base64
 import scala.util.Try
 import org.goldenport.Consequence
 import org.goldenport.cncf.action.{ActionCall, CommandAction, CommandExecutionMode, ProcedureActionCall}
 import org.goldenport.cncf.component.{ComponentCreate, ComponentOrigin}
 import org.goldenport.cncf.workflow.*
-import org.goldenport.cncf.workflow.WorkflowInstancePersistence.{InstanceIdentity, InstanceRecord}
+import org.goldenport.cncf.workflow.WorkflowInstancePersistence.{InstanceIdentity, InstanceRecord, InstanceRevision}
 import org.goldenport.cncf.workflow.WorkflowProtocolV1.*
 import org.goldenport.protocol.Request
 import org.goldenport.protocol.operation.{OperationRequest, OperationResponse}
@@ -24,7 +25,8 @@ import org.simplemodeling.textus.smworkflow.{SmWorkflowComponent, value as V}
   * Historical reads deliberately do not require the current suspension to match;
   * Submit continues to enforce that separate live-frontier boundary.
   * @since   Nov.  8, 2026
-  * @version Nov. 30, 2026
+  *  version Nov. 30, 2026
+  * @version Dec.  4, 2026
   */
 private[smworkflow] object WorkflowRetainedWork {
   val schema = "sm-workflow.retained-work-reference.v1"
@@ -215,9 +217,11 @@ private[smworkflow] object WorkflowRetainedWork {
       case "GoalPhaseWorkflow" if r.completionOperation == GoalPhaseOrderedHumanDecision.completionOperation.operation =>
         decision(GoalPhaseOrderedHumanDecision.completionOperation, GoalPhaseOrderedHumanDecision.inputCodec)(NativeWorkflowOperationOutput.goalHumanC(_, core))
       case "GoalPhaseWorkflow" if r.completionOperation == GoalPhaseNativeRun.completionOperation.operation =>
-        load(GoalPhaseNativeRun.completionOperation, GoalPhaseNativeWork.inputCodec)(work =>
-          GoalPhaseNativeReviewAttempt.publiclyReadableC(storage, current, work, core)
-            .flatMap(_ => NativeWorkflowOperationOutput.goalWorkRequestC(work, core)))
+        load(GoalPhaseNativeRun.completionOperation, GoalPhaseNativeWork.inputCodec) { work => for {
+          _ <- GoalPhaseNativeReviewAttempt.publiclyReadableC(storage, current, work, core)
+          response <- NativeWorkflowOperationOutput.goalWorkRequestC(work, core)
+          projected <- _phase_opportunity_c(storage, current, work, response, core)
+        } yield projected }
       case "GoalPhaseWorkflow" if r.completionOperation == GoalPhaseNativeFindingRecording.completionOperation.operation =>
         load(GoalPhaseNativeFindingRecording.completionOperation, GoalPhaseFindingRecording.inputCodec)(work =>
           NativeWorkflowOperationOutput.goalRecordingRequestC(work, GoalPhaseNativeFindingRecording.State()))
@@ -245,10 +249,34 @@ private[smworkflow] object WorkflowRetainedWork {
           input <- NativeWorkflowOperationOutput.workInputC(actual)
           _ <- GoalPhaseParticipantAdmission.admitC(input.state.participant, core.executionContext)
           prefix <- RepositorySyncPurposeContentContinuation.prefixC(current, r.revision)
-          response <- engine.requestViewC(prefix, actual, core)
+          payload <- engine.retainedOpportunityPayloadC(storage, prefix, actual, core)
+          response <- engine.requestViewC(prefix, actual, core, payload)
         } yield response }
       case _ => invalid("unsupported retained work kind; legacy full-body records remain readable by their original route")
     }
+  }
+
+  private def _phase_opportunity_c(storage: WorkflowComponentStorage, current: InstanceRecord,
+    work: WorkflowInteraction[GoalPhaseNativeWork.Request, Nothing], result: V.GoalPhaseAdvanceResult,
+    core: ActionCall.Core): Consequence[V.GoalPhaseAdvanceResult] = {
+    val context = result.issuedWorkContext.filter(_ => GoalPhaseRepairExecutionLog.isPhaseCodexCaller(work))
+    context.fold(Consequence.success(result)) { issued => (for {
+      input <- NativeWorkflowOperationOutput.workInputC(work)
+      starts <- storage.bindMechanicalC(GoalPhaseNativeRun.startOperation, GoalPhaseNativeRun.codec)
+      saved <- starts.loadRetainedC(GoalPhaseNativeRun.reference(input.instanceIdentity))(using core.executionContext)
+      checkout = saved.filter(_.receipt.next.identity == current.identity)
+        .flatMap(value => Try(Path.of(value.receipt.payload.value.root)).toOption)
+      review <- if (checkout.nonEmpty && current.history.exists(entry =>
+        entry.causation.value == GoalPhaseNativeReviewAttempt.resultCause && entry.revision.value.toString == input.sourceRevision)) for {
+        revision <- GoalPhaseNativeReviewAttempt.sourceRevision(input).map(Consequence.success)
+          .getOrElse(invalid("review opportunity source is unavailable"))
+        original <- GoalPhaseNativeHistory.prefixC(current, InstanceRevision(revision))
+        retained <- GoalPhaseNativeReviewAttempt.retainedC(storage, current, original, core)
+      } yield Some(retained) else Consequence.success(None)
+    } yield checkout.fold(result) { root =>
+      val opportunity = GoalPhaseRepairExecutionLog.phaseCallerOpportunity(root, input, issued.continuationId, review)
+      GoalPhaseRepairExecutionLog.phaseCallerProjection(result, opportunity, issued.continuationId)
+    }).recoverWith(_ => Consequence.success(result)) }
   }
 
   def bind: spec.ServiceDefinition = {

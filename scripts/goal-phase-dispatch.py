@@ -3,20 +3,24 @@
 # requires-python = ">=3.12"
 # dependencies = []
 # ///
-"""Portable caller adapter. No provider discovery, workflow commands or writes.
+"""Portable caller adapter without provider discovery or workflow commands.
 
 prepare selects one exact agent launch or configured bounded review operation.
 The caller retains the selected state and records the actual execution start
 and result. dispatch also supports an injected agent launch callback. Neither
 preparation nor dispatch probes a model. Retain state unchanged across resume.
+CLI transitions can append bounded facts to the separate Codex opportunity log.
 """
 import argparse
+from contextlib import ExitStack
 import copy
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 
@@ -1251,7 +1255,8 @@ def execution_evidence(state, references):
 def restore(state, request):
     original = request
     request = selected_request(request)
-    if state.get('schema') != SCHEMA or state.get('request') != request:
+    if (state.get('schema') != SCHEMA
+            or (state.get('request') != request and not _matches_historic_opportunity_request(state, request))):
         raise ValueError('Retained resolution belongs to a different issued Request')
     if state.get('suppliedReview'):
         supplied = state['suppliedReview']
@@ -1308,13 +1313,182 @@ def dispatch(request, mapping, capabilities, launch, root=None, repository=None,
     return state
 
 
+CODEX_OPPORTUNITY_SCHEMA = 'sm-workflow.codex-opportunity-event.v1'
+CODEX_OPPORTUNITY_TRANSITIONS = {'launched', 'complete', 'uncertain', 'rejected'}
+CODEX_OPPORTUNITY_WORKFLOWS = {
+    'GoalPhaseWorkResult': 'goal-phase',
+    'DelegateTaskWorkResult': 'delegate-task',
+    'StandaloneFixWorkResult': 'standalone-fix',
+    'GoalTaskWorkResult': 'goal-task',
+}
+CODEX_OPPORTUNITY_IDENTITY = re.compile(r'[A-Za-z0-9:_.+@#/%-]{1,512}')
+CODEX_OPPORTUNITY_SECRET = re.compile(r'(?:^|[:.@#/%+])sk-[A-Za-z0-9_-]{16,}', re.IGNORECASE)
+CODEX_OPPORTUNITY_OUTCOMES = ('accept', 'completed', 'repair', 'decision-needed')
+
+
+def _codex_opportunity_identity(value):
+    return (isinstance(value, str) and CODEX_OPPORTUNITY_IDENTITY.fullmatch(value)
+            and not CODEX_OPPORTUNITY_SECRET.search(value))
+
+
+def _codex_opportunity_field(work):
+    keys = ('aiOpportunity', 'ai_opportunity')
+    locations = [(None, key) for key in keys if key in work]
+    for name in ('operatingProfile', 'operating_profile'):
+        profile = work.get(name)
+        if isinstance(profile, dict):
+            locations.extend((name, key) for key in keys if key in profile)
+    return locations[0] if len(locations) == 1 else None
+
+
+def _codex_opportunity_scope(state):
+    if state.get('schema') != SCHEMA:
+        return None
+    request = state.get('request')
+    if not isinstance(request, dict) or request.get('kind') != 'Request':
+        return None
+    work = request.get('work')
+    if not isinstance(work, dict):
+        return None
+    location = _codex_opportunity_field(work)
+    if location is None:
+        return None
+    profile, key = location
+    scope = (work if profile is None else work[profile])[key]
+    if not isinstance(scope, dict) or len(scope) != 8:
+        return None
+    result_type = alias(request, 'resultType', 'result_type')
+    workflow = CODEX_OPPORTUNITY_WORKFLOWS.get(result_type) if isinstance(result_type, str) else None
+    issued = alias(request, 'issuedWorkContext', 'issued_work_context')
+    if (workflow is None or scope.get('workflow') != workflow or (profile is not None) != (workflow == 'goal-phase')
+            or not isinstance(issued, dict)):
+        return None
+    issued_type = alias(issued, 'resultType', 'result_type')
+    if ('resultType' in issued or 'result_type' in issued) and issued_type != result_type:
+        return None
+    session, continuation = scope.get('session'), scope.get('continuation')
+    work_kind = alias(scope, 'workKind', 'work_kind')
+    opportunity = alias(scope, 'opportunityId', 'opportunity_id')
+    step, candidate = scope.get('step'), scope.get('candidate')
+    if (session != alias(issued, 'runId', 'run_id')
+            or continuation != alias(issued, 'continuationId', 'continuation_id')
+            or work_kind != work.get('kind')
+            or not all(_codex_opportunity_identity(item) for item in (session, continuation, work_kind, opportunity, step))
+            or (candidate != '' and not _codex_opportunity_identity(candidate))):
+        return None
+    checkout = scope.get('checkout')
+    if (not isinstance(checkout, str) or checkout != state.get('repository') or not checkout.isprintable()
+            or len(checkout.encode('utf-8')) > 1024 or not Path(checkout).is_absolute()
+            or str(Path(checkout).resolve(strict=True)) != checkout):
+        return None
+    return dict(checkout=checkout, workflow=workflow, session=session, step=step, candidate=candidate, request=opportunity,
+                opportunityId=opportunity, workKind=work_kind, continuation=continuation)
+
+
+def _matches_historic_opportunity_request(state, request):
+    # A public reread may expose a projection after the original Request was retained.
+    # Keep the original state and launch inputs as the execution record.
+    try:
+        if _codex_opportunity_scope(dict(state, request=request)) is None:
+            return False
+    except (OSError, RuntimeError, ValueError):
+        return False
+    work = request['work'].copy()
+    profile, key = _codex_opportunity_field(work)
+    owner = work
+    if profile is not None:
+        owner = work[profile].copy()
+        work[profile] = owner
+    del owner[key]
+    return state.get('request') == dict(request, work=work)
+
+
+def _codex_opportunity_facts(operation, previous, state):
+    attempts = previous.get('attempts')
+    if not isinstance(attempts, list) or len(attempts) >= 16:
+        return
+    if any(not isinstance(attempt, dict) or attempt.get('status') != 'UNAVAILABLE'
+           or attempt.get('executionStarted') is not False for attempt in attempts):
+        return
+    index = len(attempts)
+    if operation in ('launched', 'rejected') and all(attempt.get('source') for attempt in attempts):
+        for skipped in range(index):
+            yield skipped, 'skip', 'model-effort-unavailable', 'not-dispatched'
+    if operation == 'launched':
+        yield index, 'launched', 'caller-launch-observed', None
+    elif operation == 'complete':
+        outcome = state['semanticResult'].get('outcome')
+        outcome = outcome if outcome in CODEX_OPPORTUNITY_OUTCOMES else 'returned'
+        yield index, 'result', outcome, outcome
+    elif operation == 'uncertain':
+        yield index, 'outcome-unknown', 'caller-result-unconfirmed', 'uncertain'
+    elif state['status'] == 'STOPPED':
+        yield index, 'outcome-unknown', 'caller-launch-unconfirmed', 'uncertain'
+    else:
+        # Only the confirmed unstarted model/effort rejection can reach resolve again.
+        yield index, 'not-dispatched', 'model-effort-unavailable', 'not-dispatched'
+        for skipped in range(index + 1, len(state['attempts'])):
+            yield skipped, 'skip', 'model-effort-unavailable', 'not-dispatched'
+
+
+def _append_codex_opportunity_events(scope, facts):
+    directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    with ExitStack() as close:
+        root, *parts = Path(scope['checkout']).parts
+        directory = os.open(root, directory_flags)
+        close.callback(os.close, directory)
+        for name in parts:
+            directory = os.open(name, directory_flags, dir_fd=directory)
+            close.callback(os.close, directory)
+        for name in ('target', 'sm-workflow', 'logs'):
+            try:
+                os.mkdir(name, dir_fd=directory)
+            except FileExistsError:
+                pass
+            directory = os.open(name, directory_flags, dir_fd=directory)
+            close.callback(os.close, directory)
+        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+        log = os.open('codex-ai-opportunities.jsonl', flags, 0o600, dir_fd=directory)
+        close.callback(os.close, log)
+        info = os.fstat(log)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise OSError('Codex opportunity log must be a regular file owned by the checkout')
+        for index, event, reason, disposition in facts:
+            row = dict(scope, schemaVersion=CODEX_OPPORTUNITY_SCHEMA,
+                       timestamp=datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z'),
+                       attempt=f"{scope['continuation']}:codex:{index + 1}", tool='codex',
+                       event=event, reason=reason, disposition=disposition)
+            line = (json.dumps(row, ensure_ascii=False, separators=(',', ':')) + '\n').encode('utf-8')
+            if os.write(log, line) != len(line):
+                raise OSError('Short Codex opportunity log write')
+
+
+def _record_codex_opportunity_transition(operation, previous, state):
+    try:
+        scope = _codex_opportunity_scope(previous)
+        if scope is not None and previous.get('routeSelection') == dict(
+                schema='sm-workflow.caller-route-selection.v1', session=scope['session'], continuation=scope['continuation'],
+                kind=scope['workKind'], route='codex', disposition='selected', reason='candidate-available'):
+            facts = tuple(_codex_opportunity_facts(operation, previous, state))
+            if facts:
+                _append_codex_opportunity_events(scope, facts)
+    except (OSError, RuntimeError):
+        print('sm-workflow could not write a Codex opportunity event', file=sys.stderr)
+    except ValueError:
+        # Contradictory optional aliases do not invalidate the dispatch transition.
+        pass
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('operation', choices=['prepare', 'review_package', 'assemble_review_package', 'launched', 'rejected', 'complete', 'uncertain', 'api_prepare', 'api_started', 'api_complete', 'api_uncertain', 'api_execution_evidence', 'inline_complete', 'execution_evidence', 'caller_route_observation', 'submission_with_caller_route', 'restore', 'subscription_prepare', 'subscription_design_launched', 'subscription_design_receipt', 'attach_subscription_capabilities'])
     parser.add_argument('input', help='JSON object containing operation arguments; output is stdout only')
     args = parser.parse_args()
     values = json.loads(Path(args.input).read_text())
-    print(json.dumps(globals()[args.operation](**values), ensure_ascii=False, indent=2))
+    state = globals()[args.operation](**values)
+    if args.operation in CODEX_OPPORTUNITY_TRANSITIONS:
+        _record_codex_opportunity_transition(args.operation, values['state'], state)
+    print(json.dumps(state, ensure_ascii=False, indent=2))
 
 
 if __name__ == '__main__':
