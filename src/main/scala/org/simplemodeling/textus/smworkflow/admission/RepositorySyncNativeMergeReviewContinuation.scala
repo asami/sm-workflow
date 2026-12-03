@@ -26,7 +26,8 @@ import RepositorySyncNativeProgressStore as N
   * reason belong to the same review source and do not authorize repository effects.
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 30, 2026
+  *  version Nov. 30, 2026
+  * @version Dec.  3, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object RepositorySyncNativeMergeReviewContinuation {
@@ -64,6 +65,9 @@ private[smworkflow] object RepositorySyncNativeMergeReviewContinuation {
         context.requiredFacts == Vector(ContextReference("native-review:" + order.request.runId.value, revision))) &&
       order.request.completion.requiredFacts.isEmpty && order.request.evidence.requiredEvidence.isEmpty
   }
+
+  private[admission] def independentlyIssued(work: WorkflowInteraction[I.Request, Nothing]): Boolean =
+    _order_c(work).toOption.exists(_independent)
 
   private def _complete_diff(value: String): Boolean = value.isEmpty ||
     (value.startsWith("diff --git ") && value.endsWith("\n") && !value.contains('\u0000') &&

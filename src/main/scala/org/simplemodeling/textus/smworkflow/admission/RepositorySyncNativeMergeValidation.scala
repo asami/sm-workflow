@@ -353,41 +353,59 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
         }
       first <- store.loadC(N.candidateKey(namespace, "validation-intent-0"))
       retained = first.flatMap(_.payload.validation).flatMap(_.impact)
-      legacy = first.exists(value => value.record.revision == pending.record.revision.next &&
-        value.record.history.dropRight(1) == pending.record.history &&
-        value.payload.indexTree == pending.payload.indexTree &&
-        value.payload.mergeHead == pending.payload.mergeHead && value.payload.before == pending.payload.before &&
-        value.payload.after == pending.payload.after && value.payload.validation.exists(state =>
-          retainedLegacySelection(state, policy, inputs, pending.record.revision.value.toString,
-            store.declaration.hop.exists(_.cursor.phase == "remote"))))
-      _ <- if (retained.forall(old => current.exists(now => old.depth == now.depth && (old.checks == now.checks || (old.lintScope.isEmpty &&
-          old.checks.filterNot(c => now.lintScope.contains(Vector.empty) && c.kind == WorkflowSbtValidation.Kind.FixCheck).map(_.copy(lintPaths = None)) == now.checks.map(_.copy(lintPaths = None)))))) || legacy) Consequence.unit
-        else N.invalid("Retained merge selection crosses the current parent/index logic or typed Test scope")
-      effective = if (legacy || retained.exists(_.lintScope.isEmpty)) retained else current
-      prior <- if (eligible && effective.nonEmpty && retained.forall(_native_)) policy.impact match {
-        case Some(value) => RepositorySyncProgramImpact.reuseLocalC(store, pending, policy, value, effective.get,
-          retained.toVector.flatMap(_.reused))
-        case None => Consequence.success(None)
-      } else Consequence.success(None)
-      local = prior.filter(value => value._1.checks == effective.toVector.flatMap(_.checks) &&
-        (!policy.assessment.exists(_.requiresLint(inputs.changedPaths)) || value._1.checks.exists(_.kind == WorkflowSbtValidation.Kind.FixCheck)))
-      _ <- if (retained.exists(_native_) && !local.exists(value => retained.exists(old =>
-          old.checks == value._1.checks && old.reused == value._1.reused)))
-        N.invalid("Retained local-hop reuse no longer matches its actual checked references and selected plan") else Consequence.unit
-      result <- if (local.nonEmpty) Consequence.success((Some(retained.getOrElse(local.get._1)), local.get._2))
-        else (effective, policy.impact) match {
-          case (Some(selection), Some(value)) if retained.exists(_.reused.nonEmpty) =>
-            RepositorySyncProgramImpact.reuseForTreeC(store, pending.payload.indexTree.get,
-              value, selection.copy(reused = Vector.empty), retained.toVector.flatMap(_.reused)).flatMap { (selected, receipts) =>
-                if (retained.exists(_.reused == selected.reused)) Consequence.success((Some(selected), receipts))
-                else N.invalid("Retained prior reuse no longer matches its actual evidence references")
+      comments <- (policy.impact, current) match {
+        case (Some(program), Some(selection)) if eligible &&
+            (first.isEmpty || retained.exists(_.commentParent.nonEmpty)) =>
+          RepositorySyncProgramImpact.reuseCommentParentC(store, pending, policy, program, selection)
+        case _ => Consequence.success(Option.empty[(RepositorySyncProgramImpact.Selection, Map[String, Receipt])])
+      }
+      result <- comments match {
+        case Some((selection, receipts)) if first.isEmpty || retained.exists(old =>
+            old.commentParent == selection.commentParent && old.checks == selection.checks && old.reused == selection.reused) =>
+          Consequence.success((Some(retained.getOrElse(selection)), receipts))
+        case _ if retained.exists(_.commentParent.nonEmpty) =>
+          N.invalid("Retained comment-only validation no longer matches the verified parent and its checks")
+        case Some(_) => N.invalid("Only a fresh or previously proved comment-only merge can reuse the parent checks")
+        case None =>
+          val legacy = first.exists(value => value.record.revision == pending.record.revision.next &&
+              value.record.history.dropRight(1) == pending.record.history &&
+              value.payload.indexTree == pending.payload.indexTree &&
+              value.payload.mergeHead == pending.payload.mergeHead && value.payload.before == pending.payload.before &&
+              value.payload.after == pending.payload.after && value.payload.validation.exists(state =>
+                retainedLegacySelection(state, policy, inputs, pending.record.revision.value.toString,
+                  store.declaration.hop.exists(_.cursor.phase == "remote"))))
+          for {
+            _ <- if (retained.forall(old => current.exists(now => old.depth == now.depth && (old.checks == now.checks || (old.lintScope.isEmpty &&
+                old.checks.filterNot(c => now.lintScope.contains(Vector.empty) && c.kind == WorkflowSbtValidation.Kind.FixCheck).map(_.copy(lintPaths = None)) == now.checks.map(_.copy(lintPaths = None)))))) || legacy) Consequence.unit
+              else N.invalid("Retained merge selection crosses the current parent/index logic or typed Test scope")
+            effective = if (legacy || retained.exists(_.lintScope.isEmpty)) retained else current
+            prior <- if (eligible && effective.nonEmpty && retained.forall(_native_)) policy.impact match {
+              case Some(value) => RepositorySyncProgramImpact.reuseLocalC(store, pending, policy, value, effective.get,
+                retained.toVector.flatMap(_.reused))
+              case None => Consequence.success(None)
+            } else Consequence.success(None)
+            local = prior.filter(value => value._1.checks == effective.toVector.flatMap(_.checks) &&
+              (!policy.assessment.exists(_.requiresLint(inputs.changedPaths)) || value._1.checks.exists(_.kind == WorkflowSbtValidation.Kind.FixCheck)))
+            _ <- if (retained.exists(_native_) && !local.exists(value => retained.exists(old =>
+                old.checks == value._1.checks && old.reused == value._1.reused)))
+              N.invalid("Retained local-hop reuse no longer matches its actual checked references and selected plan") else Consequence.unit
+            result <- if (local.nonEmpty) Consequence.success((Some(retained.getOrElse(local.get._1)), local.get._2))
+              else (effective, policy.impact) match {
+                case (Some(selection), Some(value)) if retained.exists(_.reused.nonEmpty) =>
+                  RepositorySyncProgramImpact.reuseForTreeC(store, pending.payload.indexTree.get,
+                    value, selection.copy(reused = Vector.empty), retained.toVector.flatMap(_.reused)).flatMap { (selected, receipts) =>
+                      if (retained.exists(_.reused == selected.reused)) Consequence.success((Some(selected), receipts))
+                      else N.invalid("Retained prior reuse no longer matches its actual evidence references")
+                    }
+                case (Some(selection), Some(value)) if selection.checks.nonEmpty && retained.isEmpty && !supplement && policy.dependencyInputs.isEmpty &&
+                    policy.setupRequired.isEmpty && !selection.checks.exists(_.setupRequired.nonEmpty) =>
+                  RepositorySyncProgramImpact.reuseForTreeC(store, pending.payload.indexTree.get, value, selection,
+                    missingEvidenceIsOptional = true)
+                    .map((selected, receipts) => (Some(selected), receipts))
+                case _ => Consequence.success((retained.orElse(current), Map.empty[String, Receipt]))
               }
-          case (Some(selection), Some(value)) if selection.checks.nonEmpty && retained.isEmpty && !supplement && policy.dependencyInputs.isEmpty &&
-              policy.setupRequired.isEmpty && !selection.checks.exists(_.setupRequired.nonEmpty) =>
-            RepositorySyncProgramImpact.reuseForTreeC(store, pending.payload.indexTree.get, value, selection)
-              .map((selected, receipts) => (Some(selected), receipts))
-          case _ => Consequence.success((retained.orElse(current), Map.empty[String, Receipt]))
-        }
+          } yield result
+      }
     } yield result
   }
 

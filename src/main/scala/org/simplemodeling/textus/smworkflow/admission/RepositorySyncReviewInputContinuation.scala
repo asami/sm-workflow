@@ -18,12 +18,14 @@ import RepositorySyncNativeProgressStore as N
 import RepositorySyncNativeMergeValidation as C
 import RepositorySyncDocumentInputs as D
 import RepositorySyncNativeMergeReviewContinuation as R
+import RepositorySyncNativeMergeReview as M
 import RepositorySyncPostReviewValidation as P
 
 /** Append-only correction of input classification, followed by fresh independent
   * review. Native references retain the old checks and decision-needed result.
   * @since   Nov.  3, 2026
-  * @version Nov. 26, 2026
+  *  version Nov. 26, 2026
+  * @version Dec.  3, 2026
   */
 private[smworkflow] object RepositorySyncReviewInputContinuation {
   val policy = "sm-workflow.repository-sync-review-input-continuation.v3"
@@ -911,8 +913,8 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
           revised <- store.saveC(validatedKey(direction.target), "native-review-inputs-validation-retained", saved.record,
             _revised_payload(original.payload, direction, Some(evidence)))
           _ <- qualifyCurrentC(store, revised.record, revised, validation)
-          output <- port.advanceC(store.identity, store.core)
-        } yield output
+        } yield NativeWorkflowOperationOutput.repositoryWait(store.identity,
+          "Revised input classification and successful checks retained; ordinary Advance selects the remaining review scope.", "MergeValidated")
       }
     }
   }
@@ -928,8 +930,8 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
         original <- _load_c(store, N.candidateKey(direction.target.namespace, "merge-validated"))
         _ <- store.saveC(validatedKey(direction.target), "native-review-inputs-validation-retained", current,
           _revised_payload(original.payload, direction, None))
-        result <- port.advanceC(store.identity, store.core)
-      } yield result
+      } yield NativeWorkflowOperationOutput.repositoryWait(store.identity,
+        "Revised input classification and successful checks retained; ordinary Advance selects the remaining review scope.", "MergeValidated")
       case Some(plan) => for {
         adoption <- _authenticate_c(store, current, direction)
         progress <- _supplemental_history_c(store, current, adoption, direction.target, plan)
@@ -938,6 +940,44 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
       } yield result
     }
   } yield output
+
+  /** Only an authenticated original independent result can supply examined
+    * coverage. The revised candidate and effective inputs are requalified on
+    * every entry, including reconstruction after the admission transition. */
+  def admitExaminedC(store: N.Store, current: InstanceRecord, source: N.Stage,
+    validation: C.Policy): Consequence[Option[N.Stage]] = for {
+    _ <- qualifyCurrentC(store, current, source, validation)
+    direction <- source.payload.reviewInputs.map(Consequence.success)
+      .getOrElse(N.invalid("examined coverage requires an adopted input direction"))
+    original <- _load_c(store, N.candidateKey(direction.target.namespace, "merge-validated"))
+    saved <- R.savedOriginalC(store, current, original)
+    qualified = saved.exists(prior => R.independentlyIssued(prior.work) &&
+      prior.result.resultReference == direction.target.review.result &&
+      prior.input.instanceIdentity == store.identity && prior.input.indexTree == direction.target.candidate.tree &&
+      prior.input.localTip == direction.target.candidate.before.head &&
+      prior.input.remoteTip == direction.target.candidate.mergeHead &&
+      M.fullyExamined(prior.input, prior.result.result.value))
+    result <- if (!qualified || validation.assessment.isEmpty) Consequence.success(None) else for {
+      configured <- validation.assessment.map(Consequence.success)
+        .getOrElse(N.invalid("examined coverage admission requires the configured merge assessment"))
+      assessment <- RepositorySyncMergeAssessment.captureC(store, source, configured)
+      reference = saved.get.result.resultReference
+      payload = source.payload.copy(stage = "MergeAdmitted", assessment = Some(assessment.copy(branch = "admit",
+        reason = "Original independent detailed review examined both parent diffs and every changed path; corrected classification retains applicable checks and no semantic question remains",
+        triageReference = Some(reference))))
+      key = N.candidateKey(direction.target.namespace, "merge-admitted")
+      retained <- store.loadC(key)
+      admitted <- retained match {
+        case Some(value) if value.payload == payload && value.record == current => Consequence.success(value)
+        case Some(_) => N.invalid("retained examined-coverage admission crosses its source or frontier")
+        case None if current == source.record => for {
+          value <- store.saveC(key, "native-merge-admitted", current, payload)
+          _ <- store.acknowledgeC("merge-admitted")
+        } yield value
+        case None => N.invalid("examined-coverage admission no longer has its revised validation frontier")
+      }
+    } yield Some(admitted)
+  } yield result
 
   def followUpC(store: N.Store, source: N.Stage): Consequence[Vector[String]] = source.payload.reviewInputs match {
     case None => Consequence.success(Vector.empty)
@@ -960,8 +1000,15 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
         "; current mapping rationale: " + direction.target.proposedInputs.reason,
       "Original successful check objects and applicability retained: " + direction.target.selectedChecks.map(_.identity).mkString(",") +
         "; no check replay and no semantic PASS is inferred.",
-      "Review unresolved semantic coverage using the full original candidate diffs and changed paths. The old decision-needed result " +
-        "has no typed accepted subcoverage; its prose grants no path acceptance. A fresh independent detailed result is required.") ++ supplemental
+      prior.result.result.value.examinedScope.map(scope =>
+        "The original reviewer recorded examined paths: " + scope.paths.mkString(",") +
+          "; examined parent diffs: " + scope.parentDiffs.mkString(",") +
+          "; outstanding questions: " + scope.outstandingQuestions.map(q =>
+            q.identity + " [" + q.affectedPaths.mkString(",") + "]: " + q.question).mkString("; ") +
+          ". Review the remaining unexamined scope and questions against the original full candidate.")
+        .getOrElse("Review unresolved semantic coverage using the full original candidate diffs and changed paths. " +
+          "The old decision-needed result has no typed accepted subcoverage; its prose grants no path acceptance. " +
+          "A fresh independent detailed result is required.")) ++ supplemental
   }
 
   private def _supplemental_followup_c(store: N.Store, source: N.Stage, adoption: N.Stage, target: Target, plan: P.Plan):

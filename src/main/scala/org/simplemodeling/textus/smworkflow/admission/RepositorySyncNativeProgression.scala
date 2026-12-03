@@ -16,7 +16,7 @@ import RepositorySyncNativeProgressStore.*
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
   *  version Nov. 30, 2026
-  * @version Dec.  2, 2026
+  * @version Dec.  3, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object RepositorySyncNativeProgression {
@@ -214,17 +214,28 @@ private[smworkflow] object RepositorySyncNativeProgression {
         revised <- RepositorySyncReviewInputContinuation.latestValidatedC(store, session.started.current, candidate)
         _ <- revised match {
           case Some(source) if session.started.current.currentProgression.exists(p =>
-              Set("sync.MergeValidated", "sync.ReviewDecisionRequired", "sync.ReviewAccepted")(p.value)) =>
+              Set("sync.MergeValidated", "sync.MergeAdmitted", "sync.ReviewDecisionRequired", "sync.ReviewAccepted")(p.value)) =>
             validationPolicy.map(policy => RepositorySyncReviewInputContinuation.qualifyCurrentC(
             store, session.started.current, source, policy)).getOrElse(invalid("revised validation requires current selected validation bindings"))
           case _ => Consequence.unit
         }
-        accepted <- review.fold(Consequence.success(Option.empty[Stage]))(_.acceptedC(identity, core))
+        examined <- (revised, validationPolicy, review) match {
+          case (Some(source), Some(policy), Some(_)) if session.started.current.currentProgression.exists(p =>
+              Set("sync.MergeValidated", "sync.MergeAdmitted")(p.value)) =>
+            RepositorySyncReviewInputContinuation.admitExaminedC(store, session.started.current, source, policy)
+          case _ => Consequence.success(Option.empty[Stage])
+        }
+        accepted <- examined match {
+          case some @ Some(_) => Consequence.success(some)
+          case None => review.fold(Consequence.success(Option.empty[Stage]))(_.acceptedC(identity, core))
+        }
         output <- (accepted, convergence) match {
           case (Some(value), Some(authority)) => for {
             journal <- DevelopmentJournalMergeAssessment.recordC(store, value.payload, value.record)
             result <- RepositorySyncNativeConvergence.advanceC(store, value, authority, validationPolicy)
           } yield result.copy(journalRecording = journal)
+          case (Some(value), None) => Consequence.success(NativeWorkflowOperationOutput.repositoryWait(identity,
+            "Actual merge admission is retained; current host convergence authority is required.", value.payload.stage))
           case _ if revised.nonEmpty => review.map(_.advanceC(identity, core)).getOrElse(invalid("revised validation requires installed independent review"))
           case _ => pendingMergeC(store, candidate.pending, validationPolicy, review, convergence, candidate.namespace, repair)
         }

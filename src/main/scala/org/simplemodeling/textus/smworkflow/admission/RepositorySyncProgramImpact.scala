@@ -222,15 +222,16 @@ private[smworkflow] object RepositorySyncProgramImpact {
       coverage = coverage, fullChecks = full, postReviewValidation = None, fixCheckOmitted = Some(true)))
   }
   final case class Reuse(check: String, validation: String, closure: String, review: Option[String])
+  final case class CommentParent(tip: String, tree: String, changedPaths: Vector[String])
   final case class Selection(depth: String, reason: String, checks: Vector[V.Check], reused: Vector[Reuse],
-    lintScope: Option[Vector[String]] = None) {
+    lintScope: Option[Vector[String]] = None, commentParent: Option[CommentParent] = None) {
     def fullCoverageSetupReason: Option[String] = Option.when(depth == "FULL" && checks.isEmpty)(
       "ValidationSetupRequired: this candidate requires FULL coverage but no checks remain for FULL")
     def setupReason: Option[String] = fullCoverageSetupReason.orElse(
       Option.when(checks.exists(_.setupRequired.nonEmpty))(checks.flatMap(_.setupRequired).mkString("; ")))
   }
   final case class Evidence(tree: String, validation: String, closure: String,
-    checks: Vector[V.Check], receipts: Vector[V.Receipt], review: Option[String])
+    checks: Vector[V.Check], receipts: Vector[V.Receipt], review: Option[String], ordinaryInputs: Boolean = false)
   trait EvidencePort { def loadC(source: Prior, store: N.Store): Consequence[Evidence] }
   given Encoder[Coverage] = deriveEncoder
   given Decoder[Coverage] = deriveDecoder
@@ -249,11 +250,16 @@ private[smworkflow] object RepositorySyncProgramImpact {
   } yield policy.copy(postReviewValidation = binding))
   given Encoder[Reuse] = deriveEncoder
   given Decoder[Reuse] = deriveDecoder
+  private given Encoder[CommentParent] = deriveEncoder
+  private given Decoder[CommentParent] = deriveDecoder
   given Encoder[Selection] = deriveEncoder[Selection].mapJson(_.mapObject(_.filter {
-    case ("lintScope", value) => !value.isNull
+    case ("lintScope" | "commentParent", value) => !value.isNull
     case _ => true
   }))
-  given Decoder[Selection] = deriveDecoder
+  private val _selection_decoder: Decoder[Selection] = deriveDecoder
+  given Decoder[Selection] = _selection_decoder.emap(value =>
+    if (value.commentParent.forall(proof => validCommentParent(proof) && retainedCommentChecks(value)))
+      Right(value) else Left("Comment-only reuse requires the verified parent and all original successful check references"))
 
   val declaration: ComponentParameterKey[Policy] = ComponentParameterKey.optional(
     "sm-workflow.repository-sync.program-inputs", ComponentParameterDecoder {
@@ -538,6 +544,123 @@ private[smworkflow] object RepositorySyncProgramImpact {
       if (check.kind != WorkflowSbtValidation.Kind.FixCheck) Vector(check)
       else if (paths.isEmpty) Vector.empty else Vector(check.copy(lintPaths = Some(paths)))), lintScope = Some(paths))
 
+  private[admission] def validCommentParent(value: CommentParent): Boolean =
+    GitObjectId.parseC(value.tip).isSuccess && GitObjectId.parseC(value.tree).isSuccess &&
+      value.changedPaths.nonEmpty && value.changedPaths == value.changedPaths.distinct.sorted &&
+      value.changedPaths.forall(path => path.endsWith(".scala") && _source_path(path) &&
+        RepositorySyncNativeConflictInput.relative(path))
+
+  private[admission] def retainedCommentChecks(selection: Selection): Boolean =
+    selection.lintScope.contains(Vector.empty) && selection.checks.nonEmpty &&
+      selection.reused.map(_.check) == selection.checks.map(_.identity) &&
+      selection.checks.forall(_.kind != WorkflowSbtValidation.Kind.FixCheck) &&
+      selection.reused.forall(ref => ref.validation.nonEmpty && ref.closure.nonEmpty)
+
+  /** Compare the complete candidate with one parent, including mode and
+    * every path outside the conflict hunks. Unknown blob text is inconclusive.
+    */
+  private[admission] def commentOnlyChangesC(changes: Vector[GitTreeChange],
+    read: GitObjectId => Consequence[Option[String]]): Consequence[Boolean] = {
+    val eligible = changes.nonEmpty && changes.map(_.path).distinct.size == changes.size &&
+      changes.forall(change => _source_path(change.path.value) && change.path.value.endsWith(".scala") &&
+        change.oldMode == change.newMode && Set("100644", "100755")(change.oldMode) &&
+        change.oldBlob.nonEmpty && change.newBlob.nonEmpty)
+    if (!eligible) Consequence.success(false)
+    else changes.foldLeft(Consequence.success(true)) { (prior, change) => prior.flatMap {
+      case false => Consequence.success(false)
+      case true => for {
+        before <- read(change.oldBlob.get)
+        after <- read(change.newBlob.get)
+      } yield before.exists(old => after.exists(text => ordinaryScalaCommentsEquivalent(old, text)))
+    }}
+  }
+
+  private[admission] def commentCoverage(selection: Selection, evidence: Evidence): Option[Vector[(V.Check, V.Receipt)]] = {
+    val required = selection.checks.filter(_.kind != WorkflowSbtValidation.Kind.FixCheck)
+    val checked = required.flatMap { check =>
+      val compatible = evidence.checks.filter(original =>
+        original == check || (check.testScope.contains("admission") && original == check.copy(testScope = None)))
+      compatible match {
+        case Vector(original) if original.setupRequired.isEmpty =>
+          evidence.receipts.filter(receipt => receipt.identity == original.identity && receipt.externalCapture.isEmpty &&
+            V.productSuccessful(receipt, original)) match {
+            case Vector(receipt) => Some(original -> receipt)
+            case _ => None
+          }
+        case _ => None
+      }
+    }
+    Option.when(evidence.ordinaryInputs && required.nonEmpty && checked.size == required.size)(checked)
+  }
+
+  private[admission] def reuseCommentParentC(store: N.Store, pending: N.Stage, policy: V.Policy,
+    program: Policy, selection: Selection): Consequence[Option[(Selection, Map[String, V.Receipt])]] = {
+    type Product = (Selection, Map[String, V.Receipt])
+    val absent = Option.empty[Product]
+    if (selection.setupReason.nonEmpty || policy.setupRequired.nonEmpty || policy.dependencyInputs.nonEmpty ||
+        RepositorySyncConsumedInputs.related(store.core) || policy.assessment.exists(_.detailedReview == "required"))
+      Consequence.success(absent)
+    else {
+      def _delta_(left: String, right: String): Consequence[Vector[GitTreeChange]] = for {
+        from <- GitObjectId.parseC(left)
+        to <- GitObjectId.parseC(right)
+        actual <- WorkflowManagedProcessExecution.executeGitC(store.core, GitOperation.TreeChanges(from, to)).flatMap(_.valueC)
+      } yield actual
+      def _read_(blob: GitObjectId): Consequence[Option[String]] =
+        WorkflowManagedProcessExecution.executeGitC(store.core, GitOperation.BlobContent(blob))
+          .map(_.valueC.toOption.flatMap(_.text))
+      def _qualify_(parent: String, evidence: Evidence): Consequence[Option[Product]] =
+        commentCoverage(selection, evidence) match {
+          case None => Consequence.success(absent)
+          case Some(checked) => (for {
+            parentdelta <- _delta_(parent, evidence.tree)
+            actual <- if (parentdelta.nonEmpty) Consequence.success(absent) else for {
+              changes <- _delta_(parent, pending.payload.indexTree.get)
+              equivalent <- commentOnlyChangesC(changes, _read_)
+              proof = CommentParent(parent, evidence.tree, changes.map(_.path.value).sorted)
+              refs = checked.map((check, _) => Reuse(check.identity, evidence.validation, evidence.closure, evidence.review))
+              checks = checked.map(_._1)
+              depth = if (checks.exists(check => check.kind == WorkflowSbtValidation.Kind.Test &&
+                check.effectiveTestScope == SbtTestScope.Full)) "FULL" else selection.depth
+              retained = selection.copy(depth = depth,
+                reason = "Only ordinary Scala comments differ from verified parent " + parent +
+                  "; its compatible successful checks remain applicable",
+                checks = checks, reused = refs, lintScope = Some(Vector.empty), commentParent = Some(proof))
+            } yield Option.when(equivalent && validCommentParent(proof) && retainedCommentChecks(retained))(
+              retained -> checked.map((check, receipt) => check.identity -> receipt).toMap)
+          } yield actual).recover(_ => absent)
+        }
+      for {
+        local <- RepositorySyncLocalMain.checkedLocalC(store, pending, policy)
+        localTip = pending.payload.before.head
+        remote = pending.payload.mergeHead.toVector
+        evidence = local.map { previous =>
+          val checked = previous.checked.payload.validation.get
+          Evidence(previous.source.payload.indexTree.get, previous.validation, previous.closure,
+            checked.selected, checked.receipts.drop(2), None, ordinaryInputs = checked.dependencyInputs.isEmpty)
+        }
+        byLocal <- evidence.fold(Consequence.success(absent))(_qualify_(localTip, _))
+        selected <- program.priorEvidence.foldLeft(Consequence.success(byLocal)) { (prior, source) =>
+          prior.flatMap {
+            case reused @ Some(_) => Consequence.success(reused)
+            case None => store.declaration.programEvidence match {
+              case None => Consequence.success(absent)
+              case Some(port) => port.loadC(source, store).map(Some(_)).recover(_ => None).flatMap {
+                case None => Consequence.success(absent)
+                case Some(observed) => (Vector(localTip) ++ remote).distinct.foldLeft(Consequence.success(absent)) {
+                  (checked, parent) => checked.flatMap {
+                    case value @ Some(_) => Consequence.success(value)
+                    case None => _qualify_(parent, observed)
+                  }
+                }
+              }
+            }
+          }
+        }
+      } yield selected
+    }
+  }
+
   private def _full_selection(p: Policy, reason: String): Selection =
     Selection("FULL", "FULL: " + reason + "; " + p.reason,
       p.fullChecks.map(check => check.copy(testScope = None)), Vector.empty)
@@ -735,14 +858,19 @@ private[smworkflow] object RepositorySyncProgramImpact {
     * The owning native purpose route separately binds its candidate/source facts.
     */
   def reuseForTreeC(store: N.Store, candidateTree: String, p: Policy,
-    selection: Selection, retained: Vector[Reuse] = Vector.empty): Consequence[(Selection, Map[String, V.Receipt])] = for {
+    selection: Selection, retained: Vector[Reuse] = Vector.empty,
+    missingEvidenceIsOptional: Boolean = false): Consequence[(Selection, Map[String, V.Receipt])] = for {
     _ <- validateC(p)
     _ <- selection.fullCoverageSetupReason.fold(Consequence.unit)(N.invalid[Unit])
     prior <- p.priorEvidence.foldLeft(Consequence.success(Vector.empty[Evidence])) { (before, source) => for {
       values <- before
-      port <- store.declaration.programEvidence.map(Consequence.success).getOrElse(N.invalid("native prior evidence reader is absent"))
-      observed <- port.loadC(source, store)
-    } yield values :+ observed }
+      observed <- store.declaration.programEvidence match {
+        case Some(port) if missingEvidenceIsOptional => port.loadC(source, store).map(Some(_)).recover(_ => None)
+        case Some(port) => port.loadC(source, store).map(Some(_))
+        case None if missingEvidenceIsOptional => Consequence.success(None)
+        case None => N.invalid("native prior evidence reader is absent")
+      }
+    } yield values ++ observed }
     result <- prior.foldLeft(Consequence.success((selection, Map.empty[String, V.Receipt]))) { (before, evidence) => for {
       current <- before
       oldTree <- GitObjectId.parseC(evidence.tree)
@@ -801,7 +929,8 @@ private[smworkflow] object RepositorySyncProgramImpact {
         Consequence.unit else N.invalid("prior evidence is not applicable successful validation with actual accepted Step closure")
     } yield Evidence(v.candidate.tree, source.validation, source.closure,
       v.selected.filter(c => c.metadata.isEmpty && c.hostIdentity.isEmpty && c.operation.isEmpty && c.dependency.isEmpty)
-        .map(c => V.Check(c.identity, c.ordinal, c.kind, testScope = c.testScope)), v.receipts, c.input.reviewEvidence)
+        .map(c => V.Check(c.identity, c.ordinal, c.kind, testScope = c.testScope)), v.receipts, c.input.reviewEvidence,
+      ordinaryInputs = v.dependency.isEmpty && v.dependencyExecutions.isEmpty && v.dependencySource.isEmpty && v.sourceConsumption.isEmpty)
   }
 
   /** Validation reuse alone never establishes review. The exact complete tree

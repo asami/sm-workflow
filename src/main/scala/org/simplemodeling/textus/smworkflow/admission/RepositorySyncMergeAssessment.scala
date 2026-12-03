@@ -88,9 +88,17 @@ private[smworkflow] object RepositorySyncMergeAssessment {
       Set("sync.MergeConflicted", "sync.MaterializingConflict", "sync.MergeResolutionAdmitted")(p.value)))
     reviewRepair = source.payload.repairContext.nonEmpty
     submodules = state.inputs.exists(_.submoduleChanges)
-    branch = if (policy.detailedReview == "required" || resolved || reviewRepair || submodules) "detailed-review"
+    commentParent = state.impact.filter(impact => impact.checks == state.selected &&
+      RepositorySyncProgramImpact.retainedCommentChecks(impact)).flatMap(_.commentParent)
+      .filter(proof => RepositorySyncProgramImpact.validCommentParent(proof) &&
+        (proof.tip == source.payload.before.head || source.payload.mergeHead.contains(proof.tip)))
+    branch = if (policy.detailedReview == "required" || reviewRepair || submodules) "detailed-review"
+      else if (commentParent.nonEmpty) "admit"
+      else if (resolved) "detailed-review"
       else if (overlap.nonEmpty || contracts.nonEmpty || state.inputs.exists(i => i.binaryPaths.nonEmpty || i.unknownPaths.nonEmpty)) "semantic-uncertainty" else "admit"
     reason = if (policy.detailedReview == "required") "Selected policy requires independent detailed review"
+      else if (branch == "admit" && commentParent.nonEmpty)
+        "Successful structural checks; only ordinary Scala comments differ from the one verified parent " + commentParent.get.tip
       else if (resolved) "Conflict resolution retains independent detailed review"
       else if (reviewRepair) "Original review findings and the affected repair delta require independent detailed re-review"
       else if (submodules) "Changed submodule references or configuration require independent detailed review"
@@ -109,6 +117,20 @@ private[smworkflow] object RepositorySyncMergeAssessment {
     policy = _effective_policy(store, configured)
     retained <- store.loadC(N.candidateKey(namespace, "merge-admitted"))
     admitted <- retained match {
+      case Some(saved) if saved.payload.reviewInputs.nonEmpty => for {
+        candidate <- store.currentMergeCandidateC(saved.record)
+        _ <- if (candidate.namespace == namespace &&
+            source.payload.indexTree == candidate.pending.payload.indexTree &&
+            source.payload.mergeHead == candidate.pending.payload.mergeHead &&
+            source.payload.before == candidate.pending.payload.before) Consequence.unit
+          else N.invalid("retained examined review admission crosses the original candidate")
+        revised <- RepositorySyncReviewInputContinuation.latestValidatedC(store, saved.record, candidate)
+        checked <- revised.map(Consequence.success)
+          .getOrElse(N.invalid("retained examined review admission has no revised validation"))
+        actual <- RepositorySyncReviewInputContinuation.admitExaminedC(store, saved.record, checked, validation)
+        _ <- if (actual.contains(saved)) Consequence.unit
+          else N.invalid("retained examined review admission is no longer applicable")
+      } yield saved
       case Some(saved) => for {
         assessment <- saved.payload.assessment.map(Consequence.success)
           .getOrElse(N.invalid("retained merge admission has no actual assessment"))

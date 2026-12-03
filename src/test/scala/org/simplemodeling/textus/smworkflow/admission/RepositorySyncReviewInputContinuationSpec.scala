@@ -65,7 +65,8 @@ private[admission] object RepositorySyncReviewInputContinuationFixture {
 /** Strict v3 classification continuation, preserved historical codecs and real
   * production eligibility predicates. Native process evidence is separate.
   * @since   Nov.  3, 2026
-  * @version Nov. 26, 2026
+  *  version Nov. 26, 2026
+  * @version Dec.  3, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
@@ -73,6 +74,30 @@ final class RepositorySyncReviewInputContinuationSpec extends AnyWordSpec with M
   import RepositorySyncReviewInputContinuationFixture.*
 
   "Retained input classification" should {
+    "require authenticated complete examined scope before reusing semantic coverage" in {
+      val twenty = (1 to 20).map(i => s"input-$i.scala").toVector
+      val issued = request.copy(changedPaths = twenty,
+        uncertainties = twenty.map("Unexamined unknown input: " + _))
+      val fourConflicts = twenty.take(4)
+      val scope = M.ExaminedScope(twenty, Vector("local", "remote"), Vector.empty)
+      val reviewed = M.Result("decision-needed", "Classify the twenty inputs", Vector.empty,
+        Some(mapping), Some(scope))
+      M.admitC(issued, reviewed, M.Policy("fixture", 1)).isSuccess shouldBe true
+      M.fullyExamined(issued, reviewed) shouldBe true
+      val encoded = M.resultCodec.encode(reviewed)
+      M.resultCodec.decode(encoded) shouldBe Right(reviewed)
+      val legacy = reviewed.copy(examinedScope = None)
+      M.resultCodec.decode(M.resultCodec.encode(legacy)) shouldBe Right(legacy)
+      M.fullyExamined(issued, legacy) shouldBe false
+      M.fullyExamined(issued, reviewed.copy(examinedScope = Some(scope.copy(paths = twenty.drop(1))))) shouldBe false
+      val question = M.OutstandingQuestion("conflict-1", fourConflicts, "Was the conflict resolved correctly?")
+      M.fullyExamined(issued, reviewed.copy(examinedScope = Some(scope.copy(outstandingQuestions = Vector(question))))) shouldBe false
+      M.fullyExamined(issued.copy(changedPaths = twenty :+ "new.scala"), reviewed) shouldBe false
+      M.admitC(issued, reviewed.copy(examinedScope = Some(scope.copy(paths = twenty :+ "foreign.scala"))),
+        M.Policy("fixture", 1)).isSuccess shouldBe false
+      M.fullyExamined(issued.copy(uncertainties = Vector("Unexamined binary input: x")), reviewed) shouldBe false
+    }
+
     "extend known documents and consumed paths with a partial review proposal" in {
       Given("a retained review classification of known inputs")
       val partial = D.Policy(Vector("README.md"), Vector("scripts", "skills"), "Classify the unknown inputs")
@@ -264,6 +289,22 @@ final class RepositorySyncReviewInputContinuationSpec extends AnyWordSpec with M
         result.decision, result.rationale, Vector.empty, Some(GoalPhaseNativeMetadata.record(mapping.asJson)))
       When("the public result, retained codec and independent evidence selector consume the proposal")
       take(M.fromPublicC(publicResult)) shouldBe result
+      val scope = M.ExaminedScope(Vector("README.md"), Vector("local", "remote"), Vector.empty)
+      val scopeJson = Json.obj("paths" -> Json.arr(Json.fromString("README.md")),
+        "parentDiffs" -> Json.arr(Json.fromString("local"), Json.fromString("remote")),
+        "outstandingQuestions" -> Json.arr())
+      val envelope = Json.obj("classification" -> mapping.asJson, "examinedScope" -> scopeJson)
+      val withScope = publicResult.copy(inputClassification = Some(GoalPhaseNativeMetadata.record(envelope)))
+      take(M.fromPublicC(withScope)) shouldBe result.copy(examinedScope = Some(scope))
+      val scopeOnly = publicResult.copy(inputClassification = Some(GoalPhaseNativeMetadata.record(
+        Json.obj("examinedScope" -> scopeJson))))
+      take(M.fromPublicC(scopeOnly)) shouldBe result.copy(inputClassification = None, examinedScope = Some(scope))
+      take(M.fromPublicC(publicResult.copy(inputClassification = None))) shouldBe result.copy(inputClassification = None)
+      Vector(Json.Null, Json.obj("paths" -> Json.fromString("invalid"))).foreach { bad =>
+        val invalid = publicResult.copy(inputClassification = Some(GoalPhaseNativeMetadata.record(
+          Json.obj("examinedScope" -> bad))))
+        M.fromPublicC(invalid).isSuccess shouldBe false
+      }
       M.resultCodec.decode(M.resultCodec.encode(result)) shouldBe Right(result)
       take(M.admitC(request, result, M.Policy("technical-review", 1))) shouldBe ()
       val verdict = ThreeWorkflowExternalEvidencePorts.repositoryReviewVerdict(result)

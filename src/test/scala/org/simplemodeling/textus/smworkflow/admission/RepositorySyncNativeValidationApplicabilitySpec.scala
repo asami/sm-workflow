@@ -78,6 +78,45 @@ final class RepositorySyncNativeValidationApplicabilitySpec extends AnyWordSpec 
   }
 
   "Shared native merge scope" should {
+    "prove an ordinary comment resolution against all changes from one parent" in {
+      val comment = _source_change("src/Input.scala", "1", "2")
+      val logic = _source_change("src/Other.scala", "3", "4")
+      val texts = Map("1" * 40 -> "object Input {} // local\n", "2" * 40 -> "object Input {} // resolved\n",
+        "3" * 40 -> "object Other { val n = 1 }\n", "4" * 40 -> "object Other { val n = 2 }\n")
+      def _proves_(changes: Vector[GitTreeChange], blobs: Map[String, String] = texts): Boolean =
+        take(RepositorySyncProgramImpact.commentOnlyChangesC(changes, id => Consequence.success(blobs.get(id.value))))
+
+      _proves_(Vector(comment)) shouldBe true
+      _proves_(Vector.empty) shouldBe false
+      _proves_(Vector(comment, logic)) shouldBe false
+      _proves_(Vector(comment, _source_change("build.sbt", "3", "4"))) shouldBe false
+      _proves_(Vector(comment.copy(newMode = "100755"))) shouldBe false
+      _proves_(Vector(comment), texts.updated("2" * 40, "object Input {} // scalafix:off\n")) shouldBe false
+      _proves_(Vector(comment), texts - ("2" * 40)) shouldBe false
+    }
+
+    "keep the actual parent check scope and require all selected check receipts" in {
+      import RepositorySyncProgramImpact as Impact
+      val compile = V.Check("compile", 1, WorkflowSbtValidation.Kind.Compile)
+      val full = V.Check("test", 2, WorkflowSbtValidation.Kind.Test)
+      val lint = V.Check("lint", 3, WorkflowSbtValidation.Kind.FixCheck)
+      val admission = full.copy(testScope = Some("admission"))
+      val selected = Impact.Selection("ADMISSION", "Selected checks", Vector(compile, admission, lint), Vector.empty)
+      val receipts = Vector(compile, full).map(check => V.Receipt(check.identity, "exited", Some(0), "", "",
+        Some(WorkflowSbtValidation.Facts(check.kind, WorkflowSbtValidation.Outcome.Succeeded, None, None))))
+      val evidence = Impact.Evidence("a" * 40, "validation", "closure", Vector(compile, full), receipts, None,
+        ordinaryInputs = true)
+
+      Impact.commentCoverage(selected, evidence).map(_.map(_._1)) shouldBe Some(Vector(compile, full))
+      Impact.commentCoverage(selected, evidence.copy(receipts = receipts.take(1))) shouldBe None
+      Impact.commentCoverage(selected, evidence.copy(ordinaryInputs = false)) shouldBe None
+      val refs = Vector(compile, full).map(check => Impact.Reuse(check.identity, "validation", "closure", None))
+      val proved = selected.copy(depth = "FULL", checks = Vector(compile, full), reused = refs,
+        lintScope = Some(Vector.empty), commentParent = Some(Impact.CommentParent("b" * 40, "a" * 40, Vector("src/Input.scala"))))
+      proved.asJson.as[Impact.Selection] shouldBe Right(proved)
+      proved.copy(reused = refs.dropRight(1)).asJson.as[Impact.Selection].isLeft shouldBe true
+    }
+
     "scope FixCheck to composed Scala files independently of test depth" in {
       Given("one carried file and one file whose final content differs from both parents")
       val carried = _source_change("src/Carried.scala", "1", "2")
