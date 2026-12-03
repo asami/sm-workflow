@@ -30,11 +30,13 @@ private[admission] object GoalPhaseNativeProgramRepair {
   final case class SourceFile(path: String, text: String)
   final case class Material(head: String, tree: String, candidateRevision: Long, validationRevision: Long,
     dirty: Vector[G.DirtyPath], files: Vector[SourceFile], work: String, maximumBytes: Int,
-    promptForm: Option[String] = None)
+    promptForm: Option[String] = None, issuedPrompt: Option[String] = None,
+    followupSlotsVersion: Option[Int] = None)
   final case class Proposal(result: S.Result, files: Vector[P.File])
   final case class Application(attempt: String, request: P.Request, status: Option[String])
   final case class Applied(record: InstanceRecord, value: Application)
-  final case class Progress(attempt: A.Retained, material: Material, application: Option[Applied] = None) {
+  final case class Progress(attempt: A.Retained, material: Material, application: Option[Applied] = None,
+    followup: Option[A.RepairFollowup] = None) {
     def complete: Boolean = application.exists(_.value.status.contains("applied"))
     def notice(step: String): String = {
       val saved = A.summary(attempt)
@@ -50,7 +52,11 @@ private[admission] object GoalPhaseNativeProgramRepair {
   private given Decoder[SourceFile] = deriveDecoder
   private[admission] given Encoder[Material] = Encoder.instance { value =>
     val encoded = deriveEncoder[Material].apply(value)
-    if (value.promptForm.isEmpty) encoded.mapObject(_.remove("promptForm")) else encoded
+    encoded.mapObject { fields =>
+      val prior = if (value.promptForm.isEmpty) fields.remove("promptForm") else fields
+      val withPrompt = if (value.issuedPrompt.isEmpty) prior.remove("issuedPrompt") else prior
+      if (value.followupSlotsVersion.isEmpty) withPrompt.remove("followupSlotsVersion") else withPrompt
+    }
   }
   private[admission] given Decoder[Material] = deriveDecoder
   private given Encoder[P.File] = deriveEncoder
@@ -60,11 +66,11 @@ private[admission] object GoalPhaseNativeProgramRepair {
   private given Encoder[Application] = deriveEncoder
   private given Decoder[Application] = deriveDecoder
 
-  def continuation(from: InstanceRecord): String =
-    from.identity.value + ":ordered-repair:" + (from.revision.value + 4)
+  def continuation(from: InstanceRecord, followupSlotsVersion: Option[Int] = None): String =
+    from.identity.value + ":ordered-repair:" + (from.revision.value + (if (followupSlotsVersion.contains(2)) 6 else 4))
 
-  def anticipatedC(from: InstanceRecord): Consequence[InstanceRecord] =
-    (1 to 4).foldLeft(Consequence.success(from)) { (prior, ordinal) => prior.flatMap { record =>
+  def anticipatedC(from: InstanceRecord, followupSlotsVersion: Option[Int] = None): Consequence[InstanceRecord] =
+    (1 to (if (followupSlotsVersion.contains(2)) 6 else 4)).foldLeft(Consequence.success(from)) { (prior, ordinal) => prior.flatMap { record =>
       record.appendC(record.revision, F.history(record, "phase.Repair", s"anticipated-included-repair-$ordinal"))
     }}
 
@@ -136,14 +142,17 @@ private[admission] object GoalPhaseNativeProgramRepair {
       case Left(reason) => Consequence.success(Left(reason))
       case Right(material) =>
         val full = _prompt(input, material, diff)
-        val (prompt, bounded) = selectFirstPrompt(full, _bounded_prompt(input, material, continuation(original)), limit)
-        val issued = material.copy(promptForm = Some(if (bounded) "bounded" else "full"))
+        val version = Option.when(input.sourceRevision.toLongOption.contains(original.revision.value + 6))(2)
+        val assigned = continuation(original, version)
+        val (prompt, bounded) = selectFirstPrompt(full, _bounded_prompt(input, material, assigned), limit)
+        val issued = material.copy(promptForm = Some(if (bounded) "bounded" else "full"),
+          issuedPrompt = Option.when(bounded)(prompt), followupSlotsVersion = version)
         val bytes = prompt.getBytes(UTF_8).length
         if (bytes > limit) Consequence.success(Left(s"package-size-limit: request=$bytes bytes, limit=$limit bytes"))
         else GoalPhaseNativeReviewPackage.materialC(core, snapshot.tree, paths, diff, Int.MaxValue).map {
           case None => Left("incomplete-context: candidate diff cannot be attributed to all replacement files")
           case Some(_) => Right(A.Binding(source.current.identity.value, original.revision.value, kind,
-            continuation(original), snapshot.tree, issued.asJson) -> prompt)
+            assigned, snapshot.tree, issued.asJson) -> prompt)
         }
     }
   } yield result
@@ -155,9 +164,89 @@ private[admission] object GoalPhaseNativeProgramRepair {
   def materialC(attempt: A.Retained): Consequence[Material] =
     attempt.binding.input.as[Material].toOption.filter(material => material.asJson == attempt.binding.input &&
       material.tree == attempt.binding.candidate && material.maximumBytes > 0 &&
-      material.promptForm.forall(Set("full", "bounded")) && material.files.nonEmpty &&
+      material.promptForm.forall(Set("full", "bounded")) && material.followupSlotsVersion != null &&
+      material.followupSlotsVersion.forall(_ == 2) && material.issuedPrompt != null &&
+      material.issuedPrompt.forall(prompt => material.promptForm.contains("bounded") &&
+        prompt.getBytes(UTF_8).length <= material.maximumBytes) && material.files.nonEmpty &&
       material.files.map(_.path).distinct.size == material.files.size).map(Consequence.success)
       .getOrElse(F.invalid("Native program repair has no exact retained source material"))
+
+  /** Resolve a repair evidence request only from the exact issued bounded
+    * prompt and the retained pre-write candidate files. Legacy attempts with no
+    * prompt-form evidence cannot be reinterpreted as a new bounded prompt. */
+  private[admission] def prepareRepairFollowup(binding: A.Binding, material: Material,
+    result: Json, limit: Int, includePrior: Boolean = true): Either[String, GoalPhaseBoundedContext.FollowupPacket] = {
+    import GoalPhaseBoundedContext.*
+    val prepared = for {
+      _ <- Option.when(binding != null && material != null && result != null && binding.kind == kind &&
+        binding.candidate == material.tree && binding.input == material.asJson && material.promptForm.contains("bounded"))(())
+      prompt <- material.issuedPrompt
+      line <- prompt.linesIterator.toVector.lastOption
+      json <- io.circe.parser.parse(line).toOption
+      if json.hcursor.get[String]("candidate").toOption.contains(binding.candidate) &&
+        json.hcursor.get[String]("continuation").toOption.contains(binding.continuation)
+      check <- json.hcursor.downField("failedCheck").get[String]("identity").toOption.filter(_.nonEmpty)
+      paths <- json.hcursor.get[Vector[String]]("candidatePaths").toOption
+      if paths == material.files.map(_.path) && paths.distinct == paths
+      rows <- json.hcursor.get[Vector[Json]]("sourceRanges").toOption.filter(_.nonEmpty)
+      prior <- rows.foldLeft(Option(Vector.empty[EvidenceRange])) { (acc, row) => for {
+        existing <- acc
+        fields <- row.asObject.filter(_.keys.toSet == Set("path", "blob", "firstLine", "lastLine", "text"))
+        path <- fields("path").flatMap(_.asString)
+        file <- material.files.find(_.path == path)
+        blob <- fields("blob").flatMap(_.asString)
+        if blobId(material.tree, file.text).contains(blob)
+        first <- fields("firstLine").flatMap(_.asNumber).flatMap(_.toInt).filter(_ > 0)
+        last <- fields("lastLine").flatMap(_.asNumber).flatMap(_.toInt).filter(n => n >= first && n <= file.text.split("\n", -1).length)
+        lines = file.text.split("\n", -1).toVector
+        if fields("text").flatMap(_.asString).contains(lines.slice(first - 1, last).mkString("\n"))
+      } yield existing :+ EvidenceRange(path, first, last) }
+      missing <- A.missingEvidence(binding, result)
+      sources <- material.files.foldLeft(Option(Vector.empty[EvidenceSource])) { (acc, file) => for {
+        existing <- acc
+        blob <- blobId(material.tree, file.text)
+      } yield existing :+ EvidenceSource(file.path, material.tree, blob, file.text) }
+    } yield (prompt, check, paths, prior, missing, sources)
+    prepared.toRight("repair-followup-unavailable").flatMap { (prompt, check, paths, prior, missing, sources) =>
+      val context = FollowupBinding(binding.continuation, binding.candidate, check, paths, prompt, prior)
+      val request = FollowupRequest(binding.continuation, binding.candidate, check, 1,
+        missing.ranges.map(r => EvidenceRange(r.path, r.firstLine, r.lastLine)))
+      resolveFollowup(context, request, sources, math.min(limit, material.maximumBytes), includePrior)
+    }
+  }
+
+  private[admission] def retainedRepairFollowup(progress: Progress, limit: Int, includePrior: Boolean = true): Either[String, GoalPhaseBoundedContext.FollowupPacket] =
+    Option(progress).flatMap(value => value.attempt.outcome.filter(outcome => outcome.status == "returned-unusable" &&
+      outcome.reason == "provider-context-incomplete" && A.responseIdentity(outcome).nonEmpty).flatMap(_.result)
+      .map(value.attempt.binding -> _)).toRight("repair-followup-not-attributed").flatMap { (binding, result) =>
+      prepareRepairFollowup(binding, progress.material, result, limit, includePrior)
+    }
+
+  private[admission] def followupEvidenceHash(encoded: String): String =
+    java.security.MessageDigest.getInstance("SHA-256").digest(encoded.getBytes(UTF_8)).map(b => f"${b & 0xff}%02x").mkString
+
+  private[admission] def followupEditRanges(progress: Progress): Vector[GoalPhaseBoundedContext.Range] = {
+    val ranges = for {
+      retained <- progress.followup
+      expected <- retained.editEvidenceSha256
+      if retained.phase == "result" && retained.second == progress.attempt.binding &&
+        retained.result == progress.attempt.outcome && retained.firstOutcome.reason == "provider-context-incomplete" &&
+        A.responseIdentity(retained.firstOutcome).nonEmpty
+      first = A.Retained(progress.attempt.record, retained.first, Some(retained.firstOutcome))
+      packet <- retainedRepairFollowup(Progress(first, progress.material), progress.material.maximumBytes, includePrior = false).toOption
+      if followupEvidenceHash(packet.encoded) == expected
+      json <- io.circe.parser.parse(packet.encoded).toOption
+      rows <- json.hcursor.get[Vector[Json]]("ranges").toOption
+      selected <- rows.foldLeft(Option(Vector.empty[GoalPhaseBoundedContext.Range])) { (prior, row) => for {
+        existing <- prior
+        path <- row.hcursor.get[String]("path").toOption
+        firstLine <- row.hcursor.get[Int]("firstLine").toOption
+        lastLine <- row.hcursor.get[Int]("lastLine").toOption
+        text <- row.hcursor.get[String]("text").toOption
+      } yield existing :+ GoalPhaseBoundedContext.Range(path, firstLine, lastLine, text) }
+    } yield selected
+    ranges.getOrElse(Vector.empty)
+  }
 
   def workC(material: Material): Consequence[WorkflowInteraction[S.Request, Nothing]] =
     WorkflowWorkOrderJsonV1.decodeC(material.work, S.inputCodec)
@@ -179,7 +268,7 @@ private[admission] object GoalPhaseNativeProgramRepair {
     scopedRanges = input.checkFailure.flatMap(_.validation.receipts.lastOption).flatMap(_.processObservation).flatMap { observation =>
       val diagnostic = WorkflowSbtCapture.text(observation.stdout).value + "\n" + WorkflowSbtCapture.text(observation.stderr).value
       GoalPhaseBoundedContext.diagnosticRanges(progress.material.files.map(f => f.path -> f.text), diagnostic, 30).toOption
-    }.getOrElse(Vector.empty)
+    }.getOrElse(Vector.empty) ++ followupEditRanges(progress)
     parsed <- rows.foldLeft(Option(Vector.empty[(String, Option[String], String)])) { (prior, row) => for {
       values <- prior
       edit <- parseEdit(row, progress.material, scopedRanges)

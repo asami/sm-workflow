@@ -56,6 +56,70 @@ private[admission] object GoalPhaseBoundedContext {
     }
   }
 
+  /** One bounded evidence expansion. The caller supplies observations obtained
+    * from the immutable candidate tree; no filesystem or provider is consulted. */
+  final case class EvidenceRange(path: String, firstLine: Int, lastLine: Int)
+  final case class EvidenceSource(path: String, candidate: String, blob: String, text: String)
+  final case class FollowupBinding(work: String, candidate: String, criterion: String,
+    allowedPaths: Vector[String], prior: String, priorRanges: Vector[EvidenceRange])
+  final case class FollowupRequest(work: String, candidate: String, criterion: String,
+    round: Int, ranges: Vector[EvidenceRange])
+  final case class FollowupPacket(encoded: String, bytes: Int)
+
+  def resolveFollowup(binding: FollowupBinding, request: FollowupRequest,
+    sources: Vector[EvidenceSource], limit: Int, includePrior: Boolean = true): Either[String, FollowupPacket] = {
+    def present(value: String) = value != null && value.nonEmpty
+    def validRange(value: EvidenceRange) = value != null && present(value.path) &&
+      value.firstLine >= 1 && value.lastLine >= value.firstLine
+    def overlaps(a: EvidenceRange, b: EvidenceRange) = a.path == b.path &&
+      a.firstLine <= b.lastLine && b.firstLine <= a.lastLine
+    if (binding == null || request == null || sources == null || binding.allowedPaths == null ||
+        binding.priorRanges == null || request.ranges == null || !present(binding.work) ||
+        !present(binding.candidate) || !present(binding.criterion) || binding.prior == null || limit <= 0)
+      Left("invalid-context")
+    else if (request.work != binding.work || request.candidate != binding.candidate ||
+        request.criterion != binding.criterion) Left("crossed-context")
+    else if (request.round != 1) Left("unsupported-round")
+    else if (binding.allowedPaths.exists(path => !present(path)) ||
+        binding.allowedPaths.distinct != binding.allowedPaths ||
+        binding.priorRanges.exists(range => !validRange(range) || !binding.allowedPaths.contains(range.path)) ||
+        sources.exists(source => source == null || !present(source.path) || !present(source.candidate) || !present(source.blob) || source.text == null) ||
+        sources.map(_.path).distinct.size != sources.size) Left("invalid-context")
+    else if (request.ranges.isEmpty || request.ranges.size > 20 || request.ranges.exists(range => !validRange(range)) ||
+        request.ranges.exists(range => !binding.allowedPaths.contains(range.path))) Left("invalid-range")
+    else if (request.ranges.indices.exists(i => request.ranges.drop(i + 1).exists(overlaps(request.ranges(i), _))) ||
+        request.ranges.exists(range => binding.priorRanges.exists(overlaps(range, _)))) Left("duplicate-evidence")
+    else {
+      val selected = request.ranges.map { range =>
+        sources.find(_.path == range.path) match {
+          case None => Left("source-unavailable")
+          case Some(source) if source.candidate != binding.candidate => Left("crossed-source")
+          case Some(source) if !blobId(source.blob, source.text).contains(source.blob) => Left("source-identity-mismatch")
+          case Some(source) =>
+            val lines = source.text.split("\n", -1).toVector
+            if (range.lastLine > lines.size) Left("range-unavailable")
+            else Right(io.circe.Json.obj("path" -> io.circe.Json.fromString(range.path),
+              "blob" -> io.circe.Json.fromString(source.blob),
+              "firstLine" -> io.circe.Json.fromInt(range.firstLine),
+              "lastLine" -> io.circe.Json.fromInt(range.lastLine),
+              "text" -> io.circe.Json.fromString(lines.slice(range.firstLine - 1, range.lastLine).mkString("\n") +
+                (if (range.lastLine < lines.size) "\n" else ""))))
+        }
+      }
+      selected.collectFirst { case Left(reason) => reason } match {
+        case Some(reason) => Left(reason)
+        case None =>
+          val packet = io.circe.Json.obj((Vector("work" -> io.circe.Json.fromString(binding.work),
+            "candidate" -> io.circe.Json.fromString(binding.candidate),
+            "criterion" -> io.circe.Json.fromString(binding.criterion), "round" -> io.circe.Json.fromInt(1),
+            "ranges" -> io.circe.Json.fromValues(selected.collect { case Right(value) => value })) ++
+            Option.when(includePrior)("prior" -> io.circe.Json.fromString(binding.prior)))*).noSpaces
+          val bytes = packet.getBytes(UTF_8).length
+          if (bytes > math.min(limit, 524288)) Left("encoded-limit-exceeded") else Right(FollowupPacket(packet, bytes))
+      }
+    }
+  }
+
   def applyEdits(candidate: String, actual: String, files: Vector[(String, String)],
     edits: Vector[Edit]): Either[String, Vector[(String, String)]] = {
     if (candidate == null || candidate.isEmpty || candidate != actual)

@@ -25,7 +25,6 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Executable specification for the actual GoalPhase Advance review route.
   * @since   Nov. 29, 2026
   *  version Nov. 30, 2026
-  *  version Dec.  1, 2026
   * @version Dec.  3, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -77,7 +76,69 @@ final class GoalPhaseNativeReviewRoutingSpec extends AnyWordSpec with Matchers w
         _.add("operation", Json.fromString("compile")))))))
 
   "The ordinary native GoalPhase review route" should {
-    Vector("completed", "missing-acceptance", "declined", "context-incomplete", "uncertain", "review-repair", "generic-uncertain", "generic-repair-uncertain", "file-effect-uncertain", "legacy-only", "required-generic-only").foreach { mode =>
+    "enable continuation only for the selected installed member" in {
+      def runner: AiRunner = new AiRunner {
+        def generate(req: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] = Consequence.operationInvalid("unused")
+        def generateRecord(req: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] = Consequence.operationInvalid("unused")
+        def chat(req: AiChatRequest)(using ExecutionContext): Consequence[AiChatResponse] = Consequence.operationInvalid("unused")
+      }
+      val selected = runner
+      val other = runner
+      val component = ComponentId("org.example.ContinuationFixture")
+      val socket = new AiRunnerSocketSet {}
+      val base = SpiMemberMetadata("ai-runner", component.name, ComponentInstanceId.default(component),
+        capabilities = Set("textus-ai.generic-dispatch.v1", "textus-ai.provider-routing.v1"))
+      socket.installSpiMembers(Vector(ResolvedSpiMember(selected, base)))
+      WorkflowAiDispatch.supportsContinuation(socket, selected) shouldBe false
+      socket.installSpiMembers(Vector(ResolvedSpiMember(selected, base.copy(capabilities = base.capabilities + "textus-ai.response-continuation.v1"))))
+      WorkflowAiDispatch.supportsContinuation(socket, selected) shouldBe true
+      WorkflowAiDispatch.supportsContinuation(socket, other) shouldBe false
+      socket.installSpiMembers(Vector(ResolvedSpiMember(selected, base), ResolvedSpiMember(other,
+        base.copy(capabilities = base.capabilities + "textus-ai.response-continuation.v1"))))
+      WorkflowAiDispatch.supportsContinuation(socket, selected) shouldBe false
+    }
+    "fence an invocation-local continuation to its exact first receipt" in {
+      val scope = WorkflowAiDispatch.continuationScope("work-1", "tree-1", "criteria-1", "request-1")
+      val exchange = WorkflowAiDispatch.initialContinuation(scope)
+      val claim = Record.dataAuto("kind" -> "claim")
+      val first = exchange.apply(claim).toOption.get
+      parse(first.toJsonStringC.toOption.get).toOption.get.hcursor.get[String]("kind").toOption shouldBe Some("initial")
+      exchange.apply(claim).toOption shouldBe None
+      val secret = "a" * 64
+      val previous = Record.dataAuto("kind" -> "previous", "work" -> scope.work.value, "candidate" -> scope.candidate.value,
+        "conditions" -> scope.conditions.value, "firstRequest" -> scope.firstRequest.value, "organization" -> "org-1",
+        "project" -> "project-1", "model" -> "model-1", "responseId" -> "resp_1",
+        "capability" -> secret, "provider" -> "openai")
+      exchange.apply(previous).toOption.nonEmpty shouldBe true
+      exchange.apply(previous).toOption shouldBe None
+      exchange.followup(Map("ai.execution.provider" -> "openai", "ai.execution.model" -> "model-1",
+        "openai.response_id" -> "resp_other")) shouldBe None
+      val next = exchange.followup(Map("ai.execution.provider" -> "openai", "ai.execution.model" -> "model-1",
+        "openai.response_id" -> "resp_1")).get
+      next.toString should not include secret
+      val second = parse(next.apply(claim).toOption.get.toJsonStringC.toOption.get).toOption.get.hcursor
+      second.get[String]("kind").toOption shouldBe Some("follow-up")
+      second.get[String]("capability").toOption shouldBe Some(secret)
+      exchange.followup(Map("ai.execution.provider" -> "openai", "ai.execution.model" -> "model-1",
+        "openai.response_id" -> "resp_1")) shouldBe None
+      next.apply(Record.dataAuto("kind" -> "no-result")).toOption.nonEmpty shouldBe true
+      next.completedWithoutPrevious shouldBe true
+      val local = WorkflowAiDispatch.initialContinuation(scope)
+      local.apply(claim).toOption.nonEmpty shouldBe true
+      local.apply(Record.dataAuto("kind" -> "no-result")).toOption.nonEmpty shouldBe true
+      local.completedWithoutPrevious shouldBe true
+      local.followup(Map.empty) shouldBe None
+      val crossed = WorkflowAiDispatch.initialContinuation(scope)
+      crossed.apply(claim).toOption.nonEmpty shouldBe true
+      val wrong = Record.dataAuto("kind" -> "previous", "work" -> scope.work.value, "candidate" -> ("0" * 64),
+        "conditions" -> scope.conditions.value, "firstRequest" -> scope.firstRequest.value, "organization" -> "org-1",
+        "project" -> "project-1", "model" -> "model-1", "responseId" -> "resp_1",
+        "capability" -> secret, "provider" -> "openai")
+      crossed.apply(wrong).toOption shouldBe None
+      crossed.followup(Map("ai.execution.provider" -> "openai", "ai.execution.model" -> "model-1",
+        "openai.response_id" -> "resp_1")) shouldBe None
+    }
+    Vector("completed", "grouped-completed", "missing-acceptance", "declined", "context-incomplete", "uncertain", "review-repair", "generic-uncertain", "generic-repair-uncertain", "file-effect-uncertain", "legacy-only", "required-generic-only").foreach { mode =>
       s"exercise the $mode route without replay" in {
         Given("an isolated logical-dispatch Phase with a real candidate and a synthetic bounded OpenAI runner")
         val parent = Files.createDirectories(Path.of("target/sm-workflow/work/native-review-attempt").toAbsolutePath)
@@ -90,6 +151,7 @@ final class GoalPhaseNativeReviewRoutingSpec extends AnyWordSpec with Matchers w
         val expected = "object RepairExample { val value: Int = 42 }\n"
         val replacements = Vector(_source_path -> expected, _support_path -> "object RepairSupport { val value: Int = 42 }\n")
         val sources = if (repairing) replacements.map((path, text) => path -> text.replace("42", "17"))
+          else if (mode == "grouped-completed") replacements
           else Vector(_source_path -> expected)
         val paths = sources.map(_._1)
         val finding = "RepairExample and RepairSupport both return 17; restore the required value 42."
@@ -371,20 +433,42 @@ final class GoalPhaseNativeReviewRoutingSpec extends AnyWordSpec with Matchers w
             calls.map(_isRepair) should contain (true)
           val stepcalls = calls.filter(req => !_isRepair(req) &&
             _packet(req).hcursor.get[String]("kind").toOption.contains("ReviewStep"))
-          stepcalls.size shouldBe (if (repairing) 2 else 1)
-          if (mode != "completed" && !repairing) calls.size shouldBe 1
+          stepcalls.size shouldBe (if (repairing || mode == "grouped-completed") 2 else 1)
+          if (mode != "completed" && mode != "grouped-completed" && !repairing) calls.size shouldBe 1
           val request = stepcalls.head
           request.metadata("ai.task.contract") shouldBe "textus-ai.generic-dispatch.v1"
           _materialized.get(request) should include ("object RepairExample")
           val continuation = _generic(request).get[String]("workIdentity").fold(error => fail(error.message), identity)
           continuation should include (session.value)
-          val workrevision = history.find(_.causation.value == GoalPhaseNativeReviewAttempt.resultCause)
-            .getOrElse(fail("Review result was not retained")).revision.value + 1L
-          val effects = history.filter(entry => Set(workrevision - 2, workrevision - 1)(entry.revision.value))
-          effects.map(_.causation.value) shouldBe Vector(GoalPhaseNativeReviewAttempt.intentCause, GoalPhaseNativeReviewAttempt.resultCause)
+          if (mode != "grouped-completed") {
+            val workrevision = history.find(_.causation.value == GoalPhaseNativeReviewAttempt.resultCause)
+              .getOrElse(fail("Review result was not retained")).revision.value + 1L
+            val effects = history.filter(entry => Set(workrevision - 2, workrevision - 1)(entry.revision.value))
+            effects.map(_.causation.value) shouldBe Vector(GoalPhaseNativeReviewAttempt.intentCause, GoalPhaseNativeReviewAttempt.resultCause)
+          }
           val causes = history.map(_.causation.value)
           val completion = _id(request) + ":result"
           mode match {
+            case "grouped-completed" =>
+              val packets = stepcalls.map(_packet)
+              val candidates = packets.map(_.hcursor.downField("candidate").focus)
+              val receipts = packets.map(_.hcursor.get[String]("checksReceipt").toOption)
+              val resources = packets.map(_.hcursor.get[String]("workResource").toOption)
+              candidates.distinct.size shouldBe 1
+              receipts.distinct.size shouldBe 1
+              resources.distinct.size shouldBe 1
+              stepcalls.map(_id).distinct.size shouldBe 2
+              val allocated = packets.flatMap(_.hcursor.downField("group").get[Vector[String]]("paths").toOption.get)
+              allocated.toSet shouldBe paths.toSet
+              allocated.distinct.size shouldBe allocated.size
+              packets.foreach { packet =>
+                packet.hcursor.downField("review").get[Vector[String]]("changedPaths").toOption.get.toSet shouldBe paths.toSet
+                packet.hcursor.downField("review").get[String]("diff").toOption.get should include ("RepairExample")
+                packet.hcursor.downField("group").get[String]("instructions").toOption.get should include ("interactions")
+              }
+              causes should contain (GoalPhaseNativeReviewAttempt.groupedIntentCause)
+              first.work.map(_.kind) should not contain "ReviewStep"
+              second.work.map(_.kind) should not contain "ReviewStep"
             case "review-repair" =>
               Then("the bounded repair applies both source replacements once and revalidates the changed candidate for fresh review")
               calls.map(_isRepair) shouldBe Vector(false, true, false)
