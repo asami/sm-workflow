@@ -283,6 +283,31 @@ final class RepositorySyncFormalFailureContinuationSpec extends AnyWordSpec with
       })
       failed.stderr.getBytes(java.nio.charset.StandardCharsets.UTF_8).length should be > 65536
     }
+    "bind the hop independently of an initial or repaired merge namespace" in {
+      def withKeys(value: N.Target, candidate: String, failure: String, intent: String): N.Target =
+        value.copy(candidateKey = candidate, failureKey = failure, intentKey = intent,
+          candidateReference = ContextReference("session:native-" + candidate, "1"),
+          failureReference = ContextReference("session:native-" + failure, "1"),
+          intentReference = ContextReference("session:native-" + intent, "1"))
+      val repaired = target.copy(sourceNamespace = "repair-4")
+      val selected = for {
+        phase <- Vector("local-main-local-", "local-main-remote-")
+        value <- Vector(target, repaired)
+      } yield {
+        val namespace = if (value.sourceNamespace.isEmpty) "" else value.sourceNamespace + "-"
+        val key = phase + namespace
+        withKeys(value, key + "pending-merge", key + "validation-result-3", key + "validation-intent-3")
+      }
+      selected.foreach(value => N.decodeTarget(value.asJson) shouldBe Right(value))
+      val localRepair = selected(1)
+      val remoteRepair = selected(3)
+      val crossed = withKeys(localRepair, localRepair.candidateKey, remoteRepair.failureKey, localRepair.intentKey)
+      val wrongRepair = withKeys(localRepair, selected.head.candidateKey, localRepair.failureKey, localRepair.intentKey)
+      val sourcePurpose = withKeys(purpose, "local-main-source-" + purpose.candidateKey,
+        "local-main-source-" + purpose.failureKey, "local-main-source-" + purpose.intentKey)
+      N.decodeTarget(sourcePurpose.asJson) shouldBe Right(sourcePurpose)
+      Vector(crossed, wrongRepair).foreach(value => N.decodeTarget(value.asJson).isLeft shouldBe true)
+    }
     "refuse UNKNOWN structural missing mismatched and failed prefixes" in {
       Given("a selected product check whose failed result must be formally attributable")
       When("termination or the retained selection and prefix is changed")

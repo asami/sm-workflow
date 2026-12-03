@@ -233,7 +233,8 @@ private[smworkflow] object RepositorySyncFormalFailureContinuation {
     t.actual != null && t.actual.observed != null && t.actual.observed.branch == t.context.localBranch &&
     t.indexTree != null && t.indexTree.matches("[0-9a-f]{40}|[0-9a-f]{64}") &&
     (t.purpose.nonEmpty || t.actual.mergeHead.nonEmpty) && t.processPlan != null && t.processPlan.asObject.exists(_.nonEmpty) &&
-    _valid_source_keys(t) && t.pending != null && t.pending.forall(p => p != null && exact(p.identity) && p.expectedRevision == t.frontierRevision &&
+    _source_phases.exists(_valid_source_keys(t, _)) &&
+    t.pending != null && t.pending.forall(p => p != null && exact(p.identity) && p.expectedRevision == t.frontierRevision &&
       p.entityRevision == "1" && p.status == "Available" && p.claim != null && p.claim.isEmpty && p.input != null &&
       RepositorySyncNativeMergeRepair.inputCodec.decode(p.input).isRight) && _valid_selection(t)
   /** The current fixed policy and slot are the sole source of additions. */
@@ -308,16 +309,18 @@ private[smworkflow] object RepositorySyncFormalFailureContinuation {
       progress.receipts.lastOption.exists(receipt => receipt.identity == check.identity &&
         receipt.sbt.contains(group.batches.last.facts) && receipt.processObservation.contains(group.batches.last.process)))
       .map(group => RepositorySyncPurposeRuntime.attemptPrefix(progress) + "-ordinary-" + index + "-batch-" + (group.batches.size - 1))
-  private def _valid_source_keys(t: Target): Boolean = t.purpose match {
-    case None => t.candidateKey == N.candidateKey(t.sourceNamespace, "pending-merge") &&
-      t.failureKey == N.candidateKey(t.sourceNamespace, "validation-result-" + (t.checkIndex + 2)) &&
-      t.intentKey == N.candidateKey(t.sourceNamespace, "validation-intent-" + (t.checkIndex + 2))
+  // Retained keys already encode the hop. Keep the existing public and stored target formats.
+  private val _source_phases = Vector(None, Some("local-main-source"), Some("local-main-local"), Some("local-main-remote"))
+  private def _valid_source_keys(t: Target, phase: Option[String]): Boolean = t.purpose match {
+    case None => t.candidateKey == N.phaseKey(phase, t.sourceNamespace, "pending-merge") &&
+      t.failureKey == N.phaseKey(phase, t.sourceNamespace, "validation-result-" + (t.checkIndex + 2)) &&
+      t.intentKey == N.phaseKey(phase, t.sourceNamespace, "validation-intent-" + (t.checkIndex + 2))
     case Some(progress) => progress.cursor >= 0 && progress.attempt >= 0 && progress.slotCursor >= 0 && t.sourceNamespace.isEmpty &&
-      t.candidateKey == "purpose-" + (progress.cursor + 1) +
-        (if (progress.attempt == 0) "" else "-repair-" + progress.attempt) + "-prepared" &&
+      t.candidateKey == N.phaseKey(phase, "", "purpose-" + (progress.cursor + 1) +
+        (if (progress.attempt == 0) "" else "-repair-" + progress.attempt) + "-prepared") &&
       (Vector(RepositorySyncPurposeRuntime.attemptPrefix(progress) + "-check-" + t.checkIndex) ++
         _ordinary_failure_key(progress, t.checkIndex, t.check)).exists(base =>
-          t.failureKey == base + "-result" && t.intentKey == base + "-intent")
+          t.failureKey == N.phaseKey(phase, "", base + "-result") && t.intentKey == N.phaseKey(phase, "", base + "-intent"))
   }
   def decodeTarget(value: Json): Either[String, Target] = Option(value).toRight("Formal failure target is absent")
     .flatMap(_.as[Target].left.map(_.message))
@@ -363,7 +366,7 @@ private[smworkflow] object RepositorySyncFormalFailureContinuation {
           .map(Consequence.success).getOrElse(N.invalid("failed purpose slot is absent"))
         prefix = RepositorySyncPurposeRuntime.attemptPrefix(progress)
         failurebase = _ordinary_failure_key(progress, index, check).getOrElse(prefix + "-check-" + index)
-        _ <- if (_key(failed, store.identity) == failurebase + "-result") Consequence.unit
+        _ <- if (_key(failed, store.identity) == N.phaseKey(store.phase, "", failurebase + "-result")) Consequence.unit
           else N.invalid("Formal purpose failure does not match its actual check or batch result")
         intent <- _load_c(store, failurebase + "-intent")
         candidate <- _load_c(store, "purpose-" + (progress.cursor + 1) +
@@ -512,7 +515,8 @@ private[smworkflow] object RepositorySyncFormalFailureContinuation {
       _reference(identity, _key(source.intent, identity)), source.index, source.check, source.checks, source.prefix,
       source.receipt, validation, source.failed.payload.validation, source.failed.payload.purposes, reconstructed.orElse(source.slot),
       actual, tree, plan, inspected.map(_._1), version, proposed)
-    _ <- if (validTarget(target)) Consequence.unit else N.invalid("formal failure target is incomplete or crossed")
+    _ <- if (validTarget(target) && _valid_source_keys(target, store.phase)) Consequence.unit
+      else N.invalid("formal failure target is incomplete or crossed")
     _ <- _live_source_c(source, target)
   } yield Observation(session, source, target, inspected.map(_._2))
   private def _reconstructed_slot_c(store: N.Store, progress: P.Progress, check: C.Check, receipt: C.Receipt,
@@ -560,14 +564,18 @@ private[smworkflow] object RepositorySyncFormalFailureContinuation {
   }
 
   private def _authenticate_target_c(store: N.Store, current: InstanceRecord, target: Target): Consequence[Source] = for {
+    _ <- if (validTarget(target) && _valid_source_keys(target, store.phase)) Consequence.unit
+      else N.invalid("formal failure direction crosses its original retained source")
     before <- prefixC(current, target.frontierRevision)
     candidate <- _load_c(store, target.candidateKey)
     failed <- _load_c(store, target.failureKey)
     intent <- _load_c(store, target.intentKey)
     source = Source(store, candidate, failed, intent, target.selectedChecks, target.check, target.checkIndex,
       target.successfulPrefix, target.failed, target.sourceNamespace, target.purposeSlot)
-    _ <- if (validTarget(target) && before.causation.value == target.frontierCause && target.sessionId == store.identity &&
+    _ <- if (before.causation.value == target.frontierCause && target.sessionId == store.identity &&
         target.context == store.context && target.root == store.original.repositoryRoot && target.endpoint == store.declaration.target.endpoint &&
+        _key(candidate, store.identity) == target.candidateKey && _key(failed, store.identity) == target.failureKey &&
+        _key(intent, store.identity) == target.intentKey &&
         candidate.record.revision.value.toString == target.candidateRevision && failed.record.revision.value.toString == target.failureRevision &&
         intent.record.revision.value.toString == target.intentRevision && failed.payload.purposes == target.purpose &&
         failed.payload.validation == target.mergeState) Consequence.unit
@@ -584,8 +592,10 @@ private[smworkflow] object RepositorySyncFormalFailureContinuation {
       if (value.pending == candidate && value.namespace == target.sourceNamespace) Consequence.unit
       else N.invalid("formal failure candidate is no longer the actual original lineage")) else Consequence.unit
   } yield source
-  def selectedC(store: N.Store, current: InstanceRecord): Consequence[Option[Saved]] =
-    current.history.reverse.find(_.currentProgression.contains(ProgressionReference("sync.FormalFailureContinuationAdmitted"))) match {
+  def selectedC(store: N.Store, current: InstanceRecord): Consequence[Option[Saved]] = {
+    val prefix = "native-repository:" + store.identity + ":"
+    RepositorySyncLocalMain.phaseHistory(current).reverse.find(
+      _.currentProgression.contains(ProgressionReference("sync.FormalFailureContinuationAdmitted"))) match {
       case None => Consequence.success(None)
       case Some(entry) => for {
         direction <- if (entry.causation.value.startsWith(cause)) for {
@@ -597,13 +607,13 @@ private[smworkflow] object RepositorySyncFormalFailureContinuation {
           _ <- if (entry.revision == retained.receipt.nextRevision && retained.receipt.payload.direction.target.pending.exists(
               p => cause + p.identity == entry.causation.value)) Consequence.unit else N.invalid("formal supersession source differs")
         } yield retained.receipt.payload.direction else for {
-          key <- Option(entry.causation.value).filter(_.startsWith("native-repository:" + store.identity + ":formal-failure-"))
-            .map(value => Consequence.success(value.stripPrefix("native-repository:" + store.identity + ":")))
+          key <- Option(entry.causation.value).filter(_.startsWith(prefix + N.phaseKey(store.phase, "", "formal-failure-")))
+            .map(value => Consequence.success(value.stripPrefix(prefix)))
             .getOrElse(N.invalid("formal direction causation is malformed"))
           saved <- _load_c(store, key)
           _ <- _history_c(current, saved)
           direction <- saved.payload.formalFailure.map(Consequence.success).getOrElse(N.invalid("formal direction payload is absent"))
-          _ <- if (direction.target.pending.isEmpty && key == adoptionKey(direction.target)) Consequence.unit
+          _ <- if (direction.target.pending.isEmpty && key == N.phaseKey(store.phase, "", adoptionKey(direction.target))) Consequence.unit
             else N.invalid("formal mechanical admission is not a result-only direction")
         } yield direction
         _ <- direction.asJson.as[Direction].fold(e => N.invalid(e.message), _ => Consequence.unit)
@@ -627,6 +637,7 @@ private[smworkflow] object RepositorySyncFormalFailureContinuation {
         }
       } yield Some(Saved(direction, entry.revision))
     }
+  }
 
   def describeC(identity: String, d: F.Declaration, definition: DefinitionBinding, core: ActionCall.Core,
     validation: C.Policy, acknowledge: String => Consequence[Unit]): Consequence[V.RepositorySyncValidationContinuationDescriptionResult] =

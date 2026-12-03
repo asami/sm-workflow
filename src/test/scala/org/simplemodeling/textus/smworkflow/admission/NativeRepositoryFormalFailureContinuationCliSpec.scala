@@ -6,6 +6,7 @@ import io.circe.parser.parse
 import io.circe.syntax.*
 import java.nio.file.{Files, Path, StandardOpenOption}
 import org.goldenport.cncf.processexecution.SbtOperation
+import org.goldenport.cncf.workflow.ContextReference
 import org.goldenport.cncf.workflow.WorkflowInstancePersistence.*
 import org.scalatest.GivenWhenThen
 import org.scalatest.matchers.should.Matchers
@@ -24,13 +25,21 @@ import SplitPhaseExplicitPartitionFixture.take
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
-final class NativeRepositoryFormalFailureContinuationCliSpec extends AnyWordSpec with Matchers with GivenWhenThen
+final class NativeRepositoryFormalFailureContinuationCliSpec extends NativeRepositoryFormalFailureContinuationCases(false)
+
+@org.goldenport.cncf.validation.annotation.ValidationSpecification(
+  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
+final class NativeRepositoryLocalFormalFailureContinuationCliSpec extends NativeRepositoryFormalFailureContinuationCases(true)
+
+private[admission] abstract class NativeRepositoryFormalFailureContinuationCases(localHop: Boolean)
+    extends AnyWordSpec with Matchers with GivenWhenThen
     with NativeRepositoryContinuationCliFixture {
   private val _plan_key = GoalPhaseWholePhaseCandidateRecovery.processPlanKey
   private val _checks = Vector(C.Check("formal-compile", 1, WorkflowSbtValidation.Kind.Compile),
     C.Check("formal-test", 2, WorkflowSbtValidation.Kind.Test), C.Check("formal-lint", 3, WorkflowSbtValidation.Kind.FixCheck))
   private def _array(value: Json, name: String): Vector[Json] = value.hcursor.get[Vector[Json]](name).toOption.get
-  private def _plan(scenario: NativeWorkflowCliFixture.Scenario, purpose: Boolean, broken: Boolean): Json = {
+  private def _plan(scenario: NativeWorkflowCliFixture.Scenario, purpose: Boolean, broken: Boolean,
+    breakCompile: Boolean): Json = {
     val original = (for {
       config <- parse(Files.readString(scenario.root.resolve(".textus/config.json")))
       raw <- config.hcursor.get[String](_plan_key)
@@ -49,7 +58,7 @@ final class NativeRepositoryFormalFailureContinuationCliSpec extends AnyWordSpec
     }
     val programs = selections.zipWithIndex.flatMap { (selected, index) => _array(selected, "sbtPrograms").map { program =>
       val target = if (purpose) program.mapObject(_.add("target", "purpose-slot-1".asJson)) else program
-      if (broken && index == 1) target.mapObject(fields => fields.add("environment", fields("environment").get.mapObject(
+      if (broken && index == (if (breakCompile) 0 else 1)) target.mapObject(fields => fields.add("environment", fields("environment").get.mapObject(
         _.add("JAVA_TOOL_OPTIONS", "-XX:SmWorkflowInvalidFixtureOption".asJson)))) else target
     }}
     val workspaces = if (purpose) _array(base, "workspaces") else
@@ -71,7 +80,7 @@ final class NativeRepositoryFormalFailureContinuationCliSpec extends AnyWordSpec
     maintenance_parameters() ++ Map("sm-workflow.repository-sync.program-inputs" -> impact.asJson.noSpaces,
       "sm-workflow.repository-sync.dirty-purposes" -> P.Policy(Vector(slot), Vector.empty).asJson.noSpaces)
   }
-  private def _scenario(name: String, purpose: Boolean): NativeWorkflowCliFixture.Scenario = {
+  private def _scenario(name: String, purpose: Boolean, localHop: Boolean = false): NativeWorkflowCliFixture.Scenario = {
     val scenario = fresh(name, checked = true)
     val repository = Path.of(scenario.host.target.root)
     Files.writeString(repository.resolve("project/plugins.sbt"), "addSbtPlugin(\"ch.epfl.scala\" % \"sbt-scalafix\" % \"0.12.1\")\n")
@@ -83,7 +92,7 @@ final class NativeRepositoryFormalFailureContinuationCliSpec extends AnyWordSpec
     if (!purpose) {
       val peer = scenario.root.resolve("formal-peer")
       git(scenario.root, "clone", "--branch", "main", "--", scenario.host.target.endpoint, peer.toString)
-      Files.writeString(peer.resolve("value.txt"), "expected\n")
+      Files.writeString(peer.resolve("value.txt"), if (localHop) "incorrect\n" else "expected\n")
       git(scenario.root, "-C", peer.toString, "add", "--", "value.txt")
       git(scenario.root, "-C", peer.toString, "commit", "-m", "Remote product input")
       git(scenario.root, "-C", peer.toString, "push", scenario.host.target.endpoint, "HEAD:refs/heads/main")
@@ -91,8 +100,53 @@ final class NativeRepositoryFormalFailureContinuationCliSpec extends AnyWordSpec
       git(scenario.root, "-C", repository.toString, "add", "--", "docs/formal-local.md")
       git(scenario.root, "-C", repository.toString, "commit", "-m", "Local independent document")
     }
-    configure(scenario, _parameters(purpose) + (_plan_key -> _plan(scenario, purpose, broken = true).noSpaces))
+    if (localHop) {
+      val descriptor = scenario.root.resolve(".textus/assembly.yaml")
+      val assembly = Files.readString(descriptor)
+      Files.writeString(descriptor, assembly.replace("security:\n",
+        """  - namespace: org.simplemodeling.textus
+          |    id: AiRuntime
+          |    version: 0.2.3-SNAPSHOT
+          |    capabilities: [textus-ai.bounded-task.v1, textus-ai.bounded-included-task.v1]
+          |security:
+          |""".stripMargin))
+      git(scenario.root, "-C", repository.toString, "fetch", "origin")
+      git(scenario.root, "-C", repository.toString, "worktree", "add", "-b", "contribution",
+        scenario.root.resolve("contribution").toString, "origin/main")
+      val contribution = scenario.root.resolve("contribution")
+      Files.writeString(contribution.resolve("docs/formal-contribution.md"), "Independent contribution\n")
+      git(scenario.root, "-C", contribution.toString, "add", "--", "docs/formal-contribution.md")
+      git(scenario.root, "-C", contribution.toString, "commit", "-m", "Local contribution document")
+    }
+    configure(scenario, _parameters(purpose) + (_plan_key -> _host_plan(scenario, purpose, localHop, broken = true).noSpaces))
     scenario
+  }
+  private def _host_plan(scenario: NativeWorkflowCliFixture.Scenario, purpose: Boolean, localHop: Boolean, broken: Boolean,
+    breakCompile: Boolean = false): Json = {
+    val plan = _plan(scenario, purpose, broken, breakCompile)
+    if (!localHop) plan
+    else {
+      val source = "sm-workflow-repository"
+      val main = "formal-canonical-main"
+      val capability = "formal-canonical-git"
+      val component = org.simplemodeling.textus.smworkflow.SmWorkflowComponent.componentId.name
+      val repositories = _array(plan, "gitRepositories")
+      val definition = repositories.find(_.hcursor.get[String]("target").contains(source)).get
+      val canonical = definition.mapObject(_.add("target", main.asJson)
+        .add("identity", "formal-canonical-family".asJson).add("capability", capability.asJson))
+      plan.mapObject(_.add("gitRepositories", (repositories.map(value =>
+          if (value == definition) value.mapObject(_.add("localBranch", "contribution".asJson)) else value) :+ canonical).asJson)
+        .add("workspaces", (_array(plan, "workspaces").map(value =>
+          if (value.hcursor.get[String]("identity").contains(source))
+            value.mapObject(_.add("root", scenario.root.resolve("contribution").toString.asJson)) else value) :+
+          Json.obj("identity" -> main.asJson, "root" -> scenario.root.resolve("repository").toString.asJson)).asJson)
+        .add("workspaceGrants", (_array(plan, "workspaceGrants") :+ Json.obj(
+          "componentId" -> component.asJson, "workspaceId" -> main.asJson, "access" -> "manage".asJson)).asJson)
+        .add("grants", _array(plan, "grants").map(value =>
+          if (value.hcursor.get[String]("componentId").contains(component))
+            value.mapObject(fields => fields.add("capabilities", fields("capabilities").get.mapArray(_ :+ capability.asJson)))
+          else value).asJson))
+    }
   }
   private def _formal(scenario: NativeWorkflowCliFixture.Scenario, session: String): Vector[(String, C.Receipt)] =
     receipts(scenario, session).flatMap(receipt => {
@@ -104,7 +158,7 @@ final class NativeRepositoryFormalFailureContinuationCliSpec extends AnyWordSpec
       last.filter(_.sbt.nonEmpty).map(receipt.reference.identity -> _)
     }).sortBy(_._1)
 
-  "RS-FORMAL-02 isolated public CLI" should {
+  if (!localHop) "RS-FORMAL-02 isolated public CLI" should {
     for (purpose <- Vector(true, false)) {
       s"retain the failed ${if (purpose) "Purpose" else "merge"} receipt and run one new attempt after host correction" in {
         Given("a tiny real candidate whose first product check succeeds and second SBT launcher exits nonzero under an invalid JVM launch option")
@@ -150,7 +204,7 @@ final class NativeRepositoryFormalFailureContinuationCliSpec extends AnyWordSpec
           val head = git(scenario.root, "-C", repository.toString, "rev-parse", "HEAD")
           val index = git(scenario.root, "-C", repository.toString, "write-tree")
           When("the host is corrected and public description observes its actual resolved context")
-          val correctedplan = _plan(scenario, purpose, broken = false)
+          val correctedplan = _plan(scenario, purpose, broken = false, breakCompile = false)
           configure(scenario, Map(_plan_key -> correctedplan.noSpaces))
           val described = describe(scenario, session)
           val description = described.business[V.RepositorySyncValidationContinuationDescriptionResult]
@@ -223,6 +277,112 @@ final class NativeRepositoryFormalFailureContinuationCliSpec extends AnyWordSpec
           Then("the obsolete target is refused")
           obsolete.exitCode should not be 0
         }
+      }
+    }
+  }
+
+  if (localHop) "RS-FORMAL-02 local-first public CLI" should {
+    "resume the repaired local hop after a formal Compile failure and retain all earlier effects" in {
+      Given("a local-first merge repair whose previous candidate passed Compile and failed Test")
+      val stage = episode_stage("formalFailure")
+      val reopened = Option.when(stage == "after")(reopen_episode("formalFailure", "local-repair"))
+      val scenario = reopened.fold(_scenario("formal-local-repair", purpose = false, localHop = true))(_._1)
+      val repository = Path.of(scenario.host.target.root)
+      val session = reopened.fold(scenario.repositoryCall("startRepositorySync", Vector("--input",
+        """{"repositoryIdentity":"sm-workflow-repository","syncMode":"FULL_STATE","mainIntegration":"local-first"}"""))
+        .business[V.RepositorySyncStartResult].sessionId)(_._2)
+      def nextRepair(): NativeWorkflowCliFixture.Result = {
+        var output = advance(scenario, session)
+        var result = output.businessBounded[V.RepositorySyncAdvanceResult]
+        var steps = 0
+        while (!result.submitOperation.contains("submitNativeMergeRepair") && steps < 8) {
+          Set("Progress", "Wait") should contain(result.kind)
+          output = advance(scenario, session)
+          result = output.businessBounded[V.RepositorySyncAdvanceResult]
+          steps += 1
+        }
+        withClue(output.boundedDiagnostic) { result.submitOperation shouldBe Some("submitNativeMergeRepair") }
+        output
+      }
+      val failed = if (reopened.nonEmpty) None else {
+        val first = nextRepair()
+        val issued = first.businessBounded[V.RepositorySyncAdvanceResult]
+        val repair = issued.retainedWork.fold(issued) { retained =>
+          val full = scenario.callService("WorkflowRetainedWorkService", "readWorkflowRetainedWork", Vector("--input", json(retained)))
+            .businessBounded[V.WorkflowRetainedWorkReadResult]
+          take(V.RepositorySyncAdvanceResult.createC(full.response))
+        }.repair.get
+        repair.validationFailure shouldBe Some("formal-test")
+        repair.files.exists(_.path == "value.txt") shouldBe true
+        val result = V.RepositorySyncNativeMergeRepairResult("repaired", "Restore the product input.",
+          repair.files.map(file => if (file.path == "value.txt") file.copy(text = "expected\n") else file), None)
+        val reference = V.WorkflowArtifactReference("local-formal-repair-result", "1")
+        scenario.repositoryCall("submitNativeMergeRepair", Vector("--sessionId", session, "--result", json(result),
+          "--resultReference", json(reference), "--executionEvidence",
+          json(V.WorkflowExecutionEvidence(Vector(reference), Some("local-formal-repair-author"), None, None))))
+          .business[V.RepositorySyncNativeMergeRepairSubmissionResult].accepted shouldBe true
+        // The repaired source is sound. A fixed host launcher option causes its
+        // actual Compile invocation to fail before this candidate reaches Test.
+        configure(scenario, Map(_plan_key -> _host_plan(scenario, purpose = false, localHop = true,
+          broken = true, breakCompile = true).noSpaces))
+        Some(nextRepair())
+      }
+      val old = current(scenario, session)
+      old.history.exists(_.causation.value == "repository-local-main-phase:local") shouldBe true
+      val original = _formal(scenario, session)
+      original.filter(_._2.identity == "formal-compile").map(_._2.exitCode).toSet shouldBe Set(Some(0), Some(1))
+      original.filter(_._2.identity == "formal-test").map(_._2.exitCode) shouldBe Vector(Some(1))
+      val repairedFailure = original.find(_._1.matches(".*-local-main-local-repair-[0-9]+-validation-result-2")).get
+      repairedFailure._2.identity shouldBe "formal-compile"
+      When("the fixed Compile program is corrected and public description observes the same candidate")
+      configure(scenario, Map(_plan_key -> _host_plan(scenario, purpose = false, localHop = true, broken = false).noSpaces))
+      val described = describe(scenario, session)
+      if (stage == "before") {
+        described.exitCode should not be 0
+        described.boundedDiagnostic should include("formal failure target is incomplete or crossed")
+        retain_episode("formalFailure", "local-repair", scenario, session, failed.get.invocation.stdout)
+      } else {
+        val description = described.business[V.RepositorySyncValidationContinuationDescriptionResult]
+        val target = take(RepositorySyncValidationContinuation.anyTargetC(description.target)) match {
+          case RepositorySyncValidationContinuation.FormalFailureTarget(value) => value
+          case _ => fail("Expected a formal failure continuation")
+        }
+        description.choices should contain("AuthorizeNewValidationAfterHostCorrection")
+        target.sourceNamespace should startWith("repair-")
+        target.failureReference.identity shouldBe repairedFailure._1
+        target.failed shouldBe repairedFailure._2
+        target.successfulPrefix.map(_.identity) shouldBe Vector("index-local", "index-remote")
+        val index = git(scenario.root, "-C", repository.toString, "write-tree")
+        target.indexTree shouldBe index
+        val input = direction(scenario, session, described, N.choices.head, true, true)
+        def remote(key: String): String = key.replace("local-main-local-", "local-main-remote-")
+        def reference(key: String): ContextReference = ContextReference(session + ":native-" + key, "1")
+        val otherhop = target.copy(candidateKey = remote(target.candidateKey), failureKey = remote(target.failureKey),
+          intentKey = remote(target.intentKey), candidateReference = reference(remote(target.candidateKey)),
+          failureReference = reference(remote(target.failureKey)), intentReference = reference(remote(target.intentKey)))
+        val crossed = Vector(input.copy(target = N.publicRecord(otherhop)),
+          input.copy(target = N.publicRecord(target.copy(indexTree = "f" * 40))),
+          input.copy(sessionId = "unrelated-session"))
+        crossed.foreach(value => adopt(scenario, value).exitCode should not be 0)
+        current(scenario, session) shouldBe old
+        adopt(scenario, input).business[V.RepositorySyncValidationContinuationAdoptionResult].outcome shouldBe "adopted"
+        adopt(scenario, input).business[V.RepositorySyncValidationContinuationAdoptionResult].outcome shouldBe "already-adopted"
+        _formal(scenario, session) shouldBe original
+        current(scenario, session).history.take(old.history.size) shouldBe old.history
+        Then("only a single new Compile runs for the candidate and the old receipts remain unchanged")
+        val advanced = advance(scenario, session)
+        withClue(advanced.boundedDiagnostic) { advanced.exitCode shouldBe 0 }
+        val after = _formal(scenario, session)
+        original.foreach(value => after should contain(value))
+        val newCompiles = after.filter(_._2.identity == "formal-compile").filterNot(original.contains)
+        newCompiles.map(_._2.exitCode) shouldBe Vector(Some(0))
+        newCompiles.head._1 should include("local-main-local-formal-failure-")
+        val newTests = after.filter(_._2.identity == "formal-test").filterNot(original.contains)
+        newTests.map(_._2.exitCode) shouldBe Vector(Some(0))
+        newTests.head._1 should include("local-main-local-formal-failure-")
+        git(scenario.root, "-C", repository.toString, "write-tree") shouldBe index
+        advance(scenario, session).exitCode shouldBe 0
+        _formal(scenario, session) shouldBe after
       }
     }
   }
