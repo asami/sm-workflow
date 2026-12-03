@@ -58,7 +58,7 @@ import RepositorySyncManagedGitObservation as G
   *  version Oct. 31, 2026
   *  version Oct. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec.  2, 2026
+  * @version Dec.  3, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeWorkContinuation {
@@ -7131,14 +7131,23 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                       selected.requestedModel,
                       phaseRoutingCapability = Option.when(usingPhaseRunner)(WorkflowAiDispatch.phaseRoutingCapability),
                       workKind = Option.when(usingPhaseRunner)(WorkflowAiThinkingPolicy.WorkKind.CompilerRepair))
+                  intentreference = _compiler_reference(cursor.from, "intent").identity
+                  _ = GoalPhaseRepairExecutionLog.record(core, d, session, step.identity, value.candidate, reference,
+                    attempt, "openai", "selected", "bounded-compiler-task", Some(intentreference))
+                  _ = GoalPhaseRepairExecutionLog.record(core, d, session, step.identity, value.candidate, reference,
+                    attempt, "openai", "dispatch", "generic-runner-invoked", Some(intentreference))
                   output = WorkflowAiDispatch.dispatchRetainedC(provider, generic, () => Consequence.success(selected.prompt), core)
                   recorded = output match {
                     case Consequence.Success(generic) =>
-                      val observation = Json.obj(generic.metadata.toVector.map { case (key, value) =>
-                        key -> Json.fromString(value) }*)
-                      val evidence = Json.obj("model" -> generic.model.fold(Json.Null)(id => Json.fromString(id.wire)),
+                      val response = org.goldenport.cncf.spi.ai.runner.AiRecordResponse(generic.record,
+                        generic.model.map(_.wire), generic.metadata)
+                      val observation = GoalPhaseApiReview.boundedRecordEvidence(response).getOrElse(Json.obj())
+                      val route = Json.obj(Vector("ai.task.api_result", "ai.task.route_attempts").flatMap(key =>
+                        generic.metadata.get(key).map(value => key -> Json.fromString(value)))*)
+                      val evidence = observation.deepMerge(Json.obj(
+                        "model" -> generic.model.fold(Json.Null)(id => Json.fromString(id.wire)),
                         "provider" -> generic.metadata.get("ai.execution.provider").fold(Json.Null)(Json.fromString),
-                        "observation" -> observation)
+                        "observation" -> observation.deepMerge(route)))
                       generic.disposition match {
                         case WorkflowAiDispatch.Disposition.ApiCompleted => DeterministicRepair.compilerReplyC(value, generic.record) match {
                           case Consequence.Success(proposal) => initial.copy(outcome = Some("completed"),
@@ -7151,8 +7160,19 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                         case WorkflowAiDispatch.Disposition.ApiFailed => initial.copy(outcome = Some("failed"), evidence = Some(evidence))
                         case _ => initial.copy(outcome = Some("unknown"), evidence = Some(evidence))
                       }
-                    case Consequence.Failure(conclusion) => initial.copy(outcome = Some("unknown"),
-                      evidence = Some(WorkflowAiDispatch.conclusionEvidence(conclusion)))
+                    case Consequence.Failure(conclusion) =>
+                      val evidence = WorkflowAiDispatch.conclusionEvidence(conclusion)
+                      val codes = evidence.hcursor.get[Vector[Json]]("conclusionCauses").toOption.toVector.flatten
+                        .flatMap(_.hcursor.get[String]("code").toOption)
+                      val budgets = conclusion.causes.iterator.flatMap(GoalPhaseApiReview.blockedReason).toVector.distinct
+                      val providerEvidence = conclusion.causes.exists(_.observation.properties.keys.exists(key =>
+                        key.startsWith("ai.provider.") || key.startsWith("openai.") || key.startsWith("gemma.") ||
+                          key == "ai.execution.provider" || key == "ai.task.api_result" || key == "ai.task.route_attempts"))
+                      val reason = budgets.headOption.filter(_ => budgets.size == 1 && !providerEvidence &&
+                        codes.nonEmpty && codes.forall(code => code == budgets.head || code == "ai.dispatch.adapter"))
+                      val retainedEvidence = reason.fold(evidence)(value => evidence.mapObject(_.add("reason", Json.fromString(value))))
+                      initial.copy(outcome = Some(if (reason.nonEmpty) "blocked" else "unknown"),
+                        evidence = Some(retainedEvidence))
                   }
                   next <- BoundedCompilerSupport._compiler_save_c(adapter, d, core, cursor.from, intended, recorded, "result")
                   _ = recorded.outcome.foreach(outcome =>

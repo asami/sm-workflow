@@ -1,6 +1,6 @@
 /**
  * @since   Nov. 17, 2026
- * @version Dec.  2, 2026
+ * @version Dec.  3, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -68,7 +68,7 @@ final class RepositorySyncPhaseContinuationSpec extends AnyWordSpec with GivenWh
         // Retain the native instance and its history before making Git inaccessible.
         var before = Option.empty[String]
         prepare(call => call.currentC(InstanceIdentity(session)).map(value => {
-          before = Some(value.toString)
+          before = Some(take(WorkflowInstanceRecordJsonV1.encodeC(value)))
           ()
         }))
         val checkout = directory.resolve("repository")
@@ -82,7 +82,7 @@ final class RepositorySyncPhaseContinuationSpec extends AnyWordSpec with GivenWh
           first shouldBe completed
           second shouldBe completed
           prepare(call => call.currentC(InstanceIdentity(session)).map(value => {
-            value.toString shouldBe before.get
+            take(WorkflowInstanceRecordJsonV1.encodeC(value)) shouldBe before.get
             ()
           }))
           Files.exists(directory.resolve("sbt-executions.txt")) shouldBe false

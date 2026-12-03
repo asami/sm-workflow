@@ -786,7 +786,13 @@ private[smworkflow] object RepositorySyncProgramImpact {
   def selectRetained(p: Policy, inputs: RepositorySyncDocumentInputs.Assessment,
     selected: Vector[V.Check]): Selection = {
     val ordinary = select(_merge_policy(p), inputs)
-    if (selected.exists(_.effectiveTestScope == SbtTestScope.Admission)) {
+    if (inputs.documentOnly && selected.nonEmpty) {
+      // A mapping that establishes document-only changes adds no product work.
+      // Preserve the actual checks, including any deliberately unselected lint.
+      val depth = if (selected.exists(_.effectiveTestScope == SbtTestScope.Admission)) "ADMISSION"
+        else if (selected.forall(p.fullChecks.contains)) "FULL" else "FOCUSED"
+      ordinary.copy(depth = depth, checks = selected)
+    } else if (selected.exists(_.effectiveTestScope == SbtTestScope.Admission)) {
       val affected = (inputs.consumedPaths ++ inputs.unknownPaths).distinct
       if (ordinary.depth == "FULL" || inputs.unknownPaths.nonEmpty || inputs.binaryPaths.nonEmpty ||
           inputs.submoduleChanges || affected.exists(path => !_source_path(path)))

@@ -273,8 +273,8 @@ private[smworkflow] object RepositorySyncNativeMergeReview {
   private given Decoder[Finding] = deriveDecoder
   private given Encoder[OutstandingQuestion] = deriveEncoder
   private given Decoder[OutstandingQuestion] = deriveDecoder
-  private given Encoder[ExaminedScope] = deriveEncoder
-  private given Decoder[ExaminedScope] = deriveDecoder
+  private[admission] given Encoder[ExaminedScope] = deriveEncoder
+  private[admission] given Decoder[ExaminedScope] = deriveDecoder
   private given Encoder[Result] = deriveEncoder[Result].mapJson(_.mapObject(fields =>
     Vector("inputClassification", "examinedScope").foldLeft(fields)((current, key) =>
       if (current(key).contains(Json.Null)) current.remove(key) else current)))

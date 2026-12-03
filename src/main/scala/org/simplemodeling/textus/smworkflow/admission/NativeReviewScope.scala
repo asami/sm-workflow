@@ -10,7 +10,8 @@ import NativeExternalEvidence.Purpose
 /** Selected independent review targets; native completion owns result validity.
   * @since   Oct.  8, 2026
   *  version Oct. 26, 2026
-  * @version Nov. 17, 2026
+  *  version Nov. 17, 2026
+  * @version Dec.  3, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object NativeReviewScope {
@@ -212,10 +213,16 @@ private[smworkflow] object NativeReviewScope {
       case Some(value) => RepositorySyncDocumentInputs.decodeC(value).map[Either[String, Option[Json]]](p =>
         Right(Some(io.circe.Encoder[RepositorySyncDocumentInputs.Policy].apply(p)))).fold(e => Left(e.toString), identity)
     }
+    examined <- input("examinedScope") match {
+      case None => Right(None)
+      case Some(value) => value.as[RepositorySyncNativeMergeReview.ExaminedScope].left.map(_.message)
+        .map(scope => Some(scope.asJson))
+    }
     _ <- Either.cond(classification.isEmpty || (decision == "decision-needed" && findings.isEmpty), (),
       "Technical input assessment cannot supply acceptance or repair findings")
-  } yield classification.fold(Json.obj("decision" -> Json.fromString(decision), "findings" -> Json.fromValues(findings)))(p =>
-    Json.obj("decision" -> Json.fromString(decision), "findings" -> Json.fromValues(findings), "inputClassification" -> p))
+    verdict = Json.obj("decision" -> Json.fromString(decision), "findings" -> Json.fromValues(findings))
+    classified = classification.fold(verdict)(p => verdict.mapObject(_.add("inputClassification", p)))
+  } yield examined.fold(classified)(scope => classified.mapObject(_.add("examinedScope", scope)))
 
   private def snapshot(input: JsonObject): Either[String, Json] = strings(input, Vector("head", "tree")).map(Json.fromJsonObject)
   private def obj(value: Json): Either[String, JsonObject] = Option(value).flatMap(_.asObject).toRight("Review attestation must be an object")

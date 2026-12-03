@@ -57,17 +57,23 @@ private[smworkflow] object RepositorySyncNativeMergeReviewContinuation {
       case _ => invalid("review has no actual WorkOrder")
     }
 
-  private def _independent(order: WorkflowContinuation.WorkOrder[I.Request]): Boolean = {
+  private def _independent_evidence(order: WorkflowContinuation.WorkOrder[I.Request]): Boolean = {
     val context = order.request.context
-    order.requirement.reviewRequired && order.requirement.disposition.exists(value =>
-      value.placement == ExecutionPlacement.Delegated && value.independence == ExecutionIndependence.Required) &&
+    order.requirement.reviewRequired &&
       context.snapshot.evidenceRevision.exists(revision =>
         context.requiredFacts == Vector(ContextReference("native-review:" + order.request.runId.value, revision))) &&
       order.request.completion.requiredFacts.isEmpty && order.request.evidence.requiredEvidence.isEmpty
   }
 
+  private def _independent(order: WorkflowContinuation.WorkOrder[I.Request]): Boolean =
+    _independent_evidence(order) && order.requirement.disposition.exists(value =>
+      value.placement == ExecutionPlacement.Delegated && value.independence == ExecutionIndependence.Required)
+
+  // Legacy independent review has the same paired host evidence but predates
+  // explicit dispatch dispositions. Provider dispatch still requires one.
   private[admission] def independentlyIssued(work: WorkflowInteraction[I.Request, Nothing]): Boolean =
-    _order_c(work).toOption.exists(_independent)
+    _order_c(work).toOption.exists(order => _independent_evidence(order) && order.requirement.disposition.forall(value =>
+      value.placement == ExecutionPlacement.Delegated && value.independence == ExecutionIndependence.Required))
 
   private def _complete_diff(value: String): Boolean = value.isEmpty ||
     (value.startsWith("diff --git ") && value.endsWith("\n") && !value.contains('\u0000') &&

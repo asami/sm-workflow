@@ -39,16 +39,38 @@ final class DeterministicRepairSpec extends AnyWordSpec with Matchers with Given
     "log a bound attempt live, apply an eligible proposal once, and preserve refusals or uncertainty"
 
   override def run(testName: Option[String], args: org.scalatest.Args): org.scalatest.Status =
-    sys.props.get("smworkflow.spec.deterministicRepairOnly").filter(_.nonEmpty) match {
+    sys.props.get("smworkflow.spec.deterministicRepairOnly")
+      .orElse(sys.env.get("SM_WORKFLOW_SPEC_DETERMINISTIC_REPAIR_ONLY")).filter(_.nonEmpty) match {
       case None => super.run(testName, args)
       case Some("bounded-compiler-readback") =>
         val selected = testNames.filter(_.endsWith(_bounded_compiler_readback_case))
         require(selected.size == 1, "bounded-compiler-readback selection requires exactly one registered test")
         require(testName.forall(selected.contains), "supplied test name must match the bounded-compiler-readback selection")
         super.run(selected.headOption, args)
+      case Some("structural-lint-formatter") =>
+        val selected = testNames.filter(_.endsWith("format a compile-clean candidate (scala3=true, excluded=false)"))
+        require(selected.size == 1, "structural-lint-formatter selection requires exactly one registered test")
+        require(testName.forall(selected.contains), "supplied test name must match the structural-lint-formatter selection")
+        super.run(selected.headOption, args)
       case Some(value) =>
         throw new IllegalArgumentException("unsupported smworkflow.spec.deterministicRepairOnly value: " + value)
     }
+
+  private def _install_empty_http_plan(scenario: F.Scenario): Unit = {
+    scenario.selectOfflineAiRuntime()
+    val path = scenario.root.resolve(".textus/config.json")
+    val config = parse(Files.readString(path)).fold(error => fail(error.message), identity)
+    val plan = Json.obj(
+      "schema" -> Json.fromString("cncf.runtime-http-execution.v1"),
+      "baseUrl" -> Json.fromString("http://127.0.0.1:1/"),
+      "limits" -> Json.obj("connectTimeoutMillis" -> Json.fromInt(1000),
+        "readTimeoutMillis" -> Json.fromInt(10000), "responseBytes" -> Json.fromLong(1048576L)),
+      "grants" -> Json.arr())
+    Files.writeString(path, config.mapObject(_.add("textus.subsystem.http-execution.plan", Json.fromString(plan.noSpaces))
+      .add("textus.ai.bounded-task.openai", Json.fromString("false"))
+      .add("textus.ai.bounded-task.gemma", Json.fromString("false"))
+      .add("textus.ai.bounded-task.ollama", Json.fromString("false"))).spaces2)
+  }
 
   override protected def _prepare_sbt_build_(root: Path, scenario: String): Unit = {
     super._prepare_sbt_build_(root, scenario)
@@ -190,6 +212,27 @@ final class DeterministicRepairSpec extends AnyWordSpec with Matchers with Given
       _submit_(V.GoalPhaseWorkResult("completed", "Specification-owned formatting fixture", Vector.empty, None, None, None, None, None,
         None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None), implementation)
       body(source, _advance_, _submit_, _history_)
+      if (lint) {
+        var issued = Option.empty[GoalPhaseNativeWork.Request]
+        prepare(call => call.goalWorkC(InstanceIdentity(started.sessionId)).map { work =>
+          val order = work.current.asInstanceOf[org.goldenport.cncf.workflow.WorkflowProtocolV1.WorkflowContinuation.WorkOrder[GoalPhaseNativeWork.Request]].request
+          issued = order.input.map(_.value)
+          ()
+        })
+        val request = issued.getOrElse(fail("actual post-repair work was not retained"))
+        if (rollback) {
+          val failure = request.checkFailure.getOrElse(fail("actual failed revalidation was not retained"))
+          val receipts = failure.validation.receipts
+          receipts.map(_.identity) shouldBe Vector("fix-check", "compile")
+          receipts.head.exitCode shouldBe Some(0)
+          receipts.last.exitCode.exists(_ != 0) shouldBe true
+          (receipts.last.stdout + receipts.last.stderr) should include("type mismatch")
+        } else {
+          val checks = request.review.getOrElse(fail("actual revalidation review was not retained")).checks
+          checks.map(check => check.identity -> check.exitCode) shouldBe
+            Vector("fix-check" -> Some(0), "compile" -> Some(0))
+        }
+      }
     }
   }
 
@@ -280,6 +323,12 @@ while True:
       Vector(false, true).foreach { rollback =>
         Given("an isolated ordinary Phase using typed FixCheck and sbt-scalafix 0.12.1 RedundantSyntax.finalObject")
         _format_fixture(lint = true, rollback = rollback) { (source, advance, _, history) =>
+          val repository = source.getParent.getParent.getParent.getParent
+          val separateInput = repository.resolve(".scalafix.conf")
+          val originalSeparateInput = Files.readAllBytes(separateInput).toVector
+          val sentinel = repository.getParent.resolve("outside-repair-sentinel.txt")
+          val sentinelContent = "fixture-owned separate path must remain untouched\n"
+          Files.writeString(sentinel, sentinelContent)
           When("ordinary Advance consumes the real check's proposed diff")
           advance()
           val result = advance()
@@ -303,6 +352,8 @@ while True:
             repeated.work.map(_.kind) shouldBe Some("ReviewStep")
             history().count(value => java.util.Objects.equals(value, DeterministicRepair.applyIntentCause)) shouldBe 1
           }
+          Files.readAllBytes(separateInput).toVector shouldBe originalSeparateInput
+          Files.readString(sentinel) shouldBe sentinelContent
         }
       }
     }
@@ -608,8 +659,8 @@ while True:
     }
   }
 
-  private def _compiler_fixture_reply(request: AiRecordRequest, crossSource: Boolean = false): Record = {
-    val packet = io.circe.parser.parse(request.prompt.substring(request.prompt.lastIndexOf('\n') + 1))
+  private def _compiler_fixture_reply(prompt: String, crossSource: Boolean = false): Record = {
+    val packet = io.circe.parser.parse(prompt.substring(prompt.lastIndexOf('\n') + 1))
       .fold(error => fail(error.message), identity).hcursor
     def _text_(key: String): String = packet.get[String](key).fold(error => fail(error.message), identity)
     packet.get[String]("selectedSource").toOption match {
@@ -665,22 +716,44 @@ while True:
             Consequence.operationInvalid("Unexpected chat")
           def generateRecord(req: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] = {
             calls += 1
-            requestbinding = req.metadata
-            req.metadata.get("ai.task.kind") shouldBe Some("compiler-repair")
+            req.metadata.get("ai.task.contract") shouldBe Some("textus-ai.generic-dispatch.v1")
+            val wire = parse(req.metadata("ai.task.generic")).fold(error => fail(error.message), identity).hcursor
+            def field(name: String): String = wire.get[String](name).fold(error => fail(error.message), identity)
+            val id = field("id")
+            val work = field("workIdentity")
+            val result = field("resultIdentity")
+            val thinking = wire.get[String]("thinkingModel").toOption
+            work should not be empty
+            result should not be empty
             req.requirement.tools shouldBe empty
-            val events = _compiler_events_(req.metadata("ai.task.id"))
+            val events = _compiler_events_(id)
             events.map(_repair_log_field(_, "event")) shouldBe Vector("selected", "dispatch")
-            events.map(_repair_log_field(_, "request")).distinct shouldBe Vector(req.metadata("ai.task.input-reference"))
+            val reference = _repair_log_field(events.head, "request")
+            events.map(_repair_log_field(_, "request")).distinct shouldBe Vector(reference)
+            events.map(_repair_log_field(_, "candidate")).distinct.size shouldBe 1
+            requestbinding = Map("ai.task.id" -> id, "ai.task.continuation" -> work,
+              "ai.task.input-reference" -> reference)
+            val base = Map("ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> id) ++
+              thinking.map("ai.task.thinking_model" -> _)
             if (mode == "blocked") Consequence.operationIllegal("ai.cost-budget", "Fixture declined before dispatch")
-            else if (mode == "declined") Consequence.operationIllegal("ai.task.declined", "Fixture has no eligible candidate")
-            else if (mode == "failed") {
-              val failure = Consequence.operationIllegal("ai.task.failed", "Fixture observed a failed provider response").conclusion
-              val evidence = Map("ai.execution.provider" -> "openai", "ai.provider.http.status" -> "429",
-                "ai.provider.http.request-id" -> "req_native_compiler_fixture")
-              Consequence.Failure(failure.copy(observation = failure.observation.copy(properties = evidence)))
-            }
+            else if (mode == "declined") Consequence.success(AiRecordResponse(Record.empty, None,
+              base ++ Map("ai.task.disposition" -> "api-declined", "ai.task.reason" -> "pre-dispatch-refusal")))
+            else if (mode == "failed") Consequence.success(AiRecordResponse(Record.empty, None,
+              base ++ Map("ai.task.disposition" -> "api-failed", "ai.task.reason" -> "provider-failure",
+                "ai.execution.provider" -> "openai", "ai.provider.http.status" -> "429",
+                "ai.provider.http.request-id" -> "req_native_compiler_fixture")))
             else {
-              val metadata = req.metadata ++ Map("ai.execution.provider" -> "openai",
+              val supplier = req.properties.find(_.name == "textus-ai.generic-dispatch.encoder")
+                .getOrElse(fail("Typed content supplier is absent")).value
+                .asInstanceOf[java.util.function.Supplier[Consequence[String]]]
+              val prompt = supplier.get().toOption.getOrElse(fail("Typed compiler material is unavailable"))
+              val packet = parse(prompt.substring(prompt.lastIndexOf('\n') + 1))
+                .fold(error => fail(error.message), identity).hcursor
+              reference should startWith (id.split(":bounded-compiler:").head + ":ordered-validation:")
+              reference should endWith (":validation")
+              packet.get[String]("validationReference").fold(error => fail(error.message), identity) should endWith (":compile")
+              packet.get[String]("candidate").toOption shouldBe Some(_repair_log_field(events.head, "candidate"))
+              val metadata = base ++ Map("ai.task.disposition" -> "api-completed", "ai.execution.provider" -> "openai",
                 "ai.execution.model" -> "gpt-6-astra", "ai.usage.reservation_basis" -> "verified-daily-reservation",
                 "ai.usage.input_tokens" -> (if (mode == "rejected") "-8" else "8"),
                 "ai.usage.output_tokens" -> (if (mode == "rejected") "unreported" else "13"),
@@ -690,7 +763,7 @@ while True:
               val binding = if (mode == "unbound")
                 metadata.updated("ai.task.id", "other-attempt").updated("openai.response_id", "fixture-unbound-response")
               else metadata
-              val output = _compiler_fixture_reply(req, crossSource = mode == "rejected")
+              val output = _compiler_fixture_reply(prompt, crossSource = mode == "rejected")
               Consequence.success(AiRecordResponse(output, Some("gpt-6-astra"), binding))
             }
           }
@@ -703,7 +776,7 @@ while True:
           }
           socket.installSpiMembers(Vector(ResolvedSpiMember[AiRunner](runner,
             SpiMemberMetadata("ai-runner", providerid.name, ComponentInstanceId.default(providerid),
-              capabilities = Set("textus-ai.bounded-included-task.v1"), isDefault = true))))
+              capabilities = Set("textus-ai.generic-dispatch.v1"), isDefault = true))))
           prepare(call => for {
             _ <- call.setupC(_setup_commands_(root, "Goal").size)
             selection = _goal_selection_(input, "fixture-bounded-compiler-selection", "fixture-bounded-compiler-start")
@@ -870,6 +943,7 @@ while True:
           sbtRepair = Some(TypedSbtHostPlanFixture.normalExecutable),
           repairContinuation = true,
           selectedGoalPaths = Some(Vector("src/test/scala/RepairExample.scala", "build.sbt", "value.txt", "docs/phase.md")))
+        _install_empty_http_plan(scenario)
         val repository = Path.of(scenario.host.target.root)
         val source = repository.resolve("src/test/scala/RepairExample.scala")
         val original = """object RepairExample {
@@ -1260,6 +1334,7 @@ while True:
             |        log("runtime-log:dispatch-visible-before-result")
             |        if mode == "timeout":""".stripMargin) else metalsServerSource
         val scenario = F.freshPackagedMetals(car, scala3, server, mode)
+        _install_empty_http_plan(scenario)
         scenario.selectPackagedInstalled(installed)
         val prepared = scenario.prepareHostInput("prepareGoalStart", scenario.selectedGoalPreparationInput.toRecord())
         withClue(prepared.invocation.logs) { prepared.exitCode shouldBe 0 }
@@ -1380,6 +1455,7 @@ while True:
         val command = F.candidateCommand(car)
         val scenario = F.freshPackagedMetals(car, false, metalsServerSource, "completed",
           scalafixRule = Some("RedundantSyntax"), terminalMetrics = true)
+        _install_empty_http_plan(scenario)
         scenario.selectPackagedInstalled(F.PackagedInstalled(Path.of(command.head), car, Some(command(2))))
         scenario.enablePreparedImportRetention()
         val preparation = scenario.prepareHostInput("prepareGoalStart", scenario.selectedGoalPreparationInput.toRecord())
@@ -1439,6 +1515,12 @@ while True:
         val scenario = F.freshPackagedMetals(car, scala3, metalsServerSource, "completed", formatter = true,
           excludeFormatter = excluded, scalafixRule = Option.when(cleanup)("RedundantSyntax"), history = cleanup,
           structuralLint = scala3)
+        _install_empty_http_plan(scenario)
+        if (scala3 && !excluded) {
+          val configPath = scenario.root.resolve(".textus/config.json")
+          val config = parse(Files.readString(configPath)).fold(error => fail(error.message), identity)
+          Files.writeString(configPath, config.mapObject(_.add("sm-workflow.fix-check", Json.fromBoolean(true))).spaces2)
+        }
         scenario.selectPackagedInstalled(installed)
         val prepared = scenario.prepareHostInput("prepareGoalStart", scenario.selectedGoalPreparationInput.toRecord())
         withClue(prepared.invocation.logs) { prepared.exitCode shouldBe 0 }
@@ -1514,6 +1596,7 @@ while True:
       val car = Path.of(Files.readString(Path.of("target/sm-workflow/packaged-test-car.txt")).trim).toAbsolutePath.normalize
       val command = F.candidateCommand(car)
       val scenario = F.freshPackagedMetals(car, true, metalsServerSource, "completed", scalafixRule = Some("ProcedureSyntax"))
+      _install_empty_http_plan(scenario)
       scenario.selectPackagedInstalled(F.PackagedInstalled(Path.of(command.headOption.getOrElse(fail("Candidate command is empty"))), car, Some(command(2))))
       val prepared = scenario.prepareHostInput("prepareGoalStart", scenario.selectedGoalPreparationInput.toRecord())
       withClue(prepared.invocation.logs) { prepared.exitCode shouldBe 0 }
@@ -1550,6 +1633,7 @@ while True:
       val command = F.candidateCommand(car)
       val scenario = F.freshPackagedMetals(car, true, metalsServerSource, "completed", formatter = true,
         scalafixRule = Some("ProcedureSyntax"), rejectFormattedCandidate = true)
+      _install_empty_http_plan(scenario)
       scenario.selectPackagedInstalled(F.PackagedInstalled(Path.of(command.headOption.getOrElse(fail("Candidate command is empty"))), car, Some(command(2))))
       val prepared = scenario.prepareHostInput("prepareGoalStart", scenario.selectedGoalPreparationInput.toRecord())
       withClue(prepared.invocation.logs) { prepared.exitCode shouldBe 0 }
@@ -1590,6 +1674,7 @@ while True:
       val command = F.candidateCommand(car)
       val scenario = F.freshPackagedMetals(car, true, metalsServerSource, "completed", formatter = true,
         scalafixRule = Some("OrganizeImports"), history = true)
+      _install_empty_http_plan(scenario)
       scenario.selectPackagedInstalled(F.PackagedInstalled(Path.of(command.headOption.getOrElse(fail("Candidate command is empty"))), car, Some(command(2))))
       val prepared = scenario.prepareHostInput("prepareGoalStart", scenario.selectedGoalPreparationInput.toRecord())
       withClue(prepared.invocation.logs) { prepared.exitCode shouldBe 0 }

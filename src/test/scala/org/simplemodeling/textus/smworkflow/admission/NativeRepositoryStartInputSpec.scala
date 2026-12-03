@@ -19,7 +19,8 @@ import org.simplemodeling.textus.smworkflow.value as V
   * Preparation and fixture Start establish no genuine installed task acceptance.
   * @since   Oct. 14, 2026
   *  version Oct. 24, 2026
-  * @version Nov. 17, 2026
+  *  version Nov. 17, 2026
+  * @version Dec.  3, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -236,6 +237,7 @@ final class NativeRepositoryStartInputSpec extends AnyWordSpec with Matchers wit
       val root = Files.createTempDirectory(work, "selected-entry-")
       val input = ThreeWorkflowNormalHostFixture.definition(root).repository.input
       _with_runtime_(root, "Equal") { (owner, component, actor, prepare) =>
+        prepare(setup => setup.setupC(_setup_commands_(root, "Equal").size, scenario = "Equal"))
         val participant = SecuritySubject.from(actor.security).subjectId
         val failedproposal = "specification-missing-repository-entry"
         val newproposal = "specification-new-repository-entry"

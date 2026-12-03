@@ -26,7 +26,7 @@ import GoalPhaseAcceptanceBoundary as A
   * @since   Oct. 13, 2026
   *  version Oct. 28, 2026
   *  version Nov. 27, 2026
-  * @version Dec.  2, 2026
+  * @version Dec.  3, 2026
   * @author  ASAMI, Tomoharu
   */
 private[admission] object NativeWorkflowCliFixture {
@@ -211,6 +211,21 @@ private[admission] object NativeWorkflowCliFixture {
       "Document revision requires the existing normal SBT continuation variant")
     private val _assembly = root.resolve(".textus/assembly.yaml")
     private var _packaged_installed: Option[PackagedInstalled] = None
+    private var _additional_components = Vector.empty[String]
+
+    /** Bind the ordinary AI SPI companion only for scenarios which require it. */
+    def selectOfflineAiRuntime(): Unit = {
+      require(_sequence.isEmpty && _additional_components.isEmpty, "Select the companion before invoking the scenario")
+      val car = sys.props.get("smworkflow.spec.aiRuntimeCar").orElse(sys.env.get("SM_WORKFLOW_SPEC_AI_RUNTIME_CAR"))
+        .map(Path.of(_)).getOrElse(Path.of(System.getProperty("user.home"), ".cncf/local/repository/car/org/simplemodeling/textus/textus-ai-runtime/0.2.3-SNAPSHOT/textus-ai-runtime-0.2.3-SNAPSHOT.car"))
+      require(car.isAbsolute && Files.isRegularFile(car), "Select an existing AiRuntime companion CAR")
+      val descriptor = Files.readString(_assembly)
+      val marker = "security:"
+      require(descriptor.contains(marker) && !descriptor.contains("id: AiRuntime"), "Expected scenario assembly")
+      Files.writeString(_assembly, descriptor.replace(marker,
+        "  - namespace: org.simplemodeling.textus\n    id: AiRuntime\n    version: 0.2.3-SNAPSHOT\n" + marker))
+      _additional_components = Vector("--component-file", car.toString)
+    }
 
     def selectPackagedInstalled(selection: PackagedInstalled): Unit = {
       require(_sequence.isEmpty && _packaged_installed.isEmpty, "Select packaged execution before the first invocation")
@@ -737,7 +752,7 @@ private[admission] object NativeWorkflowCliFixture {
         launcher :+ selector
       } else launcher ++ Vector(mode, selector)
     }
-    private def _launcher = _packaged_installed match {
+    private def _launcher = (_packaged_installed match {
       case Some(selected) => Vector(selected.executable.toString) ++ runtimeArguments(selected.runtime) ++
         Vector(selected.car.toString, "command", "--force-exit", "--no-default-components", s"--textus.assembly.descriptor=$_assembly")
       case None => sys.props.get("smworkflow.spec.installedCommand") match {
@@ -751,7 +766,7 @@ private[admission] object NativeWorkflowCliFixture {
         "org.goldenport.cncf.CncfMain", "--", "--force-exit", "--component-dev-dir", _primary.toString,
         s"--textus.assembly.descriptor=$_assembly")
       }
-    }
+    }) ++ _additional_components
     private def _spawn(argv: Vector[String], installations: Option[Path] = None,
       terminationgracemillis: Long = 5000L): (Process, Invocation) = {
       require(terminationgracemillis > 0, "Owned process termination grace must be positive")

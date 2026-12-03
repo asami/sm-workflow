@@ -32,7 +32,7 @@ import SplitPhaseExplicitPartitionFixture.take
   * compilation. Fixture setup creates inputs; SBT effects use CNCF's native UoW.
   * @since   Nov. 12, 2026
   *  version Nov. 30, 2026
-  * @version Dec.  2, 2026
+  * @version Dec.  3, 2026
   * @author ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -1840,7 +1840,17 @@ allowedKinds = ["text"]
             .add("commitMessage", Json.Null).add("commitIdentity", Json.Null)
             .add("selectedPaths", Vector(_worktree_addition).asJson))
         }
-      val sbt = array(compile, "sbtPrograms") ++ array(focused, "sbtPrograms") ++ artifacts
+      // Register the selected provider workspace when its validation root is B;
+      // retain the numbered checks and the distinct CanonicalAliases binding.
+      val providerChecks = if (validationRoot == root.resolve("b")) {
+        (array(compile, "sbtPrograms") ++ array(focused, "sbtPrograms")).map { program =>
+          val operation = program.hcursor.get[String]("operation").toOption.get
+          val identity = "managed-b-validation-" + operation
+          program.mapObject(_.add("target", "managed-b".asJson)
+            .add("identity", identity.asJson).add("capability", identity.asJson))
+        }
+      } else Vector.empty
+      val sbt = array(compile, "sbtPrograms") ++ array(focused, "sbtPrograms") ++ artifacts ++ providerChecks
       def repository(workspace: String, identity: String, endpoint: Path) = Json.obj("target" -> workspace.asJson,
         "capability" -> (workspace + "-git").asJson, "identity" -> identity.asJson,
         "gitExecutable" -> "/usr/bin/git".asJson, "localBranch" -> "main".asJson, "remote" -> "origin".asJson,
@@ -3722,6 +3732,7 @@ allowedKinds = ["text"]
       directories.foreach(path => Files.createDirectories(Path.of(path)))
       val parameters = Map(RepositorySyncDirectoryList.declaration.name -> directories.asJson.noSpaces,
         ManagedDevelopmentRuntime.declaration.name -> managed.asJson.noSpaces,
+        "textus.subsystem.storage.plan" -> managedStoragePlan.noSpaces,
         // This fixture's text file has no build consumer. Declare that host
         // fact explicitly: a docs/ path alone does not establish applicability.
         RepositorySyncDocumentInputs.declaration.name -> Json.obj(
@@ -4123,6 +4134,7 @@ allowedKinds = ["text"]
       Files.writeString(canonical.resolve("unrelated.txt"), "Unrelated canonical source is not a Git input.\n")
       val before = tree(canonical)
       val parameters = Map("sm-workflow.managed-development" -> policy.copy(repositorySyncEdge = Some(edge.identity)).asJson.noSpaces,
+        "textus.subsystem.storage.plan" -> managedStoragePlan.noSpaces,
         ManagedDevelopmentRepositorySync.mainIntegration.name -> "direct")
       var session = ""
       def json(response: org.goldenport.protocol.operation.OperationResponse): Json = response match {
@@ -4158,6 +4170,10 @@ allowedKinds = ["text"]
       }
     }
   }
+
+  private def managedStoragePlan: Json = ThreeWorkflowNormalHostFixture.storagePlan.mapObject(fields => fields.add("records",
+    (fields("records").get.asArray.get :+ Json.obj("componentId" -> SmWorkflowComponent.componentId.name.asJson,
+      "storeName" -> policy.storeName.asJson, "collection" -> policy.collection.asJson)).asJson))
 
   private def tree(path: Path): Map[String, Vector[Byte]] = if (!Files.exists(path)) Map.empty else {
     import scala.jdk.CollectionConverters.*

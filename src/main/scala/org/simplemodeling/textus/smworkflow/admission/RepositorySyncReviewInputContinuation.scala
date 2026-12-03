@@ -467,8 +467,8 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
     else N.invalid("Technical input continuation requires its actual eligible independent semantic assessment")
 
   /** Ordinary Advance consumes the admitted semantic result without obtaining
-    * another Human answer for classification. The next Advance still issues
-    * fresh independent review; no old decision-needed result becomes PASS.
+    * another Human answer for classification. Its examined scope can cover a
+    * revised candidate only after the normal qualification and admission.
     */
   def continueSemanticC(identity: String, declaration: F.Declaration, definition: DefinitionBinding,
     core: ActionCall.Core, validation: C.Policy, acknowledge: String => Consequence[Unit],
@@ -489,7 +489,7 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
               source.session.started.current, source.saved.validated.payload.copy(
                 stage = "ReviewInputContinuationAdmitted", reviewInputs = Some(direction)))
           } yield Some(NativeWorkflowOperationOutput.repositoryWait(identity,
-            "Technical input assessment retained with applicable successful checks; ordinary Advance requests fresh independent review.",
+            "Technical input assessment retained with applicable successful checks; ordinary Advance resolves the remaining review scope.",
             "ReviewInputContinuationAdmitted"))
       } yield output
       case _ => Consequence.success(None)
@@ -912,9 +912,8 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
           original <- _load_c(store, N.candidateKey(direction.target.namespace, "merge-validated"))
           revised <- store.saveC(validatedKey(direction.target), "native-review-inputs-validation-retained", saved.record,
             _revised_payload(original.payload, direction, Some(evidence)))
-          _ <- qualifyCurrentC(store, revised.record, revised, validation)
-        } yield NativeWorkflowOperationOutput.repositoryWait(store.identity,
-          "Revised input classification and successful checks retained; ordinary Advance selects the remaining review scope.", "MergeValidated")
+          output <- _continue_revised_c(store, revised, validation, port)
+        } yield output
       }
     }
   }
@@ -928,10 +927,10 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
       case None => for {
         _ <- qualifyCurrentC(store, current, saved, validation)
         original <- _load_c(store, N.candidateKey(direction.target.namespace, "merge-validated"))
-        _ <- store.saveC(validatedKey(direction.target), "native-review-inputs-validation-retained", current,
+        revised <- store.saveC(validatedKey(direction.target), "native-review-inputs-validation-retained", current,
           _revised_payload(original.payload, direction, None))
-      } yield NativeWorkflowOperationOutput.repositoryWait(store.identity,
-        "Revised input classification and successful checks retained; ordinary Advance selects the remaining review scope.", "MergeValidated")
+        output <- _continue_revised_c(store, revised, validation, port)
+      } yield output
       case Some(plan) => for {
         adoption <- _authenticate_c(store, current, direction)
         progress <- _supplemental_history_c(store, current, adoption, direction.target, plan)
@@ -940,6 +939,15 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
       } yield result
     }
   } yield output
+
+  private def _continue_revised_c(store: N.Store, revised: N.Stage, validation: C.Policy,
+    port: R.Port): Consequence[V.RepositorySyncAdvanceResult] =
+    admitExaminedC(store, revised.record, revised, validation).flatMap {
+      case Some(admitted) => Consequence.success(NativeWorkflowOperationOutput.repositoryWait(store.identity,
+        "Revised classification, successful checks, and the original independent examined scope satisfy merge admission.",
+        admitted.payload.stage))
+      case None => port.advanceC(store.identity, store.core)
+    }
 
   /** Only an authenticated original independent result can supply examined
     * coverage. The revised candidate and effective inputs are requalified on

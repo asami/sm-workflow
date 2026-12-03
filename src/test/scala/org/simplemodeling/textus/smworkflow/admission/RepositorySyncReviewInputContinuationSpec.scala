@@ -74,6 +74,20 @@ final class RepositorySyncReviewInputContinuationSpec extends AnyWordSpec with M
   import RepositorySyncReviewInputContinuationFixture.*
 
   "Retained input classification" should {
+    "retain the actual full checks for corrected documents without adding unselected lint" in {
+      val documents = (1 to 20).map(i => s"docs/guide-$i.md").toVector.sorted
+      val unclassified = D.Assessment(documents, Vector.empty, documents, Vector.empty, "Unclassified documents")
+      val classified = unclassified.copy(unknownPaths = Vector.empty)
+      val successfulChecks = checks.filterNot(_.kind == WorkflowSbtValidation.Kind.FixCheck)
+
+      R.eligibilityIssues(unclassified, classified, validation, successfulChecks) shouldBe empty
+      val retained = P.selectRetained(impact, classified, successfulChecks)
+      retained.depth shouldBe "FULL"
+      retained.checks shouldBe successfulChecks
+      R.eligibilityIssues(unclassified, classified.copy(unknownPaths = documents.take(1)), validation, successfulChecks)
+        .exists(_.startsWith("Unknown or unavailable inputs remain:")) shouldBe true
+    }
+
     "require authenticated complete examined scope before reusing semantic coverage" in {
       val twenty = (1 to 20).map(i => s"input-$i.scala").toVector
       val issued = request.copy(changedPaths = twenty,
@@ -314,6 +328,13 @@ final class RepositorySyncReviewInputContinuationSpec extends AnyWordSpec with M
       val selected = NativeReviewScope.select(purpose, binding).toOption.get
       selected.hcursor.downField("attestation").downField("result").downField("verdict")
         .get[Json]("inputClassification") shouldBe Right(mapping.asJson)
+      val scopedVerdict = ThreeWorkflowExternalEvidencePorts.repositoryReviewVerdict(result.copy(examinedScope = Some(scope)))
+      scopedVerdict.hcursor.get[Json]("examinedScope") shouldBe Right(scopeJson)
+      val scopedBinding = NativeReviewEvidenceFixture.binding(purpose, verdict = Some(scopedVerdict))
+      val scopedEvidence = NativeReviewScope.select(purpose, scopedBinding).toOption.get
+      scopedEvidence.hcursor.downField("attestation").downField("result").downField("verdict")
+        .get[Json]("examinedScope") shouldBe Right(scopeJson)
+      scopedEvidence should not be selected
       val altered = NativeReviewEvidenceFixture.binding(purpose, verdict = Some(verdict.mapObject(_.add(
         "inputClassification", mapping.copy(consumedPaths = Vector("value.txt")).asJson))))
       NativeReviewScope.select(purpose, altered).toOption.get should not be selected
