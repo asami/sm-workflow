@@ -3189,7 +3189,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                     consumedhistorysubjects = cursor.consumedhistorysubjects ++ input.sourceHistoryRecovery.map(target =>
                       ContextReference(target.sessionId, target.sourceRevision)),
                     candidate = if (answer.result.value.choice == "AdoptPlanRevision" && !phasedeferral) None else cursor.candidate,
-                    validation = if (answer.result.value.choice == "AdoptPlanRevision" && !phasedeferral) None else cursor.validation,
+                    validation = if (choice == "AdoptPlanRevision" && !phasedeferral) None else cursor.validation.map(
+                      GoalPhaseQualification.retainPhaseReview(d, cursor.controller, state, _, next, choice, phasedeferral)),
                     decisioncontext = if (cursor.controller.documentDecision || input.sourceHistoryRecovery.nonEmpty) cursor.decisioncontext
                       else Some(answercontext))
                   following <- GoalPhaseNativeHistory.nextC(source.current, next)
@@ -4394,7 +4395,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             .flatMap(_after_native_c(source, cursor, _, core))
         }
       case None => if (Set(O.Stage.Review, O.Stage.PhaseReview, O.Stage.Closing, O.Stage.PhaseClosing)(cursor.controller.stage) &&
-          !GoalPhaseQualification.satisfied(d, cursor.controller, cursor.validation.map(_.payload)))
+          !GoalPhaseQualification.satisfied(d, cursor.controller, cursor.validation, core))
         _wait_cursor_c(cursor, "Required qualification is not bound to these checks. Existing review/check history is preserved; reconcile through the existing freshness/continuation owner before selecting a new candidate. No old review is rebound or accepted as qualification.")
       else if (cursor.developmentReconstructionAnswer.exists(answer =>
           Set("AdoptDevelopmentReconstruction", "KeepCurrentRequirements")(answer._1)))
@@ -5441,7 +5442,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       anticipated <- NativeReviewAttempt.anticipatedC(cursor.from)
       draft <- _semantic_draft_c(source, cursor.copy(from = anticipated), semantic)
       _ <- _preissue_c(draft, core)
-      _ <- if (GoalPhaseQualification.satisfied(d, draft.controller, draft.validation.map(_.payload))) Consequence.unit
+      _ <- if (GoalPhaseQualification.satisfied(d, draft.controller, draft.validation, core)) Consequence.unit
         else F.invalid("native review cannot dispatch before required qualification")
       captured <- _capture_assigned_c(draft, Vector.empty)
       capturedOrder <- _work_order_c(captured)
@@ -5602,7 +5603,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       scope: GoalPhaseSuspendedReviewRoute.Scope, core: ActionCall.Core):
       Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = for {
       _ <- _preissue_c(plan, core)
-      _ <- if (GoalPhaseQualification.satisfied(d, plan.controller, plan.validation.map(_.payload))) Consequence.unit
+      _ <- if (GoalPhaseQualification.satisfied(d, plan.controller, plan.validation, core)) Consequence.unit
         else F.invalid("The pending review does not meet its required qualification")
       input <- _native_review_input_c(plan, scope.binding, core, WorkflowAiDispatch.selectTypedRunner(core), released = true)
       result <- input match {
@@ -6831,7 +6832,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
               _ <- GoalPhaseProviderTakeover.declineC(plan.input, submitted)
               _ <- _unchanged_decline_candidate_c(plan, call)
             } yield () else Consequence.unit
-            _ <- if (!_is_review(plan.input) || GoalPhaseQualification.satisfied(d, plan.controller, plan.validation.map(_.payload)))
+            _ <- if (!_is_review(plan.input) || GoalPhaseQualification.satisfied(d, plan.controller, plan.validation, call))
               Consequence.unit else F.invalid("Issued review predates required qualification; its checks cannot be rebound to a new suffix")
             _ <- if (nativeReview) for {
               _ <- _retained_native_result_c(plan, submitted, call)

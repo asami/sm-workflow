@@ -128,5 +128,27 @@ final class GoalPhaseQualificationSpec extends AnyWordSpec with Matchers with Gi
       Q.originalPrimary(actual) shouldBe original
       GoalPhaseNativeMetadata.validateRetainedC(original ++ declared, actual.selected, actual.metadata).isSuccess shouldBe true
     }
+
+    "match the retained qualification program without accepting a different suite at the same identity" in {
+      Given("the ordinary and supplemental programs and their selected workspaces")
+      val checks = original ++ suffix
+      val programs = checks.map(check => Json.obj("target" -> check.workspaceIdentity.asJson,
+        "identity" -> check.identity.asJson, "testClasses" -> Vector("fixture.SelectedSuite").asJson))
+      val workspaces = checks.map(check => Json.obj("identity" -> check.workspaceIdentity.asJson,
+        "root" -> "/fixture".asJson))
+      val host = Json.obj("sbtPrograms" -> programs.asJson, "workspaces" -> workspaces.asJson)
+      val qualified = target.copy(hostPlan = host.noSpaces)
+      When("review continuation observes current typed programs")
+      val unrelated = host.mapObject(_.add("sbtPrograms", (programs :+
+        Json.obj("target" -> "unrelated".asJson)).asJson))
+      val differentSuite = programs.last.mapObject(_.add("testClasses", Vector("fixture.OtherSuite").asJson))
+      val changed = host.mapObject(_.add("sbtPrograms", programs.updated(programs.size - 1, differentSuite).asJson))
+      val missing = host.mapObject(_.add("workspaces", workspaces.dropRight(1).asJson))
+      Then("only the original current required and supplemental execution binding still qualifies")
+      Q.retainedReviewProgramsMatch(qualified, host) shouldBe true
+      Q.retainedReviewProgramsMatch(qualified, unrelated) shouldBe true
+      Q.retainedReviewProgramsMatch(qualified, changed) shouldBe false
+      Q.retainedReviewProgramsMatch(qualified, missing) shouldBe false
+    }
   }
 }

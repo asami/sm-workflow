@@ -48,6 +48,8 @@ private[smworkflow] object GoalPhaseQualification {
   final case class Source(session: F.Session, from: InstanceRecord, controller: O.State,
     candidate: GoalPhaseNativeCandidate.Saved)
   final case class Saved(record: InstanceRecord, selection: Selection)
+  final case class RetainedReview private[GoalPhaseQualification] (session: String, receipt: String,
+    planRevision: String, generation: Long)
 
   private def omitAbsentOrder(value: Json): Json = value.mapObject(fields =>
     if (fields("executionOrder").exists(_.isNull)) fields.remove("executionOrder") else fields)
@@ -337,13 +339,81 @@ private[smworkflow] object GoalPhaseQualification {
       }
     }
 
-  def satisfied(d: F.Declaration, state: O.State, payload: Option[GoalPhaseNativeValidation.Payload]): Boolean =
-    configured(d, state).forall { selected => payload.exists(p => p.outcome.contains("passed") &&
+  private def _matches_current(d: F.Declaration, state: O.State, selected: Scope,
+    saved: GoalPhaseNativeValidation.Saved): Boolean = {
+    val p = saved.payload
+    p.outcome.contains("passed") &&
       p.qualification.exists(q => q.target.supplemental == selected.checks &&
         q.target.executionOrder == _effective_order(state, selected) && q.target.scope == scope(state) &&
-        q.target.generation == state.generation && state.candidate.contains(q.target.candidate) &&
+        state.candidate.contains(q.target.candidate) &&
         d.qualificationPolicy.exists(policy => policy.identity == q.target.policyIdentity && policy.revision == q.target.policyRevision)) &&
-      GoalPhaseNativeValidation.successful(p.receipts, p.selected)) }
+      GoalPhaseNativeValidation.successful(p.receipts, p.selected)
+  }
+
+  private def _receipt(saved: GoalPhaseNativeValidation.Saved): String =
+    saved.record.identity.value + ":ordered-validation:" + saved.payload.sourceRevision + ":validation"
+
+  private def _review_matches(d: F.Declaration, state: O.State, saved: GoalPhaseNativeValidation.Saved): Boolean =
+    state.cursor == state.plan.steps.size && state.checksReceipt.contains(_receipt(saved)) &&
+      payloadValid(saved.payload) && saved.payload.receipts.size == saved.payload.selected.size &&
+      saved.payload.qualification.exists { selection =>
+        val target = selection.target
+        target.sessionId == saved.record.identity.value && target.planIdentity == state.plan.identity &&
+          GoalPhaseNativeValidation.selectedChecksC(d, state.plan, None, state.phaseFixCheckDeferral.nonEmpty,
+            state.stepFixCheckSuppression, state.phaseFixCheckOmitted).toOption.contains(target.required)
+      }
+
+  private def _retained_matches(d: F.Declaration, state: O.State, saved: GoalPhaseNativeValidation.Saved): Boolean =
+    saved.reviewQualification.contains(RetainedReview(saved.record.identity.value, _receipt(saved),
+      state.plan.revision, state.generation)) && _review_matches(d, state, saved)
+
+  private[admission] def retainedReviewProgramsMatch(target: Target, current: Json): Boolean = {
+    val workspaces = orderedChecks(target).map(_.workspaceIdentity).toSet
+    def _projection_(plan: Json, rows: String, key: String): Option[Vector[Json]] =
+      plan.hcursor.get[Vector[Json]](rows).toOption.map(_.filter(row =>
+        row.hcursor.get[String](key).toOption.exists(workspaces.contains))).filter(values =>
+        values.flatMap(_.hcursor.get[String](key).toOption).toSet == workspaces)
+    io.circe.parser.parse(target.hostPlan).toOption.exists { previous =>
+      Vector("sbtPrograms" -> "target", "workspaces" -> "identity").forall { case (rows, key) =>
+        _projection_(previous, rows, key).exists(value => _projection_(current, rows, key).contains(value))
+      }
+    }
+  }
+
+  def satisfied(d: F.Declaration, state: O.State, validation: Option[GoalPhaseNativeValidation.Saved],
+    core: ActionCall.Core): Boolean = configured(d, state) match {
+    case None => !validation.exists(saved => saved.payload.qualification.exists(_.target.generation != state.generation) &&
+      Set(O.Stage.PhaseReview, O.Stage.PhaseClosing)(state.stage))
+    case Some(selected) => validation.exists { saved =>
+      _matches_current(d, state, selected, saved) &&
+        (saved.payload.qualification.exists(_.target.generation == state.generation) ||
+          (Set(O.Stage.PhaseReview, O.Stage.PhaseClosing)(state.stage) && _retained_matches(d, state, saved) &&
+            saved.payload.qualification.exists(q => hostC(core).toOption.exists(retainedReviewProgramsMatch(q.target, _)))))
+    }
+  }
+
+  /** Called only while reading the actual accepted ordered-Human completion. The
+    * original typed validation record is left unchanged.
+    */
+  def retainPhaseReview(d: F.Declaration, before: O.State, after: O.State,
+    saved: GoalPhaseNativeValidation.Saved, next: InstanceRecord, choice: String,
+    phaseDeferral: Boolean): GoalPhaseNativeValidation.Saved = {
+    val reviewed = configured(d, before).exists(_matches_current(d, before, _, saved)) &&
+      saved.payload.qualification.exists(q =>
+        (q.target.generation == before.generation && q.target.planRevision == before.plan.revision) ||
+          _retained_matches(d, before, saved))
+    val continuation = if (phaseDeferral && choice == "AdoptPlanRevision")
+      O.phaseAcceptanceDeferralConditionsC(before.plan, after.plan).isSuccess
+      else choice == "ResumeAssignedWork" && before.plan == after.plan
+    if (continuation && next.identity == saved.record.identity && saved.record.revision.value < next.revision.value &&
+        before.stage == O.Stage.Decision && !before.documentDecision && before.decisionSource.contains(O.Stage.PhaseReview) &&
+        after.stage == O.Stage.PhaseReview && after.generation == before.generation + 1 &&
+        before.candidate == after.candidate && before.checksReceipt == after.checksReceipt &&
+        reviewed && _review_matches(d, before, saved) && _review_matches(d, after, saved))
+      saved.copy(reviewQualification = Some(RetainedReview(next.identity.value, _receipt(saved),
+        after.plan.revision, after.generation)))
+    else saved
+  }
 
   /** Existing authorized business Resource reader; no target-sized argv is required. */
   private def inputForCallC[A: ValueReader](incoming: Request, call: ActionCall.Core,

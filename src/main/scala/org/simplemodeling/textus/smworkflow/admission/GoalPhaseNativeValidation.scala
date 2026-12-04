@@ -161,7 +161,8 @@ private[smworkflow] object GoalPhaseNativeValidation {
       _ <- Either.cond(_valid_payload(payload), (), "native Goal validation payload is invalid")
     } yield payload
   }
-  final case class Saved(record: InstanceRecord, payload: Payload)
+  final case class Saved(record: InstanceRecord, payload: Payload,
+    reviewQualification: Option[GoalPhaseQualification.RetainedReview] = None)
   private[admission] final case class SetupRequired(saved: Saved, diagnostic: String)
   private[admission] final case class Attempt(intent: Option[Saved], result: Option[Saved], recovery: Option[Saved] = None)
   private[admission] final case class CheckProgress(saved: Saved, nextAttempt: Option[Int])
