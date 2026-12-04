@@ -73,5 +73,16 @@ Unselected obligations remain pending, without blocking the receiving Phase.
   repair with evidence and counters intact. Record all attempts, checks,
   observed usage and timing; full comparative measurement stays in P256-10–13.
 
+- [ ] P17-13 (X9, shared path): Exercise the ordinary compiler-failure entry
+  points of `sm-test-fix`, `sm-goal-phase` and `sm-goal-task` and record
+  that each reaches the same cause-scoped repair implementation. For
+  equivalent diagnostics, context, effective settings and budget, verify
+  consistent grouping and route/refusal decisions. Verify recompilation
+  discards cleared diagnostics and the common stop rule preserves remaining
+  evidence. Keep caller-specific authorization, validation, review and
+  closure: standalone FIX returns uncommitted changes, while GoalPhase
+  and GoalTask keep their existing acceptance and commit contracts.
+  Reuse P17-11/12 evidence rather than repeating full provider trials.
+
 Phase 6.7 completion does not require these items. No model comparison or new
 chat service is required here.
