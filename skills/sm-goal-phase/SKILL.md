@@ -726,9 +726,10 @@ For a routing audit, invoke the same finite helper with `routing-evidence
 --session-id <Session> --log <absolute retained JSONL>` and repeat
 `--caller-state <absolute retained dispatch JSON>` for existing caller
 snapshots and `--caller-log <absolute retained Codex JSONL>` for an existing
-`target/sm-workflow/logs/codex-ai-opportunities.jsonl`. Use the workflow's configured file log or
-the checkout's
-`target/sm-workflow/logs/repair-events.jsonl` when the runtime uses its default.
+`target/sm-workflow/logs/codex-ai-opportunities.jsonl`. Use the owning checkout's
+`target/sm-workflow/logs/ai-opportunities.jsonl` for sm-workflow events,
+including the dependency checkout when it owns the work. Select
+`repair-events.jsonl` explicitly for historical evidence kept under that name.
 The read groups the selected Session's tool events by request and attempt and
 groups caller snapshots by issued continuation. Use `known-start` and
 `knownLaunches` for observed launch evidence. Prepared snapshots, dispatch
