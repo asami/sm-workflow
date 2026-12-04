@@ -5,15 +5,16 @@ Planned: 2026-11-29 (Asia/Tokyo)
 Scheduled: after [Phase 18](phase-18.md) and before [Phase 23](phase-23.md) in the [current roadmap](README.md#adopted-development-priority--2026-11-24).
 Predecessor: [Phase 28.2](phase-28.2.md)
 Checklist: [Phase 28.3 acceptance](phase-28.3-checklist.md)
-Decision: [Equality diagnostics in ordinary Scala builds](../journal/2026/11/2026-11-29-equality-diagnostics-in-ordinary-scala-builds.md)
+Original decision: [Equality diagnostics in ordinary Scala builds](../journal/2026/11/2026-11-29-equality-diagnostics-in-ordinary-scala-builds.md). The comparison API and adoption policy below supersede the original helper proposal.
 
 ## Goal
 
 Let Scala 3 check direct equality where strict equality is active. Use
 Scalafix for comparison hazards the compiler still permits. Report an
 unresolved operand or collection key as incomplete analysis; preserve the
-reason and location without issuing a source repair solely for missing type
-information. Phase 28.2 qualified a narrow Vector membership rewrite. Its
+reason and location. An equality analysis limitation alone neither blocks Step
+or RepositorySync nor issues a source repair; an executed but incomplete check
+is not evidence that the expression passed analysis. Phase 28.2 qualified a narrow Vector membership rewrite. Its
 success did not establish the quality of ordinary FixCheck diagnostics.
 
 ## Delivery groups
@@ -21,32 +22,60 @@ success did not establish the quality of ordinary FixCheck diagnostics.
 | Step | Work | Observable outcome |
 | --- | --- | --- |
 | P283-01 | Reproduce ordinary findings | Freeze the candidate, rule, source span, effective compiler and lint settings and actual inferred operand or key types for selected Phase 25.3, 25.4 and RepositorySync observations. Distinguish affected blockers and out-of-scope reports. Count both diagnostics and distinct expressions. |
-| P283-02 | Assign direct comparison checks | Resolve effective Scala 3 strict equality at the expression, including compiler options and lexically scoped imports. With strict equality active and successful compilation, omit duplicate incompatible-type checks on direct equality. Keep compiler failures visible. Outside that scope retain checks for demonstrably incompatible operands. |
+| P283-02 | Assign direct comparison checks | Prefer explicit imports in the narrowest useful Scala 3 source scope. Also recognize an effective existing module flag. After a successful compile of the same source and settings, omit the redundant incompatible-type check only for compiler-checked `==` / `!=` at that expression. Keep compiler failures visible and retain lint outside proven strict scope, including for `.equals`. |
 | P283-03 | Correct array and collection analysis | Resolve element access, chained collection transformations and key types. Preserve array reference-vs-element diagnostics and collection checks in either strict mode. Keep unresolvable cases visible as analysis limitations, without a violation or an automatic edit. |
 | P283-04 | Qualify the installed workflow | Run the before/after cases through actual Step and RepositorySync FixCheck with checking enabled in isolated hosts. Compare issued repairs, retained findings and safety controls, then verify an ordinary production-source candidate with the installed rules. |
 
-## Strict equality helpers in P283-02 and P283-03
+## Scala 3 strict equality and the Scalafix boundary
 
-After capturing the P283-01 baseline, qualify the Goldenport Core API first
-(P283-02). Keep ordinary `==` with Scala 3 strict equality when it expresses
-the intended comparison. For a domain-specific `cats.Eq[A]`, qualify
-`Typesafe.strictEqualEq(left)(right)`: fix the static type from the left
-operand before checking the right, and evaluate the comparison with that Eq.
-Qualify `values.typeSafe.strictContainsEq(value)` and `strictIndexOfEq(value)`
-with the existing receiver-bound element type and Eq semantics. Keep
-`containsEq` and `indexOfEq` as compatible forwarding methods.
+- Prefer a narrowly scoped `import scala.language.strictEquality` when
+  adopting strict equality in new production code. Accept an effective
+  `-language:strictEquality` from an existing module's compiler options but
+  do not turn it on across modules as the default migration policy.
+- Qualify the option-based decision first as a controlled fixture, then add
+  lexical import handling. That verification order does not change the
+  import-first adoption policy. An import elsewhere in the file or later in
+  a scope is not proof that it applies to a comparison. Unknown scope or
+  compilation provenance must not suppress the rule.
+- Change the custom Scalafix rule `NoIncompatibleEquality`, not Scalafix
+  itself or the shared direct-call classifier. Hand off only the duplicate
+  operand compatibility check for Scala 3 `==` / `!=` when effective strict
+  equality and successful compilation of the same candidate and settings
+  are established. Keep checks on `.equals`, array reference comparisons,
+  and collection element/key comparisons wherever applicable. Distinguish
+  executed-but-incomplete analysis from a passed or skipped check.
 
-Once the resolved Core artifact passes the consumer checks, migrate
-sm-workflow's allowlisted membership repair output and the staging-order
-lookup in CommitHygiene to the new names (P283-03). Preserve repair
-eligibility, revalidation and rollback. Replay the original 25.3
-`n.toString == parts(1)` unchanged to measure the lint correction.
+## Optional StrictEquality utilities in Goldenport Core
 
-Then assess `Typesafe.strictEqualValue` against an actual production
-comparison. Record why ordinary strict `==` and the Eq helper do or do not
-express its intended behavior, including the distinction between array
-identity and element equality where applicable. Defer the helper if no
-case justifies it; a documented deferral satisfies this decision.
+After the P283-01 baseline, qualify the `StrictEquality` API (P283-02).
+The strict operand type constraint is separate from the comparison relation.
+Infer both operand types without silently widening to a common supertype,
+and require the intended static type relationship explicitly; qualify
+mismatched and sibling-type calls with negative compile tests.
+
+| Operation | Comparison contract |
+| --- | --- |
+| `StrictEquality.sameRef(a)(b)` | Reference identity (`eq`), restricted to reference operands; no boxing to invent object identity. |
+| `StrictEquality.equalValueBy(a)(b)(key)` | Compare the value the caller explicitly selects. No implicit deep comparison of arbitrary objects or arrays; use an explicit element comparison where required. |
+| `StrictEquality.scalaEquals(a)(b)` | Scala standard `==` semantics, including null behavior and the target type's equality. No direct `.equals` substitution, implicit array element comparison, or Cats instance. |
+| `StrictEquality.withCatsEq(a)(b)` | Compare with the selected `cats.Eq` for the verified operand type. |
+
+Keep ordinary `==` / `!=` where they express the intended comparison.
+When that route does not express or cannot establish the intended comparison,
+a developer may choose the applicable `StrictEquality` operation explicitly.
+Do not use a helper to bypass an actual type incompatibility, work around
+missing analysis, or force a blanket source migration. Introduce further
+value-specific helpers only for demonstrated needs.
+
+The existing Vector lookup contract is separate. Qualify
+`values.typeSafe.strictContainsEq(value)` and `strictIndexOfEq(value)` with
+receiver-bound element types and the existing Cats Eq semantics; keep
+`containsEq` and `indexOfEq` as compatible forwarders. After qualifying the
+resolved Core artifact, migrate only the existing allowlisted membership
+repair output and the staging-order lookup in CommitHygiene (P283-03).
+Preserve behavior, repair eligibility, revalidation and rollback. Never turn
+an analysis limitation into automatic repair eligibility. Replay
+`n.toString == parts(1)` unchanged.
 
 ## Phase acceptance on the Phase 25.3 repair
 
@@ -63,8 +92,8 @@ Retain the reasoning for each disposition. Replay the same source, affected
 scope and effective build settings with FixCheck enabled. For valid spans,
 report the blocking count before and after, absolute reduction and percentage
 reduction. Match by source span across rule changes and include newly blocked
-valid spans anywhere in the replayed scope in the after count. Report
-unresolved cases and out-of-scope diagnostics separately.
+valid spans anywhere in the replayed scope in the after count. Report type-resolution coverage, unresolved cases and out-of-scope diagnostics
+separately; a drop in blocking findings alone does not prove type resolution.
 
 Acceptance requires zero remaining or newly introduced false blockers on the
 confirmed valid expressions, including the string/array-element regression.
