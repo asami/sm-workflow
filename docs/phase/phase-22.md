@@ -48,6 +48,25 @@ commit cannot trigger publication or certify A. Retain the independently
 observed B failure and the passing connected delivery case. Record the original
 failed test results and complete the unfinished assertions during stabilization.
 
+## Phase 6.8 delegation operational qualification
+
+P22-14 inherits operational-only confirmation from
+[Phase 6.8](phase-6.8.md#formal-closure-and-operational-carry-forward):
+the actual live leg of P68-16 and the real-environment portions of P68-14,
+P68-22 and P68-33. Keep the 6.8 controlled checks and formal closure in its
+original Session. This item is separate from P22-11 and does not reopen 6.8
+or gate Phase 17's controlled release readiness.
+
+Use an ordinary, explicitly authorized existing-chat delegation when
+available. Retain the actual installed build/skill/ABI/settings, request and
+destination identities, selected checks, commit, required local publication,
+result return and requester artifact adoption/re-entry. Record actual
+activation separately from commit or publication, and avoid replaying
+completed effects. If actual live recovery provenance is relevant, use only
+independently attributable evidence and separately authorized recovery;
+otherwise leave that portion unverified. Reuse equivalent Phase 17 or
+ordinary-use evidence, and distinguish checked, skipped and unverified.
+
 ## Caller results and on-demand diagnostics
 
 P22-12 removes redundant parameter handling to reduce the data the AI caller

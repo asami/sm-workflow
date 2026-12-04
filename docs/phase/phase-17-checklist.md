@@ -22,5 +22,18 @@ Unselected obligations remain pending, without blocking the receiving Phase.
   agree, preserve active work and applicable evidence, and are proven through
   real requested work without redoing unchanged Phase 6.7 acceptance.
 
+- [ ] P17-07 (X6): Qualify representative cases through `sm-goal-task`,
+  `sm-test-fix`, `sm-review-fix` and `sm-delegate-task` using shared AI
+  settings, routing and reservation/settlement. Across the cases prove
+  deterministic no-call, eligible local inference, verified complimentary
+  allowance and refusal when unavailable; no implicit paid API or Codex.
+  Record route, observed usage (or unavailable), selected checks and outcomes.
+- [ ] P17-08 (X7): In a controlled installed environment, verify delegate
+  dispatch through checks, local commit, required `publishLocal`, return and
+  requester adoption/re-entry. Preserve evidence and fence out duplicate
+  effects. Verify standalone FIX remains uncommitted and Task retains its
+  own review/commit duties. Record issues found during representative use
+  and fix release blockers. Real-project confirmation is tracked in P22-14.
+
 Phase 6.7 completion does not require these items. No model comparison or new
 chat service is required here.

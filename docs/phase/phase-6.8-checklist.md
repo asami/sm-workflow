@@ -14,6 +14,14 @@ Actual D2 dispatch, destination execution/publication, returned result and consu
 adoption/activation remain outstanding. See the
 [qualification handoff](https://github.com/asami/sm-workflow/blob/9debf6484e3e16e6739b83688a30a814772c7b29/docs/journal/2026/10/2026-10-27-phase-6.8-caller-delivery-handoff.md).
 
+Operational follow-up assigned to [P22-14](phase-22-checklist.md):
+the actual live cross-chat leg of P68-16 and only the real-environment
+portions of P68-14, P68-22 and P68-33. These remain unverified, not passed.
+Controlled installed contract and recovery cases, controlled delegation
+coverage and independent Phase review remain in 6.8. No checklist box is
+checked by this allocation; collect the formal result in the original
+Phase 6.8 Session.
+
 - [ ] P68-01 (C1): Map actual P67/PA/SHR/RRC/ROBS/Git evidence to reused
   capabilities and gaps; no duplicate work or unsupported completion claims.
 - [ ] P68-02 (C1): Necessary same-purpose file additions/document revisions

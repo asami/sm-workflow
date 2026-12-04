@@ -14,6 +14,24 @@ Checklist: [P68 acceptance](phase-6.8-checklist.md)
 Current delivery: [C5/D4 qualification and successor handoff](https://github.com/asami/sm-workflow/blob/9debf6484e3e16e6739b83688a30a814772c7b29/docs/journal/2026/10/2026-10-27-phase-6.8-caller-delivery-handoff.md)
 Handoff: [development adoption](https://github.com/asami/sm-workflow/blob/9debf6484e3e16e6739b83688a30a814772c7b29/docs/journal/2026/10/2026-10-26-phase-6.8-commit-recovery-handoff.md)
 
+## Formal closure and operational carry-forward
+
+Close the original Phase 6.8 Session on attributable implementation,
+controlled qualification and independent review. Reuse accepted Step evidence;
+preserve Session history and its actual results. The operational-only
+remainder of P68-16 and the real-environment portions of P68-14, P68-22
+and P68-33 are assigned to
+[P22-14](phase-22.md#phase-68-delegation-operational-qualification).
+Their transfer is not PASS. Retain controlled installed CLI/skill/ABI and
+same-Session recovery checks, authentication/authorization, duplicate-effect
+prevention and the integrated review in 6.8. The working checklist continues
+to distinguish the transferred parts from the original obligations.
+
+Phase 17 owns practical usability of existing skills; Phase 22 consumes
+attributable ordinary-use evidence. Do not manufacture a Terminal or close
+this document alone: formal local closure still requires the original
+runtime Session and its actual Final result.
+
 ## Purpose and active-work boundary
 
 Standardize ordinary commit preparation and recovery using the bounded repair

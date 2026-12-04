@@ -3,7 +3,8 @@
 Status: planned; implementation and acceptance pending
 Planned: 2026-10-26 (Asia/Tokyo)
 Owner: sm-workflow development
-Predecessor: [Phase 6.7](phase-6.7.md) shared Task/FIX main route
+Scheduled: after [Phase 28.3](phase-28.3.md) and before [Phase 23](phase-23.md)
+Predecessors: [Phase 6.7](phase-6.7.md) shared Task/FIX route and the delivered [Phase 6.8](phase-6.8.md) delegation contract
 Checklist: [P17 acceptance](phase-17-checklist.md)
 
 ## Ownership
@@ -13,6 +14,37 @@ delivery in 6.7. Preserve the original plan IDs and completion policies.
 This is not a second Task/fix engine or a requirement to implement every possible
 skill. The original [GoalTask](../notes/goal-task-delivery-plan.md) and
 [FIX](../notes/standalone-fix-delivery-plan.md) plans remain requirement detail.
+
+## Practical delivery before Phase 23
+
+Bring forward Phase 17 as a whole, keeping X1–X5 and adding X6–X7 below.
+Do not reimplement or reopen the existing commands. Bring
+`sm-goal-task`, `sm-test-fix`, `sm-review-fix` and `sm-delegate-task`
+to practical readiness, preserving each command's scope, review, commit and
+publication contract. Use representative development scenarios and tune the
+caller and runtime behavior from observed results. Demonstrate release
+readiness in a controlled installed environment; real ongoing project work or
+a particular live destination is not a completion gate.
+
+Reuse the shared Textus AI routing and allowance settings/ledger at the
+runtime owner, including the delegate destination: deterministic repair
+where appropriate, eligible local inference, then verified complimentary
+allowance. Do not silently fall through to a paid API route or Codex when
+those paths are unavailable; preserve an explicit, separately authorized
+choice and record no-call or refusal reasons. Retain selected route,
+attributable usage when available, and actual validation. Reuse the narrow
+dispatch binding if required, not a second router or ledger. Phase 25.6 keeps
+shared-route stabilization, timeouts and comparative measurement; its entire
+qualification is not a prerequisite.
+
+The delegation path verifies authorized dispatch, selected checks, local
+commit, required `publishLocal`, result return and requester adoption/re-entry
+without repeating committed effects. Standalone FIX remains uncommitted;
+GoalTask and delegation retain their own completion rules. Real cross-chat
+operational confirmation transferred from Phase 6.8 belongs to
+[P22-14](phase-22.md#phase-68-delegation-operational-qualification); reuse
+attributable Phase 17 or ordinary-use receipts there, without double testing
+or marking unobserved outcomes passed.
 
 ## Delivery order
 
@@ -32,7 +64,9 @@ may be into 6.7; later needs need not reopen a completed 6.7.
 | X2 | SFIX-3 selection options | Dirty/focused/full options use existing metadata, explicit user scope and preserved unrelated changes; no extra repair engines |
 | X3 | GTASK-3 composition | Several coherent dependent units in one Task share history/counts and one integrated Task closure; internal repair does not create new Sessions |
 | X4 | GTASK-3 / SFIX-3 integrations | An authorized Phase 14 investigation proposal can enter Task/fix; related-repository selection consumes Phase 7 where needed, with honest partial outcomes |
-| X5 | GTASK-4 / SFIX-4 extended adoption | Publish matching extended caller contracts and prove real use with preserved 6.7 results and active Sessions |
+| X5 | GTASK-4 / SFIX-4 extended adoption | Publish matching extended caller contracts and prove representative use with preserved 6.7 results and active Sessions |
+| X6 | Shared AI for Task/FIX and delegation | Eligible local/verified complimentary routes, attributable usage and safe refusal across the existing callers |
+| X7 | Delegation readiness | Controlled installed end-to-end delivery and requester re-entry under the Phase 6.8 contract |
 
 Use one representative connected scenario per new capability before expanding
 breadth. Journal/direct-input Task, basic test/review fix, conditional assessment,
