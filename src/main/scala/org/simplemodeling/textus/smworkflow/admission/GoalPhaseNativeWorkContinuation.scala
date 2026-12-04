@@ -378,6 +378,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     decisioncontext: Option[S.DecisionContext], progress: Option[P.Projection] = None,
     documentpolicy: Option[P.Policy] = None, issues: Option[GoalPhaseFixIssues.State] = None,
     lastReleaseFull: Option[GoalPhaseNativeValidation.Saved] = None,
+    releasecommitreceipt: Option[GoalPhaseNativeReleaseClosure.Saved] = None,
     findings: N.State = N.State(), recordingCandidate: Option[C.Saved] = None,
     adoptedDeferral: Vector[GoalPhaseFixIssues.AdoptedDeferral] = Vector.empty,
     priorReviews: Vector[GoalPhaseNativeReview.Prior] = Vector.empty,
@@ -3944,7 +3945,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         located <- retained match {
           case None => _paused_c(source, cursor.copy(repositoryFrontier = Some(cursor.from)),
             "Final Release commit has an unresolved intent or uncollected actual result; no automatic replay.")
-          case Some(value) => _next_cursor_c(cursor.copy(from = value.record, controller = value.controller))
+          case Some(value) => _next_cursor_c(cursor.copy(from = value.record, controller = value.controller,
+            releasecommitreceipt = Some(value)))
         }
       } yield located
       case O.Stage.PhaseClosing if entry.causation.value.startsWith("ordered-recording-candidate:") => for {
@@ -4395,7 +4397,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             .flatMap(_after_native_c(source, cursor, _, core))
         }
       case None => if (Set(O.Stage.Review, O.Stage.PhaseReview, O.Stage.Closing, O.Stage.PhaseClosing)(cursor.controller.stage) &&
-          !GoalPhaseQualification.satisfied(d, cursor.controller, cursor.validation, core))
+          !GoalPhaseQualification.satisfied(d, cursor.controller, cursor.validation, core, cursor.releasecommitreceipt))
         _wait_cursor_c(cursor, "Required qualification is not bound to these checks. Existing review/check history is preserved; reconcile through the existing freshness/continuation owner before selecting a new candidate. No old review is rebound or accepted as qualification.")
       else if (cursor.developmentReconstructionAnswer.exists(answer =>
           Set("AdoptDevelopmentReconstruction", "KeepCurrentRequirements")(answer._1)))

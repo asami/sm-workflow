@@ -340,12 +340,14 @@ private[smworkflow] object GoalPhaseQualification {
     }
 
   private def _matches_current(d: F.Declaration, state: O.State, selected: Scope,
-    saved: GoalPhaseNativeValidation.Saved): Boolean = {
+    saved: GoalPhaseNativeValidation.Saved,
+    release: Option[GoalPhaseNativeReleaseClosure.Saved] = None): Boolean = {
     val p = saved.payload
     p.outcome.contains("passed") &&
       p.qualification.exists(q => q.target.supplemental == selected.checks &&
         q.target.executionOrder == _effective_order(state, selected) && q.target.scope == scope(state) &&
-        state.candidate.contains(q.target.candidate) &&
+        (if (_after_release_commit(state)) release.exists(_matches_release(d, state, saved, q.target, _))
+         else state.candidate.contains(q.target.candidate)) &&
         d.qualificationPolicy.exists(policy => policy.identity == q.target.policyIdentity && policy.revision == q.target.policyRevision)) &&
       GoalPhaseNativeValidation.successful(p.receipts, p.selected)
   }
@@ -367,6 +369,28 @@ private[smworkflow] object GoalPhaseQualification {
     saved.reviewQualification.contains(RetainedReview(saved.record.identity.value, _receipt(saved),
       state.plan.revision, state.generation)) && _review_matches(d, state, saved)
 
+  private def _after_release_commit(state: O.State): Boolean =
+    state.stage == O.Stage.PhaseClosing && state.releaseCommit.nonEmpty
+
+  private[admission] def releaseKeepsValidationCandidate(validated: O.Snapshot, current: O.Snapshot,
+    receipt: GoalPhaseNativeReleaseClosure.Payload): Boolean =
+    receipt.input.candidate == validated && receipt.input.reviewedCandidate.forall(_ == validated) &&
+      receipt.parent.head == validated.head && receipt.commit.exists(commit =>
+        commit.parent == validated.head && commit.tree == validated.tree && commit.identity != validated.head &&
+          current == O.Snapshot(commit.identity, commit.tree))
+
+  // The cursor supplies this only after replay verified the adjacent release
+  // commit receipts and applied the native ReleaseCommitObserved transition.
+  private def _matches_release(d: F.Declaration, state: O.State, saved: GoalPhaseNativeValidation.Saved,
+    target: Target, release: GoalPhaseNativeReleaseClosure.Saved): Boolean = {
+    val input = release.payload.input
+    release.record.identity == saved.record.identity && release.record.revision.value > saved.record.revision.value &&
+      input.instance == target.sessionId && input.plan == state.plan && input.base == state.base &&
+      input.completed == state.completed && state.reviewEvidence.contains(input.review) &&
+      release.payload.commit == state.releaseCommit && _review_matches(d, state, saved) &&
+      state.candidate.exists(releaseKeepsValidationCandidate(target.candidate, _, release.payload))
+  }
+
   private[admission] def retainedReviewProgramsMatch(target: Target, current: Json): Boolean = {
     val workspaces = orderedChecks(target).map(_.workspaceIdentity).toSet
     def _projection_(plan: Json, rows: String, key: String): Option[Vector[Json]] =
@@ -380,15 +404,30 @@ private[smworkflow] object GoalPhaseQualification {
     }
   }
 
+  private[admission] def retainedReleaseProgramsMatch(target: Target, current: Vector[R.Program]): Boolean =
+    R.captured(target).exists(_.forall(current.contains))
+
+  private def _automatic_release_matches(d: F.Declaration, state: O.State, saved: GoalPhaseNativeValidation.Saved,
+    target: Target, release: Option[GoalPhaseNativeReleaseClosure.Saved], core: ActionCall.Core): Boolean =
+    target.generation == state.generation && R.automatic(target) &&
+      saved.payload.outcome.contains("passed") &&
+      GoalPhaseNativeValidation.successful(saved.payload.receipts, saved.payload.selected) &&
+      release.exists(_matches_release(d, state, saved, target, _)) &&
+      R.programsC(d, core).toOption.exists(retainedReleaseProgramsMatch(target, _))
+
   def satisfied(d: F.Declaration, state: O.State, validation: Option[GoalPhaseNativeValidation.Saved],
-    core: ActionCall.Core): Boolean = configured(d, state) match {
-    case None => !validation.exists(saved => saved.payload.qualification.exists(_.target.generation != state.generation) &&
-      Set(O.Stage.PhaseReview, O.Stage.PhaseClosing)(state.stage))
+    core: ActionCall.Core, release: Option[GoalPhaseNativeReleaseClosure.Saved] = None): Boolean = configured(d, state) match {
+    case None => !Set(O.Stage.PhaseReview, O.Stage.PhaseClosing)(state.stage) || validation.forall(saved =>
+      saved.payload.qualification.forall(q => if (_after_release_commit(state))
+        _automatic_release_matches(d, state, saved, q.target, release, core)
+      else q.target.generation == state.generation))
     case Some(selected) => validation.exists { saved =>
-      _matches_current(d, state, selected, saved) &&
-        (saved.payload.qualification.exists(_.target.generation == state.generation) ||
-          (Set(O.Stage.PhaseReview, O.Stage.PhaseClosing)(state.stage) && _retained_matches(d, state, saved) &&
-            saved.payload.qualification.exists(q => hostC(core).toOption.exists(retainedReviewProgramsMatch(q.target, _)))))
+      _matches_current(d, state, selected, saved, release) && saved.payload.qualification.exists { q =>
+        val samegeneration = q.target.generation == state.generation
+        val carried = Set(O.Stage.PhaseReview, O.Stage.PhaseClosing)(state.stage) && _retained_matches(d, state, saved)
+        (samegeneration || carried) && ((samegeneration && !_after_release_commit(state)) ||
+          hostC(core).toOption.exists(retainedReviewProgramsMatch(q.target, _)))
+      }
     }
   }
 

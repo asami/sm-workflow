@@ -150,5 +150,53 @@ final class GoalPhaseQualificationSpec extends AnyWordSpec with Matchers with Gi
       Q.retainedReviewProgramsMatch(qualified, changed) shouldBe false
       Q.retainedReviewProgramsMatch(qualified, missing) shouldBe false
     }
+
+    "carry a qualified candidate only through the accepted same-tree release commit" in {
+      Given("the checked staged candidate and the receipt of an actual release commit")
+      import GoalPhaseOrderedProgression as O
+      val plan = O.Plan("plan", "7", "phase-1", "fixture", Vector.empty, original.map(_.identity))
+      val parent = snapshot.copy(tree = "d" * 40)
+      val commit = O.Commit("e" * 40, snapshot.head, snapshot.tree)
+      val current = O.Snapshot(commit.identity, commit.tree)
+      val input = GoalPhaseNativeRepositoryClosure.Input(target.sessionId, "25", plan, parent, Vector.empty,
+        snapshot, "independent-release-review", "specification-closure")
+      val receipt = GoalPhaseNativeReleaseClosure.Payload(input, parent, 2, commit = Some(commit))
+
+      val wrongparent = parent.copy(head = "f" * 40)
+      val wrongtree = snapshot.copy(tree = "c" * 40)
+      val mismatched = Vector(receipt.copy(commit = None), receipt.copy(parent = wrongparent),
+        receipt.copy(commit = Some(commit.copy(parent = wrongparent.head))),
+        receipt.copy(commit = Some(commit.copy(tree = wrongtree.tree))),
+        receipt.copy(input = input.copy(candidate = wrongtree)),
+        receipt.copy(input = input.copy(reviewedCandidate = Some(wrongtree))))
+      When("local closure compares the old check candidate to the observed commit")
+      val eligible = Q.releaseKeepsValidationCandidate(snapshot, current, receipt)
+      val rejected = mismatched.map(Q.releaseKeepsValidationCandidate(snapshot, current, _))
+      val foreign = Q.releaseKeepsValidationCandidate(snapshot, current.copy(head = "f" * 40), receipt)
+      Then("only the exact parent, tree, reviewed candidate and current commit continue")
+      eligible shouldBe true
+      rejected shouldBe Vector.fill(mismatched.size)(false)
+      foreign shouldBe false
+    }
+
+    "distinguish automatic focused closure from a removed explicit qualification policy" in {
+      Given("an automatic Release qualification with an exact fixed TestOnly program")
+      import GoalPhaseReleaseFocusedTests as R
+      val program = R.Program(3, "fixture-test-only", Vector("fixture.RepairedSpec"))
+      val focused = R.Selection(Vector(program), Vector("compile", program.check.identity, "test"))
+      val automatic = target.copy(policyIdentity = R.policyIdentity, hostPlan = focused.capture,
+        supplemental = Vector(program.check), executionOrder = Some(focused.order))
+
+      When("the current program is compared with the retained selection")
+      val unchanged = Q.retainedReleaseProgramsMatch(automatic, Vector(program))
+      val replaced = Q.retainedReleaseProgramsMatch(automatic, Vector(program.copy(classes = Vector("fixture.OtherSpec"))))
+      val absent = Q.retainedReleaseProgramsMatch(automatic, Vector.empty)
+      val explicit = Q.retainedReleaseProgramsMatch(target, Vector(program))
+      Then("only the retained automatic capture with its unchanged selected program qualifies")
+      unchanged shouldBe true
+      replaced shouldBe false
+      absent shouldBe false
+      explicit shouldBe false
+    }
   }
 }
