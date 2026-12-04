@@ -4,7 +4,8 @@
  */
 package org.simplemodeling.textus.smworkflow.admission
 
-import io.circe.{Decoder, Encoder, Json}
+import io.circe.{Decoder, DecodingFailure, Encoder, Json}
+import io.circe.syntax.*
 import io.circe.generic.semiauto.{deriveDecoder, deriveEncoder}
 
 /** Tool-neutral vocabulary and retained evidence; execution remains tool-specific. */
@@ -26,7 +27,8 @@ private[smworkflow] object WorkflowValidation {
   given Encoder[Verdict] = enumEncoder(_.toString)
   given Decoder[Verdict] = enumDecoder(Verdict.values)
 
-  final case class Selection(kind: SelectionKind, targets: Vector[String])
+  final case class SelectionInput(workspace: String, relativePath: String)
+  final case class Selection(kind: SelectionKind, targets: Vector[String], input: Option[SelectionInput] = None)
   final case class Request(check: String, purpose: Purpose, selection: Selection,
     binding: String, workspace: String, environment: Option[String], profile: Option[String],
     target: Option[String], successPolicy: String)
@@ -41,8 +43,29 @@ private[smworkflow] object WorkflowValidation {
   final case class Declaration(check: String, applicableInputs: Vector[String], binding: String,
     workspace: String, environment: Option[String], targets: Vector[String], successPolicy: String)
 
-  given Encoder[Selection] = deriveEncoder
-  given Decoder[Selection] = deriveDecoder
+  given Encoder[SelectionInput] = deriveEncoder
+  given Decoder[SelectionInput] = Decoder.instance(cursor => for {
+    _ <- Either.cond(cursor.keys.exists(_.toSet == Set("workspace", "relativePath")), (),
+      DecodingFailure("Invalid selection input reference", cursor.history))
+    workspace <- cursor.get[String]("workspace")
+    path <- cursor.get[String]("relativePath")
+    _ <- Either.cond(org.goldenport.cncf.workspace.WorkspaceId.parseC(workspace).isSuccess &&
+      org.goldenport.cncf.workspace.WorkspaceRelativePath.parseC(path).isSuccess, (),
+      DecodingFailure("Invalid selection input workspace or path", cursor.history))
+  } yield SelectionInput(workspace, path))
+  given Encoder[Selection] = Encoder.instance { value =>
+    val base = Json.obj("kind" -> value.kind.asJson, "targets" -> value.targets.asJson)
+    value.input.fold(base)(ref => base.mapObject(_.add("input", ref.asJson)))
+  }
+  given Decoder[Selection] = Decoder.instance(cursor => for {
+    _ <- Either.cond(cursor.keys.exists(keys => Set(Set("kind", "targets"), Set("kind", "targets", "input"))(keys.toSet)), (),
+      DecodingFailure("Invalid selection fields", cursor.history))
+    kind <- cursor.get[SelectionKind]("kind")
+    targets <- cursor.get[Vector[String]]("targets")
+    input <- if (cursor.keys.exists(_.exists(_ == "input"))) cursor.get[SelectionInput]("input").map(Some(_)) else Right(None)
+    _ <- Either.cond(input.isEmpty || kind == SelectionKind.Selected, (),
+      DecodingFailure("Selection input requires selected mode", cursor.history))
+  } yield Selection(kind, targets, input))
   given Encoder[Request] = deriveEncoder
   given Decoder[Request] = deriveDecoder
   given Encoder[Process] = deriveEncoder

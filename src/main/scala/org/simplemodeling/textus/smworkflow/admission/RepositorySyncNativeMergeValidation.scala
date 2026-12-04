@@ -9,6 +9,7 @@ import io.circe.syntax.*
 import org.goldenport.Consequence
 import org.goldenport.cncf.processexecution.{GitExecutionOutcome, GitIndexCheck, GitObjectId, GitOperation,
   ProcessExecutionResult, ProcessExecutionTermination, SbtExecutionAttempt, SbtExecutionResult, SbtTarget, SbtTestScope}
+import org.goldenport.cncf.workspace.WorkspaceId
 import org.goldenport.cncf.workflow.*
 import org.goldenport.cncf.validation.ValidationDiscoveryV1 as D
 import GoalPhaseNativeMetadata.given
@@ -23,7 +24,7 @@ import WorkflowManagedProcessExecution as E
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
   *  version Nov. 29, 2026
-  * @version Dec.  3, 2026
+  * @version Dec.  4, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object RepositorySyncNativeMergeValidation {
@@ -116,7 +117,10 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
     group: Option[RepositorySyncProgramImpact.Group] = None,
     externalCapture: Option[WorkflowSbtCapture.ExternalReference] = None,
     carLint: Option[GoalPhaseCarLint.Observation] = None,
-    lintAttestation: Option[ScalaLintRepair.Attestation] = None)
+    lintAttestation: Option[ScalaLintRepair.Attestation] = None,
+    common: Option[WorkflowValidation.Attempt] = None,
+    executionWorkspace: Option[String] = None,
+    observedTarget: Option[WorkflowSbtValidation.ObservedTarget] = None)
   object Receipt {
     private val _car_lint_schema = "sm-workflow.native-car-lint-receipt.v1"
 
@@ -143,8 +147,12 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
         "identity" -> value.identity.asJson, "group" -> value.group.get.asJson)
       else if (value.processObservation.nonEmpty) Json.obj("schemaVersion" -> WorkflowSbtCapture.schema.asJson,
         "identity" -> value.identity.asJson, "sbt" -> value.sbt.get.asJson,
-        "process" -> WorkflowSbtCapture.encode(value.processObservation.get)).mapObject(fields =>
-          value.lintAttestation.fold(fields)(attestation => fields.add("lintAttestation", attestation.asJson)))
+        "process" -> WorkflowSbtCapture.encode(value.processObservation.get)).mapObject { fields =>
+          val lint = value.lintAttestation.fold(fields)(attestation => fields.add("lintAttestation", attestation.asJson))
+          val common = value.common.fold(lint)(attempt => lint.add("common", attempt.asJson))
+          val workspace = value.executionWorkspace.fold(common)(w => common.add("executionWorkspace", w.asJson))
+          value.observedTarget.fold(workspace)(target => workspace.add("observedTarget", target.asJson))
+        }
       else {
       val fields = Json.obj("identity" -> value.identity.asJson, "termination" -> value.termination.asJson,
         "exitCode" -> value.exitCode.asJson, "stdout" -> value.stdout.asJson, "stderr" -> value.stderr.asJson)
@@ -181,17 +189,30 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
       schema <- cursor.get[String]("schemaVersion")
       _ <- Either.cond(schema == WorkflowSbtCapture.schema && cursor.keys.exists(keys =>
         Set(Set("schemaVersion", "identity", "sbt", "process"),
-          Set("schemaVersion", "identity", "sbt", "process", "lintAttestation"))(keys.toSet)), (), DecodingFailure("Unknown or malformed raw SBT receipt", cursor.history))
+          Set("schemaVersion", "identity", "sbt", "process", "lintAttestation"),
+          Set("schemaVersion", "identity", "sbt", "process", "common", "executionWorkspace", "observedTarget"),
+          Set("schemaVersion", "identity", "sbt", "process", "lintAttestation", "common", "executionWorkspace", "observedTarget"))(keys.toSet)), (), DecodingFailure("Unknown or malformed raw SBT receipt", cursor.history))
       identity <- cursor.get[String]("identity")
       facts <- cursor.get[WorkflowSbtValidation.Facts]("sbt")
       raw <- cursor.get[Json]("process")
       process <- WorkflowSbtCapture.decode(raw).left.map(DecodingFailure(_, cursor.history))
       attestation <- GoalPhaseNativeMetadata.optional[ScalaLintRepair.Attestation](cursor, "lintAttestation")
+      common <- GoalPhaseNativeMetadata.optional[WorkflowValidation.Attempt](cursor, "common")
+      workspace <- GoalPhaseNativeMetadata.optional[String](cursor, "executionWorkspace")
+      target <- GoalPhaseNativeMetadata.optional[WorkflowSbtValidation.ObservedTarget](cursor, "observedTarget")
+      _ <- Either.cond(target.forall(t => cursor.downField("observedTarget").focus.contains(t.asJson)), (),
+        DecodingFailure("Malformed observed SBT target", cursor.history))
+      _ <- Either.cond(workspace.forall(w => WorkspaceId.parseC(w).isSuccess), (),
+        DecodingFailure("Invalid execution workspace", cursor.history))
+      _ <- Either.cond(common.forall(a => cursor.downField("common").focus.contains(a.asJson)), (),
+        DecodingFailure("Malformed common SBT observation", cursor.history))
       _ <- Either.cond(attestation.forall(a => ScalaLintRepair.valid(a) && a.checkIdentity == identity && facts.kind == WorkflowSbtValidation.Kind.FixCheck), (), DecodingFailure("Invalid lint attestation", cursor.history))
       _ <- Either.cond((id(identity) || (identity.startsWith("metadata:") && GoalPhaseNativeMetadata.runtimeIdentityValid(identity))) &&
         WorkflowSbtCapture.valid(process, facts), (), DecodingFailure("Contradictory raw SBT observation", cursor.history))
+      _ <- Either.cond(common.forall(WorkflowSbtValidation.commonObservationMatches(_, identity, facts, process, workspace, target)), (),
+        DecodingFailure("Contradictory common SBT observation", cursor.history))
     } yield Receipt(identity, WorkflowSbtCapture.termination(process), WorkflowSbtCapture.exitCode(process),
-      WorkflowSbtCapture.text(process.stdout).value, WorkflowSbtCapture.text(process.stderr).value, Some(facts), Some(process), lintAttestation = attestation)
+      WorkflowSbtCapture.text(process.stdout).value, WorkflowSbtCapture.text(process.stderr).value, Some(facts), Some(process), lintAttestation = attestation, common = common, executionWorkspace = workspace, observedTarget = target)
     else for {
       identity <- cursor.get[String]("identity")
       termination <- cursor.get[String]("termination")
@@ -843,6 +864,12 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
     process = result.processResult
   } yield Receipt(identity, WorkflowSbtCapture.termination(process), WorkflowSbtCapture.exitCode(process),
     WorkflowSbtCapture.text(process.stdout).value, WorkflowSbtCapture.text(process.stderr).value, Some(facts), Some(process))
+
+  /** A reassessment changes interpretation, never the retained process observation. */
+  private[admission] def withSbtFacts(receipt: Receipt, facts: WorkflowSbtValidation.Facts): Receipt =
+    receipt.copy(sbt = Some(facts), common = receipt.common.map(a => a.copy(
+      verdict = WorkflowSbtValidation.commonVerdict(facts.outcome),
+      evidence = WorkflowSbtValidation.commonEvidence(facts))))
 
   private[admission] def carLintReceiptC(identity: String, root: java.nio.file.Path,
     process: ProcessExecutionResult): Consequence[Receipt] =

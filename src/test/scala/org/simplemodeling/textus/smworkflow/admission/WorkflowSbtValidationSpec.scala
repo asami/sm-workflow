@@ -36,6 +36,97 @@ final class WorkflowSbtValidationSpec extends AnyWordSpec with Matchers with Giv
       Vector.empty, 7L, "selected-sbt"), selection)
 
   "The common SBT projection" should {
+    "retain an actual scoped input reference without inventing selected test cases" in {
+      import WorkflowValidation as W
+      import org.goldenport.cncf.workspace.WorkspaceRelativePath
+      import org.simplemodeling.textus.smworkflow.SmWorkflowComponent
+      val workspace = take(WorkspaceId.parseC("build-workspace"))
+      val owner = take(WorkspaceId.parseC("selection-owner"))
+      val input = take(WorkspaceRelativePath.parseC("inputs/tests.json"))
+      val target = SbtTarget(workspace, scopedInput = Some(SbtScopedInput(
+        SmWorkflowComponent.componentId, workspace, owner, "scope", "selection", input, None)))
+      val selection = commonSelectionForTarget(Kind.TestOnly, target)
+      selection.targets shouldBe Vector.empty
+      selection.input shouldBe Some(W.SelectionInput("selection-owner", "inputs/tests.json"))
+      selection.asJson.as[W.Selection].toOption shouldBe Some(selection)
+      val legacy = W.Selection(W.SelectionKind.Selected, Vector("example.Spec"))
+      legacy.asJson.hcursor.downField("input").focus shouldBe None
+      legacy.asJson.as[W.Selection].toOption shouldBe Some(legacy)
+      val actual = _result(SbtOperation.TestOnly, ProcessExecutionTermination.TerminationUnconfirmed).copy(target = target)
+      val request = W.Request("test-only", W.Purpose.Test, selection, "selected-sbt", "build-workspace",
+        None, None, None, "native-sbt")
+      val projected = take(commonAttemptC(request, Kind.TestOnly, actual))
+      projected.request.selection.input shouldBe selection.input
+      projected.evidence.coverage shouldBe None
+      commonAttemptC(request.copy(selection = selection.copy(input = None)), Kind.TestOnly, actual).isSuccess shouldBe false
+    }
+    "reject removed or crossed scoped input on a successful retained TestOnly" in {
+      import WorkflowValidation as W
+      import org.goldenport.cncf.workspace.WorkspaceRelativePath
+      import org.simplemodeling.textus.smworkflow.SmWorkflowComponent
+      val workspace = take(WorkspaceId.parseC("build-workspace"))
+      val owner = take(WorkspaceId.parseC("selection-owner"))
+      val input = take(WorkspaceRelativePath.parseC("inputs/tests.json"))
+      val target = SbtTarget(workspace, scopedInput = Some(SbtScopedInput(
+        SmWorkflowComponent.componentId, workspace, owner, "scope", "selection", input, None)))
+      val actual = _result(SbtOperation.TestOnly, selection = Some(SbtTestSelectionResult.Verified(_classes, 2, 9L))).copy(target = target)
+      val legacy = take(V.sbtReceiptC("focused", Kind.TestOnly, actual))
+      val observed = observedTarget(Kind.TestOnly, target)
+      val request = nativeRequest("focused", legacy.sbt.get, actual.processResult, observed)
+      val attempt = take(commonAttemptC(request, Kind.TestOnly, actual))
+      val receipt = legacy.copy(common = Some(attempt), executionWorkspace = Some(observed.workspace), observedTarget = Some(observed))
+      val check = GoalPhaseNativeValidation.Check("focused", 1, Kind.TestOnly)
+      receipt.asJson.as[V.Receipt].toOption shouldBe Some(receipt)
+      GoalPhaseNativeValidation.successful(Vector(receipt), Vector(check)) shouldBe true
+      Vector(None, Some(W.SelectionInput("other-owner", "inputs/other.json"))).foreach { input =>
+        val altered = receipt.copy(common = Some(attempt.copy(request = request.copy(selection = request.selection.copy(input = input)))))
+        altered.asJson.as[V.Receipt].isLeft shouldBe true
+        GoalPhaseNativeValidation.successful(Vector(altered), Vector(check)) shouldBe false
+      }
+      legacy.asJson.as[V.Receipt].toOption shouldBe Some(legacy)
+      GoalPhaseNativeValidation.successful(Vector(legacy), Vector(check)) shouldBe true
+    }
+    "bind the common attempt to the actual workspace and operation while retaining native evidence" in {
+      import WorkflowValidation as W
+      val request = W.Request("compile", W.Purpose.Compile,
+        W.Selection(W.SelectionKind.NotApplicable, Vector.empty), "selected-sbt",
+        "sm-workflow-repository-validation-1", None, None, None, "native-sbt")
+      val actual = _result(SbtOperation.Compile)
+      val projected = take(commonAttemptC(request, Kind.Compile, actual))
+      projected.request shouldBe request
+      projected.process shouldBe W.Process(W.ProcessState.Exited, Some(0))
+      projected.verdict shouldBe W.Verdict.Passed
+      projected.evidence.toolFacts shouldBe take(factsC(Kind.Compile, actual)).asJson
+      val legacy = take(V.sbtReceiptC("compile", Kind.Compile, actual))
+      val retained = legacy.copy(common = Some(projected), executionWorkspace = Some(actual.target.workspaceId.value),
+        observedTarget = Some(observedTarget(Kind.Compile, actual.target)))
+      legacy.asJson.hcursor.downField("common").focus shouldBe None
+      retained.asJson.as[V.Receipt].toOption shouldBe Some(retained)
+      val check = GoalPhaseNativeValidation.Check("compile", 1, Kind.Compile)
+      GoalPhaseNativeValidation.successful(Vector(legacy), Vector(check)) shouldBe true
+      GoalPhaseNativeValidation.successful(Vector(retained), Vector(check)) shouldBe true
+      GoalPhaseNativeValidation.successful(Vector(retained.copy(common = Some(
+        projected.copy(verdict = W.Verdict.Failed)))), Vector(check)) shouldBe false
+      val changed = retained.asJson.mapObject(fields => fields.add("common",
+        projected.copy(verdict = W.Verdict.Failed).asJson))
+      changed.as[V.Receipt].isLeft shouldBe true
+      val crossed = retained.copy(common = Some(projected.copy(request = request.copy(workspace = "other"))))
+      crossed.asJson.as[V.Receipt].isLeft shouldBe true
+      GoalPhaseNativeValidation.successful(Vector(crossed), Vector(check)) shouldBe false
+      val failedFacts = legacy.sbt.get.copy(outcome = Outcome.Failed)
+      val corrected = V.withSbtFacts(retained, failedFacts)
+      corrected.processObservation shouldBe retained.processObservation
+      corrected.common.get.verdict shouldBe W.Verdict.Failed
+      corrected.common.get.evidence.toolFacts shouldBe failedFacts.asJson
+      retained.common.get.verdict shouldBe W.Verdict.Passed
+      commonAttemptC(request.copy(workspace = "other"), Kind.Compile, actual).isSuccess shouldBe false
+      commonAttemptC(request.copy(purpose = W.Purpose.Test), Kind.Compile, actual).isSuccess shouldBe false
+      commonAttemptC(request, Kind.Compile, actual.copy(operation = SbtOperation.Test)).isSuccess shouldBe false
+      val uncertain = take(commonAttemptC(request, Kind.Compile,
+        _result(SbtOperation.Compile, ProcessExecutionTermination.TerminationUnconfirmed)))
+      uncertain.process.state shouldBe W.ProcessState.Unconfirmed
+      uncertain.verdict shouldBe W.Verdict.Incomplete
+    }
     "preserve each native verdict, including empty and unverified" in {
       import WorkflowValidation as W
       commonProcess(ProcessExecutionTermination.Exited(0)) shouldBe W.Process(W.ProcessState.Exited, Some(0))

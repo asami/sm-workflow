@@ -34,7 +34,7 @@ import GoalPhaseCanonicalCheckConsumption as Q
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
   *  version Nov. 30, 2026
-  * @version Dec.  2, 2026
+  * @version Dec.  4, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeValidation {
@@ -215,7 +215,7 @@ private[smworkflow] object GoalPhaseNativeValidation {
     process <- last.processObservation
     corrected <- WorkflowSbtValidation.reassessAdmission(facts, process)
     effective = original.copy(sourceRevision = newrevision.toString,
-      receipts = original.receipts.updated(index, last.copy(sbt = Some(corrected))), outcome = None)
+      receipts = original.receipts.updated(index, V.withSbtFacts(last, corrected)), outcome = None)
     if _valid_payload(effective) && successful(effective.receipts, effective.selected)
   } yield effective
 
@@ -243,7 +243,7 @@ private[smworkflow] object GoalPhaseNativeValidation {
       last.zip(replacement).exists { (before, after) =>
         before.group.isEmpty && before.externalCapture.isEmpty && before.processObservation.exists { process =>
           process.termination == ProcessExecutionTermination.Exited(0) && !process.stdout.truncated && !process.stderr.truncated
-        } && before.copy(sbt = after.sbt) == after && before.sbt.zip(after.sbt).exists { (saved, effective) =>
+        } && after.sbt.exists(facts => V.withSbtFacts(before, facts) == after) && before.sbt.zip(after.sbt).exists { (saved, effective) =>
           saved.outcome == WorkflowSbtValidation.Outcome.Unverified &&
           saved.admissionCases.forall(effective.admissionCases.contains) &&
           effective == saved.copy(outcome = effective.outcome, reason = None, admissionCases = effective.admissionCases) &&
@@ -1281,10 +1281,15 @@ private[smworkflow] object GoalPhaseNativeValidation {
           .exists(process => java.util.Objects.equals(p.program, process.safeProgramIdentity)))) Consequence.unit
         else F.invalid("source-consumption check used a different admitted program")
       receipt <- V.sbtReceiptC(check.identity, check.kind, result)
+      target = WorkflowSbtValidation.observedTarget(check.kind, result.target)
+      facts = receipt.sbt.get
+      commonRequest = WorkflowSbtValidation.nativeRequest(check.identity, facts, result.processResult, target)
+      common <- WorkflowSbtValidation.commonAttemptC(commonRequest, check.kind, result)
+      projected = receipt.copy(common = Some(common), executionWorkspace = Some(target.workspace), observedTarget = Some(target))
       execution = workspace.filter(_ => check.dependency.nonEmpty).map(w => GoalPhaseDependencyValidation.Execution(check.identity, attempt, w, check.kind.wire))
       executions = previous.dependencyExecutions ++ execution
-    } yield if (_not_executed(receipt)) previous.copy(stopped = previous.stopped :+ receipt, dependencyExecutions = executions)
-      else previous.copy(receipts = previous.receipts :+ receipt, dependencyExecutions = executions,
+    } yield if (_not_executed(projected)) previous.copy(stopped = previous.stopped :+ projected, dependencyExecutions = executions)
+      else previous.copy(receipts = previous.receipts :+ projected, dependencyExecutions = executions,
         lintRepairs = previous.lintRepairs ++ (if (check.kind == WorkflowSbtValidation.Kind.FixCheck && check.dependency.isEmpty)
           result.target.lintInput.flatMap(input => ScalaLintRepair.attest(check.identity, input)).toVector else Vector.empty))
     case SbtExecutionAttempt.AdmissionRejected(target, operation, conclusion) => for {
@@ -2292,7 +2297,12 @@ private[smworkflow] object GoalPhaseNativeValidation {
       case ((receipt, check), index) =>
         check != null && receipt != null && receipt.identity == check.identity && receipt.carLint != null &&
           (if (check.carLint) receipt.carLint.exists(_.passed) && V.storedProductOutputValid(receipt)
-           else check.scopeValid && _scope_receipt_valid(receipt, check) &&
+           else check.scopeValid && receipt.common != null && receipt.common.forall { attempt =>
+             receipt.sbt.zip(receipt.processObservation).exists { (facts, process) =>
+               WorkflowSbtValidation.commonObservationMatches(attempt, check.identity, facts, process, receipt.executionWorkspace, receipt.observedTarget) &&
+                 Set(WorkflowValidation.Verdict.Passed, WorkflowValidation.Verdict.Empty)(attempt.verdict)
+             }
+           } && _scope_receipt_valid(receipt, check) &&
              (V.productSuccessful(receipt, check.kind) ||
                (V.emptyAdmission(receipt) && receipts.take(index).zip(selected).exists { (prior, compile) =>
                  compile.kind == WorkflowSbtValidation.Kind.Compile && compile.dependency == check.dependency &&
