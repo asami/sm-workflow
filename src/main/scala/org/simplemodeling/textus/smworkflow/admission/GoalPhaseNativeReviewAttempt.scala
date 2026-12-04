@@ -18,7 +18,7 @@ import GoalPhaseOrderedProgression as O
 /** Owns the saved dispatch boundary for one independent native GoalPhase review.
   * @since   Nov. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec.  3, 2026
+  * @version Dec.  5, 2026
   */
 private[admission] object GoalPhaseNativeReviewAttempt {
   val intentCause = "ordered-native-review-api:intent"
@@ -491,8 +491,19 @@ private[admission] object GoalPhaseNativeReviewAttempt {
           s"overall dispatch effect=${value.dispatchEffect}): $causes.$reason")
     }
 
+  def timeout(binding: Binding, outcome: Outcome): Option[String] =
+    Option.when(outcome.status == "timed-out")(outcome.receipt).flatten
+      .flatMap(receipt => WorkflowAiDispatch.providerTimeout(receipt.facts, binding.attempt, binding.continuation))
+
   def configurationStopC(binding: Binding, outcome: Option[Outcome]): Consequence[Unit] =
     configurationDiagnostic(binding, outcome).fold(Consequence.unit)(Consequence.Failure(_))
+
+  def executionDiagnostic(binding: Binding, outcome: Option[Outcome]): Option[Conclusion] =
+    outcome.flatMap(timeout(binding, _)).map(WorkflowAiDispatch.providerTimeoutDiagnostic)
+      .orElse(configurationDiagnostic(binding, outcome))
+
+  def executionStopC(binding: Binding, outcome: Option[Outcome]): Consequence[Unit] =
+    executionDiagnostic(binding, outcome).fold(Consequence.unit)(Consequence.Failure(_))
 
   private val _daily_reservation = "verified-daily-reservation"
 
@@ -525,7 +536,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     retained.grouped.isEmpty && (retained.followup.isEmpty ||
       retained.followup.exists(item => item.value.phase == "result" &&
         item.value.second.contains(skippedFollowup(item.value.first)))) &&
-      outcome.exists(o => dailyUncertain(binding, o) ||
+      outcome.exists(o => timeout(binding, o).nonEmpty || dailyUncertain(binding, o) ||
         (o.status == "not-dispatched" && binding.dailyOnly.contains(true)) ||
         _configuration(o).exists(value => value.dispatchEffect == "not-dispatched" || value.stage == "daily-provider-preparation"))
   }
@@ -656,6 +667,8 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     def _rejected_(stage: ResultRejection): Outcome =
       Outcome("uncertain", _result_not_admitted, receipt.map(_.copy(
         facts = facts.mapObject(_.add(_rejection_stage, Json.fromString(stage.wire))))))
+    if (WorkflowAiDispatch.providerTimeout(facts, binding.attempt, binding.continuation).nonEmpty)
+      return Outcome("timed-out", "provider-timeout", receipt)
     value.disposition match {
       case WorkflowAiDispatch.Disposition.CallerExecution if value.apiDisposition.contains(WorkflowAiDispatch.ApiDisposition.Uncertain) &&
           dailyUncertain(binding, Outcome("uncertain", "provider-result-unconfirmed", receipt)) =>
@@ -946,7 +959,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       } yield Retained(record, actual)
     }
     complete <- if (!result.value.binding.followupSlotsVersion.contains(2) || result.value.outcome.isEmpty ||
-        result.value.outcome.exists(_.status == "configuration-error"))
+        result.value.outcome.exists(outcome => Set("configuration-error", "timed-out")(outcome.status)))
       Consequence.success(result)
     else retainedFollowupC(storage, current, result, core).map { followup =>
       followup match {
@@ -1149,6 +1162,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       case "terminated-failure" => outcome.result.isEmpty && (outcome.reason == "provider-terminal-failure" ||
         (outcome.reason == "review-context-incomplete" && outcome.receipt.exists(_completed_receipt(binding, _, None))))
       case "uncertain" => _unknown(outcome.reason) && outcome.result.isEmpty
+      case "timed-out" => outcome.reason == "provider-timeout" && outcome.result.isEmpty && timeout(binding, outcome).nonEmpty
       case "configuration-error" => outcome.result.isEmpty && _configuration(outcome).nonEmpty
       case _ => false
     })

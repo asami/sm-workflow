@@ -65,6 +65,11 @@ private[admission] object NativeIncludedWorkAttempt {
     if Set("openai", "ollama")(provider)
   } yield provider + ":" + id
 
+  def interrupted(outcome: Outcome): Boolean = Set("timed-out", "uncertain")(outcome.status)
+
+  def timeout(retained: Retained): Option[String] = retained.outcome.filter(_.status == "timed-out")
+    .flatMap(_.evidence).flatMap(WorkflowAiDispatch.providerTimeout(_, identity(retained.binding), retained.binding.continuation))
+
   def summary(retained: Retained): String = {
     val provider = retained.outcome.flatMap(_.evidence).flatMap(_.hcursor.get[String]("ai.execution.provider").toOption)
       .filter(Set("openai", "ollama")).getOrElse("OpenAI")
@@ -412,6 +417,8 @@ private[admission] object NativeIncludedWorkAttempt {
       (outcome.result.isEmpty || (outcome.reason == "provider-context-incomplete" &&
         outcome.result.exists(missingEvidence(binding, _).nonEmpty))) &&
       (outcome.reason == "provider-terminal-failure" || _included_receipt(outcome) || _phase_receipt(binding, outcome))
+    case "timed-out" => outcome.reason == "provider-timeout" && outcome.result.isEmpty &&
+      outcome.evidence.exists(WorkflowAiDispatch.providerTimeout(_, identity(binding), binding.continuation).nonEmpty)
     case "uncertain" => _uncertain_reasons(outcome.reason) && outcome.result.isEmpty
     case "caller-execution" => _text(outcome.reason) && outcome.result.isEmpty && outcome.evidence.nonEmpty
     case _ => false
@@ -445,7 +452,11 @@ private[admission] object NativeIncludedWorkAttempt {
   }
 
   private def _generic_outcome(value: WorkflowAiDispatch.GenericOutcome, binding: Binding): Outcome = {
-    val evidence = Some(Json.obj(value.metadata.toVector.map { case (key, entry) => key -> Json.fromString(entry) }*))
+    val facts = Json.obj(value.metadata.toVector.map { case (key, entry) => key -> Json.fromString(entry) }*)
+    val evidence = Some(facts)
+    if (binding.kind == "phase-repair" &&
+        WorkflowAiDispatch.providerTimeout(facts, identity(binding), binding.continuation).nonEmpty)
+      return Outcome("timed-out", "provider-timeout", evidence)
     val version = binding.input.hcursor.get[Int]("followupSlotsVersion").toOption
     val unresolved = value.apiDisposition.contains(WorkflowAiDispatch.ApiDisposition.Uncertain) ||
       value.metadata.get("ai.task.route_attempts").flatMap(io.circe.parser.parse(_).toOption)

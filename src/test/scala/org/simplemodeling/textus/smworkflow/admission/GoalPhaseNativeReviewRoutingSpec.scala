@@ -178,11 +178,11 @@ private[admission] abstract class GoalPhaseNativeReviewRoutingFixture(continuati
     val continuationModes = Vector("independent-repair", "dependent-repair", "expanded-daily-repair", "expanded-uncertain-repair")
     val originalModes = Vector("completed", "grouped-completed", "missing-acceptance", "declined", "context-incomplete", "uncertain",
       "completed-http-identity", "configuration-preflight", "configuration-no-send", "daily-uncertain", "reissue-unknown", "review-repair", "generic-uncertain",
-      "generic-repair-uncertain", "file-effect-uncertain",
+      "generic-repair-uncertain", "generic-repair-timeout", "file-effect-uncertain",
       "legacy-only", "required-generic-only", "local-repair", "daily-repair-successor")
     val partitionModes = Vector("many-independent-findings", "compiler-independent-daily")
-    val checkpointModes = Vector("interrupted-group-repair", "interrupted-daily-repair", "interrupted-first-followup", "generic-repair-uncertain")
-    (if (checkpointOnly) checkpointModes else if (partitionOnly) partitionModes else if (continuationOnly) continuationModes else originalModes).foreach { mode =>
+    val checkpointmodes = Vector("interrupted-group-repair", "interrupted-daily-repair", "interrupted-first-followup", "generic-repair-uncertain", "generic-repair-timeout", "generic-review-timeout")
+    (if (checkpointOnly) checkpointmodes else if (partitionOnly) partitionModes else if (continuationOnly) continuationModes else originalModes).foreach { mode =>
       s"exercise the $mode route without replay" in {
         Given("an isolated logical-dispatch Phase with a real candidate and a synthetic bounded OpenAI runner")
         val parent = Files.createDirectories(Path.of("target/sm-workflow/work/native-review-attempt").toAbsolutePath)
@@ -200,7 +200,7 @@ private[admission] abstract class GoalPhaseNativeReviewRoutingFixture(continuati
         val dependent = mode == "dependent-repair"
         val expanded = Set("expanded-daily-repair", "expanded-uncertain-repair", "interrupted-daily-repair", "interrupted-first-followup")(mode)
         val localrepair = Set("local-repair", "daily-repair-successor")(mode) || continuationModes.contains(mode) || partitionModes.contains(mode) || interruptedGroup || interruptedDaily
-        val repairing = localrepair || Set("review-repair", "generic-repair-uncertain", "file-effect-uncertain")(mode)
+        val repairing = localrepair || Set("review-repair", "generic-repair-uncertain", "generic-repair-timeout", "file-effect-uncertain")(mode)
         val expected = if (independent || compiler || !repairing) "object RepairExample { val value: Int = 42 }\n"
         else "object RepairExample { val value: Int = 42 + RepairSupport.value - 42 }\n" +
           (if (expanded) ("\n" * 40) + "// Additional fixture evidence outside the first source range.\n" else "")
@@ -340,17 +340,53 @@ private[admission] abstract class GoalPhaseNativeReviewRoutingFixture(continuati
             }
             if (mode == "expanded-uncertain-repair" && program && typedId.endsWith(":followup-1"))
               return Consequence.operationInvalid("Fixture local evidence follow-up has an unresolved send")
-            if (Set("generic-uncertain", "generic-repair-uncertain")(mode)) {
+            if (mode == "generic-review-timeout" && calls.size == 1) {
+              val attempts = Json.obj("schema_version" -> Json.fromString("textus-ai.route-attempts.v1"),
+                "request_id" -> Json.fromString(typedId),
+                "work_identity" -> Json.fromString(wire.get[String]("workIdentity").toOption.get),
+                "attempts" -> Json.arr(Json.obj("attempt_id" -> Json.fromString("review-http-timeout"),
+                  "route" -> Json.fromString("local-ollama"), "disposition" -> Json.fromString("uncertain"),
+                  "reason" -> Json.fromString("provider-http-timeout"))))
+              return Consequence.success(AiRecordResponse(Record.empty, None, Map(
+                "ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> typedId,
+                "ai.task.disposition" -> "api-uncertain", "ai.task.reason" -> "provider-http-timeout",
+                "ai.task.thinking_model" -> thinking, "ai.task.route_attempts" -> attempts.noSpaces)))
+            }
+            if (mode == "generic-uncertain" || (Set("generic-repair-uncertain", "generic-repair-timeout")(mode) && calls.size <= 2)) {
               val generic = parse(req.metadata("ai.task.generic")).toOption.get.hcursor
               val id = generic.get[String]("id").toOption.get
-              if (mode == "generic-repair-uncertain" && calls.size == 1) {
+              if (Set("generic-repair-uncertain", "generic-repair-timeout")(mode) && calls.size == 1) {
                 val result = Record.dataAuto("outcome" -> "repair", "summary" -> "Both values violate the required literal.",
                   "findings" -> findings)
-                return Consequence.success(AiRecordResponse(result, Some("gpt-6-astra"), Map(
+                val observed = Map("ai.execution.provider" -> "openai", "ai.execution.model" -> "gpt-6-astra",
+                  "openai.response_id" -> "resp_generic_fixture", "ai.usage.reservation_basis" -> "verified-daily-reservation")
+                val phaseroutes = Option.when(mode == "generic-repair-timeout") {
+                  val receipt = Json.obj(observed.toVector.map((key, value) => key -> Json.fromString(value))*)
+                  "ai.task.route_attempts" -> Json.obj(
+                    "schema_version" -> Json.fromString("textus-ai.route-attempts.v1"),
+                    "request_id" -> Json.fromString(id),
+                    "work_identity" -> Json.fromString(generic.get[String]("workIdentity").toOption.get),
+                    "active_attempt_id" -> Json.fromString("fixture-review-receipt"),
+                    "attempts" -> Json.arr(Json.obj("attempt_id" -> Json.fromString("fixture-review-receipt"),
+                      "route" -> Json.fromString("openai-daily"), "disposition" -> Json.fromString("completed"),
+                      "receipt" -> receipt))).noSpaces
+                }
+                val facts = observed ++ phaseroutes ++ Map("ai.task.contract" -> "textus-ai.generic-dispatch.v1",
+                  "ai.task.id" -> id, "ai.task.disposition" -> "api-completed", "ai.task.thinking_model" -> thinking)
+                return Consequence.success(AiRecordResponse(result, Some("gpt-6-astra"), facts))
+              }
+              if (mode == "generic-repair-timeout") {
+                val attempts = Json.obj(
+                  "schema_version" -> Json.fromString("textus-ai.route-attempts.v1"),
+                  "request_id" -> Json.fromString(id),
+                  "work_identity" -> Json.fromString(generic.get[String]("workIdentity").toOption.get),
+                  "attempts" -> Json.arr(Json.obj("attempt_id" -> Json.fromString("repair-http-timeout"),
+                    "route" -> Json.fromString("local-ollama"), "disposition" -> Json.fromString("uncertain"),
+                    "reason" -> Json.fromString("provider-http-timeout"))))
+                return Consequence.success(AiRecordResponse(Record.empty, None, Map(
                   "ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> id,
-                  "ai.task.disposition" -> "api-completed", "ai.task.thinking_model" -> thinking, "ai.execution.provider" -> "openai",
-                  "ai.execution.model" -> "gpt-6-astra", "openai.response_id" -> "resp_generic_fixture",
-                  "ai.usage.reservation_basis" -> "verified-daily-reservation")))
+                  "ai.task.disposition" -> "api-uncertain", "ai.task.reason" -> "provider-http-timeout",
+                  "ai.task.thinking_model" -> thinking, "ai.task.route_attempts" -> attempts.noSpaces)))
               }
               return Consequence.success(AiRecordResponse(Record.empty, None, Map(
                 "ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> id,
@@ -448,7 +484,7 @@ private[admission] abstract class GoalPhaseNativeReviewRoutingFixture(continuati
                   }
                 return Consequence.success(AiRecordResponse(localresult, Some(model), facts))
               }
-              val facts = if (mode != "completed-http-identity") metadata else {
+              val facts = if (!Set("completed-http-identity", "generic-repair-timeout", "generic-review-timeout")(mode)) metadata else {
                 val key = "ai.provider.http.request-id"
                 val observed = Map("ai.execution.provider" -> "openai", "ai.execution.model" -> "gpt-6-astra",
                   "ai.usage.reservation_basis" -> "verified-daily-reservation", key -> "req_original_review")
@@ -478,7 +514,7 @@ private[admission] abstract class GoalPhaseNativeReviewRoutingFixture(continuati
             SpiMemberMetadata("ai-runner", provider.name, ComponentInstanceId.default(provider),
               capabilities = Set(if (mode == "legacy-only") "textus-ai.bounded-included-task.v1"
                 else "textus-ai.generic-dispatch.v1") ++
-                Option.when(mode == "completed-http-identity" || localrepair)("textus-ai.phase-25.4-routing.v1") ++
+                Option.when(Set("completed-http-identity", "generic-repair-timeout", "generic-review-timeout")(mode) || localrepair)("textus-ai.phase-25.4-routing.v1") ++
                 Option.when(Set("configuration-no-send", "daily-uncertain")(mode) || localrepair)("textus-ai.bounded-included-task.v1"),
               isDefault = true))))
           prepare(call => for {
@@ -656,6 +692,45 @@ private[admission] abstract class GoalPhaseNativeReviewRoutingFixture(continuati
               retained.exists(_.causation.value.endsWith(":file-result")) shouldBe false
             } finally _sqlite_("DROP TRIGGER fixture_interrupt_next_repair")
           }
+          if (mode == "generic-review-timeout") {
+            When("the first independent review receives a provider HTTP timeout")
+            val timedout = owner.executeOperationResponseInContext(Request.of(component = component.name,
+              service = "GoalPhaseService", operation = "advanceGoalPhase",
+              properties = NativeWorkflowOperationInputFixture.advance(session.value)), actor)
+            Then("ordinary Advance reports the I/O error and retry accepts one review in the same Session")
+            timedout match {
+              case Consequence.Failure(error) => error.display should include ("AI provider I/O timeout")
+              case _ => fail("The first independent review must return a timeout error")
+            }
+            calls.size shouldBe 1
+            read_value[V.GoalPhaseAdvanceResult](_advance_()).message should include ("included-provider-result")
+            _advance_()
+            calls.map(_id).distinct.size shouldBe 2
+            calls.size shouldBe 2
+            scala.util.boundary.break(())
+          }
+          if (mode == "generic-repair-timeout") {
+            When("the first native repair receives a provider HTTP timeout")
+            val timedout = owner.executeOperationResponseInContext(Request.of(component = component.name, service = "GoalPhaseService",
+              operation = "advanceGoalPhase", properties = NativeWorkflowOperationInputFixture.advance(session.value)), actor)
+            Then("ordinary Advance reports the I/O error and retry applies one result in the same Session")
+            timedout match {
+              case Consequence.Failure(error) => error.display should include ("AI provider I/O timeout")
+              case Consequence.Success(value) => fail("The first repair Advance must return a timeout error: " +
+                read_value[V.GoalPhaseAdvanceResult](value).message)
+            }
+            calls.count(_isRepair) shouldBe 1
+            read_value[V.GoalPhaseAdvanceResult](_advance_())
+            val repairs = calls.filter(_isRepair).map(_id)
+            repairs.size shouldBe 2
+            repairs.distinct.size shouldBe 2
+            prepare(call => call.goalCurrentC(session).map { state =>
+              val causes = state.history.map(_.causation.value)
+              causes.count(_ == repairs.head + ":result") shouldBe 1
+              causes.count(_ == repairs.last + ":file-result") shouldBe 1
+            })
+            scala.util.boundary.break(())
+          }
           val response = _advance_()
           val control = read_control_value[V.GoalPhaseAdvanceResult](response)
           val first = read_value[V.GoalPhaseAdvanceResult](response)
@@ -724,14 +799,18 @@ private[admission] abstract class GoalPhaseNativeReviewRoutingFixture(continuati
             first.message should include (reason)
             second.message should include (reason)
           } else if (mode == "generic-repair-uncertain") {
-            calls.size shouldBe 2
-            Vector(first, second).foreach { view =>
-              view.kind shouldBe "Wait"
-              view.work shouldBe None
-              view.message should include ("provider-result-unconfirmed")
-            }
+            first.kind shouldBe "Wait"
+            first.work shouldBe None
+            first.message should include ("provider-result-unconfirmed")
+            val repairs = calls.filter(_isRepair).map(_id)
+            repairs.size shouldBe 2
+            repairs.distinct.size shouldBe 2
+            val causes = history.map(_.causation.value)
+            causes.count(_ == repairs.head + ":result") shouldBe 1
+            causes.count(_ == repairs.last + ":file-result") shouldBe 1
+            causes.count(_.endsWith(":file-result")) shouldBe 1
             dailyAttempts shouldBe empty
-            history.exists(_.causation.value.endsWith(":file-result")) shouldBe false
+            second.work.map(_.kind) should not contain "RepairStep"
           } else if (mode == "generic-uncertain") {
             calls.size shouldBe 1
             first.work.map(_.kind) shouldBe Some("ReviewStep")

@@ -14,7 +14,7 @@ import scala.util.control.NonFatal
 /** Live correlation for bounded work and its available AI routes. Evidence references point to
   * the workflow's retained records.
   * @since   Nov. 28, 2026
-  * @version Dec.  4, 2026
+  * @version Dec.  5, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseRepairExecutionLog {
@@ -370,6 +370,7 @@ private[smworkflow] object GoalPhaseRepairExecutionLog {
     "dependency-review-context-unavailable", "complete-review-package-unavailable", "complete-review-package-too-large",
     "runtime-scope-unavailable", "runtime-scope-or-policy-unavailable", "included-provider-result",
     "provider-declined", "provider-budget-blocked", "provider-terminal-failure", "provider-context-incomplete",
+    "provider-timeout", "provider-http-timeout", "provider-timeout-before-dispatch", "provider-timeout-after-dispatch",
     "unsupported-provider-result", "provider-result-unbound", "provider-result-unconfirmed", "typed-result-not-admitted",
     "review-context-incomplete", "no-verified-candidate", "known-exhausted", "included-allowance-declined",
     "no-verified-included-allowance", "included-allowance-exhausted",

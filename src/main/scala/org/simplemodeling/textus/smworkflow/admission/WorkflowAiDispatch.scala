@@ -1,7 +1,7 @@
 /**
  * @since   Nov. 29, 2026
  *  version Nov. 30, 2026
- * @version Dec.  3, 2026
+ * @version Dec.  5, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -562,6 +562,32 @@ private[smworkflow] object WorkflowAiDispatch {
         caller, response.record, response.model.map(ModelId.apply), metadata))
     }
   }
+  private val _timeout_reasons = Set("provider-http-timeout", "provider-timeout-before-dispatch",
+    "provider-timeout-after-dispatch")
+
+  def providerTimeout(facts: Json, request: String, work: String): Option[String] =
+    facts.hcursor.get[String]("ai.task.route_attempts").toOption.flatMap(io.circe.parser.parse(_).toOption)
+      .map(_.hcursor).filter(cursor =>
+        cursor.get[String]("schema_version").contains("textus-ai.route-attempts.v1") &&
+        cursor.get[String]("request_id").contains(request) &&
+        cursor.get[String]("work_identity").contains(work))
+      .flatMap(_.get[Vector[Json]]("attempts").toOption).flatMap(_.lastOption).flatMap { entry =>
+        val cursor = entry.hcursor
+        for {
+          reason <- cursor.get[String]("reason").toOption.filter(_timeout_reasons)
+          route <- cursor.get[String]("route").toOption.filter(
+            Set("local-ollama", "openai-daily", "openai-complimentary-monthly"))
+          disposition = if (reason == "provider-timeout-before-dispatch") "failed" else "uncertain"
+          if cursor.get[String]("disposition").contains(disposition)
+        } yield s"$route: $reason"
+      }
+
+  def providerTimeoutDiagnostic(detail: String): Conclusion =
+    Conclusion.from(new java.net.SocketTimeoutException("AI provider I/O timeout: " + detail))
+
+  def providerTimeoutC[A](detail: String): Consequence[A] =
+    Consequence.Failure(providerTimeoutDiagnostic(detail))
+
   /** A completed result is admitted only for the active, identity-bound route
     * and the producer receipt must agree with the returned execution facts. */
   def phaseReceiptValid(metadata: Map[String, String], request: String, work: String, model: Option[String]): Boolean =
