@@ -61,14 +61,14 @@ commit preparation/recovery in [Phase 6.8](phase-6.8.md) and applicable
 purpose, scope and evidence handling in [Phase 6.9](phase-6.9.md). The
 standalone commit does not enter RepositorySync.
 
-- **Review then commit:** review the exact selected diff using the shared
+- **`sm-review-commit` (review then commit):** review the exact selected diff using the shared
   review route and the applicable independent-review rules. Commit locally
   only when required checks and the review disposition allow it, and the
   candidate still matches the reviewed diff. If the review reports a
   blocker, is inconclusive, or the required reviewer is unavailable, leave
   the changes uncommitted and return the evidence. Do not repair source
   without separate authorization.
-- **Direct commit:** on explicit selection, commit the authorized existing
+- **`sm-commit` (direct commit):** on explicit selection, commit the authorized existing
   diff locally without a new review. Do not silently substitute this route
   for a failed or unavailable review. Retain required configured checks and
   hooks; where policy itself requires review, refuse rather than override it.
@@ -104,7 +104,7 @@ may be into 6.7; later needs need not reopen a completed 6.7.
 | X5 | GTASK-4 / SFIX-4 extended adoption | Publish matching extended caller contracts and prove representative use with preserved 6.7 results and active Sessions |
 | X6 | Shared AI for Task/FIX and delegation | Eligible local/verified complimentary routes, attributable usage and safe refusal across the existing callers |
 | X7 | Delegation readiness | Controlled installed end-to-end delivery and requester re-entry under the Phase 6.8 contract |
-| X8 | Standalone commit of existing changes | Explicit review-then-commit and direct local-commit routes for an authorized uncommitted diff; no Goal Phase/GoalTask required |
+| X8 | Standalone commit of existing changes | Explicit `sm-review-commit` and `sm-commit` routes for an authorized uncommitted diff; no Goal Phase/GoalTask required |
 
 Use one representative connected scenario per new capability before expanding
 breadth. Journal/direct-input Task, basic test/review fix, conditional assessment,
