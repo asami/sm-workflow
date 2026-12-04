@@ -37,5 +37,18 @@ Unselected obligations remain pending, without blocking the receiving Phase.
   Phase 17. Transfer only outstanding real-project confirmation, not known
   functional gaps, to P22-14.
 
+- [ ] P17-09 (X8, review then commit): Review the exact selected uncommitted
+  diff through the shared route and commit it locally only with eligible
+  review and required checks. Bind review to the committed candidate; repeat
+  the controlled case with a blocking/inconclusive review, an unavailable
+  required reviewer and a changed candidate, with no commit or automatic
+  repair in those cases.
+- [ ] P17-10 (X8, direct commit): Explicitly commit the authorized existing
+  diff with no new review or implicit AI dispatch when the message is
+  supplied. Exercise required-policy refusal and preserve unrelated
+  staged/unstaged/untracked changes. Across both routes verify no empty or
+  duplicate commit on re-entry, report actual checks and the commit ID, and
+  perform no push, synchronization or publication.
+
 Phase 6.7 completion does not require these items. No model comparison or new
 chat service is required here.

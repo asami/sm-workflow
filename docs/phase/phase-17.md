@@ -18,7 +18,7 @@ skill. The original [GoalTask](../notes/goal-task-delivery-plan.md) and
 
 ## Practical delivery before Phase 23
 
-Bring forward Phase 17 as a whole, keeping X1–X5 and adding X6–X7 below.
+Bring forward Phase 17 as a whole, keeping X1–X5 and adding X6–X8 below.
 Do not reimplement or reopen the existing commands. Bring
 `sm-goal-task`, `sm-test-fix`, `sm-review-fix` and `sm-delegate-task`
 to practical readiness, preserving each command's scope, review, commit and
@@ -53,6 +53,36 @@ operational confirmation transferred from Phase 6.8 belongs to
 attributable Phase 17 or ordinary-use receipts there, without double testing
 or marking unobserved outcomes passed.
 
+## Commit existing changes (X8)
+
+Expose two explicit standalone intents for existing uncommitted changes.
+Neither requires starting a Goal Phase or a GoalTask. Reuse the native Git
+commit preparation/recovery in [Phase 6.8](phase-6.8.md) and applicable
+purpose, scope and evidence handling in [Phase 6.9](phase-6.9.md). The
+standalone commit does not enter RepositorySync.
+
+- **Review then commit:** review the exact selected diff using the shared
+  review route and the applicable independent-review rules. Commit locally
+  only when required checks and the review disposition allow it, and the
+  candidate still matches the reviewed diff. If the review reports a
+  blocker, is inconclusive, or the required reviewer is unavailable, leave
+  the changes uncommitted and return the evidence. Do not repair source
+  without separate authorization.
+- **Direct commit:** on explicit selection, commit the authorized existing
+  diff locally without a new review. Do not silently substitute this route
+  for a failed or unavailable review. Retain required configured checks and
+  hooks; where policy itself requires review, refuse rather than override it.
+  Use a supplied commit message when provided and do not require AI only to
+  make the commit.
+
+In both routes bind the repository, branch, base and exact authorized
+candidate before staging, review or commit as applicable. Preserve unrelated
+staged/unstaged/untracked changes, refuse ambiguous or stale scope, and avoid
+empty or duplicate commits. Return the commit ID and actual check/review
+state (including explicitly not run). No implicit push, synchronization or
+publication. These standalone intents do not change existing GoalTask,
+delegation or standalone FIX completion rules.
+
 ## Delivery order
 
 Phase 17 is the holding plan for remaining extensions, not a requirement to
@@ -74,6 +104,7 @@ may be into 6.7; later needs need not reopen a completed 6.7.
 | X5 | GTASK-4 / SFIX-4 extended adoption | Publish matching extended caller contracts and prove representative use with preserved 6.7 results and active Sessions |
 | X6 | Shared AI for Task/FIX and delegation | Eligible local/verified complimentary routes, attributable usage and safe refusal across the existing callers |
 | X7 | Delegation readiness | Controlled installed end-to-end delivery and requester re-entry under the Phase 6.8 contract |
+| X8 | Standalone commit of existing changes | Explicit review-then-commit and direct local-commit routes for an authorized uncommitted diff; no Goal Phase/GoalTask required |
 
 Use one representative connected scenario per new capability before expanding
 breadth. Journal/direct-input Task, basic test/review fix, conditional assessment,
@@ -95,8 +126,8 @@ only that integration scenario needs its delivered output. X1-X3 do not wait for
 either whole Phase. Phase 9 retains provider routing/model comparison, and
 Phase 16 retains development experimentation. These are not moved here.
 
-Standalone sm-review or sm-validated-commit are separate candidate capabilities,
-not silently added to this Task/FIX remainder. sm-review-fix is already in 6.7.
+Review-only and broader validated-commit capabilities are not silently added
+beyond the two X8 intents. sm-review-fix is already in 6.7.
 Dirty/focused variants are options, not mandatory separate skills.
 
 Preserve distinct Task and fix completion policies, runtime-owned convergence,
