@@ -18,7 +18,7 @@ skill. The original [GoalTask](../notes/goal-task-delivery-plan.md) and
 
 ## Practical delivery before Phase 23
 
-Bring forward Phase 17 as a whole, keeping X1–X5 and adding X6–X8 below.
+Bring forward Phase 17 as a whole, keeping X1–X5 and adding X6–X9 below.
 Do not reimplement or reopen the existing commands. Bring
 `sm-goal-task`, `sm-test-fix`, `sm-review-fix` and `sm-delegate-task`
 to practical readiness, preserving each command's scope, review, commit and
@@ -91,6 +91,59 @@ state (including explicitly not run). No implicit push, synchronization or
 publication. These standalone intents do not change existing GoalTask,
 delegation or standalone FIX completion rules.
 
+## Cause-scoped compiler repair in sm-test-fix (X9)
+
+The repair unit is a coherent cause, not one compiler message or necessarily
+one file. Start with one file when the cause is local; group independent
+diagnostics in that file for a single request when useful. Deduplicate repeated
+findings and use source evidence such as the same symbol, API signature or
+upstream type/definition to group related failures. An unproven relationship
+is not a reason to broaden the candidate. For proven fan-out, inspect the
+defining site and a representative use first; avoid issuing repairs for
+downstream locations that may disappear on recompilation.
+
+1. Attempt a behavior-preserving deterministic correction first (e.g.,
+   an applicable existing Metals or Scalafix rule). Reuse the existing
+   validation and refusal rules. Do not dispatch AI for a resolved case.
+2. Use an eligible local LLM for bounded single-file work. Give it the
+   original diagnostics, the relevant code and only indispensable
+   definitions or signatures. Route a known cross-file repair directly to
+   an eligible OpenAI API model when local inference is unsuitable; do
+   not issue an unnecessary local attempt. Use verified complimentary
+   allowance when available and otherwise honor existing route eligibility,
+   budget and authorization. No new implicit paid fallback. If no route
+   qualifies, return the remaining diagnostics and reason.
+3. On a precise missing-evidence request, obtain only the needed evidence
+   within the same work scope. Do not repeat identical input without new
+   evidence or a materially different approach. Apply the [Phase 30](phase-30.md)
+   per-request limits to final serialized UTF-8 input, including instructions
+   and follow-ups: local 100,000 bytes, OpenAI API 524,288 bytes (512 KiB),
+   or a stricter configured cap. Keep omitted evidence explicit; decline or
+   rescope if the required context cannot fit. Bind proposed edits to the
+   authorized candidate and reject stale or out-of-scope proposals.
+4. Recompile after an admitted cause-level change, then run the originally
+   selected verification before accepting the standalone result. Discard
+   diagnostics absent from the new compile instead of repairing their old
+   locations, and retain actual remaining findings. Stop the ordinary loop
+   on repeated nonprogress, spreading/regressing diagnostics, required scope
+   expansion or exhausted budget. Preserve the reason and evidence; do not
+   reset attempt counters. The Astra-only strategic recovery in
+   [Phase 23 P23-05](phase-23.md#bounded-divergence-recovery-p23-05) remains
+   a later integration, not a Phase 17 requirement or editing route.
+
+Qualify one real or representative independent single-file compiler error
+and one shared-definition failure with multiple downstream diagnostics
+through `sm-test-fix`. Use controlled route responses to verify dispatch and
+fallback behavior without requiring free quota or live paid inference.
+Retain per-attempt route, final serialized bytes, available input/output
+tokens, repeats, reruns, validation and result. The controlled qualification
+belongs in Phase 17; the paired cost/quality comparison against up-front
+input, including repeated context, failed attempts, all validation work
+and time to an accepted result, belongs to
+[Phase 25.6 P256-10–13](phase-25.6-checklist.md). No savings are assumed.
+Standalone FIX still returns uncommitted changes; it does not commit,
+publish or synchronize them.
+
 ## Delivery order
 
 Phase 17 is the holding plan for remaining extensions, not a requirement to
@@ -113,6 +166,7 @@ may be into 6.7; later needs need not reopen a completed 6.7.
 | X6 | Shared AI for Task/FIX and delegation | Eligible local/verified complimentary routes, attributable usage and safe refusal across the existing callers |
 | X7 | Delegation readiness | Controlled installed end-to-end delivery and requester re-entry under the Phase 6.8 contract |
 | X8 | Standalone commit of existing changes | Explicit `sm-review-commit` and `sm-commit` routes for an authorized uncommitted diff; no Goal Phase/GoalTask required |
+| X9 | Cause-scoped compiler repair | Qualify deterministic/local/API repair selection, cause-level recompilation and bounded stops through `sm-test-fix` |
 
 Use one representative connected scenario per new capability before expanding
 breadth. Journal/direct-input Task, basic test/review fix, conditional assessment,

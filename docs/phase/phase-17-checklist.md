@@ -57,5 +57,21 @@ Unselected obligations remain pending, without blocking the receiving Phase.
   duplicate commit on re-entry, report actual checks and the commit ID, and
   perform no push, synchronization or publication.
 
+- [ ] P17-11 (X9, single file): Through `sm-test-fix`, verify a bounded
+  independent compiler failure goes to eligible local inference with only
+  necessary context, while a deterministic control requires no AI. Exercise
+  an eligible configured OpenAI fallback when local is unavailable or
+  unsuitable, and no-route refusal without implicit paid dispatch. Require
+  matching candidate, successful recompilation and the originally selected
+  checks before accepting uncommitted changes.
+- [ ] P17-12 (X9, shared cause): A changed definition produces diagnoses in
+  several files. Group by evidence, use the definition and representative
+  use, route directly to eligible OpenAI API when local is unsuitable, and
+  recompile before issuing downstream repair. Confirm disappeared
+  diagnostics do not generate work. Include targeted additional evidence,
+  serialized cap/refusal, and nonprogress or regression that stops ordinary
+  repair with evidence and counters intact. Record all attempts, checks,
+  observed usage and timing; full comparative measurement stays in P256-10–13.
+
 Phase 6.7 completion does not require these items. No model comparison or new
 chat service is required here.
