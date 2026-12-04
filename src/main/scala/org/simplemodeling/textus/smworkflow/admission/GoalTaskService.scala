@@ -21,7 +21,7 @@ import StandaloneFixExecution.given
   * @since   Oct. 26, 2026
   *  version Oct. 27, 2026
   *  version Nov. 23, 2026
-  * @version Dec.  2, 2026
+  * @version Dec.  5, 2026
   */
 private[smworkflow] object GoalTaskService {
   def bindC(creation: ComponentCreate, declaration: GoalPhaseNativeRun.Declaration): Consequence[spec.ServiceDefinition] =
@@ -161,6 +161,7 @@ private[admission] final class BoundedTaskService(N: BoundedWorkNativeRun) {
           .flatMap(_.loadC(id)(using call.executionContext))).getOrElse(N.invalid("Submission lookup requires its current call"))
       }
       var decodedWork = Option.empty[S.Work]
+      var admittedopportunity = Option.empty[GoalPhaseRepairExecutionLog.Opportunity]
       val codec = new WorkflowCompletionServiceOperation.Codec[S.Result] {
         val resultTypeIdentity = N.resultCodec.typeIdentity
         def decodeC(request: Request) = for {
@@ -188,6 +189,11 @@ private[admission] final class BoundedTaskService(N: BoundedWorkNativeRun) {
           completed: Option[InstanceRecord]): Consequence[OperationResponse] = for {
           record <- completed.map(Consequence.success).getOrElse(N.invalid("Managed completion has no committed instance"))
           work <- decodedWork.map(Consequence.success).getOrElse(N.invalid("Completion has no actual decoded work"))
+          _ = for {
+            call <- core
+            opportunity <- admittedopportunity
+          } GoalPhaseRepairExecutionLog.callerResultAdmitted(call, opportunity, submitted.continuationId.value,
+            submitted.result.value.outcome, submitted.resultReference.identity)
           state <- core.map(call => N.hydrateStateC(work.state, work.session, call))
             .getOrElse(N.invalid("Completion response requires its actual call"))
         } yield NativeWorkflowOperationOutput.response(N.view(record, state, "Submitted",
@@ -235,6 +241,19 @@ private[admission] final class BoundedTaskService(N: BoundedWorkNativeRun) {
           } yield () else Consequence.unit
           next <- current.appendC(current.revision, N.history(current,
             "standalone-completed:" + work.sourceRevision + ":" + submitted.continuationId.value))
+          _ = admittedopportunity = scala.util.Try {
+            actual.current match {
+              case order: WorkflowContinuation.WorkOrder[S.Work] if
+                  GoalPhaseRepairExecutionLog.callerRoute(order.requirement, work.operatingProfile) ==
+                    GoalPhaseRepairExecutionLog.CallerRoute.Codex =>
+                (for {
+                  prefix <- RepositorySyncPurposeContentContinuation.prefixC(current, submitted.expectedRevision.value)
+                  retained <- N.retainedOpportunityPayloadC(storage, prefix, actual, call)
+                } yield retained.map(payload => BoundedWorkIncludedAi.callerOpportunity(N, prefix, payload,
+                  submitted.continuationId.value))).toOption.flatten
+              case _ => None
+            }
+          }.toOption.flatten
         } yield WorkflowCompletionServiceOperation.SelectedClosing(
           ConsequenceT.pure[[X] =>> org.goldenport.cncf.Program[UnitOfWorkOp, X], ActionExecution](
             ActionExecution.Completed(StateMachineOperationResult(N.closingType, submitted.resultReference))), Some(next))

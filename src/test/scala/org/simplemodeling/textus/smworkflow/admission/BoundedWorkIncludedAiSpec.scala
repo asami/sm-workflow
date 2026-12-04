@@ -4,7 +4,8 @@ import org.scalatest.wordspec.AnyWordSpec
 
 /** Connected executable specification for runtime-owned included AI in a local managed delivery.
   * @since   Nov. 29, 2026
-  * @version Nov. 30, 2026
+  *  version Nov. 30, 2026
+  * @version Dec.  5, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
@@ -28,6 +29,10 @@ final class BoundedWorkIncludedAiSpec extends AnyWordSpec {
       (new Phase7ManagedDevelopmentSpec).exerciseManagedIncludedAi(Scenario.UnresolvedReference)
     }
 
+    "retain one native Codex result admission at the linked DelegateTask checkout" in {
+      (new Phase7ManagedDevelopmentSpec).exerciseManagedIncludedAi(Scenario.CodexAdmission)
+    }
+
     "hold the original unresolved API attempt without sending again or exposing alternative work" in {
       (new Phase7ManagedDevelopmentSpec).exerciseManagedIncludedAi(Scenario.Uncertain)
     }
@@ -36,6 +41,6 @@ final class BoundedWorkIncludedAiSpec extends AnyWordSpec {
 
 object BoundedWorkIncludedAiSpec {
   private[admission] enum Scenario {
-    case Repair, Exhausted, MissingBinding, UnresolvedReference, Uncertain
+    case Repair, Exhausted, MissingBinding, UnresolvedReference, Uncertain, CodexAdmission
   }
 }

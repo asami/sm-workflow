@@ -2,7 +2,7 @@
  * @since   Oct. 26, 2026
  *  version Oct. 27, 2026
  *  version Nov. 30, 2026
- * @version Dec.  1, 2026
+ * @version Dec.  5, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -370,6 +370,11 @@ final class BoundedWorkExecutionAdmissionSpec extends AnyWordSpec with GivenWhen
         GoalPhaseDispatchPolicy.declaration.name -> Json.obj("revision" -> GoalPhaseDispatchPolicy.revision.asJson, "edges" -> Json.obj()).noSpaces)
       _with_runtime_(root, "LogicalTask", hostParameters = changed) { (owner, component, actor, _) =>
         val issued = pending.get
+        val checkout = root.resolve("repository").toRealPath()
+        val log = checkout.resolve("target/sm-workflow/logs").resolve(GoalPhaseRepairExecutionLog.FILENAME)
+        def _events_(): Vector[Json] = Files.readString(log).linesIterator
+          .map(line => io.circe.parser.parse(line).fold(error => fail(error.message), identity))
+          .filter(_.hcursor.get[String]("session").contains(issued.sessionId)).toVector
         When("the same managed Session is reopened under changed fresh-work settings")
         val recollected = read_value[V.GoalTaskView](_take(owner.executeOperationResponseInContext(Request.of(component = component.name,
           service = "GoalTaskService", operation = "advanceGoalTask", properties = List(Property("sessionId", issued.sessionId, None))), actor)))
@@ -382,6 +387,13 @@ final class BoundedWorkExecutionAdmissionSpec extends AnyWordSpec with GivenWhen
         val decision = retainedWork.operatingProfile.flatMap(_.dispatchDecision)
           .getOrElse(fail("Missing retained dispatch decision in " + retainedWorkJson.noSpaces))
         decision.role shouldBe "difficult"
+        val before = _events_()
+        val codex = before.filter(_.hcursor.get[String]("tool").contains("codex"))
+        codex.map(_.hcursor.get[String]("event").toOption) shouldBe Vector(Some("candidate"), Some("selected"))
+        val selection = codex.last.hcursor
+        selection.get[String]("checkout").toOption shouldBe Some(checkout.toString)
+        selection.get[String]("workflow").toOption shouldBe Some("goal-task")
+        selection.get[String]("continuation").toOption shouldBe Some(issued.issuedWorkContext.get.continuationId)
         val reference = V.WorkflowArtifactReference("logical-task-result", "1")
         val result = V.GoalTaskWorkResult("completed", "Specification-owned adopted documentation result", Vector.empty,
           NonEmptyVector.of(V.GoalTaskCondition("behavior", true, "Adopted condition retained")), Vector.empty, None, None)
@@ -398,10 +410,24 @@ final class BoundedWorkExecutionAdmissionSpec extends AnyWordSpec with GivenWhen
         crossed.isSuccess shouldBe false
         outside.isSuccess shouldBe false
         withClue("Nonselected role result: " + nonselected) { nonselected.isSuccess shouldBe false }
+        _events_() shouldBe before
         When("the retained candidate submits with its original captured route")
         val accepted = _submit_(decision.role)
-        Then("a retained candidate is admitted using the original capture despite changed live settings")
-        withClue("Selected role result: " + accepted) { accepted.isSuccess shouldBe true }
+        Then("the native submission admits one result for the original Codex selection despite changed live settings")
+        read_value[V.GoalTaskView](_take(accepted)).kind shouldBe "Submitted"
+        val after = _events_()
+        after.take(before.size) shouldBe before
+        val added = after.drop(before.size)
+        added.size shouldBe 1
+        val admission = added.head.hcursor
+        Vector("checkout", "workflow", "session", "opportunityId", "continuation", "tool").foreach { field =>
+          admission.get[String](field) shouldBe selection.get[String](field)
+        }
+        admission.get[String]("event").toOption shouldBe Some("result-admitted")
+        admission.get[String]("disposition").toOption shouldBe Some(result.outcome)
+        admission.get[String]("evidence").toOption shouldBe Some(reference.identity)
+        _submit_(decision.role).isSuccess shouldBe false
+        _events_() shouldBe after
       }
     }
     "refuse first Advance without issuing work or changing native history when the admitted logical origin or policy was removed after Start" in {

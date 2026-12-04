@@ -32,7 +32,7 @@ import SplitPhaseExplicitPartitionFixture.take
   * compilation. Fixture setup creates inputs; SBT effects use CNCF's native UoW.
   * @since   Nov. 12, 2026
   *  version Nov. 30, 2026
-  * @version Dec.  4, 2026
+  * @version Dec.  5, 2026
   * @author ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -1960,11 +1960,75 @@ allowedKinds = ["text"]
               (scenario == "ConsumerRecoveryDenied" && capability == "sm-workflow-repository-compile")).asJson))))
     }
 
+    private def _codex_observation(context: V.WorkflowIssuedWorkContext, worker: String): V.WorkflowExecutionObservation = {
+      val json = io.circe.parser.parse(take(context.context.toJsonStringC)).toOption.get
+      val capture = GoalPhaseNativeMetadata.normalizePublicJson(json).toOption.get.hcursor
+        .get[GoalPhaseOperatingProfiles.Capture]("operatingProfile").toOption.get
+      val decision = capture.dispatchDecision.get
+      decision.transport shouldBe "codex"
+      val origin = context.executionRequirement.getRecord("disposition").get.getString("originContextIdentity").get
+      V.WorkflowExecutionObservation("DELEGATED", origin, worker, decision.role)
+    }
+
+    private def _exercise_codex_admission(root: Path, session: String, implementation: V.DelegateTaskView,
+      invoke: (String, String, List[Property]) => Consequence[OperationResponse]): Unit = {
+      val checkout = root.resolve("b/repository").toRealPath()
+      Files.isRegularFile(checkout.resolve(".git")) shouldBe true
+      val log = checkout.resolve("target/sm-workflow/logs").resolve(GoalPhaseRepairExecutionLog.FILENAME)
+      val context = implementation.issuedWorkContext.get
+      def events(): Vector[Json] = Files.readString(log).linesIterator
+        .map(line => io.circe.parser.parse(line).toOption.get).filter(row =>
+          row.hcursor.get[String]("session").contains(session) &&
+            row.hcursor.get[String]("continuation").contains(context.continuationId)).toVector
+
+      val before = events()
+      val selected = before.find(row => row.hcursor.get[String]("event").contains("selected") &&
+        row.hcursor.get[String]("tool").contains("codex")).get.hcursor
+      val file = checkout.resolve(_provider_path)
+      Files.readString(file) shouldBe _provider_base
+      Files.writeString(file, _provider_incompatible)
+      val reference = V.WorkflowArtifactReference("managed-codex-fixture-implementation", "1")
+      val result = V.DelegateTaskWorkResult("completed", "Specification-owned managed checkout result", Vector.empty,
+        NonEmptyVector.of(V.DelegateTaskCondition("behavior", true, "The implementation preserves the selected task scope.")),
+        Vector.empty, None, None)
+      val worker = "fixture-delegated-implementer"
+      val observation = _codex_observation(context, worker)
+      def submit(issued: V.WorkflowIssuedWorkContext): Consequence[OperationResponse] =
+        invoke("DelegateTaskService", "submitDelegateTaskWorkResult", List(
+          Property("sessionId", session, None), Property("result", result, None), Property("issuedWorkContext", issued, None),
+          Property("resultReference", reference, None), Property("executionEvidence",
+            V.WorkflowExecutionEvidence(Vector(reference), Some(worker), None,
+              Some(observation)), None)))
+
+      submit(context.copy(expectedRevision = "999999")).isSuccess shouldBe false
+      events() shouldBe before
+      read_value[V.DelegateTaskView](take(submit(context))).kind shouldBe "Submitted"
+      val after = events()
+      after.take(before.size) shouldBe before
+      val extra = after.drop(before.size)
+      extra.size shouldBe 1
+      val admitted = extra.head.hcursor
+      Vector("workflow", "checkout", "session", "opportunityId", "continuation", "tool").foreach { field =>
+        admitted.get[String](field) shouldBe selected.get[String](field)
+      }
+      admitted.get[String]("workflow").toOption shouldBe Some("delegate-task")
+      admitted.get[String]("checkout").toOption shouldBe Some(checkout.toString)
+      admitted.get[String]("event").toOption shouldBe Some("result-admitted")
+      admitted.get[String]("evidence").toOption shouldBe Some(reference.identity)
+      after.exists(_.hcursor.get[String]("event").contains("launched")) shouldBe false
+      submit(context).isSuccess shouldBe false
+      events() shouldBe after
+    }
+
     private def _exercise_included_ai(root: Path, scenario: BoundedWorkIncludedAiSpec.Scenario, component: Component,
       session: String, implementation: V.DelegateTaskView,
       invoke: (String, String, List[Property]) => Consequence[OperationResponse],
       prepare: (Setup => Consequence[Unit]) => Unit): Unit = {
       import BoundedWorkIncludedAiSpec.Scenario
+      if (scenario == Scenario.CodexAdmission) {
+        _exercise_codex_admission(root, session, implementation, invoke)
+        return
+      }
       val checkout = root.resolve("b/repository").toRealPath()
       val file = checkout.resolve(_provider_path)
       val log = checkout.resolve("target/sm-workflow/logs").resolve(GoalPhaseRepairExecutionLog.FILENAME)
@@ -2240,6 +2304,7 @@ allowedKinds = ["text"]
           take(WorkflowInstanceRecordJsonV1.encodeC(_record_())) shouldBe retained
           _events_() shouldBe firstevents
           Files.readString(file) shouldBe _provider_incompatible
+        case Scenario.CodexAdmission => fail("Codex admission uses its own fixture assertions")
       }
       Files.exists(root.resolve("b/repository-primary/target/sm-workflow/logs")
         .resolve(GoalPhaseRepairExecutionLog.FILENAME)) shouldBe false
@@ -2787,7 +2852,10 @@ allowedKinds = ["text"]
       else Map.empty[String, String]
       var reconnect = Option.empty[(V.DelegateTaskInput, String)]
       var unavailable = Option.empty[(String, V.GoalPhaseHumanQuestion, GoalPhaseDependencyScope.Proposal)]
-      val hostparameters = BoundedWorkExecutionAdmissionFixture.parameters ++ Map(
+      val codexAdmission = managedIncludedAi.contains(BoundedWorkIncludedAiSpec.Scenario.CodexAdmission)
+      val executionParameters = if (codexAdmission) BoundedWorkExecutionAdmissionFixture.logicalParameters
+        else BoundedWorkExecutionAdmissionFixture.parameters
+      val hostparameters = executionParameters ++ Map(
         "sm-workflow.managed-development" -> selectedPolicy.asJson.noSpaces, "textus.subsystem.storage.plan" -> storage.noSpaces) ++
         completionParameters ++ publicationparameters
       _with_runtime_(root, mode, Some(settings), hostparameters,
@@ -2914,13 +2982,15 @@ allowedKinds = ["text"]
             val semantic = V.GoalPhaseWorkResult("decision-needed", "SPECIFICATION-OWNED managed dependency proposal",
               Vector.empty, None, None, None, None, None, Some(GoalPhaseNativeMetadata.record(requested.asJson)), None, None,
               dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
+            val worker = "specification-route-implementer"
+            val observation = if (codexAdmission) _codex_observation(work.issuedWorkContext.get, worker)
+              else V.WorkflowExecutionObservation("INLINE", BoundedWorkExecutionAdmissionFixture.origin.current.contextIdentity,
+                BoundedWorkExecutionAdmissionFixture.origin.current.contextIdentity, BoundedWorkExecutionAdmissionFixture.profile.identity)
             read_value[V.GoalPhaseWorkSubmissionResult](take(invoke("GoalPhaseService", "submitGoalPhaseWorkResult", List(
               Property("sessionId", a.sessionId, None), Property("result", semantic, None),
               Property("issuedWorkContext", work.issuedWorkContext.get, None), Property("resultReference", reference, None),
-              Property("executionEvidence", V.WorkflowExecutionEvidence(Vector(reference), Some("specification-route-implementer"),
-                None, Some(V.WorkflowExecutionObservation("INLINE", BoundedWorkExecutionAdmissionFixture.origin.current.contextIdentity,
-                  BoundedWorkExecutionAdmissionFixture.origin.current.contextIdentity,
-                  BoundedWorkExecutionAdmissionFixture.profile.identity))), None))))).accepted shouldBe true
+              Property("executionEvidence", V.WorkflowExecutionEvidence(Vector(reference), Some(worker), None,
+                Some(observation)), None))))).accepted shouldBe true
           }
           val semanticreference = V.WorkflowArtifactReference("route-semantic", "1")
           _submit_dependency_(original, proposal, semanticreference)

@@ -34,7 +34,8 @@ import SplitPhaseExplicitPartitionFixture.take
   * @since   Oct. 20, 2026
   *  version Oct. 22, 2026
   *  version Oct. 25, 2026
-  * @version Nov. 29, 2026
+  *  version Nov. 29, 2026
+  * @version Dec.  5, 2026
   * @author  ASAMI, Tomoharu
   */
 private[admission] trait GoalPhaseValidationRecoveryOperationFixture extends ThreeWorkflowManagedRepositoryFixture {
@@ -98,7 +99,8 @@ private[admission] trait GoalPhaseValidationRecoveryOperationFixture extends Thr
     admission: String = "allowed", sequential: Boolean = false,
     acknowledgement: Option[String => Consequence[Unit]] = None,
     importData: Option[String] = None, componentInstance: String = "repository-spec",
-    qualificationPolicy: Option[GoalPhaseQualification.Policy] = None)(task: RecoveryEpisode => Unit): Unit = {
+    qualificationPolicy: Option[GoalPhaseQualification.Policy] = None,
+    additionalParameters: Map[String, String] = Map.empty)(task: RecoveryEpisode => Unit): Unit = {
     val previous = _admission
     val previoussequence = _sequential
     _admission = admission
@@ -110,7 +112,7 @@ private[admission] trait GoalPhaseValidationRecoveryOperationFixture extends Thr
     try _with_runtime_(root, "Goal", Some(recoveryHost(root)),
       hostParameters = Map("textus.resource.url.file.roots" -> root.toAbsolutePath.normalize.toString) ++
         importData.map(value => "textus.import.data.file" -> value) ++
-        qualificationPolicy.map(value => GoalPhaseQualification.parameter -> value.asJson.noSpaces),
+        qualificationPolicy.map(value => GoalPhaseQualification.parameter -> value.asJson.noSpaces) ++ additionalParameters,
       goalAcknowledgement = Some(acknowledgement.getOrElse(defaultack)), componentInstance = componentInstance) {
       (owner, component, actor, prepare) =>
         if (initialize) prepare(call => call.setupC(_setup_commands_(root, "Goal").size).flatMap { _ =>
