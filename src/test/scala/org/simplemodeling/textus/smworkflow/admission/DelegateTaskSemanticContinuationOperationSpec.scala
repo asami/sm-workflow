@@ -920,6 +920,14 @@ class DelegateTaskSemanticContinuationOperationSpec extends AnyWordSpec with org
         val successor = _detail_(issued.retainedWork.get)
         Then("it issues Repair from current source while all earlier qualification remains historical")
         _verify_successor_(successor, original, direction)
+        if (installed.isEmpty) {
+          val wire = io.circe.parser.parse(_take(successor.work.get.toJsonStringC)).toOption.get
+          val work = GoalPhaseNativeMetadata.normalizePublicJson(wire).toOption.get.as[S.Work].toOption.get
+          val scope = work.operatingProfile.flatMap(_.workScope).get
+          scope.base shouldBe Some(currenthead)
+          scope.candidate shouldBe None
+          work.state.candidate shouldBe original.state.candidate
+        }
         _checkpoint_()
         stoppedpayload.get.baseHead shouldBe currenthead
         val afterissuerevision = { _checkpoint_(); stoppedrevision }

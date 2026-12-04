@@ -46,7 +46,7 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
       Then("the independent reviewer gets the verdict rules, scope and unmodified packet")
       requireacceptance shouldBe true
       prompt should startWith ("Independently review only the supplied package. Do not use tools or external context.")
-      prompt should include ("return only outcome insufficient-context")
+      prompt should include ("return outcome insufficient-context, a brief summary and an empty findings array")
       prompt should include ("The outcome must be exactly \"accept\", \"repair\", or \"decision-needed\"")
       prompt should include ("acceptance.conditions must be an empty array")
       prompt should endWith (packet)
@@ -98,7 +98,7 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
             .asInstanceOf[java.util.function.Supplier[Consequence[String]]]
           val prompt = supplier.get().toOption.getOrElse(fail("Expected the included review prompt"))
           prompt should include ("For a review verdict, return acceptance")
-          prompt should endWith (packet)
+          prompt should endWith (io.circe.parser.parse(packet).toOption.get.noSpaces)
           val facts = Map("ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> "attempt",
             "ai.task.thinking_model" -> "independent-technical-review", "ai.execution.provider" -> "openai", "ai.usage.reservation_basis" -> "verified-daily-reservation")
           if (uncertain) Consequence.success(AiRecordResponse(Record.empty, Some("gpt-6-terra"), facts ++
@@ -187,7 +187,16 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
       ThreeWorkflowLauncherAssembly.publishedMcpOperations should not contain ("GoalPhaseService." + name)
     }
     "request and enforce the exact review outcome vocabulary" in {
+      // Both ordinary and included review schemas must pass the same typed
+      // decoder used before a provider can be dispatched.
+      WorkflowAiOutputSchema._read_c(GoalPhaseApiReview.schema).isSuccess shouldBe true
+      WorkflowAiOutputSchema._read_c(GoalPhaseApiReview.includedReviewSchema).isSuccess shouldBe true
       val schema = io.circe.parser.parse(GoalPhaseApiReview.schema.toJsonStringC.toOption.getOrElse(fail("Expected successful result"))).toOption.getOrElse(fail("Expected successful result"))
+      val missing = schema.hcursor.downField("properties").downField("missingEvidence")
+      missing.get[String]("type").toOption shouldBe Some("object")
+      missing.get[Boolean]("additionalProperties").toOption shouldBe Some(false)
+      missing.get[Vector[String]]("required").toOption shouldBe
+        Some(Vector("candidate", "continuation", "criterion", "checksReceipt", "firstLine", "lastLine"))
       schema.hcursor.downField("properties").downField("outcome").downField("enum").focus.flatMap(_.asArray).flatMap { values =>
         val strings = values.flatMap(_.asString)
         java.lang.Integer.compare(strings.size, values.size) match {
@@ -777,9 +786,13 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
       val candidate = V.GoalPhaseNativeSnapshot("head", "tree")
       val sbt = V.WorkflowSbtValidationFacts("test", "succeeded", None, None, None)
       val check = V.GoalPhaseNativeCheckReceipt("test", "exited", Some(0), "x" * 600000, "", Some(sbt), None)
-      val review = V.GoalPhaseNativeReviewContext(Vector("code"), "+code", Vector(check), None,
+      val originalText = "承認します。 ログ: 接続成功"
+      val diff = "diff --git a/code b/code\nindex 0123456..abcdef0 100644\n--- a/code\n+++ b/code\n" +
+        s"@@ -1 +1 @@\n-before\n+$originalText\n"
+      val review = V.GoalPhaseNativeReviewContext(Vector("code"), diff, Vector(check), None,
         Vector.empty, Vector.empty, Vector.empty, None, None)
-      val plan = V.GoalPhaseOrderedPlan("plan", "1", "phase", "repo", Vector.empty, Vector.empty,
+      val plan = V.GoalPhaseOrderedPlan("plan", "1", "phase", "repo",
+        Vector(V.GoalPhaseOrderedStep("step", "review change", Vector("code"), Vector.empty, Vector.empty, None, None)), Vector.empty,
         10, None, None, Vector.empty, None, None, None, None, None)
       val work = V.GoalPhaseWorkView("ReviewStep", "review change", Some("step"), plan, candidate, Vector.empty,
         Some(candidate), Some("checks:1"), None, Some(review), None, None, None, None, None, None, Vector.empty, None, None)
@@ -794,7 +807,7 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
         "schema":"sm-workflow.supplied-review.v1","workResource":"sm-workflow-work:fixture",
         "continuationId":"continuation","resultType":"GoalPhaseWorkResult","kind":"ReviewStep","purpose":"review change",
         "candidate":{"head":"head","tree":"tree"},"checksReceipt":"checks:1",
-        "review":{"diff":"+code","changedPaths":["code"],"checks":[
+        "review":{"diff":DIFF_PLACEHOLDER,"changedPaths":["code"],"checks":[
           {"identity":"test","termination":"exited","exitCode":0,"sbt":{"kind":"test","outcome":"succeeded"}}]},
         "contract":{"selectedPlan":PLAN_PLACEHOLDER,"stepIdentity":"step","effectiveAcceptance":null,"acceptance":null,"purposeRepair":null,
           "issues":null,"repairDirective":null,"releaseRepairContract":null,"instructions":"Apply the plan",
@@ -803,7 +816,7 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
         "files":[{"name":"spec","content":"actual requirements"}],"completenessSource":"selected fixture inputs"
       }"""
       val boundPacket = packet.replace("PLAN_PLACEHOLDER", plan.toRecord().toJsonStringC.toOption.getOrElse(fail("Expected successful result")))
-      val originalText = "承認します。 ログ: 接続成功"
+        .replace("DIFF_PLACEHOLDER", io.circe.Json.fromString(diff).noSpaces)
       val reviewPacket = boundPacket.replace("actual requirements", originalText)
       val url = "file:///private/tmp/spi-review-package.json"
       val invalidUrl = "file:///private/tmp/spi-review-invalid.json"
@@ -916,8 +929,10 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
       val limit = 512 * 1024
       val packettext = GoalPhaseApiReview.nativePackageC(native, workresource, material, limit).toOption.flatten
         .getOrElse(fail("Expected complete native packet"))
-      Then("the existing validator accepts the whole packet and the byte budget accounts for its actual metadata")
-      GoalPhaseApiReview.packageC(packettext, native, workresource, limit).toOption shouldBe Some(true)
+      Then("native construction records exact coverage while public imports reject native material")
+      val nativejson = io.circe.parser.parse(packettext).toOption.getOrElse(fail("Expected native packet JSON"))
+      nativejson.hcursor.downField("coverage").downField("groups").downN(0).get[Vector[String]]("paths").toOption shouldBe Some(Vector("code"))
+      GoalPhaseApiReview.packageC(packettext, native, workresource, limit).toOption shouldBe Some(false)
       val exactlimit = packettext.getBytes(UTF_8).length
       val filejson = io.circe.Json.arr(io.circe.Json.obj("name" -> io.circe.Json.fromString("code"),
         "content" -> io.circe.Json.fromString(originalText)))
@@ -931,8 +946,13 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
       val extra = "declared-contract"
       GoalPhaseApiReview.nativePackageC(native, workresource, material, limit, requiredPaths = Vector(extra))
         .toOption shouldBe Some(None)
-      GoalPhaseApiReview.nativePackageC(native, workresource, material :+ (extra -> "unchanged contract"), limit,
-        requiredPaths = Vector(extra, "code", extra)).toOption.flatten should not be empty
+      val extraplan = plan.copy(steps = plan.steps.map(_.copy(ownedPaths = Vector("code", extra))))
+      val extrawork = work.copy(selectedPlan = extraplan)
+      val extranative = native.copy(work = Some(extrawork))
+      val extrapacket = GoalPhaseApiReview.nativePackageC(extranative, workresource, material :+ (extra -> "unchanged contract"), limit,
+        requiredPaths = Vector(extra, "code", extra)).toOption.flatten.getOrElse(fail("Expected packet with owned extra source"))
+      io.circe.parser.parse(extrapacket).toOption.get.hcursor.downField("coverage").downField("groups").downN(0)
+        .get[Vector[String]]("paths").toOption shouldBe Some(Vector("code", extra))
 
       Given("retained issue history covers several Steps and the native reviewer owns only the selected issue identities")
       val first = V.GoalPhaseTrackedIssue("issue-8", "repo", "step", "TEST", None, "x" * 2000,
@@ -960,7 +980,9 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
         Some("[Diagnostic retained at evidenceReference]")
       GoalPhaseApiReview.nativeMaterialLimitC(issued, workresource, scopedlimit, scope).toOption.flatten shouldBe
         Some(filejson.noSpaces.getBytes(UTF_8).length)
-      GoalPhaseApiReview.packageC(scoped, issued, workresource, scopedlimit, scope).toOption shouldBe Some(true)
+      GoalPhaseApiReview.packageC(scoped, issued, workresource, scopedlimit, scope).toOption shouldBe Some(false)
+      io.circe.parser.parse(scoped).toOption.get.hcursor.downField("coverage").downField("groups").downN(0)
+        .get[Vector[String]]("paths").toOption shouldBe Some(Vector("code"))
       And("a different scope or an ambiguous issued identity cannot pass package validation")
       GoalPhaseApiReview.packageC(scoped, issued, workresource, limit).toOption shouldBe Some(false)
       GoalPhaseApiReview.packageC(scoped, issued, workresource, limit, Some(Set(prior.identity))).toOption shouldBe Some(false)
@@ -980,7 +1002,8 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
       Then("the exact addition is admitted while an ordinary path cannot use the marker")
       val addedjson = io.circe.parser.parse(addedpacket).toOption.getOrElse(fail("Expected addition packet JSON"))
       addedjson.hcursor.downField("review").get[String]("diff").toOption shouldBe Some(added)
-      GoalPhaseApiReview.packageC(addedpacket, addednative, workresource, limit).toOption shouldBe Some(true)
+      GoalPhaseApiReview.packageC(addedpacket, addednative, workresource, limit).toOption shouldBe Some(false)
+      addedjson.hcursor.downField("coverage").downField("groups").downN(0).get[Vector[String]]("paths").toOption shouldBe Some(Vector("code"))
       GoalPhaseApiReview.nativePackageC(native, workresource, Vector("code" -> marker), limit).toOption shouldBe Some(None)
       GoalPhaseApiReview.nativePackageC(addednative, workresource, Vector("code" -> marker, extra -> marker), limit,
         requiredPaths = Vector(extra)).toOption shouldBe Some(None)
@@ -991,20 +1014,24 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
       val ref = "abcdef0123456789abcdef0123456789abcdef01"
       def _entry_(text: String) =
         Some(("100644", ref, GitBlobContent(text.getBytes(UTF_8).toVector, Some(text))))
-      val measured = GoalPhaseApiReview.measuredNativePackageC(addednative, workresource, limit, Vector(extra), None) { budget =>
+      val addedextra = extranative.copy(work = Some(extrawork.copy(review = Some(review.copy(diff = added)))))
+      val addedextrajson = io.circe.parser.parse(GoalPhaseApiReview.nativePackageC(addedextra, workresource,
+        Vector("code" -> marker, extra -> "unchanged contract"), limit, Vector(extra)).toOption.flatten
+        .getOrElse(fail("Expected owned extra-source packet"))).toOption.get
+      val measured = GoalPhaseApiReview.measuredNativePackageC(addedextra, workresource, limit, Vector(extra), None) { budget =>
         GoalPhaseNativeReviewPackage.assembleMeasuredC(Vector("code"), added, budget, selected => {
           selected.map(_.value) shouldBe Vector("code", extra)
           Consequence.success(Vector(_entry_("case object Added\n"), _entry_(source)))
-        }, Vector(extra))
+        }, Vector(extra), allowBounded = false)
       }
       When("the existing added-file compaction still leaves the required common package over the limit")
       val oversized = measured.toOption.getOrElse(fail("Expected measured preparation"))
       Then("the size includes the complete UTF-8 content and identifies a size refusal")
-      val combined = addedjson.mapObject(_.add("files", io.circe.Json.arr(
+      val combined = addedextrajson.mapObject(_.add("files", io.circe.Json.arr(
         io.circe.Json.obj("name" -> io.circe.Json.fromString("code"), "content" -> io.circe.Json.fromString(marker)),
         io.circe.Json.obj("name" -> io.circe.Json.fromString(extra), "content" -> io.circe.Json.fromString(source)))))
       oversized shouldBe NativePackagePreparation.Oversized(combined.noSpaces.getBytes(UTF_8).length.toLong, limit)
-      val missing = GoalPhaseApiReview.measuredNativePackageC(addednative, workresource, limit, Vector(extra), None) { _ =>
+      val missing = GoalPhaseApiReview.measuredNativePackageC(addedextra, workresource, limit, Vector(extra), None) { _ =>
         Consequence.success(GoalPhaseNativeReviewPackage.MaterialObservation(None, None))
       }
       missing.toOption shouldBe Some(NativePackagePreparation.Unavailable)
@@ -1072,7 +1099,7 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
           Consequence.success(Vector(
             Some(("100644", "abcdef0123456789abcdef0123456789abcdef01", _blob_(candidate + "\n"))),
             Some(("100644", "0123456789abcdef0123456789abcdef01234567", _blob_(contract)))))
-        }, requiredPaths = Vector(unchanged)).toOption.get
+        }, requiredPaths = Vector(unchanged), allowBounded = false).toOption.get
       }
 
       When("the complete required source crosses the available byte budget")

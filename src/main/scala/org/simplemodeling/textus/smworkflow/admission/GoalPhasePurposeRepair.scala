@@ -12,7 +12,8 @@ import GoalPhaseOrderedProgression as O
 /** Explicit reviewer-owned original Step purpose judgments. These types carry
   * no execution permission and never reinterpret a saved untyped verdict.
   * @since   Oct. 24, 2026
-  * @version Oct. 25, 2026
+  *  version Oct. 25, 2026
+  * @version Dec.  3, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhasePurposeRepair {
@@ -70,9 +71,12 @@ private[smworkflow] object GoalPhasePurposeRepair {
 
   def validateRequestC(request: W.Request): Consequence[Unit] = _check(request != null && request.purposeRepair != null &&
     request.purposeRepair.forall(value => validContract(value) && request.kind == "ReviewStep" &&
-      request.stepIdentity != null && request.stepIdentity.contains(value.stepIdentity) && request.purpose == value.purpose &&
+      request.stepIdentity != null && request.stepIdentity.contains(value.stepIdentity) &&
+      request.review != null && request.review.forall(review => review != null && review.intervening != null &&
+        review.intervening.forall(GoalPhaseNativeReview.interveningValid)) &&
+      request.purpose == GoalPhaseNativeReview.requestPurpose(value.purpose, request.review.flatMap(_.intervening)) &&
       request.selectedPlan != null && request.selectedPlan.steps != null &&
-      request.selectedPlan.steps.find(_.identity == value.stepIdentity).exists(step =>
+      request.selectedPlan.steps.find(step => step != null && step.identity == value.stepIdentity).exists(step =>
         step.purpose == value.purpose && step.ownedPaths == value.ownedPaths)),
     "purpose contract differs from the actual issued selected Step")
 

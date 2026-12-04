@@ -293,6 +293,8 @@ final class BoundedWorkNativeOutcomeSpec extends AnyWordSpec with Matchers with 
         Given("a specification-owned final accepted repair before first capture with a " + mode + " index")
         val directory = root(); prepare(directory)
         val repository = directory.resolve("repository")
+        Files.writeString(repository.resolve(".git/info/exclude"), "\n/target/\n",
+          java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND)
         Files.writeString(repository.resolve("second.txt"), "second baseline\n")
         take(_run_setup_command_(Vector("-C", repository.toString, "add", "--", "second.txt")))
         take(_run_setup_command_(Vector("-C", repository.toString, "-c", "user.name=Fixture",

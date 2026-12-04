@@ -1,6 +1,7 @@
 package org.simplemodeling.textus.smworkflow.admission
 
 import io.circe.Json
+import io.circe.syntax.*
 import org.goldenport.Consequence
 import org.goldenport.cncf.workflow.ContextReference
 import org.goldenport.record.Record
@@ -19,6 +20,39 @@ import GoalPhaseNativeReviewAttempt as A
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
 final class GoalPhaseNativeReviewAttemptSpec extends AnyWordSpec with Matchers with GivenWhenThen {
   "A retained native review attempt" should {
+    "retain corrected and recurring findings with the complete immutable candidate delta" in {
+      val priorCandidate = GoalPhaseOrderedProgression.Snapshot("a" * 40, "b" * 40)
+      val currentCandidate = GoalPhaseOrderedProgression.Snapshot("a" * 40, "c" * 40)
+      val dispositions = GoalPhaseFixIssues.Report(Vector(
+        GoalPhaseFixIssues.Disposition("issue-1", "RESOLVED", "Corrected after review", None),
+        GoalPhaseFixIssues.Disposition("issue-2", "RECURRING", "Still observed", Some(1))))
+      val result = GoalPhaseNativeWork.Result("repair", "Independent review", Vector("Recurring issue"),
+        issueReport = Some(dispositions))
+      val prior = GoalPhaseNativeReview.Prior("ReviewStep", Some("step"), 1, priorCandidate,
+        "prior-checks", "prior-result", "1", result)
+      val evidence = GoalPhaseNativeReview.InterveningEvidence(priorCandidate, currentCandidate,
+        "prior-result", "prior-checks", "retained-checks", Some(Vector(
+          GoalPhaseNativeReview.ChangedBlob("first.scala", "100644", "100644", Some("d" * 40), Some("e" * 40), "M"),
+          GoalPhaseNativeReview.ChangedBlob("outside-first.scala", "100644", "100644", Some("f" * 40), Some("1" * 40), "M"))), None)
+      val context = GoalPhaseNativeReview.Context(Vector("first.scala", "outside-first.scala"),
+        "complete candidate diff", Vector.empty, priorReviews = Vector(prior), intervening = Some(evidence))
+      val binding = _binding.copy(candidate = currentCandidate, intervening = Some(evidence))
+
+      val restored = context.asJson.as[GoalPhaseNativeReview.Context].toOption.getOrElse(fail("context must round trip"))
+      restored.priorReviews.head.result.issueReport shouldBe Some(dispositions)
+      restored.intervening.flatMap(_.changes).toVector.flatten.map(_.path) shouldBe Vector("first.scala", "outside-first.scala")
+      val saved = A.codec.encode(A.Attempt(binding, Some(A.skipped("complete-review-package-unavailable"))))
+      val retained = A.codec.decode(saved).toOption.getOrElse(fail("binding must round trip"))
+      retained.binding.intervening shouldBe Some(evidence)
+      A.route(retained) shouldBe A.Route.Codex
+      A.codec.decode(A.codec.encode(A.Attempt(binding.copy(candidate = priorCandidate), None))).isLeft shouldBe true
+      val unavailable = evidence.copy(changes = None, unavailableReason = Some("immutable tree changes unavailable"))
+      val fallback = A.codec.decode(A.codec.encode(A.Attempt(binding.copy(intervening = Some(unavailable)),
+        Some(A.skipped("complete-review-package-unavailable"))))).toOption.getOrElse(fail("gap must round trip"))
+      fallback.binding.intervening.flatMap(_.unavailableReason) shouldBe unavailable.unavailableReason
+      A.route(fallback) shouldBe A.Route.Codex
+    }
+
     "keep a saved intent or an uncertain result away from both dispatch routes" in {
       Given("the exact attempt was already recorded before contacting the provider")
       val intent = A.Attempt(_binding, None)

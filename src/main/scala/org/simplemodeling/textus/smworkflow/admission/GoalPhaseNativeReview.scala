@@ -15,7 +15,8 @@ import GoalPhaseOrderedProgression as O
   * A worker's identity/accept string alone never establishes independence.
   * @since   Oct.  6, 2026
   *  version Oct. 26, 2026
-  * @version Nov. 18, 2026
+  *  version Nov. 18, 2026
+  * @version Dec.  3, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeReview {
@@ -33,17 +34,51 @@ private[smworkflow] object GoalPhaseNativeReview {
         else Left(DecodingFailure("Invalid retained prior review report", cursor.history)))
     }
   }
+  /** Immutable evidence for the delta between a previous review and the
+    * current candidate. Unavailable observations are explicitly distinct from
+    * an observed empty delta and require a wider review. */
+  final case class ChangedBlob(path: String, oldMode: String, newMode: String,
+    oldBlob: Option[String], newBlob: Option[String], status: String)
+  object ChangedBlob {
+    given Encoder[ChangedBlob] = deriveEncoder
+    given Decoder[ChangedBlob] = deriveDecoder
+  }
+  final case class InterveningEvidence(priorCandidate: O.Snapshot, currentCandidate: O.Snapshot,
+    priorResult: String, priorChecks: String, currentChecks: String,
+    changes: Option[Vector[ChangedBlob]], unavailableReason: Option[String])
+  object InterveningEvidence {
+    given Encoder[InterveningEvidence] = deriveEncoder
+    given Decoder[InterveningEvidence] = deriveDecoder
+  }
+
+  private[admission] def interveningValid(value: InterveningEvidence): Boolean =
+    value != null && value.priorCandidate != null && value.currentCandidate != null &&
+      Vector(value.priorCandidate.head, value.priorCandidate.tree, value.currentCandidate.head,
+        value.currentCandidate.tree).forall(_oid) &&
+      Vector(value.priorResult, value.priorChecks, value.currentChecks).forall(_reference) &&
+      value.changes != null && value.unavailableReason != null &&
+      (value.changes.isDefined != value.unavailableReason.isDefined) &&
+      value.unavailableReason.forall(_reference) && value.changes.forall { changes =>
+        changes != null && changes.size <= 16384 && changes.forall { change =>
+          change != null && _reference(change.path) && _reference(change.oldMode) && _reference(change.newMode) &&
+            _reference(change.status) && change.oldBlob != null && change.newBlob != null &&
+            (change.oldBlob.nonEmpty || change.newBlob.nonEmpty) &&
+            change.oldBlob.forall(_oid) && change.newBlob.forall(_oid)
+        } && changes.map(_.path).distinct.size == changes.size
+      }
+
   final case class Context(changedPaths: Vector[String],
     diff: String, checks: Vector[RepositorySyncNativeMergeValidation.Receipt],
     metadata: Vector[GoalPhaseNativeMetadata.Batch] = Vector.empty,
     priorReviews: Vector[Prior] = Vector.empty,
     dependencyValidations: Vector[GoalPhaseNativeValidation.Payload] = Vector.empty,
     triageJudgment: Option[GoalPhaseStepTriage.Judgment] = None,
-    qualification: Option[GoalPhaseQualification.Selection] = None)
+    qualification: Option[GoalPhaseQualification.Selection] = None,
+    intervening: Option[InterveningEvidence] = None)
   object Context {
     given Encoder[Context] = deriveEncoder[Context].mapJson(value => value.mapObject(fields =>
       Vector("metadata", "priorReviews", "dependencyValidations").foldLeft(fields)((retained, key) =>
-        if (retained(key).exists(_.asArray.exists(_.isEmpty))) retained.remove(key) else retained).filter { case (key, value) => !Set("triageJudgment", "qualification")(key) || !value.isNull }))
+        if (retained(key).exists(_.asArray.exists(_.isEmpty))) retained.remove(key) else retained).filter { case (key, value) => !Set("triageJudgment", "qualification", "intervening")(key) || !value.isNull }))
     private val _decoder: Decoder[Context] = deriveDecoder
     given Decoder[Context] = Decoder.instance { cursor =>
       val normalized = Vector("metadata", "priorReviews", "dependencyValidations").foldLeft(cursor.value)((retained, key) =>
@@ -54,6 +89,7 @@ private[smworkflow] object GoalPhaseNativeReview {
           value.dependencyValidations.forall(p => p != null &&
             GoalPhaseDependencySourceRevision.binding(p.dependency, p.dependencySource).nonEmpty &&
             p.outcome.contains("passed") && GoalPhaseNativeValidation.codec.decode(GoalPhaseNativeValidation.codec.encode(p)).contains(p)) &&
+          value.intervening != null && value.intervening.forall(interveningValid) &&
           value.triageJudgment != null && value.triageJudgment.forall(GoalPhaseStepTriage.valid) &&
           value.qualification != null && value.qualification.forall(q => q != null && GoalPhaseQualification.targetValid(q.target))) Right(value)
         else Left(DecodingFailure("Invalid retained review metadata or prior reports", cursor.history)))
@@ -61,9 +97,16 @@ private[smworkflow] object GoalPhaseNativeReview {
   }
 
   private[admission] def requestPurpose(semantic: O.Semantic, review: Option[Context]): String =
-    if (semantic.key.kind == O.WorkKind.ReviewPhase && semantic.repairDirective.nonEmpty && review.exists(_.priorReviews.isEmpty))
+    requestPurpose(if (semantic.key.kind == O.WorkKind.ReviewPhase && semantic.repairDirective.nonEmpty && review.exists(_.priorReviews.isEmpty))
       "Independently review the whole selected Phase and first-check repair delta; no prior Phase review exists."
-    else semantic.purpose
+    else semantic.purpose, review.flatMap(_.intervening))
+
+  private[admission] def requestPurpose(base: String, intervening: Option[InterveningEvidence]): String =
+    base + intervening.fold("") { evidence =>
+      val gap = evidence.unavailableReason.fold("")(reason => " Immutable tree-change observation is unavailable: " + reason + ".")
+      " Reassess the complete issued review scope, every applicable criterion and every relevant finding against the current candidate and the retained intervening evidence. Treat changed paths outside the original finding as potentially interacting; do not infer independence from path names." + gap +
+        " Report missing evidence and do not accept if the required scope cannot be checked."
+    }
 
   /** Called only after the native completion owner has admitted the real reply. */
   private[admission] def retainPriorC(existing: Vector[Prior], request: S.Request,

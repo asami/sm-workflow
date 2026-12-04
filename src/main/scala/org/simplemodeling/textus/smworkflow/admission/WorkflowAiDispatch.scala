@@ -1,14 +1,14 @@
 /**
  * @since   Nov. 29, 2026
  *  version Nov. 30, 2026
- * @version Dec.  1, 2026
+ * @version Dec.  3, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
 import io.circe.{Codec, Json}
 import io.circe.syntax.*
 import java.nio.charset.StandardCharsets.UTF_8
-import java.util.function.Supplier
+import java.util.function.{Function, Supplier}
 import org.goldenport.{Conclusion, Consequence}
 import org.goldenport.observation.Descriptor
 import org.goldenport.cncf.action.ActionCall
@@ -32,6 +32,7 @@ private[smworkflow] object WorkflowAiDispatch {
   val phaseRoutingCapability = "textus-ai.provider-routing.v1"
   private val _legacy_routing_capability = "textus-ai.phase-25.4-routing.v1"
   private val _generic_capability = "textus-ai.generic-dispatch.v1"
+  private val _continuation_capability = "textus-ai.response-continuation.v1"
 
   final class ProviderRoutingSocket extends AiRunnerSocketSet {
     override def spiContract: SpiContract[AiRunner] = SpiContract(phaseRoutingCapability, classOf[AiRunner])
@@ -48,6 +49,24 @@ private[smworkflow] object WorkflowAiDispatch {
       Vector(phaseRoutingCapability, _legacy_routing_capability).iterator.flatMap { capability =>
         socket.aiRunner(ComponentSelector(capabilities = Set(_generic_capability, capability)))(using core.executionContext).toOption
       }.nextOption()
+    }
+
+  /** Check the already selected service, without resolving another provider. */
+  private[admission] def supportsContinuation(socket: AiRunnerSocketSet, runner: AiRunner): Boolean = {
+    val members = socket.spiMembers.filter(member => member.service.asInstanceOf[AnyRef] eq runner.asInstanceOf[AnyRef])
+    members.size == 1 && members.head.metadata.capabilities.contains(_continuation_capability)
+  }
+
+  def selectedSupportsContinuation(core: ActionCall.Core, runner: AiRunner): Boolean =
+    core.component.exists { component =>
+      val routing: Option[AiRunnerSocketSet] = component.port.get[ProviderRoutingSocket].filter(_.spiMembers.exists(member =>
+        (member.service.asInstanceOf[AnyRef] eq runner.asInstanceOf[AnyRef]) &&
+          member.metadata.capabilities.contains(_generic_capability) &&
+          member.metadata.capabilities.exists(Set(phaseRoutingCapability, _legacy_routing_capability))))
+      val socket = routing.orElse(component.port.entries.collectFirst {
+        case candidate: AiRunnerSocketSet if candidate.spiContract.name == "ai-runner" => candidate
+      })
+      socket.exists(supportsContinuation(_, runner))
     }
 
   private val _routing_profiles = Set("mini-full", "mini-local", "mini-api", "air-full")
@@ -134,12 +153,80 @@ private[smworkflow] object WorkflowAiDispatch {
   final case class UnitOfWork(scope: Scope, dispatch: GoalPhaseDispatchPolicy.Capture,
     references: Vector[Reference], content: Vector[String]) derives Codec.AsObject
   final case class Route(provider: String, model: String, effort: String) derives Codec.AsObject
+  final case class ContinuationDigest private[WorkflowAiDispatch] (value: String)
+  final case class ContinuationScope(work: WorkId, candidate: ContinuationDigest, conditions: ContinuationDigest, firstRequest: RequestId)
+  private final case class Previous(scope: ContinuationScope, organization: String, project: String,
+    model: String, responseId: String, capability: String, provider: String)
+  private def digest(value: String): String = java.security.MessageDigest.getInstance("SHA-256")
+    .digest(value.getBytes(UTF_8)).map(b => f"${b & 0xff}%02x").mkString
+  def continuationScope(work: String, candidate: String, conditions: String, firstRequest: String): ContinuationScope =
+    ContinuationScope(WorkId(work), ContinuationDigest(digest(candidate)), ContinuationDigest(digest(conditions)), RequestId(firstRequest))
+
+  /** The capability stays inside this invocation-local exchange, never in outcome metadata. */
+  final class ContinuationExchange private[WorkflowAiDispatch] (scope: ContinuationScope, prior: Option[Previous])
+      extends Function[Record, Consequence[Record]] {
+    private var claimed = false
+    private var terminal = false
+    private var previous: Option[Previous] = None
+    private var noResult = false
+    private var followupIssued = false
+    override def toString: String = "ContinuationExchange(<redacted>)"
+    def matches(work: String, request: String): Boolean = synchronized {
+      scope.work.value == work && (if (prior.isEmpty) scope.firstRequest.value == request else scope.firstRequest.value != request)
+    }
+    private def invalid: Consequence[Record] = Consequence.operationIllegal("ai.task.continuation", "Invalid continuation exchange")
+    private def fields(p: Previous): Record = Record.dataAuto("kind" -> "follow-up", "work" -> scope.work.value,
+      "candidate" -> scope.candidate.value, "conditions" -> scope.conditions.value, "firstRequest" -> scope.firstRequest.value,
+      "organization" -> p.organization, "project" -> p.project, "model" -> p.model,
+      "responseId" -> p.responseId, "capability" -> p.capability, "provider" -> p.provider)
+    override def apply(record: Record): Consequence[Record] = synchronized {
+      val obj = Option(record).filter(r => r.fields.map(_.key).distinct.size == r.fields.size)
+        .flatMap(_.toJsonStringC.toOption).flatMap(io.circe.parser.parse(_).toOption).flatMap(_.asObject)
+      obj.flatMap(_("kind")).flatMap(_.asString) match {
+        case Some("claim") if !claimed && !terminal && obj.exists(_.keys.toSet == Set("kind")) =>
+          claimed = true
+          Consequence.success(prior.fold(Record.dataAuto("kind" -> "initial", "work" -> scope.work.value,
+            "candidate" -> scope.candidate.value, "conditions" -> scope.conditions.value, "firstRequest" -> scope.firstRequest.value))(fields))
+        case Some("no-result") if claimed && !terminal && obj.exists(_.keys.toSet == Set("kind")) =>
+          terminal = true; noResult = true; Consequence.success(Record.empty)
+        case Some("previous") if claimed && !terminal =>
+          val expected = Set("kind", "work", "candidate", "conditions", "firstRequest", "organization", "project", "model", "responseId", "capability", "provider")
+          val parsed = obj.filter(_.keys.toSet == expected).flatMap { o =>
+            def get(k: String) = o(k).flatMap(_.asString)
+            for {
+              work <- get("work"); candidate <- get("candidate"); conditions <- get("conditions"); first <- get("firstRequest")
+              if work == scope.work.value && candidate == scope.candidate.value && conditions == scope.conditions.value && first == scope.firstRequest.value
+              organization <- get("organization").filter(ExternalId.isValidValue)
+              project <- get("project").filter(ExternalId.isValidValue)
+              model <- get("model").filter(ExternalId.isValidValue)
+              response <- get("responseId").filter(ExternalId.isValidValue)
+              capability <- get("capability").filter(_.matches("[0-9a-f]{64}"))
+              provider <- get("provider").filter(_ == "openai")
+            } yield Previous(scope, organization, project, model, response, capability, provider)
+          }
+          parsed match {
+            case Some(p) => terminal = true; previous = Some(p); Consequence.success(Record.empty)
+            case None => invalid
+          }
+        case _ => invalid
+      }
+    }
+    def followup(metadata: Map[String, String]): Option[ContinuationExchange] = synchronized {
+      val result = previous.filter(p => claimed && terminal && !noResult && !followupIssued &&
+        metadata.get("ai.execution.provider").contains(p.provider) && metadata.get("ai.execution.model").contains(p.model) &&
+        metadata.get("openai.response_id").contains(p.responseId))
+      if (result.nonEmpty) followupIssued = true
+      result.map(p => new ContinuationExchange(scope, Some(p)))
+    }
+    def completedWithoutPrevious: Boolean = synchronized { claimed && terminal && noResult }
+  }
+  def initialContinuation(scope: ContinuationScope): ContinuationExchange = new ContinuationExchange(scope, None)
   final case class GenericWork(scope: Scope, workIdentity: String, schema: Record, caller: Option[Route], reasoning: String,
     maxLatencyMillis: Long, budgetMicrounits: Long, maxOutputCharacters: Int,
     maxInputBytes: Int, requestedModel: Option[String] = None,
     requiredCapabilities: Vector[String] = Vector.empty, requiredTools: Vector[String] = Vector.empty,
     contextAccess: String = "supplied-content", phaseRoutingCapability: Option[String] = None,
-    workKind: Option[WorkKind] = None)
+    workKind: Option[WorkKind] = None, continuationExchange: Option[ContinuationExchange] = None)
   final case class GenericOutcome(disposition: Disposition, apiDisposition: Option[ApiDisposition], reason: Option[OutcomeReason],
     caller: Option[Caller], record: Record, model: Option[ModelId], metadata: Map[String, String])
 
@@ -204,7 +291,7 @@ private[smworkflow] object WorkflowAiDispatch {
     schema: WorkflowAiOutputSchema, thinking: Option[ThinkingModel],
     contextAccess: ContextAccess, kind: Option[WorkKind], capabilities: Vector[CapabilityId],
     tools: Vector[ToolId], limits: Limits, phaseRouting: Boolean, legacyModel: Option[ModelId],
-    legacyReasoning: ReasoningClass, caller: Option[Caller])
+    legacyReasoning: ReasoningClass, caller: Option[Caller], continuationExchange: Option[ContinuationExchange])
 
   private def _valid_wire_text(value: String): Boolean =
     Option(value).exists(v => v.nonEmpty && v == v.trim && !v.exists(_.isControl))
@@ -214,7 +301,9 @@ private[smworkflow] object WorkflowAiDispatch {
         WorkflowAiId.isValidValue(work.workIdentity) && WorkflowAiId.isValidValue(work.scope.resultType) &&
         work.schema != null && _valid_wire_text(work.reasoning) &&
         work.caller != null && work.requestedModel != null && work.requiredCapabilities != null && work.requiredTools != null &&
-        work.phaseRoutingCapability != null && work.workKind != null &&
+        work.phaseRoutingCapability != null && work.workKind != null && work.continuationExchange != null &&
+        (work.continuationExchange.isEmpty || (work.phaseRoutingCapability.nonEmpty && thinking.nonEmpty)) &&
+        work.continuationExchange.forall(_.matches(work.workIdentity, work.scope.identity)) &&
         work.phaseRoutingCapability.forall(value => value == phaseRoutingCapability || value == _legacy_routing_capability) &&
         work.workKind.forall(kind => kind != null && kind.generic) &&
         (work.workKind.isEmpty || work.phaseRoutingCapability.nonEmpty) &&
@@ -238,7 +327,8 @@ private[smworkflow] object WorkflowAiDispatch {
         phaseRouting = work.phaseRoutingCapability.nonEmpty,
         legacyModel = work.requestedModel.map(ModelId.apply),
         legacyReasoning = ReasoningClass(work.reasoning),
-        caller = work.caller.map(route => Caller(ModelId(route.model), ReasoningEffort(route.effort)))))
+        caller = work.caller.map(route => Caller(ModelId(route.model), ReasoningEffort(route.effort))),
+        continuationExchange = work.continuationExchange))
     else Consequence.operationIllegal("ai.task.invalid", "Invalid workflow AI dispatch request")
 
   private[admission] val _conclusion_codes = Set("unclassified", "ai.task.invalid", "ai.task.encoder",
@@ -294,6 +384,7 @@ private[smworkflow] object WorkflowAiDispatch {
       "budgetMicrounits" -> intent.limits.costBudget.value.asJson, "maxOutputCharacters" -> intent.limits.outputLimit.value.asJson,
       "maxInputBytes" -> intent.limits.inputLimit.value.asJson, "callerEligible" -> intent.caller.nonEmpty.asJson) ++
       intent.kind.toVector.map(value => "workKind" -> value.wire.asJson) ++
+      intent.continuationExchange.toVector.map(_ => "continuationExchange" -> Json.True) ++
       (thinking match {
         case Some(value) => Vector("thinkingModel" -> value.wire.asJson)
         case None => intent.legacyModel.toVector.map(value => "requestedModel" -> value.wire.asJson) ++
@@ -307,7 +398,8 @@ private[smworkflow] object WorkflowAiDispatch {
     val contract = "textus-ai.generic-dispatch.v1"
     val request = AiRecordRequest("", intent.schema._wire_record, requirement = AiRunnerRequirement(purpose = Some("software-analysis")),
       metadata = Map("ai.task.contract" -> contract, "ai.task.generic" -> Json.obj(fields*).noSpaces),
-      properties = Vector(Property("textus-ai.generic-dispatch.encoder", supplier, None)))
+      properties = Vector(Property("textus-ai.generic-dispatch.encoder", supplier, None)) ++
+        intent.continuationExchange.toVector.map(value => Property("textus-ai.generic-dispatch.continuation-exchange", value, None)))
     executeRecordC(runner, request).flatMap { response =>
       val metadata = response.metadata
       val disposition = metadata.get("ai.task.disposition")

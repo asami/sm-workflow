@@ -384,7 +384,7 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
       case Some(profile) => for {
         _ <- if (continuation.value.nonEmpty && work.state.input.task.nonEmpty && work.state.input == payload.state.input &&
             work.state.candidate == payload.state.candidate &&
-            work.state.candidate.forall(_.head == payload.baseHead)) Consequence.unit
+            (work.kind == "Repair" || work.state.candidate.forall(_.head == payload.baseHead))) Consequence.unit
           else invalid("Task dispatch scope differs from its retained source")
         _ <- GitObjectId.parseC(payload.baseHead)
         root <- scala.util.Try(java.nio.file.Path.of(payload.root)).toOption.map(Consequence.success)
@@ -397,7 +397,10 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
           case value => value
         })
         input = work.state.input
-        scope = WorkflowAiDispatch.Scope(continuation.value, kind, input.objective, work.state.candidate.map(_.tree),
+        // A resumed Repair can retain an old checked candidate as evidence
+        // after the owning continuation has selected a new current base.
+        candidate = work.state.candidate.filter(_.head == payload.baseHead).map(_.tree)
+        scope = WorkflowAiDispatch.Scope(continuation.value, kind, input.objective, candidate,
           input.conditions, input.sourceReferences.map(r => r.identity + "@" + r.revision), resultCodec.typeIdentity,
           Some(payload.baseHead), input.ownedPaths)
         _ <- if (profile.workScope.forall(_ == scope) && work.dispatchRoot.forall(_ == payload.root)) Consequence.unit

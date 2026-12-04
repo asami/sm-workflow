@@ -353,6 +353,13 @@ class DispatchSpec(unittest.TestCase):
             subprocess.run(['git', '-C', str(checkout), 'init', '-q'], check=True)
             subprocess.run(['git', '-C', str(checkout), '-c', 'user.name=Fixture', '-c',
                             'user.email=fixture@example.test', 'commit', '--allow-empty', '-qm', 'fixture'], check=True)
+            historical_head = subprocess.check_output(
+                ['git', '-C', str(checkout), 'rev-parse', 'HEAD'], text=True).strip()
+            historical_tree = subprocess.check_output(
+                ['git', '-C', str(checkout), 'rev-parse', 'HEAD^{tree}'], text=True).strip()
+            subprocess.run(['git', '-C', str(checkout), '-c', 'user.name=Fixture', '-c',
+                            'user.email=fixture@example.test', 'commit', '--allow-empty', '-qm', 'authorized successor'],
+                           check=True)
             base = subprocess.check_output(['git', '-C', str(checkout), 'rev-parse', 'HEAD'], text=True).strip()
             artifact = checkout / 'request.json'
 
@@ -418,6 +425,25 @@ class DispatchSpec(unittest.TestCase):
                         response['issued_work_context']['context']['operating_profile']['work_scope']['base'] = '0' * len(base)
                     with self.assertRaisesRegex(ValueError, 'workspace HEAD differs'):
                         prepare(changed)
+
+                    repair = copy.deepcopy(detail)
+                    response = repair['response']
+                    work = response['work']
+                    work['kind'] = 'Repair'
+                    work['state'].update(stage='Repair', candidate={'head': historical_head, 'tree': historical_tree})
+                    repair_scope = work['operating_profile']['work_scope']
+                    repair_scope['kind'] = 'Repair'
+                    issued_profile = response['issued_work_context']['context']['operating_profile']
+                    if fresh:
+                        issued_profile['work_scope'] = copy.deepcopy(repair_scope)
+                    pins = A.pinned_scope_references(repair, repair_scope, str(checkout),
+                                                     retained_resource='sm-workflow-work:actual', require_current=True)
+                    self.assertEqual((pins['baseCommit'], pins['candidateTree']), (base, None))
+                    repair_scope['candidate'] = historical_tree
+                    if fresh:
+                        issued_profile['work_scope'] = copy.deepcopy(repair_scope)
+                    with self.assertRaisesRegex(ValueError, 'crosses its admitted workspace or inputs'):
+                        A.pinned_scope_references(repair, repair_scope, str(checkout), require_current=True)
 
     def test_subscription_capabilities_preserve_real_facts_without_discovery(self):
         exchange = {'schema': 'codex.caller-tool-exchange.v1', 'directReply': {'actual': True}}

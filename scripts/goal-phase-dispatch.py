@@ -448,6 +448,18 @@ def bounded_scope_pins(request, work, issued, scope, repository):
     candidate = state.get('candidate')
     references = alias(task_input, 'sourceReferences', 'source_references')
     conditions = task_input.get('conditions')
+    if candidate is None:
+        candidate_matches = tree is None
+    elif (not isinstance(candidate, dict) or
+          not all(isinstance(candidate.get(key), str) and re.fullmatch(r'(?:[0-9a-f]{40}|[0-9a-f]{64})', candidate[key])
+                  for key in ('head', 'tree'))):
+        candidate_matches = False
+    elif candidate['head'] == base:
+        candidate_matches = tree == candidate['tree']
+    else:
+        # A resumed Repair pins the live base. The previous candidate remains
+        # in the task state as evidence, outside the current working scope.
+        candidate_matches = kind == 'Repair' and tree is None
     if (not isinstance(root, str) or not Path(root).is_absolute() or str(Path(root).resolve()) != repository or
             not isinstance(paths, list) or not paths or
             any(not isinstance(p, str) or not p.strip() or p.startswith('/') or '\\' in p or
@@ -462,9 +474,7 @@ def bounded_scope_pins(request, work, issued, scope, repository):
             scope.get('purpose') != task_input['objective'] or alias(scope, 'resultType', 'result_type') != result or
             alias(scope, 'requiredPaths', 'required_paths') != paths or scope.get('acceptance') != conditions or
             scope.get('evidence') != [ref['identity'] + '@' + ref['revision'] for ref in references] or
-            (candidate is None and tree is not None) or
-            (candidate is not None and (not isinstance(candidate, dict) or candidate.get('head') != base or
-                                       not tree or candidate.get('tree') != tree))):
+            not candidate_matches):
         raise ValueError('Bounded Task scope is incomplete or crosses its admitted workspace or inputs')
     return base, tree, paths
 

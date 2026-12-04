@@ -37,6 +37,22 @@ See [AI Processing Stabilization](phase-25.6.md).
   later accepted work. Verify that genuinely crossed or unresolved effects retain
   their original handling. Carries forward the historical compatibility gap in
   P254-AC-21.
+- [ ] P256-10 — In ordinary work, take an initially oversized repair from an
+  actual compiler diagnostic through candidate-bound edit admission, one
+  application and normal validation. Verify stale, ambiguous, unowned and
+  overlapping proposals are refused before writes. Carries forward P30-01-AC-01.
+- [ ] P256-11 — Qualify final serialized bytes for ordinary local and OpenAI
+  review and repair at 100,000/100,001 and 524,288/524,289 bytes, including
+  multibyte text and stricter caps. Check local priority, token and allowance
+  decisions. Carries forward P30-03-AC-02.
+- [ ] P256-12 — Measure the operational review and repair cases before and after
+  bounding. Retain byte and token figures, output bounds, elapsed time, retries,
+  finding quality and validation, including a usable local result without cloud
+  dispatch. Record missing measurements. Carries forward P30-03-AC-03.
+- [ ] P256-13 — Verify same-work evidence follow-ups and per-call limits through
+  the ordinary local and OpenAI review and repair paths. Compare total actual
+  tokens with an attributable, comparable up-front request. Carries forward
+  P30-03-AC-04.
 
 Add later acceptance items when an observed AI processing issue is selected
 for repair in [the Phase plan](phase-25.6.md#follow-up-observations).
