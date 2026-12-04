@@ -33,7 +33,9 @@ Unselected obligations remain pending, without blocking the receiving Phase.
   requester adoption/re-entry. Preserve evidence and fence out duplicate
   effects. Verify standalone FIX remains uncommitted and Task retains its
   own review/commit duties. Record issues found during representative use
-  and fix release blockers. Real-project confirmation is tracked in P22-14.
+  and finish any missing functionality required for intended operation in
+  Phase 17. Transfer only outstanding real-project confirmation, not known
+  functional gaps, to P22-14.
 
 Phase 6.7 completion does not require these items. No model comparison or new
 chat service is required here.

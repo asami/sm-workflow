@@ -21,7 +21,13 @@ Bring forward Phase 17 as a whole, keeping X1–X5 and adding X6–X7 below.
 Do not reimplement or reopen the existing commands. Bring
 `sm-goal-task`, `sm-test-fix`, `sm-review-fix` and `sm-delegate-task`
 to practical readiness, preserving each command's scope, review, commit and
-publication contract. Use representative development scenarios and tune the
+publication contract. Phase 17 has two release goals: make eligible local
+LLMs and verified complimentary allowances available to ordinary supported
+work, and finish operationally necessary functionality in these commands.
+An observed functional gap that prevents intended operation, including in
+`sm-delegate-task`, is Phase 17 work to implement and validate, not a Phase 22
+transfer. Only outstanding live confirmation without a known functional gap
+belongs to operational stabilization. Use representative development scenarios and tune the
 caller and runtime behavior from observed results. Demonstrate release
 readiness in a controlled installed environment; real ongoing project work or
 a particular live destination is not a completion gate.
