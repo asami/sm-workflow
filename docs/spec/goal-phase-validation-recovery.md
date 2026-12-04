@@ -65,7 +65,19 @@ The thin Compile/Test/TestOnly attempt DSL runs in the actual owning UnitOfWork.
 Only `SbtExecutionAttempt.Observed` is converted to the existing real SBT receipt.
 `AdmissionRejected` records its diagnostic without inventing a process. A later
 ordinary Advance may create the next attempt after host preparation correction.
-`Uncertain` records its diagnostic and blocks automatic replay. A real observed
+`Uncertain` from the owning process execution for a primary Step or Phase
+check, including CAR lint, records its diagnostic with `returnedError=true`
+and returns the original Conclusion chain as the command error. A later
+ordinary Advance may prepare the next attempt of that check using the current
+candidate, selection and authority. It keeps the returned error and earlier
+check receipts as an immutable prefix. No process termination, exit code or
+output is inferred from the returned error. A historical CAR lint uncertainty
+in an exact saved result slot also permits a successor. That slot proves the
+typed call returned and leaves its specific response class and termination
+unknown. A resultless intent remains held. A newly observed but unverified
+lint report retains `returnedError=false` and keeps its existing recovery
+boundary. Historical uncertainty for other checks and dependency-check uncertainty keep their existing
+dependency recovery contract. A real observed
 timeout, cancellation or unconfirmed termination retains its actual captured
 text and explicit `timed-out`, `cancelled` or `termination-unconfirmed` receipt
 with no exit code and Incomplete SBT facts. Historical `indeterminate` receipts
@@ -126,9 +138,10 @@ cannot be reclassified as NotStarted. Existing failure/repair policy still
 applies to completed checks.
 
 Unavailable preparation or authority remains a typed stop. Correcting it does
-not establish an old outcome or grant new authority. An unresolved UNKNOWN
-attempt requires the independent HumanNewAttempt direction in R3–R6; that
-direction is distinct from runtime recovery of a proven actual NotStarted.
+not establish an old outcome or grant new authority. An unresolved intent or
+other uncertainty outside the returned-result cases in R2 requires the
+independent HumanNewAttempt direction in R3–R6. An already recorded direction
+remains part of the original attempt history.
 
 ### R3 — Explicit HumanNewAttempt direction
 

@@ -239,13 +239,22 @@ final class GoalPhaseValidationRecoverySpec extends AnyWordSpec with Matchers wi
       outcomes.foreach { actual =>
         val episode = new CheckEpisode(source, Vector(actual))
         When("the exact native program saves that owning-UoW outcome")
-        val saved = take(episode.runC())
+        val response = episode.runC()
+        actual match {
+          case SbtExecutionAttempt.Uncertain(_, _, _) =>
+            response match {
+              case Consequence.Failure(actual) => actual shouldBe diagnostic
+              case _ => fail("Expected the original returned command error")
+            }
+          case _ => response.isSuccess shouldBe true
+        }
         Then("one actual result is retained without a fresh automatic intent")
         withClue(actual.toString) {
           episode.dispatches shouldBe Vector(check)
           episode.attempts.size shouldBe 1
-          episode.attempts.head.result shouldBe Some(saved)
+          val saved = episode.attempts.head.result.get
           episode.events.count(_ == "reconcile") shouldBe 1
+          response.toOption.foreach(_ shouldBe saved)
           saved.payload.stopped shouldBe empty
         }
       }
@@ -411,13 +420,42 @@ final class GoalPhaseValidationRecoverySpec extends AnyWordSpec with Matchers wi
       V.repairable(unresolved.saved.payload) shouldBe false
     }
 
-    "retain uncertainty diagnostics without silent replay and allow only an explicit new attempt" in {
-      Given("R2,R3: a typed uncertain UoW outcome, including a possible lifecycle timeout")
+    "retain a returned command error and retry it only on a later ordinary invocation" in {
+      Given("a typed failure with an uncertain process outcome and chained causes")
+      val initial = source
+      val diagnostic = conclusion("Validation command failed") ++
+        conclusion("The owning driver did not return a process result")
+      val returned = SbtExecutionAttempt.Uncertain(
+        SbtTarget(take(WorkspaceId.parseC("sm-workflow-repository-validation-1"))), SbtOperation.Compile, diagnostic)
+      val episode = new CheckEpisode(initial, Vector(returned, _observed(ProcessExecutionTermination.Exited(0))))
+      episode.runC() match {
+        case Consequence.Failure(actual) => actual shouldBe diagnostic
+        case _ => fail("Expected the original Conclusion with its causes")
+      }
+      val original = episode.attempts.head
+      val old = original.result.get
+      old.payload.receipts shouldBe empty
+      old.payload.uncertainties shouldBe Vector(V.Uncertainty(check.identity, 0,
+        diagnostic.causes.map(_.show).mkString("\n"), Some(true)))
+      episode.dispatches shouldBe Vector(check)
+      V.continuable(old) shouldBe true
+      val resumed = take(episode.runC())
+      resumed.record.identity shouldBe initial.record.identity
+      resumed.payload.uncertainties shouldBe old.payload.uncertainties
+      resumed.payload.newAttempts shouldBe empty
+      resumed.payload.receipts.map(_.exitCode) shouldBe Vector(Some(0))
+      episode.attempts.head shouldBe original
+      take(episode.runC()) shouldBe resumed
+      episode.dispatches shouldBe Vector(check, check)
+    }
+
+    "retain historical uncertainty diagnostics and allow their existing explicit new-attempt direction" in {
+      Given("R2,R3: historical uncertainty without evidence of a returned command error")
       val initial = source
       val prepared = intent(initial)
       val diagnostic = conclusion("The owning driver could not establish whether execution completed")
-      val payload = take(V.attemptPayloadC(initial.payload, check, 0, SbtExecutionAttempt.Uncertain(
-        SbtTarget(take(WorkspaceId.parseC("sm-workflow-repository-validation-1"))), SbtOperation.Compile, diagnostic)))
+      val payload = initial.payload.copy(uncertainties = Vector(V.Uncertainty(check.identity, 0, diagnostic.show)))
+      V.codec.decode(V.codec.encode(payload)) shouldBe Right(payload)
       val uncertain = result(prepared, payload)
       When("the actual-shaped uncertainty result chain is reconciled without direction")
       val blocked = take(V.reconcileAttemptsC(initial, initial.payload, 0, Vector(V.Attempt(Some(prepared), Some(uncertain)))))

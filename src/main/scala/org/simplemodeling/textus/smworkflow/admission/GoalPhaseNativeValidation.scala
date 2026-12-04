@@ -6,7 +6,7 @@ import io.circe.generic.semiauto.{deriveDecoder, deriveEncoder}
 import io.circe.syntax.*
 import java.nio.file.Path
 import GoalPhaseDependencyValidation.given
-import org.goldenport.{Consequence, ConsequenceT}
+import org.goldenport.{Conclusion, Consequence, ConsequenceT}
 import org.goldenport.cncf.action.ActionCall
 import org.goldenport.cncf.unitofwork.UnitOfWorkOp
 import org.goldenport.cncf.processexecution.{ProcessExecutionTermination, SbtExecutionAttempt,
@@ -90,7 +90,12 @@ private[smworkflow] object GoalPhaseNativeValidation {
       else F.invalid("native validation host bindings are incomplete")
   }
   final case class AdmissionFailure(checkIdentity: String, attempt: Int, diagnostic: String)
-  final case class Uncertainty(checkIdentity: String, attempt: Int, diagnostic: String)
+  final case class Uncertainty(checkIdentity: String, attempt: Int, diagnostic: String,
+    returnedError: Option[Boolean] = None)
+  object Uncertainty {
+    given Encoder[Uncertainty] = deriveEncoder[Uncertainty].mapJsonObject(fields =>
+      if (fields("returnedError").contains(Json.Null)) fields.remove("returnedError") else fields)
+  }
   final case class NewAttempt(checkIdentity: String, attempt: Int, intentRevision: String,
     evidenceIdentity: String, evidenceRevision: String, participant: String, rationale: String)
   final case class AdmissionReuse(originalRevision: String, reassessmentRevision: String,
@@ -1183,11 +1188,10 @@ private[smworkflow] object GoalPhaseNativeValidation {
   private def _check_loop_c(store: Store, initial: Saved): Consequence[Saved] =
     store.initial.selected.zipWithIndex.foldLeft(Consequence.success(initial)) { case (prior, (check, index)) => prior.flatMap { current =>
       if (!mayRunCheck(current.payload.receipts, store.initial.selected, index)) Consequence.success(current)
-      else if (check.carLint) _run_attempt_c[ValidationCheckExecutionAttempt](check, index, true)(
+      else if (check.carLint) runCarLintCheckC(check, index, store.repositoryRoot)(
         () => store._check_progress_c(current, index), () => store.preconditionsC, store.saveC, store.acknowledgeC,
         selected => _car_lint_target_c(selected, store.initial).flatMap(target =>
           _run_car_lint_c(store.core, target, store.repositoryRoot)),
-        (payload, selected, ordinal, actual) => carLintAttemptPayloadC(payload, selected, ordinal, store.repositoryRoot, actual),
         payload => store.evidenceC(payload).map(_ => ()))
       else runCheckC(check, index, store.initial.dependency.nonEmpty || store.initial.dependencySource.nonEmpty || store.dependencyChain.exists(_.accepted.nonEmpty))(
         () => store._check_progress_c(current, index), () => {
@@ -1219,7 +1223,8 @@ private[smworkflow] object GoalPhaseNativeValidation {
 
   /** The production single-check program. Every dispatch reconciles the same
     * admitted prefix, then commits a fresh intent before its owning typed UoW.
-    * Only a newly saved actual NotStarted observation permits one fresh dispatch.
+    * A returned command error exits after recording. Only a newly saved actual
+    * NotStarted observation permits another dispatch within the same call.
     */
   private[admission] def runCheckC(check: Check, index: Int, verifyAfter: Boolean = false)(
     progressC: () => Consequence[CheckProgress], preconditionsC: () => Consequence[Unit],
@@ -1227,12 +1232,30 @@ private[smworkflow] object GoalPhaseNativeValidation {
     acknowledgeC: String => Consequence[Unit], runC: Check => Consequence[SbtExecutionAttempt],
     evidenceC: Payload => Consequence[Unit]): Consequence[Saved] =
     _run_attempt_c[SbtExecutionAttempt](check, index, verifyAfter)(
-      progressC, preconditionsC, saveC, acknowledgeC, runC, attemptPayloadC, evidenceC)
+      progressC, preconditionsC, saveC, acknowledgeC, runC, attemptPayloadC,
+      actual => if (check.dependency.nonEmpty) None else actual match {
+        case SbtExecutionAttempt.Uncertain(_, _, reason) => Some(reason)
+        case _ => None
+      }, evidenceC)
+
+  private[admission] def runCarLintCheckC(check: Check, index: Int, root: Path)(
+    progressC: () => Consequence[CheckProgress], preconditionsC: () => Consequence[Unit],
+    saveC: (String, InstanceRecord, Payload) => Consequence[Saved],
+    acknowledgeC: String => Consequence[Unit], runC: Check => Consequence[ValidationCheckExecutionAttempt],
+    evidenceC: Payload => Consequence[Unit]): Consequence[Saved] =
+    _run_attempt_c[ValidationCheckExecutionAttempt](check, index, true)(
+      progressC, preconditionsC, saveC, acknowledgeC, runC,
+      (payload, selected, ordinal, actual) => carLintAttemptPayloadC(payload, selected, ordinal, root, actual),
+      {
+        case ValidationCheckExecutionAttempt.Uncertain(_, _, reason) => Some(reason)
+        case _ => None
+      }, evidenceC)
 
   private def _run_attempt_c[A](check: Check, index: Int, verifyAfter: Boolean)(
     progressC: () => Consequence[CheckProgress], preconditionsC: () => Consequence[Unit],
     saveC: (String, InstanceRecord, Payload) => Consequence[Saved], acknowledgeC: String => Consequence[Unit],
     runC: Check => Consequence[A], payloadC: (Payload, Check, Int, A) => Consequence[Payload],
+    commandError: A => Option[Conclusion],
     evidenceC: Payload => Consequence[Unit]): Consequence[Saved] = {
     def _dispatch_(remaining: Int): Consequence[Saved] = progressC().flatMap { progress => progress.nextAttempt match {
           case None => Consequence.success(progress.saved)
@@ -1245,6 +1268,7 @@ private[smworkflow] object GoalPhaseNativeValidation {
             payload <- payloadC(progress.saved.payload, check, attempt, actual)
             saved <- saveC(_attempt_key("result", index, attempt), prepared.record, payload)
             _ <- acknowledgeC("goal-check-recorded:" + check.identity)
+            _ <- commandError(actual).fold(Consequence.unit)(Consequence.Failure(_))
             _ <- evidenceC(saved.payload)
             stopped = saved.payload.stopped.size == progress.saved.payload.stopped.size + 1
             observed = stopped || saved.payload.receipts.size == progress.saved.payload.receipts.size + 1
@@ -1295,8 +1319,9 @@ private[smworkflow] object GoalPhaseNativeValidation {
     case SbtExecutionAttempt.Uncertain(target, operation, conclusion) => for {
       workspace <- _workspace_c(check, previous)
       _ <- _attempt_target_c(check, workspace, target, operation)
-      diagnostic <- _diagnostic_c(conclusion.show)
-    } yield previous.copy(uncertainties = previous.uncertainties :+ Uncertainty(check.identity, attempt, diagnostic))
+      diagnostic <- _diagnostic_c(if (check.dependency.isEmpty) _command_diagnostic(conclusion) else conclusion.show)
+    } yield previous.copy(uncertainties = previous.uncertainties :+
+      Uncertainty(check.identity, attempt, diagnostic, Option.when(check.dependency.isEmpty)(true)))
     case _ => F.invalid("native check has no typed UoW attempt")
   }
 
@@ -1337,14 +1362,15 @@ private[smworkflow] object GoalPhaseNativeValidation {
           case Consequence.Success(receipt) =>
             Consequence.success(previous.copy(receipts = previous.receipts :+ receipt))
           case Consequence.Failure(reason) => _diagnostic_c(reason.show).map(diagnostic =>
-            previous.copy(uncertainties = previous.uncertainties :+ Uncertainty(check.identity, attempt, diagnostic)))
+            previous.copy(uncertainties = previous.uncertainties :+
+              Uncertainty(check.identity, attempt, diagnostic, Some(false))))
         }
       case ValidationCheckExecutionAttempt.AdmissionRejected(target, ValidationCheckOperation.Run, reason) if target == expected =>
         _diagnostic_c(reason.show).map(diagnostic => previous.copy(
           admissionFailures = previous.admissionFailures :+ AdmissionFailure(check.identity, attempt, diagnostic)))
       case ValidationCheckExecutionAttempt.Uncertain(target, ValidationCheckOperation.Run, reason) if target == expected =>
-        _diagnostic_c(reason.show).map(diagnostic => previous.copy(
-          uncertainties = previous.uncertainties :+ Uncertainty(check.identity, attempt, diagnostic)))
+        _diagnostic_c(_command_diagnostic(reason)).map(diagnostic => previous.copy(
+          uncertainties = previous.uncertainties :+ Uncertainty(check.identity, attempt, diagnostic, Some(true))))
       case _ => F.invalid("CAR lint result differs from its selected check, operation or program")
     }
   } yield next
@@ -1382,6 +1408,8 @@ private[smworkflow] object GoalPhaseNativeValidation {
   private def _diagnostic_c(value: String): Consequence[String] =
     if (_stored_text(value) && value.trim.nonEmpty) Consequence.success(value)
     else F.invalid("native check diagnostic exceeds the retained text policy")
+
+  private def _command_diagnostic(value: Conclusion): String = value.causes.map(_.show).mkString("\n")
 
   private def _outcome_c(store: Store, current: Saved): Consequence[Saved] =
       if (current.payload.receipts.size == store.initial.selected.size || !successful(current.payload.receipts, store.initial.selected)) for {
@@ -1818,7 +1846,11 @@ private[smworkflow] object GoalPhaseNativeValidation {
                 _ <- if (Vector(stopped, completed, rejected, uncertain).count(identity) == 1 &&
                     saved.payload.dependencyExecutions == executions) Consequence.unit
                   else F.invalid("Retained result rewrites its prefix or contradicts its single terminal receipt")
-                next <- if (!stopped && !rejected) Consequence.success(Option.empty[Int])
+                returned = uncertain && saved.payload.uncertainties.lastOption.exists { value =>
+                  _retry_returned_error(initial.selected(index), value) &&
+                    (value.returnedError.contains(true) || recovery.isEmpty)
+                }
+                next <- if (!stopped && !rejected && !returned) Consequence.success(Option.empty[Int])
                   else if (ordinal == Int.MaxValue) F.invalid("Retained check attempt ordinal is exhausted")
                   else Consequence.success(Some(ordinal + 1))
               } yield CheckProgress(saved, next)
@@ -1887,19 +1919,32 @@ private[smworkflow] object GoalPhaseNativeValidation {
           saved.record.causation.value == "ordered-validation:" + _attempt_key("recovery", index, f.attempt))
         val rejected = payload.admissionFailures.lastOption.exists(f => pending.contains(f.checkIdentity) &&
           saved.record.causation.value == "ordered-validation:" + _attempt_key("result", index, f.attempt))
-        val stopped = pending.exists { selected =>
-          val count = payload.stopped.count(_.identity == selected)
-          val attempt = count - 1 + payload.admissionFailures.count(_.checkIdentity == selected) +
-            payload.newAttempts.count(_.checkIdentity == selected)
-          count > 0 && saved.record.causation.value == "ordered-validation:" + _attempt_key("result", index, attempt)
+        val returned = payload.uncertainties.lastOption.exists(f =>
+          payload.selected.lift(index).exists(check => check.identity == f.checkIdentity && _retry_returned_error(check, f)) &&
+          saved.record.causation.value == "ordered-validation:" + _attempt_key("result", index, f.attempt))
+        val stopped = payload.selected.lift(index).exists { selected =>
+          val attempt = _prior_attempts(payload, selected) - 1
+          payload.stopped.exists(_.identity == selected.identity) &&
+            saved.record.causation.value == "ordered-validation:" + _attempt_key("result", index, attempt)
         }
         val completed = payload.selected.lift(index - 1).exists { check =>
-          val attempt = payload.stopped.count(_.identity == check.identity) +
-            payload.admissionFailures.count(_.checkIdentity == check.identity) + payload.newAttempts.count(_.checkIdentity == check.identity)
+          val attempt = _prior_attempts(payload, check)
           saved.record.causation.value == "ordered-validation:" + _attempt_key("result", index - 1, attempt)
         }
-        recovered || rejected || stopped || completed
+        recovered || rejected || returned || stopped || completed
       }
+
+  // Before the marker, CAR lint still saved a result only after a typed
+  // attempt returned. Its particular response class cannot be recovered.
+  private def _retry_returned_error(check: Check, value: Uncertainty): Boolean =
+    value.returnedError.getOrElse(check.carLint)
+
+  private def _prior_attempts(payload: Payload, check: Check): Int = {
+    val manual = payload.newAttempts.filter(_.checkIdentity == check.identity).map(_.attempt).toSet
+    payload.stopped.count(_.identity == check.identity) + payload.admissionFailures.count(_.checkIdentity == check.identity) +
+      payload.uncertainties.count(f => f.checkIdentity == check.identity && !manual(f.attempt) &&
+        _retry_returned_error(check, f)) + manual.size
+  }
 
   /** A complete successful prefix may anchor reconstruction before metadata
     * preparation; no unresolved attempt supplies such a frontier.
@@ -2236,7 +2281,9 @@ private[smworkflow] object GoalPhaseNativeValidation {
       ordered(admission) && ordered(uncertain) && ordered(recovery) && admission.intersect(uncertain).isEmpty &&
         admission.intersect(recovery).isEmpty &&
         payload.admissionFailures.forall(f => f != null && _stored_text(f.diagnostic) && f.diagnostic.trim.nonEmpty) &&
-        payload.uncertainties.forall(f => f != null && _stored_text(f.diagnostic) && f.diagnostic.trim.nonEmpty) &&
+        payload.uncertainties.forall(f => f != null && _stored_text(f.diagnostic) && f.diagnostic.trim.nonEmpty &&
+          f.returnedError != null && f.returnedError.forall(value =>
+            payload.selected.exists(c => c.identity == f.checkIdentity && (c.carLint || value && c.dependency.isEmpty)))) &&
         payload.newAttempts.forall(f => f != null && f.intentRevision != null &&
           f.intentRevision.toLongOption.exists(v => v > 0 && v.toString == f.intentRevision) &&
           Vector(f.evidenceIdentity, f.evidenceRevision, f.participant).forall(_text) &&
