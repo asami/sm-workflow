@@ -97,9 +97,12 @@ private[smworkflow] object GoalPhaseNativeReview {
   }
 
   private[admission] def requestPurpose(semantic: O.Semantic, review: Option[Context]): String =
-    (if (semantic.key.kind == O.WorkKind.ReviewPhase && semantic.repairDirective.nonEmpty && review.exists(_.priorReviews.isEmpty))
+    requestPurpose(if (semantic.key.kind == O.WorkKind.ReviewPhase && semantic.repairDirective.nonEmpty && review.exists(_.priorReviews.isEmpty))
       "Independently review the whole selected Phase and first-check repair delta; no prior Phase review exists."
-    else semantic.purpose) + review.flatMap(_.intervening).fold("") { evidence =>
+    else semantic.purpose, review.flatMap(_.intervening))
+
+  private[admission] def requestPurpose(base: String, intervening: Option[InterveningEvidence]): String =
+    base + intervening.fold("") { evidence =>
       val gap = evidence.unavailableReason.fold("")(reason => " Immutable tree-change observation is unavailable: " + reason + ".")
       " Reassess the complete issued review scope, every applicable criterion and every relevant finding against the current candidate and the retained intervening evidence. Treat changed paths outside the original finding as potentially interacting; do not infer independence from path names." + gap +
         " Report missing evidence and do not accept if the required scope cannot be checked."

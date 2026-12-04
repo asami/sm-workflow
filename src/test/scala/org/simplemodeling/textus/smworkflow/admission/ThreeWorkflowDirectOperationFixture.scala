@@ -37,7 +37,8 @@ import SplitPhaseTypedStartFixture as F
 
 /** Shared actual public-operation fixture; no semantic/provider or Human authority.
   * @since   Oct. 24, 2026
-  * @version Oct. 29, 2026
+  *  version Oct. 29, 2026
+  * @version Dec.  3, 2026
   * @author  ASAMI, Tomoharu
   */
 private[admission] trait ThreeWorkflowDirectOperationFixture extends Matchers with GivenWhenThen {
@@ -189,7 +190,7 @@ private[admission] trait ThreeWorkflowDirectOperationFixture extends Matchers wi
     executionParameters: Map[String, String] = Map.empty)(task: (Subsystem, org.goldenport.cncf.component.Component,
     ExecutionContext, (Setup => Consequence[Unit]) => Unit) => Unit): Unit = {
     val raw = ThreeWorkflowNormalHostFixture.values(root) ++ Map(
-      "textus.subsystem.user-mode" -> "standalone", "textus.datastore.kind" -> "sqlite",
+      "textus.subsystem.user-mode" -> "standalone", "textus.ai.profile" -> "codex-cli", "textus.datastore.kind" -> "sqlite",
       "textus.datastore.path" -> root.resolve("operation.sqlite").toString) ++
       Map("store-name" -> "workflow", "store-identity" -> "partition-context", "migration-policy" -> "v1",
         "retention-policy" -> "v1", "lease-policy" -> "v1", "instance-collection" -> collection("instances").print,

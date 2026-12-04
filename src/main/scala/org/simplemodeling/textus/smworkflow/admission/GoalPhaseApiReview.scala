@@ -101,17 +101,13 @@ private[smworkflow] object GoalPhaseApiReview {
       "requiredEvidence" -> strings, "missingEvidence" -> strings, "provenance" -> string,
       "requirementProvenance" -> string, "candidateHead" -> string, "candidateTree" -> string,
       "acquisitionSlots" -> Record.dataAuto("type" -> "integer"), "maxSelectionsPerSlot" -> Record.dataAuto("type" -> "integer")))
-  private val checkEvidenceRequest = Record.dataAuto("type" -> "object", "additionalProperties" -> false,
-    "required" -> Vector("candidate", "continuation", "criterion", "checksReceipt", "checkIdentity", "stream", "firstLine", "lastLine"),
+  // The transport supports object fields, not schema unions. The typed request
+  // decoders below enforce the two exact, mutually exclusive field sets.
+  private val missingEvidenceRequest = Record.dataAuto("type" -> "object", "additionalProperties" -> false,
+    "required" -> Vector("candidate", "continuation", "criterion", "checksReceipt", "firstLine", "lastLine"),
     "properties" -> Record.dataAuto("candidate" -> string, "continuation" -> string, "criterion" -> string,
-      "checksReceipt" -> string, "checkIdentity" -> string, "stream" -> string,
+      "checksReceipt" -> string, "checkIdentity" -> string, "stream" -> string, "path" -> string, "blob" -> string,
       "firstLine" -> Record.dataAuto("type" -> "integer"), "lastLine" -> Record.dataAuto("type" -> "integer")))
-  private val sourceEvidenceRequest = Record.dataAuto("type" -> "object", "additionalProperties" -> false,
-    "required" -> Vector("candidate", "continuation", "criterion", "checksReceipt", "path", "firstLine", "lastLine", "blob"),
-    "properties" -> Record.dataAuto("candidate" -> string, "continuation" -> string, "criterion" -> string,
-      "checksReceipt" -> string, "path" -> string, "blob" -> string,
-      "firstLine" -> Record.dataAuto("type" -> "integer"), "lastLine" -> Record.dataAuto("type" -> "integer")))
-  private val missingEvidenceRequest = Record.dataAuto("anyOf" -> Vector(checkEvidenceRequest, sourceEvidenceRequest))
   private def reviewSchema(requireAcceptance: Boolean, includedOnly: Boolean = false): Record = Record.dataAuto("type" -> "object",
     "required" -> (Vector("outcome", "summary", "findings") ++ Option.when(requireAcceptance && !includedOnly)("acceptance")),
     "properties" -> Record.dataAuto("outcome" -> Record.dataAuto("type" -> "string", "enum" ->
@@ -242,6 +238,7 @@ private[smworkflow] object GoalPhaseApiReview {
     if (paths.size < 2 || paths.exists(_.isEmpty) || paths.distinct != paths ||
         changed.isEmpty || changed.distinct != changed || !changed.forall(paths.contains) ||
         sources.map(_._1).distinct != sources.map(_._1) || sources.map(_._1).toSet != paths.toSet ||
+        sources.exists(_._2 == GoalPhaseNativeReviewPackage.addedContent) ||
         names.exists(n => !n.matches("[A-Za-z_$][A-Za-z0-9_$]*")) || names.distinct != names) None
     else {
       def mentions(text: String, name: String): Boolean =
@@ -329,7 +326,8 @@ private[smworkflow] object GoalPhaseApiReview {
             required, allowBounded = false).map { material => for {
               files <- material.files
               groups <- if (kind == "ReviewPhase") reviewPartitions(steps, changed)
-                else stepReviewPartitions(required, changed, files)
+                else GoalPhaseNativeReviewPackage.partitionSources(changed, diff, files)
+                  .flatMap(stepReviewPartitions(required, changed, _))
               packet <- _native_packet(work, context, workResource, files, reviewIssueScope)
               if _package_matches(packet, work, context, workResource, reviewIssueScope)
               result <- splitGroupedPacket(packet, groups, limit)
@@ -1343,7 +1341,7 @@ private[smworkflow] object GoalPhaseApiReview {
     val contextinstructions = if (includedonly) "If you need material beyond the supplied package to judge this work independently, return outcome insufficient-context, a brief summary and an empty findings array. For an omitted check capture, missingEvidence identifies candidate, continuation, criterion, checksReceipt, checkIdentity, stream, firstLine and lastLine. For candidate source use candidate, continuation, criterion, checksReceipt, path, firstLine, lastLine and blob (empty if unknown). Choose exactly one shape. Use the issued stepIdentity as criterion when no criterion applies. This is not a review verdict. When the supplied material is sufficient, follow the verdict instructions below.\n"
       else ""
     val groupinstructions = if (packet.exists(value => field(value, "group").isObject))
-      "Review the assigned group paths against every applicable condition, considering the complete issued diff and interactions. Other group source is omitted. If that source is needed, return insufficient-context; do not infer it. This is a group verdict, not a verdict on the complete review.\n"
+      "Review the assigned group paths against every applicable condition, considering the complete issued diff and interactions. All owned source files are included in each group. If additional source is needed, return insufficient-context; do not infer it. This is a group verdict, not a verdict on the complete review.\n"
       else ""
     val prompt = "Independently review only the supplied package. Do not use tools or external context. " +
       contextinstructions + groupinstructions + "In supplied-review.v2, a selectedPlan field containing a $ref is the exact value at the indicated JSON pointer in this same packet.\n" + reviewResultInstructions + acceptanceinstructions + packagejson

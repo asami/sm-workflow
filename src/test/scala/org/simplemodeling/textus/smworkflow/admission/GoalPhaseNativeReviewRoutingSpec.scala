@@ -148,7 +148,9 @@ final class GoalPhaseNativeReviewRoutingSpec extends AnyWordSpec with Matchers w
         val normal = ThreeWorkflowNormalHostFixture.definition(root)
         val configuredacceptance = mode == "missing-acceptance"
         val repairing = Set("review-repair", "generic-repair-uncertain", "file-effect-uncertain")(mode)
-        val expected = "object RepairExample { val value: Int = 42 }\n"
+        val expected = if (repairing)
+          "object RepairExample { val value: Int = 42 + RepairSupport.value - 42 }\n"
+        else "object RepairExample { val value: Int = 42 }\n"
         val replacements = Vector(_source_path -> expected, _support_path -> "object RepairSupport { val value: Int = 42 }\n")
         val sources = if (repairing) replacements.map((path, text) => path -> text.replace("42", "17"))
           else if (mode == "grouped-completed") replacements
@@ -498,6 +500,16 @@ final class GoalPhaseNativeReviewRoutingSpec extends AnyWordSpec with Matchers w
               prepare(call => call.goalWorkC(session).map(value => { rereviewWork = Some(value); () }))
               val rereviewOrder = rereviewWork.getOrElse(fail("Fresh review was not retained")).current
                 .asInstanceOf[WorkflowContinuation.WorkOrder[GoalPhaseNativeWork.Request]]
+              val retainedReview = rereviewOrder.request.input.map(_.value).getOrElse(fail("Fresh review request was not retained"))
+              val purposeContract = retainedReview.purposeRepair.getOrElse(fail("Step purpose contract was not retained"))
+              retainedReview.review.flatMap(_.intervening).nonEmpty shouldBe true
+              GoalPhasePurposeRepair.validateRequestC(retainedReview).isSuccess shouldBe true
+              GoalPhaseNativeWork.inputCodec.decode(GoalPhaseNativeWork.inputCodec.encode(retainedReview)).toOption shouldBe Some(retainedReview)
+              GoalPhasePurposeRepair.validateRequestC(retainedReview.copy(purpose = purposeContract.purpose)).isSuccess shouldBe false
+              GoalPhasePurposeRepair.validateRequestC(retainedReview.copy(purpose = retainedReview.purpose + " altered")).isSuccess shouldBe false
+              GoalPhasePurposeRepair.validateRequestC(retainedReview.copy(purposeRepair = Some(
+                purposeContract.copy(ownedPaths = purposeContract.ownedPaths :+ "unowned.scala")))).isSuccess shouldBe false
+              GoalPhasePurposeRepair.validateRequestC(retainedReview.copy(review = None)).isSuccess shouldBe false
               rereviewOrder.presentation.reason.getOrElse("") should include ("known-exhausted")
             case "completed" =>
               first.work.map(_.kind) should not contain "ReviewStep"

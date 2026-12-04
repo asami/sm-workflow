@@ -133,15 +133,16 @@ final class GoalPhaseBoundedContextSpec extends AnyWordSpec {
       assert(GoalPhaseNativeReviewAttempt.followupCodec.decode(GoalPhaseNativeReviewAttempt.followupCodec.encode(intent)).contains(intent))
       val material = Json.obj("schema" -> Json.fromString("sm-workflow.review-check-followup.v1"),
         "request" -> Json.obj(), "evidence" -> Json.obj("text" -> Json.fromString("日本語"))).noSpaces
-      assert(GoalPhaseNativeReviewAttempt.followupPrompt(first, Left("source-unavailable"), "original", 100000) == Left("followup-first-usage-unavailable"))
+      val originalPrompt = "fixture-initial-review-only"
+      assert(GoalPhaseNativeReviewAttempt.followupPrompt(first, Left("source-unavailable"), originalPrompt, 100000) == Left("followup-first-usage-unavailable"))
       val withUsage = first.copy(receipt = Some(receipt.copy(facts = receipt.facts.mapObject(_.add("ai.usage.input_tokens", Json.fromString("10"))
         .add("ai.usage.output_tokens", Json.fromString("4")).add("ai.usage.total_tokens", Json.fromString("14"))))))
-      assert(GoalPhaseNativeReviewAttempt.followupPrompt(withUsage, Left("source-unavailable"), "original", 100000) == Left("source-unavailable"))
-      assert(GoalPhaseNativeReviewAttempt.followupPrompt(withUsage, Left("crossed-context"), "original", 100000) == Left("crossed-context"))
-      val prompt = GoalPhaseNativeReviewAttempt.followupPrompt(withUsage, Right(material), "original", 100000).toOption.get
-      val continued = GoalPhaseNativeReviewAttempt.followupPrompt(withUsage, Right(material), "original", 100000, retainedByProvider = true).toOption.get
-      assert(!continued.contains("original"))
-      assert(prompt.startsWith("original") && prompt.contains("日本語"))
+      assert(GoalPhaseNativeReviewAttempt.followupPrompt(withUsage, Left("source-unavailable"), originalPrompt, 100000) == Left("source-unavailable"))
+      assert(GoalPhaseNativeReviewAttempt.followupPrompt(withUsage, Left("crossed-context"), originalPrompt, 100000) == Left("crossed-context"))
+      val prompt = GoalPhaseNativeReviewAttempt.followupPrompt(withUsage, Right(material), originalPrompt, 100000).toOption.get
+      val continued = GoalPhaseNativeReviewAttempt.followupPrompt(withUsage, Right(material), originalPrompt, 100000, retainedByProvider = true).toOption.get
+      assert(!continued.contains(originalPrompt) && continued.contains("日本語"))
+      assert(prompt.startsWith(originalPrompt) && prompt.contains("日本語"))
       val largeMaterial = Json.obj("schema" -> Json.fromString("sm-workflow.review-check-followup.v1"),
         "request" -> Json.obj(), "evidence" -> Json.obj("text" -> Json.fromString("x" * (250 * 1024)))).noSpaces
       val largePrior = "p" * (300 * 1024)
@@ -149,10 +150,10 @@ final class GoalPhaseBoundedContextSpec extends AnyWordSpec {
         524288, retainedByProvider = true).isRight)
       assert(GoalPhaseNativeReviewAttempt.followupPrompt(withUsage, Right(largeMaterial), largePrior,
         524288) == Left("followup-input-limit-exceeded"))
-      assert(GoalPhaseNativeReviewAttempt.followupPrompt(withUsage, Right(material), "original", 1) == Left("followup-input-limit-exceeded"))
+      assert(GoalPhaseNativeReviewAttempt.followupPrompt(withUsage, Right(material), originalPrompt, 1) == Left("followup-input-limit-exceeded"))
       val inconsistent = withUsage.copy(receipt = withUsage.receipt.map(r => r.copy(facts = r.facts.mapObject(
         _.add("ai.usage.total_tokens", Json.fromString("15"))))))
-      assert(GoalPhaseNativeReviewAttempt.followupPrompt(inconsistent, Right(material), "original", 100000) == Left("followup-first-usage-unavailable"))
+      assert(GoalPhaseNativeReviewAttempt.followupPrompt(inconsistent, Right(material), originalPrompt, 100000) == Left("followup-first-usage-unavailable"))
       val omitted = GoalPhaseNativeReviewAttempt.followupResult(intent, GoalPhaseNativeReviewAttempt.skippedFollowup(first)).toOption.get
       assert(omitted.binding.continuation == binding.continuation && omitted.first == first)
       assert(omitted.second.exists(_.reason == "followup-not-configured"))

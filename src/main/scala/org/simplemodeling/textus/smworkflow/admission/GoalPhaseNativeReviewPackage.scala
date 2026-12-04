@@ -127,6 +127,22 @@ private[admission] object GoalPhaseNativeReviewPackage {
       markerPaths.forall(added.contains)
     }
 
+  /** Expand compact added-file markers only for local dependency analysis. */
+  private[admission] def partitionSources(changedPaths: Vector[String], diff: String,
+    files: Vector[(String, String)]): Option[Vector[(String, String)]] = for {
+    patches <- _patches(changedPaths, diff)
+    bypath = patches.map(p => p.path -> p).toMap
+    sources <- _sequence(files.map { (name, content) =>
+      if (content != addedContent) Some(name -> content)
+      else bypath.get(name).filter(_.change == Change.Added).flatMap { patch =>
+        patch.hunks match {
+          case Vector(hunk) => Some(name -> hunk.candidate.mkString)
+          case _ => None
+        }
+      }
+    })
+  } yield sources
+
   private[admission] def materialMarkersMatch(changedPaths: Vector[String], diff: String,
     files: Vector[(String, String)]): Boolean = _patches(changedPaths, diff).exists { patches =>
     val bypath = patches.map(p => p.path -> p.change).toMap

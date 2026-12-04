@@ -100,6 +100,22 @@ final class NativeReviewPackageReplaySpec extends AnyWordSpec with Matchers with
       stepReviewPartitions(Vector("one/A.scala", "two/A.scala"), Vector("one/A.scala", "two/A.scala"),
         Vector("one/A.scala" -> "object A", "two/A.scala" -> "object A")) shouldBe None
     }
+    "resolve added-file markers for partitioning without changing review packets" in {
+      val paths = Vector("src/A.scala", "src/B.scala", "src/C.scala")
+      val bodies = Vector("object A { val b: B = ??? }\n", "class B\n", "object C\n")
+      val diff = paths.zip(bodies).map { (path, body) =>
+        s"diff --git a/$path b/$path\nnew file mode 100644\nindex 0000000..1234567\n--- /dev/null\n+++ b/$path\n@@ -0,0 +1 @@\n+$body"
+      }.mkString
+      val marker = GoalPhaseNativeReviewPackage.addedContent
+      val compact = paths.map(_ -> marker)
+      val resolved = GoalPhaseNativeReviewPackage.partitionSources(paths, diff, compact).get
+      resolved shouldBe paths.zip(bodies)
+      GoalPhaseApiReview.stepReviewPartitions(paths, paths, resolved) shouldBe
+        Some(Vector(paths.take(2), paths.drop(2)))
+      GoalPhaseApiReview.stepReviewPartitions(paths, paths, compact) shouldBe None
+      GoalPhaseNativeReviewPackage.partitionSources(paths, diff.dropRight(1), compact) shouldBe None
+      GoalPhaseNativeReviewPackage.partitionSources(paths, diff, compact :+ ("src/Unknown.scala" -> marker)) shouldBe None
+    }
     "bind grouped scopes to distinct packets and disjoint paths on the same work" in {
       import GoalPhaseNativeReviewAttempt.{GroupScope, validGroupScopes}
       val a = GroupScope("first", "work", "tree", "checks", Vector("A"), "a" * 64)
