@@ -203,6 +203,12 @@ its normal execution operations. Independently admit genuine evidence and
 submit it with the original `issuedWorkContext`, actual result and reference to
 `submitDelegateTaskWorkResult`. A semantic return is not native acceptance.
 
+For a runtime-selected route, use the issued bounded work scope. For older
+work with missing scope, use the exact retained-work reference with
+`WorkflowRetainedWorkService.readWorkflowRetainedWork`. See the
+[retained scope contract](../../docs/spec/delegate-task.md#bounded-work-scope-for-caller-dispatch)
+and continue the same issued work.
+
 Keep every adopted condition ID and its original order. For new requests,
 `submissionConditions` selects which conditions must be true at submission;
 an omitted or empty list defers all to final `DeliveryAcceptance`. Historical
@@ -216,6 +222,14 @@ public description/correction route and actual Human selection.
 Read-only DeliveryAcceptance evaluates retained delivery evidence; it executes
 no checks, commit or publication and cannot request repair. See the
 [condition timing contract](../../docs/spec/delegate-task.md#initial-condition-timing-and-pending-legacy-scope-correction).
+Pass the adapter's prepared DeliveryAcceptance launch arguments verbatim.
+For an already observed historical launch with the supported read-only
+instruction appended, use
+[launch recovery](../../docs/spec/delegate-task.md#recovering-a-recorded-launch-with-a-read-only-instruction)
+without launching the worker again. If a returned accept leaves unresolved
+questions, retain it and obtain the original executor's actual
+`decision-needed` clarification before submitting.
+
 When an issued DeliveryAcceptance judgment needs new evidence, use the
 [supplemental delivery evidence route](../../docs/spec/delegate-task.md#supplemental-delivery-evidence)
 for an offered `ReevaluateDelivery` on that destination Session.

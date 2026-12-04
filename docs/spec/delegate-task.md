@@ -303,6 +303,8 @@ They share GoalPhase's pure capture computation and the existing versioned finit
 caller adapter, including its deployed semantic role definitions and actual tool
 observations. Selection is configuration, not an observed parent/provider/model.
 
+### Bounded work scope for caller dispatch
+
 For a runtime-selected Codex route, the issued bounded work exposes
 `operatingProfile.workScope` and `dispatchRoot`. They bind the selected
 continuation to its admitted repository, base, candidate when present, owned

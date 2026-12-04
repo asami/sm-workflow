@@ -118,7 +118,9 @@ focused repair checks.
 
 For a new sync that the user wants to run without FixCheck, set the Boolean
 `sm-workflow.repository-sync.fix-check` to `false` in the selected host's
-`.textus/config.json`. The default is `true`. Start retains this choice for
+`.textus/config.json`. The default is `true`. The workflow-wide
+`sm-workflow.fix-check` and, for an owning Phase,
+`sm-workflow.goal-phase.fix-check-all` also govern this choice. Start retains this choice for
 all children and both integration stages. With `false`, the runtime keeps
 applicable Compile and Test coverage. If a candidate requires FULL and the
 FULL selection is empty, surface the runtime's setup wait. Continue existing
@@ -379,6 +381,14 @@ request. Follow the existing owning public continuation and exact actual target.
 See the [runtime orchestration contract](../../docs/spec/repository-sync-runtime-orchestration.md).
 
 ## Continue retained validation or review
+
+For a managed Purpose materialization with an existing worktree and a
+missing Git result, use ordinary `advanceRepositorySync` on the same child.
+The runtime can verify and reuse the worktree while keeping the original Git
+result UNKNOWN. When validation has already run, follow the
+[Session candidate contract](../../docs/spec/repository-sync-directory-list.md#session-candidate-resource-admission)
+for explicitly declared generated output roots. Use an already adopted repair
+allowance through normal Advance on its owning hop.
 
 If pending-merge validation preconditions fail after conflict materialization,
 use the owning child Session's candidate and the observed index and worktree

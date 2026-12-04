@@ -549,6 +549,12 @@ and successful Compile qualify it. Distinguish unavailable discovery. Keep
 the selected Phase FULL and focused obligations. Naming an unrestricted suite
 can select more than the changed case.
 
+FixCheck runs only when all applicable host flags are enabled. Both
+`sm-workflow.fix-check` (workflow-wide) and `sm-workflow.goal-phase.fix-check-all`
+(the owning Phase, including its RepositorySync child) default to `true`.
+`sm-workflow.goal-phase.step.fix-check` controls Step FixCheck and defaults
+to `true`. Applicable Compile and Test coverage remains selected.
+
 When the user selects whole-Phase FixCheck behavior, use the Boolean
 `sm-workflow.goal-phase.fix-check` in the selected Phase host's
 `.textus/config.json` (default `true`). Before issuing validation for a new
@@ -718,14 +724,25 @@ An unconfirmed reserved child Start must be observed, never blindly retried.
 
 For a routing audit, invoke the same finite helper with `routing-evidence
 --session-id <Session> --log <absolute retained JSONL>` and repeat
-`--caller-state <absolute retained dispatch JSON>` for any existing caller
-snapshots. Use the workflow's configured file log or the checkout's
+`--caller-state <absolute retained dispatch JSON>` for existing caller
+snapshots and `--caller-log <absolute retained Codex JSONL>` for an existing
+`target/sm-workflow/logs/codex-ai-opportunities.jsonl`. Use the workflow's configured file log or
+the checkout's
 `target/sm-workflow/logs/repair-events.jsonl` when the runtime uses its default.
 The read groups the selected Session's tool events by request and attempt and
 groups caller snapshots by issued continuation. Use `known-start` and
 `knownLaunches` for observed launch evidence. Prepared snapshots, dispatch
 events and empty evidence leave any unobserved execution status unknown. Read
 the retained files in place without starting a workflow operation.
+
+For an authorized review-only resume or Phase acceptance deferral, use
+ordinary `advanceGoalPhase` on the same Session. The runtime carries the
+retained qualification into re-review when the checked candidate, selected
+checks and validation policy still apply. After the normal Release commit, the
+runtime can close using that qualification when the recorded commit has the
+checked HEAD as its sole parent and the same checked tree. Keep the original
+receipts and follow any actual returned stop. A review-only resume or accepted
+deferral does not itself require another validation or commit.
 
 For an existing unsuspended strict PhaseClosing run, use the normal public
 `describeGoalPhaseCompletionPolicy` operation with its sessionId. Present the
@@ -789,9 +806,13 @@ checks the saved profile against actual execution evidence.
 
 ### Supplied-input independent review
 
-Advance owns the API review route and admits a completed API result. Prepare an
-independent Codex reviewer only when Advance issues a review Request. Keep any
-reported decline or uncertain attempt with the owning Session.
+On ordinary Advance, sm-workflow prepares the candidate-bound API input,
+selects the provider route and admits the result. Review input can be bounded
+by acceptance criterion. The runtime owns required coverage and any requests
+for more context. Dispatch a Codex reviewer or repairer only for the
+corresponding runtime-issued Request. Report the returned routing reason and
+distinguish a pre-dispatch skip from a result that could not be used. Follow
+the owning continuation for a pending or uncertain attempt.
 
 For an issued independent `ReviewStep` or `ReviewPhase`, the current
 `goal-phase-dispatch.py review_package` prepares a package from the retained
