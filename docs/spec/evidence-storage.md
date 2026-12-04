@@ -119,11 +119,12 @@ searching for a likely filename or allocating a replacement.
 
 ## Destination and representation
 
-Resolve the configured host's archive root beneath
-`~/backup/journal/YYYY/MM/<project>/<phase-or-task>/<run-id>/`.
-Use the user's local allocation date for year/month, and retain execution date
-separately. A task with no Phase uses its real task relationship, never an
-invented Phase. Project/task/run names are logical business data, validated and
+For ordinary development, use the host's configured Evidence destination
+under the checkout's `target/`. At completion, use the
+[task evidence handoff](native-host-execution.md#retained-responses-and-prepared-imports)
+for evidence that is still needed. The Common Journal service records actual
+observations and Evidence references through its existing contract. A task with
+no Phase uses its real task relationship. Project/task/run names are logical business data, validated and
 mapped within the host's admitted roots rather than interpreted as arbitrary paths.
 
 The result carries the configured host context and Evidence reference, not a

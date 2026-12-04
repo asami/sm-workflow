@@ -106,8 +106,10 @@ are reusable at their actual scope, not a claim of consumer acceptance.
 - [x] P64-04: Advance selects one actual completed test Action's released log
       under its declared producer policy, using Phase 12's shared service and
       stable source-associated Evidence ID without recording-only AI work.
-- [x] P64-05: Runtime archives that released file beneath the configured
-      `~/backup/journal/YYYY/MM/` root and records the actual storage result.
+- [x] P64-05: Runtime archives that released file beneath the root configured
+      for the run and records the actual storage result. Use the
+      [current local archive layout](../spec/evidence-storage.md#destination-and-representation)
+      for new runs.
 - [x] P64-06: Common Journal records the actual storage observation and Evidence
       reference; AI consumes actual Entry/Evidence IDs and separate outcomes
       without Markdown transcription, absolute display paths or embedded logs.

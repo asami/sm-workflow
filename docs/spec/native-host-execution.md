@@ -2531,6 +2531,17 @@ already does. No other helper action gains Resource result transport.
 
 ## Retained responses and prepared imports
 
+Keep ordinary sm-workflow [tasks](native-goal-command-task.md), logs and
+validation evidence in the development checkout's `target/`. The task root is
+`<development-checkout>/target/sm-workflow/tasks`. On completion, copy the
+minimum evidence needed for later decisions or comparisons to
+`~/backup/work.d/YYYY/MM/`. For performance work, keep the baseline,
+measurement conditions, results and log excerpts useful for comparison or
+diagnosis. Keep raw data when needed for verification or reanalysis.
+Verify the saved evidence is readable, then remove the
+completed work's unused task directory. The year/month directory is the
+cleanup unit for `work.d`.
+
 The current public caller returns compact control summaries and exact owner
 references. Follow [Workflow response references](workflow-response-artifact-references.md)
 for availability, provenance and acquisition; display control output without

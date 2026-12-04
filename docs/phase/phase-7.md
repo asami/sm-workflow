@@ -394,8 +394,9 @@ See the [handoff](https://github.com/asami/sm-workflow/blob/9debf6484e3e16e6739b
 [Phase 6.4](phase-6.4.md) now follows 6.3 and precedes this Phase. Consume its
 accepted local evidence allocation/archive/lookup and AI-recording interface
 for released workspace execution evidence. Work files and logs/results/media
-remain outside Git; retained evidence goes under the configured host's
-`~/backup/journal/YYYY/MM/` root. Canonical source, decisions, accepted product
+remain outside Git. Retain evidence using the configured host's
+[local archive layout](../spec/evidence-storage.md#destination-and-representation).
+Canonical source, decisions, accepted product
 inputs and Phase state retain their roles. Storage location records do not
 replace test/acceptance evidence, and archive failure is not product-test failure.
 

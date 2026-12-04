@@ -158,9 +158,14 @@ This authored proof establishes no installed result until the parent executes it
 
 Follow [native installation](native-client-installation.md) and the
 [normal host contract](normal-three-workflow-host.md). Select absolute normalized
-installed executable, runtime root and already-owned task paths. The task must be a direct child of
+installed executable, runtime root and already-owned task paths. For ordinary
+development the checkout is the runtime root, with tasks under
+`<development-checkout>/target/sm-workflow/tasks`. Continue existing Sessions
+at their bound runtime roots. The task must be a direct child of
 `<runtime-root>/target/sm-workflow/tasks`; each call selects an output directory
-beneath that task. Both finite callers create missing output directories with
+beneath that task. See
+[task and evidence locations](native-host-execution.md#retained-responses-and-prepared-imports).
+Both finite callers create missing output directories with
 private permissions below the already-opened task, then require the final
 directory to be empty before CLI launch. Existing empty directories remain
 supported. The task itself must already exist. Every directory component is

@@ -202,7 +202,7 @@ acceptance/review loop is required per helper or individual file.
   Return Evidence ID, real Journal Entry reference when recorded, and independent
   outcomes. No absolute display path or additional CNCF location API is required.
   Preserve the saved destination; unsupported/conflicting names remain explicit.
-- The archive root is `~/backup/journal/YYYY/MM/<project>/<phase-or-task>/<run-id>/`
+- Use the [current local archive layout](../spec/evidence-storage.md#destination-and-representation)
   on the configured host. Use the user's local date for allocation year/month,
   retain the original execution date separately, and keep a previously returned
   destination stable across a month boundary. Never invent a Phase just to name
