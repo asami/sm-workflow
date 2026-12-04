@@ -40,7 +40,7 @@ has a user-approved formal local release with comparison work carried to Phase 2
 | Order | Group | Phases |
 | --- | --- | --- |
 | 1–5 | Immediate AI-cost reductions and Scala comparison follow-up | [25](phase-25.md) (OpenAI Task API, locally released) → [28.1](phase-28.1.md) (Metals and deterministic Scala fixes, locally released) → [25.1](phase-25.1.md) (OpenAI daily allowance sizing and settlement) → [25.2](phase-25.2.md) (completion metrics and short Step validation through CNCF) → [28.2](phase-28.2.md) (strict Scala comparison migration) |
-| 6–17 | OpenAI routing, AI task design and instruction reuse, worktree retirement, validation, convergence, and stabilization | [25.3](phase-25.3.md) (ordinary OpenAI routing and dual daily allowances) → [25.4](phase-25.4.md) (strategic judgement, task design, and operational validation of 25.3) → [7.2](phase-7.2.md) (temporary dependency worktree retirement) → [30](phase-30.md) (bounded AI review and repair inputs) → [18](phase-18.md) (tool-neutral validation and Flutter) → [28.3](phase-28.3.md) (Scala equality diagnostics) → [17](phase-17.md) (Task, Standalone Fix and delegated delivery) → [23](phase-23.md) (strategic convergence) → [25.6](phase-25.6.md) (AI processing stabilization) → [25.5](phase-25.5.md) (hierarchical instruction generation and caching) → [22](phase-22.md) (runtime stabilization) → [29](phase-29.md) (Scala lint quality) |
+| 6–17 | OpenAI routing, AI task design and instruction reuse, worktree retirement, validation, convergence, and stabilization | [25.3](phase-25.3.md) (ordinary OpenAI routing and dual daily allowances) → [25.4](phase-25.4.md) (strategic judgement, task design, and operational validation of 25.3) → [7.2](phase-7.2.md) (temporary dependency worktree retirement) → [30](phase-30.md) (bounded AI review and repair inputs) → [18](phase-18.md) (tool-neutral validation and Flutter) → [17](phase-17.md) (Task, Standalone Fix and delegated delivery) → [28.3](phase-28.3.md) (Scala equality diagnostics) → [23](phase-23.md) (strategic convergence) → [25.6](phase-25.6.md) (AI processing stabilization) → [25.5](phase-25.5.md) (hierarchical instruction generation and caching) → [22](phase-22.md) (runtime stabilization) → [29](phase-29.md) (Scala lint quality) |
 | 18–20 | Development support | [21](phase-21.md) (recursive repository catch-up) → [15](phase-15.md) (workspace operations) → [14](phase-14.md) (investigation) |
 | 21–24 | AI measurement and provider expansion | [13](phase-13.md) (usage baseline) → [26](phase-26.md) (shared-server, two-CLI baseline) → [27](phase-27.md) (capability/cost-aware routing) → [20](phase-20.md) (Phase-total usage) |
 
@@ -66,10 +66,14 @@ Scheduling update — 2026-12-03: execute [Phase 30](phase-30.md) after Phase 7.
 and immediately before Phase 18. See the [implementation decision](../journal/2026/12/2026-12-03-bounded-review-and-repair.md)
 and [Phase 30 checklist](phase-30-checklist.md).
 
-Scheduling update — Phase 17 moves immediately after Phase 28.3 and before
-Phase 23. It makes the existing Task, Standalone Fix and delegated-delivery
-skills usable through the shared local/complimentary AI routes. The Phase 6.8
-operational residual is assigned separately to [P22-14](phase-22.md#phase-68-delegation-operational-qualification).
+Current scheduling update — deliver **18 → 17 → 28.3 → 23** in sm-workflow.
+Bring Phase 17 forward for cost reduction through the shared local and verified
+complimentary AI routes, and finish known functional gaps in the existing Task,
+Standalone Fix and delegated-delivery commands. Once Phase 17 is formally
+complete, pause this roadmap and switch to NICT work before starting Phase 28.3.
+Phase 28.3 remains next when sm-workflow work resumes; do not automatically
+start it at Phase 17 closure. The Phase 6.8 operational residual stays assigned
+to [P22-14](phase-22.md#phase-68-delegation-operational-qualification).
 This scheduling and ownership change does not close the Phase 6.8 Session.
 
 **Deferred:** Phases 10 (CBD Review), 19 (Docker clean installation), and 16
@@ -763,7 +767,7 @@ in Phase 6, using the corrected runtime contract.
 | [7: Multi-repository synchronization and artifact overlay](phase-7.md) | Minimum managed parallel A/B lanes first, then assigned-chat/FIFO and remaining workspace/artifact scenarios | Prioritize parallel development within Phase 7; retain all related-project, overlay and synchronization acceptance |
 | [15: Development Workspace Operations](phase-15.md) | Workspace status, early project initialization and selected upgrade routes | Reuse Phase 7 resources and Phase 21 catch-up where relevant; early INIT and Phase 8 startup integration keep their separate dependencies |
 | [17: Task and standalone FIX extensions](phase-17.md) | Wider inputs, dirty/focused/full options, multi-unit composition and authorized investigation/related-project integration | Reuse 6.7 without rebuilding it; [checklist](phase-17-checklist.md); Phase 7/14 dependencies are scenario-specific |
-| [18: Tool-neutral validation and Flutter](phase-18.md) | Common validation results, retained SBT semantics and Flutter integration | Scheduled after Phase 7.2 and before Phase 28.3; reuses the 6.7 baseline; Flutter W4–W5 consume CNCF Phase 117; [checklist](phase-18-checklist.md) |
+| [18: Tool-neutral validation and Flutter](phase-18.md) | Common validation results, retained SBT semantics and Flutter integration | Scheduled after Phase 30 and before Phase 17; reuses the 6.7 baseline; Flutter W4–W5 consume CNCF Phase 117; [checklist](phase-18-checklist.md) |
 | [19: Docker installation and customization qualification](phase-19.md) | Empty-environment install/use, configuration, preserved customization, update/failure and owned cleanup | Independent HEAVY track; consume INIT and profile producers per case; [checklist](phase-19-checklist.md); no active Phase gate |
 | [20: Phase Completion AI Consumption Summary](phase-20.md) | Aggregate attributable usage across one Phase execution, including repair and closure | Depends on accepted Phase 13 measurement; [checklist](phase-20-checklist.md); planned, not started |
 | [21: Recursive Repository Catch-up](phase-21.md) | Existing local repository/worktree and registered dependency catch-up from remote/local main; fast-forward, explicit rebase/merge and resumable Human decisions | Restores former P13-01–06 as P21-01–06; scheduled between Phases 17 and 15; [checklist](phase-21-checklist.md); no implicit push/publication |

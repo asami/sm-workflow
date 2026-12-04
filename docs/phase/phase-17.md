@@ -3,7 +3,8 @@
 Status: planned; implementation and acceptance pending
 Planned: 2026-10-26 (Asia/Tokyo)
 Owner: sm-workflow development
-Scheduled: after [Phase 28.3](phase-28.3.md) and before [Phase 23](phase-23.md)
+Scheduled: after [Phase 18](phase-18.md) and before [Phase 28.3](phase-28.3.md).
+After formal Phase 17 completion, switch to NICT work before starting Phase 28.3.
 Predecessors: [Phase 6.7](phase-6.7.md) shared Task/FIX route and the delivered [Phase 6.8](phase-6.8.md) delegation contract
 Checklist: [P17 acceptance](phase-17-checklist.md)
 
