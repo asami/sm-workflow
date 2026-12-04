@@ -1056,12 +1056,12 @@ class NativeGoalCommandSpecification(unittest.TestCase):
         self.assertEqual(observed["routeSelection"]["disposition"], "selected")
         self.assertEqual(joined["knownLaunches"], [])
 
-    def _scoped_caller_routing_fixture(self, phase):
+    def _scoped_caller_routing_fixture(self, phase, kind=None):
         workflow = "goal-phase" if phase else "delegate-task"
         checkout = str(self.root.resolve() / workflow)
         session = "phase:31" if phase else "delegate:managed-worktree%3Aphase-25"
         continuation, opportunity = session + ":work:1", session + ":opportunity:1"
-        kind = "ReviewStep" if phase else "Implement"
+        kind = kind or ("ReviewStep" if phase else "Implement")
         result_type = "GoalPhaseWorkResult" if phase else "DelegateTaskWorkResult"
         scope = {"workflow": workflow, "checkout": checkout, "session": session, "workKind": kind,
                  "continuation": continuation, "opportunityId": opportunity,
@@ -1275,6 +1275,34 @@ class NativeGoalCommandSpecification(unittest.TestCase):
         self.assertEqual([row["outcome"] for row in work["observations"]], ["returned"])
         fact, = opportunity["callerEvents"]
         self.assertEqual((fact["attempt"], fact["disposition"]), (result["attempt"], "returned"))
+
+    def test_routing_evidence_should_report_an_unresolved_delivery_as_returned(self):
+        # Given a delivery worker returned accept alongside an unresolved question.
+        prepared, candidate, selected = self._scoped_caller_routing_fixture(False, "DeliveryAcceptance")
+        started = dict(prepared, status="RETURNED", executorIdentity="/root/delivery-worker",
+                       launchReturn={"task_name": "/root/delivery-worker"})
+        for questions, expected in ((["private unresolved question"], "returned"), ([], "accept")):
+            with self.subTest(expected=expected):
+                saved = dict(started, semanticResult={"outcome": "accept", "unresolvedQuestions": questions})
+                row = dict(candidate, schemaVersion="sm-workflow.codex-opportunity-event.v1",
+                           attempt=candidate["continuation"] + ":codex:1", timestamp="2026-12-04T00:00:00Z",
+                           event="result", reason=expected, disposition=expected)
+
+                # When routing evidence reads either the retained return or the caller log.
+                reports = [self._read_scoped_caller_routing(candidate, [candidate, selected], states, caller_rows)
+                           for states, caller_rows in (([saved], None), ([], [row]))]
+
+                # Then both sources report the same outcome without exposing the question.
+                self.assertTrue(all(status == 0 and diagnostic == "" and unchanged
+                                    for status, _, diagnostic, unchanged, _ in reports))
+                self.assertNotIn("private unresolved question", reports[0][1])
+                opportunity, = json.loads(reports[0][1])["opportunities"]
+                caller, = opportunity["callerWork"]
+                observation, = caller["observations"]
+                self.assertEqual((observation["factType"], observation["outcome"]), ("known-return", expected))
+                opportunity, = json.loads(reports[1][1])["opportunities"]
+                event, = opportunity["callerEvents"]
+                self.assertEqual((event["factType"], event["disposition"]), ("known-return", expected))
 
     def test_routing_evidence_should_partition_shared_opportunity_id_by_checkout(self):
         # Given matching session, opportunity and attempt IDs from two checkout-specific issuances.

@@ -323,6 +323,33 @@ post-delivery judgment after actual checks, required independent review, commit
 and selected publication. It is separate from independent Review and owns no
 delivery effects.
 
+### Recovering a recorded launch with a read-only instruction
+
+New caller preparation includes a read-only DeliveryAcceptance instruction and
+requires a `decision-needed` result for unverified conditions. Execute the
+prepared launch arguments as issued.
+
+If a previously prepared DeliveryAcceptance already ran with the read-only
+instruction appended by the caller, run the product adapter's
+`recover_delivery_launch` with the original prepared `state`, the current
+exact retained `request`, the real launch `arguments` and the actual tool
+`result`. This operation records the actual arguments separately from the
+prepared arguments. It starts no agent. The prepared and actual arguments must
+differ only by the supported read-only sentence. Changes to the repository
+scope, model, effort, executor or continuation do not qualify.
+
+Record the actual worker return with `complete`. An `accept` with unresolved
+questions is retained as originally returned and cannot produce submission
+evidence. Ask that same executor to clarify which of the issued conditions
+remain unverified. Use `clarify_delivery_result` with the returned `state`,
+the same `agent_id`, and the executor's actual `semantic_result`. It must
+report `decision-needed`, cover all original condition IDs, and include an
+unsettled condition and its explanation. Keep both returns. Submit only
+`deliveryClarification`, using the ordinary `execution_evidence` and artifact
+references to the launch, original return, and clarification. Use the original
+issued context. If the executor or its actual clarification is unavailable,
+the issued request remains pending.
+
 ### Supplemental delivery evidence
 
 A materialized `DeliveryAcceptance` decision-needed result supports supplemental

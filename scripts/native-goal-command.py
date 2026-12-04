@@ -1944,7 +1944,10 @@ def caller_routing_observation(state, session_id):
                 return None
             observation["factType"] = "known-return" if status == "RETURNED" else "known-start"
             if status == "RETURNED":
-                outcome = state["semanticResult"].get("outcome")
+                result = state["semanticResult"]
+                outcome = result.get("outcome")
+                if kind == "DeliveryAcceptance" and outcome == "accept" and result.get("unresolvedQuestions"):
+                    outcome = "returned"
                 observation["outcome"] = outcome if outcome in CODEX_OPPORTUNITY_OUTCOMES else "returned"
         observation["workflow"], observation["checkout"] = scope[:2]
     return continuation, observation, launch_identity, scope

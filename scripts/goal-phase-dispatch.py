@@ -32,6 +32,10 @@ if (sys.implementation.name != 'cpython' or sys.version_info < (3, 12)
 import tomllib
 
 SCHEMA = 'sm-workflow.caller-dispatch.v1'
+DELIVERY_READ_ONLY = ('\n\nThis is DeliveryAcceptance of an already committed candidate. It is read-only; do not edit files. '
+                      'Evaluate the actual conditions and return the issued typed result.')
+DELIVERY_UNRESOLVED = (' If any condition remains unverified, return decision-needed with the exact affected condition '
+                       'marked unsatisfied and explain the unresolved question. An accept must leave no unresolved questions.')
 REVISION = 'standard-2026-11-01'
 REVIEW_PACKAGE_MAX = 512 * 1024
 
@@ -868,6 +872,8 @@ def resolve(state, capabilities):
             model=concrete['model'], reasoning_effort=concrete['effort'],
             message=instructions + ('\n\n' if state.get('suppliedReview') and not state.get('pinnedWork') else
                                    '\n\nAdmitted working repository: ' + state['repository'] + '\n\n') + input_message)
+        if _delivery_acceptance(state):
+            state['launch']['message'] += DELIVERY_READ_ONLY + DELIVERY_UNRESOLVED
         state['status'] = 'PREPARED'
         return route_selection(state, 'codex', 'selected', 'candidate-available')
     state['status'] = 'UNAVAILABLE'
@@ -1061,6 +1067,38 @@ def launched(state, arguments, result):
     return state
 
 
+def _delivery_acceptance(state):
+    request = state['request']
+    return (request['work'].get('kind') == 'DeliveryAcceptance' and
+            alias(request, 'resultType', 'result_type') == 'DelegateTaskWorkResult')
+
+
+def _delivery_launch_arguments(state, arguments):
+    prepared = state.get('launch')
+    return (_delivery_acceptance(state) and isinstance(prepared, dict) and
+            isinstance(prepared.get('message'), str) and not prepared['message'].endswith(DELIVERY_READ_ONLY) and
+            not prepared['message'].endswith(DELIVERY_UNRESOLVED) and
+            arguments == dict(prepared, message=prepared['message'] + DELIVERY_READ_ONLY))
+
+
+def recover_delivery_launch(state, request, arguments, result):
+    """Retain an already observed launch with the historical read-only sentence."""
+    restored = restore(state, request)
+    if (restored['status'] != 'PREPARED' or restored.get('launchReturn') is not None or
+            restored.get('actualLaunch') is not None or not _delivery_launch_arguments(restored, arguments)):
+        raise ValueError('Delivery recovery requires the prepared launch with only the read-only instruction appended')
+    issued = alias(restored['request'], 'issuedWorkContext', 'issued_work_context')
+    disposition = alias(issued, 'executionRequirement', 'execution_requirement')['disposition']
+    identity = launch_identity(result)
+    origin = alias(disposition, 'originContextIdentity', 'origin_context_identity')
+    if (disposition.get('placement') != 'DELEGATED' or not origin or identity == origin or
+            identity.rsplit('/', 1)[-1] != arguments['task_name']):
+        raise ValueError('Delivery recovery requires the actual delegated executor of this prepared launch')
+    retained = launched(restored, restored['launch'], result)
+    retained['actualLaunch'] = copy.deepcopy(arguments)
+    return retained
+
+
 def rejected(state, arguments, rejection, capabilities):
     """Only an explicit model/effort absence proving no execution permits the next edge."""
     if state['status'] != 'PREPARED' or arguments != state['launch']:
@@ -1151,6 +1189,48 @@ def complete(state, agent_id, semantic_result, observed=None, resources=None):
     state['selectionMismatch'] = bool(observed and any(observed.get(k) is not None and observed[k] != selected[k]
                                                        for k in ('model', 'effort')))
     # A semantic decision-needed/DECLINED is a returned result, never availability.
+    return state
+
+
+def _unresolved_delivery_acceptance(state):
+    result = state.get('semanticResult') or {}
+    return (_delivery_acceptance(state) and result.get('outcome') == 'accept' and
+            bool(result.get('unresolvedQuestions')))
+
+
+def _delivery_clarification_valid(state, clarification):
+    if (not isinstance(clarification, dict) or clarification.get('outcome') != 'decision-needed' or
+            set(clarification) - {'outcome', 'summary', 'findings', 'conditions', 'unresolvedQuestions'}):
+        return False
+
+    def text(value):
+        return isinstance(value, str) and value.strip() and not re.search(r'[\x00-\x1f\x7f-\x9f]', value)
+
+    def texts(values):
+        return (isinstance(values, list) and len(values) <= 256 and
+                all(text(value) for value in values) and len(set(values)) == len(values))
+
+    questions, conditions = clarification.get('unresolvedQuestions'), clarification.get('conditions')
+    issued = state['request']['work'].get('state', {}).get('input', {}).get('conditions')
+    return (text(clarification.get('summary')) and texts(clarification.get('findings', [])) and
+            bool(questions) and texts(questions) and
+            isinstance(conditions, list) and all(isinstance(condition, dict) and
+                set(condition) == {'identity', 'satisfied', 'detail'} and
+                isinstance(condition['satisfied'], bool) and text(condition['detail']) for condition in conditions) and
+            [condition.get('identity') for condition in conditions] == issued and
+            any(not condition['satisfied'] for condition in conditions))
+
+
+def clarify_delivery_result(state, agent_id, semantic_result):
+    """Retain a second statement from the same executor alongside its raw first return."""
+    if (state['status'] != 'RETURNED' or not _unresolved_delivery_acceptance(state) or
+            state.get('deliveryClarification') is not None or launch_identity(state['launchReturn']) != agent_id):
+        raise ValueError('Delivery clarification requires the original executor and its unresolved return')
+    clarification = returned_result(state['request'], semantic_result)
+    if not _delivery_clarification_valid(state, clarification):
+        raise ValueError('Clarification must return a valid DeliveryAcceptance decision-needed result with an unsettled condition')
+    state = copy.deepcopy(state)
+    state['deliveryClarification'] = clarification
     return state
 
 
@@ -1328,6 +1408,8 @@ def execution_evidence(state, references):
             set(ref) != {'identity', 'revision'} or not all(isinstance(v, str) and v for v in ref.values())
             for ref in references):
         raise ValueError('Actual returned work and retained artifact references are required')
+    if _unresolved_delivery_acceptance(state) and not _delivery_clarification_valid(state, state.get('deliveryClarification')):
+        raise ValueError('DeliveryAcceptance has unresolved questions; retain the return and obtain the original executor clarifying result')
     issued = state['request'].get('issued_work_context', state['request'].get('issuedWorkContext'))
     requirement = alias(issued, 'executionRequirement', 'execution_requirement')
     disposition = requirement['disposition']
@@ -1392,6 +1474,13 @@ def restore(state, request):
         identity = launch_identity(state['launchReturn'])
         if state.get('executorIdentity', identity) != identity:
             raise ValueError('Retained executor contradicts the actual tool return')
+    if 'actualLaunch' in state and (state.get('launchReturn') is None or
+            not _delivery_launch_arguments(state, state['actualLaunch']) or
+            launch_identity(state['launchReturn']).rsplit('/', 1)[-1] != state['actualLaunch']['task_name']):
+        raise ValueError('Recovered DeliveryAcceptance launch contradicts the prepared work')
+    if 'deliveryClarification' in state and (state['status'] != 'RETURNED' or not _unresolved_delivery_acceptance(state) or
+            not _delivery_clarification_valid(state, state['deliveryClarification'])):
+        raise ValueError('Retained clarification differs from its unresolved delivery judgment')
     return copy.deepcopy(state)  # no configuration or capability re-resolution
 
 
@@ -1406,7 +1495,7 @@ def dispatch(request, mapping, capabilities, launch, root=None, repository=None,
 
 
 CODEX_OPPORTUNITY_SCHEMA = 'sm-workflow.codex-opportunity-event.v1'
-CODEX_OPPORTUNITY_TRANSITIONS = {'launched', 'complete', 'uncertain', 'rejected'}
+CODEX_OPPORTUNITY_TRANSITIONS = {'launched', 'recover_delivery_launch', 'complete', 'uncertain', 'rejected'}
 CODEX_OPPORTUNITY_WORKFLOWS = {
     'GoalPhaseWorkResult': 'goal-phase',
     'DelegateTaskWorkResult': 'delegate-task',
@@ -1503,12 +1592,15 @@ def _codex_opportunity_facts(operation, previous, state):
            or attempt.get('executionStarted') is not False for attempt in attempts):
         return
     index = len(attempts)
-    if operation in ('launched', 'rejected') and all(attempt.get('source') for attempt in attempts):
+    if operation in ('launched', 'recover_delivery_launch', 'rejected') and all(attempt.get('source') for attempt in attempts):
         for skipped in range(index):
             yield skipped, 'skip', 'model-effort-unavailable', 'not-dispatched'
-    if operation == 'launched':
+    if operation in ('launched', 'recover_delivery_launch'):
         yield index, 'launched', 'caller-launch-observed', None
     elif operation == 'complete':
+        if _unresolved_delivery_acceptance(state):
+            yield index, 'result', 'returned', 'returned'
+            return
         outcome = state['semanticResult'].get('outcome')
         outcome = outcome if outcome in CODEX_OPPORTUNITY_OUTCOMES else 'returned'
         yield index, 'result', outcome, outcome
@@ -1573,7 +1665,7 @@ def _record_codex_opportunity_transition(operation, previous, state):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=['prepare', 'review_package', 'assemble_review_package', 'launched', 'rejected', 'complete', 'uncertain', 'api_prepare', 'api_started', 'api_complete', 'api_uncertain', 'api_execution_evidence', 'inline_complete', 'execution_evidence', 'caller_route_observation', 'submission_with_caller_route', 'restore', 'subscription_prepare', 'subscription_design_launched', 'subscription_design_receipt', 'attach_subscription_capabilities'])
+    parser.add_argument('operation', choices=['prepare', 'review_package', 'assemble_review_package', 'launched', 'recover_delivery_launch', 'rejected', 'complete', 'clarify_delivery_result', 'uncertain', 'api_prepare', 'api_started', 'api_complete', 'api_uncertain', 'api_execution_evidence', 'inline_complete', 'execution_evidence', 'caller_route_observation', 'submission_with_caller_route', 'restore', 'subscription_prepare', 'subscription_design_launched', 'subscription_design_receipt', 'attach_subscription_capabilities'])
     parser.add_argument('input', help='JSON object containing operation arguments; output is stdout only')
     args = parser.parse_args()
     values = json.loads(Path(args.input).read_text())

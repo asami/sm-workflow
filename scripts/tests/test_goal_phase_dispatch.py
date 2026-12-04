@@ -912,6 +912,100 @@ class DispatchSpec(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Unsupported semantic role'):
                 A.prepare(request, self.mapping, self.facts, ROOT, ROOT)
 
+    def test_delivery_launch_recovery_keeps_the_actual_arguments_and_unresolved_return(self):
+        with tempfile.TemporaryDirectory() as directory:
+            # Given an issued delivery judgment with two acceptance conditions.
+            checkout = Path(directory)
+            request, _ = self._codex_opportunity_request(checkout, False)
+            work = request['work']
+            work['kind'] = work['ai_opportunity']['work_kind'] = 'DeliveryAcceptance'
+            work['state'] = {'input': {'conditions': ['checked', 'needs-source']}}
+            prepared = A.prepare(request, self.mapping, self.facts, ROOT, checkout)
+            # New preparation already supplies the read-only and unresolved-result directions.
+            suffix = A.DELIVERY_READ_ONLY + A.DELIVERY_UNRESOLVED
+            self.assertTrue(prepared['launch']['message'].endswith(suffix))
+            prepared['launch']['message'] = prepared['launch']['message'].removesuffix(suffix)
+            arguments = dict(prepared['launch'], message=prepared['launch']['message'] + A.DELIVERY_READ_ONLY)
+            child = '/root/' + arguments['task_name']
+            result = {'task_name': child}
+            original = copy.deepcopy(prepared)
+            # When the caller observes amended launch arguments.
+            # Then only the known read-only appendix and original executor qualify.
+            with self.assertRaisesRegex(ValueError, 'Actual launch arguments'):
+                A.launched(prepared, arguments, result)
+            for different in (dict(arguments, message=arguments['message'] + ' Also edit files.'),
+                              dict(arguments, reasoning_effort='extra'),
+                              dict(arguments, fork_turns='all')):
+                with self.assertRaises(ValueError):
+                    A.recover_delivery_launch(prepared, request, different, result)
+            with self.assertRaises(ValueError):
+                A.recover_delivery_launch(prepared, request, arguments, {'task_name': '/root/different'})
+            crossed = copy.deepcopy(request)
+            crossed['issued_work_context']['expected_revision'] = '3'
+            with self.assertRaises(ValueError):
+                A.recover_delivery_launch(prepared, crossed, arguments, result)
+
+            started, _ = self._codex_transition_cli(checkout, 'recover_delivery_launch', state=prepared,
+                request=request, arguments=arguments, result=result)
+            self.assertEqual(prepared, original)
+            self.assertEqual(started['launch'], prepared['launch'])
+            self.assertEqual(started['actualLaunch'], arguments)
+            self.assertEqual(started['launchReturn'], result)
+            self.assertEqual(started['executorIdentity'], child)
+            self.assertEqual(A.restore(started, request), started)
+            with self.assertRaises(ValueError):
+                A.recover_delivery_launch(started, request, arguments, result)
+            with self.assertRaises(ValueError):
+                A.resolve(started, self.facts)
+
+            conditions = [dict(identity=identity, satisfied=True, detail='Scope of first assessment')
+                          for identity in work['state']['input']['conditions']]
+            raw = dict(outcome='accept', summary='Contradictory first assessment', findings=[],
+                       conditions=conditions, unresolvedQuestions=['Original source was unavailable'])
+            # When the original executor returns an accept with unresolved questions.
+            returned, _ = self._codex_transition_cli(checkout, 'complete', state=started, agent_id=child,
+                                                     semantic_result=raw)
+            refs = [dict(identity='fixture-launch', revision='1'), dict(identity='fixture-first-assessment', revision='1')]
+            # Then the first return is retained without eligibility for submission.
+            with self.assertRaisesRegex(ValueError, 'unresolved questions'):
+                A.execution_evidence(returned, refs)
+            with self.assertRaises(ValueError):
+                A.complete(returned, child, raw)
+            invalid = dict(raw, outcome='decision-needed')
+            with self.assertRaisesRegex(ValueError, 'unsettled condition'):
+                A.clarify_delivery_result(returned, child, invalid)
+            clarification = dict(invalid, conditions=[conditions[0],
+                dict(conditions[1], satisfied=False, detail='Requires the original source')])
+            with self.assertRaisesRegex(ValueError, 'original executor'):
+                A.clarify_delivery_result(returned, '/root/different', clarification)
+            with self.assertRaises(ValueError):
+                A.clarify_delivery_result(returned, child,
+                    dict(clarification, conditions=[dict(clarification['conditions'][1], identity='foreign')]))
+            for bad in ({key: value for key, value in clarification.items() if key != 'summary'},
+                        dict(clarification, summary='Line one\nLine two'),
+                        dict(clarification, findings=[{'text': 'wrong type'}]),
+                        dict(clarification, findings=['same', 'same']),
+                        dict(clarification, fixAssessment={}), dict(clarification, diagnosticRepair={}),
+                        dict(clarification, reviewDispositions=[])):
+                with self.assertRaisesRegex(ValueError, 'valid DeliveryAcceptance'):
+                    A.clarify_delivery_result(returned, child, bad)
+            # When that executor supplies an eligible clarification.
+            clarified, _ = self._codex_transition_cli(checkout, 'clarify_delivery_result', state=returned,
+                                                      agent_id=child, semantic_result=clarification)
+            # Then the clarification and raw return remain separate and attributable.
+            self.assertEqual(A.restore(clarified, request), clarified)
+            self.assertEqual(clarified['semanticResult'], raw)
+            self.assertEqual(clarified['deliveryClarification'], clarification)
+            self.assertNotIn('deliveryClarification', returned)
+            self.assertEqual(A.execution_evidence(clarified, refs + [dict(identity='fixture-clarification',
+                             revision='1')])['workerIdentity'], child)
+            with self.assertRaises(ValueError):
+                A.clarify_delivery_result(clarified, child, clarification)
+            rows = [json.loads(line) for line in
+                    (checkout / 'target/sm-workflow/logs/codex-ai-opportunities.jsonl').read_text().splitlines()]
+            self.assertEqual([(row['event'], row['reason']) for row in rows],
+                             [('launched', 'caller-launch-observed'), ('result', 'returned')])
+
     def test_all_edges_and_exhaustion_preserve_exact_effort(self):
         # Given each configured route and progressively unavailable prefixes.
         for role in self.mapping['assignments']:
