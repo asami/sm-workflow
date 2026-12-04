@@ -18,7 +18,7 @@ import scala.util.Try
 /** Producer-neutral, revision-bound proposals. Admission does not apply edits.
   * @since   Nov. 22, 2026
   *  version Nov. 27, 2026
-  * @version Dec.  3, 2026
+  * @version Dec.  5, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object DeterministicRepair {
@@ -403,7 +403,7 @@ private[smworkflow] object DeterministicRepair {
     diagnostic = lines.filter(_.startsWith("[error]")).mkString("\n")
   } yield CompilerLocator(identity, location.file, location.line, column, diagnostic)
 
-  private def _compiler_path_in(root: Path, finding: CompilerLocator, owned: Set[String]): Either[String, String] = for {
+  private[admission] def compilerOwnedPath(root: Path, finding: CompilerLocator, owned: Set[String]): Either[String, String] = for {
     _ <- Either.cond(root.isAbsolute, (), "candidate-root-invalid")
     reported <- Try(Path.of(finding.path)).toOption.toRight("compiler-location-path-invalid")
     _ <- Either.cond(reported.isAbsolute && reported.normalize == reported, (), "compiler-location-path-invalid")
@@ -438,7 +438,7 @@ private[smworkflow] object DeterministicRepair {
       locators <- compilerEligibility(validation.payload)
       _ <- Either.cond(locators.exists(_.equals(finding)), (), "compiler-locator-not-retained")
       root <- Try(Path.of(session.started.receipt.payload.value.root).normalize).toOption.toRight("candidate-root-invalid")
-      path <- _compiler_path_in(root, finding, owned)
+      path <- compilerOwnedPath(root, finding, owned)
       snapshot <- candidate.payload.candidate.toRight("candidate-snapshot-missing")
       _ <- Either.cond((candidate.record.identity: InstanceIdentity) == (source.identity: InstanceIdentity) &&
         retainedPrefix(candidate.record, validation.record) && retainedPrefix(validation.record, source) &&
@@ -588,7 +588,7 @@ private[smworkflow] object DeterministicRepair {
     val toolproof = for {
       root <- Try(Path.of(session.started.receipt.payload.value.root).normalize).toOption.toVector
       finding <- compilerLocators(validation.payload)
-      if _compiler_path_in(root, finding, owned).toOption.contains(transaction.path) &&
+      if compilerOwnedPath(root, finding, owned).toOption.contains(transaction.path) &&
         java.util.Objects.equals(transaction.validationReference, validation.record.revision.value.toString + ":" + finding.checkIdentity)
       document = Document(root.resolve(transaction.path).toUri.toString, transaction.candidate, 0, transaction.expected)
       point = Position(finding.line - 1, finding.column - 1)

@@ -1,6 +1,6 @@
 /**
  * @since   Dec.  3, 2026
- * @version Dec.  3, 2026
+ * @version Dec.  5, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -10,7 +10,7 @@ import io.circe.syntax.*
 
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
-final class GoalPhaseBoundedContextSpec extends AnyWordSpec {
+final class GoalPhaseBoundedContextSpec extends AnyWordSpec with org.scalatest.GivenWhenThen with org.scalatest.matchers.should.Matchers {
   import GoalPhaseBoundedContext.*
 
   "Intervening review evidence" should {
@@ -282,16 +282,36 @@ final class GoalPhaseBoundedContextSpec extends AnyWordSpec {
       assert(diagnosticRanges(sources, "[error] compilation failed", 1) == Left("diagnostic-location-unavailable"))
       assert(diagnosticRanges(sources, "src/a.scala:11: bad type", 1) == Left("diagnostic-out-of-range"))
     }
+    "resolve a named review finding against unique candidate declarations and reject ambiguity" in {
+      Given("an owned validation implementation, its test and an unrelated file")
+      val files = Vector(
+        "src/main/WorkflowSbtValidation.scala" -> "object WorkflowSbtValidation {\n  def commonObservationMatches = false\n}",
+        "src/test/WorkflowSbtValidationSpec.scala" -> "object WorkflowSbtValidationSpec {\n  WorkflowSbtValidation.commonObservationMatches\n}",
+        "src/main/Unrelated.scala" -> "object Unrelated")
+      val finding = "WorkflowSbtValidation.commonObservationMatches loses the selected scoped input."
+      When("the location-free finding is resolved in the immutable candidate")
+      val resolved = reviewFindingRanges(files, Vector(finding), 0).get
+      Then("the exact declaration and related test are retained, and conflicting definitions are refused")
+      resolved.map(r => r.path -> r.firstLine) shouldBe Vector(files(0)._1 -> 2, files(1)._1 -> 2)
+      reviewFindingRanges(files, Vector(finding, "Some other issue"), 0) shouldBe None
+      reviewFindingRanges(files.updated(0, files(0)._1 -> (files(0)._2 + "\n  def commonObservationMatches = true")),
+        Vector(finding), 0) shouldBe None
+    }
     "bind source bytes to their Git blob identity" in {
       assert(blobId("a" * 40, "hello\n").contains("ce013625030ba8dba906f756967f9e9ca394464a"))
       assert(blobId("invalid", "hello\n").isEmpty)
     }
-    "prefer a locally fitting packet and retain the full API fallback" in {
+    "retain the candidate-bound packet for local or API routing under the common ceiling" in {
       val full = "x" * 150000
       val bounded = "é" * 50000
+      val apiSizedBounded = bounded + "x"
       assert(GoalPhaseNativeProgramRepair.selectFirstPrompt(full, Some(bounded), 524288) == ((bounded, true)))
-      assert(GoalPhaseNativeProgramRepair.selectFirstPrompt(full, Some(bounded + "x"), 524288) == ((full, false)))
+      assert(GoalPhaseNativeProgramRepair.selectFirstPrompt(full, Some(apiSizedBounded), 524288) ==
+        ((apiSizedBounded, true)))
+      assert(GoalPhaseNativeProgramRepair.selectFirstPrompt(fail("Whole files were assembled"), Some(bounded), 524288) ==
+        ((bounded, true)))
       assert(GoalPhaseNativeProgramRepair.selectFirstPrompt(full, Some(bounded), 99999) == ((full, false)))
+      assert(GoalPhaseNativeProgramRepair.selectFirstPrompt(full, None, 524288) == ((full, false)))
     }
   }
 

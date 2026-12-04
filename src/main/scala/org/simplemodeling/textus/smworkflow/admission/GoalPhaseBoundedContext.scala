@@ -1,6 +1,6 @@
 /**
  * @since   Dec.  3, 2026
- * @version Dec.  3, 2026
+ * @version Dec.  5, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -53,6 +53,57 @@ private[admission] object GoalPhaseBoundedContext {
           val ranges = found.collect { case Right(range) => range }
           if (ranges.isEmpty) Left("diagnostic-location-unavailable") else Right(ranges)
       }
+    }
+  }
+
+  private val _qualified_finding_reference = "\\b([A-Z][A-Za-z0-9_]*)\\.([a-zA-Z_][A-Za-z0-9_]*)(?:\\b)".r
+
+  /** Resolve references against the candidate's owned files. The finding
+    * remains the authority for the repair, including the original issue ID. */
+  private[admission] def reviewFindingRanges(files: Vector[(String, String)], findings: Vector[String],
+    radius: Int): Option[Vector[Range]] = {
+    def _declared_ranges_(finding: String): Option[Vector[Range]] = {
+      val references = _qualified_finding_reference.findAllMatchIn(finding)
+        .map(m => m.group(1) -> m.group(2)).toVector.distinct
+      val anchors = references.flatMap { (owner, symbol) =>
+        val candidates = files.filter((path, _) => path.split('/').last == owner + ".scala")
+        Option.when(candidates.nonEmpty)((owner, symbol, candidates))
+      }
+      if (anchors.isEmpty) return None
+      anchors.foldLeft(Option(Vector.empty[Range])) { case (prior, (owner, symbol, candidates)) =>
+        val name = java.util.regex.Pattern.quote(symbol)
+        val declaration = ("\\b(?:def|val|var|type|class|object|enum)\\s+" + name + "\\b").r
+        val use = ("\\b" + name + "\\b").r
+        val definitions = candidates.flatMap { (path, source) =>
+          source.split("\\n", -1).toVector.zipWithIndex.collect {
+            case (text, index) if declaration.findFirstIn(text).nonEmpty => path + ":" + (index + 1)
+          }
+        }
+        val tests = files.filter((path, _) => path.startsWith("src/test/") &&
+          Set(owner + "Spec.scala", owner + "Test.scala", owner + "Suite.scala")(path.split('/').last))
+        val related = tests.flatMap { (path, source) =>
+          source.split("\\n", -1).toVector.zipWithIndex.collect {
+            case (text, index) if use.findFirstIn(text).nonEmpty => path + ":" + (index + 1)
+          }
+        }
+        for {
+          existing <- prior
+          _ <- Option.when(candidates.size == 1 && definitions.size == 1)(())
+          resolved <- diagnosticRanges(files, (definitions ++ related).mkString("\n"), radius).toOption
+        } yield existing ++ resolved
+      }
+    }
+    if (findings.isEmpty || findings.exists(f => f == null || f.trim.isEmpty)) None
+    else findings.foldLeft(Option(Vector.empty[Range])) { (prior, finding) =>
+      val located = diagnosticRanges(files, finding, radius) match {
+        case Right(ranges) => Some(ranges)
+        case Left("diagnostic-location-unavailable") => _declared_ranges_(finding)
+        case Left(_) => None
+      }
+      for {
+        previous <- prior
+        ranges <- located
+      } yield (previous ++ ranges).distinct
     }
   }
 
