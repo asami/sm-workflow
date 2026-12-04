@@ -23,7 +23,7 @@ import StandaloneFixNativeRun as N
 
 /** Explicit collection of retained external validation, never a native process receipt.
   * @since   Nov.  1, 2026
-  * @version Nov.  1, 2026
+  * @version Dec.  5, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object StandaloneFixValidationRecovery {
@@ -120,8 +120,8 @@ private[smworkflow] object StandaloneFixValidationRecovery {
     }
   }
 
-  /** JDK parsing disables DTDs and all external resolution before examining test cases. */
-  private def _junit_count(evidence: ObservedEvidence): Option[Long] = scala.util.Try {
+  /** Disable DTDs and all external resolution for retained JUnit evidence. */
+  private[admission] def readJUnit(raw: String): org.w3c.dom.Document = {
     val factory = DocumentBuilderFactory.newInstance()
     factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true)
     factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
@@ -138,7 +138,11 @@ private[smworkflow] object StandaloneFixValidationRecovery {
       override def error(value: org.xml.sax.SAXParseException): Unit = throw value
       override def fatalError(value: org.xml.sax.SAXParseException): Unit = throw value
     })
-    val document = builder.parse(new InputSource(new StringReader(evidence.junitReport)))
+    builder.parse(new InputSource(new StringReader(raw)))
+  }
+
+  private def _junit_count(evidence: ObservedEvidence): Option[Long] = scala.util.Try {
+    val document = readJUnit(evidence.junitReport)
     val root = document.getDocumentElement
     require(Set("testsuite", "testsuites")(root.getTagName), "JUnit requires an actual suite report")
     val nodes = document.getElementsByTagName("testsuite")

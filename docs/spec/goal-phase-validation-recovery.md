@@ -745,3 +745,29 @@ order and issues independent Phase review. The original Plan still lists
 FixCheck, and the review explicitly discloses its deferral. FixCheck has no
 receipt or success result. A stale candidate, a different participant, an
 already issued check or an unreconciled execution stays outside this path.
+
+### Collect a failed fixed Step review TestOnly
+
+A fixed review follow-up records native nonzero TestOnly results even when the
+producer has no verified suite selection for a failed process. A passing result
+still requires the complete exact selected suite proof.
+
+When an earlier version lost that result during admission, the owning Phase
+participant can collect the original terminal log and JUnit report with
+`advanceGoalPhase --sessionId <id> --reviewFollowupFailureResource file:///.../observation.json`.
+The manifest has `target` (the exact target returned by
+`describeGoalPhaseValidationRecovery`), `invocation` (as emitted by the original
+Advance), and `terminalLog` and `junitReport` (each `{ "uri": "...", "sha256": "..." }`).
+Resource access uses the existing file-root boundary. The caller attests that
+these are the original artifacts of that exact intent. The legacy log itself
+does not include a candidate or intent revision. The runtime checks the exact
+current intent, unchanged candidate and registration, owning Session, one
+matched nonzero process termination, and complete failed report for the single
+fixed suite and checkout. It retains names and counts, file digests and
+references, and the caller's association.
+
+The observation is a separate record; the original native check result remains
+missing. The next ordinary Advance uses the preserved successful prefix and
+the observed failure to enter the normal repair policy without executing the
+test again. A stale target, a changed candidate, conflicting or missing evidence
+or a report with extra suites cannot be collected through this operation.

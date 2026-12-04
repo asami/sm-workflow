@@ -59,7 +59,7 @@ import RepositorySyncManagedGitObservation as G
   *  version Oct. 31, 2026
   *  version Oct. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec.  4, 2026
+  * @version Dec.  5, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeWorkContinuation {
@@ -1055,7 +1055,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     } yield result
 
     def advanceC(identity: String, core: ActionCall.Core, releasedReview: Option[String] = None,
-      reissuedReview: Option[String] = None, legacySuite: Option[String] = None):
+      reissuedReview: Option[String] = None, legacySuite: Option[String] = None,
+      reviewFailure: Option[String] = None):
       Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = for {
       retained <- F.retainedSessionC(identity, d, definition, core)
       _ <- WorkflowForceClosure.requireOpenC(retained.current)
@@ -1065,18 +1066,19 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       permitted <- if (retained.current.lifecycle == Lifecycle.Completed) Consequence.success(true)
         else AssignedDevelopmentChatQueue.permitPhaseC(ProviderPhaseDelivery.Storage(d.configuration, d.instances, d.continuations), retained, core)
       result <- if (!permitted || retained.current.lifecycle == Lifecycle.Completed)
-        _advance_dispatch_c(identity, retained, core, releasedReview, reissuedReview, legacySuite, permitted)
+        _advance_dispatch_c(identity, retained, core, releasedReview, reissuedReview, legacySuite, reviewFailure, permitted)
       else ManagedDevelopmentRuntime.useRegisteredWorktreeC(core, d.managedDevelopment,
         retained.started.receipt.payload.value.root, "phase:" + identity) { bound =>
-        _advance_dispatch_c(identity, retained, bound, releasedReview, reissuedReview, legacySuite, permitted)
+        _advance_dispatch_c(identity, retained, bound, releasedReview, reissuedReview, legacySuite, reviewFailure, permitted)
       }(_worktree_invocation_settled)
     } yield result.copy(invocationMetrics = result.invocationMetrics.orElse(Some(Metrics.unknownInvocation(identity, "advance"))))
 
     private def _advance_dispatch_c(identity: String, retained: F.Session, core: ActionCall.Core,
       releasedReview: Option[String], reissuedReview: Option[String], legacySuite: Option[String],
-      permitted: Boolean): Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] =
+      reviewFailure: Option[String], permitted: Boolean): Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] =
       if (!permitted) F.waitC(retained.current, "Assigned development chat waiting",
         "Another admitted request owns the active FIFO place; original Phase, work, history and repair counts are retained")
+      else if (reviewFailure.nonEmpty) _observe_review_followup_failure_c(identity, reviewFailure.get, core)
       else if (legacySuite.nonEmpty) _legacy_review_followup_c(identity, legacySuite.get, core)
       else if (reissuedReview.nonEmpty) _reissue_unknown_review_c(identity, reissuedReview.get, core)
       else releasedReview match {
@@ -1091,6 +1093,23 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           result <- _suspended_review_advance_c(plan, Some(resource), core)
         } yield result
       }
+
+    private def _observe_review_followup_failure_c(identity: String, resource: String, core: ActionCall.Core):
+      Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = for {
+      source <- F.sessionC(identity, d, definition, core)
+      _ <- GoalPhaseParticipantAdmission.admitC(source.participantIdentity, core.executionContext)
+      initial <- _initial_cursor_c(source)
+      located <- _walk_c(source, initial, None, None, None, core, historyonly = true)
+      selected <- _validation_recovery_source_c(source, located)
+      (_, cursor, frontier) = selected
+      _ <- if (cursor.controller.stage == O.Stage.Validation && cursor.from == source.current) Consequence.unit
+        else F.invalid("Retained review TestOnly failure requires its current Step Validation frontier")
+      evidence <- GoalPhaseReviewFollowupFailure.inputForCallC(core, resource)
+      saved <- GoalPhaseNativeValidation.observeReviewFollowupFailureC(source, d, core, cursor.candidate.get,
+        cursor.controller, frontier, cursor.documentpolicy, N.managementPaths(cursor.findings), cursor.dependencyChain, evidence)
+      result <- F.waitC(saved.record, "Review TestOnly failure observed",
+        "The original process result remains unrecorded. Ordinary Advance handles the observed failure without replay.")
+    } yield result
 
     private def _review_followup_input(cursor: Cursor): Option[(S.Request, ContinuationResult[S.Result])] =
       cursor.lastresult.filter { case (work, submitted) =>

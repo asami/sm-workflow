@@ -13,6 +13,10 @@ import GoalPhaseReleaseFocusedTests.Program
 import GoalPhaseNativeValidation as V
 
 /** Bounded follow-up of a completed review that could not reach a verdict. */
+/**
+  * @since   Dec.  5, 2026
+  * @version Dec.  5, 2026
+  */
 private[smworkflow] object GoalPhaseReviewFollowup {
   val instructions = "For an incomplete ReviewStep with an identified missing registered TestOnly suite, return " +
     "decision-needed with reviewFollowup {kind: test-only, suites: [fully qualified suite names]}. " +
@@ -133,7 +137,13 @@ private[smworkflow] object GoalPhaseReviewFollowup {
     payload.qualification.filter(q => applies(q.target)).forall(q => captured(q.target).exists(_.forall { program =>
       payload.receipts.filter(_.identity == check(program).identity).forall { receipt =>
         receipt.processObservation.exists(_.safeProgramIdentity == program.identity) &&
-          receipt.sbt.flatMap(_.selection).exists(_.testClasses == program.classes)
+          receipt.sbt.exists(facts =>
+            facts.kind == WorkflowSbtValidation.Kind.TestOnly && (facts.selection match {
+              case Some(selection) => selection.testClasses == program.classes
+              case None => facts.outcome != WorkflowSbtValidation.Outcome.Succeeded
+            })) ||
+          payload.reviewFollowupFailure.exists(observation =>
+            GoalPhaseReviewFollowupFailure.matches(payload, program, receipt, observation))
       }
     }))
 }

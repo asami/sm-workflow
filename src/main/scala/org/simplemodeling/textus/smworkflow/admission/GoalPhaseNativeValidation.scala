@@ -34,7 +34,7 @@ import GoalPhaseCanonicalCheckConsumption as Q
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
   *  version Nov. 30, 2026
-  * @version Dec.  2, 2026
+  * @version Dec.  5, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeValidation {
@@ -121,20 +121,21 @@ private[smworkflow] object GoalPhaseNativeValidation {
     qualification: Option[GoalPhaseQualification.Selection] = None,
     lintRepairs: Vector[ScalaLintRepair.Attestation] = Vector.empty,
     admissionReuse: Option[AdmissionReuse] = None,
-    fixCheckResumption: Option[FixCheckResumption] = None)
+    fixCheckResumption: Option[FixCheckResumption] = None,
+    reviewFollowupFailure: Option[GoalPhaseReviewFollowupFailure.Observation] = None)
   object Payload {
     given Encoder[Payload] = deriveEncoder[Payload].mapJson(value => value.mapObject(fields =>
       Vector("metadata", "stopped", "admissionFailures", "uncertainties", "newAttempts", "dependencyExecutions", "lintRepairs").foldLeft(fields) { (prior, key) =>
         if (prior(key).exists(_.asArray.exists(_.isEmpty))) prior.remove(key) else prior
       }.filter { case (key, value) => !Set("dependency", "assessment", "dependencySource", "sourceConsumption", "qualification",
-        "admissionReuse", "fixCheckResumption")(key) || !value.isNull }))
+        "admissionReuse", "fixCheckResumption", "reviewFollowupFailure")(key) || !value.isNull }))
     private val _decoder: Decoder[Payload] = deriveDecoder
     given Decoder[Payload] = Decoder.instance { cursor =>
       val normalized = Vector("metadata", "stopped", "admissionFailures", "uncertainties", "newAttempts", "dependencyExecutions", "lintRepairs").foldLeft(cursor.value) { (prior, key) =>
         if (cursor.downField(key).focus.isEmpty) prior.mapObject(_.add(key, Json.arr())) else prior
       }
       _decoder.decodeJson(normalized).flatMap(value => if (!Vector("dependency", "dependencySource", "sourceConsumption", "qualification",
-          "admissionReuse", "fixCheckResumption").exists(name => cursor.downField(name).focus.exists(_.isNull)) &&
+          "admissionReuse", "fixCheckResumption", "reviewFollowupFailure").exists(name => cursor.downField(name).focus.exists(_.isNull)) &&
           value.admissionReuse.forall(proof => cursor.downField("admissionReuse").focus.contains(proof.asJson)) &&
           value.fixCheckResumption.forall(proof => cursor.downField("fixCheckResumption").focus.contains(proof.asJson)) &&
           _valid_payload(value) && validLintRepairs(value)) Right(value)
@@ -169,7 +170,8 @@ private[smworkflow] object GoalPhaseNativeValidation {
   final case class Saved(record: InstanceRecord, payload: Payload,
     reviewQualification: Option[GoalPhaseQualification.RetainedReview] = None)
   private[admission] final case class SetupRequired(saved: Saved, diagnostic: String)
-  private[admission] final case class Attempt(intent: Option[Saved], result: Option[Saved], recovery: Option[Saved] = None)
+  private[admission] final case class Attempt(intent: Option[Saved], result: Option[Saved], recovery: Option[Saved] = None,
+    observation: Option[Saved] = None)
   private[admission] final case class CheckProgress(saved: Saved, nextAttempt: Option[Int])
   private[admission] final case class TerminalFailedAttempt(attempt: Int, intent: Saved, result: Saved, validation: Saved)
   private[admission] final case class OutputLimitedAttempt(attempt: Int, intent: Saved, result: Saved, validation: Saved)
@@ -565,6 +567,14 @@ private[smworkflow] object GoalPhaseNativeValidation {
     dependencyChain: Option[GoalPhaseNativeWorkContinuation.DependencyChain] = None): Consequence[Saved] =
     _store_c(session, d, core, candidate, controller, _ => Consequence.unit, Some(from), documentPolicy, recordingPaths, dependencyChain)
       .flatMap(_.appendRecoveryC(expected, authorization))
+
+  private[admission] def observeReviewFollowupFailureC(session: F.Session, d: F.Declaration, core: ActionCall.Core,
+    candidate: GoalPhaseNativeCandidate.Saved, controller: O.State, from: InstanceRecord,
+    documentPolicy: Option[GoalPhaseDocumentProgress.Policy], recordingPaths: Vector[String],
+    dependencyChain: GoalPhaseNativeWorkContinuation.DependencyChain, evidence: GoalPhaseReviewFollowupFailure.Evidence):
+    Consequence[Saved] =
+    _store_c(session, d, core, candidate, controller, _ => Consequence.unit, Some(from), documentPolicy, recordingPaths,
+      Some(dependencyChain)).flatMap(_.observeReviewFollowupFailureC(evidence))
 
   /** Read-only proof for the original Decision, including every retained prior attempt. */
   private[admission] def terminalFailedAttemptC(session: F.Session, d: F.Declaration, core: ActionCall.Core,
@@ -1598,7 +1608,8 @@ private[smworkflow] object GoalPhaseNativeValidation {
           intent <- loadC(_attempt_key("intent", index, 0))
           result <- loadC(_attempt_key("result", index, 0))
           recovery <- loadC(_attempt_key("recovery", index, 0))
-          _ <- if (intent.isEmpty && result.isEmpty && recovery.isEmpty) Consequence.unit
+          observation <- loadC(_attempt_key("failure-observation", index, 0))
+          _ <- if (intent.isEmpty && result.isEmpty && recovery.isEmpty && observation.isEmpty) Consequence.unit
             else F.invalid("Metadata checks precede their actual retained selection")
         } yield () }
         prepared <- if (discoveryUnavailable(retained.payload)) for {
@@ -1633,7 +1644,8 @@ private[smworkflow] object GoalPhaseNativeValidation {
             intent <- loadC(_attempt_key("intent", index, 0))
             result <- loadC(_attempt_key("result", index, 0))
             recovery <- loadC(_attempt_key("recovery", index, 0))
-            _ <- if (intent.isEmpty && result.isEmpty && recovery.isEmpty) Consequence.unit
+            observation <- loadC(_attempt_key("failure-observation", index, 0))
+            _ <- if (intent.isEmpty && result.isEmpty && recovery.isEmpty && observation.isEmpty) Consequence.unit
               else F.invalid("Retained checks have a future noncontiguous original attempt")
           } yield current
         }
@@ -1646,7 +1658,8 @@ private[smworkflow] object GoalPhaseNativeValidation {
         intent <- loadC(_attempt_key("intent", index, attempt))
         result <- loadC(_attempt_key("result", index, attempt))
         recovery <- loadC(_attempt_key("recovery", index, attempt))
-        pairs = attempts :+ Attempt(intent, result, recovery)
+        observation <- loadC(_attempt_key("failure-observation", index, attempt))
+        pairs = attempts :+ Attempt(intent, result, recovery, observation)
         progress <- reconcileAttemptsC(previous, selection, index, pairs)
         latest <- if (intent.nonEmpty && (result.nonEmpty || recovery.nonEmpty) && progress.nextAttempt.nonEmpty)
           _load_(progress.nextAttempt.get, pairs) else Consequence.success((progress, pairs))
@@ -1664,7 +1677,7 @@ private[smworkflow] object GoalPhaseNativeValidation {
       verified <- _verified_attempts_c(Saved(selectionRecord.getOrElse(frontier), initial), 0, initial)
       (progress, attempts) = verified
       pair <- attempts.lastOption match {
-        case Some(Attempt(Some(intent), Some(result), None)) if progress.nextAttempt.isEmpty && progress.saved == result =>
+        case Some(Attempt(Some(intent), Some(result), None, None)) if progress.nextAttempt.isEmpty && progress.saved == result =>
           Consequence.success((intent, result))
         case _ => F.invalid("known failed validation has no final actual intent/result pair")
       }
@@ -1762,6 +1775,24 @@ private[smworkflow] object GoalPhaseNativeValidation {
       (saved, _, index, ordinal) = unresolved
       payload = saved.payload.copy(newAttempts = saved.payload.newAttempts :+ authorization)
       next <- saveC(_attempt_key("recovery", index, ordinal), saved.record, payload)
+    } yield next
+    def observeReviewFollowupFailureC(evidence: GoalPhaseReviewFollowupFailure.Evidence): Consequence[Saved] = for {
+      actual <- recoveryTargetC
+      unresolved <- _unresolved_c()
+      (saved, intent, index, ordinal) = unresolved
+      check = saved.payload.selected(index)
+      program <- saved.payload.qualification.flatMap(q => GoalPhaseReviewFollowup.captured(q.target))
+        .flatMap(_.find(p => GoalPhaseReviewFollowup.check(p) == check))
+        .filter(_ => !whole && saved == intent && check.dependency.isEmpty && saved.payload.sourceConsumption.isEmpty)
+        .map(Consequence.success).getOrElse(F.invalid("No current unmatched fixed Step review TestOnly intent"))
+      _ <- preconditionsC
+      _ <- GoalPhaseReviewFollowup.beforeCheckC(d, core, saved.payload.qualification, check)
+      observation <- GoalPhaseReviewFollowupFailure.observeC(evidence, actual,
+        core.component.get.core.instanceId.canonicalKey, session.participantIdentity, program, repositoryRoot.toString,
+        "sm-workflow-repository-validation-" + program.ordinal)
+      next <- saveC(_attempt_key("failure-observation", index, ordinal), intent.record,
+        saved.payload.copy(receipts = saved.payload.receipts :+ GoalPhaseReviewFollowupFailure.receipt(observation),
+          reviewFollowupFailure = Some(observation)))
     } yield next
     private def _actual_record_c: Consequence[InstanceRecord] = GoalPhaseNativeValidation._actual_record_c(session, core, frontier)
     private def _latest_c(saved: Saved): Consequence[Unit] = _actual_record_c.flatMap { current =>
@@ -1891,14 +1922,14 @@ private[smworkflow] object GoalPhaseNativeValidation {
     progress <- attempts.zipWithIndex.foldLeft(Consequence.success(CheckProgress(previous, Some(0)))) {
       case (prior, (attempt, ordinal)) => prior.flatMap { current =>
         if (!Option(attempt).exists(value => Option(value.intent).nonEmpty && Option(value.result).nonEmpty &&
-            Option(value.recovery).nonEmpty) || !current.nextAttempt.contains(ordinal))
+            Option(value.recovery).nonEmpty && Option(value.observation).nonEmpty) || !current.nextAttempt.contains(ordinal))
           F.invalid("Retained check attempts follow an unresolved or completed attempt")
         else attempt match {
-          case Attempt(None, None, None) =>
+          case Attempt(None, None, None, None) =>
             if (ordinal == attempts.size - 1) Consequence.success(current)
             else F.invalid("Retained check attempts have a missing pair before a later attempt")
-          case Attempt(None, _, _) => F.invalid("Retained check result or recovery has no matching intent")
-          case Attempt(Some(intent), result, recovery) => for {
+          case Attempt(None, _, _, _) => F.invalid("Retained check result or recovery has no matching intent")
+          case Attempt(Some(intent), result, recovery, observation) => for {
             _ <- if (Option(intent).exists(value => value.payload == current.saved.payload)) Consequence.unit
               else F.invalid("Retained intent changes its actual prior payload")
             _ <- _adjacent_record_c(current.saved.record, intent.record,
@@ -1949,9 +1980,12 @@ private[smworkflow] object GoalPhaseNativeValidation {
                   else Consequence.success(Some(ordinal + 1))
               } yield CheckProgress(saved, next)
             }
-            latest <- recovery match {
-              case None => Consequence.success(observed)
-              case Some(saved) => for {
+            latest <- (recovery, observation) match {
+              case (None, None) => Consequence.success(observed)
+              case (None, Some(saved)) if result.isEmpty =>
+                _reconcile_review_failure_c(intent, saved, index, ordinal).map(value => CheckProgress(value, None))
+              case (_, Some(_)) => F.invalid("Review follow-up failure observation conflicts with the original result or retry")
+              case (Some(saved), None) => for {
                 _ <- if (observed.nextAttempt.isEmpty && observed.saved.payload.receipts.size == index &&
                     (result.isEmpty || observed.saved.payload.uncertainties.lastOption.exists(f =>
                       f.checkIdentity == initial.selected(index).identity && f.attempt == ordinal)) &&
@@ -1972,6 +2006,22 @@ private[smworkflow] object GoalPhaseNativeValidation {
       }
     }
   } yield progress
+
+  private def _reconcile_review_failure_c(intent: Saved, saved: Saved, index: Int, ordinal: Int): Consequence[Saved] =
+    for {
+      observation <- saved.payload.reviewFollowupFailure.map(Consequence.success)
+        .getOrElse(F.invalid("Review follow-up failure observation is absent"))
+      target = observation.input.target
+      _ <- if (_valid_payload(saved.payload) && target.sessionId == intent.record.identity.value &&
+          target.intentRevision == intent.record.revision.value.toString && target.attempt == ordinal &&
+          intent.payload.selected.lift(index).exists(check => check.identity == target.checkIdentity && check.ordinal == target.checkOrdinal) &&
+          intent.payload.reviewFollowupFailure.isEmpty &&
+          saved.payload == intent.payload.copy(receipts = intent.payload.receipts :+ GoalPhaseReviewFollowupFailure.receipt(observation),
+            reviewFollowupFailure = Some(observation))) Consequence.unit
+        else F.invalid("Retained review follow-up failure crosses its exact intent and successful prefix")
+      _ <- _adjacent_record_c(intent.record, saved.record,
+        "ordered-validation:" + _attempt_key("failure-observation", index, ordinal), intent.record.currentProgression)
+    } yield saved
 
   private def _attempt_key(role: String, index: Int, attempt: Int): String =
     "check-" + role + "-" + index + (if (attempt == 0) "" else "-retry-" + attempt)
@@ -2005,7 +2055,9 @@ private[smworkflow] object GoalPhaseNativeValidation {
           entry.currentProgression == saved.record.currentProgression && entry.suspension.isEmpty)) &&
       saved.record.currentProgression.exists(p => p == ProgressionReference("phase.Validation") ||
         p == ProgressionReference("phase.PhaseValidation")) &&
-        (successful(saved.payload.receipts, saved.payload.selected) || _discovery_unavailable(saved.payload)) && {
+        (successful(saved.payload.receipts, saved.payload.selected) || _discovery_unavailable(saved.payload) ||
+          saved.payload.reviewFollowupFailure.exists(o => saved.record.causation.value ==
+            "ordered-validation:" + _attempt_key("failure-observation", saved.payload.receipts.size - 1, o.input.target.attempt))) && {
         val payload = saved.payload
         val index = payload.receipts.size
         val pending = payload.selected.lift(index).map(_.identity)
@@ -2025,7 +2077,7 @@ private[smworkflow] object GoalPhaseNativeValidation {
           val attempt = _prior_attempts(payload, check)
           saved.record.causation.value == "ordered-validation:" + _attempt_key("result", index - 1, attempt)
         }
-        recovered || rejected || returned || stopped || completed
+        recovered || rejected || returned || stopped || completed || payload.reviewFollowupFailure.nonEmpty
       }
 
   // Before the marker, CAR lint still saved a result only after a typed
@@ -2160,7 +2212,8 @@ private[smworkflow] object GoalPhaseNativeValidation {
 
   private def _same_attempt_facts(left: Payload, right: Payload): Boolean =
     left.stopped == right.stopped && left.admissionFailures == right.admissionFailures &&
-      left.uncertainties == right.uncertainties && left.newAttempts == right.newAttempts
+      left.uncertainties == right.uncertainties && left.newAttempts == right.newAttempts &&
+      left.reviewFollowupFailure == right.reviewFollowupFailure
 
   private def _attempt_facts_prefix(prefix: Payload, value: Payload): Boolean =
     value.dependencyExecutions.take(prefix.dependencyExecutions.size) == prefix.dependencyExecutions &&
@@ -2168,7 +2221,8 @@ private[smworkflow] object GoalPhaseNativeValidation {
     value.stopped.take(prefix.stopped.size) == prefix.stopped &&
       value.admissionFailures.take(prefix.admissionFailures.size) == prefix.admissionFailures &&
       value.uncertainties.take(prefix.uncertainties.size) == prefix.uncertainties &&
-      value.newAttempts.take(prefix.newAttempts.size) == prefix.newAttempts
+      value.newAttempts.take(prefix.newAttempts.size) == prefix.newAttempts &&
+    value.reviewFollowupFailure == prefix.reviewFollowupFailure
 
   /** Only an actual typed interrupted prefix can settle without a fresh host process. */
   private def _returned_interruption(payload: Payload): Boolean =
@@ -2382,7 +2436,8 @@ private[smworkflow] object GoalPhaseNativeValidation {
           f.intentRevision.toLongOption.exists(v => v > 0 && v.toString == f.intentRevision) &&
           Vector(f.evidenceIdentity, f.evidenceRevision, f.participant).forall(_text) &&
           _stored_text(f.rationale) && f.rationale.trim.nonEmpty)
-    } && _fix_check_resumption_valid(payload) && _admission_reuse_valid(payload)
+    } && _fix_check_resumption_valid(payload) && _admission_reuse_valid(payload) &&
+      GoalPhaseReviewFollowupFailure.retainedIn(payload)
 
   private def _fix_check_resumption_valid(payload: Payload): Boolean =
     Option(payload.fixCheckResumption).exists(_.forall { fact =>

@@ -16,7 +16,8 @@ import GoalPhaseNativeRun as F
   * The saved complete plan drives progress; the client never dispatches stages.
   * @since   Oct.  6, 2026
   *  version Oct. 29, 2026
-  * @version Nov. 29, 2026
+  *  version Nov. 29, 2026
+  * @version Dec.  5, 2026
   */
 private[smworkflow] object GoalPhaseNativeServiceAssembly {
   def bindC(params: ComponentCreate, d: F.Declaration, plans: F.PlanPort,
@@ -106,11 +107,12 @@ private[smworkflow] object GoalPhaseNativeServiceAssembly {
           releasedReview <- NativeWorkflowOperationInput.optionalTextC(Action.this.request, "releaseUnstartedReview")
           reissuedReview <- NativeWorkflowOperationInput.optionalTextC(Action.this.request, "reissueUnknownReview")
           legacySuite <- NativeWorkflowOperationInput.optionalTextC(Action.this.request, "reviewFollowupSuite")
-          _ <- if (Vector(observation.nonEmpty, releasedReview.nonEmpty, reissuedReview.nonEmpty, legacySuite.nonEmpty).count(identity => identity) <= 1)
+          reviewFailure <- NativeWorkflowOperationInput.optionalTextC(Action.this.request, GoalPhaseReviewFollowupFailure.parameter)
+          _ <- if (Vector(observation, releasedReview, reissuedReview, legacySuite, reviewFailure).count(_.nonEmpty) <= 1)
             Consequence.unit else F.invalid("Select only one review or source-history continuation")
           current = d.copy(sourceHistoryInvocation = Some(invocation), sourceHistoryObservation = observation)
           currentport <- GoalPhaseNativeWorkContinuation.bindC(current, definition, acknowledgement)
-          result <- currentport.advanceC(identity.get, core, releasedReview, reissuedReview, legacySuite)
+          result <- currentport.advanceC(identity.get, core, releasedReview, reissuedReview, legacySuite, reviewFailure)
         } yield NativeWorkflowOperationOutput.response(result)
       }
     }

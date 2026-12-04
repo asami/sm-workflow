@@ -14,11 +14,17 @@ import org.scalatest.wordspec.AnyWordSpec
 import org.simplemodeling.textus.smworkflow.value as V
 import GoalPhaseNativeWork as W
 import GoalPhaseReviewFollowup as R
+import GoalPhaseReviewFollowupFailure.given
 import SplitPhaseExplicitPartitionFixture.take
 
+/**
+  * @since   Dec.  5, 2026
+  * @version Dec.  5, 2026
+  */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
 final class GoalPhaseReviewFollowupSpec extends AnyWordSpec with GivenWhenThen with GoalPhaseValidationRecoveryOperationFixture {
+  private var _fail_followup = false
   private val _suite = classOf[qualificationfixture.QualificationProductSpec].getName
 
   override protected def _prepare_sbt_build_(root: Path, scenario: String): Unit = {
@@ -35,7 +41,13 @@ final class GoalPhaseReviewFollowupSpec extends AnyWordSpec with GivenWhenThen w
   override protected def process_plan(root: Path, scenario: String, goal: ThreeWorkflowRuntimeParameters.Goal): Json = {
     val original = super.process_plan(root, scenario, goal)
     val additional = TypedSbtHostPlanFixture.plan(root, TypedSbtHostPlanFixture.normalExecutable, Vector(3),
-      operation = SbtOperation.TestOnly, testClasses = Vector(_suite))
+      operation = SbtOperation.TestOnly, testClasses = Vector(_suite)).mapObject { plan =>
+      if (!_fail_followup) plan
+      else plan.add("sbtPrograms", Json.fromValues(plan("sbtPrograms").get.asArray.get.map(_.mapObject { program =>
+        program.add("environment", program("environment").get.mapObject(
+          _.add("SM_WORKFLOW_QUALIFICATION_EXPECTED", "intentionally unmet fixture".asJson)))
+      })))
+    }
     def _rows_(plan: Json, key: String): Vector[Json] = plan.hcursor.get[Vector[Json]](key).toOption.get
     val programs = _rows_(original, "sbtPrograms") ++ _rows_(additional, "sbtPrograms")
     val grants = _rows_(original, "grants").map(_.mapObject(fields => fields.add("capabilities",
@@ -160,6 +172,109 @@ final class GoalPhaseReviewFollowupSpec extends AnyWordSpec with GivenWhenThen w
         tested.receipts.last.sbt.flatMap(_.selection).get.testClasses shouldBe Vector(_suite)
         Files.readAllLines(root.resolve("sbt-executions.txt")).size shouldBe 2
       }
+    }
+
+    "retain a naturally failed fixed TestOnly result and issue an ordinary RepairStep" in {
+      val root = freshRecoveryRoot("failed-review-followup")
+      _fail_followup = true
+      try withRecoveryEpisode(root, initialize = true) { episode =>
+        val id = episode.start().sessionId
+        episode.submitImplementation(episode.advance(id)).accepted shouldBe true
+        episode.advance(id).work.map(_.kind) shouldBe Some("ReviewStep")
+        _submit_(episode, id, W.Result("decision-needed", "Need the named test", Vector.empty,
+          reviewFollowup = Some(R.Request("test-only", Some(Vector(_suite))))), "review-awaits-failing-test")
+        val repair = episode.advance(id)
+        withClue(repair.message) { repair.work.map(_.kind) shouldBe Some("RepairStep") }
+        val record = episode.current(id)
+        val selected = record.history.find(_.causation.value.startsWith(R.causePrefix)).get.revision.value.toString
+        val failure = episode.retained(id, selected, "validation").get.payload
+        failure.outcome shouldBe Some("repair-required")
+        failure.receipts.last.exitCode shouldBe Some(1)
+        failure.receipts.last.processObservation.nonEmpty shouldBe true
+        failure.reviewFollowupFailure shouldBe None
+        episode.advance(id).issuedWorkContext shouldBe repair.issuedWorkContext
+        Files.readAllLines(root.resolve("sbt-executions.txt")).size shouldBe 2
+      } finally _fail_followup = false
+    }
+
+    "adopt one caller-observed failure on the existing intent and never re-execute its test" in {
+      val root = freshRecoveryRoot("observe-failed-review-followup")
+      var id = ""
+      _fail_followup = true
+      val log = new java.io.ByteArrayOutputStream()
+      val interrupted: String => org.goldenport.Consequence[Unit] =
+        point => if (point == "goal-check-executed:review-test-only-3")
+          org.goldenport.Consequence.stateConflict("Fixture intercepts the lost result after the actual check")
+        else org.goldenport.Consequence.unit
+      try {
+        withRecoveryEpisode(root, initialize = true, acknowledgement = Some(interrupted)) { episode =>
+          id = episode.start().sessionId
+          episode.submitImplementation(episode.advance(id)).accepted shouldBe true
+          episode.advance(id).work.map(_.kind) shouldBe Some("ReviewStep")
+          _submit_(episode, id, W.Result("decision-needed", "Need the named test", Vector.empty,
+            reviewFollowup = Some(R.Request("test-only", Some(Vector(_suite))))), "review-awaits-observed-test")
+          val previous = System.err
+          val stream = new java.io.PrintStream(log, true, java.nio.charset.StandardCharsets.UTF_8)
+          try {
+            System.setErr(stream)
+            episode.call("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(id)).isSuccess shouldBe false
+          } finally {
+            System.setErr(previous)
+            stream.close()
+          }
+          episode.describe(id).choices shouldBe Vector("AuthorizeNewAttempt", "Defer")
+          Files.readAllLines(root.resolve("sbt-executions.txt")).size shouldBe 2
+        }
+        withRecoveryEpisode(root) { episode =>
+          val terminal = log.toString(java.nio.charset.StandardCharsets.UTF_8)
+          val invocation = terminal.linesIterator.flatMap(line => io.circe.parser.parse(line).toOption)
+            .find(_.hcursor.get[String]("event").contains("goal-source-history-invocation")).get.hcursor
+            .get[GoalPhaseSourceHistoryAutomatic.Invocation]("invocation").toOption.get
+          val report = scala.util.Using.resource(Files.walk(root.resolve("repository/target"))) { files =>
+            val it = files.filter(_.getFileName.toString == s"TEST-${_suite}.xml").iterator()
+            val file = it.next()
+            it.hasNext shouldBe false
+            Files.readString(file)
+          }
+          val source = GoalPhaseReviewFollowupFailure
+          def ref(name: String, content: String): source.Source = {
+            val path = Files.writeString(root.resolve(name), content)
+            val hash = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+              .digest(content.getBytes(java.nio.charset.StandardCharsets.UTF_8)))
+            source.Source(path.toUri.toString, hash)
+          }
+          val target = take(GoalPhaseValidationRecovery.targetC(episode.describe(id).target))
+          val original = episode.retained(id, target.sourceRevision, "check-intent-1").get
+          episode.retained(id, target.sourceRevision, "check-result-1") shouldBe None
+          val input = source.Input(target, invocation, ref("lost-test.stderr", terminal), ref("lost-test.xml", report))
+          def properties(evidence: source.Input): List[Property] = {
+            val path = Files.writeString(root.resolve("failure-observation.json"), evidence.asJson.noSpaces)
+            NativeWorkflowOperationInputFixture.advance(id) :+ Property(source.parameter, path.toUri.toString, None)
+          }
+          val wrongRootReport = report.replace(root.resolve("repository").toString, root.resolve("another-repository").toString)
+          episode.call("advanceGoalPhase", properties(input.copy(junitReport = ref("unrelated.xml", wrongRootReport)))).isSuccess shouldBe false
+          val extraSuite = report.replace("</testsuite>", "<testsuite name=\"example.Extra\"/></testsuite>")
+          episode.call("advanceGoalPhase", properties(input.copy(junitReport = ref("extra-suite.xml", extraSuite)))).isSuccess shouldBe false
+          episode.call("advanceGoalPhase", properties(input.copy(invocation = invocation.copy(identity =
+            "0" * invocation.identity.length)))).isSuccess shouldBe false
+          episode.call("advanceGoalPhase", properties(input.copy(target = target.copy(candidate =
+            target.candidate.copy(tree = "1" * 40))))).isSuccess shouldBe false
+          episode.current(id).revision shouldBe original.record.revision
+          val resolved = episode.invoke[V.GoalPhaseAdvanceResult]("advanceGoalPhase", properties(input))
+          resolved.kind shouldBe "Wait"
+          episode.call("advanceGoalPhase", properties(input)).isSuccess shouldBe false
+          val repair = episode.advance(id)
+          withClue(repair.message) { repair.work.map(_.kind) shouldBe Some("RepairStep") }
+          val observed = episode.retained(id, target.sourceRevision, "check-failure-observation-1").get
+          val completed = episode.retained(id, target.sourceRevision, "validation").get
+          completed.payload.reviewFollowupFailure shouldBe observed.payload.reviewFollowupFailure
+          completed.payload.receipts.take(1) shouldBe original.payload.receipts
+          completed.payload.receipts.last.processObservation shouldBe None
+          episode.retained(id, target.sourceRevision, "check-result-1") shouldBe None
+          episode.advance(id).issuedWorkContext shouldBe repair.issuedWorkContext
+          Files.readAllLines(root.resolve("sbt-executions.txt")).size shouldBe 2
+        }
+      } finally _fail_followup = false
     }
 
     "refuse an unregistered, broad or incompatible program selection" in {
