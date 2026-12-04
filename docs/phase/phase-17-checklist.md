@@ -42,14 +42,14 @@ Unselected obligations remain pending, without blocking the receiving Phase.
   review and required checks. Bind review to the committed candidate; repeat
   the controlled case with a blocking/inconclusive review, an unavailable
   required reviewer and a changed candidate, with no commit or automatic
-  repair in those cases. Qualify three controlled routing cases with the
-  same review contract: (1) an eligible local LLM reviews without cloud
-  dispatch; (2) no eligible local LLM, but a verified complimentary
-  allocation is reserved and settled through the shared ledger; (3) neither
-  route is eligible or available, so leave changes uncommitted, report why,
-  and dispatch no paid API or Codex. Retain the selected route or no-call
-  reason, attributable usage where observed, reviewer independence and the
-  actual commit/no-commit outcome.
+  repair in those cases. Verify the same shared review dispatch and effective
+  route/fallback policy as `sm-goal-phase` for equivalent review work. In
+  controlled cases cover eligible local or complimentary review when enabled,
+  and a successful approved fallback with no complimentary allowance.
+  Neither local inference nor free allowance is required. Also prove that
+  no eligible reviewer under that policy leaves the candidate uncommitted,
+  without downgrading it to direct commit. Retain the actual route or no-call
+  reason, available usage, reviewer independence and commit outcome.
 - [ ] P17-10 (X8, `sm-commit`): Explicitly commit the authorized existing
   diff with no new review or implicit AI dispatch when the message is
   supplied. Exercise required-policy refusal and preserve unrelated

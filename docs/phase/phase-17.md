@@ -67,12 +67,15 @@ standalone commit does not enter RepositorySync.
   candidate still matches the reviewed diff. If the review reports a
   blocker, is inconclusive, or the required reviewer is unavailable, leave
   the changes uncommitted and return the evidence. Do not repair source
-  without separate authorization. Prefer an eligible local LLM, then an
-  eligible route with verified complimentary allowance through the common
-  Textus AI router and reservation/settlement ledger. Both routes must meet
-  the same review coverage, independence and evidence requirements. If
-  neither qualifies or is available, retain the uncommitted diff and report
-  why; no implicit paid API, Codex or direct-commit fallback.
+  without separate authorization. For review, reuse the same shared dispatch,
+  eligibility, model selection, allowance accounting and fallback policy as
+  `sm-goal-phase` for equivalent review work, using the applicable host
+  configuration and authorization. Local inference and complimentary usage
+  are options, not prerequisites; lack of free allowance does not prevent
+  an otherwise eligible configured route from reviewing. Do not add a
+  command-specific paid route or bypass independent review. When the common
+  policy provides no eligible reviewer, return the reason and leave the
+  diff uncommitted; never fall back to direct commit.
 - **`sm-commit` (direct commit):** on explicit selection, commit the authorized existing
   diff locally without a new review. Do not silently substitute this route
   for a failed or unavailable review. Retain required configured checks and
