@@ -317,7 +317,13 @@ executable as the approval prefix. Follow the
 This command transport rule leaves semantic delegation, independent review,
 Start admission and effect permissions with their existing owners.
 
-When configuring a new dedicated host, use the
+Start each Phase with the selected host's existing runtime configuration and
+the standard inherited defaults. The skill never copies another Phase's
+configuration or creates a `.textus/config.json` to prepare a Start or pass
+per-invocation data. Pass the Plan, selection and evidence references through
+the applicable public operation inputs. If a required input has no supported
+public field, report that boundary instead of using a configuration override.
+When the operator independently provisions a host, follow the
 [CNCF assembly label rules](../../docs/spec/native-host-execution.md#runtime-configuration-boundary)
 for its subsystem identity and preserve the Phase number in the Plan.
 
