@@ -70,6 +70,25 @@ old effects, rewriting their outcomes, or using old failed validation to judge
 the current candidate. Verify the handling of genuinely crossed or unresolved
 effects independently. Fresh Phase operation has its own verification evidence.
 
+### Qualification carried forward from Phase 30
+
+The user assigned four unevaluated [Phase 30](phase-30.md) conditions to this
+Phase on 2026-12-04. The independent Phase 30 review `ordered-review:803@804`
+recorded all four as `not-evaluated`. Phase 30 retains that review and its
+passing automated checks. Its formal acceptance and closure are handled in the
+original Phase 30 Session. Phase 25.6 owns the following operational verification.
+
+| Step | Phase 30 condition | Verification |
+| --- | --- | --- |
+| P256-10 | P30-01-AC-01 | Use an ordinary repair from a real case with an initially oversized request. Retain the actual compiler diagnostic, exact candidate and sufficient pinned context. Verify scoped edits apply once and pass the normal checks. Use controlled inputs for stale, ambiguous, unowned and overlapping edit refusals before writes. |
+| P256-11 | P30-03-AC-02 | Exercise initial and follow-up review and repair through the ordinary local and OpenAI routes. Use case-derived inputs and controlled boundary variants to verify final UTF-8 request sizes at 100,000/100,001 and 524,288/524,289 bytes, including multibyte text and stricter caps. Record local priority, token admission and allowance decisions. |
+| P256-12 | P30-03-AC-03 | Use ordinary initially oversized review and repair cases to measure the effect of bounding their context. Record original and scoped eligibility, final bytes, tokens, output bound, elapsed time, retries, known and false findings, and validation outcomes. Retain a usable local result with no cloud dispatch and identify gaps in the comparison. |
+| P256-13 | P30-03-AC-04 | Observe bounded evidence follow-ups for review and repair on the same WorkOrder, candidate and criteria through ordinary local and OpenAI paths. Retain prior context and check unavailable or crossed evidence. Verify the 100,000/100,001-byte local boundary and 300 KiB then 250 KiB OpenAI exchange with controlled inputs. Compare total actual input and output tokens against a comparable up-front request using attributable case evidence. |
+
+Collect live results during ordinary work. Reuse attributable receipts and
+qualify boundary and refusal cases with controlled inputs. Record an observation
+as unavailable when no suitable real case or comparable measurement exists.
+
 ### Follow-up observations
 
 Record subsequent AI processing issues here and add an acceptance item when
