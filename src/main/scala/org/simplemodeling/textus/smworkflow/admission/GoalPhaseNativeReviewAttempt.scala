@@ -4,7 +4,7 @@ import io.circe.{Decoder, Encoder, Json}
 import io.circe.generic.auto.*
 import io.circe.generic.semiauto.{deriveDecoder, deriveEncoder}
 import io.circe.syntax.*
-import org.goldenport.{Consequence, ConsequenceT}
+import org.goldenport.{Conclusion, Consequence, ConsequenceT}
 import org.goldenport.cncf.action.ActionCall
 import org.goldenport.cncf.unitofwork.UnitOfWorkOp
 import org.goldenport.cncf.workflow.*
@@ -25,9 +25,11 @@ private[admission] object GoalPhaseNativeReviewAttempt {
   val resultCause = "ordered-native-review-api:result"
   val followupIntentCause = "ordered-native-review-api:followup-intent:v2"
   val followupResultCause = "ordered-native-review-api:followup-result:v2"
+  private val _reissue_cause = "ordered-native-review-api:reissue-unknown"
 
   private val _result_not_admitted = "typed-result-not-admitted"
   private val _rejection_stage = "review.result.rejection-stage"
+  private val _provider_configuration = "provider-preflight-configuration-error"
   private enum ResultRejection(val wire: String) {
     case PublicResult extends ResultRejection("public-result")
     case TypedConversion extends ResultRejection("typed-conversion")
@@ -39,16 +41,23 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     checksReceipt: String, attempt: String, continuation: String, revision: Long,
     origin: Option[String], profile: Option[GoalPhaseOperatingProfiles.Capture],
     intervening: Option[GoalPhaseNativeReview.InterveningEvidence] = None,
-    followupSlotsVersion: Option[Int] = None) {
+    followupSlotsVersion: Option[Int] = None, dailyOnly: Option[Boolean] = None) {
     def matches(input: S.Request): Boolean =
       input.instanceIdentity == session && input.sourceRevision == (revision - 1).toString &&
         input.kind == kind && input.stepIdentity == step && input.generation == generation &&
         input.selectedPlan.identity == plan.identity && input.selectedPlan.revision == plan.revision &&
         input.selectedPlan.phase == phase && input.selectedPlan.repository == repository &&
         input.candidate.contains(candidate) && input.checksReceipt.contains(checksReceipt)
+
+    def sameReview(other: Binding): Boolean =
+      session == other.session && kind == other.kind && step == other.step && plan == other.plan &&
+        phase == other.phase && repository == other.repository && generation == other.generation &&
+        candidate == other.candidate && checksReceipt == other.checksReceipt && origin == other.origin &&
+        intervening == other.intervening
   }
   object Binding {
-    given Encoder[Binding] = deriveEncoder
+    given Encoder[Binding] = deriveEncoder[Binding].mapJsonObject(fields =>
+      if (fields("dailyOnly").contains(Json.Null)) fields.remove("dailyOnly") else fields)
     given Decoder[Binding] = deriveDecoder
   }
 
@@ -56,6 +65,33 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     def responseIdentity: Option[String] =
       facts.hcursor.get[String]("openai.response_id").toOption.orElse(
         facts.hcursor.downField("providerHttp").get[String]("requestId").toOption)
+  }
+
+  /** A validated Ollama route can complete without a provider response ID.
+    * Its retained active attempt is the producer's execution identity. */
+  private[admission] def reviewExecutor(binding: Binding, receipt: Receipt):
+    Option[(String, String)] = {
+    val facts = receipt.facts.hcursor
+    val active = for {
+      raw <- facts.get[String]("ai.task.route_attempts").toOption if _phase_receipt(binding, receipt)
+      routes <- io.circe.parser.parse(raw).toOption
+      id <- routes.hcursor.get[String]("active_attempt_id").toOption.filter(_identifier)
+      entries <- routes.hcursor.get[Vector[Json]]("attempts").toOption
+      entry <- entries.find(_.hcursor.get[String]("attempt_id").contains(id))
+    } yield (id, entry.hcursor.downField("receipt"))
+    receipt.provider match {
+      case Some("ollama") => active.map { case (id, _) => ("ollama:" + id, "native-ollama-included-review") }
+      case Some("openai") =>
+        val key = "ai.provider.http.request-id"
+        val routeHttp = for {
+          (_, selected) <- active
+          id <- facts.get[String](key).toOption.filter(_.matches("req_[A-Za-z0-9_-]{1,128}"))
+          if selected.get[String](key).contains(id)
+        } yield id
+        receipt.responseIdentity.filter(_.matches("(?:resp_|chatcmpl-|req_)[A-Za-z0-9_-]{1,128}")).orElse(routeHttp)
+          .map(id => ("openai:" + id, "native-openai-included-review"))
+      case _ => None
+    }
   }
 
   final case class CheckEvidenceRequest(candidate: String, continuation: String, criterion: String,
@@ -81,7 +117,66 @@ private[admission] object GoalPhaseNativeReviewAttempt {
   }
   final case class Attempt(binding: Binding, outcome: Option[Outcome])
   final case class Retained(record: InstanceRecord, value: Attempt,
-    followup: Option[RetainedFollowup] = None, grouped: Option[RetainedGrouped] = None)
+    followup: Option[RetainedFollowup] = None, grouped: Option[RetainedGrouped] = None) {
+    def outcomeFollowup(outcome: Outcome): Option[RetainedFollowup] =
+      followup.filter(item => item.value.phase == "result" &&
+        item.value.first.status == "context-request" && item.value.second.contains(outcome))
+  }
+
+  private final case class Reissue(attempt: String, participant: String)
+  private object Reissue {
+    given Encoder[Reissue] = deriveEncoder
+    given Decoder[Reissue] = deriveDecoder
+  }
+  private val _reissue_codec = new WorkflowResultJsonV1.PayloadCodec[Reissue] {
+    val typeIdentity = "GoalPhaseNativeReviewUnknownReissue"
+    def encode(value: Reissue): Json = value.asJson
+    def decode(value: Json): Either[String, Reissue] = value.as[Reissue].left.map(_.message).flatMap { parsed =>
+      Either.cond(encode(parsed) == value && _text(parsed.attempt) && _text(parsed.participant), parsed,
+        "invalid unknown review reissue")
+    }
+  }
+
+  // A returned unknown acknowledges completion of the owning call, not the
+  // outcome of a provider. An intent with no recorded result can still be live.
+  def reissuable(value: Retained): Boolean =
+    value.grouped.isEmpty &&
+      value.value.outcome.exists(o => o.status == "uncertain" && o.reason == "provider-result-unconfirmed") &&
+      (if (value.value.binding.followupSlotsVersion.contains(2))
+        value.followup.exists(round => round.value.phase == "result" &&
+          round.value.first.status == "uncertain" && round.value.second.contains(skippedFollowup(round.value.first)))
+      else value.record.causation.value == resultCause)
+
+  def reissueC(session: F.Session, configuration: Configuration, core: ActionCall.Core, original: Retained):
+    Consequence[InstanceRecord] = for {
+    _ <- if (reissuable(original) && original.record == session.current) Consequence.unit
+      else F.invalid("review reissue requires the current returned UNKNOWN attempt")
+    entry <- _entry_c(original.record, _reissue_cause)
+    adapter <- session.storage.bindMechanicalC(F.advanceOperation, _reissue_codec)
+    binding = original.value.binding
+    value = Reissue(binding.attempt, session.participantIdentity)
+    pure = ConsequenceT.pure[[X] =>> org.goldenport.cncf.Program[UnitOfWorkOp, X], Unit](())
+    saved <- adapter.executeC(WorkflowMechanicalTransition.Intent(configuration,
+      _reference(binding.session, binding.sourceRevision, "reissue-unknown"), original.record, original.record.revision,
+      entry, TypedValue(_reissue_codec.typeIdentity, value)), pure)(using core.executionContext)
+  } yield saved.receipt.next
+
+  def retainedReissueC(session: F.Session, core: ActionCall.Core, original: Retained):
+    Consequence[Option[InstanceRecord]] = for {
+    next <- GoalPhaseNativeHistory.nextC(session.current, original.record)
+    result <- if (!next.exists(_.causation.value == _reissue_cause)) Consequence.success(None)
+      else for {
+        _ <- if (reissuable(original)) Consequence.unit else F.invalid("reissue crosses an ineligible review attempt")
+        adapter <- session.storage.bindMechanicalC(F.advanceOperation, _reissue_codec)
+        binding = original.value.binding
+        saved <- adapter.loadRetainedC(_reference(binding.session, binding.sourceRevision, "reissue-unknown"))(using core.executionContext)
+          .flatMap(_.fold(F.invalid("review reissue receipt is missing"))(Consequence.success))
+        _ <- if (saved.receipt.current == original.record &&
+            saved.receipt.payload.value == Reissue(binding.attempt, session.participantIdentity)) Consequence.unit
+          else F.invalid("review reissue crosses the retained attempt or participant")
+        record <- GoalPhaseSourceHistoryRecovery._adjacent_c(session.current, original.record, saved.receipt.next, _reissue_cause)
+      } yield Some(record)
+  } yield result
 
   /** Versioned representation for the two additional fixed slots. This type
     * does not itself write a checkpoint or authorize a provider call. */
@@ -332,8 +427,8 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       val receipts = for {
         a <- first.receipt.filter(_completed_receipt(value.binding, _, Some(resource)))
         b <- second.receipt.filter(_completed_receipt(secondBinding, _, Some(resource)))
-        x <- a.responseIdentity
-        y <- b.responseIdentity if x != y
+        x <- reviewExecutor(value.binding, a).map(_._1)
+        y <- reviewExecutor(secondBinding, b).map(_._1) if x != y
       } yield ()
       def complete(result: S.Result): Boolean = result.outcome == "accept" && result.findings.isEmpty &&
         result.planRevision.isEmpty && result.dependencyProposal.isEmpty && result.repairFindingSources.isEmpty &&
@@ -368,8 +463,76 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     case Wait, Codex, Native
   }
 
+  def dispatchFailure(conclusion: Conclusion, dailyProperty: Option[String] = None): Outcome =
+    WorkflowAiDispatch.configurationPreflight(conclusion, dailyProperty) match {
+      case Some(preflight) => Outcome("configuration-error", _provider_configuration,
+        Some(Receipt(None, None, preflight.asJson)))
+      case None => Outcome("uncertain", "provider-result-unconfirmed",
+        Some(Receipt(None, None, WorkflowAiDispatch.conclusionEvidence(conclusion))))
+    }
+
+  private def _configuration(outcome: Outcome): Option[WorkflowAiDispatch.ConfigurationPreflight] =
+    if (outcome.status != "configuration-error" || outcome.reason != _provider_configuration) None
+    else for {
+      receipt <- outcome.receipt.filter(r => r.provider.isEmpty && r.model.isEmpty)
+      value <- receipt.facts.as[WorkflowAiDispatch.ConfigurationPreflight].toOption
+      if value.valid && value.asJson == receipt.facts
+    } yield value
+
+  def configurationDiagnostic(binding: Binding, outcome: Option[Outcome]): Option[Conclusion] =
+    outcome.flatMap(_configuration).map { value =>
+      val property = value.property.fold("")(key => s", property=$key")
+      val causes = value.causes.map(c => s"${c.category}/${c.symptom}/${c.code}").mkString(" -> ")
+      val reason = if (value.stage == "daily-provider-preparation")
+        " OpenAI daily allowance is not configured for the current UTC day. The daily route was not sent."
+      else ""
+      value.conclusion(
+        s"GoalPhase review provider configuration error (stage=${value.stage}$property, attempt=${binding.attempt}, " +
+          s"overall dispatch effect=${value.dispatchEffect}): $causes.$reason")
+    }
+
+  def configurationStopC(binding: Binding, outcome: Option[Outcome]): Consequence[Unit] =
+    configurationDiagnostic(binding, outcome).fold(Consequence.unit)(Consequence.Failure(_))
+
+  private val _daily_reservation = "verified-daily-reservation"
+
+  def dailyUncertain(binding: Binding, outcome: Outcome): Boolean =
+    outcome.status == "uncertain" && outcome.reason == "provider-result-unconfirmed" &&
+      (binding.dailyOnly.contains(true) || outcome.receipt.exists { receipt =>
+        val fields = receipt.facts.hcursor
+        val routes = fields.get[String]("ai.task.route_attempts").toOption
+        _generic_receipt(binding, receipt) && (routes match {
+          case None => receipt.provider.contains("openai") &&
+            fields.get[String]("ai.usage.reservation_basis").contains(_daily_reservation)
+          case Some(raw) => io.circe.parser.parse(raw).toOption.exists { json =>
+            val route = json.hcursor
+            route.get[String]("schema_version").contains("textus-ai.route-attempts.v1") &&
+              route.get[String]("request_id").contains(binding.attempt) &&
+              route.get[String]("work_identity").contains(binding.continuation) &&
+              route.get[Vector[Json]]("attempts").toOption.exists { attempts =>
+                val possible = attempts.map(_.hcursor).filter(item => !item.get[String]("disposition").contains("declined") ||
+                  item.downField("receipt").focus.exists(!_.isNull))
+                possible.size == 1 && possible.head.get[String]("route").contains("openai-daily") &&
+                  possible.head.get[String]("disposition").contains("uncertain")
+              }
+          }
+        })
+      })
+
+  def dailyRetryable(retained: Retained): Boolean = {
+    val binding = retained.value.binding
+    val outcome = retained.value.outcome
+    retained.grouped.isEmpty && (retained.followup.isEmpty ||
+      retained.followup.exists(item => item.value.phase == "result" &&
+        item.value.second.contains(skippedFollowup(item.value.first)))) &&
+      outcome.exists(o => dailyUncertain(binding, o) ||
+        (o.status == "not-dispatched" && binding.dailyOnly.contains(true)) ||
+        _configuration(o).exists(value => value.dispatchEffect == "not-dispatched" || value.stage == "daily-provider-preparation"))
+  }
+
   def route(value: Attempt): Route = value.outcome.map(_.status) match {
     case Some("completed") => Route.Native
+    case Some("not-dispatched" | "terminated-failure") if value.binding.dailyOnly.contains(true) => Route.Wait
     case Some("not-dispatched" | "terminated-failure" | "caller-execution") => Route.Codex
     case _ => Route.Wait
   }
@@ -405,6 +568,11 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     val offset = if (followupSlotsVersion.contains(2)) 4L else 2L
     input.sourceRevision.toLongOption.filter(_ > offset).map(_ - offset)
   }
+
+  def retainedVersion(current: InstanceRecord, input: S.Request): Option[Option[Int]] =
+    current.history.find(entry => entry.revision.value.toString == input.sourceRevision &&
+      Set(resultCause, followupResultCause)(entry.causation.value)).map(entry =>
+        Option.when(entry.causation.value == followupResultCause)(2))
 
   def bindingC(original: InstanceRecord, input: S.Request, order: WorkflowContinuation.WorkOrder[S.Request]):
     Consequence[Binding] = for {
@@ -489,6 +657,9 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       Outcome("uncertain", _result_not_admitted, receipt.map(_.copy(
         facts = facts.mapObject(_.add(_rejection_stage, Json.fromString(stage.wire))))))
     value.disposition match {
+      case WorkflowAiDispatch.Disposition.CallerExecution if value.apiDisposition.contains(WorkflowAiDispatch.ApiDisposition.Uncertain) &&
+          dailyUncertain(binding, Outcome("uncertain", "provider-result-unconfirmed", receipt)) =>
+        Outcome("uncertain", "provider-result-unconfirmed", receipt)
       case WorkflowAiDispatch.Disposition.CallerExecution => Outcome("caller-execution", value.reason.map(_.wire).getOrElse("missing reason"), receipt)
       case WorkflowAiDispatch.Disposition.ApiDeclined => Outcome("not-dispatched", "included-allowance-declined", receipt)
       case WorkflowAiDispatch.Disposition.ApiFailed => Outcome("terminated-failure", "provider-terminal-failure", receipt)
@@ -709,12 +880,11 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       .map(Consequence.success).getOrElse(F.invalid("native review has no retained independent disposition"))
     outcome <- retained.value.outcome.filter(_.status == "completed").map(Consequence.success)
       .getOrElse(F.invalid("native review has no completed retained result"))
-    round = retained.followup.filter(item => item.value.phase == "result" &&
-      item.value.first.status == "context-request" && item.value.second.contains(outcome))
+    round = retained.outcomeFollowup(outcome)
     receiptBinding = round.fold(binding)(item => binding.copy(attempt = item.value.requestId))
     receipt <- outcome.receipt.filter(_completed_receipt(receiptBinding, _, Some(resource))).map(Consequence.success)
       .getOrElse(F.invalid("native review has no bound included provider receipt"))
-    response <- receipt.responseIdentity.map(Consequence.success)
+    executor <- reviewExecutor(receiptBinding, receipt).map(Consequence.success)
       .getOrElse(F.invalid("native review has no provider execution identity"))
     result <- outcome.result.map(Consequence.success).getOrElse(F.invalid("native review has no business result"))
     requiredCriteria = input.selectedPlan.effectiveAcceptance.toVector.flatMap(
@@ -739,9 +909,9 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       ContextReference(_group_reference(binding, "result").identity, "1")))
     groupReferences = retained.grouped.toVector.flatMap(_ => Vector("first-result", "result").map(phase =>
       ContextReference(_group_reference(binding, phase).identity, "1")))
-    worker = "openai:" + response
+    (worker, role) = executor
     evidence = ExecutionEvidence((if (retained.grouped.nonEmpty) groupReferences else Vector(firstReference, reference)).distinct, Some(worker), receipt.model, execution = Some(
-      ExecutionObservation(ExecutionPlacement.Delegated, disposition.originContextIdentity, worker, "native-openai-included-review")))
+      ExecutionObservation(ExecutionPlacement.Delegated, disposition.originContextIdentity, worker, role)))
   } yield ContinuationResult(work.handle, request.runId, request.continuationId, request.expectedRevision,
     request.context.snapshot, TypedValue(S.resultCodec.typeIdentity, result), reference, Vector.empty, evidence)
 
@@ -783,7 +953,8 @@ private[admission] object GoalPhaseNativeReviewAttempt {
         record <- GoalPhaseSourceHistoryRecovery._adjacent_c(current, intended, value.receipt.next, resultCause)
       } yield Retained(record, actual)
     }
-    complete <- if (!result.value.binding.followupSlotsVersion.contains(2) || result.value.outcome.isEmpty)
+    complete <- if (!result.value.binding.followupSlotsVersion.contains(2) || result.value.outcome.isEmpty ||
+        result.value.outcome.exists(_.status == "configuration-error"))
       Consequence.success(result)
     else retainedFollowupC(storage, current, result, core).map { followup =>
       followup match {
@@ -881,9 +1052,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
   def publiclyReadableC(storage: WorkflowComponentStorage, current: InstanceRecord,
     work: WorkflowInteraction[S.Request, Nothing], core: ActionCall.Core): Consequence[Unit] = for {
     input <- NativeWorkflowOperationOutput.workInputC(work)
-    version = current.history.find(entry => entry.revision.value.toString == input.sourceRevision &&
-      Set(resultCause, followupResultCause)(entry.causation.value)).map(entry =>
-        Option.when(entry.causation.value == followupResultCause)(2))
+    version = retainedVersion(current, input)
     _ <- if (Set("ReviewStep", "ReviewPhase")(input.kind) && version.nonEmpty) for {
       revision <- sourceRevision(input, version.flatten).map(Consequence.success).getOrElse(F.invalid("native review source is invalid"))
       original <- GoalPhaseNativeHistory.prefixC(current, InstanceRevision(revision))
@@ -922,7 +1091,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     "openai.finish_reason", "ai.usage.allowance_admission", "ai.usage.reservation_basis", "ai.usage.model_group",
     "ai.usage.allocation_provenance", "ai.usage.external_provenance", "ai.usage.external_tokens_bound",
     "ai.usage.pre_dispatch_exhaustions", "ai.task.contract", "ai.task.id", "ai.task.kind", "ai.task.continuation",
-    "ai.task.input-reference", "providerCategory", "providerStatus", "taxonomyCategory", "taxonomySymptom", "causeKind") ++ _usage
+    "ai.task.input-reference", "ai.task.allowance-mode", "providerCategory", "providerStatus", "taxonomyCategory", "taxonomySymptom", "causeKind") ++ _usage
 
   private def _project(value: Json): Json = Json.obj(value.asObject.toVector.flatMap(_.toVector).flatMap {
     case ("conclusionCauses", causes) if causes.asArray.exists(_.forall { item =>
@@ -941,7 +1110,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
 
   private def _valid_binding(binding: Binding): Boolean =
     binding.sourceRevision > 0 && binding.followupSlotsVersion != null &&
-      binding.followupSlotsVersion.forall(_ == 2) &&
+      binding.followupSlotsVersion.forall(_ == 2) && binding.dailyOnly.forall(identity) &&
       binding.sourceRevision <= Long.MaxValue - (if (binding.followupSlotsVersion.contains(2)) 5 else 3) &&
       Set("ReviewStep", "ReviewPhase")(binding.kind) && (binding.kind == "ReviewStep") == binding.step.nonEmpty &&
       binding.generation > 0 && binding.revision == binding.sourceRevision +
@@ -956,7 +1125,8 @@ private[admission] object GoalPhaseNativeReviewAttempt {
 
   private def _valid_outcome(binding: Binding, outcome: Outcome): Boolean = {
     val packagesize = _package_size(outcome).nonEmpty
-    val valid = packagesize || outcome.receipt.forall(value => value.provider.forall(_identifier) && value.model.forall(_identifier) &&
+    val valid = packagesize || _configuration(outcome).nonEmpty ||
+      outcome.receipt.forall(value => value.provider.forall(_identifier) && value.model.forall(_identifier) &&
       (_project(value.facts) == value.facts || _generic_receipt(binding, value)))
     valid && outcome.missingEvidence != null && outcome.missingSource != null &&
       (outcome.status == "context-request" || (outcome.missingEvidence.isEmpty && outcome.missingSource.isEmpty)) && (outcome.status match {
@@ -987,6 +1157,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       case "terminated-failure" => outcome.result.isEmpty && (outcome.reason == "provider-terminal-failure" ||
         (outcome.reason == "review-context-incomplete" && outcome.receipt.exists(_completed_receipt(binding, _, None))))
       case "uncertain" => _unknown(outcome.reason) && outcome.result.isEmpty
+      case "configuration-error" => outcome.result.isEmpty && _configuration(outcome).nonEmpty
       case _ => false
     })
   }
@@ -1013,15 +1184,24 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       cursor.get[String]("ai.task.id").contains(binding.attempt) && observation
   }
 
+  private def _phase_receipt(binding: Binding, receipt: Receipt): Boolean = {
+    val metadata = receipt.facts.asObject.toVector.flatMap(_.toVector).flatMap { case (key, value) =>
+      value.asString.map(key -> _) }.toMap
+    _generic_receipt(binding, receipt) &&
+      WorkflowAiDispatch.phaseReceiptValid(metadata, binding.attempt, binding.continuation, receipt.model) &&
+      receipt.provider == metadata.get("ai.execution.provider")
+  }
+
   private def _completed_receipt(binding: Binding, receipt: Receipt, resource: Option[String]): Boolean = {
     val cursor = receipt.facts.hcursor
     def _fact_(key: String): Option[String] = cursor.get[String](key).toOption
-    val metadata = receipt.facts.asObject.toVector.flatMap(_.toVector).flatMap { case (key, value) => value.asString.map(key -> _) }.toMap
-    val phaseReceipt = _generic_receipt(binding, receipt) &&
-      WorkflowAiDispatch.phaseReceiptValid(metadata, binding.attempt, binding.continuation, receipt.model) &&
-      receipt.provider == metadata.get("ai.execution.provider")
-    binding.origin.nonEmpty && (phaseReceipt || (receipt.provider.contains("openai") && receipt.model.exists(_identifier) &&
-      binding.profile.flatMap(_.dispatchDecision).forall(d => d.transport == "api" && receipt.model.contains(d.model)) &&
+    binding.origin.nonEmpty && (!binding.dailyOnly.contains(true) ||
+      (_fact_("ai.task.allowance-mode").contains("verified-daily") && _fact_("ai.usage.reservation_basis").contains(_daily_reservation))) &&
+      (_phase_receipt(binding, receipt) ||
+      (receipt.provider.contains("openai") && receipt.model.exists(_identifier) &&
+      binding.profile.flatMap(_.dispatchDecision).forall(d => d.transport == "api" &&
+        (if (binding.dailyOnly.contains(true)) WorkflowAiDispatch.phaseRequestedModel(d).forall(receipt.model.contains)
+        else receipt.model.contains(d.model))) &&
       _fact_("ai.execution.provider").contains("openai") && _fact_("ai.execution.model") == receipt.model &&
       _fact_("ai.usage.reservation_basis").exists(Set("verified-daily-reservation", "verified-promotional-credit-reservation")) &&
       (_generic_receipt(binding, receipt) || (_fact_("ai.task.contract").contains("textus-ai.bounded-included-task.v1") &&

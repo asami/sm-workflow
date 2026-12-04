@@ -20,6 +20,101 @@ import GoalPhaseNativeReviewAttempt as A
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
 final class GoalPhaseNativeReviewAttemptSpec extends AnyWordSpec with Matchers with GivenWhenThen {
   "A retained native review attempt" should {
+    "admit the OpenAI HTTP identity only from the exact active included route receipt" in {
+      Given("OpenAI supplied request metadata but no legacy response identifier")
+      val key = "ai.provider.http.request-id"
+      val request = "req_native_review"
+      val execution = Json.obj("ai.execution.provider" -> "openai".asJson,
+        "ai.execution.model" -> "gpt-6-astra".asJson, "ai.usage.reservation_basis" -> "verified-daily-reservation".asJson,
+        key -> request.asJson)
+      val routes = Json.obj("schema_version" -> "textus-ai.route-attempts.v1".asJson,
+        "request_id" -> _binding.attempt.asJson, "work_identity" -> _binding.continuation.asJson,
+        "active_attempt_id" -> "daily-completed".asJson, "attempts" -> Vector(Json.obj(
+          "route" -> "openai-daily".asJson, "attempt_id" -> "daily-completed".asJson,
+          "disposition" -> "completed".asJson, "receipt" -> execution)).asJson)
+      val receipt = A.Receipt(Some("openai"), Some("gpt-6-astra"), execution.mapObject(_.add(
+        "ai.task.contract", "textus-ai.generic-dispatch.v1".asJson).add("ai.task.id", _binding.attempt.asJson)
+        .add("ai.task.route_attempts", routes.noSpaces.asJson)))
+
+      When("admission reuses the returned route receipt")
+      Then("the genuine HTTP identity is used and crossed identities are refused")
+      receipt.responseIdentity shouldBe None
+      A.reviewExecutor(_binding, receipt) shouldBe Some(("openai:" + request, "native-openai-included-review"))
+      A.reviewExecutor(_binding, receipt.copy(facts = receipt.facts.mapObject(_.add(key, "req_foreign".asJson)))) shouldBe None
+      A.reviewExecutor(_binding.copy(attempt = "different-attempt"), receipt) shouldBe None
+      A.reviewExecutor(_binding, receipt.copy(facts = receipt.facts.mapObject(_.remove(key)))) shouldBe None
+    }
+
+    "attribute a completed Ollama result to its retained active route without an HTTP response id" in {
+      Given("the original provider route receipt bound to this exact review")
+      val routeId = "retained-ollama-execution"
+      val execution = Json.obj("ai.execution.provider" -> "ollama".asJson, "ai.execution.model" -> "gpt-oss:20b".asJson)
+      val routes = Json.obj("schema_version" -> "textus-ai.route-attempts.v1".asJson,
+        "request_id" -> _binding.attempt.asJson, "work_identity" -> _binding.continuation.asJson,
+        "active_attempt_id" -> routeId.asJson, "attempts" -> Vector(Json.obj(
+          "route" -> "local-ollama".asJson, "attempt_id" -> routeId.asJson,
+          "disposition" -> "completed".asJson, "receipt" -> execution)).asJson)
+      val receipt = A.Receipt(Some("ollama"), Some("gpt-oss:20b"), execution.mapObject(_.add(
+        "ai.task.contract", "textus-ai.generic-dispatch.v1".asJson).add("ai.task.id", _binding.attempt.asJson)
+        .add("ai.task.route_attempts", routes.noSpaces.asJson)))
+
+      When("the same receipt is read for the original review and for a different WorkOrder")
+      Then("only the exact completed attempt supplies an Ollama execution identity")
+      receipt.responseIdentity shouldBe None
+      A.reviewExecutor(_binding, receipt) shouldBe Some(("ollama:" + routeId, "native-ollama-included-review"))
+      A.reviewExecutor(_binding.copy(continuation = "different-review"), receipt) shouldBe None
+      val wrong = routes.mapObject(_.add("active_attempt_id", "unknown-attempt".asJson))
+      A.reviewExecutor(_binding, receipt.copy(facts = receipt.facts.mapObject(_.add("ai.task.route_attempts",
+        wrong.noSpaces.asJson)))) shouldBe None
+    }
+
+    "retain a preparation configuration failure without exposing provider messages" in {
+      Given("an ordered producer configuration cause with preparation and adapter stages")
+      val property = "textus.ai.bounded-task.openai-daily-local-policy"
+      val secret = "private-sentinel"
+      val failure = Consequence.configurationInvalid(s"Invalid $property: $secret").conclusion ++
+        Consequence.operationIllegal("ai.task.generic.preparation", "preparation detail: " + secret).conclusion ++
+        Consequence.operationIllegal("ai.dispatch.adapter", "generic dispatch failed").conclusion
+
+      When("the result is encoded, decoded and used at the same review frontier")
+      val outcome = A.dispatchFailure(failure)
+      val stored = A.codec.encode(A.Attempt(_binding, Some(outcome)))
+      val retained = A.codec.decode(stored).toOption.get
+      val stopped = A.configurationStopC(_binding, retained.outcome) match {
+        case Consequence.Failure(conclusion) => conclusion
+        case _ => fail("Expected a typed provider configuration stop")
+      }
+
+      Then("the cause order and safe property survive and a genuine unclassified failure stays uncertain")
+      retained.outcome.map(_.status) shouldBe Some("configuration-error")
+      val facts = outcome.receipt.get.facts.hcursor
+      facts.get[String]("property").toOption shouldBe Some(property)
+      facts.get[String]("dispatchEffect").toOption shouldBe Some("unconfirmed")
+      facts.get[Vector[Json]]("causes").toOption.get.flatMap(_.hcursor.get[String]("code").toOption) shouldBe
+        Vector("unclassified", "ai.task.generic.preparation", "ai.dispatch.adapter")
+      stored.noSpaces should not include (secret)
+      stopped.observation.taxonomy.category shouldBe org.goldenport.observation.Taxonomy.Category.Configuration
+      stopped.causes.take(3).map(_.observation.taxonomy) shouldBe failure.causes.map(_.observation.taxonomy)
+      stopped.display should include (property)
+      stopped.display should not include (secret)
+      A.route(retained) shouldBe A.Route.Wait
+      val unconfirmed = A.dispatchFailure(Consequence.configurationInvalid(secret).conclusion ++
+        Consequence.operationIllegal("ai.dispatch.adapter", "generic dispatch failed").conclusion)
+      unconfirmed.status shouldBe "uncertain"
+      A.configurationStopC(_binding, Some(unconfirmed)).isSuccess shouldBe true
+
+      val base = Consequence.configurationInvalid(s"Invalid $property: $secret").conclusion ++
+        Consequence.operationIllegal("ai.task.generic.preparation", "Preparation failed").conclusion
+      val noSend = Consequence.operationIllegal(WorkflowAiDispatch.preparationNoSendCode,
+        "No route dispatched this request").conclusion
+      val adapter = Consequence.operationIllegal("ai.dispatch.adapter", "Generic dispatch failed").conclusion
+      val certified = A.dispatchFailure(base ++ noSend ++ adapter)
+      certified.receipt.get.facts.hcursor.get[String]("dispatchEffect") shouldBe Right("not-dispatched")
+      A.codec.decode(A.codec.encode(A.Attempt(_binding, Some(certified)))).toOption.get.outcome shouldBe Some(certified)
+      A.dispatchFailure(base ++ noSend ++ noSend ++ adapter).status shouldBe "uncertain"
+      A.dispatchFailure(noSend ++ base ++ adapter).status shouldBe "uncertain"
+    }
+
     "retain corrected and recurring findings with the complete immutable candidate delta" in {
       val priorCandidate = GoalPhaseOrderedProgression.Snapshot("a" * 40, "b" * 40)
       val currentCandidate = GoalPhaseOrderedProgression.Snapshot("a" * 40, "c" * 40)

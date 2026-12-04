@@ -1097,20 +1097,21 @@ private[smworkflow] object GoalPhaseApiReview {
     }
   private[admission] def runC(core: ActionCall.Core, input: V.GoalPhaseApiReviewInput, continuation: String,
     packageJson: String, includedOnly: Boolean = false, selectedModel: Option[String] = None,
-    selectedExecutionClass: Option[String] = None): Consequence[V.GoalPhaseApiReviewResult] = {
+    selectedExecutionClass: Option[String] = None, verifiedDaily: Boolean = false): Consequence[V.GoalPhaseApiReviewResult] = {
     val provider = ProviderCall.Core(ProviderRequest("goal-phase-api-review", "review",
       Map("attempt" -> input.attemptIdentity)), core.executionContext, core.component, core.correlationId)
-    ProviderEngine.execute(ReviewCall(provider, input, continuation, packageJson, includedOnly, selectedModel, selectedExecutionClass))
+    ProviderEngine.execute(ReviewCall(provider, input, continuation, packageJson, includedOnly, selectedModel,
+      selectedExecutionClass, verifiedDaily))
   }
 
   /** An exact native work binding and one closed structured-output task. */
   final case class BoundedRecordTask(kind: String, attempt: String, continuation: String,
     inputReference: String, prompt: String, schema: Record, requestedModel: Option[String] = None,
-    includedOnly: Boolean = false, executionClass: Option[String] = None) {
+    includedOnly: Boolean = false, executionClass: Option[String] = None, verifiedDaily: Boolean = false) {
     def binding: Map[String, String] = Map(
       "ai.task.contract" -> (if (includedOnly) _included_bounded_contract else _bounded_contract), "ai.task.id" -> attempt,
       "ai.task.continuation" -> continuation, "ai.task.input-reference" -> inputReference) ++
-      (if (kind == "strategic-design") Map("ai.task.allowance-mode" -> "verified-daily") else Map.empty[String, String])
+      (if (kind == "strategic-design" || verifiedDaily) Map("ai.task.allowance-mode" -> "verified-daily") else Map.empty[String, String])
     def requestBinding: Map[String, String] = binding + ("ai.task.kind" -> kind)
     def responseBinding: Map[String, String] = if (includedOnly) requestBinding else binding
   }
@@ -1297,7 +1298,8 @@ private[smworkflow] object GoalPhaseApiReview {
           response.metadata.get(_reservation_basis_key).exists(_reservation_bases) &&
           response.metadata.get("ai.usage.allowance_admission").forall(_ == "verified-included"))
         if (task.responseBinding.forall { case (key, expected) => response.metadata.get(key).contains(expected) } &&
-            model.nonEmpty && provider.nonEmpty && task.requestedModel.forall(model.contains) && included && (!strategic ||
+            model.nonEmpty && provider.nonEmpty && task.requestedModel.forall(model.contains) && included &&
+            (!task.verifiedDaily || response.metadata.get(_reservation_basis_key).contains("verified-daily-reservation")) && (!strategic ||
               (task.requestedModel.contains("gpt-6-astra") && model == task.requestedModel && provider.contains("openai") &&
                 response.metadata.get("ai.usage.reservation_basis").contains("verified-daily-reservation")))) BoundedRecordResult.Completed(response)
         else BoundedRecordResult.Unbound(model, provider, _provider_metadata(response.metadata, Map.empty, None))
@@ -1357,11 +1359,12 @@ private[smworkflow] object GoalPhaseApiReview {
   private[admission] def reviewWithSocketC(socket: Option[AiRunnerSocketSet], bounded: Boolean,
     input: V.GoalPhaseApiReviewInput, continuation: String, packageJson: String,
     includedOnly: Boolean = false, selectedModel: Option[String] = None,
-    selectedExecutionClass: Option[String] = None)(using ExecutionContext): Consequence[V.GoalPhaseApiReviewResult] = {
+    selectedExecutionClass: Option[String] = None, verifiedDaily: Boolean = false)(using ExecutionContext): Consequence[V.GoalPhaseApiReviewResult] = {
     def _result_(status: String, message: String) = V.GoalPhaseApiReviewResult(status, input.attemptIdentity,
       continuation, None, None, None, None, message, None)
     val (prompt, requireacceptance) = _review_prompt(packageJson, includedOnly)
     val selectedschema = if (includedOnly) includedReviewSchema else if (requireacceptance) acceptanceSchema else schema
+    if (verifiedDaily && !includedOnly) return Consequence.configurationInvalid("Daily review requires an included-only dispatch")
     if (prompt.getBytes(UTF_8).length > maximum)
       return Consequence.success(_result_("BLOCKED", "Serialized review prompt exceeds the 512 KiB hard limit before dispatch"))
     val usebounded = bounded || includedOnly
@@ -1371,7 +1374,7 @@ private[smworkflow] object GoalPhaseApiReview {
         else "AI runner unavailable before execution")
       case Some(value) if usebounded =>
         val task = BoundedRecordTask("independent-review", input.attemptIdentity, continuation, input.workResource, prompt, selectedschema,
-          requestedModel = selectedModel, includedOnly = includedOnly, executionClass = selectedExecutionClass)
+          requestedModel = selectedModel, includedOnly = includedOnly, executionClass = selectedExecutionClass, verifiedDaily = verifiedDaily)
         var declined = Option.empty[Conclusion]
         var blocked = Option.empty[Conclusion]
         boundedRecord(value, task, conclusion => declined = Some(conclusion), conclusion => blocked = Some(conclusion)) match {
@@ -1390,6 +1393,10 @@ private[smworkflow] object GoalPhaseApiReview {
               observed.get("ai.execution.provider").filter(_safe_provider_fact),
               Some(GoalPhaseNativeMetadata.record(classifiedFailureEvidence(conclusion, uncertain = false))),
               "Bounded record producer reported a final failure", None)
+          case BoundedRecordResult.Uncertain(conclusion) if verifiedDaily =>
+            val prepared = WorkflowAiDispatch.dailyBoundedPreparationFailure(conclusion)
+            if (prepared.nonEmpty) return Consequence.Failure(prepared.get)
+            failureResult(input.attemptIdentity, continuation, conclusion)
           case BoundedRecordResult.Uncertain(conclusion) => failureResult(input.attemptIdentity, continuation, conclusion)
           case BoundedRecordResult.Unbound(model, provider, metadata) => V.GoalPhaseApiReviewResult("UNCERTAIN",
             input.attemptIdentity, continuation, None, model, provider, metadata,
@@ -1407,13 +1414,13 @@ private[smworkflow] object GoalPhaseApiReview {
   }
   private final case class ReviewCall(core: ProviderCall.Core, input: V.GoalPhaseApiReviewInput, continuation: String,
     packageJson: String, includedonly: Boolean = false, selectedModel: Option[String] = None,
-    selectedExecutionClass: Option[String] = None)
+    selectedExecutionClass: Option[String] = None, verifiedDaily: Boolean = false)
       extends ProviderCall[V.GoalPhaseApiReviewResult] {
     override def calltreeResultAttributes(result: V.GoalPhaseApiReviewResult): Map[String, String] = Map.empty
     protected def build_Program: ExecUowM[V.GoalPhaseApiReviewResult] = provider_step("goal-phase-api-review", Map.empty) {
       given ExecutionContext = executionContext
       reviewWithSocketC(_socket(core.component), input.boundedTask.getOrElse(false), input, continuation, packageJson,
-        includedonly, selectedModel, selectedExecutionClass)
+        includedonly, selectedModel, selectedExecutionClass, verifiedDaily)
     }
   }
 }

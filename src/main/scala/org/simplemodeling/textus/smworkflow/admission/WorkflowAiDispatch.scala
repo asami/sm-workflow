@@ -10,7 +10,7 @@ import io.circe.syntax.*
 import java.nio.charset.StandardCharsets.UTF_8
 import java.util.function.{Function, Supplier}
 import org.goldenport.{Conclusion, Consequence}
-import org.goldenport.observation.Descriptor
+import org.goldenport.observation.{Descriptor, Taxonomy}
 import org.goldenport.cncf.action.ActionCall
 import org.goldenport.cncf.config.RuntimeConfig
 import org.goldenport.cncf.context.ExecutionContext
@@ -331,18 +331,106 @@ private[smworkflow] object WorkflowAiDispatch {
         continuationExchange = work.continuationExchange))
     else Consequence.operationIllegal("ai.task.invalid", "Invalid workflow AI dispatch request")
 
+  private[admission] val preparationNoSendCode = "ai.task.generic.preparation.no-send"
+  private val _preparation_code = "ai.task.generic.preparation"
+  private val _adapter_code = "ai.dispatch.adapter"
+
   private[admission] val _conclusion_codes = Set("unclassified", "ai.task.invalid", "ai.task.encoder",
     "ai.task.declined", "ai.task.failed", "ai.task.dispatch", "ai.task.generic.encoder",
-    "ai.task.generic.preparation", "ai.output.schema", "ai.input-budget", "ai.cost-budget", "ai.dispatch.adapter")
+    _preparation_code, "ai.output.schema", "ai.input-budget", "ai.cost-budget", _adapter_code, preparationNoSendCode)
+
+  private val _configuration_properties = Set(
+    "textus.ai.bounded-task.openai-daily-local-policy", "textus.ai.bounded-task.openai-groups",
+    "textus.ai.bounded-task.openai-allocation", "textus.ai.bounded-task.openai-daily-evidence-source")
+  private val _daily_policy_key = "textus.ai.bounded-task.openai-daily-local-policy"
+  private val _daily_groups_key = "textus.ai.bounded-task.openai-groups"
+  private val _daily_unconfigured = "OpenAI daily allowance is not configured for the current UTC day"
+
+  def dailyConfigurationProperty(core: ActionCall.Core): Option[String] =
+    core.component.flatMap(_.subsystem).map { subsystem =>
+      if (_declared(subsystem.configuration.configuration.values, _daily_policy_key)) _daily_policy_key else _daily_groups_key
+    }
+
+  private def _daily_preparation_failure(value: Conclusion): Boolean =
+    value.causes.exists(cause => cause.observation.taxonomy.category == Taxonomy.Category.Configuration &&
+      cause.observation.getMessage.contains(_daily_unconfigured))
+
+  /** The included-only single-route protocol returns this exact configuration
+    * cause from group preparation, before creating any candidate or dispatch. */
+  def dailyBoundedPreparationFailure(value: Conclusion): Option[Conclusion] =
+    Option.when(_daily_preparation_failure(value))(
+      value ++ Consequence.operationIllegal(_preparation_code, "Daily group preparation failed").conclusion ++
+        Consequence.operationIllegal(preparationNoSendCode, "The verified daily route was not dispatched").conclusion ++
+        Consequence.operationIllegal(_adapter_code, "Included review dispatch failed").conclusion)
+
+  final case class PreparationCause(category: String, symptom: String, code: String)
+  object PreparationCause {
+    given Codec.AsObject[PreparationCause] = io.circe.generic.semiauto.deriveCodec
+  }
+  final case class ConfigurationPreflight(stage: String, dispatchEffect: String,
+    property: Option[String], causes: Vector[PreparationCause]) {
+    private def _effect_valid: Boolean = {
+      val codes = causes.map(_.code)
+      val attestations = codes.count(_ == preparationNoSendCode)
+      dispatchEffect match {
+        case "not-dispatched" => attestations == 1 &&
+          codes.takeRight(3) == Vector(_preparation_code, preparationNoSendCode, _adapter_code)
+        case "unconfirmed" => attestations == 0 && codes.takeRight(2) == Vector(_preparation_code, _adapter_code)
+        case _ => false
+      }
+    }
+
+    def valid: Boolean =
+      Set("provider-preparation", "daily-provider-preparation")(stage) && _effect_valid && property.forall(_configuration_properties) &&
+        causes.exists(_.category == Taxonomy.Category.Configuration.name) &&
+        causes.forall(cause => Taxonomy.Category.values.exists(_.name == cause.category) &&
+          Taxonomy.Symptom.values.exists(_.name == cause.symptom) && _conclusion_codes(cause.code))
+
+    /** Export the same ordered taxonomy and approved operation codes. The
+      * original provider text and arbitrary descriptor facets stay private. */
+    def conclusion(message: String): Conclusion = {
+      val sanitized = causes.map { cause =>
+        val category = Taxonomy.Category.values.find(_.name == cause.category).get
+        val symptom = Taxonomy.Symptom.values.find(_.name == cause.symptom).get
+        val operation = Descriptor.Facet.Operation(cause.code)
+        org.goldenport.consequence.Failures.fail(Taxonomy(category, symptom), Seq(operation)).conclusion
+      }
+      (sanitized :+ Consequence.configurationInvalid(message).conclusion).reduce(_ ++ _)
+    }
+  }
+  object ConfigurationPreflight {
+    given Codec.AsObject[ConfigurationPreflight] = io.circe.generic.semiauto.deriveCodec
+  }
+
+  /** A route-local preparation failure is insufficient. The producer must
+    * attest that the entire synchronous request ended before any dispatch. */
+  def configurationPreflight(value: Conclusion, dailyProperty: Option[String] = None): Option[ConfigurationPreflight] = {
+    val causes = value.causes.toVector
+    val configurations = causes.filter(_.observation.taxonomy.category == Taxonomy.Category.Configuration)
+    val properties = configurations.flatMap(_.observation.getMessage).flatMap { message =>
+      message.split("[^a-zA-Z0-9_.-]+").filter(_configuration_properties)
+    }.distinct
+    val ordered = causes.map { cause =>
+      val taxonomy = cause.observation.taxonomy
+      PreparationCause(taxonomy.category.name, taxonomy.symptom.name, _cause_code(cause))
+    }
+    val effect = if (ordered.exists(_.code == preparationNoSendCode)) "not-dispatched" else "unconfirmed"
+    val daily = _daily_preparation_failure(value)
+    val projected = ConfigurationPreflight(if (daily) "daily-provider-preparation" else "provider-preparation", effect, properties match {
+      case Vector(single) => Some(single)
+      case _ => dailyProperty.filter(_ => daily).filter(_configuration_properties)
+    }, ordered)
+    Option.when(projected.valid)(projected)
+  }
+
+  private def _cause_code(cause: Conclusion): String =
+    cause.observation.cause.descriptor.facets.collectFirst {
+      case Descriptor.Facet.Operation(name) if _conclusion_codes(name) => name
+    }.getOrElse("unclassified")
 
   /** Preserve ordered causal codes without copying provider messages or prompts. */
   def conclusionEvidence(value: Conclusion): Json = Json.obj("conclusionCauses" -> Json.fromValues(
-    value.causes.map { cause =>
-      val operations = cause.observation.cause.descriptor.facets.collect {
-        case Descriptor.Facet.Operation(name) if _conclusion_codes(name) => name
-      }
-      Json.obj("code" -> Json.fromString(operations.headOption.getOrElse("unclassified")))
-    }))
+    value.causes.map(cause => Json.obj("code" -> Json.fromString(_cause_code(cause))))))
 
   /** Executes an already selected record request without modifying its wire
     * shape or adding selection and admission to legacy compatibility calls. */

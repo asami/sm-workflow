@@ -23,16 +23,15 @@ private[admission] object GoalPhaseRetainedReviewOutcome {
     input <- NativeWorkflowOperationOutput.workInputC(work)
     _ <- if (Set("ReviewStep", "ReviewPhase")(input.kind)) Consequence.unit
       else _invalid("requires an issued ReviewStep or ReviewPhase")
-    body <- if (current.history.exists(entry => entry.causation.value == A.resultCause &&
-        entry.revision.value.toString == input.sourceRevision)) {
-      _retained_c(reference, persistence, storage, current, work, input, core)
-    } else Consequence.success(_unavailable("no-retained-native-review-attempt"))
+    body <- A.retainedVersion(current, input).fold(Consequence.success(_unavailable("no-retained-native-review-attempt"))) {
+      version => _retained_c(reference, persistence, storage, current, work, input, version, core)
+    }
   } yield body
 
   private def _retained_c(reference: WorkflowRetainedWork.Reference, persistence: GoalPhaseRuntimeParameters.Persistence,
     storage: WorkflowComponentStorage, current: InstanceRecord, work: WorkflowInteraction[S.Request, Nothing],
-    input: S.Request, core: ActionCall.Core): Consequence[Record] = for {
-    revision <- A.sourceRevision(input).map(Consequence.success).getOrElse(_invalid("has no valid native attempt source"))
+    input: S.Request, version: Option[Int], core: ActionCall.Core): Consequence[Record] = for {
+    revision <- A.sourceRevision(input, version).map(Consequence.success).getOrElse(_invalid("has no valid native attempt source"))
     original <- GoalPhaseNativeHistory.prefixC(current, InstanceRevision(revision))
     retained <- A.retainedC(storage, current, original, core)
     order <- work.current match {
@@ -52,7 +51,7 @@ private[admission] object GoalPhaseRetainedReviewOutcome {
       _suspended_c(persistence, GoalPhaseSuspendedReviewRoute.Scope(resource, binding.copy(profile = input.operatingProfile)),
         input, outcome, core)
     else if (binding.profile != input.operatingProfile) Consequence.success(_unavailable("native-review-profile-unavailable"))
-    else _observed_c(resource, binding.attempt, outcome)
+    else _observed_c(resource, retained.outcomeFollowup(outcome).fold(binding.attempt)(_.value.requestId), outcome)
   } yield body
 
   private def _suspended_c(persistence: GoalPhaseRuntimeParameters.Persistence, scope: GoalPhaseSuspendedReviewRoute.Scope,
