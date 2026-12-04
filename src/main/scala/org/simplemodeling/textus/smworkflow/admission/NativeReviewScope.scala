@@ -174,6 +174,10 @@ private[smworkflow] object NativeReviewScope {
           (), "Typed repair sources contradict the actual verdict")
       } yield Some(parsed.asJson)
     }
+    followup <- input("reviewFollowup") match {
+      case None => Right(None)
+      case Some(value) => value.as[GoalPhaseReviewFollowup.Request].left.map(_.message).map(result => Some(result.asJson))
+    }
     selected = Json.obj("outcome" -> Json.fromString(outcome), "findings" -> Json.fromValues(findings.map(Json.fromString)), "repairSummary" -> summary)
     quality = acceptance.fold(selected)(value => selected.mapObject(_.add("acceptance", value)))
     reported = issues.fold(quality)(value => quality.mapObject(_.add("issueReport", value)))
@@ -181,7 +185,8 @@ private[smworkflow] object NativeReviewScope {
     proposed = dependency.fold(observed)(value => observed.mapObject(_.add("dependencyProposal", value)))
     revised = revision.fold(proposed)(value => proposed.mapObject(_.add("planRevision", value)))
     completed = conditions.fold(revised)(value => revised.mapObject(_.add("completionConditions", value)))
-  } yield sources.fold(completed)(value => completed.mapObject(_.add("repairFindingSources", value)))
+    sourced = sources.fold(completed)(value => completed.mapObject(_.add("repairFindingSources", value)))
+  } yield followup.fold(sourced)(value => sourced.mapObject(_.add("reviewFollowup", value)))
 
   private def _effective(input: JsonObject): Either[String, Option[Json]] = input("effectiveAcceptance").filterNot(_.isNull) match {
     case None => Right(None)

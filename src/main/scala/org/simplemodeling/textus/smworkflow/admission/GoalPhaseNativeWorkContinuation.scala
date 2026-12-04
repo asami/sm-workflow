@@ -1055,7 +1055,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     } yield result
 
     def advanceC(identity: String, core: ActionCall.Core, releasedReview: Option[String] = None,
-      reissuedReview: Option[String] = None):
+      reissuedReview: Option[String] = None, legacySuite: Option[String] = None):
       Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = for {
       retained <- F.retainedSessionC(identity, d, definition, core)
       _ <- WorkflowForceClosure.requireOpenC(retained.current)
@@ -1065,18 +1065,19 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       permitted <- if (retained.current.lifecycle == Lifecycle.Completed) Consequence.success(true)
         else AssignedDevelopmentChatQueue.permitPhaseC(ProviderPhaseDelivery.Storage(d.configuration, d.instances, d.continuations), retained, core)
       result <- if (!permitted || retained.current.lifecycle == Lifecycle.Completed)
-        _advance_dispatch_c(identity, retained, core, releasedReview, reissuedReview, permitted)
+        _advance_dispatch_c(identity, retained, core, releasedReview, reissuedReview, legacySuite, permitted)
       else ManagedDevelopmentRuntime.useRegisteredWorktreeC(core, d.managedDevelopment,
         retained.started.receipt.payload.value.root, "phase:" + identity) { bound =>
-        _advance_dispatch_c(identity, retained, bound, releasedReview, reissuedReview, permitted)
+        _advance_dispatch_c(identity, retained, bound, releasedReview, reissuedReview, legacySuite, permitted)
       }(_worktree_invocation_settled)
     } yield result.copy(invocationMetrics = result.invocationMetrics.orElse(Some(Metrics.unknownInvocation(identity, "advance"))))
 
     private def _advance_dispatch_c(identity: String, retained: F.Session, core: ActionCall.Core,
-      releasedReview: Option[String], reissuedReview: Option[String],
+      releasedReview: Option[String], reissuedReview: Option[String], legacySuite: Option[String],
       permitted: Boolean): Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] =
       if (!permitted) F.waitC(retained.current, "Assigned development chat waiting",
         "Another admitted request owns the active FIFO place; original Phase, work, history and repair counts are retained")
+      else if (legacySuite.nonEmpty) _legacy_review_followup_c(identity, legacySuite.get, core)
       else if (reissuedReview.nonEmpty) _reissue_unknown_review_c(identity, reissuedReview.get, core)
       else releasedReview match {
         case None => _advance_permitted_c(identity, retained, core)
@@ -1090,6 +1091,44 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           result <- _suspended_review_advance_c(plan, Some(resource), core)
         } yield result
       }
+
+    private def _review_followup_input(cursor: Cursor): Option[(S.Request, ContinuationResult[S.Result])] =
+      cursor.lastresult.filter { case (work, submitted) =>
+        cursor.controller.stage == O.Stage.Review && work.kind == "ReviewStep" &&
+          work.generation < Long.MaxValue && cursor.controller.generation == work.generation + 1 &&
+          work.selectedPlan == cursor.controller.plan && work.candidate == cursor.controller.candidate &&
+          work.checksReceipt == cursor.controller.checksReceipt && submitted.result.value.outcome == "decision-needed"
+      }
+
+    private def _legacy_review_followup(cursor: Cursor, result: S.Result): Boolean =
+      result.reviewFollowup.isEmpty && result.planRevision.isEmpty && result.dependencyProposal.isEmpty &&
+        result.findings.isEmpty && cursor.decisioncontext.exists(direction =>
+          direction.choice == "ResumeAssignedWork" && direction.decisionReference.nonEmpty &&
+            direction.requestingResult == result && cursor.from.causation.value == direction.decisionReference.get.identity)
+
+    private def _review_followup_validation_c(source: F.Session, cursor: Cursor, suites: Vector[String],
+      core: ActionCall.Core, replay: Option[InstanceRecord] = None): Consequence[GoalPhaseNativeValidation.AdmissionResume] = for {
+      original <- cursor.validation.map(Consequence.success).getOrElse(F.invalid("Review follow-up has no passed native validation"))
+      candidate <- cursor.candidate.map(Consequence.success).getOrElse(F.invalid("Review follow-up has no retained candidate"))
+      saved <- GoalPhaseNativeValidation.reviewFollowupC(source, d, core, candidate, cursor.controller, cursor.from,
+        original, suites, replay)
+    } yield saved
+
+    private def _legacy_review_followup_c(identity: String, suite: String, core: ActionCall.Core):
+      Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = for {
+      source <- F.sessionC(identity, d, definition, core)
+      _ <- GoalPhaseParticipantAdmission.admitC(source.participantIdentity, core.executionContext)
+      initial <- _initial_cursor_c(source)
+      located <- _walk_c(source, initial, None, None, None, core)
+      cursor <- located match {
+        case Frontier(value) if value.from == source.current &&
+            _review_followup_input(value).exists(pair => _legacy_review_followup(value, pair._2.result.value)) => Consequence.success(value)
+        case _ => F.invalid("Legacy review qualification requires the exact resumed, unissued Step Review")
+      }
+      saved <- _review_followup_validation_c(source, cursor, Vector(suite), core)
+      result <- F.waitC(saved.validation.record, "Missing review validation selected",
+        "The exact retained candidate and successful checks are preserved. Ordinary Advance runs only the selected TestOnly check, then independent review.")
+    } yield result
 
     private def _reissue_unknown_review_c(identity: String, attempt: String, core: ActionCall.Core):
       Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = for {
@@ -3992,6 +4031,19 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           }
         } yield result
       }
+      case O.Stage.Review if entry.causation.value.startsWith(GoalPhaseReviewFollowup.causePrefix) => for {
+        input <- _review_followup_input(cursor).map(Consequence.success)
+          .getOrElse(F.invalid("Retained review validation has no actual incomplete review"))
+        suites <- input._2.result.value.reviewFollowup match {
+          case Some(request) if request.kind == "test-only" => Consequence.success(request.suites.get)
+          case None if _legacy_review_followup(cursor, input._2.result.value) => Consequence.success(Vector.empty[String])
+          case _ => F.invalid("Retained review validation has no typed request or adopted legacy direction")
+        }
+        record <- GoalPhaseNativeHistory.prefixC(source.current, entry.revision)
+        retained <- _review_followup_validation_c(source, cursor, suites, core, Some(record))
+        next <- _next_cursor_c(cursor.copy(from = record, controller = retained.controller,
+          validation = Some(retained.validation)))
+      } yield next
       case O.Stage.Review if entry.causation.value.startsWith("ordered-review-completion:") => for {
         selected <- _review_completion_source_c(cursor).flatMap(_.map(Consequence.success)
           .getOrElse(F.invalid("retained covered completion has no eligible actual repair and original review")))
@@ -4446,7 +4498,17 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             val prior = cursor.dailyReviewRetry.get.value
             NativeReviewAttempt.configurationStopC(prior.binding, prior.outcome).flatMap(_ =>
               _wait_cursor_c(cursor, NativeReviewAttempt.summary(prior)))
-          case Frontier(cursor) => _frontier_c(source, cursor, core)
+          case Frontier(cursor) =>
+            _review_followup_input(cursor).flatMap(_._2.result.value.reviewFollowup)
+              .flatMap(_.suites) match {
+              case None => _frontier_c(source, cursor, core)
+              case Some(suites) => for {
+                saved <- _review_followup_validation_c(source, cursor, suites, core)
+                result <- F.waitC(saved.validation.record, "Missing review validation selected",
+                  "Ordinary Advance runs the registered missing TestOnly check and then requires independent review of the complete issued scope.")
+                  .flatMap(_after_native_c(source, cursor, _, core))
+              } yield result
+            }
         }
       } yield wire
 
@@ -4847,6 +4909,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         waiting <- F.waitC(saved._1, "Step FixCheck deferred", "The host disabled FixCheck; the remaining selected checks stay required.")
         result <- _after_native_c(source, cursor, waiting, core)
       } yield result
+      case O.Stage.Validation if cursor.from.causation.value.startsWith(GoalPhaseReviewFollowup.causePrefix) =>
+        cursor.candidate.map(candidate => _run_validation_c(source, cursor, core, candidate))
+          .getOrElse(F.invalid("Review follow-up has no retained candidate"))
       case O.Stage.Validation | O.Stage.PhaseValidation =>
         if (GoalPhaseQualification.configured(d, cursor.controller).nonEmpty &&
             !cursor.from.causation.value.startsWith("ordered-qualification-selected:") && cursor.validation.isEmpty)
@@ -7023,7 +7088,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         (if (input.decisionContext.exists(DependencyDevelopmentDelivery.plannedWorktreeApproval(input, _)))
           " This local worktree was selected in the admitted Phase Plan. For managed DelegateTask Start, cite the issued WorkOrder and its admission. Use decisionReference.identity with colons replaced by hyphens for requestIdentity, selectionId and idempotencyKey. Use the consumer Component identity for requesterIdentity and returnDestination. Use the original requestingResult.dependencyProposal.reason as objective, with the approved conditions, in-scope paths, independent review and selected local publication. Start derives authority from the Phase admission."
           else "") +
-        (if (input.kind == "ReviewStep") " Report design or requirement gaps as findings for later repair; ReviewStep never proposes or adopts Plan revisions. Optional completionConditions may appear only on an original repair verdict after every semantic judgment is settled and its only remaining ordered findings are extra terminal LF corrections, exactly one finding per explicit current Step owned path. Use kind terminal-lf with 1..16 distinct relative paths in finding order. Omit this option whenever any semantic question remains; supplying it is never required. Review stays read-only. Runtime must observe the actual repair delta and fresh complete selected Compile and Test receipts before ordinary Closing admission; this original repair report never becomes a new PASS."
+        (if (input.kind == "ReviewStep") " " + GoalPhaseReviewFollowup.instructions + " Report design or requirement gaps as findings for later repair; ReviewStep never proposes or adopts Plan revisions. Optional completionConditions may appear only on an original repair verdict after every semantic judgment is settled and its only remaining ordered findings are extra terminal LF corrections, exactly one finding per explicit current Step owned path. Use kind terminal-lf with 1..16 distinct relative paths in finding order. Omit this option whenever any semantic question remains; supplying it is never required. Review stays read-only. Runtime must observe the actual repair delta and fresh complete selected Compile and Test receipts before ordinary Closing admission; this original repair report never becomes a new PASS."
           else if (input.kind == "ReviewPhase") " An actual integrated blocker may request decision-needed with a genuine nonempty finding and one raw complete planRevision Proposal appending exactly one corrective Step. Preserve every old Step exactly, the Plan identity/Phase/repository/repair limit/Phase checks/review classification and raw/effective acceptance; use a fresh revision, depend on all old Step identities exactly, and keep nonempty owned paths within original owned-path scopes and nonempty checks within the predeclared host policy. The old Plan must have fewer than 64 Steps. Alternatively, a genuine decision-needed review with nonempty findings and an actual unsatisfied or not-evaluated adopted Phase condition may optionally propose a raw complete planRevision with the same Step count whose only business delta is changing those Phase conditions from required true to false. Use a fresh revision and preserve identical Usage, descriptions, every Step, scopes, checks, policies and default selection. Never fabricate satisfaction or verification. Actual independent Human adoption is required, followed by fresh independent Phase review with the original candidate and check receipts. No dependencyProposal may accompany either alternative. Document-backed Phase amendment is unsupported. Review remains read-only: never edit or adopt; actual Human adoption and existing execution, validation, review and closure authority remain required."
           else if (input.kind == "TriageStep") ""
           else " If concrete necessary files are missing from the current Step inventory, return decision-needed with an actual raw complete bounded planRevision Proposal appending only those literal ownedPaths and a causal reason. Preserve every purpose, Usage, acceptance condition, Step identity, dependency, check, operation and policy. Runtime evaluates that exact same-Component inventory automatically under the retained original purpose, without a fresh per-file Human grant. Genuine requirement, acceptance, ownership, operation or lifecycle concerns remain decision-needed for Human direction. Never adopt a Plan yourself; actual file and effect capabilities remain required.") +
@@ -7295,6 +7360,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
 
   private def _completed_state_c(plan: Prepared, submitted: ContinuationResult[S.Result]): Consequence[O.State] = for {
     _ <- _caller_route_binding_c(plan, submitted)
+    _ <- GoalPhaseReviewFollowup.admitC(plan.input.kind, submitted.result.value)
     _ <- GoalPhaseWorkClassification.admitAssessmentC(plan.input, submitted.result.value.contextAssessment)
     _ <- IncrementalSbtDiagnosisRepair.admitC(plan.input, submitted.result.value)
     dependency <- _dependency_admission_c(plan, submitted.result.value, retained = true)

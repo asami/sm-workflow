@@ -192,12 +192,12 @@ private[smworkflow] object GoalPhaseOrderedProgression {
     receipt: String, directive: RepairDirective, comparableFindings: Boolean = true) extends Event
   final case class ReviewAdmitted(key: WorkKey, snapshot: Snapshot, checksReceipt: String,
     evidence: String, outcome: ReviewOutcome, repairDirective: Option[RepairDirective] = None,
-    allowPhaseRepair: Boolean = false) extends Event
+    allowPhaseRepair: Boolean = false, decisionQuestion: Option[String] = None) extends Event
   /** Mechanical admission by the native completion owner; this event grants no effect authority. */
   final case class CoveredReviewCompletionObserved(snapshot: Snapshot, checksReceipt: String,
     originalGeneration: Long, originalCandidate: Snapshot, originalReviewReference: String,
     completionReference: String) extends Event
-  enum ReviewOutcome { case Accept, Repair, Human }
+  enum ReviewOutcome { case Accept, Repair, Human, Followup }
   /** Durable intent must have committed before the native executor runs. */
   final case class ClosureIntentSaved(snapshot: Snapshot, identity: String) extends Event
   final case class ClosureUnknown(identity: String) extends Event
@@ -276,6 +276,12 @@ private[smworkflow] object GoalPhaseOrderedProgression {
           checksReceipt.isEmpty && reviewEvidence.isEmpty && closureIntent.isEmpty && stepAdmission.isEmpty)
         success(stage, newstepreviewrequired = true)
       else invalid("committed work qualification requires the unchecked selected Step Validation frontier")
+    private[admission] def reviewFollowupValidationC(snapshot: Snapshot, original: String): Consequence[State] =
+      if (stage == Stage.Review && !phaseWide && candidate.contains(snapshot) && checksReceipt.contains(original) &&
+          reviewEvidence.isEmpty && closureIntent.isEmpty && pendingRepair.isEmpty && stepAdmission.isEmpty)
+        success(Stage.Validation, newChecks = None, newstepreviewrequired = true)
+      else invalid("Review follow-up crosses its exact checked Step candidate")
+
     def selectedRepairLimit: Int = repairControl.map(_.selectedLimit).getOrElse(plan.repairLimit)
     def effectiveRepairLimit: Int = repairControl.map(_.effectiveLimit).getOrElse(plan.repairLimit)
     private[admission] def reconstructionStoppedRepairReservation: Boolean =
@@ -1034,7 +1040,7 @@ private[smworkflow] object GoalPhaseOrderedProgression {
           originalcandidate.head == snapshot.head && snapshot.head == candidateBase.head &&
           originalcandidate.tree != snapshot.tree && text(originalreview) && text(completion) &&
           closureIntent.isEmpty && !stepReviewRequired => success(Stage.Closing, newReview = Some(originalreview))
-      case ReviewAdmitted(value, snapshot, validation, evidence, outcome, directive, allowphaserepair) if
+      case ReviewAdmitted(value, snapshot, validation, evidence, outcome, directive, allowphaserepair, question) if
           candidate.contains(snapshot) && checksReceipt.contains(validation) && text(evidence) &&
           ((stage == Stage.Review && value == key(WorkKind.ReviewStep)) ||
             (stage == Stage.PhaseReview && value == key(WorkKind.ReviewPhase))) => outcome match {
@@ -1046,7 +1052,11 @@ private[smworkflow] object GoalPhaseOrderedProgression {
         case ReviewOutcome.Repair if (!phaseWide || allowphaserepair) && generation < Long.MaxValue &&
             (effectiveRepairLimit > 0 || repairControl.nonEmpty) && directive.exists(_valid_directive) =>
           _reserve_repair_c(directive.get, evidence, "Independent review exhausted the selected repair window: " + evidence)
-        case _ => success(Stage.Decision, reason = Some("Independent review requires a Human decision: " + evidence))
+        case ReviewOutcome.Followup if stage == Stage.Review && generation < Long.MaxValue =>
+          success(Stage.Review, newGeneration = generation + 1, newstepreviewrequired = true)
+        case ReviewOutcome.Followup => invalid("bounded review follow-up requires a current Step Review")
+        case _ => success(Stage.Decision, reason = Some(question.filter(text).fold(
+          "Independent review requires a Human decision: " + evidence)(_ + " (" + evidence + ")")))
       }
       case ClosureIntentSaved(value, identity) if candidate.contains(value) && text(identity) &&
           closureIntent.isEmpty && (stage == Stage.Closing || stage == Stage.PhaseClosing) =>

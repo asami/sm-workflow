@@ -6,7 +6,7 @@ import io.circe.Json
 import java.time.Instant
 import org.goldenport.Consequence
 import org.goldenport.record.Record
-import org.simplemodeling.textus.smworkflow.admission.{GoalPhaseAcceptanceBoundary, GoalPhaseDependencyScope, GoalPhaseFindingRecording, GoalPhaseFixAssessment, GoalPhaseFixIssues, GoalPhaseNativeMetadata, GoalPhaseNativeReviewCompletion, GoalPhaseNativeWork, GoalPhasePlanRevision, GoalPhasePurposeRepair, GoalPhaseRepairProgress, NativeExternalEvidence, StandaloneFixExecution, StandaloneFixNativeRun,
+import org.simplemodeling.textus.smworkflow.admission.{GoalPhaseAcceptanceBoundary, GoalPhaseDependencyScope, GoalPhaseFindingRecording, GoalPhaseFixAssessment, GoalPhaseFixIssues, GoalPhaseNativeMetadata, GoalPhaseNativeReviewCompletion, GoalPhaseNativeWork, GoalPhasePlanRevision, GoalPhasePurposeRepair, GoalPhaseRepairProgress, GoalPhaseReviewFollowup, NativeExternalEvidence, StandaloneFixExecution, StandaloneFixNativeRun,
   RepositorySyncNativeMergeReview, ThreeWorkflowExternalEvidencePorts, WorkflowSbtValidation}
 import io.circe.syntax.*
 import org.simplemodeling.textus.smworkflow.value as V
@@ -219,7 +219,8 @@ object NativeReviewPreparation {
 
   def goalC(context: V.WorkflowReviewContext, result: V.GoalPhaseWorkResult,
     resultReference: V.WorkflowArtifactReference, executionEvidence: V.WorkflowExecutionEvidence,
-    issuer: String, occurredAt: Instant): Consequence[Prepared] =
+    issuer: String, occurredAt: Instant,
+    followup: Option[GoalPhaseReviewFollowup.Request] = None): Consequence[Prepared] =
     if (result == null || result.outcome == null || result.findings == null ||
         result.findings.exists(_ == null) || (result.outcome == "repair" && result.summary == null))
       Consequence.stateConflict("Goal review preparation has no selected semantic result")
@@ -237,7 +238,7 @@ object NativeReviewPreparation {
         sources <- GoalPhasePurposeRepair.internalSourcesC(result.repairFindingSources)
         prepared <- _prepare_c(context, NativeExternalEvidence.Purpose.GoalReview, GoalPhaseNativeWork.resultCodec.typeIdentity,
           resultReference, executionEvidence, issuer, occurredAt, ThreeWorkflowExternalEvidencePorts.goalReviewVerdict(
-            GoalPhaseNativeWork.Result(result.outcome, result.summary, result.findings, report, assessment, issues, revision, observations, dependency, conditions, sources)))
+            GoalPhaseNativeWork.Result(result.outcome, result.summary, result.findings, report, assessment, issues, revision, observations, dependency, conditions, sources, reviewFollowup = followup)))
       } yield prepared
     }
 

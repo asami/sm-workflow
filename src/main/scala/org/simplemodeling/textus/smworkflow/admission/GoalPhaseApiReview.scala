@@ -30,7 +30,8 @@ import org.simplemodeling.textus.smworkflow.{SmWorkflowComponent, value as V}
   * their existing owners; this operation never retries or completes the work. */
 private[smworkflow] object GoalPhaseApiReview {
   private val maximum = 512 * 1024
-  private[admission] val reviewResultInstructions = "Return GoalPhaseWorkResult JSON with outcome, summary and findings. Write newly authored review summaries, findings and rationales in English. Preserve quoted approvals and log excerpts verbatim in their original language; preserve typed values and evidence references exactly. The outcome must be exactly \"accept\", \"repair\", or \"decision-needed\"; do not use \"accepted\". Use accept only with empty findings and no blocking unresolved issues; repair requires findings; decision-needed identifies unresolved decisions. Apply the issued acceptance and instructions; report each applicable required condition in acceptance. For every relevant REVIEW issue, issueReport.dispositions must contain issueIdentity, disposition and rationale: RESOLVED, RECURRING or NOT_REVIEWED. RECURRING requires a unique 1-based findingOrdinal; other dispositions omit it. Report relevant non-REVIEW issues when needed to resolve them. Do not claim unobserved resolution. An accepting ReviewPhase may carry an original OPEN finding wholly within the actual adopted Phase deferral. Keep its NOT_REVIEWED disposition and unmet observations, and supply issueReport.deferredIssues with {issueIdentity,conditionIdentities} for each entirely covered issue. An uncertain, partial or required-scope finding remains blocking. Only an issued ReviewStep purposeRepair contract permits original-purpose repair findings: repairFindingSources is {sources:[...]} with one 1-based findingOrdinal per finding; required-condition uses conditionIdentity; step-purpose uses stepIdentity, rationale and affectedPaths. Cover every required failure. reviewObservations uses {items:[{identity,category,summary,rationale}]}. Only a ReviewStep repair whose sole remaining findings are terminal-LF corrections may use completionConditions {kind:\"terminal-lf\",paths:[...]}, one owned path per finding. Only ReviewPhase decision-needed with findings may propose planRevision {identity,revision,reason,plan}; a review may instead request dependencyProposal for a decision, never both proposals. Omit inapplicable optional fields instead of null, and identify evidence gaps.\n"
+  private[admission] val reviewResultInstructions = "Return GoalPhaseWorkResult JSON with outcome, summary and findings. Write newly authored review summaries, findings and rationales in English. Preserve quoted approvals and log excerpts verbatim in their original language; preserve typed values and evidence references exactly. The outcome must be exactly \"accept\", \"repair\", or \"decision-needed\"; do not use \"accepted\". Use accept only with empty findings and no blocking unresolved issues; repair requires findings; decision-needed identifies unresolved decisions. Apply the issued acceptance and instructions; report each applicable required condition in acceptance. For every relevant REVIEW issue, issueReport.dispositions must contain issueIdentity, disposition and rationale: RESOLVED, RECURRING or NOT_REVIEWED. RECURRING requires a unique 1-based findingOrdinal; other dispositions omit it. Report relevant non-REVIEW issues when needed to resolve them. Do not claim unobserved resolution. An accepting ReviewPhase may carry an original OPEN finding wholly within the actual adopted Phase deferral. Keep its NOT_REVIEWED disposition and unmet observations, and supply issueReport.deferredIssues with {issueIdentity,conditionIdentities} for each entirely covered issue. An uncertain, partial or required-scope finding remains blocking. Only an issued ReviewStep purposeRepair contract permits original-purpose repair findings: repairFindingSources is {sources:[...]} with one 1-based findingOrdinal per finding; required-condition uses conditionIdentity; step-purpose uses stepIdentity, rationale and affectedPaths. Cover every required failure. reviewObservations uses {items:[{identity,category,summary,rationale}]}. Only a ReviewStep repair whose sole remaining findings are terminal-LF corrections may use completionConditions {kind:\"terminal-lf\",paths:[...]}, one owned path per finding. Only ReviewPhase decision-needed with findings may propose planRevision {identity,revision,reason,plan}; a review may instead request dependencyProposal for a decision, never both proposals. Omit inapplicable optional fields instead of null, and identify evidence gaps.\n" +
+    GoalPhaseReviewFollowup.instructions + "\n"
   val maxBytes: ComponentParameterKey[Int] = ComponentParameterKey.optional(
     "sm-workflow.goal-phase.review-package-max-bytes", ComponentParameterDecoder {
       case ConfigurationValue.NumberValue(n) if n.isWhole && n.isValidInt && n.toInt > 0 && n.toInt <= maximum =>
@@ -115,6 +116,8 @@ private[smworkflow] object GoalPhaseApiReview {
       "findings" -> strings, "acceptance" -> acceptance, "repairFindingSources" -> sourceWrapper,
       "reviewObservations" -> reviewObservations, "issueReport" -> issueReport, "dependencyProposal" -> dependencyProposal,
       "completionConditions" -> completionConditions, "planRevision" -> planRevision, "contextAssessment" -> contextAssessment,
+      "reviewFollowup" -> Record.dataAuto("type" -> "object", "additionalProperties" -> false,
+        "required" -> Vector("kind"), "properties" -> Record.dataAuto("kind" -> string, "suites" -> strings, "question" -> string)),
       "missingEvidence" -> missingEvidenceRequest))
   private[admission] val schema = reviewSchema(requireAcceptance = false)
   private val acceptanceSchema = reviewSchema(requireAcceptance = true)
@@ -1076,16 +1079,20 @@ private[smworkflow] object GoalPhaseApiReview {
       _ <- GoalPhaseWorkClassification.validatePublicAssessmentC(record)
       _ <- IncrementalSbtDiagnosisRepair.validatePublicResultC(record)
       _ <- GoalPhaseDependencyValidation.validatePublicResultC(record)
+      followup <- GoalPhaseReviewFollowup.fromResultC(record)
       value <- summon[ValueReader[V.GoalPhaseWorkResult]].readC(record)
-    } yield value
-    val value = converted.toOption
+      _ <- followup.fold(Consequence.unit)(_ => NativeWorkflowResultInput.goalReviewResultC(value, followup)
+        .flatMap(internal => if (GoalPhaseReviewFollowup.resultValid(internal)) Consequence.unit
+          else Consequence.stateConflict("Invalid typed review follow-up")))
+    } yield (value, followup)
+    val value = converted.toOption.map(_._1)
     val valid = value.exists(v => Set("accept", "repair", "decision-needed")(v.outcome) &&
       (!requireAcceptance || v.acceptance.nonEmpty))
     V.GoalPhaseApiReviewResult(if (valid) "COMPLETED" else "FAILED", attempt, continuation,
       Option.when(valid)(value).flatten, model.filter(_safe_provider_fact), responseMetadata.get("ai.execution.provider").filter(_safe_provider_fact),
       _provider_metadata(responseMetadata, taskBinding, model),
       if (valid) "Submit separately for Admission" else "Provider returned an invalid typed review result or outcome",
-      Option.when(!valid)(record))
+      if (valid) converted.toOption.flatMap(_._2.map(GoalPhaseReviewFollowup.record)) else Some(record))
   }
 
   private def _insufficient_context(record: Record): Boolean =

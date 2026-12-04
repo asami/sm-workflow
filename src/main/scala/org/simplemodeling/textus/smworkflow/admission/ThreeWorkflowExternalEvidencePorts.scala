@@ -424,7 +424,8 @@ private[smworkflow] object ThreeWorkflowExternalEvidencePorts {
         val observations = result.reviewObservations.fold(issues)(value => issues.add("reviewObservations", value.asJson))
         val dependency = result.dependencyProposal.fold(observations)(value => observations.add("dependencyProposal", value.asJson))
         val proposed = result.planRevision.fold(dependency)(value => dependency.add("planRevision", value.asJson))
-        val conditions = result.completionConditions.fold(proposed)(value => proposed.add("completionConditions", value.asJson))
+        val completion = result.completionConditions.fold(proposed)(value => proposed.add("completionConditions", value.asJson))
+        val conditions = result.reviewFollowup.fold(completion)(value => completion.add("reviewFollowup", value.asJson))
         result.repairFindingSources.fold(conditions)(value => conditions.add("repairFindingSources", value.asJson))
       }
   def repositoryReviewBindingC(core: ActionCall.Core, input: RepositorySyncNativeMergeReview.Request,

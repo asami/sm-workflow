@@ -163,11 +163,13 @@ private[smworkflow] object NativeWorkflowResultInput {
     _ <- GoalPhaseWorkClassification.validatePublicAssessmentC(record)
     _ <- IncrementalSbtDiagnosisRepair.validatePublicResultC(record)
     _ <- GoalPhaseDependencyValidation.validatePublicResultC(record)
+    followup <- GoalPhaseReviewFollowup.fromResultC(record)
     value <- NativeWorkflowOperationInput.valueC[V.GoalPhaseWorkResult](request, "result")
-    result <- goalReviewResultC(value)
+    result <- goalReviewResultC(value, followup)
   } yield result.copy(callerRouteObservation = caller)
 
-  private[admission] def goalReviewResultC(value: V.GoalPhaseWorkResult): Consequence[GoalPhaseNativeWork.Result] = for {
+  private[admission] def goalReviewResultC(value: V.GoalPhaseWorkResult,
+    followup: Option[GoalPhaseReviewFollowup.Request]): Consequence[GoalPhaseNativeWork.Result] = for {
     report <- GoalPhaseFixAssessment.internalReportC(value.fixAssessment)
     issues <- GoalPhaseFixIssues.internalReportC(value.issueReport)
     revision <- GoalPhasePlanRevision.fromPublicProposalC(value.planRevision)
@@ -180,7 +182,7 @@ private[smworkflow] object NativeWorkflowResultInput {
     assessment <- GoalPhaseWorkClassification.assessmentFromPublicC(value.contextAssessment)
   } yield GoalPhaseNativeWork.Result(value.outcome, value.summary, value.findings,
     GoalPhaseAcceptanceBoundary.internalReport(value.acceptance), report, issues, revision, observations, dependency, conditions, sources,
-    dependencyValidation = validation, diagnosticRepair = diagnostic, contextAssessment = assessment)
+    dependencyValidation = validation, diagnosticRepair = diagnostic, contextAssessment = assessment, reviewFollowup = followup)
 
   def repository(service: spec.ServiceDefinition, creation: ComponentCreate,
     declaration: RepositorySyncManagedFetch.Declaration, definition: DefinitionBinding): spec.ServiceDefinition =

@@ -689,7 +689,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
         if (public.status == "COMPLETED" && packet.exists(value => GoalPhaseNativeReviewPackage.hasSourceGaps(value) &&
           !retainedSource.exists(GoalPhaseNativeReviewPackage.sourceGapsClosed(value, _))))
           Outcome("terminated-failure", "review-context-incomplete", receipt)
-        else if (public.status == "COMPLETED") public.result.flatMap(_public_result_c(_).toOption) match {
+        else if (public.status == "COMPLETED") _public_result(public) match {
           case Some(result) if _valid_result(result) && expectedCriteria.forall { expected =>
             result.acceptance.exists(report => report.conditions.map(_.identity).toSet == expected.toSet) ||
               (expected.isEmpty && result.acceptance.isEmpty)
@@ -705,20 +705,12 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     }
   }
 
-  private def _public_result_c(value: V.GoalPhaseWorkResult): Consequence[S.Result] = for {
-    report <- GoalPhaseFixAssessment.internalReportC(value.fixAssessment)
-    issues <- GoalPhaseFixIssues.internalReportC(value.issueReport)
-    revision <- GoalPhasePlanRevision.fromPublicProposalC(value.planRevision)
-    observations <- GoalPhaseFindingRecording.internalObservationsC(value.reviewObservations)
-    dependency <- GoalPhaseDependencyScope.fromPublicProposalC(value.dependencyProposal)
-    conditions <- GoalPhaseNativeReviewCompletion.fromPublicConditionsC(value.completionConditions)
-    sources <- GoalPhasePurposeRepair.internalSourcesC(value.repairFindingSources)
-    validation <- GoalPhaseDependencyValidation.fromPublicC(value.dependencyValidation)
-    diagnostic <- IncrementalSbtDiagnosisRepair.fromPublicC(value.diagnosticRepair)
-    assessment <- GoalPhaseWorkClassification.assessmentFromPublicC(value.contextAssessment)
-  } yield S.Result(value.outcome, value.summary, value.findings,
-    GoalPhaseAcceptanceBoundary.internalReport(value.acceptance), report, issues, revision, observations, dependency, conditions, sources,
-    dependencyValidation = validation, diagnosticRepair = diagnostic, contextAssessment = assessment)
+  private def _public_result(value: V.GoalPhaseApiReviewResult): Option[S.Result] =
+    value.result.flatMap { result =>
+      value.providerRecord.fold(Consequence.success(Option.empty[GoalPhaseReviewFollowup.Request]))(
+        GoalPhaseReviewFollowup.fromResultC).flatMap(followup =>
+          NativeWorkflowResultInput.goalReviewResultC(result, followup)).toOption
+    }
 
   private[admission] def checkCaptureSlice(capture: org.goldenport.cncf.processexecution.ProcessExecutionCapture,
     first: Int, last: Int): Option[String] = {
@@ -848,7 +840,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
         Receipt(value.provider.filter(_identifier), value.model.filter(_identifier), projected))
       value.status match {
         case "COMPLETED" if receipt.exists(_completed_receipt(binding, _, Some(resource))) =>
-          value.result.flatMap(_public_result_c(_).toOption) match {
+          _public_result(value) match {
             case Some(result) if _valid_result(result) => Outcome("completed", "included-provider-result", receipt, Some(result))
             case _ => Outcome("uncertain", _result_not_admitted, receipt)
           }

@@ -390,8 +390,9 @@ private[smworkflow] object NativeExternalEvidenceInput {
     val participant = options.getOrElse("participant", "")
     def goalReview(context: V.WorkflowReviewContext): Consequence[(String, Record)] = for {
       _ <- org.simplemodeling.textus.smworkflow.admission.GoalPhasePurposeRepair.validatePublicResultC(result)
+      followup <- org.simplemodeling.textus.smworkflow.admission.GoalPhaseReviewFollowup.fromResultC(result)
       answer <- summon[ValueReader[V.GoalPhaseWorkResult]].readC(result)
-      prepared <- NativeReviewPreparation.goalC(context, answer, reference, execution, issuer, occurred)
+      prepared <- NativeReviewPreparation.goalC(context, answer, reference, execution, issuer, occurred, followup)
     } yield (prepared.recordIdentity, prepared.record)
     def repositoryReview(context: V.WorkflowReviewContext): Consequence[(String, Record)] = for {
       answer <- summon[ValueReader[V.RepositorySyncNativeMergeReviewResult]].readC(result)

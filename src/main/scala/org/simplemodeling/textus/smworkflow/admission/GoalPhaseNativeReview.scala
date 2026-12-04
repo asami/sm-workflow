@@ -182,6 +182,7 @@ private[smworkflow] object GoalPhaseNativeReview {
     values.forall(_prior_valid) && values.count(_.kind == "ReviewStep") <= 64 &&
     values.map(value => value.kind -> value.step).distinct.size == values.size
   private def _review_result_valid(kind: String, value: S.Result): Boolean = value != null &&
+    GoalPhaseReviewFollowup.admitC(kind, value).isSuccess &&
     admitPlanRevisionC(kind, value).isSuccess && value.acceptance != null &&
     value.acceptance.forall(report => GoalPhaseAcceptanceBoundary.validateReportC(report).isSuccess) &&
     _bounded(value.summary) && value.summary.trim.nonEmpty && value.findings != null &&
@@ -248,6 +249,8 @@ private[smworkflow] object GoalPhaseNativeReview {
           value.key.kind == O.WorkKind.ReviewPhase => Consequence.success(value)
       case _ => F.invalid("review result has no assigned semantic frontier")
     }
+    _ <- GoalPhaseReviewFollowup.admitC(work.key.kind.toString, result)
+    _ <- GoalPhaseReviewFollowup.firstRequestC(request, result)
     _ <- admitPlanRevisionC(work.key.kind.toString, result)
     _ <- GoalPhaseNativeReviewCompletion.admitResultC(work.key.kind.toString, result,
       work.key.step.flatMap(identity => controller.plan.steps.find(_.identity == identity)).map(_.ownedPaths))
@@ -270,11 +273,13 @@ private[smworkflow] object GoalPhaseNativeReview {
     outcome = result.outcome match {
       case "accept" => O.ReviewOutcome.Accept
       case "repair" => O.ReviewOutcome.Repair
+      case _ if result.reviewFollowup.exists(_.actionable) => O.ReviewOutcome.Followup
       case _ => O.ReviewOutcome.Human
     }
     directive = if (result.outcome == "repair") Some(O.RepairDirective(result.summary, result.findings)) else None
     next <- controller.acceptC(O.ReviewAdmitted(work.key, work.candidate.get, work.checksReceipt.get,
-      evidence, outcome, directive, allowPhaseRepair = request.exists(_.releaseRepairContract.contains(S.RELEASE_REPAIR_CONTRACT))))
+      evidence, outcome, directive, allowPhaseRepair = request.exists(_.releaseRepairContract.contains(S.RELEASE_REPAIR_CONTRACT)),
+      decisionQuestion = result.reviewFollowup.flatMap(_.question)))
   } yield next
   private def _bounded(value: String) = value != null && !value.contains('\u0000')
 }

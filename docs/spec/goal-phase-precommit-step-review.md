@@ -108,3 +108,34 @@ policy, refund counters or create new effect authority.
 
 These are executable coverage declarations. Their presence does not claim a
 successful generation, compilation, test run or installation qualification.
+
+## Incomplete independent review
+
+An independent Step review can return `decision-needed` with one typed
+`reviewFollowup`. Use `{"kind":"test-only","suites":["fully.qualified.Suite"]}`
+for missing execution, `{"kind":"review-scope"}` for independent review of the
+remaining issued scope, or `{"kind":"human-decision","question":"..."}` for
+an actual question. Existing typed Plan and dependency decisions keep their
+own routes. The first two variants cannot report acceptance or authorize a
+repair, invent a program or change the Plan. Only one bounded follow-up is
+allowed for the same reviewed candidate. The next review receives the complete
+issued diff and outstanding issue context, even if only a test was missing.
+
+TestOnly selection uses the host's CNCF grants, managed workspace at the exact
+repository root, the `sm-workflow-repository-validation-N` workspace convention,
+and fixed suite classes. Use an unoccupied ordinal and declare the exact suite
+set. The ordinary current candidate and check selection must still match.
+The native validation owner appends its separate selection, preserves the
+authoritative successful prefix, and executes only the supplemental check(s).
+Missing registration is a setup error. A missing native response remains
+unknown. Failed supplemental validation uses the ordinary check/repair rules.
+This continuation accepts an ordinary complete Step validation prefix and
+does not broaden dependency, metadata-discovery or existing qualification scope.
+
+Old generic `decision-needed` remains readable. After its actual
+`ResumeAssignedWork` answer is accepted, the authenticated participant may
+select one exact registered suite with `advanceGoalPhase --sessionId ID
+--reviewFollowupSuite fully.qualified.Suite`, before any fresh reviewer is
+issued. Then use ordinary `advanceGoalPhase --sessionId ID` with no special
+argument. The existing answer and candidate/check references are verified.
+The old rationale is not parsed as a test request or evidence of success.

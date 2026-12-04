@@ -105,11 +105,12 @@ private[smworkflow] object GoalPhaseNativeServiceAssembly {
           observation <- GoalPhaseSourceHistoryAutomatic.inputForCallC(Action.this.request, core)
           releasedReview <- NativeWorkflowOperationInput.optionalTextC(Action.this.request, "releaseUnstartedReview")
           reissuedReview <- NativeWorkflowOperationInput.optionalTextC(Action.this.request, "reissueUnknownReview")
-          _ <- if (Vector(observation.nonEmpty, releasedReview.nonEmpty, reissuedReview.nonEmpty).count(identity => identity) <= 1)
+          legacySuite <- NativeWorkflowOperationInput.optionalTextC(Action.this.request, "reviewFollowupSuite")
+          _ <- if (Vector(observation.nonEmpty, releasedReview.nonEmpty, reissuedReview.nonEmpty, legacySuite.nonEmpty).count(identity => identity) <= 1)
             Consequence.unit else F.invalid("Select only one review or source-history continuation")
           current = d.copy(sourceHistoryInvocation = Some(invocation), sourceHistoryObservation = observation)
           currentport <- GoalPhaseNativeWorkContinuation.bindC(current, definition, acknowledgement)
-          result <- currentport.advanceC(identity.get, core, releasedReview, reissuedReview)
+          result <- currentport.advanceC(identity.get, core, releasedReview, reissuedReview, legacySuite)
         } yield NativeWorkflowOperationOutput.response(result)
       }
     }

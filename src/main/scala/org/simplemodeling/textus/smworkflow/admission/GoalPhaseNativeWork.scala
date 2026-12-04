@@ -77,18 +77,20 @@ private[smworkflow] object GoalPhaseNativeWork {
     dependencyAdmission: Option[GoalPhaseDependencyValidation.Admission] = None,
     diagnosticRepair: Option[IncrementalSbtDiagnosisRepair.Manifest] = None,
     callerRouteObservation: Option[GoalPhasePhaseMetrics.RouteFact] = None,
-    contextAssessment: Option[GoalPhaseWorkClassification.ContextAssessment] = None)
+    contextAssessment: Option[GoalPhaseWorkClassification.ContextAssessment] = None,
+    reviewFollowup: Option[GoalPhaseReviewFollowup.Request] = None)
   object Result {
     given Encoder[Result] = deriveEncoder[Result].mapJson(_.mapObject(_.filter {
-      case ("acceptance" | "fixAssessment" | "issueReport" | "planRevision" | "reviewObservations" | "dependencyProposal" | "completionConditions" | "repairFindingSources" | "dependencyValidation" | "dependencyAdmission" | "diagnosticRepair" | "callerRouteObservation" | "contextAssessment", value) => !value.isNull
+      case ("acceptance" | "fixAssessment" | "issueReport" | "planRevision" | "reviewObservations" | "dependencyProposal" | "completionConditions" | "repairFindingSources" | "dependencyValidation" | "dependencyAdmission" | "diagnosticRepair" | "callerRouteObservation" | "contextAssessment" | "reviewFollowup", value) => !value.isNull
       case _ => true
     }))
     private val _decoder: Decoder[Result] = deriveDecoder
     given Decoder[Result] = Decoder.instance { cursor =>
-      if (Vector("fixAssessment", "issueReport", "planRevision", "reviewObservations", "dependencyProposal", "completionConditions", "repairFindingSources", "dependencyValidation", "dependencyAdmission", "diagnosticRepair", "callerRouteObservation", "contextAssessment").exists(key => cursor.downField(key).focus.exists(_.isNull)))
+      if (Vector("fixAssessment", "issueReport", "planRevision", "reviewObservations", "dependencyProposal", "completionConditions", "repairFindingSources", "dependencyValidation", "dependencyAdmission", "diagnosticRepair", "callerRouteObservation", "contextAssessment", "reviewFollowup").exists(key => cursor.downField(key).focus.exists(_.isNull)))
         Left(DecodingFailure("Fix reports must be absent or valid objects", cursor.history))
       else _decoder.tryDecode(cursor).flatMap { result =>
-        if (GoalPhaseWorkClassification.validateAssessmentC(result.contextAssessment).isSuccess &&
+        if (GoalPhaseReviewFollowup.resultValid(result) &&
+            GoalPhaseWorkClassification.validateAssessmentC(result.contextAssessment).isSuccess &&
             IncrementalSbtDiagnosisRepair.validateOptionC(result.diagnosticRepair).isSuccess &&
             GoalPhaseFixAssessment.validateOptionC(result.fixAssessment).isSuccess &&
             GoalPhaseFixIssues.validateReportOptionC(result.issueReport).isSuccess &&

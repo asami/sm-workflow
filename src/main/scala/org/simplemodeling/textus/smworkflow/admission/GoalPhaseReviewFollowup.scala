@@ -1,0 +1,139 @@
+package org.simplemodeling.textus.smworkflow.admission
+
+import io.circe.{Decoder, Encoder, Json}
+import io.circe.generic.semiauto.{deriveDecoder, deriveEncoder}
+import io.circe.syntax.*
+import org.goldenport.Consequence
+import org.goldenport.cncf.action.ActionCall
+import org.goldenport.record.Record
+import GoalPhaseNativeRun as F
+import GoalPhaseNativeWork as W
+import GoalPhaseOrderedProgression as O
+import GoalPhaseReleaseFocusedTests.Program
+import GoalPhaseNativeValidation as V
+
+/** Bounded follow-up of a completed review that could not reach a verdict. */
+private[smworkflow] object GoalPhaseReviewFollowup {
+  val instructions = "For an incomplete ReviewStep with an identified missing registered TestOnly suite, return " +
+    "decision-needed with reviewFollowup {kind: test-only, suites: [fully qualified suite names]}. " +
+    "If the remaining action is independent review of the complete issued scope, return reviewFollowup {kind: review-scope}. " +
+    "Only ask for Human direction when an actual choice remains, using reviewFollowup {kind: human-decision, question: explicit question} " +
+    "or the existing typed decision proposal. Do not claim acceptance or invent a suite, authority or executed evidence."
+  val causePrefix = "ordered-review-followup-validation:"
+  val seedKey = "review-followup-prefix"
+  private val _policy = "review-followup-test-only"
+  private val _schema = "sm-workflow.review-followup-programs.v1"
+  private val _suite_name = "[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+".r
+
+  final case class Request(kind: String, suites: Option[Vector[String]] = None, question: Option[String] = None) {
+    def actionable: Boolean = kind == "test-only" || kind == "review-scope"
+  }
+  object Request {
+    given Encoder[Request] = deriveEncoder[Request].mapJson(_.mapObject(_.filter { case (_, value) => !value.isNull }))
+    private val _decoder = deriveDecoder[Request]
+    given Decoder[Request] = Decoder.instance { cursor =>
+      _decoder.tryDecode(cursor).flatMap(request => Either.cond(requestValid(request) && request.asJson == cursor.value,
+        request, io.circe.DecodingFailure("Invalid bounded review follow-up", cursor.history)))
+    }
+  }
+
+  def suitesValid(suites: Vector[String]): Boolean = suites != null && suites.nonEmpty && suites.size <= 8 &&
+    suites.distinct == suites && suites.forall(name => name != null && _suite_name.matches(name))
+
+  private def requestValid(request: Request): Boolean =
+    request != null && request.suites != null && request.question != null && (request.kind match {
+      case "test-only" => request.suites.exists(suitesValid) && request.question.isEmpty
+      case "review-scope" => request.suites.isEmpty && request.question.isEmpty
+      case "human-decision" => request.suites.isEmpty && request.question.exists(value =>
+        value != null && value.trim.nonEmpty && value.length <= 1000 && !value.exists(_.isControl))
+      case _ => false
+    })
+
+  def resultValid(result: W.Result): Boolean = result != null && result.reviewFollowup != null &&
+    result.reviewFollowup.forall(request => requestValid(request) && result.outcome == "decision-needed" &&
+      Option(result.dependencyProposal).contains(None) && Option(result.planRevision).contains(None) &&
+      Option(result.completionConditions).contains(None) &&
+      (!request.actionable || (Option(result.findings).contains(Vector.empty) && Option(result.reviewObservations).contains(None))))
+
+  def admitC(kind: String, result: W.Result): Consequence[Unit] =
+    if (resultValid(result) && result.reviewFollowup.forall(request =>
+        (kind == "ReviewStep" || kind == "ReviewPhase") && (!request.actionable || kind == "ReviewStep"))) Consequence.unit
+    else F.invalid("Review follow-up requires one exact Step validation or review scope, or a concrete Human question")
+
+  def firstRequestC(work: Option[W.Request], result: W.Result): Consequence[Unit] =
+    if (result.reviewFollowup.forall(request => !request.actionable || work.exists(actual =>
+        actual.review.exists(context => !context.qualification.exists(q => applies(q.target)) &&
+          !context.priorReviews.exists(previous => previous.kind == "ReviewStep" && previous.step == actual.stepIdentity &&
+            actual.candidate.contains(previous.candidate) && previous.result.reviewFollowup.exists(_.actionable))))))
+      Consequence.unit
+    else F.invalid("This candidate already used its bounded independent review follow-up")
+
+  // Read the exact public record before the generated base DTO drops adjuncts.
+  def fromResultC(record: Record): Consequence[Option[Request]] = for {
+    text <- record.toJsonStringC
+    json <- io.circe.parser.parse(text).left.map(_.message)
+      .flatMap(GoalPhaseNativeMetadata.normalizePublicJson).fold(F.invalid, Consequence.success)
+    request <- json.hcursor.downField("reviewFollowup").focus match {
+      case None => Consequence.success(Option.empty[Request])
+      case Some(field) => field.as[Request].left.map(_.message).fold(F.invalid, value => Consequence.success(Some(value)))
+    }
+  } yield request
+
+  def record(value: Request): Record = GoalPhaseNativeMetadata.record(Json.obj("reviewFollowup" -> value.asJson))
+
+  def applies(target: GoalPhaseQualification.Target): Boolean = target.policyIdentity == _policy
+
+  def check(program: Program): V.Check =
+    V.Check("review-test-only-" + program.ordinal, program.ordinal, WorkflowSbtValidation.Kind.TestOnly)
+
+  def selectC(suites: Vector[String], selected: Vector[V.Check], programs: Vector[Program]): Consequence[Vector[Program]] = {
+    if (!suitesValid(suites)) return F.invalid("Review follow-up requires exact fully qualified TestOnly suite names")
+    val available = programs.filterNot(p => selected.exists(c => c.ordinal == p.ordinal || c.identity == check(p).identity))
+    val exact = available.find(_.classes.toSet == suites.toSet).map(Vector(_))
+    val singles = suites.flatMap(name => available.find(_.classes == Vector(name)))
+    exact.orElse(Option.when(singles.size == suites.size)(singles)).map(Consequence.success)
+      .getOrElse(Consequence.configurationInvalid("Review follow-up needs a registered, granted fixed TestOnly program for: " +
+        suites.mkString(", ")))
+  }
+
+  given Encoder[Program] = deriveEncoder
+  given Decoder[Program] = deriveDecoder
+
+  def target(session: F.Session, controller: O.State, candidate: GoalPhaseNativeCandidate.Saved,
+    from: org.goldenport.cncf.workflow.WorkflowInstancePersistence.InstanceRecord, validation: V.Payload,
+    programs: Vector[Program]): GoalPhaseQualification.Target = {
+    val capture = Json.obj("schema" -> _schema.asJson, "programs" -> programs.asJson).noSpaces
+    GoalPhaseQualification.Target(from.identity.value, from.definition.workflowIdentity.value,
+      from.definition.workflowRevision.value, session.participantIdentity, from.revision.value,
+      controller.plan.identity, controller.plan.revision, validation.step, controller.generation,
+      validation.candidate, candidate.record.revision.value, _policy, "1", capture,
+      validation.selected, programs.map(check))
+  }
+
+  def captured(target: GoalPhaseQualification.Target): Option[Vector[Program]] =
+    if (!applies(target) || target.policyRevision != "1") None
+    else io.circe.parser.parse(target.hostPlan).toOption.flatMap { json =>
+      val cursor = json.hcursor
+      cursor.get[Vector[Program]]("programs").toOption.filter(programs =>
+        cursor.get[String]("schema").contains(_schema) && programs.nonEmpty &&
+          programs.map(check) == target.supplemental &&
+          suitesValid(programs.flatMap(_.classes)))
+    }
+
+  def beforeCheckC(d: F.Declaration, core: ActionCall.Core, selection: Option[GoalPhaseQualification.Selection],
+    selected: V.Check): Consequence[Unit] =
+    selection.flatMap(q => captured(q.target)).flatMap(_.find(p => check(p) == selected)).fold(Consequence.unit) { program =>
+      GoalPhaseReleaseFocusedTests.programsC(d, core).flatMap { current =>
+        if (current.contains(program)) Consequence.unit
+        else Consequence.configurationInvalid("Review follow-up TestOnly registration changed: " + program.classes.mkString(", "))
+      }
+    }
+
+  def receiptsMatch(payload: V.Payload): Boolean =
+    payload.qualification.filter(q => applies(q.target)).forall(q => captured(q.target).exists(_.forall { program =>
+      payload.receipts.filter(_.identity == check(program).identity).forall { receipt =>
+        receipt.processObservation.exists(_.safeProgramIdentity == program.identity) &&
+          receipt.sbt.flatMap(_.selection).exists(_.testClasses == program.classes)
+      }
+    }))
+}
