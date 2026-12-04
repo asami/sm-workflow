@@ -27,7 +27,41 @@ Python defaults are `python -m unittest discover` in the declared environment an
 working directory; pytest is an explicit `python -m pytest` choice. Project
 configuration may override discovery and selection. Resolution is through a
 registered owner, without installation or fallback to another interpreter. This
-Step defines the declaration boundary; execution and discovery are later work.
+The host binding fixes the executable and argument vector; the interpreter path
+selects the Python environment. No interpreter or framework is installed or
+substituted. A declared logical Python environment is accepted only when the
+host-owned fixed program explicitly sets `SM_WORKFLOW_PYTHON_ENVIRONMENT` to
+that label and `VIRTUAL_ENV` to an absolute normalized host path, and its
+absolute interpreter is that environment's `bin/python*`. The environment may
+be outside the checkout. At live host preflight the executable and environment
+are resolved to real paths: the configured executable must already equal its
+real path inside that environment's real `bin` directory. A copied interpreter
+at a canonical path is supported; a symlinked interpreter is refused. Historical
+receipt decoding does not inspect live paths.
+The host still owns the binding, workspace and process grants; the label does
+not discover or select an executable. Supported unittest discovery overrides are fixed `discover` options
+`-s`, `-p` and `-t`, each at most once. A selected unittest check uses
+`python -m unittest -v` followed by exact fully qualified test-method names.
+A selected unittest check uses success policy `unittest-selected-v1`; a selected
+pytest check uses `pytest-selected-v1` and `python -m pytest -v` followed by exact
+node IDs ending in a test function or method. A parameter ID may contain ASCII
+letters, digits, underscore, dot, plus or hyphen. Class-only, directory-only,
+wildcard and other selection expressions do not establish per-case coverage.
+The explicit selected names must equal the fixed host arguments in order.
+Complete verbose runner output must report each selected case as passed exactly
+once and agree with the terminal count. Missing rows, unexpected cases, skipped
+cases, partial capture and mismatched arguments remain unverified or incomplete.
+The ordinary runner summary reports an executed count, not a discovery count;
+the latter remains unknown. Real interpreter and project qualification is still
+required in the owning workflow.
+
+The versioned `pytest-complete-v2` and `pytest-selected-v1` policies classify an
+exact Python `No module named pytest` startup diagnostic as an unavailable
+prerequisite rather than a test failure. Other nonzero results remain failures.
+An admission-rejected native invocation is retained as a known rejection and
+does not acquire a synthetic process receipt. Neither case installs pytest or
+selects another interpreter. The older `pytest-complete` policy retains its
+historical result interpretation.
 
 ## Attempts and evidence
 
@@ -79,3 +113,20 @@ FixCheck failure/continuation remain subject to the existing native checks.
 This Step introduces vocabulary and a projection only. It does not wire GoalPhase,
 RepositorySync, StandaloneFix, Flutter or Python execution into the new contract;
 those changes and their installed continuation qualifications belong to later Steps.
+
+## Candidate workspace binding
+
+For a declared fixed native check in a RepositorySync Purpose candidate, the
+host must provide exactly one source binding and one candidate-alias binding
+whose fields other than target are identical, with the candidate capability
+granted to the owning component. Ambiguous or changed bindings are rejected.
+The selected request records the candidate workspace and its fixed binding.
+Its typed observation and verdict are retained with the check receipt. A
+resultless execution intent is not replayed; the SBT-specific Test interruption
+recovery does not establish termination of a native validation process. A returned
+command error, typed `Uncertain` or admission rejection is retained against the
+original intent and exits that invocation. A later ordinary invocation may make
+a fresh attempt of the same check after its current binding and candidate are
+checked. An attributable pytest-module prerequisite failure follows that same
+path while retaining the actual process observation as error evidence. Ambiguous
+diagnostics and observed unconfirmed termination do not authorize this retry.

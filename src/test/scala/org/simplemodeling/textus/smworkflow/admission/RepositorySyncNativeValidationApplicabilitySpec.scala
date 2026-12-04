@@ -20,7 +20,7 @@ import SplitPhaseExplicitPartitionFixture.take
   * @since   Oct.  8, 2026
   *  version Oct. 24, 2026
   *  version Nov. 29, 2026
-  * @version Dec.  3, 2026
+  * @version Dec.  4, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -51,6 +51,19 @@ final class RepositorySyncNativeValidationApplicabilitySpec extends AnyWordSpec 
     Vector.empty, Vector.empty, "Known source inputs")
 
   "Validation before synchronizing newly committed Purposes" should {
+    "run declared mixed native checks before installation instead of manufacturing SBT batch checks" in {
+      val request = WorkflowValidation.Request("python-tests", WorkflowValidation.Purpose.Test,
+        WorkflowValidation.Selection(WorkflowValidation.SelectionKind.All, Vector.empty), "python-unittest", "project",
+        None, None, None, "unittest-complete")
+      val native = V.Check("python-tests", 1, workspace = Some("project"), native = Some(request))
+      val selection = RepositorySyncProgramImpact.Selection("FULL", "Declared native coverage", Vector(native), Vector.empty)
+      val slot = RepositorySyncPurpose.Slot("project", Vector(native),
+        GoalPhaseStepAssessment.Policy("purpose", "code", "conditional", "required", "off", Vector.empty))
+      val actual = take(RepositorySyncPurposeRuntime.selectPurposeBatchC(selection, slot, Vector(native),
+        Some(RepositorySyncPurpose.BatchAdmission())))
+      actual._1 shouldBe selection
+      actual._2 shouldBe None
+    }
     "compile each Purpose and carry one Admission Test forward to the committed batch" in {
       Given("two code Purposes with a broad Test, a focused TestOnly and required lint in their declared checks")
       val compile = V.Check("compile", 1, WorkflowSbtValidation.Kind.Compile)

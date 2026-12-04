@@ -1,3 +1,7 @@
+/**
+ * @since   Dec.  4, 2026
+ * @version Dec.  4, 2026
+ */
 package org.simplemodeling.textus.smworkflow.admission
 
 import io.circe.Json
@@ -90,12 +94,49 @@ final class RepositorySyncFormalFailureContinuationSpec extends AnyWordSpec with
       RepositorySyncValidationContinuation.readAdoptionInputC(resource, _ => org.goldenport.Consequence.resourceInvalid(
         "Normal finite Resource read refused")).isSuccess shouldBe false
     }
+    "retain the exact native retry intent when a merge check formally fails" in {
+      import org.goldenport.cncf.processexecution.*
+      import org.goldenport.cncf.workspace.WorkspaceId
+      val request = WorkflowValidation.Request("python-tests", WorkflowValidation.Purpose.Test,
+        WorkflowValidation.Selection(WorkflowValidation.SelectionKind.All, Vector.empty), "python-unittest", "project",
+        None, None, None, "unittest-complete")
+      val native = C.Check("python-tests", 2, workspace = Some("project"), native = Some(request))
+      val selected = Vector(checks.head, native)
+      val selectedPolicy = policy.copy(checks = selected)
+      def capture(value: String) = { val bytes = value.getBytes("UTF-8").toVector; ProcessExecutionCapture(bytes, bytes.size.toLong, false) }
+      val raw = ProcessExecutionResult(ProcessExecutionTermination.Exited(1), capture(""), capture("actual failed case\n"), Vector.empty, 1L, "python-unittest")
+      val selectedTarget = ValidationCheckTarget(WorkspaceId.parseC("project").toOption.get, ValidationCheckId.parseC("python-tests").toOption.get)
+      val observed = WorkflowValidation.nativeObservationC(request,
+        ValidationCheckExecutionResult(selectedTarget, ValidationCheckOperation.Run, raw, ValidationCheckPurpose.Behavior)).toOption.get
+      val nativeReceipt = C.nativeReceipt("python-tests", observed)
+      val selectedState = C.State(selectedPolicy.mode, selectedPolicy.reason, selected, "4", prefix :+ nativeReceipt)
+      val retried = target.copy(failureKey = "validation-result-3-retry-1", failureReference = ContextReference("session:native-validation-result-3-retry-1", "1"),
+        intentKey = "validation-intent-3-retry-1", intentReference = ContextReference("session:native-validation-intent-3-retry-1", "1"),
+        check = native, selectedChecks = selected, failed = nativeReceipt, validationPolicy = selectedPolicy, mergeState = Some(selectedState))
+      N.decodeTarget(retried.asJson) shouldBe Right(retried)
+      N.decodeTarget(retried.copy(intentKey = "validation-intent-3-retry-2",
+        intentReference = ContextReference("session:native-validation-intent-3-retry-2", "1")).asJson).isLeft shouldBe true
+    }
     "retain canonical v1 and bind v2 to an exact fixed TestOnly append" in {
       Given("an original failed selection and one applicable registered TestOnly check")
       When("both explicit policy versions use the existing target and evidence protocol")
       N.decodeTarget(target.asJson) shouldBe Right(target)
       target.asJson.hcursor.downField("proposedChecks").focus shouldBe None
       N.decodeTarget(corrected.asJson) shouldBe Right(corrected)
+      val retriedMerge = target.copy(failureKey = "validation-result-3-retry-1",
+        failureReference = ContextReference("session:native-validation-result-3-retry-1", "1"),
+        intentKey = "validation-intent-3-retry-1",
+        intentReference = ContextReference("session:native-validation-intent-3-retry-1", "1"))
+      N.decodeTarget(retriedMerge.asJson).isLeft shouldBe true
+      N.decodeTarget(retriedMerge.copy(intentKey = "validation-intent-3-retry-2",
+        intentReference = ContextReference("session:native-validation-intent-3-retry-2", "1")).asJson).isLeft shouldBe true
+      val retried = purpose.copy(failureKey = "purpose-1-check-1-result-retry-11",
+        failureReference = ContextReference("session:native-purpose-1-check-1-result-retry-11", "1"),
+        intentKey = "purpose-1-check-1-intent-retry-11",
+        intentReference = ContextReference("session:native-purpose-1-check-1-intent-retry-11", "1"))
+      N.decodeTarget(retried.asJson).isLeft shouldBe true
+      N.decodeTarget(retried.copy(intentKey = "purpose-1-check-1-intent-retry-12",
+        intentReference = ContextReference("session:native-purpose-1-check-1-intent-retry-12", "1")).asJson).isLeft shouldBe true
       RepositorySyncValidationContinuation.decodeAnyTarget(corrected.asJson) shouldBe
         Right(RepositorySyncValidationContinuation.FormalFailureTarget(corrected))
       val reference = ContextReference("selection-correction", "1")

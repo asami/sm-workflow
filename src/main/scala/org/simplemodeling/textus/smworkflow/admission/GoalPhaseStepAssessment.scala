@@ -11,7 +11,8 @@ import GoalPhaseNativeValidation as N
   * No provider selection, effect authority or replacement validation engine.
   * @since   Oct. 23, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 29, 2026
+  *  version Nov. 29, 2026
+  * @version Dec.  4, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseStepAssessment {
@@ -130,14 +131,17 @@ private[smworkflow] object GoalPhaseStepAssessment {
         org.goldenport.cncf.processexecution.GitIndexCheck.parseStoredC(0, structural.stdout, structural.stderr).isSuccess)
       Consequence.unit else invalid("purpose assessment requires its actual structural receipt and selected policy")
     _ <- if (policy.kind == "documentation" && selected.isEmpty && receipts.isEmpty) Consequence.unit
+      else if (policy.kind == "code" && selected.exists(_.native.nonEmpty))
+        WorkflowRepairAssessment.purposeMixedChecksC(policy.scalaLint, selected, receipts,
+          requireBehavior = !batchCompile, allowFullTest = ordinaryFull, requireCompilation = batchCompile)
       else if (policy.kind == "code" && batchCompile) WorkflowRepairAssessment.purposeCompileChecksC(policy.scalaLint, selected, receipts)
       else if (policy.kind == "code" && receipts.exists(_.group.nonEmpty)) {
         val complete = selected.nonEmpty && selected.map(_.identity) == receipts.map(_.identity) &&
-          selected.zip(receipts).forall((check, receipt) => RepositorySyncNativeMergeValidation.productSuccessful(receipt, check.kind))
+          selected.zip(receipts).forall((check, receipt) => check.sbtKind.exists(RepositorySyncNativeMergeValidation.productSuccessful(receipt, _)))
         // Group.successful binds the complete compiled discovery and every exact
         // mode/provider batch. Modern batches deliberately have no legacy selection counters.
         val ordinary = receipts.flatMap(_.group).exists(_.successful)
-        val lint = policy.scalaLint != "required" || selected.exists(_.kind == WorkflowSbtValidation.Kind.FixCheck)
+        val lint = policy.scalaLint != "required" || selected.exists(_.sbtKind.contains(WorkflowSbtValidation.Kind.FixCheck))
         if (complete && ordinary && lint) Consequence.unit
         else invalid("Purpose code admission requires actual compiled ordinary discovery and nonempty successful test batches")
       } else if (policy.kind == "code" && ordinaryFull)

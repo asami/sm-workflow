@@ -26,7 +26,7 @@ import org.simplemodeling.textus.smworkflow.value.{GoalPhaseDevelopmentReconstru
   * @since   Oct. 27, 2026
   *  version Oct. 28, 2026
   *  version Nov. 29, 2026
-  * @version Dec.  3, 2026
+  * @version Dec.  4, 2026
   */
 private[smworkflow] object StandardWorkflowRuntime {
   private final case class Shared(persistence: GoalPhaseRuntimeParameters.Persistence,
@@ -612,12 +612,20 @@ private[smworkflow] object StandardWorkflowRuntime {
     suppressed = retained.fold(!enabled)(_.state.fixCheckSuppressedChecks.nonEmpty)
     lintRequired = destination && retained.map(_.state.input.scalaLint == "required")
       .getOrElse(input.hcursor.get[String]("scalaLint").contains("required"))
+    discovered <- if (delegation && !destination) Consequence.success(Option.empty[WorkflowProjectDeclaration.Project])
+      else WorkflowProjectDeclaration.readC(target.root, core).flatMap {
+        case Right(project) => Consequence.success(project)
+        case Left(failure) => invalid(failure.diagnostic)
+      }
+    initialized <- WorkflowValidationInitialization.assembleC(target.root, plan, discovered, None, None, enabled)
+    declared = initialized.program.toVector.flatMap(_.checks).filter(_.native.nonEmpty)
     checks <- if (delegation && !destination) standardChecksC(checkIds, scopedTestOnly = true)
-      else if (suppressed) standardChecksC(checkIds, scopedTestOnly = destination)
-        .map(_.filterNot(_.kind == WorkflowSbtValidation.Kind.FixCheck))
+      else if (suppressed) boundedChecksC(checkIds, false, plan, target.root.toString, scopedTestOnly = destination,
+        managedWorkspace = managed.map(_.workspace), nativeChecks = declared)
+        .map(_.filterNot(_.sbtKind.contains(WorkflowSbtValidation.Kind.FixCheck)))
       else boundedChecksC(checkIds, lintRequired, plan, target.root.toString, scopedTestOnly = destination,
-        managedWorkspace = managed.map(_.workspace))
-    boundChecks = checks.map(check => check.copy(managedWorkspace = managed.map(_.workspace)))
+        managedWorkspace = managed.map(_.workspace), nativeChecks = declared)
+    boundChecks = checks.map(check => if (check.native.nonEmpty) check else check.copy(managedWorkspace = managed.map(_.workspace)))
     _ <- managed.fold(Consequence.unit)(m => ManagedDevelopmentBoundedWork.validationBindingsC(plan, m, boundChecks))
     _ <- if (retained.forall(p => p.root == target.root.toString && p.branch == target.localBranch)) Consequence.unit
       else invalid("Bounded host differs from the original native Session source")
@@ -709,8 +717,21 @@ private[smworkflow] object StandardWorkflowRuntime {
     * actual host ordinal and never widens the original input/check inventory.
     */
   private[admission] def boundedChecksC(ids: Vector[String], lintRequired: Boolean, plan: Json,
-    root: String, scopedTestOnly: Boolean = false, managedWorkspace: Option[String] = None): Consequence[Vector[GoalPhaseNativeValidation.Check]] = for {
-    explicit <- standardChecksC(ids, scopedTestOnly)
+    root: String, scopedTestOnly: Boolean = false, managedWorkspace: Option[String] = None,
+    nativeChecks: Vector[RepositorySyncNativeMergeValidation.Check] = Vector.empty): Consequence[Vector[GoalPhaseNativeValidation.Check]] = for {
+    explicit <- ids.distinct.zipWithIndex.foldLeft(Consequence.success(Vector.empty[GoalPhaseNativeValidation.Check])) {
+      case (prior, (id, index)) => for {
+        values <- prior
+        matches = nativeChecks.filter(_.identity == id)
+        chosen <- if (matches.size > 1) invalid("Ambiguous native validation check " + id)
+          else matches.headOption match {
+            case Some(check) if check.native.nonEmpty && managedWorkspace.forall(_ == check.workspaceIdentity) =>
+              Consequence.success(GoalPhaseNativeValidation.Check(id, index + 1, managedWorkspace = Some(check.workspaceIdentity), native = check.native))
+            case Some(_) => invalid("Native validation check workspace differs from its managed owner")
+            case None => standardChecksC(Vector(id), scopedTestOnly).map(_.head.copy(ordinal = index + 1))
+          }
+      } yield values :+ chosen
+    }
     // An explicit FixCheck still selects the Session's admitted workspace when
     // lint is not automatically required. Its list position is not a binding.
     checks <- if (!lintRequired && !explicit.exists(check =>

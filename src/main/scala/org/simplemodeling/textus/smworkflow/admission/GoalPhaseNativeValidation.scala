@@ -42,11 +42,18 @@ private[smworkflow] object GoalPhaseNativeValidation {
     metadata: Option[N.Profile] = None, hostIdentity: Option[String] = None,
     operation: Option[D.OperationReference] = None,
     dependency: Option[String] = None, carLint: Boolean = false, testScope: Option[String] = None,
-    managedWorkspace: Option[String] = None) {
+    managedWorkspace: Option[String] = None, native: Option[WorkflowValidation.Request] = None) {
+    def sbtKind: Option[WorkflowSbtValidation.Kind] = if (native == null || native.nonEmpty) None else Option(kind)
+    def repositoryCheck: RepositorySyncNativeMergeValidation.Check =
+      RepositorySyncNativeMergeValidation.Check(identity, ordinal, kind, workspace = managedWorkspace,
+        testScope = testScope, native = native)
     def workspaceIdentity: String = managedWorkspace.getOrElse("sm-workflow-repository-validation-" + ordinal)
-    def wireKind: String = if (carLint) "car-lint" else kind.wire
+    def wireKind: String = if (native.nonEmpty) "native" else if (carLint) "car-lint" else kind.wire
     def effectiveTestScope: org.goldenport.cncf.processexecution.SbtTestScope = if (testScope.contains("admission")) org.goldenport.cncf.processexecution.SbtTestScope.Admission else org.goldenport.cncf.processexecution.SbtTestScope.Full
-    def scopeValid: Boolean = managedWorkspace != null && managedWorkspace.forall(w => WorkspaceId.parseC(w).isSuccess) && testScope != null && metadata != null && operation != null && testScope.forall(s => kind == WorkflowSbtValidation.Kind.Test &&
+    def scopeValid: Boolean = kind != null && native != null && managedWorkspace != null && testScope != null && metadata != null &&
+      operation != null && hostIdentity != null && dependency != null && native.forall(r => r != null && kind == WorkflowSbtValidation.Kind.Test &&
+      r.check == identity && r.workspace == workspaceIdentity && !carLint && metadata.isEmpty && operation.isEmpty &&
+      hostIdentity.isEmpty && dependency.isEmpty && testScope.isEmpty) && managedWorkspace.forall(w => WorkspaceId.parseC(w).isSuccess) && testScope.forall(s => kind == WorkflowSbtValidation.Kind.Test &&
       !carLint && metadata.isEmpty && operation.isEmpty && Set("full", "admission")(s))
     def carLintShape: Boolean = !carLint || (kind == WorkflowSbtValidation.Kind.Test && metadata.isEmpty &&
       hostIdentity.isEmpty && operation.isEmpty && dependency.isEmpty)
@@ -55,18 +62,21 @@ private[smworkflow] object GoalPhaseNativeValidation {
     import N.given
     given Encoder[Check] = Encoder.instance(value => {
       val fields = Json.obj("identity" -> value.identity.asJson, "ordinal" -> value.ordinal.asJson)
-      val kind = if (!value.carLint && value.kind == WorkflowSbtValidation.Kind.Test) fields
+      val kind = if (value.native.nonEmpty || (!value.carLint && value.kind == WorkflowSbtValidation.Kind.Test)) fields
         else fields.mapObject(_.add("kind", value.wireKind.asJson))
       val metadata = value.metadata.fold(kind)(m => kind.mapObject(_.add("metadata", m.asJson)))
       val host = value.hostIdentity.fold(metadata)(h => metadata.mapObject(_.add("hostIdentity", h.asJson)))
       val operation = value.operation.fold(host)(o => host.mapObject(_.add("operation", o.asJson)))
       val dependency = value.dependency.fold(operation)(d => operation.mapObject(_.add("dependency", d.asJson)))
       val scope = value.testScope.fold(dependency)(s => dependency.mapObject(_.add("testScope", s.asJson)))
-      value.managedWorkspace.fold(scope)(w => scope.mapObject(_.add("managedWorkspace", w.asJson)))
+      val workspace = value.managedWorkspace.fold(scope)(w => scope.mapObject(_.add("managedWorkspace", w.asJson)))
+      value.native.fold(workspace)(r => workspace.mapObject(_.add("native", r.asJson)))
     })
     given Decoder[Check] = Decoder.instance(cursor => for {
       identity <- cursor.get[String]("identity")
       ordinal <- cursor.get[Int]("ordinal")
+      native <- N.optional[WorkflowValidation.Request](cursor, "native")
+      _ <- Either.cond(native.isEmpty || cursor.downField("kind").focus.isEmpty, (), DecodingFailure("Native check cannot contain an SBT kind", cursor.history))
       carLint = cursor.get[String]("kind").contains("car-lint")
       kind <- if (carLint) Right(WorkflowSbtValidation.Kind.Test) else WorkflowSbtValidation.checkKind(cursor)
       metadata <- N.optional[N.Profile](cursor, "metadata")
@@ -75,14 +85,14 @@ private[smworkflow] object GoalPhaseNativeValidation {
       dependency <- N.optional[String](cursor, "dependency")
       scope <- N.optional[String](cursor, "testScope")
       workspace <- N.optional[String](cursor, "managedWorkspace")
-      result = Check(identity, ordinal, kind, metadata, host, operation, dependency, carLint, scope, workspace)
+      result = Check(identity, ordinal, kind, metadata, host, operation, dependency, carLint, scope, workspace, native)
       _ <- Either.cond(result.scopeValid, (), io.circe.DecodingFailure("Invalid Test scope", cursor.history))
     } yield result)
   }
   final case class Policy(identity: String, revision: Int, checks: Vector[Check]) {
     def validateC: Consequence[Unit] =
       if (id(identity) && revision > 0 && checks != null && checks.nonEmpty &&
-          checks.forall(c => c != null && id(c.identity) && c.kind != null && c.ordinal > 0 &&
+          checks.forall(c => c != null && id(c.identity) && c.kind != null && c.native != null && c.native.isEmpty && c.ordinal > 0 &&
             c.metadata != null && c.hostIdentity != null && c.operation != null && c.dependency != null && c.dependency.isEmpty && c.hostIdentity.isEmpty && c.operation.isEmpty &&
             c.managedWorkspace.isEmpty && c.carLintShape && c.scopeValid && c.metadata.forall(p => c.kind == WorkflowSbtValidation.Kind.TestOnly && N.profileValid(p))) &&
           checks.map(_.identity).distinct.size == checks.size && checks.map(_.ordinal).distinct.size == checks.size)

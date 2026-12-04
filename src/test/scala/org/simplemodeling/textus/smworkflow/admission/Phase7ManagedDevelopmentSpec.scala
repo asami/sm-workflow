@@ -263,6 +263,16 @@ final class Phase7ManagedDevelopmentSpec extends AnyWordSpec with GivenWhenThen 
         Some("sm-workflow-repository-validation-1")
       ManagedDevelopmentBoundedWork.validationBindingsC(plan("/fixture/b"), member,
         bound.updated(0, bound.head.copy(managedWorkspace = Some("other")))).isSuccess shouldBe false
+      val program = Json.obj("target" -> member.workspace.asJson, "checkIdentity" -> "python-tests".asJson,
+        "identity" -> "python-unittest".asJson)
+      val request = WorkflowValidation.Request("python-tests", WorkflowValidation.Purpose.Test,
+        WorkflowValidation.Selection(WorkflowValidation.SelectionKind.All, Vector.empty), "python-unittest",
+        member.workspace, None, None, None, "unittest-complete", Some(program))
+      val native = GoalPhaseNativeValidation.Check("python-tests", 1, managedWorkspace = Some(member.workspace), native = Some(request))
+      val nativePlan = plan(member.root).mapObject(_.add("validationChecks", Json.arr(program)))
+      ManagedDevelopmentBoundedWork.validationBindingsC(nativePlan, member, Vector(native)).isSuccess shouldBe true
+      ManagedDevelopmentBoundedWork.validationBindingsC(nativePlan.mapObject(_.add("validationChecks", Json.arr(program, program))), member, Vector(native)).isSuccess shouldBe false
+      ManagedDevelopmentBoundedWork.validationBindingsC(plan("/fixture/canonical").mapObject(_.add("validationChecks", Json.arr(program))), member, Vector(native)).isSuccess shouldBe false
     }
 
     "reject stable modified and untracked post-commit publication sources" in {

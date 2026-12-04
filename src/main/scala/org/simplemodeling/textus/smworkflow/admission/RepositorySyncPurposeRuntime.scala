@@ -1,5 +1,7 @@
 package org.simplemodeling.textus.smworkflow.admission
 
+import io.circe.syntax.*
+import WorkflowValidation.given
 import org.goldenport.Consequence
 import org.goldenport.cncf.processexecution.*
 import org.goldenport.cncf.workflow.WorkflowInstancePersistence.*
@@ -17,7 +19,7 @@ import WorkflowManagedProcessExecution as E
   * reset, stashed or used as the candidate's product-check workspace.
   * @since   Oct. 28, 2026
   *  version Nov. 26, 2026
-  * @version Dec.  2, 2026
+  * @version Dec.  4, 2026
   */
 private[smworkflow] object RepositorySyncPurposeRuntime {
   type Finish = (N.Stage, G.Observed) => Consequence[V.RepositorySyncAdvanceResult]
@@ -263,20 +265,25 @@ private[smworkflow] object RepositorySyncPurposeRuntime {
           else policy.flatMap(_.impact).map { impact =>
             val ordinary = RepositorySyncProgramImpact.select(impact, assessment)
             for {
-              deferred <- progress.batchAdmission match {
-                case None => Consequence.success(ordinary -> Option.empty[P.BatchAdmission])
-                case Some(batch) => batchChecksC(ordinary, selected, impact.checks, batch).map {
-                  case (checks, admission) => checks -> Some(admission)
-                }
-              }
+              deferred <- selectPurposeBatchC(ordinary, selected, impact.checks, progress.batchAdmission)
               chosen <- RepositorySyncProgramImpact.reuseForTreeC(store, candidate.tree, impact, deferred._1)
             } yield (chosen._1, chosen._2, deferred._2)
           }.getOrElse(N.invalid("purpose program impact has no declared coverage; no FULL or acceptance is inferred"))
-        chosen = choice._1
-        _ <- if (chosen.checks.forall(check => selected.checks.exists(actual => actual.identity == check.identity && actual.kind == check.kind &&
-          actual.effectiveTestScope == check.effectiveTestScope)) &&
+        original = choice._1
+        _ <- if (original.checks.forall(check => selected.checks.exists(actual => actual.identity == check.identity && actual.sbtKind == check.sbtKind &&
+          actual.effectiveTestScope == check.effectiveTestScope && ((check.native, actual.native) match {
+            case (None, None) => true
+            case (Some(from), Some(to)) => from.copy(workspace = to.workspace, fixedBinding = to.fixedBinding) == to &&
+              from.fixedBinding.exists(source => to.fixedBinding.exists(destination =>
+                source.mapObject(_.remove("target")) == destination.mapObject(_.remove("target"))))
+            case _ => false
+          }))) &&
           selected.actionPolicy.kind == (if (document) "documentation" else "code")) Consequence.unit
           else N.invalid("purpose candidate checks or assessment kind differ from the fixed slot contract")
+        nativeIds = original.checks.filter(_.native.nonEmpty).map(_.identity).toSet
+        chosen = original.copy(checks = original.checks.map(check => selected.checks.find(_.identity == check.identity).get),
+          reused = original.reused.filterNot(reuse => nativeIds(reuse.check)))
+        reusable = choice._2.filterNot((identity, _) => nativeIds(identity))
         prepared = progress.copy(selection = Some(chosen), batchAdmission = choice._3)
         intent <- _save_("structural-intent", "PurposeChecking", source, prepared)
         result <- E.executeGitC(scoped, GitOperation.CheckPendingIndex(parent), selected.workspace)
@@ -285,8 +292,8 @@ private[smworkflow] object RepositorySyncPurposeRuntime {
           _failed_c(store, intent, prefix + "-structural-result", result, "Actual purpose structural check failed or is unknown")
           else for {
             checked <- _save_("structural", "PurposeMaterialized", intent,
-              prepared.copy(receipts = Vector(receipt), reusable = choice._2.values.toVector))
-            output <- _checks_c(store, checked, selected, choice._2, policy, authority, review, finish)
+              prepared.copy(receipts = Vector(receipt), reusable = reusable.values.toVector))
+            output <- _checks_c(store, checked, selected, reusable, policy, authority, review, finish)
           } yield output
       } yield output
       case "PurposeChecked" =>
@@ -340,9 +347,9 @@ private[smworkflow] object RepositorySyncPurposeRuntime {
 
   private[admission] def batchChecksC(selection: RepositorySyncProgramImpact.Selection, slot: P.Slot,
     available: Vector[C.Check], batch: P.BatchAdmission): Consequence[(RepositorySyncProgramImpact.Selection, P.BatchAdmission)] = {
-    val compile = (selection.checks ++ slot.checks).find(_.kind == WorkflowSbtValidation.Kind.Compile)
-    val lint = selection.checks.filter(_.kind == WorkflowSbtValidation.Kind.FixCheck)
-    val test = batch.check.orElse(available.find(check => check.kind == WorkflowSbtValidation.Kind.Test &&
+    val compile = (selection.checks ++ slot.checks).find(_.sbtKind.contains(WorkflowSbtValidation.Kind.Compile))
+    val lint = selection.checks.filter(_.sbtKind.contains(WorkflowSbtValidation.Kind.FixCheck))
+    val test = batch.check.orElse(available.find(check => check.sbtKind.contains(WorkflowSbtValidation.Kind.Test) &&
       check.setupRequired.isEmpty && check.metadata.isEmpty && check.invocation.isEmpty && !check.ordinaryDiscovery)
       .map(_.copy(testScope = Some("admission"))))
     if (compile.isEmpty)
@@ -353,6 +360,16 @@ private[smworkflow] object RepositorySyncPurposeRuntime {
       reason = "Compile before the Purpose commit. ADMISSION follows the batch.") ->
       batch.copy(check = test))
   }
+
+  /** A mixed/native candidate must complete its actual declared checks before
+    * installation; the SBT-only shared admission batch cannot represent it. */
+  private[admission] def selectPurposeBatchC(selection: RepositorySyncProgramImpact.Selection, slot: P.Slot,
+    available: Vector[C.Check], batch: Option[P.BatchAdmission]): Consequence[(RepositorySyncProgramImpact.Selection, Option[P.BatchAdmission])] =
+    batch match {
+      case None => Consequence.success(selection -> None)
+      case Some(_) if selection.checks.exists(_.native.nonEmpty) => Consequence.success(selection -> None)
+      case Some(value) => batchChecksC(selection, slot, available, value).map { case (checks, admission) => checks -> Some(admission) }
+    }
 
   private def _batch_admission_c(store: N.Store, source: N.Stage, observed: G.Observed):
       Consequence[Either[V.RepositorySyncAdvanceResult, N.Stage]] = {
@@ -403,6 +420,32 @@ private[smworkflow] object RepositorySyncPurposeRuntime {
     }
   }
 
+  private def _purpose_validation_error_c[A](store: N.Store, intent: N.Stage, prefix: String, index: Int,
+    retry: String, check: C.Check, kind: String, cause: org.goldenport.Conclusion,
+    observation: Option[WorkflowValidation.NativeObservation] = None): Consequence[A] = {
+    val saved = for {
+      raw <- org.goldenport.cncf.observability.ConclusionDiagnostics.classify(cause).toRecord.toJsonStringC
+      json <- io.circe.parser.parse(raw).fold(error => N.invalid(error.message), Consequence.success)
+      _ <- if (json.isObject) Consequence.unit else N.invalid("Purpose validation error has no structured conclusion")
+      intentKey = prefix + "-check-" + index + "-intent" + retry
+      error = N.ValidationExecutionError(check.identity, store.reference(intentKey).identity, kind, json, observation.map(_.asJson))
+      _ <- if (N.validExecutionError(error, check.native)) Consequence.unit else N.invalid("Purpose error evidence crosses its selected check")
+      _ <- store.saveC(prefix + "-check-" + index + "-error" + retry, "purpose-progress", intent.record,
+        intent.payload.copy(stage = "PurposeMaterialized", validationExecutionError = Some(error)))
+    } yield ()
+    saved match {
+      case Consequence.Success(_) => Consequence.Failure(cause)
+      case Consequence.Failure(storageCause) => Consequence.Failure(storageCause ++ cause)
+    }
+  }
+
+  private[admission] def returnedCheckIntentKey(actual: String, expected: String): Boolean =
+    actual == expected || actual.matches(java.util.regex.Pattern.quote(expected + "-retry-") + "[1-9][0-9]*")
+
+  private[admission] def checkResultStage(receipt: C.Receipt): String =
+    if (receipt.native.fold(receipt.termination == "exited" && receipt.exitCode.exists(_ != 0))(
+        _.attempt.verdict == WorkflowValidation.Verdict.Failed)) "PurposeRepairRequired" else "PurposeMaterialized"
+
   private def _checks_c(store: N.Store, source: N.Stage, slot: P.Slot, reused: Map[String, C.Receipt],
     policy: Option[C.Policy], authority: Option[RepositorySyncNativeConvergence.AuthorityPort], review: Option[RepositorySyncNativeMergeReviewContinuation.Port], finish: Finish): Consequence[V.RepositorySyncAdvanceResult] = {
     val progress = source.payload.purposes.get
@@ -411,10 +454,17 @@ private[smworkflow] object RepositorySyncPurposeRuntime {
     val prefix = attemptPrefix(progress)
     def _save_(key: String, stage: String, from: N.Stage, value: P.Progress, evidencerequirement: Option[String] = None) =
       store.saveC(prefix + "-" + key, "purpose-progress", from.record,
-        from.payload.copy(stage = stage, purposes = Some(value), purposeTestEvidenceRequirement = evidencerequirement))
-    if (progress.receipts.drop(1).zip(selected).exists((receipt, check) => !C.productSuccessful(receipt, check)))
+        from.payload.copy(stage = stage, purposes = Some(value), purposeTestEvidenceRequirement = evidencerequirement,
+          validationExecutionError = None))
+    val unresolved = progress.receipts.drop(1).zip(selected).find((receipt, check) => !C.productSuccessful(receipt, check))
+    if (unresolved.nonEmpty) {
+      val prerequisite = unresolved.get._1.native.exists(_.attempt.evidence.toolFacts.hcursor
+        .get[String]("unavailablePrerequisite").isRight)
       return Consequence.success(NativeWorkflowOperationOutput.repositoryWait(store.identity,
-        "The retained actual failed or unknown purpose check requires its owning FIX disposition; no replay or success is inferred", "purpose-check-failed"))
+        if (prerequisite) "Python validation prerequisite unavailable or unverified; the original execution receipt is retained and no source repair is inferred."
+        else "The retained purpose check did not pass; use its actual failure or unavailable-prerequisite disposition. No replay or success is inferred",
+        if (prerequisite) "purpose-validation-prerequisite-unavailable" else "purpose-check-failed"))
+    }
     if (done < selected.size) {
       val check = selected(done)
       val forceFresh = source.payload.purposeAdditionalTestOnly.exists(_.target.check == check) ||
@@ -424,6 +474,24 @@ private[smworkflow] object RepositorySyncPurposeRuntime {
         return _ordinary_c(store, source, slot, check, done, reused, policy, authority, review, finish)
       val reusable = reused.get(check.identity).filterNot(_ => forceFresh)
       for {
+        _ <- source.payload.validationExecutionError match {
+          case None => Consequence.unit
+          case Some(error) => for {
+            key <- Option.when(error.intent.startsWith(store.identity + ":native-"))(
+              error.intent.stripPrefix(store.identity + ":native-")).map(Consequence.success)
+              .getOrElse(N.invalid("returned Purpose error has a foreign intent"))
+            original <- store.loadC(key.stripPrefix(store.key(""))).flatMap(_.map(Consequence.success)
+              .getOrElse(N.invalid("returned Purpose error lacks its intent")))
+            _ <- if (error.check == check.identity && check.native.nonEmpty && reusable.isEmpty &&
+                N.validExecutionError(error, check.native) &&
+                returnedCheckIntentKey(key, store.key(prefix + "-check-" + done + "-intent")) &&
+                original.record.causation.value == "native-repository:" + store.identity + ":" + key &&
+                source.record.revision == original.record.revision.next && source.record.history.dropRight(1) == original.record.history &&
+                original.payload.stage == "PurposeChecking" && original.payload.purposes.contains(progress) &&
+                source.payload.copy(stage = "PurposeChecking", validationExecutionError = None) == original.payload)
+              Consequence.unit else N.invalid("returned Purpose error crosses its exact candidate, check or prefix")
+          } yield ()
+        }
         _ <- RepositorySyncPurposeTestOnlyContinuation.authenticateC(store, source)
         _ <- RepositorySyncFormalFailureContinuation.authenticatePurposeAttemptC(store, source, policy)
         scoped <- _checked_workspace_c(store, slot, progress)
@@ -432,12 +500,34 @@ private[smworkflow] object RepositorySyncPurposeRuntime {
           expected <- E.executeGitC(scoped, GitOperation.Root, slot.workspace).flatMap(_.valueC)
           _ <- if (actual == expected) Consequence.unit else N.invalid("purpose check workspace does not consume the actual materialized candidate root")
         } yield ())
-        intent <- _save_("check-" + done + "-intent", "PurposeChecking", source, progress,
+        retry = source.payload.validationExecutionError.fold("")(_ => "-retry-" + source.record.revision.value)
+        intent <- _save_("check-" + done + "-intent" + retry, "PurposeChecking", source, progress,
           Option.when(reusable.isEmpty && RepositorySyncPurposeTestInterruption.direct(check))(N.strictPurposeTestEvidence))
         // Selection-correction additions require a real new typed invocation;
         // historical reuse cannot stand in for the missing TestOnly evidence.
         receipt <- reusable match {
           case Some(value) => Consequence.success(value)
+          case None if check.native.nonEmpty => for {
+            workspace <- WorkspaceId.parseC(slot.checkWorkspaces.getOrElse(check.identity, slot.workspace))
+            _ <- if (workspace.value == check.native.get.workspace) Consequence.unit
+              else N.invalid("native purpose check workspace differs from its fixed selection")
+            identity <- ValidationCheckId.parseC(check.identity)
+            result <- E.validationCheckAttemptC(scoped, ValidationCheckTarget(workspace, identity),
+              Some(cause => _purpose_validation_error_c(store, intent, prefix, done, retry, check, "returned-error", cause)))
+            observed <- result match {
+              case ValidationCheckExecutionAttempt.Observed(value) => WorkflowValidation.nativeObservationC(check.native.get, value).flatMap { observed =>
+                WorkflowValidation.prerequisiteConclusion(observed) match {
+                  case Some(cause) => _purpose_validation_error_c(store, intent, prefix, done, retry, check,
+                    "prerequisite-unavailable", cause, Some(observed))
+                  case None => Consequence.success(observed)
+                }
+              }
+              case ValidationCheckExecutionAttempt.AdmissionRejected(_, _, cause) =>
+                _purpose_validation_error_c(store, intent, prefix, done, retry, check, "admission-rejected", cause)
+              case ValidationCheckExecutionAttempt.Uncertain(_, _, cause) =>
+                _purpose_validation_error_c(store, intent, prefix, done, retry, check, "uncertain", cause)
+            }
+          } yield C.nativeReceipt(check.identity, observed)
           case None => E.repositoryValidationAttemptC(scoped, check.ordinal, check.kind,
             Some(slot.checkWorkspaces.getOrElse(check.identity, slot.workspace)),
             lintBase = progress.candidate.map(_.parent), lintCandidateWorkspace = Some(slot.workspace),
@@ -446,11 +536,15 @@ private[smworkflow] object RepositorySyncPurposeRuntime {
             case _ => N.uncertain("purpose check admission/execution is unavailable or unknown; no PASS, review acceptance or replay")
           }
         }
-        checked <- _save_("check-" + done + "-result",
-          if (receipt.termination == "exited" && receipt.exitCode.exists(_ != 0)) "PurposeRepairRequired" else "PurposeMaterialized", intent,
+        checked <- _save_("check-" + done + "-result" + retry, checkResultStage(receipt), intent,
           progress.copy(receipts = progress.receipts :+ receipt))
         output <- if (!C.productSuccessful(receipt, check)) Consequence.success(NativeWorkflowOperationOutput.repositoryWait(
-          store.identity, "Actual purpose product check failed or is unknown; existing FIX/semantic handling remains required and no commit is admitted", "purpose-check-failed"))
+          store.identity,
+          if (receipt.native.exists(_.attempt.evidence.toolFacts.hcursor.get[String]("unavailablePrerequisite").isRight))
+            "Python validation prerequisite unavailable or unverified; the original execution receipt is retained and no source repair is inferred."
+          else "Actual purpose product check failed or is unknown; existing FIX/semantic handling remains required and no commit is admitted",
+          if (receipt.native.exists(_.attempt.evidence.toolFacts.hcursor.get[String]("unavailablePrerequisite").isRight))
+            "purpose-validation-prerequisite-unavailable" else "purpose-check-failed"))
           else _checks_c(store, checked, slot, reused, policy, authority, review, finish)
       } yield output
     } else for {
@@ -471,7 +565,8 @@ private[smworkflow] object RepositorySyncPurposeRuntime {
       assessment <- GoalPhaseStepAssessment.assessPurposeC(slot.actionPolicy,
         GoalPhaseOrderedProgression.Snapshot(progress.candidate.get.parent, progress.candidate.get.tree),
         store.reference(prefix + "-assessment").identity, progress.receipts.head,
-        selected.map(check => GoalPhaseNativeValidation.Check(check.identity, check.ordinal, check.kind, testScope = check.testScope)), progress.receipts.drop(1),
+        selected.map(check => GoalPhaseNativeValidation.Check(check.identity, check.ordinal, check.kind, testScope = check.testScope,
+          managedWorkspace = check.workspace, native = check.native)), progress.receipts.drop(1),
         ordinaryFull = progress.sessionWorkspace.nonEmpty && progress.selection.exists(_.depth == "FULL"),
         batchCompile = progress.batchAdmission.nonEmpty)
       priorReview <- if (assessment.branch == "admit") Consequence.success(Option.empty[org.goldenport.cncf.workflow.ContextReference])

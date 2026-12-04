@@ -1,7 +1,7 @@
 /**
  * @since   Oct. 27, 2026
  *  version Nov. 29, 2026
- * @version Dec.  2, 2026
+ * @version Dec.  4, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -224,14 +224,14 @@ private[smworkflow] object DelegateTask {
     */
   def selectChecksC(input: S.Input, available: Vector[GoalPhaseNativeValidation.Check]): Consequence[Vector[GoalPhaseNativeValidation.Check]] = {
     val explicit = input.checks.flatMap(id => available.find(_.identity == id))
-    val lint = available.filter(_.kind == WorkflowSbtValidation.Kind.FixCheck)
+    val lint = available.filter(_.sbtKind.contains(WorkflowSbtValidation.Kind.FixCheck))
     if (input.checks.exists(id => available.count(_.identity == id) != 1)) invalid("required check has no unambiguous installed binding")
-    else if (input.scalaLint == "required" && !explicit.exists(_.kind == WorkflowSbtValidation.Kind.FixCheck) && lint.size != 1)
+    else if (input.scalaLint == "required" && !explicit.exists(_.sbtKind.contains(WorkflowSbtValidation.Kind.FixCheck)) && lint.size != 1)
       invalid("required Scala lint needs one unambiguous installed fix-check binding")
     else {
-      val required = if (input.scalaLint == "required" && !explicit.exists(_.kind == WorkflowSbtValidation.Kind.FixCheck)) explicit ++ lint else explicit
-      if (input.delegation.exists(_.validationScope == "broad") && !required.exists(_.kind == WorkflowSbtValidation.Kind.Test)) {
-      val full = available.filter(_.kind == WorkflowSbtValidation.Kind.Test)
+      val required = if (input.scalaLint == "required" && !explicit.exists(_.sbtKind.contains(WorkflowSbtValidation.Kind.FixCheck))) explicit ++ lint else explicit
+      if (input.delegation.exists(_.validationScope == "broad") && !required.exists(fullBehavior)) {
+      val full = available.filter(fullBehavior)
       if (full.size != 1) invalid("broad uncovered impact requires one unambiguous installed FULL binding")
       else Consequence.success(required ++ full)
       } else Consequence.success(required)
@@ -240,23 +240,27 @@ private[smworkflow] object DelegateTask {
   def selectedChecksValid(input: S.Input, selected: Vector[GoalPhaseNativeValidation.Check]): Boolean =
     selected.filter(c => input.checks.contains(c.identity)).map(_.identity) == input.checks &&
       selected.filterNot(c => input.checks.contains(c.identity)).forall(c =>
-        !selected.exists(e => input.checks.contains(e.identity) && e.kind == c.kind) &&
-          ((input.scalaLint == "required" && c.kind == WorkflowSbtValidation.Kind.FixCheck) ||
-          (input.delegation.exists(_.validationScope == "broad") && c.kind == WorkflowSbtValidation.Kind.Test))) &&
-      selected.filterNot(c => input.checks.contains(c.identity)).map(_.kind).distinct.size == selected.count(c => !input.checks.contains(c.identity)) &&
-      (input.scalaLint != "required" || selected.exists(_.kind == WorkflowSbtValidation.Kind.FixCheck)) &&
+        !selected.exists(e => input.checks.contains(e.identity) && e.sbtKind.nonEmpty && e.sbtKind == c.sbtKind) &&
+          ((input.scalaLint == "required" && c.sbtKind.contains(WorkflowSbtValidation.Kind.FixCheck)) ||
+          (input.delegation.exists(_.validationScope == "broad") && fullBehavior(c)))) &&
+      selected.filterNot(c => input.checks.contains(c.identity)).map(_.identity).distinct.size == selected.count(c => !input.checks.contains(c.identity)) &&
+      (input.scalaLint != "required" || selected.exists(_.sbtKind.contains(WorkflowSbtValidation.Kind.FixCheck))) &&
       selected.map(_.identity).distinct.size == selected.size
   def checksC(input: S.Input, selected: Vector[GoalPhaseNativeValidation.Check]): Consequence[Unit] = {
     val contract = input.delegation.get
-    val kinds = selected.map(_.kind).toSet
+    val kinds = selected.flatMap(_.sbtKind).toSet
+    val nativeTest = selected.exists(_.native.exists(_.purpose == WorkflowValidation.Purpose.Test))
     if (!valid(contract) || (input.kind == "documentation") != (contract.validationScope == "documentation"))
       invalid("incomplete owners, authority, delivery or impact policy")
     else if (input.reviewRequired && !contract.permittedOperations.contains("review")) invalid("required review operation is outside authorization")
-    else if (input.kind == "code" && (!kinds(WorkflowSbtValidation.Kind.Compile) || !kinds(WorkflowSbtValidation.Kind.TestOnly)))
+    else if (input.kind == "code" && !nativeTest && (!kinds(WorkflowSbtValidation.Kind.Compile) || !kinds(WorkflowSbtValidation.Kind.TestOnly)))
       invalid("code delivery requires compile and applicable executed focused behavioral tests")
-    else if (contract.validationScope == "broad" && !kinds(WorkflowSbtValidation.Kind.Test)) invalid("broad or explicit FULL impact requires a selected FULL check")
+    else if (contract.validationScope == "broad" && !selected.exists(fullBehavior)) invalid("broad or explicit FULL impact requires a selected FULL check")
     else Consequence.unit
   }
+  private def fullBehavior(check: GoalPhaseNativeValidation.Check): Boolean =
+    check.sbtKind.contains(WorkflowSbtValidation.Kind.Test) || check.native.exists(request =>
+      request.purpose == WorkflowValidation.Purpose.Test && request.selection.kind == WorkflowValidation.SelectionKind.All)
 
   /** Stable native identity for one request/role, not a queue or separate index.
     * Redelivered Start addresses the existing instance rather than a repair Session.

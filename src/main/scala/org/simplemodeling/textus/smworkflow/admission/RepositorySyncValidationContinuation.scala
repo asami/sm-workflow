@@ -26,7 +26,8 @@ import RepositorySyncPurposeTestOnlyContinuation as AdditionalTest
 /** Explicit append-only direction for an ended invocation with no check result.
   * Description observes Git; adoption only appends a native mechanical record.
   * @since   Oct. 26, 2026
-  * @version Nov. 21, 2026
+  *  version Nov. 21, 2026
+  * @version Dec.  4, 2026
   */
 private[smworkflow] object RepositorySyncValidationContinuation {
   val purpose = "repository-sync-validation-continuation"
@@ -34,7 +35,7 @@ private[smworkflow] object RepositorySyncValidationContinuation {
   val describeOperation = "describeRepositorySyncValidationContinuation"
   val adoptionOperation = "adoptRepositorySyncValidationContinuation"
   val choices = Vector("AuthorizeNewValidation", "AdoptCurrentFullState", "Defer")
-  val message = "The selected validation intent has no result. The trusted host must independently verify that " +
+  val message = "The selected validation intent has no successful result; a returned execution error, if any, is retained separately. The trusted host must independently verify that " +
     "the original invocation ended or never started and attest priorExecutionEnded=true. Explicit acceptance " +
     "preserves its original UNKNOWN effects. AuthorizeNewValidation reuses only the successful prefix for the " +
     "unchanged clean candidate. AdoptCurrentFullState explicitly covers every listed staged and unstaged path " +
@@ -49,12 +50,15 @@ private[smworkflow] object RepositorySyncValidationContinuation {
     candidateAfter: G.Observed, candidateTree: String, candidateMethod: String, checkpoint: String,
     validationPolicy: C.Policy, intentReference: ContextReference, intentRevision: String,
     checkIndex: Int, check: C.Check, successfulPrefix: Vector[C.Receipt], actual: G.Observed,
-    indexTree: String, continuationPolicy: String, phase: Option[String] = None)
+    indexTree: String, continuationPolicy: String, phase: Option[String] = None,
+    executionError: Option[N.ValidationExecutionError] = None, attempt: Int = 0)
   object Target {
     private def _canonical(value: Json): Json = value.mapObject(_.filter { case (_, field) => !field.isNull }
       .mapValues(_canonical)).mapArray(_.map(_canonical))
     given Encoder[Target] = Encoder.instance[Target](value => _canonical(Json.obj(
       "phase" -> value.phase.asJson,
+      "executionError" -> value.executionError.asJson,
+      "attempt" -> Option.when(value.attempt > 0)(value.attempt).asJson,
       "sessionId" -> value.sessionId.asJson,
       "context" -> value.context.asJson,
       "root" -> value.root.asJson,
@@ -80,6 +84,8 @@ private[smworkflow] object RepositorySyncValidationContinuation {
       "continuationPolicy" -> value.continuationPolicy.asJson)))
     private val _raw: Decoder[Target] = Decoder.instance(cursor => for {
       phase <- cursor.get[Option[String]]("phase")
+      executionerror <- cursor.get[Option[N.ValidationExecutionError]]("executionError")
+      attempt <- cursor.get[Option[Int]]("attempt")
       sessionid <- cursor.get[String]("sessionId")
       context <- cursor.get[F.StartContext]("context")
       root <- cursor.get[String]("root")
@@ -106,7 +112,7 @@ private[smworkflow] object RepositorySyncValidationContinuation {
     } yield Target(sessionid, context, root, endpoint, frontierrevision, frontiercause, namespace,
       candidatereference, candidaterevision, candidatebefore, candidateafter, candidatetree,
       candidatemethod, checkpoint, validationpolicy, intentreference, intentrevision, checkindex,
-      check, successfulprefix, actual, indextree, continuationpolicy, phase))
+      check, successfulprefix, actual, indextree, continuationpolicy, phase, executionerror, attempt.getOrElse(0)))
     given Decoder[Target] = Decoder.instance(cursor => _raw(cursor).flatMap(value =>
       if (validTarget(value) && value.asJson == cursor.value) Right(value)
       else Left(io.circe.DecodingFailure("Continuation target requires the exact complete canonical contract", cursor.history))))
@@ -171,7 +177,8 @@ private[smworkflow] object RepositorySyncValidationContinuation {
     t.candidateTree == t.candidateAfter.tree && Set("equal", "local-ahead", "fast-forward")(t.candidateMethod) &&
     t.checkpoint != null && (t.checkpoint.isEmpty || _oid(t.checkpoint)) && t.validationPolicy != null &&
     t.validationPolicy.validateC.isSuccess && _ref(t.intentReference) && t.intentReference.revision == "1" && _revision(t.intentRevision) &&
-    t.intentRevision == t.frontierRevision && t.checkIndex >= 0 && t.checkIndex <= t.validationPolicy.checks.size &&
+    (if (t.executionError.isEmpty) t.intentRevision == t.frontierRevision
+      else BigInt(t.intentRevision) + 1 == BigInt(t.frontierRevision)) && t.checkIndex >= 0 && t.checkIndex <= t.validationPolicy.checks.size &&
     t.check != null && (Vector(C.Check("index-local", 0)) ++ t.validationPolicy.checks).lift(t.checkIndex).contains(t.check) &&
     t.successfulPrefix != null && t.successfulPrefix.size == t.checkIndex &&
     validPrefix(t.successfulPrefix, t.validationPolicy) && _observed(t.actual) && _oid(t.indexTree) &&
@@ -179,8 +186,12 @@ private[smworkflow] object RepositorySyncValidationContinuation {
     t.actual.branch == t.candidateAfter.branch && t.actual.trackingTip == t.candidateAfter.trackingTip &&
     t.continuationPolicy == policy &&
     t.candidateReference.identity == t.sessionId + ":native-" + N.phaseKey(t.phase, t.namespace, "integrated") &&
-    t.intentReference.identity == t.sessionId + ":native-" + N.phaseKey(t.phase, t.namespace, "validation-intent-" + t.checkIndex) &&
-    t.frontierCause == "native-repository:" + t.sessionId + ":" + N.phaseKey(t.phase, t.namespace, "validation-intent-" + t.checkIndex)
+    t.attempt >= 0 && t.intentReference.identity == t.sessionId + ":native-" + N.phaseKey(t.phase, t.namespace,
+      "validation-intent-" + t.checkIndex + C.retrySuffix(t.attempt)) &&
+    t.executionError.forall(e => e.check == t.check.identity && e.intent == t.intentReference.identity &&
+      (e.kind != "prerequisite-unavailable" || t.check.native.nonEmpty) && N.validExecutionError(e, t.check.native)) &&
+    t.frontierCause == "native-repository:" + t.sessionId + ":" + N.phaseKey(t.phase, t.namespace,
+      (if (t.executionError.isEmpty) "validation-intent-" else "validation-error-") + t.checkIndex + C.retrySuffix(t.attempt))
   private[admission] def validPrefix(receipts: Vector[C.Receipt], policy: C.Policy): Boolean =
     receipts != null && policy != null && receipts.size <= policy.checks.size + 1 &&
       receipts.zipWithIndex.forall { (r, i) => r != null &&
@@ -363,11 +374,14 @@ private[smworkflow] object RepositorySyncValidationContinuation {
               .getOrElse(N.invalid("adopted direction lost its original candidate")))
             original <- C.integrationSourceC(candidate)
             actualcandidate <- _prefix_c(before, original.record.revision)
-            intent <- originalstore.loadC("validation-intent-" + direction.target.checkIndex).flatMap(_.map(Consequence.success)
+            suffix = C.retrySuffix(direction.target.attempt)
+            intent <- originalstore.loadC("validation-intent-" + direction.target.checkIndex + suffix).flatMap(_.map(Consequence.success)
               .getOrElse(N.invalid("adopted direction lost its original resultless intent")))
-            result <- originalstore.loadC("validation-result-" + direction.target.checkIndex)
+            result <- originalstore.loadC("validation-result-" + direction.target.checkIndex + suffix)
+            error <- originalstore.loadC("validation-error-" + direction.target.checkIndex + suffix)
             state <- intent.payload.validation.map(Consequence.success).getOrElse(N.invalid("adopted original intent has no check selection"))
-            _ <- if (actualcandidate == original.record && direction.target.namespace == originalstore.namespace && intent.record == before && result.isEmpty &&
+            _ <- if (actualcandidate == original.record && direction.target.namespace == originalstore.namespace &&
+                _frontier_matches(intent, error, before, direction.target.executionError) && result.isEmpty &&
                 direction.target.candidateRevision == original.record.revision.value.toString &&
                 direction.target.candidateBefore == original.payload.before &&
                 original.payload.after.contains(direction.target.candidateAfter) &&
@@ -377,6 +391,7 @@ private[smworkflow] object RepositorySyncValidationContinuation {
                 state.mode == direction.target.validationPolicy.mode && state.reason == direction.target.validationPolicy.reason &&
                 state.receipts == direction.target.successfulPrefix && original.payload.continuation == originalstore.continuation)
               Consequence.unit else N.invalid("adopted direction crosses its exact original candidate, intent or receipt selection")
+            _ <- _validate_prior_attempts_c(originalstore, before, direction.target.checkIndex, direction.target.attempt, state)
             _ <- _validate_receipts_c(originalstore, original, state, direction.target.validationPolicy, before)
             _ <- if (saved.record == next && direction.target.frontierRevision == source &&
                 direction.target.phase == store.phase && direction.target.sessionId == store.identity && direction.target.context == store.context &&
@@ -420,18 +435,30 @@ private[smworkflow] object RepositorySyncValidationContinuation {
         source.record.causation.value == "native-repository:" + identity + ":" + store.key("integrated")) Consequence.unit
       else N.invalid("continuation candidate is not the actual selected native history source")
     _ <- policy.validateC
-    index <- (0 to policy.checks.size).find(i => current.causation.value ==
-      "native-repository:" + identity + ":" + store.key("validation-intent-" + i))
-      .map(Consequence.success).getOrElse(N.invalid("current frontier is not a resultless intent; failures with results require the existing owner route"))
-    intent <- store.loadC("validation-intent-" + index).flatMap(_.map(Consequence.success)
+    prefix = "native-repository:" + identity + ":" + store.key("")
+    relative = current.causation.value.stripPrefix(prefix)
+    pattern = "validation-(?:intent|error)-([0-9]+)(?:-retry-([1-9][0-9]*))?".r
+    selected <- relative match {
+      case pattern(rawIndex, rawAttempt) if current.causation.value.startsWith(prefix) =>
+        scala.util.Try((rawIndex.toInt, Option(rawAttempt).fold(0)(_.toInt))).toOption
+          .filter((index, _) => index >= 0 && index <= policy.checks.size).map(Consequence.success)
+          .getOrElse(N.invalid("validation frontier ordinal exceeds the selected checks"))
+      case _ => N.invalid("current frontier is not a selected validation intent or returned error")
+    }
+    (index, attempt) = selected
+    suffix = C.retrySuffix(attempt)
+    intent <- store.loadC("validation-intent-" + index + suffix).flatMap(_.map(Consequence.success)
       .getOrElse(N.invalid("continuation intent is absent")))
-    result <- store.loadC("validation-result-" + index)
+    result <- store.loadC("validation-result-" + index + suffix)
+    error <- store.loadC("validation-error-" + index + suffix)
     state <- intent.payload.validation.map(Consequence.success).getOrElse(N.invalid("continuation intent has no selected check facts"))
-    _ <- if (intent.record == current && result.isEmpty && intent.payload.stage == "IntegrationValidationChecking" &&
+    _ <- if (_frontier_matches(intent, error, current, error.flatMap(_.payload.validationExecutionError)) &&
+        result.isEmpty && intent.payload.stage == "IntegrationValidationChecking" &&
         state.sourceRevision == source.record.revision.value.toString && state.mode == policy.mode &&
         state.reason == policy.reason && state.selected == policy.checks && state.receipts.size == index &&
         validPrefix(state.receipts, policy) && intent.payload.continuation == store.continuation)
       Consequence.unit else N.invalid("continuation source, result absence or exact selected check policy differs")
+    _ <- _validate_prior_attempts_c(store, current, index, attempt, state)
     _ <- _validate_receipts_c(store, source, state, policy, current)
     native <- G.inspectC(core)
     _ <- store.scopeC(native.observed)
@@ -445,33 +472,85 @@ private[smworkflow] object RepositorySyncValidationContinuation {
       current.causation.value, store.namespace, ContextReference(store.reference("integrated").identity, "1"),
       source.record.revision.value.toString, source.payload.before, source.payload.after.get, source.payload.indexTree.get,
       source.payload.method.get, source.payload.checkpoint.getOrElse(""), policy,
-      ContextReference(store.reference("validation-intent-" + index).identity, "1"), current.revision.value.toString,
+      ContextReference(store.reference("validation-intent-" + index + suffix).identity, "1"), intent.record.revision.value.toString,
       index, (Vector(C.Check("index-local", 0)) ++ policy.checks)(index), state.receipts, native.observed, tree,
-      RepositorySyncValidationContinuation.policy, store.phase)
+      RepositorySyncValidationContinuation.policy, store.phase, error.flatMap(_.payload.validationExecutionError), attempt)
     _ <- if (validTarget(target)) Consequence.unit else N.invalid("continuation target is incomplete")
   } yield Source(session, store, source, intent, target)
+
+  private def _frontier_matches(intent: N.Stage, error: Option[N.Stage], current: InstanceRecord,
+    expected: Option[N.ValidationExecutionError]): Boolean = error match {
+    case None => expected.isEmpty && intent.record == current
+    case Some(saved) => expected.nonEmpty && saved.record == current &&
+      saved.record.revision == intent.record.revision.next && saved.record.history.dropRight(1) == intent.record.history &&
+      saved.payload.validationExecutionError == expected &&
+      saved.payload.copy(validationExecutionError = None) == intent.payload
+  }
+
+  private def _validate_prior_attempts_c(store: N.Store, current: InstanceRecord, index: Int,
+    attempt: Int, state: C.State): Consequence[Unit] =
+    (0 until attempt).foldLeft(Consequence.unit) { (prior, ordinal) => prior.flatMap { _ =>
+      val suffix = C.retrySuffix(ordinal)
+      val intentKey = "validation-intent-" + index + suffix
+      for {
+      intent <- store.loadC(intentKey).flatMap(_.map(Consequence.success)
+        .getOrElse(N.invalid("prior retry intent is absent")))
+      error <- store.loadC("validation-error-" + index + suffix).flatMap(_.map(Consequence.success)
+        .getOrElse(N.invalid("prior retry requires an actual returned error")))
+      next <- store.loadC("validation-intent-" + index + C.retrySuffix(ordinal + 1)).flatMap(_.map(Consequence.success)
+        .getOrElse(N.invalid("retry successor intent is absent")))
+      result <- store.loadC("validation-result-" + index + suffix)
+      actual <- _prefix_c(current, error.record.revision)
+      _ <- if (index > 0 && result.isEmpty && actual == error.record &&
+          intent.payload.validation.contains(state) && next.payload.validation.contains(state) &&
+          error.record.revision == intent.record.revision.next && error.record.history.dropRight(1) == intent.record.history &&
+          next.record.revision == error.record.revision.next && next.record.history.dropRight(1) == error.record.history &&
+          error.payload.copy(validationExecutionError = None) == intent.payload &&
+          error.payload.validationExecutionError.exists(e => e.check == state.selected(index - 1).identity &&
+            e.intent == store.reference(intentKey).identity && N.validExecutionError(e, state.selected(index - 1).native))) Consequence.unit
+        else N.invalid("retry chain crosses its actual error, check or successful prefix")
+    } yield () }}
 
   private def _validate_receipts_c(store: N.Store, source: N.Stage, state: C.State, policy: C.Policy,
     current: InstanceRecord): Consequence[Unit] = {
     val seed = source.payload.continuation.filter(_.choice == "AuthorizeNewValidation").map(_.target.successfulPrefix).getOrElse(Vector.empty)
     if (state.receipts.take(seed.size) != seed || !validPrefix(seed, policy))
       N.invalid("continuation seeded receipts differ from the actual adopted original prefix")
-    else (seed.size until state.receipts.size).foldLeft(Consequence.unit) { (prior, index) => prior.flatMap { _ =>
-      for {
-        intent <- store.loadC("validation-intent-" + index).flatMap(_.map(Consequence.success)
-          .getOrElse(N.invalid("successful prefix lacks its original check intent")))
-        saved <- store.loadC("validation-result-" + index).flatMap(_.map(Consequence.success)
-          .getOrElse(N.invalid("successful prefix lacks its original check result")))
-        actual <- _prefix_c(current, saved.record.revision)
-        _ <- if (actual == saved.record && saved.record.revision == intent.record.revision.next &&
-            saved.record.history.dropRight(1) == intent.record.history &&
-            intent.payload.validation.contains(state.copy(receipts = state.receipts.take(index))) &&
-            saved.payload.validation.contains(state.copy(receipts = state.receipts.take(index + 1))) &&
-            saved.payload.stage == "IntegrationValidationChecking" &&
-            saved.record.causation.value == "native-repository:" + store.identity + ":" + store.key("validation-result-" + index)) Consequence.unit
-          else N.invalid("successful prefix crosses its original contiguous check intent/result and native history")
-      } yield ()
-    }}
+    else (seed.size until state.receipts.size).foldLeft(Consequence.success(source)) { (prior, index) => prior.flatMap { previous =>
+      def find(previousAttempt: N.Stage, attempt: Int): Consequence[N.Stage] = {
+        val suffix = C.retrySuffix(attempt)
+        val intentKey = "validation-intent-" + index + suffix
+        val resultKey = "validation-result-" + index + suffix
+        for {
+          intent <- store.loadC(intentKey).flatMap(_.map(Consequence.success)
+            .getOrElse(N.invalid("successful prefix lacks its selected check intent")))
+          error <- store.loadC("validation-error-" + index + suffix)
+          saved <- store.loadC(resultKey)
+          _ <- if (intent.record.revision == previousAttempt.record.revision.next &&
+              intent.record.history.dropRight(1) == previousAttempt.record.history &&
+              intent.payload.validation.contains(state.copy(receipts = state.receipts.take(index)))) Consequence.unit
+            else N.invalid("successful prefix intent crosses its prior attempt or candidate")
+          result <- error match {
+            case Some(e) if saved.isEmpty && index > 0 && attempt < Int.MaxValue &&
+                e.record.revision == intent.record.revision.next && e.record.history.dropRight(1) == intent.record.history &&
+                e.payload.copy(validationExecutionError = None) == intent.payload &&
+                e.payload.validationExecutionError.exists(value => value.check == state.selected(index - 1).identity &&
+                  value.intent == store.reference(intentKey).identity && N.validExecutionError(value, state.selected(index - 1).native)) => find(e, attempt + 1)
+            case Some(_) => N.invalid("successful prefix contains a crossed returned error")
+            case None => saved.map(Consequence.success).getOrElse(N.invalid("successful prefix lacks its actual check result"))
+          }
+          actual <- _prefix_c(current, result.record.revision)
+          _ <- if (actual == result.record && result.payload.validation.contains(state.copy(receipts = state.receipts.take(index + 1))) &&
+              result.payload.stage == "IntegrationValidationChecking") Consequence.unit
+            else N.invalid("successful prefix crosses its selected result and native history")
+          _ <- if (error.nonEmpty || (result.record.revision == intent.record.revision.next &&
+              result.record.history.dropRight(1) == intent.record.history &&
+              result.record.causation.value == "native-repository:" + store.identity + ":" + store.key(resultKey))) Consequence.unit
+            else N.invalid("successful prefix result is not adjacent to its exact intent")
+        } yield result
+      }
+      find(previous, 0)
+    }}.map(_ => ())
   }
 
   def describeC(identity: String, d: F.Declaration, definition: DefinitionBinding, core: ActionCall.Core,
@@ -589,7 +668,7 @@ private[smworkflow] object RepositorySyncValidationContinuation {
         direction = Direction(supplied, input.choice, input.rationale, source.session.context.participantIdentity,
           reference, input.priorExecutionEnded, input.acceptOriginalUncertainty)
         _ <- source.store.scoped("").saveC(adoptionKey(supplied), "native-validation-continuation-admitted",
-          source.intent.record, source.intent.payload.copy(stage = "ValidationContinuationAdmitted", continuation = Some(direction)))
+          source.session.started.current, source.intent.payload.copy(stage = "ValidationContinuationAdmitted", continuation = Some(direction)))
       } yield V.RepositorySyncValidationContinuationAdoptionResult(input.sessionId, true, "adopted",
         "Continuation direction stored; the original UNKNOWN and receipts remain unchanged. Run separate ordinary advanceRepositorySync. " +
           (if (input.choice == "AdoptCurrentFullState") "The changed FULL_STATE candidate invalidates the old check scope; all checks run for its fresh tree." else "The unchanged candidate retains its successful check prefix."))

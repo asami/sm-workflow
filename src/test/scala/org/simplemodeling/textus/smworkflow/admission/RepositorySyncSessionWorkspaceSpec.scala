@@ -14,7 +14,7 @@ import SplitPhaseExplicitPartitionFixture.take
 
 /**
   * @since   Nov. 17, 2026
-  * @version Nov. 17, 2026
+  * @version Dec.  4, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
@@ -39,6 +39,41 @@ final class RepositorySyncSessionWorkspaceSpec extends AnyWordSpec with Matchers
     GoalPhaseStepAssessment.Policy("fixture", "code", "required", "off", "off", Vector.empty))
 
   "Session candidate retention" should {
+    "accept only the actual selected Purpose check intent and fresh retry identities" in {
+      val expected = "purpose-1-check-1-intent"
+      RepositorySyncPurposeRuntime.returnedCheckIntentKey(expected, expected) shouldBe true
+      RepositorySyncPurposeRuntime.returnedCheckIntentKey(expected + "-retry-7", expected) shouldBe true
+      RepositorySyncPurposeRuntime.returnedCheckIntentKey(expected + "-retry-0", expected) shouldBe false
+      RepositorySyncPurposeRuntime.returnedCheckIntentKey("purpose-1-check-2-intent", expected) shouldBe false
+      RepositorySyncPurposeRuntime.returnedCheckIntentKey(expected + "-retry-7-other", expected) shouldBe false
+    }
+
+    "bind a native check only to an equivalent granted candidate program" in {
+      val program = Json.obj("target" -> Json.fromString(source.value), "checkIdentity" -> Json.fromString("python-tests"),
+        "identity" -> Json.fromString("python-unittest"), "capability" -> Json.fromString("python"),
+        "executable" -> Json.fromString("/usr/bin/python3"), "fixedArguments" -> Json.arr(Json.fromString("-m")))
+      val request = WorkflowValidation.Request("python-tests", WorkflowValidation.Purpose.Test,
+        WorkflowValidation.Selection(WorkflowValidation.SelectionKind.All, Vector.empty), "python-unittest",
+        source.value, None, None, None, "unittest-complete", Some(program))
+      val check = RepositorySyncNativeMergeValidation.Check("python-tests", 1,
+        workspace = Some(source.value), native = Some(request))
+      val candidateProgram = program.mapObject(_.add("target", Json.fromString(alias.value)))
+      def host(candidate: Json, granted: Boolean = true) = Json.obj(
+        "validationChecks" -> Json.arr(program, candidate),
+        "grants" -> Json.arr(Json.obj("componentId" -> Json.fromString("component"),
+          "capabilities" -> Json.fromValues(if (granted) Vector(Json.fromString("python")) else Vector.empty))))
+      val bound = take(RepositorySyncPurposeWorkspace.nativeCandidateCheckC(host(candidateProgram), "component", alias.value, check))
+      bound.workspaceIdentity shouldBe alias.value
+      bound.native.get.workspace shouldBe alias.value
+      RepositorySyncPurposeWorkspace.nativeCandidateCheckC(host(candidateProgram, false), "component", alias.value, check).isSuccess shouldBe false
+      val changed = candidateProgram.mapObject(_.add("executable", Json.fromString("/other/python3")))
+      RepositorySyncPurposeWorkspace.nativeCandidateCheckC(host(changed), "component", alias.value, check).isSuccess shouldBe false
+      RepositorySyncPurposeWorkspace.nativeCandidateCheckC(host(program), "component", alias.value, check).isSuccess shouldBe false
+      val duplicate = host(candidateProgram).mapObject(_.add("validationChecks", Json.arr(program, candidateProgram, candidateProgram)))
+      RepositorySyncPurposeWorkspace.nativeCandidateCheckC(duplicate, "component", alias.value, check).isSuccess shouldBe false
+      RepositorySyncPurposeTestInterruption.direct(bound) shouldBe false
+      RepositorySyncPurposeTestInterruption.direct(RepositorySyncNativeMergeValidation.Check("legacy-test", 1)) shouldBe true
+    }
     "round trip actual typed materialization and observations and reject crossed fields" in {
       val material = take(R.materializationC(candidate, materialization))
       val observedRoot = take(R.rootC(root))

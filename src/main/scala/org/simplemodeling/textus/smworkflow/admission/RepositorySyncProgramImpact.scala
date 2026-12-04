@@ -24,7 +24,7 @@ import RepositorySyncNativeMergeValidation as V
   * review acceptance. Exact consumed Git blobs, modes and paths decide reuse.
   * @since   Oct. 28, 2026
   *  version Nov. 28, 2026
-  * @version Dec.  3, 2026
+  * @version Dec.  4, 2026
   */
 private[smworkflow] object RepositorySyncProgramImpact {
   final case class BuildRecord(workspace: String, binding: Option[SD.Binding], process: ProcessExecutionResult) {
@@ -215,8 +215,8 @@ private[smworkflow] object RepositorySyncProgramImpact {
     def checks: Vector[V.Check] = (coverage.map(_.check) ++ fullChecks).distinct
   }
   private[admission] def withoutFixCheck(policy: Policy): Option[Policy] = {
-    val coverage = policy.coverage.filterNot(_.check.kind == WorkflowSbtValidation.Kind.FixCheck)
-    val full = policy.fullChecks.filterNot(_.kind == WorkflowSbtValidation.Kind.FixCheck)
+    val coverage = policy.coverage.filterNot(_.check.sbtKind.contains(WorkflowSbtValidation.Kind.FixCheck))
+    val full = policy.fullChecks.filterNot(_.sbtKind.contains(WorkflowSbtValidation.Kind.FixCheck))
     if (coverage == policy.coverage && full == policy.fullChecks && policy.postReviewValidation.isEmpty) Some(policy)
     else Option.when(coverage.nonEmpty || full.nonEmpty)(policy.copy(
       coverage = coverage, fullChecks = full, postReviewValidation = None, fixCheckOmitted = Some(true)))
@@ -285,24 +285,26 @@ private[smworkflow] object RepositorySyncProgramImpact {
     programs <- plan.hcursor.get[Vector[Json]]("sbtPrograms").fold(e => N.invalid(e.message), Consequence.success)
     roots = workspaces.filter(_.hcursor.get[String]("root").contains(root))
       .flatMap(_.hcursor.get[String]("identity").toOption).toSet
-    bindings <- p.checks.foldLeft(Consequence.success(Map.empty[String, V.Check])) { (prior, check) => for {
-      values <- prior
-      candidates = programs.filter(program => program.hcursor.get[String]("operation").contains(check.kind.wire) &&
+    bindings <- p.checks.foldLeft(Consequence.success(Map.empty[String, V.Check])) { (prior, check) => prior.flatMap { values =>
+      if (check.native.nonEmpty) Consequence.success(values.updated(check.identity, check))
+      else {
+      val candidates = programs.filter(program => program.hcursor.get[String]("operation").contains(check.kind.wire) &&
         program.hcursor.get[String]("target").toOption.exists(roots.contains))
         .flatMap(_.hcursor.get[String]("target").toOption).distinct
       // Preserve an existing exact legacy alias when it is genuinely bound to
       // this root. Otherwise require a unique ordinary destination, never pick
       // another repository's same ordinal or silently resolve ambiguity.
-      exact = candidates.filter(_ == check.workspaceIdentity)
-      selected = if (exact.nonEmpty) exact else if (check.workspace.nonEmpty) Vector.empty else candidates
-      resolved = if (selected.size != 1) check.copy(setupRequired = Some(
+      val exact = candidates.filter(_ == check.workspaceIdentity)
+      val selected = if (exact.nonEmpty) exact else if (check.workspace.nonEmpty) Vector.empty else candidates
+      val resolved = if (selected.size != 1) check.copy(setupRequired = Some(
         "ValidationSetupRequired: check " + check.identity + " (" + check.kind.wire +
           ") requires one declared ordinary SBT workspace for " + root + "; candidates=" + selected.mkString(",")))
         else if (selected.head == "sm-workflow-repository-validation-" + check.ordinal)
           check.copy(workspace = None, setupRequired = None)
         else check.copy(workspace = Some(selected.head), setupRequired = None)
-      grouped = if (resolved.metadata.exists(_.query.standardFramework)) resolved.copy(ordinaryDiscovery = true) else resolved
-    } yield values.updated(check.identity, grouped) }
+      val grouped = if (resolved.metadata.exists(_.query.standardFramework)) resolved.copy(ordinaryDiscovery = true) else resolved
+      Consequence.success(values.updated(check.identity, grouped))
+    } } }
     result = p.copy(coverage = p.coverage.map(c => c.copy(check = bindings(c.check.identity))),
       fullChecks = p.fullChecks.map(c => bindings(c.identity)))
     _ <- validateC(result)
@@ -331,7 +333,7 @@ private[smworkflow] object RepositorySyncProgramImpact {
           program.hcursor.get[String]("operation").contains("test"))
         val admission = Option.when(testbindings.size == 1)(V.Check("ordinary-project-source", 3, WorkflowSbtValidation.Kind.Test,
           workspace = Some(workspace)))
-        val coverage = (admission.toVector ++ checks.filter(_.kind == WorkflowSbtValidation.Kind.FixCheck)).map(check =>
+        val coverage = (admission.toVector ++ checks.filter(_.sbtKind.contains(WorkflowSbtValidation.Kind.FixCheck))).map(check =>
           Coverage(check, Vector("src"), Vector("src"),
             "Registered source validation; final merge evidence selects the exact typed Test scope"))
         val policy = Policy(coverage, checks, Vector.empty,
@@ -343,7 +345,7 @@ private[smworkflow] object RepositorySyncProgramImpact {
         case Some(definition) if definition.target.root == root =>
           val checks = definition.repository.validation.checks
           if (!checks.exists(_.metadata.exists(_.query.standardFramework))) Consequence.success(None)
-          else if (checks.exists(_.kind == WorkflowSbtValidation.Kind.Test))
+          else if (checks.exists(_.sbtKind.contains(WorkflowSbtValidation.Kind.Test)))
             N.invalid("ValidationSetupRequired: ordinary FULL requires exact standard framework selection; raw Test cannot establish that coverage")
           else {
             val policy = Policy(Vector.empty, checks, Vector.empty,
@@ -438,7 +440,7 @@ private[smworkflow] object RepositorySyncProgramImpact {
         s.closure.startsWith(s.session + ":ordered-step-closure:")) && p.postReviewValidation != null &&
       p.postReviewValidation.forall(binding => binding != null && binding.valid) &&
       (if (p.fixCheckOmitted.contains(true))
-        p.postReviewValidation.isEmpty && p.checks.forall(c => c != null && c.kind != WorkflowSbtValidation.Kind.FixCheck)
+        p.postReviewValidation.isEmpty && p.checks.forall(c => c != null && !c.sbtKind.contains(WorkflowSbtValidation.Kind.FixCheck))
       else p.fullChecks.nonEmpty && (p.coverage.nonEmpty ||
         p.fullChecks.exists(check => check != null && (check.ordinaryDiscovery || check.metadata.exists(_.query.standardFramework))))))
     V.Policy("program-inputs", 1, "required", p.reason, p.checks).validateC
@@ -471,10 +473,10 @@ private[smworkflow] object RepositorySyncProgramImpact {
     val affected = (inputs.consumedPaths ++ inputs.unknownPaths).distinct.sorted
     val matching = p.coverage.filter(c => affected.exists(covers(c.affectedPaths, _)) ||
       affected.exists(covers(c.inputPaths, _)))
-    def _test_(check: V.Check): Boolean = check.kind == WorkflowSbtValidation.Kind.Test ||
-      check.kind == WorkflowSbtValidation.Kind.TestOnly
+    def _test_(check: V.Check): Boolean = check.sbtKind.contains(WorkflowSbtValidation.Kind.Test) ||
+      check.sbtKind.contains(WorkflowSbtValidation.Kind.TestOnly)
     val missing = affected.filter(path =>
-      !matching.exists(c => c.check.kind == WorkflowSbtValidation.Kind.Compile && covers(c.affectedPaths, path)) ||
+      !matching.exists(c => c.check.sbtKind.contains(WorkflowSbtValidation.Kind.Compile) && covers(c.affectedPaths, path)) ||
         !matching.exists(c => _test_(c.check) && covers(c.affectedPaths, path)))
     if (ordinary.depth == "FULL" || inputs.unknownPaths.nonEmpty || missing.nonEmpty)
       Selection("FULL", ordinary.reason + "; remote ordinary FULL: unknown inputs=" + inputs.unknownPaths.mkString(",") +
@@ -541,7 +543,7 @@ private[smworkflow] object RepositorySyncProgramImpact {
 
   private[admission] def scopedLintSelection(selection: Selection, paths: Vector[String]): Selection =
     selection.copy(checks = selection.checks.flatMap(check =>
-      if (check.kind != WorkflowSbtValidation.Kind.FixCheck) Vector(check)
+      if (!check.sbtKind.contains(WorkflowSbtValidation.Kind.FixCheck)) Vector(check)
       else if (paths.isEmpty) Vector.empty else Vector(check.copy(lintPaths = Some(paths)))), lintScope = Some(paths))
 
   private[admission] def validCommentParent(value: CommentParent): Boolean =
@@ -553,7 +555,7 @@ private[smworkflow] object RepositorySyncProgramImpact {
   private[admission] def retainedCommentChecks(selection: Selection): Boolean =
     selection.lintScope.contains(Vector.empty) && selection.checks.nonEmpty &&
       selection.reused.map(_.check) == selection.checks.map(_.identity) &&
-      selection.checks.forall(_.kind != WorkflowSbtValidation.Kind.FixCheck) &&
+      selection.checks.forall(!_.sbtKind.contains(WorkflowSbtValidation.Kind.FixCheck)) &&
       selection.reused.forall(ref => ref.validation.nonEmpty && ref.closure.nonEmpty)
 
   /** Compare the complete candidate with one parent, including mode and
@@ -576,7 +578,7 @@ private[smworkflow] object RepositorySyncProgramImpact {
   }
 
   private[admission] def commentCoverage(selection: Selection, evidence: Evidence): Option[Vector[(V.Check, V.Receipt)]] = {
-    val required = selection.checks.filter(_.kind != WorkflowSbtValidation.Kind.FixCheck)
+    val required = selection.checks.filter(!_.sbtKind.contains(WorkflowSbtValidation.Kind.FixCheck))
     val checked = required.flatMap { check =>
       val compatible = evidence.checks.filter(original =>
         original == check || (check.testScope.contains("admission") && original == check.copy(testScope = None)))
@@ -620,7 +622,7 @@ private[smworkflow] object RepositorySyncProgramImpact {
               proof = CommentParent(parent, evidence.tree, changes.map(_.path.value).sorted)
               refs = checked.map((check, _) => Reuse(check.identity, evidence.validation, evidence.closure, evidence.review))
               checks = checked.map(_._1)
-              depth = if (checks.exists(check => check.kind == WorkflowSbtValidation.Kind.Test &&
+              depth = if (checks.exists(check => check.sbtKind.contains(WorkflowSbtValidation.Kind.Test) &&
                 check.effectiveTestScope == SbtTestScope.Full)) "FULL" else selection.depth
               retained = selection.copy(depth = depth,
                 reason = "Only ordinary Scala comments differ from verified parent " + parent +
@@ -715,13 +717,13 @@ private[smworkflow] object RepositorySyncProgramImpact {
           } yield equivalent
         }
     } }.map { equivalent =>
-      val checks = (ordinary.checks ++ p.fullChecks.filter(_.kind == WorkflowSbtValidation.Kind.FixCheck)).distinct
-      val tests = checks.filter(_.kind == WorkflowSbtValidation.Kind.Test)
+      val checks = (ordinary.checks ++ p.fullChecks.filter(_.sbtKind.contains(WorkflowSbtValidation.Kind.FixCheck))).distinct
+      val tests = checks.filter(_.sbtKind.contains(WorkflowSbtValidation.Kind.Test))
       val typed = tests.nonEmpty && tests.forall(check =>
         check.metadata.isEmpty && check.invocation.isEmpty && !check.ordinaryDiscovery)
       if (!equivalent || !typed) _full_selection(p, "integrated/edited logic or unsupported source/typed Test coverage")
       else Selection("ADMISSION", "ADMISSION: final source files carry through one parent or differ only in proven ordinary comments; " + ordinary.reason,
-        checks.map(check => if (check.kind == WorkflowSbtValidation.Kind.Test)
+        checks.map(check => if (check.sbtKind.contains(WorkflowSbtValidation.Kind.Test))
           check.copy(testScope = Some("admission")) else check), Vector.empty)
     }
   }
@@ -798,7 +800,7 @@ private[smworkflow] object RepositorySyncProgramImpact {
           inputs.submoduleChanges || affected.exists(path => !_source_path(path)))
         _full_selection(p, "reclassified inputs exceed the retained Admission scope")
       else ordinary.copy(depth = "ADMISSION", checks =
-        (ordinary.checks ++ p.fullChecks.filter(_.kind == WorkflowSbtValidation.Kind.FixCheck)).distinct.map(check =>
+        (ordinary.checks ++ p.fullChecks.filter(_.sbtKind.contains(WorkflowSbtValidation.Kind.FixCheck))).distinct.map(check =>
         selected.find(original => original.copy(testScope = None) == check).getOrElse(check)))
     } else if (selected == p.fullChecks) ordinary.copy(depth = "FULL", checks = p.fullChecks)
     else ordinary
@@ -821,10 +823,10 @@ private[smworkflow] object RepositorySyncProgramImpact {
           impact <- state.impact
           if impact.checks == current.checks && state.selected == current.checks && current.checks.nonEmpty &&
             state.selected.forall(check => belongs(check.copy(testScope = None), p.checks)) &&
-            ((state.selected.exists(_.kind == WorkflowSbtValidation.Kind.Compile) &&
-              state.selected.exists(check => check.kind == WorkflowSbtValidation.Kind.Test ||
-                check.kind == WorkflowSbtValidation.Kind.TestOnly)) ||
-              state.selected.exists(check => check.kind == WorkflowSbtValidation.Kind.Test && check.effectiveTestScope == SbtTestScope.Admission) ||
+            ((state.selected.exists(_.sbtKind.contains(WorkflowSbtValidation.Kind.Compile)) &&
+              state.selected.exists(check => check.sbtKind.contains(WorkflowSbtValidation.Kind.Test) ||
+                check.sbtKind.contains(WorkflowSbtValidation.Kind.TestOnly))) ||
+              state.selected.exists(check => check.sbtKind.contains(WorkflowSbtValidation.Kind.Test) && check.effectiveTestScope == SbtTestScope.Admission) ||
               state.selected.exists(check => check.ordinaryDiscovery && state.receipts.exists(receipt =>
                 receipt.identity == check.identity && receipt.group.exists(_.successful)))) &&
             state.receipts.drop(2).zip(state.selected).forall((receipt, check) =>
@@ -884,6 +886,10 @@ private[smworkflow] object RepositorySyncProgramImpact {
       delta <- WorkflowManagedProcessExecution.executeGitC(store.core, GitOperation.TreeChanges(oldTree, newTree)).flatMap(_.valueC)
       reusable = selection.checks.filterNot(c => current._2.contains(c.identity)).filter { check =>
         reusableProductCheck(check, Reuse(check.identity, evidence.validation, evidence.closure, evidence.review), retained) &&
+          // unittest discovery may consume flat files and imports outside the
+          // conventional src/tests roots. Do not infer equivalence for its
+          // default from that incomplete path inventory.
+          defaultDiscoveryReuseAllowed(check.native, delta.isEmpty) &&
           p.coverage.find(coverage => coverage.check == check || coverage.check == check.copy(testScope = None)).exists(coverage => !delta.exists(c => covers(coverage.inputPaths, c.path.value))) &&
           evidence.checks.contains(check) && evidence.receipts.exists(r => r.identity == check.identity && V.productSuccessful(r, check))
       }
@@ -896,7 +902,10 @@ private[smworkflow] object RepositorySyncProgramImpact {
     * Confirm an already selected reference during reconstruction of its original validation.
     */
   private[admission] def reusableProductCheck(check: V.Check, reference: Reuse, retained: Vector[Reuse]): Boolean =
-    check.kind != WorkflowSbtValidation.Kind.FixCheck || retained.contains(reference)
+    !check.sbtKind.contains(WorkflowSbtValidation.Kind.FixCheck) || retained.contains(reference)
+
+  private[admission] def defaultDiscoveryReuseAllowed(request: Option[WorkflowValidation.Request], sameTree: Boolean): Boolean =
+    !request.exists(_.successPolicy == "unittest-complete") || sameTree
 
   /** Composition receives the existing managed native storage. These are reads
     * of actual Start, validation and committed Step closure, never caller claims.

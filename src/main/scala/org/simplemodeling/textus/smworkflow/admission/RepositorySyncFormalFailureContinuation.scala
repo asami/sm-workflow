@@ -23,7 +23,7 @@ import RepositorySyncPurposeContentContinuation.{canonical, exact, ordinary, rev
   * Formal failure and unknown old-worker effects retain separate provenance.
   * @since   Nov.  3, 2026
   *  version Nov. 20, 2026
-  * @version Dec.  2, 2026
+  * @version Dec.  4, 2026
   */
 private[smworkflow] object RepositorySyncFormalFailureContinuation {
   val policy = "sm-workflow.repository-sync-formal-failure-continuation.v1"
@@ -202,10 +202,14 @@ private[smworkflow] object RepositorySyncFormalFailureContinuation {
   private def _reference(identity: String, key: String): ContextReference = ContextReference(identity + ":native-" + key, "1")
   def completeFailure(receipt: C.Receipt, check: C.Check): Boolean = receipt != null && check != null &&
     receipt.identity == check.identity && receipt.termination == "exited" && receipt.exitCode.exists(_ != 0) &&
-    C.storedProductOutputValid(receipt) && receipt.sbt.forall(f => f.valid && f.kind == check.kind) &&
-    (receipt.sbt.nonEmpty || check.kind == WorkflowSbtValidation.Kind.Test) &&
+    (if (check.native.nonEmpty) C.receiptMatches(receipt, check) && receipt.native.exists(value =>
+      value.attempt.verdict == WorkflowValidation.Verdict.Failed &&
+        WorkflowSbtCapture.text(value.process.stdout).textStatus == "complete" &&
+        WorkflowSbtCapture.text(value.process.stderr).textStatus == "complete")
+    else C.storedProductOutputValid(receipt) && receipt.sbt.forall(f => f.valid && f.kind == check.kind) &&
+    (receipt.sbt.nonEmpty || check.sbtKind.contains(WorkflowSbtValidation.Kind.Test)) &&
     receipt.processObservation.forall(p => !p.stdout.truncated && !p.stderr.truncated &&
-      WorkflowSbtCapture.text(p.stdout).textStatus == "complete" && WorkflowSbtCapture.text(p.stderr).textStatus == "complete")
+      WorkflowSbtCapture.text(p.stdout).textStatus == "complete" && WorkflowSbtCapture.text(p.stderr).textStatus == "complete"))
   def validPrefix(receipts: Vector[C.Receipt], checks: Vector[C.Check], merge: Boolean): Boolean = {
     val structural = if (merge) Vector("index-local", "index-remote") else Vector("index-local")
     receipts != null && checks != null && receipts.size >= structural.size && receipts.size <= checks.size + structural.size &&
@@ -242,14 +246,14 @@ private[smworkflow] object RepositorySyncFormalFailureContinuation {
   private[admission] def proposedChecks(checks: Vector[C.Check], validation: C.Policy,
     slot: Option[P.Slot]): Option[Vector[C.Check]] = {
     val additions = slot.toVector.flatMap(s => validation.checks.filter(check =>
-      check.kind == WorkflowSbtValidation.Kind.TestOnly && s.checks.contains(check) &&
+      check.sbtKind.contains(WorkflowSbtValidation.Kind.TestOnly) && s.checks.contains(check) &&
         !checks.exists(_.identity == check.identity)))
-    Option.when(slot.nonEmpty && !checks.exists(_.kind == WorkflowSbtValidation.Kind.TestOnly) && additions.nonEmpty &&
+    Option.when(slot.nonEmpty && !checks.exists(_.sbtKind.contains(WorkflowSbtValidation.Kind.TestOnly)) && additions.nonEmpty &&
       checks.forall(validation.checks.contains) && validation.checks.filter(checks.contains) == checks &&
       checks.forall(slot.get.checks.contains) && additions.map(_.identity).distinct.size == additions.size)(checks ++ additions)
   }
   private def _unavailable_fix_check(receipt: C.Receipt, check: C.Check): Boolean =
-    check.kind == WorkflowSbtValidation.Kind.FixCheck && receipt.processObservation.nonEmpty && completeFailure(receipt, check) && {
+    check.sbtKind.contains(WorkflowSbtValidation.Kind.FixCheck) && receipt.processObservation.nonEmpty && completeFailure(receipt, check) && {
       val lines = (receipt.stdout + "\n" + receipt.stderr).linesIterator.map(_.trim).toSet
       lines("[error] Not a valid command: fixCheck") && lines("[error] Not a valid key: fixCheck")
     }
@@ -264,9 +268,9 @@ private[smworkflow] object RepositorySyncFormalFailureContinuation {
     current = validation.checks
     productprefix = progress.receipts.size - 2
     if remaining.size == selection.checks.size - 1 && current.size == remaining.size &&
-      current.exists(_.kind == WorkflowSbtValidation.Kind.Test) && current.take(productprefix) == remaining.take(productprefix)
+      current.exists(_.sbtKind.contains(WorkflowSbtValidation.Kind.Test)) && current.take(productprefix) == remaining.take(productprefix)
     if remaining.drop(productprefix).zip(current.drop(productprefix)).forall((old, check) => old == check ||
-      (old.kind == WorkflowSbtValidation.Kind.Test && old.workspace.isEmpty && old.copy(ordinal = check.ordinal) == check))
+      (old.sbtKind.contains(WorkflowSbtValidation.Kind.Test) && old.workspace.isEmpty && old.copy(ordinal = check.ordinal) == check))
     if slot == workspace.slot.copy(checks = current) && validation.impact.exists(_.fullChecks == current)
   } yield current
 
@@ -299,7 +303,7 @@ private[smworkflow] object RepositorySyncFormalFailureContinuation {
       case Some(failed) =>
         val others = original.ordinaryGroups - check.identity
         (current.ordinaryGroups - check.identity) == others && current.ordinaryGroups.get(check.identity).fold(
-          current.receipts.exists(receipt => receipt.identity == check.identity && C.productSuccessful(receipt, check.kind))) { group =>
+          current.receipts.exists(receipt => receipt.identity == check.identity && C.productSuccessful(receipt, check))) { group =>
           group.copy(batches = failed.batches, pending = failed.pending) == failed &&
             group.batches.startsWith(failed.batches.dropRight(1)) && group.pending.isEmpty
         }
@@ -313,15 +317,22 @@ private[smworkflow] object RepositorySyncFormalFailureContinuation {
   // Retained keys already encode the hop. Keep the existing public and stored target formats.
   private val _source_phases = Vector(None, Some("local-main-source"), Some("local-main-local"), Some("local-main-remote"))
   private def _valid_source_keys(t: Target, phase: Option[String]): Boolean = t.purpose match {
-    case None => t.candidateKey == N.phaseKey(phase, t.sourceNamespace, "pending-merge") &&
-      t.failureKey == N.phaseKey(phase, t.sourceNamespace, "validation-result-" + (t.checkIndex + 2)) &&
-      t.intentKey == N.phaseKey(phase, t.sourceNamespace, "validation-intent-" + (t.checkIndex + 2))
+    case None =>
+      val result = N.phaseKey(phase, t.sourceNamespace, "validation-result-" + (t.checkIndex + 2))
+      val suffix = t.failureKey.stripPrefix(result)
+      t.candidateKey == N.phaseKey(phase, t.sourceNamespace, "pending-merge") &&
+        t.failureKey.startsWith(result) && (suffix.isEmpty || (t.check.native.nonEmpty && suffix.matches("-retry-[1-9][0-9]*"))) &&
+        t.intentKey == N.phaseKey(phase, t.sourceNamespace, "validation-intent-" + (t.checkIndex + 2) + suffix)
     case Some(progress) => progress.cursor >= 0 && progress.attempt >= 0 && progress.slotCursor >= 0 && t.sourceNamespace.isEmpty &&
       t.candidateKey == N.phaseKey(phase, "", "purpose-" + (progress.cursor + 1) +
         (if (progress.attempt == 0) "" else "-repair-" + progress.attempt) + "-prepared") &&
       (Vector(RepositorySyncPurposeRuntime.attemptPrefix(progress) + "-check-" + t.checkIndex) ++
-        _ordinary_failure_key(progress, t.checkIndex, t.check)).exists(base =>
-          t.failureKey == N.phaseKey(phase, "", base + "-result") && t.intentKey == N.phaseKey(phase, "", base + "-intent"))
+        _ordinary_failure_key(progress, t.checkIndex, t.check)).exists { base =>
+          val result = N.phaseKey(phase, "", base + "-result")
+          val suffix = t.failureKey.stripPrefix(result)
+          t.failureKey.startsWith(result) && (suffix.isEmpty || (t.check.native.nonEmpty && suffix.matches("-retry-[1-9][0-9]*"))) &&
+            t.intentKey == N.phaseKey(phase, "", base + "-intent" + suffix)
+        }
   }
   def decodeTarget(value: Json): Either[String, Target] = Option(value).toRight("Formal failure target is absent")
     .flatMap(_.as[Target].left.map(_.message))
@@ -367,9 +378,13 @@ private[smworkflow] object RepositorySyncFormalFailureContinuation {
           .map(Consequence.success).getOrElse(N.invalid("failed purpose slot is absent"))
         prefix = RepositorySyncPurposeRuntime.attemptPrefix(progress)
         failurebase = _ordinary_failure_key(progress, index, check).getOrElse(prefix + "-check-" + index)
-        _ <- if (_key(failed, store.identity) == N.phaseKey(store.phase, "", failurebase + "-result")) Consequence.unit
+        resultbase = N.phaseKey(store.phase, "", failurebase + "-result")
+        actualkey = _key(failed, store.identity)
+        suffix = actualkey.stripPrefix(resultbase)
+        _ <- if (actualkey.startsWith(resultbase) && (suffix.isEmpty ||
+            (check.native.nonEmpty && suffix.matches("-retry-[1-9][0-9]*")))) Consequence.unit
           else N.invalid("Formal purpose failure does not match its actual check or batch result")
-        intent <- _load_c(store, failurebase + "-intent")
+        intent <- _load_c(store, failurebase + "-intent" + suffix)
         candidate <- _load_c(store, "purpose-" + (progress.cursor + 1) +
           (if (progress.attempt == 0) "" else "-repair-" + progress.attempt) + "-prepared")
       } yield Source(store, candidate, failed, intent, checks, check, index, progress.receipts.dropRight(1),
@@ -381,7 +396,10 @@ private[smworkflow] object RepositorySyncFormalFailureContinuation {
         state = failed.payload.validation.get
         index = state.receipts.size - 3
         check <- state.selected.lift(index).map(Consequence.success).getOrElse(N.invalid("structural failure is not eligible"))
-        intent <- _load_c(store, N.candidateKey(candidate.namespace, "validation-intent-" + (index + 2)))
+        pair <- C.retainedCheckResultC(store.scoped(""), candidate.namespace, index + 2).flatMap(_.map(Consequence.success)
+          .getOrElse(N.invalid("formal failure has no retained check attempt")))
+        _ <- if (pair._2 == failed) Consequence.unit else N.invalid("formal failure crosses its retry result")
+        intent = pair._1
       } yield Source(store, candidate.pending, failed, intent, state.selected, check, index,
         state.receipts.dropRight(1), state.receipts.last, candidate.namespace, None)
     }
@@ -431,10 +449,18 @@ private[smworkflow] object RepositorySyncFormalFailureContinuation {
         val prefix = progress.map(RepositorySyncPurposeRuntime.attemptPrefix)
         val ordinaryFailure = progress.flatMap(p => if (index == source.index + structural)
           _ordinary_failure_key(p, source.index, source.check) else None)
-        val resultkey = ordinaryFailure.map(_ + "-result").orElse(prefix.map(p => if (index == 0) p + "-structural" else p + "-check-" + (index - 1) + "-result"))
+        val ordinaryResult = ordinaryFailure.map(_ + "-result").orElse(prefix.map(p => if (index == 0) p + "-structural" else p + "-check-" + (index - 1) + "-result"))
           .getOrElse(N.candidateKey(source.namespace, "validation-result-" + index))
-        val intentkey = ordinaryFailure.map(_ + "-intent").orElse(prefix.map(p => if (index == 0) p + "-structural-intent" else p + "-check-" + (index - 1) + "-intent"))
+        val ordinaryIntent = ordinaryFailure.map(_ + "-intent").orElse(prefix.map(p => if (index == 0) p + "-structural-intent" else p + "-check-" + (index - 1) + "-intent"))
           .getOrElse(N.candidateKey(source.namespace, "validation-intent-" + index))
+        val fullResult = N.phaseKey(store.phase, "", ordinaryResult)
+        val resultkey = if (purpose.nonEmpty && index > 0 && ordinaryFailure.isEmpty)
+          current.history.reverseIterator.map(_.causation.value.stripPrefix("native-repository:" + store.identity + ":"))
+            .find(key => key == fullResult || (key.startsWith(fullResult) && key.stripPrefix(fullResult).matches("-retry-[1-9][0-9]*")))
+            .getOrElse(fullResult)
+          else ordinaryResult
+        val suffix = if (resultkey.startsWith(fullResult)) resultkey.stripPrefix(fullResult) else ""
+        val intentkey = ordinaryIntent + suffix
         if (purpose.nonEmpty && index > 0 && receipts(index).group.nonEmpty) for {
           completed <- _load_c(store, prefix.get + "-ordinary-" + (index - 1) + "-complete")
           _ <- _history_c(current, completed)
@@ -442,10 +468,27 @@ private[smworkflow] object RepositorySyncFormalFailureContinuation {
             receipts(index).group.exists(_.successful)) Consequence.unit
             else N.invalid("Retained ordinary successful group crosses its completed check")
         } yield () else for {
-          intent <- _load_c(store, intentkey)
-          result <- _load_c(store, resultkey)
+          pair <- if (purpose.isEmpty) C.retainedCheckResultC(store.scoped(""), source.namespace, index)
+            .flatMap(_.map(Consequence.success).getOrElse(N.invalid("formal failure prefix lacks a retained check result")))
+            else for { intent <- _load_c(store, intentkey); result <- _load_c(store, resultkey) } yield intent -> result
+          (intent, result) = pair
           _ <- _history_c(current, intent)
           _ <- _history_c(current, result)
+          _ <- if (purpose.nonEmpty && suffix.nonEmpty) for {
+            revision <- scala.util.Try(suffix.stripPrefix("-retry-").toLong).toOption.map(Consequence.success)
+              .getOrElse(N.invalid("retry result contains an invalid error revision"))
+            entry <- current.history.find(_.revision.value == revision).map(Consequence.success)
+              .getOrElse(N.invalid("retry result lacks its previous returned error"))
+            errorKey = entry.causation.value.stripPrefix("native-repository:" + store.identity + ":")
+            error <- _load_c(store, errorKey)
+            _ <- _history_c(current, error)
+            _ <- if (error.record.revision.next == intent.record.revision &&
+                intent.record.history.dropRight(1) == error.record.history &&
+                error.payload.validationExecutionError.exists(e => e.check == receipts(index).identity &&
+                  N.validExecutionError(e, purpose.get.selection.get.checks(index - 1).native)) &&
+                error.payload.purposes.exists(p => p.candidate == purpose.get.candidate && p.receipts == receipts.take(index)))
+              Consequence.unit else N.invalid("retry result crosses its returned-error predecessor")
+          } yield () else Consequence.unit
           before = intent.payload.purposes.map(_.receipts).orElse(intent.payload.validation.map(_.receipts))
           after = result.payload.purposes.map(_.receipts).orElse(result.payload.validation.map(_.receipts))
           _ <- if (result.record.revision == intent.record.revision.next && result.record.history.dropRight(1) == intent.record.history &&

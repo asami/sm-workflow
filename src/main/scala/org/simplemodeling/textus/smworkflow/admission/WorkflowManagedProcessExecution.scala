@@ -21,7 +21,7 @@ import org.goldenport.protocol.operation.OperationResponse
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
   *  version Nov. 30, 2026
-  * @version Dec.  3, 2026
+  * @version Dec.  4, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object WorkflowManagedProcessExecution {
@@ -288,10 +288,15 @@ private[smworkflow] object WorkflowManagedProcessExecution {
   }
 
   def validationCheckAttemptC(core: ActionCall.Core,
-    target: ValidationCheckTarget): Consequence[ValidationCheckExecutionAttempt] = for {
+    target: ValidationCheckTarget,
+    returnedError: Option[org.goldenport.Conclusion => Consequence[ValidationCheckExecutionAttempt]] = None): Consequence[ValidationCheckExecutionAttempt] = for {
     _ <- if (core != null && core.executionContext != null && target != null) Consequence.unit
       else Consequence.stateConflict("Workflow native validation check has no owning call or target")
-    result <- new Execution(core).runValidationCheckAttemptC(target)
+    result <- new Execution(core).runValidationCheckAttemptC(target) match {
+      case Consequence.Failure(reason) => returnedError.fold[Consequence[ValidationCheckExecutionAttempt]](
+        Consequence.Failure(reason))(_(reason))
+      case other => other
+    }
     matched = result match {
       case ValidationCheckExecutionAttempt.Observed(value) =>
         value != null && value.target == target && value.operation == ValidationCheckOperation.Run
@@ -303,6 +308,10 @@ private[smworkflow] object WorkflowManagedProcessExecution {
     }
     _ <- if (matched) Consequence.unit else Consequence.stateConflict("Workflow native validation result differs from its selected intent")
   } yield result
+
+  /** Preserve the originating command failure, including its complete cause chain. */
+  private[admission] def validationExecutionError[A](cause: org.goldenport.Conclusion): Consequence[A] =
+    Consequence.Failure(cause)
 
   /** A host-bound local publication runs through this call's existing UoW.
     * Publication necessity and retained intent belong to LocalPublication.

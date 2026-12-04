@@ -14,7 +14,7 @@ import org.simplemodeling.scalalint.ScalaLintProfiles
   * Optional discovery grants no file access and never executes a build definition.
   * @since   Nov.  9, 2026
   *  version Nov. 24, 2026
-  * @version Dec.  2, 2026
+  * @version Dec.  4, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object WorkflowProjectDeclaration {
@@ -24,7 +24,8 @@ private[smworkflow] object WorkflowProjectDeclaration {
   }
 
   final case class Project(inputs: Vector[String], documents: Vector[String], reason: String, providesFixCheck: Boolean,
-    lint: LintPolicy = LintPolicy.default, metals: ScalaMetalsRepair.Policy = ScalaMetalsRepair.Policy()) {
+    lint: LintPolicy = LintPolicy.default, metals: ScalaMetalsRepair.Policy = ScalaMetalsRepair.Policy(),
+    checks: Vector[WorkflowValidation.Declaration] = Vector.empty, pythonProject: Boolean = false) {
     def requiresSharedScalaLint: Boolean = providesFixCheck && lint.enabled
   }
   final case class ReadFailure(path: Path, cause: Conclusion) {
@@ -37,7 +38,7 @@ private[smworkflow] object WorkflowProjectDeclaration {
   private val documents = Vector("README.md", "LICENSE", "CHANGELOG.md", "docs/notes", "docs/journal")
 
   def fromC(build: Option[String], declaration: Option[String]): Consequence[Option[Project]] =
-    if (build.isEmpty) Consequence.success(None)
+    if (build.isEmpty && declaration.isEmpty) Consequence.success(None)
     else {
       val json = declaration.map(raw => _decode_yaml_c(raw).toOption).getOrElse(Some(Json.obj()))
       json.fold(Consequence.success(Option.empty[Project])) { value =>
@@ -49,11 +50,12 @@ private[smworkflow] object WorkflowProjectDeclaration {
         if (sourceUnknown) Consequence.success(None) else for {
           lint <- lintPolicyC(value)
           metals <- metalsPolicyC(value)
-        } yield Some(Project(selected, documents,
+          checks <- validationDeclarationsTextC(declaration)
+        } yield Option.when(build.nonEmpty || checks.nonEmpty)(Project(selected, documents,
           "Existing build.sbt project; conventional source/build inputs and declared CML source; " +
             "unmapped inputs require FULL coverage, not an inferred no-change result",
           value.hcursor.downField("validation").downField("fixCheck").as[Boolean].contains(true),
-          lint, metals))
+          lint, metals, checks))
       }
     }
 
@@ -169,6 +171,35 @@ private[smworkflow] object WorkflowProjectDeclaration {
     json <- io.circe.parser.parse(text).fold(error => _lint_configuration_c(error.message), Consequence.success)
   } yield json
 
+  /** Explicit declarations are data only. A host must separately bind and grant
+    * every check before it may be selected or executed. */
+  private[admission] def validationDeclarationsTextC(raw: Option[String]): Consequence[Vector[WorkflowValidation.Declaration]] =
+    raw.fold(Consequence.success(Vector.empty[WorkflowValidation.Declaration])) { text =>
+      import WorkflowValidation.given
+      _decode_yaml_c(text).flatMap { project =>
+        val field = project.hcursor.downField("validation").downField("checks")
+        if (!field.succeeded) Consequence.success(Vector.empty)
+        else {
+          val required = Set("check", "applicableInputs", "binding", "workspace", "targets", "successPolicy")
+          val allowed = required ++ Set("environment", "purpose", "selection")
+          val parsed = field.focus.flatMap(_.asArray).toRight("checks must be an array").flatMap { entries =>
+            entries.foldLeft[Either[String, Vector[WorkflowValidation.Declaration]]](Right(Vector.empty)) { (acc, entry) => for {
+              prior <- acc
+              obj <- entry.asObject.toRight("each check must be a mapping")
+              _ <- Either.cond(required.subsetOf(obj.keys.toSet) && obj.keys.forall(allowed), (), "invalid check fields")
+              check <- entry.as[WorkflowValidation.Declaration].left.map(_.message)
+              _ <- Either.cond(check.check.nonEmpty && check.binding.nonEmpty && check.workspace.nonEmpty &&
+                check.successPolicy.nonEmpty && check.applicableInputs.nonEmpty &&
+                check.applicableInputs.forall(_.nonEmpty) && check.targets.forall(_.nonEmpty) &&
+                check.environment.forall(_.nonEmpty) && !prior.exists(_.check == check.check), (),
+                "empty or duplicate declared check")
+            } yield prior :+ check }
+          }
+          parsed.fold(message => Consequence.configurationInvalid("project.yaml validation.checks: " + message), Consequence.success)
+        }
+      }
+    }
+
   private def _lint_configuration_c[A](message: String): Consequence[A] =
     Consequence.configurationInvalid("project.yaml Scala lint policy: " + message)
 
@@ -176,11 +207,19 @@ private[smworkflow] object WorkflowProjectDeclaration {
     val reader = Read(core)
     val declarations = for {
       build <- reader.optional(root.resolve("build.sbt"))
-      declaration <- if (build.nonEmpty) reader.optional(root.resolve("project.yaml")) else Right(None)
-    } yield (build, declaration)
+      declaration <- reader.optional(root.resolve("project.yaml"))
+      python <- if (build.isEmpty) reader.optional(root.resolve("pyproject.toml")) else Right(None)
+    } yield (build, declaration, python)
     declarations match {
       case Left(failure) => Consequence.success(Left(failure))
-      case Right((build, declaration)) => fromC(build, declaration).map(Right(_))
+      case Right((build, declaration, python)) => for {
+        _ <- declaration.fold(Consequence.unit)(raw => _decode_yaml_c(raw).map(_ => ()))
+        project <- fromC(build, declaration)
+      } yield {
+        Right(project.orElse(Option.when(python.nonEmpty)(Project(
+          Vector("src", "tests", "pyproject.toml"), documents, "Python project marker", false,
+          pythonProject = true))))
+      }
     }
   }
 

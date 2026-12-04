@@ -21,7 +21,7 @@ import RepositorySyncValidationContinuation as A
 
 /** A host-observed termination permits repair of one resultless direct Purpose Test.
   * @since   Nov. 20, 2026
-  * @version Nov. 20, 2026
+  * @version Dec.  4, 2026
   */
 private[smworkflow] object RepositorySyncPurposeTestInterruption {
   val policy = "sm-workflow.repository-sync-purpose-test-interruption.v1"
@@ -174,7 +174,7 @@ private[smworkflow] object RepositorySyncPurposeTestInterruption {
     if (cause.startsWith(prefix)) Consequence.success(cause.stripPrefix(prefix))
     else N.invalid("Purpose Test interruption has no actual native cause")
   }
-  private[admission] def direct(check: C.Check): Boolean = check.kind == WorkflowSbtValidation.Kind.Test && !check.ordinaryDiscovery &&
+  private[admission] def direct(check: C.Check): Boolean = check.native.isEmpty && check.kind == WorkflowSbtValidation.Kind.Test && !check.ordinaryDiscovery &&
     check.setupRequired.isEmpty && check.invocation.isEmpty && check.metadata.isEmpty
   private def _check_workspace(slot: P.Slot, check: C.Check): String = slot.checkWorkspaces.getOrElse(check.identity, slot.workspace)
   private def _program(plan: Json, workspace: String): Option[String] = for {

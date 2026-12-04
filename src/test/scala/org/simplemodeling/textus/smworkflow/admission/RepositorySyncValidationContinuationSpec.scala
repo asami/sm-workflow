@@ -37,7 +37,8 @@ private[admission] object RepositorySyncValidationContinuationFixture {
   * Native history/effect cases are qualified by the separate public CLI suite.
   * @since   Oct. 26, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 17, 2026
+  *  version Nov. 17, 2026
+  * @version Dec.  4, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
@@ -49,6 +50,37 @@ private[smworkflow] trait RepositorySyncValidationContinuationBehavior extends A
   import RepositorySyncValidationContinuationFixture.*
 
   "RS-VC1 strict persisted and public contracts" should {
+    "distinguish a retained execution error from a resultless intent while preserving the check and causal evidence" in {
+      val store = RepositorySyncNativeProgressStore
+      val cause = Json.obj("status" -> "execution-error".asJson,
+        "previous" -> Json.obj("message" -> "original cause".asJson))
+      val error = store.ValidationExecutionError(target.check.identity, target.intentReference.identity, "uncertain", cause)
+      val recorded = target.copy(frontierRevision = "10", frontierCause = "native-repository:session:validation-error-1",
+        executionError = Some(error))
+      N.decodeTarget(recorded.asJson) shouldBe Right(recorded)
+      N.decodeTarget(target.asJson) shouldBe Right(target)
+      N.decodeTarget(recorded.copy(executionError = Some(error.copy(check = "other"))).asJson).isLeft shouldBe true
+      N.decodeTarget(recorded.copy(intentRevision = "8").asJson).isLeft shouldBe true
+      N.decodeTarget(recorded.copy(frontierCause = target.frontierCause).asJson).isLeft shouldBe true
+      binding(selected = recorded).isSuccess shouldBe true
+      binding(selected = recorded, ended = false).isSuccess shouldBe false
+      binding(selected = recorded, uncertainty = false).isSuccess shouldBe false
+      val payload = store.Payload("IntegrationValidationChecking", target.root, observed,
+        validationExecutionError = Some(error))
+      store.codec.decode(store.codec.encode(payload)) shouldBe Right(payload)
+      RepositorySyncNativeMergeValidation.mayRunCheck(payload, 1, merge = false) shouldBe false
+      payload.copy(validationExecutionError = None).validationExecutionError shouldBe None
+      val retry = target.copy(frontierRevision = "11", intentRevision = "11", attempt = 1,
+        intentReference = ContextReference("session:native-validation-intent-1-retry-1", "1"),
+        frontierCause = "native-repository:session:validation-intent-1-retry-1")
+      N.decodeTarget(retry.asJson) shouldBe Right(retry)
+      retry.successfulPrefix shouldBe target.successfulPrefix
+      retry.check shouldBe target.check
+      N.decodeTarget(retry.copy(attempt = 2).asJson).isLeft shouldBe true
+      N.decodeTarget(retry.copy(frontierCause = target.frontierCause).asJson).isLeft shouldBe true
+      binding(selected = retry, ended = false).isSuccess shouldBe false
+    }
+
     "bind phase independently of the validation candidate namespace and preserve unphased bytes" in {
       target.asJson.hcursor.downField("phase").focus shouldBe None
       N.decodeTarget(target.asJson).map(_.asJson) shouldBe Right(target.asJson)

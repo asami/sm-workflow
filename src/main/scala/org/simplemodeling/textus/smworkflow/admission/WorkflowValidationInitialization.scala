@@ -12,7 +12,8 @@ import WorkflowSbtValidation.Kind
 /** Shared initialization describes available checks and inputs, not check results.
   * Actual fetched deltas and retained native evidence still select/exempt work.
   * @since   Nov.  9, 2026
-  * @version Nov. 28, 2026
+  *  version Nov. 28, 2026
+  * @version Dec.  4, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object WorkflowValidationInitialization {
@@ -30,7 +31,7 @@ private[smworkflow] object WorkflowValidationInitialization {
         case _ => Consequence.success(Json.obj())
       }
       project = discovery.toOption.flatten
-      ordinary <- if (program.nonEmpty) Consequence.success(None)
+      ordinary <- if (program.nonEmpty || project.exists(p => p.checks.nonEmpty || p.pythonProject)) Consequence.success(None)
         else RepositorySyncProgramImpact.ordinaryPolicyC(parameters, root.toString, plan,
           fixCheckEnabled && project.exists(_.providesFixCheck))
       initialized <- assembleC(root, plan, project, program.orElse(ordinary), documents, fixCheckEnabled)
@@ -40,6 +41,10 @@ private[smworkflow] object WorkflowValidationInitialization {
             .map(value => initialized.copy(program = Some(value)))
         case _ => Consequence.success(initialized)
       }
+      _ <- if (bound.program.toVector.flatMap(_.checks).flatMap(_.native).forall(request =>
+          request.environment.isEmpty || request.fixedBinding.exists(fixed =>
+            WorkflowValidation.pythonEnvironmentHostValid(request.environment, fixed)))) Consequence.unit
+        else Consequence.configurationInvalid("Named Python environment does not resolve to its registered environment interpreter")
     } yield bound.copy(declarationReadFailure = discovery.swap.toOption)
   }
 
@@ -82,8 +87,85 @@ private[smworkflow] object WorkflowValidationInitialization {
           selected, p.inputs, reason, Vector.empty)
       }
     }
-    val declaredProgram = explicitProgram.orElse(inferred)
-    val documents = explicitDocuments.orElse(project.flatMap { p =>
+    val explicitChecks = project.toVector.flatMap(_.checks)
+    val pythonDefault = project.exists(p => p.pythonProject && p.checks.isEmpty) && explicitProgram.isEmpty
+    val candidates = plan.hcursor.get[Vector[Json]]("validationChecks").getOrElse(Vector.empty).filter(row =>
+      row.hcursor.get[String]("identity").contains("python-unittest") &&
+      row.hcursor.get[String]("purpose").contains("behavior") &&
+      row.hcursor.get[Vector[String]]("fixedArguments").contains(Vector("-m", "unittest", "discover")))
+    val defaults = candidates.flatMap { row => for {
+      workspace <- row.hcursor.get[String]("target").toOption
+      check <- row.hcursor.get[String]("checkIdentity").toOption
+      if plan.hcursor.get[Vector[Json]]("workspaces").getOrElse(Vector.empty).count(w =>
+        w.hcursor.get[String]("identity").contains(workspace) && w.hcursor.get[String]("root").contains(root.toString)) == 1
+    } yield WorkflowValidation.Declaration(check, Vector("src", "tests", "pyproject.toml"), "python-unittest", workspace,
+      None, Vector.empty, "unittest-complete", Some(WorkflowValidation.Purpose.Test), Some(WorkflowValidation.SelectionKind.All)) }
+    val selectedChecks = if (pythonDefault) defaults else explicitChecks
+    val declaredChecks = if (pythonDefault && defaults.size != 1) Consequence.configurationInvalid("Python default requires one registered unittest discovery binding")
+      else if (explicitProgram.nonEmpty || selectedChecks.isEmpty) Consequence.success(Option.empty[RepositorySyncProgramImpact.Policy])
+      else selectedChecks.zipWithIndex.foldLeft(Consequence.success(Vector.empty[RepositorySyncProgramImpact.Coverage])) {
+        case (prior, (declaration, index)) => for {
+          values <- prior
+          purpose <- declaration.purpose.map(Consequence.success).getOrElse(Consequence.configurationInvalid("Declared validation requires purpose"))
+          selection <- declaration.selection.map(Consequence.success).getOrElse(Consequence.configurationInvalid("Declared validation requires selection"))
+          _ <- if (purpose == WorkflowValidation.Purpose.Test &&
+              ((selection == WorkflowValidation.SelectionKind.All && declaration.targets.isEmpty) ||
+                (selection == WorkflowValidation.SelectionKind.Selected && declaration.targets.nonEmpty)) ||
+              purpose != WorkflowValidation.Purpose.Test && selection == WorkflowValidation.SelectionKind.NotApplicable &&
+                declaration.targets.isEmpty) Consequence.unit
+            else Consequence.configurationInvalid("Declared validation selection conflicts with targets")
+          nativePurpose = purpose match {
+            case WorkflowValidation.Purpose.Compile => "compilation"
+            case WorkflowValidation.Purpose.Test => "behavior"
+            case WorkflowValidation.Purpose.FixCheck | WorkflowValidation.Purpose.Analyze => "lint"
+            case _ => "unsupported"
+          }
+          workspaces = plan.hcursor.get[Vector[Json]]("workspaces").getOrElse(Vector.empty).filter(row =>
+            row.hcursor.get[String]("identity").contains(declaration.workspace) && row.hcursor.get[String]("root").contains(root.toString))
+          programs = plan.hcursor.get[Vector[Json]]("validationChecks").getOrElse(Vector.empty).filter(row =>
+            row.hcursor.get[String]("target").contains(declaration.workspace) &&
+            row.hcursor.get[String]("checkIdentity").contains(declaration.check) &&
+            row.hcursor.get[String]("identity").contains(declaration.binding) &&
+            row.hcursor.get[String]("purpose").contains(nativePurpose))
+          _ <- if (workspaces.size == 1 && programs.size == 1 && nativePurpose != "unsupported" &&
+              declaration.applicableInputs.forall(RepositorySyncNativeConflictInput.relative)) Consequence.unit
+            else Consequence.configurationInvalid("Declared validation requires one matching fixed host check and workspace")
+          _ <- if (declaration.environment.isEmpty ||
+              (Set("python-unittest", "python-pytest")(declaration.binding) &&
+                WorkflowValidation.pythonEnvironmentValid(declaration.environment, programs.head))) Consequence.unit
+            else Consequence.configurationInvalid("Named Python environment requires an explicit matching host venv interpreter binding")
+          _ <- if (declaration.successPolicy != "unittest-complete" ||
+              (purpose == WorkflowValidation.Purpose.Test && selection == WorkflowValidation.SelectionKind.All && declaration.binding == "python-unittest" &&
+                programs.head.hcursor.get[Vector[String]]("fixedArguments").toOption.exists(args =>
+                  WorkflowValidation.pythonArgumentsValid(declaration.binding, WorkflowValidation.Selection(selection, declaration.targets), args)) &&
+                programs.head.hcursor.get[String]("executable").toOption.exists(WorkflowValidation.pythonExecutableValid))) Consequence.unit
+            else Consequence.configurationInvalid("unittest-complete requires a fixed discovery command or exact verbose selected cases")
+          _ <- if (!Set("pytest-complete", "pytest-complete-v2")(declaration.successPolicy) ||
+              (purpose == WorkflowValidation.Purpose.Test && selection == WorkflowValidation.SelectionKind.All && declaration.binding == "python-pytest" &&
+                programs.head.hcursor.get[Vector[String]]("fixedArguments").toOption.exists(args =>
+                  WorkflowValidation.pythonArgumentsValid(declaration.binding, WorkflowValidation.Selection(selection, declaration.targets), args)) &&
+                programs.head.hcursor.get[String]("executable").toOption.exists(WorkflowValidation.pythonExecutableValid))) Consequence.unit
+            else Consequence.configurationInvalid("pytest-complete requires an explicitly selected fixed pytest discovery or exact verbose cases")
+          _ <- if (!Set("unittest-selected-v1", "pytest-selected-v1")(declaration.successPolicy) ||
+              (purpose == WorkflowValidation.Purpose.Test && selection == WorkflowValidation.SelectionKind.Selected &&
+                ((declaration.successPolicy == "unittest-selected-v1" && declaration.binding == "python-unittest") ||
+                 (declaration.successPolicy == "pytest-selected-v1" && declaration.binding == "python-pytest")) &&
+                programs.head.hcursor.get[Vector[String]]("fixedArguments").toOption.exists(args =>
+                  WorkflowValidation.pythonArgumentsValid(declaration.binding, WorkflowValidation.Selection(selection, declaration.targets), args)) &&
+                programs.head.hcursor.get[String]("executable").toOption.exists(WorkflowValidation.pythonExecutableValid))) Consequence.unit
+            else Consequence.configurationInvalid("Python selected policy requires exact verbose fixed cases and an explicit Python interpreter")
+          request = WorkflowValidation.Request(declaration.check, purpose,
+            WorkflowValidation.Selection(selection, declaration.targets), declaration.binding, declaration.workspace,
+            declaration.environment, None, None, declaration.successPolicy, Some(programs.head))
+          check = V.Check(declaration.check, index + 1, workspace = Some(declaration.workspace), native = Some(request))
+        } yield values :+ RepositorySyncProgramImpact.Coverage(check, declaration.applicableInputs, declaration.applicableInputs, "Declared fixed validation")
+      }.map { coverage =>
+        val paths = coverage.flatMap(_.inputPaths).distinct
+        Some(RepositorySyncProgramImpact.Policy(coverage, coverage.map(_.check), paths,
+          "Explicit project validation", Vector.empty))
+      }
+    val declaredProgramC = declaredChecks.map(checks => explicitProgram.orElse(checks).orElse(inferred))
+    def documentsFor(declaredProgram: Option[RepositorySyncProgramImpact.Policy]) = explicitDocuments.orElse(project.flatMap { p =>
       val consumed = (p.inputs ++ declaredProgram.toVector.flatMap(policy =>
         policy.coverage.flatMap(_.inputPaths) ++ policy.fullPaths)).distinct
       // Never let a document convention exempt an explicitly consumed input.
@@ -92,8 +174,10 @@ private[smworkflow] object WorkflowValidationInitialization {
       if (consumed.size > 128) None else Some(RepositorySyncDocumentInputs.Policy(p.documents, consumed, p.reason))
     })
     for {
-      _ <- declaredProgram.fold(Consequence.unit)(RepositorySyncProgramImpact.validateC)
-      program = if (fixCheckEnabled) declaredProgram else declaredProgram.flatMap(RepositorySyncProgramImpact.withoutFixCheck)
+      actualProgram <- declaredProgramC
+      documents = documentsFor(actualProgram)
+      _ <- actualProgram.fold(Consequence.unit)(RepositorySyncProgramImpact.validateC)
+      program = if (fixCheckEnabled) actualProgram else actualProgram.flatMap(RepositorySyncProgramImpact.withoutFixCheck)
       _ <- if (!fixCheckEnabled || !project.exists(_.requiresSharedScalaLint) ||
         program.exists(_.checks.exists(_.kind == Kind.FixCheck)) ||
         _checks(root, plan, fixcheck = true).exists(_.kind == Kind.FixCheck)) Consequence.unit

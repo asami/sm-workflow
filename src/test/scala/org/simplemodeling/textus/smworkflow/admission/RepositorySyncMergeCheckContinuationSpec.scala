@@ -68,7 +68,8 @@ private[admission] object RepositorySyncMergeCheckContinuationFixture {
 
 /** Executable specification of same-Session pending merge validation.
   * @since   Nov.  4, 2026
-  * @version Nov. 21, 2026
+  *  version Nov. 21, 2026
+  * @version Dec.  4, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
@@ -76,6 +77,28 @@ final class RepositorySyncMergeCheckContinuationSpec extends AnyWordSpec with Ma
   import RepositorySyncMergeCheckContinuationFixture.*
 
   "C01 same-candidate merge check continuation" should {
+    "retain a resultless native retry identity without authorizing its replay" in {
+      val request = WorkflowValidation.Request("python-tests", WorkflowValidation.Purpose.Test,
+        WorkflowValidation.Selection(WorkflowValidation.SelectionKind.All, Vector.empty), "python-unittest", "project",
+        None, None, None, "unittest-complete")
+      val check = C.Check("python-tests", 1, workspace = Some("project"), native = Some(request))
+      val selected = Vector(check)
+      val policy = C.Policy("native-retry", 1, "required", "Exact native check", selected)
+      val pending = candidate.copy(pushContinuation = None)
+      val selectedState = C.State(policy.mode, policy.reason, selected, "20", prefix)
+      val retryKey = N.candidateKey(sourceNamespace, "validation-intent-2-retry-1")
+      val retried = target.copy(frontierRevision = "28", frontierCause = "native-repository:session:" + retryKey,
+        intentKey = retryKey, intentRevision = "28", intentReference = ContextReference("session:native-" + retryKey, "1"),
+        candidatePayload = N.codec.encode(pending), intentPayload = N.codec.encode(pending.copy(stage = "ValidationChecking", validation = Some(selectedState))),
+        check = check, selectedChecks = selected, validationPolicy = policy, pushDirection = None)
+      M.decodeTarget(retried.asJson) shouldBe Right(retried)
+      M.targetC(M.targetRecord(retried)).toOption shouldBe Some(retried)
+      val wrongKey = retried.copy(frontierCause = "native-repository:session:" + intentKey)
+      M.decodeTarget(wrongKey.asJson).isLeft shouldBe true
+      M.bindingC("component", retried, M.choices.head, "Retain unknown", context.participantIdentity,
+        reference, false, true).isSuccess shouldBe false
+    }
+
     "retain the complete selected host plan from string and structured typed configuration" in {
       Given("the same full plan as JSON text and structured ConfigurationValue with opaque keys nulls lists and numbers")
       val structured = ConfigurationValue.ObjectValue(Map(
