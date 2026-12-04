@@ -397,10 +397,116 @@ def pinned_review_references(original, repository, retained_resource=None):
             'workResource': retained_resource or review_work_resource(original, request)}
 
 
-def pinned_scope_references(original, scope, repository, retained_resource=None):
+def bounded_scope_pins(request, work, issued, scope, repository):
+    """Bind a bounded Task to the scope exposed by its native WorkOrder owner."""
+    state = work.get('state')
+    task_input = state.get('input') if isinstance(state, dict) else None
+    ctx = issued.get('context')
+    captured = alias(ctx, 'operatingProfile', 'operating_profile') if isinstance(ctx, dict) else None
+    if not isinstance(task_input, dict) or not isinstance(task_input.get('task'), dict) or not isinstance(captured, dict):
+        raise ValueError('Bounded Task scope requires its exact issued input and context')
+    profile = alias(work, 'operatingProfile', 'operating_profile')
+    if (any(alias(profile, camel, snake) != alias(captured, camel, snake) for camel, snake in (
+            ('dispatchDecision', 'dispatch_decision'), ('mappingRevision', 'mapping_revision')))
+            or profile.get('dispatch') != captured.get('dispatch')
+            or profile.get('selection') != captured.get('selection')):
+        raise ValueError('Bounded Task dispatch differs from its issued context')
+    if any(key in captured for key in ('workScope', 'work_scope')) and alias(captured, 'workScope', 'work_scope') != scope:
+        raise ValueError('Bounded Task scope differs from its issued context')
+    # A previously issued row can expose a scope on its detail only. Its old
+    # issued context remains unchanged and must still select the same route.
+    result = alias(request, 'resultType', 'result_type')
+    session = alias(issued, 'runId', 'run_id')
+    revision = alias(issued, 'expectedRevision', 'expected_revision')
+    source_revision = alias(work, 'sourceRevision', 'source_revision')
+    continuation = alias(issued, 'continuationId', 'continuation_id')
+    kind = work.get('kind')
+    scope_kind = {'Implement': 'implementation', 'Repair': 'Repair', 'Review': 'Review',
+                  'DeliveryAcceptance': 'independent-review'}.get(kind)
+    finish = alias(issued, 'completionOperation', 'completion_operation')
+    delegation = task_input.get('delegation')
+    delegate = result == 'DelegateTaskWorkResult'
+    if (result not in ('GoalTaskWorkResult', 'DelegateTaskWorkResult') or
+            result != alias(issued, 'resultType', 'result_type') or
+            not isinstance(finish, dict) or finish.get('operation') != 'submit' + result or
+            (delegate and (not isinstance(delegation, dict) or delegation.get('role') != 'destination')) or
+            (not delegate and delegation is not None) or
+            not isinstance(session, str) or not session or
+            work.get('session') != session or alias(request, 'submitSessionId', 'submit_session_id') != session or
+            not isinstance(revision, str) or not re.fullmatch(r'[1-9][0-9]{0,18}', revision) or
+            not isinstance(source_revision, str) or not re.fullmatch(r'[1-9][0-9]{0,18}', source_revision) or
+            int(source_revision) + 1 != int(revision) or continuation != f'{session}:standalone:{revision}' or
+            scope_kind is None or state.get('stage') != kind):
+        raise ValueError('Bounded Task scope crosses its issued Session, continuation or result contract')
+    root = alias(work, 'dispatchRoot', 'dispatch_root')
+    base, tree = scope.get('base'), scope.get('candidate')
+    paths = alias(task_input, 'ownedPaths', 'owned_paths')
+    candidate = state.get('candidate')
+    references = alias(task_input, 'sourceReferences', 'source_references')
+    conditions = task_input.get('conditions')
+    if (not isinstance(root, str) or not Path(root).is_absolute() or str(Path(root).resolve()) != repository or
+            not isinstance(paths, list) or not paths or
+            any(not isinstance(p, str) or not p.strip() or p.startswith('/') or '\\' in p or
+                any(piece in ('', '.', '..', '.git') for piece in p.split('/')) or any(ord(c) < 32 or ord(c) == 127 for c in p)
+                for p in paths) or len(set(paths)) != len(paths) or
+            not isinstance(references, list) or not references or
+            any(not isinstance(ref, dict) or not all(isinstance(ref.get(k), str) and ref[k]
+                for k in ('identity', 'revision')) for ref in references) or
+            not isinstance(conditions, list) or not all(isinstance(c, str) and c for c in conditions) or
+            not isinstance(task_input.get('objective'), str) or not task_input['objective'].strip() or
+            scope.get('identity') != continuation or scope.get('kind') != scope_kind or
+            scope.get('purpose') != task_input['objective'] or alias(scope, 'resultType', 'result_type') != result or
+            alias(scope, 'requiredPaths', 'required_paths') != paths or scope.get('acceptance') != conditions or
+            scope.get('evidence') != [ref['identity'] + '@' + ref['revision'] for ref in references] or
+            (candidate is None and tree is not None) or
+            (candidate is not None and (not isinstance(candidate, dict) or candidate.get('head') != base or
+                                       not tree or candidate.get('tree') != tree))):
+        raise ValueError('Bounded Task scope is incomplete or crosses its admitted workspace or inputs')
+    return base, tree, paths
+
+
+def pinned_scope_references(original, scope, repository, retained_resource=None, require_current=False):
     request = selected_request(original)
     work = request.get('work', {})
     issued = alias(request, 'issuedWorkContext', 'issued_work_context') or {}
+    bounded = work.get('kind') in ('Implement', 'Repair', 'Review', 'DeliveryAcceptance')
+    if bounded:
+        base, tree, paths = bounded_scope_pins(request, work, issued, scope, repository)
+    else:
+        base, tree, paths = phase_scope_pins(work, issued, scope)
+    if (not isinstance(base, str) or not re.fullmatch(r'(?:[0-9a-f]{40}|[0-9a-f]{64})', base) or
+            (tree is not None and (not isinstance(tree, str) or not re.fullmatch(r'(?:[0-9a-f]{40}|[0-9a-f]{64})', tree)))):
+        raise ValueError('Runtime work scope requires exact Git object identities')
+    env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+    env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull, GIT_OPTIONAL_LOCKS='0',
+               GIT_NO_REPLACE_OBJECTS='1', GIT_NO_LAZY_FETCH='1')
+    def read_git(*arguments):
+        return subprocess.run(['git', '-C', repository, *arguments],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True, timeout=10, env=env).stdout
+    try:
+        if bounded:
+            root = read_git('rev-parse', '--show-toplevel').decode().rstrip('\n')
+            if str(Path(root).resolve()) != repository:
+                raise ValueError('Bounded Task repository must be its admitted Git root')
+            if require_current:
+                commit = work['state'].get('commit')
+                expected_head = base
+                if work['kind'] == 'DeliveryAcceptance' and isinstance(commit, dict):
+                    if commit.get('parent') != base or commit.get('tree') != tree:
+                        raise ValueError('Bounded delivery commit differs from its checked candidate')
+                    expected_head = commit.get('identity')
+                if read_git('rev-parse', '--verify', 'HEAD').decode().strip() != expected_head:
+                    raise ValueError('Bounded Task workspace HEAD differs from its issued source')
+        for identity, kind in [(base, 'commit')] + ([(tree, 'tree')] if tree else []):
+            if read_git('cat-file', '-t', identity).strip().decode('ascii') != kind:
+                raise ValueError('Work reference has the wrong object type')
+    except (OSError, subprocess.SubprocessError, UnicodeError) as error:
+        raise ValueError('Pinned work references are inaccessible') from error
+    return {'baseCommit': base, 'candidateTree': tree, 'requiredPaths': copy.deepcopy(paths),
+            'workResource': retained_resource or review_work_resource(original, request)}
+
+
+def phase_scope_pins(work, issued, scope):
     base = scope.get('base')
     tree = scope.get('candidate')
     paths = alias(scope, 'requiredPaths', 'required_paths')
@@ -425,24 +531,10 @@ def pinned_scope_references(original, scope, repository, retained_resource=None)
             scope.get('kind') != work.get('kind') or scope.get('purpose') != work.get('purpose') or
             original_base.get('head') != base or candidate.get('tree') != tree or paths != actual_paths or
             not isinstance(paths, list) or not all(isinstance(p, str) and p for p in paths) or
-            not isinstance(base, str) or not re.fullmatch(r'(?:[0-9a-f]{40}|[0-9a-f]{64})', base) or
-            (tree is not None and (not isinstance(tree, str) or not re.fullmatch(r'(?:[0-9a-f]{40}|[0-9a-f]{64})', tree))) or
             not isinstance(scope.get('acceptance'), list) or not isinstance(scope.get('evidence'), list) or
             not alias(scope, 'resultType', 'result_type')):
         raise ValueError('Runtime work scope is incomplete or crosses the issued assignment')
-    env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
-    env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull, GIT_OPTIONAL_LOCKS='0',
-               GIT_NO_REPLACE_OBJECTS='1', GIT_NO_LAZY_FETCH='1')
-    try:
-        for identity, kind in [(base, 'commit')] + ([(tree, 'tree')] if tree else []):
-            result = subprocess.run(['git', '-C', repository, 'cat-file', '-t', identity],
-                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True, timeout=10, env=env)
-            if result.stdout.strip().decode('ascii') != kind:
-                raise ValueError('Work reference has the wrong object type')
-    except (OSError, subprocess.SubprocessError, UnicodeError) as error:
-        raise ValueError('Pinned work references are inaccessible') from error
-    return {'baseCommit': base, 'candidateTree': tree, 'requiredPaths': copy.deepcopy(paths),
-            'workResource': retained_resource or review_work_resource(original, request)}
+    return base, tree, paths
 
 
 def prepare(request, mapping, capabilities, root=None, repository=None, request_artifact=None, supplied_review=None,
@@ -571,7 +663,7 @@ def prepare(request, mapping, capabilities, root=None, repository=None, request_
     if runtime_decision is not None:
         if not isinstance(runtime_scope, dict):
             raise ValueError('Runtime-selected work requires its captured typed scope')
-        pinned = pinned_scope_references(original, runtime_scope, repository)
+        pinned = pinned_scope_references(original, runtime_scope, repository, require_current=True)
     artifact = None
     if request_artifact is not None:
         supplied = Path(request_artifact)
@@ -718,7 +810,7 @@ def resolve(state, capabilities):
         if (artifact.is_symlink() or not artifact.is_file() or
                 selected_request(json.loads(artifact.read_text())) != state['request'] or
                 pinned_scope_references(state['request'], state['runtimeScope'], state['repository'],
-                    state['pinnedWork']['workResource']) != state['pinnedWork']):
+                    state['pinnedWork']['workResource'], require_current=True) != state['pinnedWork']):
             raise ValueError('Pinned work references or retained Request are no longer accessible')
     candidates = task_candidates(state)
     for candidate in candidates[len(state['attempts']):]:

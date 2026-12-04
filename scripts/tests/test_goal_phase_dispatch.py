@@ -347,6 +347,78 @@ class DispatchSpec(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'crosses the issued assignment'):
             A.pinned_scope_references(self.request, scope, ROOT, retained_resource='sm-workflow-work:actual')
 
+    def test_bounded_native_dispatch_pins_fresh_and_retained_work(self):
+        with tempfile.TemporaryDirectory() as directory:
+            checkout = Path(directory).resolve()
+            subprocess.run(['git', '-C', str(checkout), 'init', '-q'], check=True)
+            subprocess.run(['git', '-C', str(checkout), '-c', 'user.name=Fixture', '-c',
+                            'user.email=fixture@example.test', 'commit', '--allow-empty', '-qm', 'fixture'], check=True)
+            base = subprocess.check_output(['git', '-C', str(checkout), 'rev-parse', 'HEAD'], text=True).strip()
+            artifact = checkout / 'request.json'
+
+            for fresh in (True, False):
+                with self.subTest(fresh=fresh):
+                    request = copy.deepcopy(self.request)
+                    session = 'delegate:fixture:destination'
+                    continuation = session + ':standalone:3'
+                    result_type = 'DelegateTaskWorkResult'
+                    profile = request['work']['operating_profile']
+                    profile['dispatch_decision'] = dict(transport='codex', role='mechanical',
+                        model='gpt-6-luna', effort='medium', reason='retained runtime choice')
+                    scope = dict(identity=continuation, kind='implementation', purpose='Implement bounded work',
+                        base=base, candidate=None, acceptance=['fixture acceptance'], evidence=['fixture@1'],
+                        result_type=result_type, required_paths=['src/Core.scala'])
+                    profile['work_scope'] = scope
+                    context = copy.deepcopy(profile)
+                    if not fresh:
+                        del context['work_scope']
+                    request.update(result_type=result_type, submit_session_id=session)
+                    request['issued_work_context'].update(run_id=session, continuation_id=continuation,
+                        expected_revision='3', completion_operation={'operation': 'submitDelegateTaskWorkResult'},
+                        result_type=result_type, context={'operating_profile': context})
+                    request['work'].update(kind='Implement', session=session, source_revision='2',
+                        dispatch_root=str(checkout), state={'stage': 'Implement', 'candidate': None, 'input': {
+                            'task': {'source_kind': 'direct'}, 'delegation': {'role': 'destination'},
+                            'objective': scope['purpose'], 'owned_paths': scope['required_paths'][:],
+                            'conditions': scope['acceptance'][:], 'source_references': [{'identity': 'fixture', 'revision': '1'}]}})
+                    reference = {'schema_version': 'sm-workflow.retained-work-reference.v1', 'session_id': session,
+                        'identity': continuation, 'revision': '3', 'resource': 'sm-workflow-work:actual'}
+                    detail = dict(availability='available', reference=reference, response=request)
+
+                    def prepare(actual):
+                        artifact.write_text(json.dumps(actual), encoding='utf-8')
+                        return A.prepare(actual, self.mapping, self.facts, ROOT, checkout, request_artifact=str(artifact))
+
+                    prepared = prepare(detail)
+                    self.assertEqual(prepared['launch']['model'], 'gpt-6-luna')
+                    self.assertEqual(prepared['pinnedWork']['baseCommit'], base)
+                    self.assertEqual(prepared['pinnedWork']['requiredPaths'], ['src/Core.scala'])
+                    self.assertEqual(A.restore(prepared, detail), prepared)
+                    self.assertEqual('work_scope' in request['issued_work_context']['context']['operating_profile'], fresh)
+                    changed = copy.deepcopy(detail)
+                    changed['response']['work']['state']['input']['owned_paths'].append('foreign.scala')
+                    with self.assertRaisesRegex(ValueError, 'crosses its admitted workspace or inputs'):
+                        prepare(changed)
+                    changed = copy.deepcopy(detail)
+                    changed['response']['work']['dispatch_root'] = str(checkout.parent)
+                    with self.assertRaisesRegex(ValueError, 'crosses its admitted workspace or inputs'):
+                        prepare(changed)
+                    changed = copy.deepcopy(detail)
+                    del changed['response']['work']['operating_profile']['work_scope']
+                    with self.assertRaisesRegex(ValueError, 'requires its captured typed scope'):
+                        prepare(changed)
+                    changed = copy.deepcopy(detail)
+                    changed['reference']['revision'] = '4'
+                    with self.assertRaisesRegex(ValueError, 'crosses its issued identity'):
+                        prepare(changed)
+                    changed = copy.deepcopy(detail)
+                    response = changed['response']
+                    response['work']['operating_profile']['work_scope']['base'] = '0' * len(base)
+                    if fresh:
+                        response['issued_work_context']['context']['operating_profile']['work_scope']['base'] = '0' * len(base)
+                    with self.assertRaisesRegex(ValueError, 'workspace HEAD differs'):
+                        prepare(changed)
+
     def test_subscription_capabilities_preserve_real_facts_without_discovery(self):
         exchange = {'schema': 'codex.caller-tool-exchange.v1', 'directReply': {'actual': True}}
         facts = [{'model': 'gpt-6.1-sol', 'effort': 'medium', 'availability': 'available', 'source': 'actual-tool'}]

@@ -302,6 +302,22 @@ Fresh destination `Implement`, `Repair`, independent `Review` and
 They share GoalPhase's pure capture computation and the existing versioned finite
 caller adapter, including its deployed semantic role definitions and actual tool
 observations. Selection is configuration, not an observed parent/provider/model.
+
+For a runtime-selected Codex route, the issued bounded work exposes
+`operatingProfile.workScope` and `dispatchRoot`. They bind the selected
+continuation to its admitted repository, base, candidate when present, owned
+paths and result contract. The caller validates bounded Task detail against
+its own issued inputs. GoalPhase retains its existing Step and Plan checks.
+
+For pending work issued before these fields were captured, use
+`WorkflowRetainedWorkService.readWorkflowRetainedWork` with the original
+public retained-work reference on a compatible runtime. The owner projects the
+missing fields from the matching retained source checkpoint. The original
+WorkOrder, issued context and model selection keep their identities. Pass the
+returned detail and its saved artifact path to the matching adapter's
+`prepare` operation. Missing source proof or a workspace mismatch blocks
+dispatch.
+
 DeliveryAcceptance uses the implementation capability class for read-only
 post-delivery judgment after actual checks, required independent review, commit
 and selected publication. It is separate from independent Review and owns no

@@ -213,7 +213,9 @@ final class BoundedWorkExecutionAdmissionSpec extends AnyWordSpec with GivenWhen
       val host = _host(Some(_take(mappingC(Vector("ReviewCritical")))), Some(origin))
       When("new Start and the existing Task's fresh Review are evaluated against that same host")
       val start = runtime._preflight_execution_c(input, host)
-      val bound = _take(runtime._bind_fresh_task_c(pending, host)).current.asInstanceOf[WorkflowContinuation.WorkOrder[S.Work]]
+      val payload = BoundedWorkRuntime.Payload(state, Path.of(".").toAbsolutePath.normalize().toString,
+        "main", "0123456789abcdef0123456789abcdef01234567")
+      val bound = _take(runtime._bind_fresh_task_c(pending, host, payload)).current.asInstanceOf[WorkflowContinuation.WorkOrder[S.Work]]
       Then("Start refuses the incomplete stage mapping and Review captures only its current independent assignment")
       start.isSuccess shouldBe false
       bound.request.input.get.value.operatingProfile.flatMap(_.reasoningClass) shouldBe Some("ReviewCritical")

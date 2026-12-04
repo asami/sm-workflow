@@ -4,6 +4,7 @@ import cats.data.NonEmptyVector
 import io.circe.{Json, parser}
 import io.circe.syntax.*
 import java.nio.file.{Files, Path}
+import java.nio.file.StandardOpenOption.APPEND
 import java.nio.charset.StandardCharsets.UTF_8
 import java.util.zip.ZipFile
 import org.goldenport.cncf.workflow.WorkflowExecutionProfileParameters
@@ -27,14 +28,14 @@ import S.given
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.PackagedRuntimeTestDeclaration])
 final class NativeDelegateTaskScopeCorrectionCliSpec extends AnyWordSpec with Matchers with GivenWhenThen {
-  private def _candidateFacade(scenario: F.Scenario): Path = {
+  private def _candidateFacade(scenario: F.Scenario, previous: Option[Path] = None): Path = {
     val executable = sys.props.get("smworkflow.spec.cncfCommand").orElse(sys.env.get("SM_WORKFLOW_SPEC_CNCF_COMMAND"))
       .map(Path.of(_)).getOrElse {
         sys.env.getOrElse("PATH", "").split(java.io.File.pathSeparator).iterator.filter(_.nonEmpty)
           .map(x => Path.of(x).toAbsolutePath.normalize.resolve("cncf"))
           .find(x => Files.isRegularFile(x) && Files.isExecutable(x)).get
       }
-    val car = Path.of(Files.readString(Path.of("target/sm-workflow/packaged-test-car.txt")).trim)
+    val car = previous.getOrElse(Path.of(Files.readString(Path.of("target/sm-workflow/packaged-test-car.txt")).trim))
     val archive = new ZipFile(car.toFile)
     val minimum = try {
       val stream = archive.getInputStream(archive.getEntry("car-runtime-manifest.json"))
@@ -43,11 +44,24 @@ final class NativeDelegateTaskScopeCorrectionCliSpec extends AnyWordSpec with Ma
     } finally archive.close()
     val runtime = sys.props.get("smworkflow.spec.cncfRuntime").orElse(sys.env.get("SM_WORKFLOW_SPEC_CNCF_RUNTIME"))
       .orElse(Some(minimum))
-    F.PackagedInstalled(executable, car, runtime) // Validate the selected installed entry and candidate archive.
+    val runtimeArguments = sys.props.get("smworkflow.spec.cncfRuntimeBundle").orElse(sys.env.get("SM_WORKFLOW_SPEC_CNCF_RUNTIME_BUNDLE"))
+      .map(bundle => Vector("--runtime-bundle-dir", Path.of(bundle).toAbsolutePath.normalize.toString))
+      .getOrElse(F.runtimeArguments(runtime))
+    val companion = sys.props.get("smworkflow.spec.aiRuntimeComponentFile").orElse(sys.env.get("SM_WORKFLOW_SPEC_AI_RUNTIME_COMPONENT_FILE"))
+      .map(Path.of(_)).toVector
+    F.PackagedInstalled(executable, car, runtime, companionCars = companion)
+    val aiArguments = companion.flatMap { path =>
+      val descriptor = scenario.root.resolve(".textus/assembly.yaml")
+      val contents = Files.readString(descriptor)
+      if (!contents.contains("id: AiRuntime")) Files.writeString(descriptor, contents.replace("security:",
+        "  - namespace: org.simplemodeling.textus\n    id: AiRuntime\n    version: 0.2.3-SNAPSHOT\nsecurity:"))
+      Vector("--component-file", path.toString, "--textus.ai.profile=codex-cli", "--textus.ai.bounded-task.openai=false",
+        "--textus.ai.bounded-task.local-ollama=false")
+    }
     def shell(value: String) = "'" + value.replace("'", "'\\''") + "'"
-    val facade = scenario.root.resolve("candidate-cli")
-    val prefix = Vector(executable.toString) ++ F.runtimeArguments(runtime) ++ Vector(car.toString,
-      "command", "--force-exit", "--no-default-components")
+    val facade = scenario.root.resolve(if (previous.nonEmpty) "previous-cli" else "candidate-cli")
+    val prefix = Vector(executable.toString) ++ runtimeArguments ++ Vector(car.toString, "command", "--force-exit",
+      "--no-default-components") ++ aiArguments
     Files.writeString(facade, "#!/bin/sh\nexec " + prefix.map(shell).mkString(" ") + " \"$@\"\n", UTF_8)
     require(facade.toFile.setExecutable(true), "Cannot enable candidate CLI")
     facade
@@ -80,6 +94,74 @@ final class NativeDelegateTaskScopeCorrectionCliSpec extends AnyWordSpec with Ma
   }
 
   "Installed pending destination correction" should {
+    "expose the admitted workspace and base on an ordinary bounded implementation WorkOrder" in {
+      _qualifyDispatchScope(None)
+      sys.env.get("SM_WORKFLOW_SPEC_PREVIOUS_COMPONENT_FILE").map(Path.of(_)).foreach { previous =>
+        _qualifyDispatchScope(Some(previous))
+      }
+    }
+
+    def _qualifyDispatchScope(previous: Option[Path]): Unit = {
+      val scenario = NativeCommonDelegateTaskFixture.fresh(None)
+      _executable = _candidateFacade(scenario, previous)
+      val root = scenario.root
+      val repository = Path.of(scenario.host.target.root)
+      val request = V.DelegateTaskInput(scenario.host.goal.input.repositoryIdentity, "bounded-dispatch-scope",
+        "SPECIFICATION-OWNED implement a small bounded change",
+        NonEmptyVector.one(NativeCommonDelegateTaskFixture.testPath), NonEmptyVector.of("compile", "test-only"),
+        NonEmptyVector.one("behavior"), NonEmptyVector.one(V.WorkflowArtifactReference("SPECIFICATION-OWNED-request", "1")),
+        false, "code", "off", 10, "direct-instruction", Vector.empty,
+        V.DelegateTaskContract("SPECIFICATION-OWNED-requester", "SPECIFICATION-OWNED-destination",
+          "SPECIFICATION-OWNED-requester", NativeCommonDelegateTaskFixture.component, "destination", "localized",
+          NonEmptyVector.of("dispatch", "implement", "validate", "review", "commit", "return", "adopt"),
+          Vector("remote-push"), NonEmptyVector.one(V.WorkflowArtifactReference("SPECIFICATION-OWNED-Human", "1")),
+          None, Vector.empty, "SPECIFICATION-OWNED fixture return", None, None, None), Vector.empty, None)
+      val file = root.resolve("scope-request.json")
+      Files.writeString(file, _json(request))
+      val preparation = V.WorkflowDelegateTaskStartPreparationInput(file.toUri.toASCIIString,
+        "dispatch-scope-selection", "participant", "ExplicitHuman", "dispatch-scope-key", "entity:smworkflow.cli.goal_selection")
+      scenario.selectPreparedImport(_call(scenario, "NativeWorkflowPreparationService", "prepareDelegateTaskStart",
+        Vector("--input", _json(preparation))))
+      val started = _call(scenario, "DelegateTaskService", "startDelegateTask", Vector("--input", _json(request),
+        "--selectionId", "dispatch-scope-selection", "--participant", "participant", "--idempotencyKey", "dispatch-scope-key"))
+        .business[V.DelegateTaskView]
+      def advance(): V.DelegateTaskView = _call(scenario, "DelegateTaskService", "advanceDelegateTask",
+        Vector("--sessionId", started.sessionId)).business[V.DelegateTaskView]
+      val control = advance()
+      val reference = control.retainedWork.get
+      def readDetail(): V.WorkflowRetainedWorkReadResult =
+        _call(scenario, WorkflowRetainedWork.serviceName, WorkflowRetainedWork.readOperation,
+          Vector("--input", _json(reference))).business[V.WorkflowRetainedWorkReadResult]
+      def workOf(view: V.DelegateTaskView): S.Work =
+        GoalPhaseNativeMetadata.normalizePublicJson(parser.parse(take(view.work.get.toJsonStringC)).toOption.get)
+          .toOption.get.as[S.Work].toOption.get
+      val original = previous.map { _ =>
+        val prior = take(V.DelegateTaskView.createC(readDetail().response))
+        workOf(prior).operatingProfile.get.workScope shouldBe None
+        _executable = _candidateFacade(scenario)
+        prior
+      }
+      val detail = readDetail()
+      detail.availability shouldBe "available"
+      val body = take(V.DelegateTaskView.createC(detail.response))
+      val work = workOf(body)
+      work.dispatchRoot shouldBe Some(repository.toString)
+      val profile = work.operatingProfile.get
+      profile.dispatchDecision.get.transport shouldBe "codex"
+      val scope = profile.workScope.get
+      scope.identity shouldBe body.issuedWorkContext.get.continuationId
+      scope.base shouldBe Some(scenario.candidateHead)
+      scope.requiredPaths shouldBe request.ownedPaths.toVector
+      scope.resultType shouldBe "DelegateTaskWorkResult"
+      original.foreach { prior =>
+        body.issuedWorkContext shouldBe prior.issuedWorkContext
+        profile.dispatchDecision shouldBe workOf(prior).operatingProfile.get.dispatchDecision
+      }
+      advance().retainedWork shouldBe Some(reference)
+      Files.exists(root.resolve("sbt-executions.txt")) shouldBe false
+      Files.writeString(root.resolve("bounded-dispatch-detail.json"), _json(detail))
+    }
+
     "admit an independently selected timing subset on the same Session and reject the retired worker without executing checks or publication" in {
       Given("a fresh tiny destination with the existing concrete SPECIFICATION-OWNED DesignStandard profile")
       val parameters = BoundedWorkExecutionAdmissionFixture.parameters
@@ -87,6 +169,8 @@ final class NativeDelegateTaskScopeCorrectionCliSpec extends AnyWordSpec with Ma
       val origin = parser.parse(parameters(GoalPhaseNativeExecution.declaration.name)).toOption.get
       val scenario = F.fresh("installed-delegate-scope-correction", bootstrapSelectedInput = false,
         mappedExecution = Some(mapping -> origin))
+      val repository = Path.of(scenario.host.target.root)
+      Files.writeString(repository.resolve(".git/info/exclude"), "\n/target/\n", APPEND)
       val configfile = scenario.root.resolve(".textus/config.json")
       val config = parser.parse(Files.readString(configfile)).toOption.get
       val originalPlan = parser.parse(config.hcursor.get[String]("textus.subsystem.process-execution.plan").toOption.get).toOption.get
@@ -116,7 +200,6 @@ final class NativeDelegateTaskScopeCorrectionCliSpec extends AnyWordSpec with Ma
           Vector("remote-push"), NonEmptyVector.one(V.WorkflowArtifactReference("SPECIFICATION-OWNED-Human", "1")),
           None, Vector.empty, "SPECIFICATION-OWNED fixture; actual consumer remains untouched", None, None, None),
         Vector("behavior", "coverage", "preservation"), None)
-      val repository = Path.of(scenario.host.target.root)
       val document = Files.readString(repository.resolve("docs/phase.md"))
       val requestfile = scenario.root.resolve("delegate-request.json")
       Files.writeString(requestfile, _json(request))

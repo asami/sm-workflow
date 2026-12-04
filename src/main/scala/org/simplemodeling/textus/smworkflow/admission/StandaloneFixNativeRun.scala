@@ -358,7 +358,7 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
     } yield ()
 
   /** Called solely for a fresh Task row, retaining requirement and capture atomically. */
-  private[admission] def _bind_fresh_task_c(work: WorkflowInteraction[S.Work, Nothing], h: Host):
+  private[admission] def _bind_fresh_task_c(work: WorkflowInteraction[S.Work, Nothing], h: Host, payload: Payload):
     Consequence[WorkflowInteraction[S.Work, Nothing]] = for {
     _ <- if (task) Consequence.unit else invalid("Standalone FIX retains its concrete issuance route")
     order <- work.current match {
@@ -374,8 +374,36 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
     classification <- _classification_c(input.state.input, if (input.deliveryReevaluation.nonEmpty) "Review" else input.kind)
     selected <- GoalPhaseOperatingProfiles.captureFreshC(context, input.kind, Some(classification), order.requirement, None,
       input.kind == "Review" || input.deliveryReevaluation.nonEmpty)
+    captured <- _task_dispatch_work_c(input.copy(operatingProfile = Some(selected._2)), order.request.continuationId, payload)
   } yield work.copy(current = order.copy(requirement = selected._1,
-    request = order.request.copy(input = order.request.input.map(i => i.copy(value = input.copy(operatingProfile = Some(selected._2)))))))
+    request = order.request.copy(input = order.request.input.map(_.copy(value = captured)))))
+
+  private def _task_dispatch_work_c(work: S.Work, continuation: ContinuationIdentity, payload: Payload): Consequence[S.Work] =
+    work.operatingProfile.filter(_.dispatchDecision.nonEmpty) match {
+      case None => Consequence.success(work)
+      case Some(profile) => for {
+        _ <- if (continuation.value.nonEmpty && work.state.input.task.nonEmpty && work.state.input == payload.state.input &&
+            work.state.candidate == payload.state.candidate &&
+            work.state.candidate.forall(_.head == payload.baseHead)) Consequence.unit
+          else invalid("Task dispatch scope differs from its retained source")
+        _ <- GitObjectId.parseC(payload.baseHead)
+        root <- scala.util.Try(java.nio.file.Path.of(payload.root)).toOption.map(Consequence.success)
+          .getOrElse(invalid("Task dispatch scope has an invalid workspace"))
+        _ <- if (root.isAbsolute && root.normalize().toString == payload.root) Consequence.unit
+          else invalid("Task dispatch scope requires its exact absolute workspace")
+        kind <- WorkflowAiThinkingPolicy.WorkKind.readC(work.kind match {
+          case "Implement" => "implementation"
+          case "DeliveryAcceptance" => "independent-review"
+          case value => value
+        })
+        input = work.state.input
+        scope = WorkflowAiDispatch.Scope(continuation.value, kind, input.objective, work.state.candidate.map(_.tree),
+          input.conditions, input.sourceReferences.map(r => r.identity + "@" + r.revision), resultCodec.typeIdentity,
+          Some(payload.baseHead), input.ownedPaths)
+        _ <- if (profile.workScope.forall(_ == scope) && work.dispatchRoot.forall(_ == payload.root)) Consequence.unit
+          else invalid("Task dispatch scope differs from its issued capture")
+      } yield work.copy(operatingProfile = Some(profile.copy(workScope = Some(scope))), dispatchRoot = Some(payload.root))
+    }
 
   /** Admit the stored Work and requirement only; current host selection never rebinds pending work. */
   private[admission] def _admit_operating_execution_c(order: WorkflowContinuation.WorkOrder[S.Work],
@@ -1643,7 +1671,7 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
         required.operation, Some(TypedValue(inputCodec.typeIdentity, work)), required.resultType, bundle,
         required.metadata.completionContract, required.metadata.evidenceContract, completionOperation),
       requirement, MinimalPresentation(entry + " " + work.kind, payload.state.input.objective, reason = nosend)))
-    selected <- if (task) _bind_fresh_task_c(interaction, h)
+    selected <- if (task) _bind_fresh_task_c(interaction, h, payload)
       else GoalPhaseNativeExecution.bindIssuedC(interaction, h.profiles, h.origin)
     issued <- store.bindIssuedC(completionOperation, inputCodec)
     _ <- issued.suspendC(WorkflowInstanceAtomicTransitionV1.SuspensionIntent(WorkflowInstanceAtomicTransitionV1.schemaVersion,
@@ -1768,7 +1796,10 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
       context <- NativeWorkflowIssuedWorkContext.fromIssuedC(actual,
         if (work.kind == "Review") NativeWorkflowIssuedWorkContext.Mode.Review else NativeWorkflowIssuedWorkContext.Mode.Implementation, inputCodec)
       review <- NativeReviewContext.standaloneC(core, actual)
-      json = work.copy(state = hydrated).asJson
+      scoped <- if (task && work.operatingProfile.exists(p => p.dispatchDecision.nonEmpty && p.workScope.isEmpty))
+        opportunityPayload.fold(Consequence.success(work))(payload => _task_dispatch_work_c(work, order.request.continuationId, payload))
+      else Consequence.success(work)
+      json = scoped.copy(state = hydrated).asJson
       projected = if (GoalPhaseRepairExecutionLog.callerRoute(order.requirement, work.operatingProfile) ==
           GoalPhaseRepairExecutionLog.CallerRoute.Codex) opportunityPayload.fold(json) { payload =>
           val opportunity = BoundedWorkIncludedAi.callerOpportunity(this, record, payload, context.continuationId)
