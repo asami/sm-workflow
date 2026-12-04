@@ -14,7 +14,8 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Typed-result projection and admission, without launching a build.
   * @since   Oct. 15, 2026
   *  version Oct. 25, 2026
-  * @version Nov. 29, 2026
+  *  version Nov. 29, 2026
+  * @version Dec.  4, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -33,6 +34,30 @@ final class WorkflowSbtValidationSpec extends AnyWordSpec with Matchers with Giv
     SbtTarget(take(WorkspaceId.parseC("sm-workflow-repository-validation-1"))), operation,
     ProcessExecutionResult(termination, _capture("actual output\r\n日本語\n"), _capture("actual diagnostic\n"),
       Vector.empty, 7L, "selected-sbt"), selection)
+
+  "The common SBT projection" should {
+    "preserve each native verdict, including empty and unverified" in {
+      import WorkflowValidation as W
+      commonProcess(ProcessExecutionTermination.Exited(0)) shouldBe W.Process(W.ProcessState.Exited, Some(0))
+      commonProcess(ProcessExecutionTermination.TerminationUnconfirmed).state shouldBe W.ProcessState.Unconfirmed
+      commonProcess(ProcessExecutionTermination.ArtifactLimitExceeded).state shouldBe W.ProcessState.ArtifactLimitExceeded
+      commonVerdict(Outcome.Succeeded) shouldBe W.Verdict.Passed
+      commonVerdict(Outcome.Failed) shouldBe W.Verdict.Failed
+      commonVerdict(Outcome.NotExecuted) shouldBe W.Verdict.NotExecuted
+      commonVerdict(Outcome.Incomplete) shouldBe W.Verdict.Incomplete
+      commonVerdict(Outcome.Unverified) shouldBe W.Verdict.Unverified
+      commonVerdict(Outcome.AdmissionEmpty) shouldBe W.Verdict.Empty
+      commonPurpose(Kind.TestCompile) shouldBe W.Purpose.Compile
+      commonPurpose(Kind.TestOnly) shouldBe W.Purpose.Test
+      commonPurpose(Kind.FixCheck) shouldBe W.Purpose.FixCheck
+      commonSelection(Kind.Test, SbtTestScope.Full, Vector.empty).kind shouldBe W.SelectionKind.All
+      commonSelection(Kind.Test, SbtTestScope.Admission, Vector("case")).kind shouldBe W.SelectionKind.Selected
+      commonSelection(Kind.TestOnly, SbtTestScope.Full, _classes).targets shouldBe _classes
+      val facts = Facts(Kind.TestOnly, Outcome.Succeeded, Some(Selection(_classes, 2, 3L)), None)
+      commonEvidence(facts).toolFacts shouldBe facts.asJson
+      commonEvidence(facts).coverage.get.executed shouldBe Some(3L)
+    }
+  }
 
   "Actual typed SBT receipts" should {
     "resume a known terminal FixCheck failure without refunding the reserved repair" in {

@@ -11,7 +11,8 @@ import org.goldenport.cncf.processexecution.*
 /** Actual typed SBT facts, without command or host-selection authority.
   * @since   Oct. 15, 2026
   *  version Oct. 25, 2026
-  * @version Nov. 28, 2026
+  *  version Nov. 28, 2026
+  * @version Dec.  4, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object WorkflowSbtValidation {
@@ -204,6 +205,50 @@ private[smworkflow] object WorkflowSbtValidation {
         cursor.keys.exists(_.exists(_ == "estimate")), lint, scope, cases, inventory)
       _ <- Either.cond(value.valid, (), DecodingFailure("Invalid typed SBT validation facts", cursor.history))
     } yield value)
+  }
+
+  /** Project retained SBT facts without changing their historical encoding or meaning. */
+  def commonPurpose(kind: Kind): WorkflowValidation.Purpose = kind match {
+    case Kind.Compile | Kind.TestCompile => WorkflowValidation.Purpose.Compile
+    case Kind.Test | Kind.TestOnly => WorkflowValidation.Purpose.Test
+    case Kind.FixCheck => WorkflowValidation.Purpose.FixCheck
+  }
+
+  /** Targets are the requested selectors, not inferred from a successful report. */
+  def commonSelection(kind: Kind, scope: SbtTestScope, targets: Vector[String]): WorkflowValidation.Selection =
+    if (kind == Kind.TestOnly || (kind == Kind.Test && scope == SbtTestScope.Admission))
+      WorkflowValidation.Selection(WorkflowValidation.SelectionKind.Selected, targets)
+    else if (kind == Kind.Test) WorkflowValidation.Selection(WorkflowValidation.SelectionKind.All, targets)
+    else WorkflowValidation.Selection(WorkflowValidation.SelectionKind.NotApplicable, targets)
+
+  def commonProcess(termination: ProcessExecutionTermination): WorkflowValidation.Process = {
+    import WorkflowValidation.{Process, ProcessState}
+    termination match {
+      case ProcessExecutionTermination.Exited(code) => Process(ProcessState.Exited, Some(code))
+      case ProcessExecutionTermination.NotStarted => Process(ProcessState.NotStarted, None)
+      case ProcessExecutionTermination.LaunchFailed => Process(ProcessState.LaunchFailed, None)
+      case ProcessExecutionTermination.TimedOut => Process(ProcessState.TimedOut, None)
+      case ProcessExecutionTermination.Cancelled => Process(ProcessState.Cancelled, None)
+      case ProcessExecutionTermination.TerminationUnconfirmed => Process(ProcessState.Unconfirmed, None)
+      case ProcessExecutionTermination.OutputLimitExceeded(_) => Process(ProcessState.OutputLimitExceeded, None)
+      case ProcessExecutionTermination.ArtifactLimitExceeded => Process(ProcessState.ArtifactLimitExceeded, None)
+    }
+  }
+
+  def commonVerdict(outcome: Outcome): WorkflowValidation.Verdict = outcome match {
+    case Outcome.Succeeded => WorkflowValidation.Verdict.Passed
+    case Outcome.Failed => WorkflowValidation.Verdict.Failed
+    case Outcome.NotExecuted => WorkflowValidation.Verdict.NotExecuted
+    case Outcome.Incomplete => WorkflowValidation.Verdict.Incomplete
+    case Outcome.Unverified => WorkflowValidation.Verdict.Unverified
+    case Outcome.AdmissionEmpty => WorkflowValidation.Verdict.Empty
+  }
+
+  /** Native facts remain authoritative, including mode, inventory and legacy scope. */
+  def commonEvidence(facts: Facts): WorkflowValidation.Evidence = {
+    val coverage = facts.selection.map(s => WorkflowValidation.Coverage(
+      None, Some(s.testsRun), None, Some(true)))
+    WorkflowValidation.Evidence(Vector.empty, Vector.empty, Vector.empty, coverage, "sbt", facts.asJson)
   }
 
   /** Only an absent Check kind has historical Test meaning. */
