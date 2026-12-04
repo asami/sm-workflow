@@ -94,7 +94,10 @@ delegation or standalone FIX completion rules.
 ## Shared cause-scoped compiler repair (X9)
 
 Use one shared compiler-repair policy and runtime path for `sm-test-fix`,
-`sm-goal-phase` and `sm-goal-task`, not three skill-local copies. Share
+`sm-review-fix`, `sm-goal-phase` and `sm-goal-task`, not skill-local copies.
+For `sm-review-fix`, enter this path when compiling the review-driven repair
+fails; the original review finding and its acceptance contract stay with that
+workflow. Share
 cause grouping, deterministic/local/API selection and scoped evidence,
 candidate-bound repair, recompilation and removal of cleared diagnostics,
 and stop decisions. Use the same policy with the caller's effective scope,
@@ -144,8 +147,8 @@ downstream locations that may disappear on recompilation.
 Qualify one real or representative independent single-file compiler error
 and one shared-definition failure with multiple downstream diagnostics
 through `sm-test-fix` as the first complete trials. Also prove that
-`sm-goal-phase` and `sm-goal-task` reach the same shared policy without
-changing their caller-specific completion rules. Use controlled route responses to verify dispatch and
+`sm-review-fix`, `sm-goal-phase` and `sm-goal-task` reach the same shared
+policy without changing their caller-specific completion rules. Use controlled route responses to verify dispatch and
 fallback behavior without requiring free quota or live paid inference.
 Retain per-attempt route, final serialized bytes, available input/output
 tokens, repeats, reruns, validation and result. The controlled qualification
@@ -178,7 +181,7 @@ may be into 6.7; later needs need not reopen a completed 6.7.
 | X6 | Shared AI for Task/FIX and delegation | Eligible local/verified complimentary routes, attributable usage and safe refusal across the existing callers |
 | X7 | Delegation readiness | Controlled installed end-to-end delivery and requester re-entry under the Phase 6.8 contract |
 | X8 | Standalone commit of existing changes | Explicit `sm-review-commit` and `sm-commit` routes for an authorized uncommitted diff; no Goal Phase/GoalTask required |
-| X9 | Cause-scoped compiler repair | Qualify deterministic/local/API repair selection, cause-level recompilation and bounded stops across `sm-test-fix`, `sm-goal-phase` and `sm-goal-task` |
+| X9 | Cause-scoped compiler repair | Qualify deterministic/local/API repair selection, cause-level recompilation and bounded stops across `sm-test-fix`, `sm-review-fix`, `sm-goal-phase` and `sm-goal-task` |
 
 Use one representative connected scenario per new capability before expanding
 breadth. Journal/direct-input Task, basic test/review fix, conditional assessment,

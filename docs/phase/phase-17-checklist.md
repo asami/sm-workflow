@@ -74,8 +74,11 @@ Unselected obligations remain pending, without blocking the receiving Phase.
   observed usage and timing; full comparative measurement stays in P256-10–13.
 
 - [ ] P17-13 (X9, shared path): Exercise the ordinary compiler-failure entry
-  points of `sm-test-fix`, `sm-goal-phase` and `sm-goal-task` and record
-  that each reaches the same cause-scoped repair implementation. For
+  points of `sm-test-fix`, `sm-review-fix`, `sm-goal-phase` and `sm-goal-task`
+  and record that each reaches the same cause-scoped repair implementation.
+  In `sm-review-fix`, begin with a retained review finding and trigger the
+  common path when compilation of the review-driven repair fails; preserve
+  that finding, its acceptance criteria and the uncommitted result. For
   equivalent diagnostics, context, effective settings and budget, verify
   consistent grouping and route/refusal decisions. Verify recompilation
   discards cleared diagnostics and the common stop rule preserves remaining
