@@ -1,6 +1,7 @@
 package org.simplemodeling.textus.smworkflow.admission
 
 import org.simplemodeling.textus.smworkflow.admission.StandaloneFixExecution.given
+import org.simplemodeling.textus.smworkflow.admission.WorkflowValidation.given
 
 import io.circe.{Decoder, Encoder, Json}
 import io.circe.generic.semiauto.{deriveDecoder, deriveEncoder}
@@ -9,7 +10,8 @@ import org.goldenport.{Consequence, ConsequenceT}
 import org.goldenport.cncf.action.ActionCall
 import org.goldenport.cncf.component.{ComponentCreate, ComponentOrigin}
 import org.goldenport.cncf.datastore.DataStore
-import org.goldenport.cncf.processexecution.{GitObjectId, GitOperation, GitSelectionId, GitExecutionOutcome, SbtExecutionAttempt, SbtOperation, SbtExecutionOutcome}
+import org.goldenport.cncf.processexecution.{GitObjectId, GitOperation, GitSelectionId, GitExecutionOutcome, SbtExecutionAttempt, SbtOperation, SbtExecutionOutcome, ValidationCheckId, ValidationCheckTarget, ValidationCheckExecutionAttempt}
+import org.goldenport.cncf.workspace.WorkspaceId
 import org.goldenport.cncf.unitofwork.UnitOfWorkOp
 import org.goldenport.cncf.workflow.*
 import org.goldenport.cncf.workflow.WorkflowInstancePersistence.{ContinuationIdentity as NativeIdentity, *}
@@ -96,7 +98,7 @@ private[smworkflow] object BoundedWorkRuntime {
   * @since   Oct. 26, 2026
   *  version Oct. 28, 2026
   *  version Nov. 30, 2026
-  * @version Dec.  4, 2026
+  * @version Dec.  5, 2026
   */
 private[smworkflow] object StandaloneFixNativeRun extends BoundedWorkNativeRun(false) {
   type Host = BoundedWorkRuntime.Host
@@ -969,6 +971,26 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
     } yield response
     else _progress_current_c(h, definition, store, record, payload, core, depth)
 
+  private def _save_validation_error_c[A](h: Host, store: WorkflowComponentStorage, intent: InstanceRecord,
+    executing: Payload, check: GoalPhaseNativeValidation.Check, kind: String,
+    cause: org.goldenport.Conclusion, core: ActionCall.Core,
+    observation: Option[WorkflowValidation.NativeObservation] = None): Consequence[A] = {
+    val saved = for {
+      raw <- org.goldenport.cncf.observability.ConclusionDiagnostics.classify(cause).toRecord.toJsonStringC
+      json <- io.circe.parser.parse(raw).fold(error => invalid(error.message), Consequence.success)
+      _ <- if (json.isObject) Consequence.unit else invalid("Validation error has no structured conclusion")
+      error = RepositorySyncNativeProgressStore.ValidationExecutionError(check.identity,
+        intent.identity.value + ":standalone-state:" + intent.revision.value, kind, json, observation.map(_.asJson))
+      _ <- if (RepositorySyncNativeProgressStore.validExecutionError(error, check.native)) Consequence.unit
+        else invalid("Returned validation error evidence crosses its selected check")
+      _ <- saveC(h, store, intent, executing.copy(state = executing.state.copy(validationExecutionError = Some(error))), core)
+    } yield ()
+    saved match {
+      case Consequence.Success(_) => Consequence.Failure(cause)
+      case Consequence.Failure(storageCause) => Consequence.Failure(storageCause ++ cause)
+    }
+  }
+
   private def _progress_current_c(h: Host, definition: DefinitionBinding, store: WorkflowComponentStorage,
     record: InstanceRecord, payload: Payload, core: ActionCall.Core, depth: Int): Consequence[V.StandaloneFixView] = {
     val s = payload.state
@@ -1126,6 +1148,46 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
         persisted <- loadPayloadC(store, saved.identity.value, saved.revision.value, core)
         result <- _progress_c(h, definition, store, saved, persisted, core, depth + 1)
       } yield result
+      case "Validate" if s.selected.lift(s.receipts.size).exists(_.native.nonEmpty) => for {
+        _ <- freshC(payload, core)
+        check = s.selected(s.receipts.size)
+        request <- check.native.map(Consequence.success).getOrElse(invalid("Native validation request is missing"))
+        plan <- RepositorySyncPurposeMaterializationContinuation.hostPlanC(core)
+        workspaces <- plan.hcursor.get[Vector[Json]]("workspaces").fold(e => invalid(e.message), Consequence.success)
+        bindings <- plan.hcursor.get[Vector[Json]](if (request.profile.nonEmpty) "flutterPrograms" else "validationChecks").fold(e => invalid(e.message), Consequence.success)
+        matching = bindings.filter(row => row.hcursor.get[String]("target").contains(request.workspace) &&
+          row.hcursor.get[String]("identity").contains(request.binding) &&
+          (if (request.profile.nonEmpty) row.hcursor.get[String]("profile").toOption == request.profile
+           else row.hcursor.get[String]("checkIdentity").contains(request.check)))
+        _ <- if (check.scopeValid && request.check == check.identity && matching.size == 1 && request.fixedBinding.contains(matching.head) &&
+          workspaces.count(row => row.hcursor.get[String]("identity").contains(request.workspace) &&
+            row.hcursor.get[String]("root").contains(payload.root)) == 1) Consequence.unit
+          else invalid("Native validation binding or workspace differs from its selected candidate")
+        intent <- S.intentC(s)
+        executing = payload.copy(state = intent)
+        savedIntent <- saveC(h, store, record, executing, core)
+        attempt <- E.commonValidationAttemptC(core, request,
+          Some(reason => _save_validation_error_c(h, store, savedIntent, executing, check, "returned-error", reason, core)))
+        response <- attempt match {
+          case E.CommonValidationAttempt.Observed(observation) => for {
+            _ <- WorkflowValidation.prerequisiteConclusion(observation) match {
+              case Some(cause) => _save_validation_error_c(h, store, savedIntent, executing, check,
+                "prerequisite-unavailable", cause, core, Some(observation))
+              case None => Consequence.unit
+            }
+            receipt = RepositorySyncNativeMergeValidation.nativeReceipt(check.identity, observation)
+            next <- S.observedC(intent, receipt)
+            references <- recordCheckEvidenceC(h, core, record.identity.value, savedIntent.revision.value, receipt)
+            retained = executing.copy(state = next.copy(evidenceReferences = next.evidenceReferences ++ references))
+            saved <- saveC(h, store, savedIntent, retained, core)
+            result <- _progress_c(h, definition, store, saved, retained, core, depth + 1)
+          } yield result
+          case E.CommonValidationAttempt.AdmissionRejected(reason) =>
+            _save_validation_error_c(h, store, savedIntent, executing, check, "admission-rejected", reason, core)
+          case E.CommonValidationAttempt.Uncertain(reason) =>
+            _save_validation_error_c(h, store, savedIntent, executing, check, "uncertain", reason, core)
+        }
+      } yield response
       case "Validate" => for {
         _ <- freshC(payload, core)
         check = s.selected(s.receipts.size)
@@ -1193,6 +1255,21 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
             f.outcome == WorkflowSbtValidation.Outcome.Incomplete)) =>
         _restart_candidate_c(h, definition, store, record, payload, core, depth)
       case "Wait" if depth > 0 => Consequence.success(view(record, s, "Wait", s.message))
+      case "ValidationIntent" if s.validationExecutionError.nonEmpty =>
+        val failure = s.validationExecutionError.get
+        for {
+        _ <- if (record.revision.value > 1 && s.pendingCheck.contains(failure.check) && s.selected.lift(s.receipts.size).exists(c =>
+          c.identity == failure.check && c.native.nonEmpty && RepositorySyncNativeProgressStore.validExecutionError(failure, c.native)) &&
+          failure.intent == record.identity.value + ":standalone-state:" + (record.revision.value - 1) &&
+          failure.conclusion.isObject) Consequence.unit else invalid("Returned validation error crosses its original intent")
+        original <- loadPayloadC(store, record.identity.value, record.revision.value - 1, core)
+        _ <- if (original == payload.copy(state = s.copy(validationExecutionError = None))) Consequence.unit
+          else invalid("Returned validation error changed the original selected intent")
+        _ <- freshC(payload, core)
+        next <- S.returnedValidationRetryC(s, failure.intent)
+        saved <- saveC(h, store, record, payload.copy(state = next), core)
+        result <- _progress_c(h, definition, store, saved, payload.copy(state = next), core, depth + 1)
+      } yield result
       case "Wait" | "ValidationIntent" | "ValidationPreparationIntent" =>
         invalid(
           "The previous validation has no confirmed terminal result. Collect the original invocation if it is running; " +
@@ -1695,12 +1772,16 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
     */
   private[admission] def recordCheckEvidenceC(h: Host, core: ActionCall.Core, session: String,
     revision: Long, receipt: RepositorySyncNativeMergeValidation.Receipt): Consequence[Vector[ContextReference]] = {
-    val outcome = receipt.sbt.flatMap { facts => facts.outcome match {
+    val outcome = receipt.native.flatMap { value => value.attempt.verdict match {
+      case WorkflowValidation.Verdict.Passed => Some("passed")
+      case WorkflowValidation.Verdict.Failed => Some("failed")
+      case _ => None
+    }}.orElse(receipt.sbt.flatMap { facts => facts.outcome match {
       case WorkflowSbtValidation.Outcome.Succeeded if
           RepositorySyncNativeMergeValidation.productSuccessful(receipt, facts.kind) => Some("passed")
       case WorkflowSbtValidation.Outcome.Failed if receipt.termination == "exited" && receipt.exitCode.exists(_ != 0) => Some("failed")
       case _ => None
-    }}
+    }})
     outcome.fold(Consequence.success(Vector.empty[ContextReference]))(value =>
       recordEvidenceC(h, core, session, revision, receipt.asJson, receipt.identity, value))
   }

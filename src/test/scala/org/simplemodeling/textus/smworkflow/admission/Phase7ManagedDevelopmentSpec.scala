@@ -263,6 +263,16 @@ final class Phase7ManagedDevelopmentSpec extends AnyWordSpec with GivenWhenThen 
         Some("sm-workflow-repository-validation-1")
       ManagedDevelopmentBoundedWork.validationBindingsC(plan("/fixture/b"), member,
         bound.updated(0, bound.head.copy(managedWorkspace = Some("other")))).isSuccess shouldBe false
+      val program = Json.obj("target" -> member.workspace.asJson, "checkIdentity" -> "python-tests".asJson,
+        "identity" -> "python-unittest".asJson)
+      val request = WorkflowValidation.Request("python-tests", WorkflowValidation.Purpose.Test,
+        WorkflowValidation.Selection(WorkflowValidation.SelectionKind.All, Vector.empty), "python-unittest",
+        member.workspace, None, None, None, "unittest-complete", Some(program))
+      val native = GoalPhaseNativeValidation.Check("python-tests", 1, managedWorkspace = Some(member.workspace), native = Some(request))
+      val nativePlan = plan(member.root).mapObject(_.add("validationChecks", Json.arr(program)))
+      ManagedDevelopmentBoundedWork.validationBindingsC(nativePlan, member, Vector(native)).isSuccess shouldBe true
+      ManagedDevelopmentBoundedWork.validationBindingsC(nativePlan.mapObject(_.add("validationChecks", Json.arr(program, program))), member, Vector(native)).isSuccess shouldBe false
+      ManagedDevelopmentBoundedWork.validationBindingsC(plan("/fixture/canonical").mapObject(_.add("validationChecks", Json.arr(program))), member, Vector(native)).isSuccess shouldBe false
     }
 
     "reject stable modified and untracked post-commit publication sources" in {
@@ -2852,12 +2862,15 @@ allowedKinds = ["text"]
       else Map.empty[String, String]
       var reconnect = Option.empty[(V.DelegateTaskInput, String)]
       var unavailable = Option.empty[(String, V.GoalPhaseHumanQuestion, GoalPhaseDependencyScope.Proposal)]
+      val resourceparameters = Map("textus.resource.url.file.roots" ->
+        (Vector(root.toRealPath().resolve("repository"), root.resolve("b/repository").toRealPath()) ++
+          Option.when(mode == "CanonicalAliases")(root.resolve("canonical/repository").toRealPath())).map(_.toString).mkString(","))
       val codexAdmission = managedIncludedAi.contains(BoundedWorkIncludedAiSpec.Scenario.CodexAdmission)
       val executionParameters = if (codexAdmission) BoundedWorkExecutionAdmissionFixture.logicalParameters
         else BoundedWorkExecutionAdmissionFixture.parameters
       val hostparameters = executionParameters ++ Map(
         "sm-workflow.managed-development" -> selectedPolicy.asJson.noSpaces, "textus.subsystem.storage.plan" -> storage.noSpaces) ++
-        completionParameters ++ publicationparameters
+        resourceparameters ++ completionParameters ++ publicationparameters
       _with_runtime_(root, mode, Some(settings), hostparameters,
         componentInstance = if (machine || managedInventory.nonEmpty || consumerRecovery.nonEmpty || localReceiptRecovery ||
           managedApprovalSuccessor.nonEmpty || managedIncludedAi.nonEmpty) "default" else "repository-spec") { (owner, component, actor, prepare) =>
@@ -3857,7 +3870,7 @@ allowedKinds = ["text"]
         val registered = connectedPolicy.copy(delivery = Some(Vector(DependencyDevelopmentDelivery.Binding(
           connectedEdge.identity, DependencyDevelopmentDelivery.assignedChat,
           Some(DelegateTaskRequesterRoutingFixture.input("owner").delegation.destinationIdentity)))))
-        _with_runtime_(root, mode, Some(settings), BoundedWorkExecutionAdmissionFixture.parameters ++ Map(
+        _with_runtime_(root, mode, Some(settings), BoundedWorkExecutionAdmissionFixture.parameters ++ resourceparameters ++ Map(
           "sm-workflow.managed-development" -> registered.asJson.noSpaces, "textus.subsystem.storage.plan" -> storage.noSpaces)) {
           (owner, component, actor, prepare) =>
             def _goal_(operation: String, properties: List[Property]) = take(owner.executeOperationResponseInContext(
@@ -3909,7 +3922,7 @@ allowedKinds = ["text"]
         Vector(DependencyDevelopmentDelivery.Binding(connectedEdge.identity, DependencyDevelopmentDelivery.fixed),
           DependencyDevelopmentDelivery.Binding(connectedEdge.identity, DependencyDevelopmentDelivery.assignedChat, Some("new-development-chat"))).foreach { binding =>
           val changedPolicy = connectedPolicy.copy(delivery = Some(Vector(binding)))
-          _with_runtime_(root, mode, Some(settings), BoundedWorkExecutionAdmissionFixture.parameters ++ Map(
+          _with_runtime_(root, mode, Some(settings), BoundedWorkExecutionAdmissionFixture.parameters ++ resourceparameters ++ Map(
             "sm-workflow.managed-development" -> changedPolicy.asJson.noSpaces, "textus.subsystem.storage.plan" -> storage.noSpaces)) { (owner, component, actor, prepare) =>
             def invoke(operation: String, properties: List[Property]) = owner.executeOperationResponseInContext(
               Request.of(component = component.name, service = "DelegateTaskService", operation = operation, properties = properties), actor)

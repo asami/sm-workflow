@@ -22,7 +22,8 @@ import SplitPhaseExplicitPartitionFixture.take
 
 /** Native saved inputs are scoped facts, not complete host-declaration witnesses.
   * @since   Oct.  8, 2026
-  * @version Oct. 25, 2026
+  *  version Oct. 25, 2026
+  * @version Dec.  5, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
@@ -78,6 +79,27 @@ final class GoalPhaseNativeRetentionApplicabilitySpec extends AnyWordSpec with M
   }
 
   "Native candidate retained format" should {
+    "restrict the Flutter code policy to bound Flutter-only checks without Scala paths" in {
+      import WorkflowValidation.*
+      // Given two exact Flutter host bindings
+      def _check_(purpose: Purpose, operation: String, ordinal: Int): V.Check = {
+        val binding = Json.obj("target" -> "project".asJson, "profile" -> "local".asJson,
+          "operation" -> operation.asJson, "identity" -> ("flutter-" + operation).asJson)
+        val selection = if (purpose == Purpose.Test) Selection(SelectionKind.All, Vector.empty)
+          else Selection(SelectionKind.NotApplicable, Vector.empty)
+        val request = Request(operation, purpose, selection, "flutter-" + operation, "project", None,
+          Some("local"), None, "flutter-verified", Some(binding))
+        V.Check(operation, ordinal, managedWorkspace = Some("project"), native = Some(request))
+      }
+      val checks = Vector(_check_(Purpose.Analyze, "analyze", 1), _check_(Purpose.Test, "test", 2))
+      // When checking the alternative code policy
+      V.flutterCodePolicyCompatible(checks, Some(Vector("lib/main.dart"))) shouldBe true
+      // Then mixed Scala ownership, SBT checks, and a crossed binding retain the normal requirement
+      V.flutterCodePolicyCompatible(checks, Some(Vector("src/main/Example.scala"))) shouldBe false
+      V.flutterCodePolicyCompatible(checks :+ V.Check("compile", 3, WorkflowSbtValidation.Kind.Compile), Some(Vector("lib/main.dart"))) shouldBe false
+      val crossed = checks.updated(0, checks.head.copy(native = checks.head.native.map(_.copy(profile = Some("other")))))
+      V.flutterCodePolicyCompatible(crossed, Some(Vector("lib/main.dart"))) shouldBe false
+    }
     "read current candidate facts with compatible nested annotations and optional omissions" in {
       Given("Spec: docs/spec/goal-phase-native-retention-applicability.md; Rule: R1; Example: E1; a current selected candidate payload")
       val saved = C.Payload("5", "S1", Vector("one.scala"), Vector("one.scala"),
@@ -105,6 +127,65 @@ final class GoalPhaseNativeRetentionApplicabilitySpec extends AnyWordSpec with M
   }
 
   "Native validation retained format" should {
+    "retain a native launch failure and resume only its selected check on a later attempt" in {
+      import WorkflowValidation.*
+      Given("a successful Compile prefix and an observed Flutter launcher failure with captured diagnostics")
+      val binding = Json.obj("target" -> "project".asJson, "profile" -> "local".asJson,
+        "operation" -> "analyze".asJson, "identity" -> "flutter-analyze".asJson)
+      val request = Request("analyze", Purpose.Analyze, Selection(SelectionKind.NotApplicable, Vector.empty),
+        "flutter-analyze", "project", None, Some("local"), None, "flutter-verified", Some(binding))
+      val check = V.Check("analyze", 2, managedWorkspace = Some("project"), native = Some(request))
+      val frontier = _prefix_frontier
+      val initial = _attempt_payload(frontier).copy(selected = Vector(V.Check("compile", 1, WorkflowSbtValidation.Kind.Compile), check))
+      val source = V.Saved(frontier, initial)
+      val compile = _attempt(source, 0, 0, Some(_attempt_receipt(initial.selected.head, ProcessExecutionTermination.Exited(0))))
+      val compiled = take(V.reconcileAttemptsC(source, initial, 0, Vector(compile))).saved
+      val bytes = "missing flutter executable".getBytes(java.nio.charset.StandardCharsets.UTF_8).toVector
+      val emptyCapture = ProcessExecutionCapture(Vector.empty, 0L, false)
+      val error = ProcessExecutionCapture(bytes, bytes.size.toLong, false)
+      val process = ProcessExecutionResult(ProcessExecutionTermination.LaunchFailed, emptyCapture, error, Vector.empty, 0L, "flutter-analyze")
+      val target = FlutterAnalyzeTarget(take(WorkspaceId.parseC("project")), "local")
+      val result = FlutterExecutionResult(target, FlutterOperation.Analyze, process, FlutterOutput.Unavailable,
+        FlutterObservation.Unverified("launcher failed"))
+      val observation = take(WorkflowFlutterValidation.observedC(request, result))
+      val intent = V.Saved(_validation_append(compiled.record, _attempt_key("intent", 1, 0)), compiled.payload)
+      val payload = take(V.nativeAttemptPayloadC(compiled.payload, check, 0,
+        WorkflowManagedProcessExecution.CommonValidationAttempt.Observed(observation)))
+      val saved = V.Saved(_validation_append(intent.record, _attempt_key("result", 1, 0)), payload)
+      When("the exact retained intent and result are reconciled")
+      val progress = take(V.reconcileAttemptsC(compiled, initial, 1, Vector(V.Attempt(Some(intent), Some(saved)))))
+      Then("the prefix and diagnostic remain intact and only a later attempt is eligible")
+      progress shouldBe V.CheckProgress(saved, Some(1))
+      progress.saved.payload.receipts shouldBe compiled.payload.receipts
+      progress.saved.payload.stopped.map(_.termination) shouldBe Vector("launch-failed")
+      progress.saved.payload.stopped.head.stderr shouldBe "missing flutter executable"
+      V.continuable(progress.saved) shouldBe true
+      val succeededResult = result.copy(processResult = process.copy(termination = ProcessExecutionTermination.Exited(0), stderr = emptyCapture),
+        output = FlutterOutput.AnalysisReport(Vector.empty),
+        observation = FlutterObservation.Analysis(FlutterAnalysisObservation(FlutterDiagnosticPolicy.Default, Vector.empty)))
+      val succeeded = take(WorkflowFlutterValidation.observedC(request, succeededResult))
+      val retryIntent = V.Saved(_validation_append(saved.record, _attempt_key("intent", 1, 1)), saved.payload)
+      val retryPayload = take(V.nativeAttemptPayloadC(saved.payload, check, 1,
+        WorkflowManagedProcessExecution.CommonValidationAttempt.Observed(succeeded)))
+      val retrySaved = V.Saved(_validation_append(retryIntent.record, _attempt_key("result", 1, 1)), retryPayload)
+      val completed = take(V.reconcileAttemptsC(compiled, initial, 1,
+        Vector(V.Attempt(Some(intent), Some(saved)), V.Attempt(Some(retryIntent), Some(retrySaved)))))
+      completed.nextAttempt shouldBe None
+      completed.saved.payload.stopped shouldBe saved.payload.stopped
+      completed.saved.payload.receipts.head shouldBe compiled.payload.receipts.head
+      completed.saved.payload.receipts.last.native.get.attempt.verdict shouldBe Verdict.Passed
+      val uncertain = take(WorkflowFlutterValidation.observedC(request, result.copy(
+        processResult = process.copy(termination = ProcessExecutionTermination.TerminationUnconfirmed))))
+      val uncertainPayload = take(V.nativeAttemptPayloadC(compiled.payload, check, 0,
+        WorkflowManagedProcessExecution.CommonValidationAttempt.Observed(uncertain)))
+      uncertainPayload.stopped shouldBe empty
+      uncertainPayload.receipts.last.termination shouldBe "termination-unconfirmed"
+      val uncertainSaved = V.Saved(_validation_append(intent.record, _attempt_key("result", 1, 0)), uncertainPayload)
+      val held = take(V.reconcileAttemptsC(compiled, initial, 1, Vector(V.Attempt(Some(intent), Some(uncertainSaved)))))
+      held.nextAttempt shouldBe None
+      V.continuable(held.saved) shouldBe false
+    }
+
     "retain completed checks and each stopped attempt before fresh success and later continuation" in {
       Given("a native Validation append chain with completed Compile and a selected Test that is twice confirmed NotStarted")
       val frontier = _prefix_frontier

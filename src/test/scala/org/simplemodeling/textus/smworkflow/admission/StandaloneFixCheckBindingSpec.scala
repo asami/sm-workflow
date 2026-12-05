@@ -1,6 +1,6 @@
 /**
- * @since Nov. 22, 2026
- * @version Nov. 22, 2026
+ * @since   Nov. 22, 2026
+ * @version Dec.  4, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -13,6 +13,23 @@ import org.scalatest.wordspec.AnyWordSpec
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
 final class StandaloneFixCheckBindingSpec extends AnyWordSpec with Matchers with GivenWhenThen {
   "Explicit standalone FixCheck" should {
+    "select a declared native check without presenting it as SBT Test" in {
+      val binding = Json.obj("identity" -> Json.fromString("python-unittest"), "checkIdentity" -> Json.fromString("python-tests"),
+        "target" -> Json.fromString("project"), "purpose" -> Json.fromString("behavior"))
+      val request = WorkflowValidation.Request("python-tests", WorkflowValidation.Purpose.Test,
+        WorkflowValidation.Selection(WorkflowValidation.SelectionKind.All, Vector.empty), "python-unittest",
+        "project", None, None, None, "unittest-complete", Some(binding))
+      val native = RepositorySyncNativeMergeValidation.Check("python-tests", 1, workspace = Some("project"), native = Some(request))
+      val plan = Json.obj()
+      val selected = StandardWorkflowRuntime.boundedChecksC(Vector("python-tests"), false, plan, "/project",
+        nativeChecks = Vector(native)).toOption.get
+      selected.head.native shouldBe Some(request)
+      selected.head.sbtKind shouldBe None
+      selected.head.wireKind shouldBe "native"
+      StandardWorkflowRuntime.boundedChecksC(Vector("python-tests"), false, plan, "/project",
+        managedWorkspace = Some("other"), nativeChecks = Vector(native)).isSuccess shouldBe false
+      StandardWorkflowRuntime.boundedChecksC(Vector("python-tests"), false, plan, "/project").isSuccess shouldBe false
+    }
     "select the binding for the Session checkout independently of check order" in {
       Given("a main checkout bound at ordinal 1 and a Session worktree bound at ordinal 3")
       val root = "/tmp/standard-fix-check-worktree"

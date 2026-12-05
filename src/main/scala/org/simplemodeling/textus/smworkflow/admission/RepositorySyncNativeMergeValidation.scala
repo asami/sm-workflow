@@ -8,7 +8,9 @@ import io.circe.generic.semiauto.{deriveDecoder, deriveEncoder}
 import io.circe.syntax.*
 import org.goldenport.Consequence
 import org.goldenport.cncf.processexecution.{GitExecutionOutcome, GitIndexCheck, GitObjectId, GitOperation,
-  ProcessExecutionResult, ProcessExecutionTermination, SbtExecutionAttempt, SbtExecutionResult, SbtTarget, SbtTestScope}
+  ProcessExecutionResult, ProcessExecutionTermination, SbtExecutionAttempt, SbtExecutionResult, SbtTarget, SbtTestScope,
+  ValidationCheckExecutionAttempt, ValidationCheckId, ValidationCheckTarget}
+import org.goldenport.cncf.workspace.WorkspaceId
 import org.goldenport.cncf.workflow.*
 import org.goldenport.cncf.validation.ValidationDiscoveryV1 as D
 import GoalPhaseNativeMetadata.given
@@ -17,13 +19,14 @@ import org.simplemodeling.textus.smworkflow.SmWorkflowComponent
 import RepositorySyncNativeProgressStore as N
 import RepositorySyncManagedGitObservation as G
 import WorkflowManagedProcessExecution as E
+import WorkflowValidation.given
 
 /** Actual managed checks, with native intent/result boundaries. Nothing here
   * accepts a caller's success claim or runs an unrecorded retained intent again.
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
   *  version Nov. 29, 2026
-  * @version Dec.  3, 2026
+  * @version Dec.  5, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object RepositorySyncNativeMergeValidation {
@@ -36,28 +39,33 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
   final case class Check(identity: String, ordinal: Int, kind: WorkflowSbtValidation.Kind = WorkflowSbtValidation.Kind.Test,
     workspace: Option[String] = None, setupRequired: Option[String] = None,
     metadata: Option[GoalPhaseNativeMetadata.Profile] = None, invocation: Option[Invocation] = None, ordinaryDiscovery: Boolean = false,
-    testScope: Option[String] = None, lintPaths: Option[Vector[String]] = None) {
+    testScope: Option[String] = None, lintPaths: Option[Vector[String]] = None,
+    native: Option[WorkflowValidation.Request] = None) {
+    def sbtKind: Option[WorkflowSbtValidation.Kind] = if (native == null || native.nonEmpty) None else Option(kind)
     def effectiveTestScope: SbtTestScope = if (testScope.contains("admission")) SbtTestScope.Admission else SbtTestScope.Full
-    def scopeValid: Boolean = metadata != null && invocation != null && lintPaths != null && lintPaths.forall(paths => kind == WorkflowSbtValidation.Kind.FixCheck && paths.nonEmpty && paths.distinct == paths && paths.forall(org.simplemodeling.scalalint.ScalaLintDelta.pathValid)) && testScope != null && testScope.forall(scope => kind == WorkflowSbtValidation.Kind.Test &&
+    def scopeValid: Boolean = native != null && kind != null && (if (native.nonEmpty) kind == WorkflowSbtValidation.Kind.Test && native.exists(r => r != null && r.check == identity && r.workspace == workspaceIdentity && r.binding != null && r.binding.nonEmpty) && metadata.isEmpty && invocation.isEmpty && !ordinaryDiscovery && testScope.isEmpty && lintPaths.isEmpty else true) && metadata != null && invocation != null && lintPaths != null && lintPaths.forall(paths => kind == WorkflowSbtValidation.Kind.FixCheck && paths.nonEmpty && paths.distinct == paths && paths.forall(org.simplemodeling.scalalint.ScalaLintDelta.pathValid)) && testScope != null && testScope.forall(scope => kind == WorkflowSbtValidation.Kind.Test &&
       scope == "admission" && !ordinaryDiscovery && metadata.isEmpty && invocation.isEmpty)
     def workspaceIdentity: String = workspace.getOrElse("sm-workflow-repository-validation-" + ordinal)
   }
   object Check {
     given Encoder[Check] = Encoder.instance(value => {
       val fields = Json.obj("identity" -> value.identity.asJson, "ordinal" -> value.ordinal.asJson)
-      val kind = if (value.kind == WorkflowSbtValidation.Kind.Test) fields else fields.mapObject(_.add("kind", value.kind.asJson))
+      val kind = if (value.native.nonEmpty || value.sbtKind.contains(WorkflowSbtValidation.Kind.Test)) fields else fields.mapObject(_.add("kind", value.kind.asJson))
       val workspace = value.workspace.fold(kind)(workspace => kind.mapObject(_.add("workspace", workspace.asJson)))
       val setup = value.setupRequired.fold(workspace)(reason => workspace.mapObject(_.add("setupRequired", reason.asJson)))
       val metadata = value.metadata.fold(setup)(profile => setup.mapObject(_.add("metadata", profile.asJson)))
       val invocation = value.invocation.fold(metadata)(invocation => metadata.mapObject(_.add("invocation", invocation.asJson)))
       val ordinary = if (value.ordinaryDiscovery) invocation.mapObject(_.add("ordinaryDiscovery", Json.True)) else invocation
       val scoped = value.testScope.fold(ordinary)(scope => ordinary.mapObject(_.add("testScope", scope.asJson)))
-      value.lintPaths.fold(scoped)(paths => scoped.mapObject(_.add("lintPaths", paths.asJson)))
+      val lint = value.lintPaths.fold(scoped)(paths => scoped.mapObject(_.add("lintPaths", paths.asJson)))
+      value.native.fold(lint)(request => lint.mapObject(_.add("native", request.asJson)))
     })
     given Decoder[Check] = Decoder.instance(cursor => for {
       identity <- cursor.get[String]("identity")
       ordinal <- cursor.get[Int]("ordinal")
-      kind <- WorkflowSbtValidation.checkKind(cursor)
+      native <- GoalPhaseNativeMetadata.optional[WorkflowValidation.Request](cursor, "native")
+      _ <- Either.cond(native.isEmpty || cursor.downField("kind").focus.isEmpty, (), DecodingFailure("Native check cannot contain an SBT kind", cursor.history))
+      kind <- if (native.nonEmpty) Right(WorkflowSbtValidation.Kind.Test) else WorkflowSbtValidation.checkKind(cursor)
       workspace <- GoalPhaseNativeMetadata.optional[String](cursor, "workspace")
       setup <- GoalPhaseNativeMetadata.optional[String](cursor, "setupRequired")
       metadata <- GoalPhaseNativeMetadata.optional[GoalPhaseNativeMetadata.Profile](cursor, "metadata")
@@ -65,7 +73,7 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
       ordinary <- GoalPhaseNativeMetadata.optional[Boolean](cursor, "ordinaryDiscovery")
       scope <- GoalPhaseNativeMetadata.optional[String](cursor, "testScope")
       lint <- GoalPhaseNativeMetadata.optional[Vector[String]](cursor, "lintPaths")
-      check = Check(identity, ordinal, kind, workspace, setup, metadata, invocation, ordinary.getOrElse(false), scope, lint)
+      check = Check(identity, ordinal, kind, workspace, setup, metadata, invocation, ordinary.getOrElse(false), scope, lint, native)
       _ <- Either.cond(check.scopeValid, (), DecodingFailure("Invalid repository Test scope", cursor.history))
       _ <- Either.cond(workspace.forall(value => org.goldenport.cncf.workspace.WorkspaceId.parseC(value).isSuccess), (),
         DecodingFailure("Invalid validation workspace", cursor.history))
@@ -79,7 +87,7 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
     def validateC: Consequence[Unit] = if (id(identity) && revision > 0 && reason != null &&
         reason.trim.nonEmpty && checks != null &&
         checks.forall(c => c != null && id(c.identity) && !Set("index-local", "index-remote")(c.identity) &&
-          c.kind != null && c.scopeValid && c.ordinal > 0) && checks.map(_.identity).distinct.size == checks.size &&
+          c.scopeValid && c.ordinal > 0) && checks.map(_.identity).distinct.size == checks.size &&
         checks.map(_.ordinal).distinct.size == checks.size &&
         assessment != null && impact != null && setupRequired != null && dependencyInputs != null &&
         setupRequired.forall(value => value != null && value.trim.nonEmpty && !value.exists(_.isControl)) &&
@@ -103,7 +111,7 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
     else policy.copy(scalaLint = "not-applicable", lintReason = "FixCheck was disabled for this RepositorySync Session")
 
   private[admission] def withoutFixCheckC(policy: Policy): Consequence[Policy] = {
-    val checks = policy.checks.filterNot(_.kind == WorkflowSbtValidation.Kind.FixCheck)
+    val checks = policy.checks.filterNot(_.sbtKind.contains(WorkflowSbtValidation.Kind.FixCheck))
     if (policy.mode == "required" && checks.isEmpty)
       N.invalid("FixCheck was disabled and no other repository product validation is configured")
     else Consequence.success(policy.copy(checks = checks,
@@ -116,7 +124,11 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
     group: Option[RepositorySyncProgramImpact.Group] = None,
     externalCapture: Option[WorkflowSbtCapture.ExternalReference] = None,
     carLint: Option[GoalPhaseCarLint.Observation] = None,
-    lintAttestation: Option[ScalaLintRepair.Attestation] = None)
+    lintAttestation: Option[ScalaLintRepair.Attestation] = None,
+    common: Option[WorkflowValidation.Attempt] = None,
+    executionWorkspace: Option[String] = None,
+    observedTarget: Option[WorkflowSbtValidation.ObservedTarget] = None,
+    native: Option[WorkflowValidation.NativeObservation] = None)
   object Receipt {
     private val _car_lint_schema = "sm-workflow.native-car-lint-receipt.v1"
 
@@ -132,7 +144,10 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
       facts.asJson == normalized
     }
     given Encoder[Receipt] = Encoder.instance(value => {
-      if (value.carLint.nonEmpty) {
+      if (value.native.nonEmpty) {
+        Json.obj("schemaVersion" -> Json.fromString("sm-workflow.native-validation-check.v1"),
+          "identity" -> value.identity.asJson, "native" -> value.native.get.asJson)
+      } else if (value.carLint.nonEmpty) {
         val observation = value.carLint.get
         Json.obj("schemaVersion" -> _car_lint_schema.asJson, "identity" -> value.identity.asJson,
           "root" -> observation.root.asJson, "process" -> WorkflowSbtCapture.encode(observation.process))
@@ -143,15 +158,25 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
         "identity" -> value.identity.asJson, "group" -> value.group.get.asJson)
       else if (value.processObservation.nonEmpty) Json.obj("schemaVersion" -> WorkflowSbtCapture.schema.asJson,
         "identity" -> value.identity.asJson, "sbt" -> value.sbt.get.asJson,
-        "process" -> WorkflowSbtCapture.encode(value.processObservation.get)).mapObject(fields =>
-          value.lintAttestation.fold(fields)(attestation => fields.add("lintAttestation", attestation.asJson)))
+        "process" -> WorkflowSbtCapture.encode(value.processObservation.get)).mapObject { fields =>
+          val lint = value.lintAttestation.fold(fields)(attestation => fields.add("lintAttestation", attestation.asJson))
+          val common = value.common.fold(lint)(attempt => lint.add("common", attempt.asJson))
+          val workspace = value.executionWorkspace.fold(common)(w => common.add("executionWorkspace", w.asJson))
+          value.observedTarget.fold(workspace)(target => workspace.add("observedTarget", target.asJson))
+        }
       else {
       val fields = Json.obj("identity" -> value.identity.asJson, "termination" -> value.termination.asJson,
         "exitCode" -> value.exitCode.asJson, "stdout" -> value.stdout.asJson, "stderr" -> value.stderr.asJson)
       value.sbt.fold(fields)(facts => fields.mapObject(_.add("sbt", facts.asJson)))
       }
     })
-    given Decoder[Receipt] = Decoder.instance(cursor => if (cursor.get[String]("schemaVersion").contains(_car_lint_schema)) for {
+    given Decoder[Receipt] = Decoder.instance(cursor => if (cursor.get[String]("schemaVersion").contains("sm-workflow.native-validation-check.v1")) for {
+      _ <- Either.cond(cursor.keys.exists(_.toSet == Set("schemaVersion", "identity", "native")), (), DecodingFailure("Malformed native validation receipt", cursor.history))
+      identity <- cursor.get[String]("identity")
+      native <- cursor.get[WorkflowValidation.NativeObservation]("native")
+      _ <- Either.cond(id(identity) && native.request.check == identity, (), DecodingFailure("Native receipt crosses its check", cursor.history))
+    } yield nativeReceipt(identity, native)
+    else if (cursor.get[String]("schemaVersion").contains(_car_lint_schema)) for {
       _ <- Either.cond(cursor.keys.exists(_.toSet == Set("schemaVersion", "identity", "root", "process")), (),
         DecodingFailure("Malformed CAR lint receipt", cursor.history))
       identity <- cursor.get[String]("identity")
@@ -181,17 +206,30 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
       schema <- cursor.get[String]("schemaVersion")
       _ <- Either.cond(schema == WorkflowSbtCapture.schema && cursor.keys.exists(keys =>
         Set(Set("schemaVersion", "identity", "sbt", "process"),
-          Set("schemaVersion", "identity", "sbt", "process", "lintAttestation"))(keys.toSet)), (), DecodingFailure("Unknown or malformed raw SBT receipt", cursor.history))
+          Set("schemaVersion", "identity", "sbt", "process", "lintAttestation"),
+          Set("schemaVersion", "identity", "sbt", "process", "common", "executionWorkspace", "observedTarget"),
+          Set("schemaVersion", "identity", "sbt", "process", "lintAttestation", "common", "executionWorkspace", "observedTarget"))(keys.toSet)), (), DecodingFailure("Unknown or malformed raw SBT receipt", cursor.history))
       identity <- cursor.get[String]("identity")
       facts <- cursor.get[WorkflowSbtValidation.Facts]("sbt")
       raw <- cursor.get[Json]("process")
       process <- WorkflowSbtCapture.decode(raw).left.map(DecodingFailure(_, cursor.history))
       attestation <- GoalPhaseNativeMetadata.optional[ScalaLintRepair.Attestation](cursor, "lintAttestation")
+      common <- GoalPhaseNativeMetadata.optional[WorkflowValidation.Attempt](cursor, "common")
+      workspace <- GoalPhaseNativeMetadata.optional[String](cursor, "executionWorkspace")
+      target <- GoalPhaseNativeMetadata.optional[WorkflowSbtValidation.ObservedTarget](cursor, "observedTarget")
+      _ <- Either.cond(target.forall(t => cursor.downField("observedTarget").focus.contains(t.asJson)), (),
+        DecodingFailure("Malformed observed SBT target", cursor.history))
+      _ <- Either.cond(workspace.forall(w => WorkspaceId.parseC(w).isSuccess), (),
+        DecodingFailure("Invalid execution workspace", cursor.history))
+      _ <- Either.cond(common.forall(a => cursor.downField("common").focus.contains(a.asJson)), (),
+        DecodingFailure("Malformed common SBT observation", cursor.history))
       _ <- Either.cond(attestation.forall(a => ScalaLintRepair.valid(a) && a.checkIdentity == identity && facts.kind == WorkflowSbtValidation.Kind.FixCheck), (), DecodingFailure("Invalid lint attestation", cursor.history))
       _ <- Either.cond((id(identity) || (identity.startsWith("metadata:") && GoalPhaseNativeMetadata.runtimeIdentityValid(identity))) &&
         WorkflowSbtCapture.valid(process, facts), (), DecodingFailure("Contradictory raw SBT observation", cursor.history))
+      _ <- Either.cond(common.forall(WorkflowSbtValidation.commonObservationMatches(_, identity, facts, process, workspace, target)), (),
+        DecodingFailure("Contradictory common SBT observation", cursor.history))
     } yield Receipt(identity, WorkflowSbtCapture.termination(process), WorkflowSbtCapture.exitCode(process),
-      WorkflowSbtCapture.text(process.stdout).value, WorkflowSbtCapture.text(process.stderr).value, Some(facts), Some(process), lintAttestation = attestation)
+      WorkflowSbtCapture.text(process.stdout).value, WorkflowSbtCapture.text(process.stderr).value, Some(facts), Some(process), lintAttestation = attestation, common = common, executionWorkspace = workspace, observedTarget = target)
     else for {
       identity <- cursor.get[String]("identity")
       termination <- cursor.get[String]("termination")
@@ -204,7 +242,7 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
 
     /** The historical merge-repair parent derived six fields, including sbt:null. */
     val mergeRepairEncoder: Encoder[Receipt] = Encoder.instance(value =>
-      if (value.processObservation.nonEmpty || value.group.nonEmpty || value.externalCapture.nonEmpty ||
+      if (value.native.nonEmpty || value.processObservation.nonEmpty || value.group.nonEmpty || value.externalCapture.nonEmpty ||
           value.carLint.nonEmpty) summon[Encoder[Receipt]].apply(value)
       else Json.obj("identity" -> value.identity.asJson, "termination" -> value.termination.asJson,
         "exitCode" -> value.exitCode.asJson, "stdout" -> value.stdout.asJson,
@@ -376,7 +414,7 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
                   store.declaration.hop.exists(_.cursor.phase == "remote"))))
           for {
             _ <- if (retained.forall(old => current.exists(now => old.depth == now.depth && (old.checks == now.checks || (old.lintScope.isEmpty &&
-                old.checks.filterNot(c => now.lintScope.contains(Vector.empty) && c.kind == WorkflowSbtValidation.Kind.FixCheck).map(_.copy(lintPaths = None)) == now.checks.map(_.copy(lintPaths = None)))))) || legacy) Consequence.unit
+                old.checks.filterNot(c => now.lintScope.contains(Vector.empty) && c.sbtKind.contains(WorkflowSbtValidation.Kind.FixCheck)).map(_.copy(lintPaths = None)) == now.checks.map(_.copy(lintPaths = None)))))) || legacy) Consequence.unit
               else N.invalid("Retained merge selection crosses the current parent/index logic or typed Test scope")
             effective = if (legacy || retained.exists(_.lintScope.isEmpty)) retained else current
             prior <- if (eligible && effective.nonEmpty && retained.forall(_native_)) policy.impact match {
@@ -385,7 +423,7 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
               case None => Consequence.success(None)
             } else Consequence.success(None)
             local = prior.filter(value => value._1.checks == effective.toVector.flatMap(_.checks) &&
-              (!policy.assessment.exists(_.requiresLint(inputs.changedPaths)) || value._1.checks.exists(_.kind == WorkflowSbtValidation.Kind.FixCheck)))
+              (!policy.assessment.exists(_.requiresLint(inputs.changedPaths)) || value._1.checks.exists(_.sbtKind.contains(WorkflowSbtValidation.Kind.FixCheck))))
             _ <- if (retained.exists(_native_) && !local.exists(value => retained.exists(old =>
                 old.checks == value._1.checks && old.reused == value._1.reused)))
               N.invalid("Retained local-hop reuse no longer matches its actual checked references and selected plan") else Consequence.unit
@@ -418,8 +456,8 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
     })
 
   private[admission] def scopedValidationSetup(checks: Vector[Check]): Option[String] = {
-    val unsupported = checks.filter(check => check.kind == WorkflowSbtValidation.Kind.FixCheck ||
-      (check.kind == WorkflowSbtValidation.Kind.Test && !check.ordinaryDiscovery))
+    val unsupported = checks.filter(check => check.sbtKind.contains(WorkflowSbtValidation.Kind.FixCheck) ||
+      (check.sbtKind.contains(WorkflowSbtValidation.Kind.Test) && !check.ordinaryDiscovery))
     Option.when(unsupported.nonEmpty)("ValidationSetupRequired: the selected consumer input cannot be passed to " +
       unsupported.map(check => check.identity + " (" + check.kind.wire + ")").mkString(", "))
   }
@@ -444,7 +482,7 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
     }).orElse(_scoped_validation_setup(store.core, selection.toVector.flatMap(_.checks)))
     if (setup.nonEmpty || selection.exists(_.lintScope.contains(Vector.empty)) || !policy.assessment.exists(_.requiresLint(inputs.changedPaths)) ||
         pending.payload.requiredLint.nonEmpty || pending.payload.formalFailure.nonEmpty ||
-        pending.payload.mergeCheckContinuation.nonEmpty || selection.exists(_.checks.exists(_.kind == WorkflowSbtValidation.Kind.FixCheck)))
+        pending.payload.mergeCheckContinuation.nonEmpty || selection.exists(_.checks.exists(_.sbtKind.contains(WorkflowSbtValidation.Kind.FixCheck))))
       Consequence.success(setup)
     else store.loadC(N.candidateKey(namespace, "validation-intent-0")).map(first => Option.when(first.isEmpty)(
       "ValidationSetupRequired: the pending merge policy requires a selected FixCheck. " +
@@ -582,14 +620,20 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
     val seeded = if (selection.receipts.nonEmpty) pending.copy(payload = pending.payload.copy(validation = Some(selection))) else pending
     checks.zipWithIndex.foldLeft(Consequence.success(seeded)) { case (prior, (check, index)) => prior.flatMap { current =>
       if (index < selection.receipts.size) Consequence.success(current)
-      else if (!mayRunCheck(current.payload, index, merge)) Consequence.success(current)
       else for {
-        retained <- store.loadC(N.candidateKey(namespace, "validation-result-" + index))
-        rejected <- store.loadC(N.candidateKey(namespace, "validation-preparation-rejected-" + index))
-        selected <- (retained, rejected) match {
+        retry <- if (check.native.nonEmpty)
+          returnedErrorRetryC(store, namespace, current, selection, check, index, merge)
+          else Consequence.success((current, 0))
+        (attemptSource, attemptOrdinal) = retry
+        suffix = retrySuffix(attemptOrdinal)
+        retained <- store.loadC(N.candidateKey(namespace, "validation-result-" + index + suffix))
+        rejected <- store.loadC(N.candidateKey(namespace, "validation-preparation-rejected-" + index + suffix))
+        selected <- if (!mayRunCheck(attemptSource.payload.copy(validationExecutionError = None), index, merge))
+          Consequence.success(attemptSource)
+        else (retained, rejected) match {
           case (Some(_), Some(_)) => N.invalid("selected check cannot have both an execution result and preparation refusal")
           case (None, Some(value)) => for {
-            intent <- store.loadC(N.candidateKey(namespace, "validation-intent-" + index)).flatMap(
+            intent <- store.loadC(N.candidateKey(namespace, "validation-intent-" + index + suffix)).flatMap(
               _.map(Consequence.success).getOrElse(N.invalid("typed preparation refusal lacks its original intent")))
             _ <- if (value.record.revision == intent.record.revision.next && value.record.history.dropRight(1) == intent.record.history &&
                 value.payload.validationPreparation.exists(r => RepositorySyncMergeCheckContinuation.validPreparation(r) &&
@@ -606,16 +650,16 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
                   receiptMatches(state.receipts.last, check)))) Consequence.success(value)
             else N.invalid("retained check result crosses the selected candidate/check")
           case (None, None) => for {
-            intent <- store.loadC(N.candidateKey(namespace, "validation-intent-" + index))
+            intent <- store.loadC(N.candidateKey(namespace, "validation-intent-" + index + suffix))
             saved <- intent match {
               case Some(value) if check.ordinaryDiscovery && !reused.contains(check.identity) =>
                 RepositorySyncProgramImpact.executeOrdinaryC(store, pending, value, check, index, namespace)
               case Some(value) => Consequence.success(value)
               case None => for {
                 _ <- preconditionsC(store, pending)
-                receipts = current.payload.validation.map(_.receipts).getOrElse(selection.receipts)
+                receipts = attemptSource.payload.validation.map(_.receipts).getOrElse(selection.receipts)
                 state = selection.copy(receipts = receipts)
-                prepared <- store.saveC(N.candidateKey(namespace, "validation-intent-" + index), "native-check-prepared", current.record,
+                prepared <- store.saveC(N.candidateKey(namespace, "validation-intent-" + index + suffix), "native-check-prepared", attemptSource.record,
                   pending.payload.copy(stage = checking, validation = Some(state)))
                 recorded <- if (check.ordinaryDiscovery && !reused.contains(check.identity))
                   RepositorySyncProgramImpact.executeOrdinaryC(store, pending, prepared, check, index, namespace)
@@ -634,6 +678,22 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
                 } yield prepared.payload.copy(validation = Some(state.copy(receipts = receipts :+ receipt)))
                   else reused.get(check.identity) match {
                     case Some(actual) => Consequence.success(prepared.payload.copy(validation = Some(state.copy(receipts = receipts :+ actual))))
+                    case None if check.native.nonEmpty => for {
+                      attempt <- E.commonValidationAttemptC(store.core, check.native.get,
+                        Some(reason => _save_execution_error_c(store, prepared, namespace, index, attemptOrdinal, check, "returned-error", reason)))
+                      observation <- attempt match {
+                        case E.CommonValidationAttempt.Observed(observed) =>
+                          WorkflowValidation.prerequisiteConclusion(observed) match {
+                            case Some(cause) => _save_execution_error_c(store, prepared, namespace, index, attemptOrdinal,
+                              check, "prerequisite-unavailable", cause, Some(observed))
+                            case _ => Consequence.success(observed)
+                          }
+                        case E.CommonValidationAttempt.AdmissionRejected(reason) =>
+                          _save_execution_error_c(store, prepared, namespace, index, attemptOrdinal, check, "admission-rejected", reason)
+                        case E.CommonValidationAttempt.Uncertain(reason) =>
+                          _save_execution_error_c(store, prepared, namespace, index, attemptOrdinal, check, "uncertain", reason)
+                      }
+                    } yield prepared.payload.copy(validation = Some(state.copy(receipts = receipts :+ nativeReceipt(check.identity, observation))))
                     case None if (merge || RepositorySyncConsumedInputs.related(store.core)) && check.invocation.nonEmpty => for {
                       base <- productTargetC(check)
                       target <- RepositorySyncConsumedInputs.targetC(store.core, base)
@@ -652,11 +712,11 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
                       .map(receipt => prepared.payload.copy(validation = Some(state.copy(receipts = receipts :+ receipt))))
                   }
                 recorded <- observed.validationPreparation match {
-                  case Some(_) => store.saveC(N.candidateKey(namespace, "validation-preparation-rejected-" + index),
+                  case Some(_) => store.saveC(N.candidateKey(namespace, "validation-preparation-rejected-" + index + suffix),
                     "native-check-preparation-rejected", prepared.record, observed)
                   case None => for {
                     _ <- store.acknowledgeC((if (reused.contains(check.identity)) "merge-check-reused:" else "merge-check-executed:") + check.identity)
-                    value <- store.saveC(N.candidateKey(namespace, "validation-result-" + index), "native-check-recorded", prepared.record,
+                    value <- store.saveC(N.candidateKey(namespace, "validation-result-" + index + suffix), "native-check-recorded", prepared.record,
                       observed)
                     _ <- store.acknowledgeC("merge-check-recorded:" + check.identity)
                   } yield value
@@ -682,14 +742,111 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
 
   /** The real loop applies this gate before looking up or executing a later check. */
   private[admission] def mayRunCheck(payload: N.Payload, index: Int, merge: Boolean): Boolean =
-    payload.validationPreparation.isEmpty && !payload.validation.exists(state =>
+    payload.validationPreparation.isEmpty && payload.validationExecutionError.isEmpty && !payload.validation.exists(state =>
       state.receipts.size < index || !successful(state.receipts, merge, state.selected))
+
+  private[admission] def retrySuffix(attempt: Int): String =
+    if (attempt == 0) "" else "-retry-" + attempt
+
+  /** Read an actual result through the complete immutable returned-error chain.
+    * An intent without either result or returned error is still resultless. */
+  private[admission] def retainedCheckResultC(store: N.Store, namespace: String, index: Int): Consequence[Option[(N.Stage, N.Stage)]] = {
+    def loop(ordinal: Int, previous: Option[N.Stage]): Consequence[Option[(N.Stage, N.Stage)]] = {
+      val suffix = retrySuffix(ordinal)
+      val intentKey = N.candidateKey(namespace, "validation-intent-" + index + suffix)
+      for {
+        intent <- store.loadC(intentKey)
+        result <- store.loadC(N.candidateKey(namespace, "validation-result-" + index + suffix))
+        error <- store.loadC(N.candidateKey(namespace, "validation-error-" + index + suffix))
+        _ <- if (previous.isEmpty || intent.forall(i => previous.exists(p =>
+            i.record.revision == p.record.revision.next && i.record.history.dropRight(1) == p.record.history &&
+            i.payload == p.payload.copy(validationExecutionError = None)))) Consequence.unit
+          else N.invalid("retry intent crosses its previous returned error")
+        selected <- (intent, result, error) match {
+          case (Some(i), None, Some(e)) => for {
+            state <- i.payload.validation.map(Consequence.success).getOrElse(N.invalid("returned error has no validation selection"))
+            offset = if (i.payload.stage == "ValidationChecking") 2 else 1
+            check <- state.selected.lift(index - offset).map(Consequence.success)
+              .getOrElse(N.invalid("returned error has no selected native check"))
+            _ <- if (check.native.nonEmpty && e.record.revision == i.record.revision.next &&
+                e.record.history.dropRight(1) == i.record.history && e.payload.copy(validationExecutionError = None) == i.payload &&
+                e.payload.validationExecutionError.exists(value => value.check == check.identity &&
+                  value.intent == store.reference(intentKey).identity && N.validExecutionError(value, check.native))) Consequence.unit
+              else N.invalid("returned error crosses its selected intent or observation")
+            next <- if (ordinal < Int.MaxValue) loop(ordinal + 1, Some(e)) else N.invalid("validation retry ordinal exhausted")
+          } yield next
+          case (Some(i), Some(r), None) if ordinal == 0 || (r.record.revision == i.record.revision.next &&
+              r.record.history.dropRight(1) == i.record.history) => Consequence.success(Some(i -> r))
+          case (_, None, None) => Consequence.success(None)
+          case _ => N.invalid("retained validation result, intent and error are inconsistent")
+        }
+      } yield selected
+    }
+    loop(0, None)
+  }
+
+  /** Returned errors are immutable predecessors of a fresh attempt. A saved
+    * intent without a result or error is never permission to run it again. */
+  private[admission] def returnedErrorRetryC(store: N.Store, namespace: String, source: N.Stage,
+    selection: State, check: Check, index: Int, merge: Boolean): Consequence[(N.Stage, Int)] = {
+    def loop(previous: N.Stage, attempt: Int): Consequence[(N.Stage, Int)] = {
+      val suffix = retrySuffix(attempt)
+      val intentKey = N.candidateKey(namespace, "validation-intent-" + index + suffix)
+      for {
+        intent <- store.loadC(intentKey)
+        result <- store.loadC(N.candidateKey(namespace, "validation-result-" + index + suffix))
+        rejection <- store.loadC(N.candidateKey(namespace, "validation-preparation-rejected-" + index + suffix))
+        error <- store.loadC(N.candidateKey(namespace, "validation-error-" + index + suffix))
+        next <- error match {
+          case None => Consequence.success(previous -> attempt)
+          case Some(saved) => for {
+            issued <- intent.map(Consequence.success).getOrElse(N.invalid("returned validation error lacks its actual intent"))
+            _ <- if (result.isEmpty && rejection.isEmpty &&
+                issued.record.history.dropRight(1) == previous.record.history &&
+                issued.record.revision == previous.record.revision.next &&
+                issued.payload.stage == (if (merge) "ValidationChecking" else "IntegrationValidationChecking") &&
+                issued.payload.validation.exists(s => s.sourceRevision == selection.sourceRevision &&
+                  s.selected == selection.selected && s.receipts == previous.payload.validation.map(_.receipts).getOrElse(selection.receipts)) &&
+                saved.record.history.dropRight(1) == issued.record.history && saved.record.revision == issued.record.revision.next &&
+                saved.payload.copy(validationExecutionError = None) == issued.payload &&
+                saved.payload.validationExecutionError.exists(e => e.check == check.identity &&
+                  e.intent == store.reference(intentKey).identity && N.validExecutionError(e, check.native)))
+              Consequence.unit else N.invalid("returned validation error crosses its exact intent, candidate or successful prefix")
+            value <- if (attempt < Int.MaxValue) loop(saved, attempt + 1)
+              else N.invalid("validation attempt ordinal exhausted")
+          } yield value
+        }
+      } yield next
+    }
+    loop(source, 0)
+  }
+
+  private def _save_execution_error_c[A](store: N.Store, intent: N.Stage, namespace: String, index: Int, attempt: Int,
+    check: Check, kind: String, cause: org.goldenport.Conclusion,
+    observation: Option[WorkflowValidation.NativeObservation] = None): Consequence[A] = {
+    val saved = for {
+      raw <- org.goldenport.cncf.observability.ConclusionDiagnostics.classify(cause).toRecord.toJsonStringC
+      json <- io.circe.parser.parse(raw).fold(error => N.invalid(error.message), Consequence.success)
+      _ <- if (json.isObject) Consequence.unit else N.invalid("validation error conclusion is not an object")
+      key = N.candidateKey(namespace, "validation-intent-" + index + retrySuffix(attempt))
+      failure = N.ValidationExecutionError(check.identity, store.reference(key).identity, kind, json, observation.map(_.asJson))
+      _ <- if (N.validExecutionError(failure, check.native)) Consequence.unit else N.invalid("validation error evidence crosses its selected check")
+      _ <- store.saveC(N.candidateKey(namespace, "validation-error-" + index + retrySuffix(attempt)), "native-check-recorded", intent.record,
+        intent.payload.copy(validationExecutionError = Some(failure)))
+    } yield ()
+    saved match {
+      case Consequence.Success(_) => Consequence.Failure(cause)
+      case Consequence.Failure(storageCause) => Consequence.Failure(storageCause ++ cause)
+    }
+  }
 
   /** The owning UoW has returned this typed attempt. No diagnostic prose can
     * become a process receipt, and uncertainty leaves the original intent alone.
     */
   private[admission] def productTargetC(check: Check): Consequence[SbtTarget] =
-    if (check.invocation.nonEmpty) RepositorySyncProgramImpact.operationC(check).map(_.intent.target)
+    if (check == null || check.native == null || check.native.nonEmpty || check.sbtKind.isEmpty)
+      N.invalid("SBT target requires an actual SBT check")
+    else if (check.invocation.nonEmpty) RepositorySyncProgramImpact.operationC(check).map(_.intent.target)
     else org.goldenport.cncf.workspace.WorkspaceId.parseC(check.workspaceIdentity)
       .flatMap(workspace => if (check.scopeValid) Consequence.success(SbtTarget(workspace, testScope = check.effectiveTestScope))
         else N.invalid("Selected repository Test scope is invalid"))
@@ -720,7 +877,7 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
       else N.invalid("product attempt differs from its exact successful prefix and selected check")
     base <- productTargetC(check)
     expected = if (target != null && allowPreparedLint && check.invocation.isEmpty &&
-      check.kind == WorkflowSbtValidation.Kind.FixCheck) base.copy(lintInput = target.lintInput) else base
+      check.sbtKind.contains(WorkflowSbtValidation.Kind.FixCheck)) base.copy(lintInput = target.lintInput) else base
     _ <- if (target != null && target.copy(scopedInput = None) == expected &&
         target.scopedInput.forall(_.buildWorkspace == target.workspaceId)) Consequence.unit
       else N.invalid("product attempt expected target differs from its selected check")
@@ -728,7 +885,7 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
     result <- actual match {
       case SbtExecutionAttempt.Observed(result) => sbtReceiptC(check.identity, check.kind, result)
         .map(receipt => prepared.copy(validation = Some(state.copy(receipts = state.receipts :+
-          receipt.copy(lintAttestation = if (check.kind == WorkflowSbtValidation.Kind.FixCheck)
+          receipt.copy(lintAttestation = if (check.sbtKind.contains(WorkflowSbtValidation.Kind.FixCheck))
             target.lintInput.flatMap(ScalaLintRepair.attest(check.identity, _)) else None)))))
       case rejection: SbtExecutionAttempt.AdmissionRejected => RepositorySyncMergeCheckContinuation.preparationRefusalC(check, rejection, target)
         .map(refusal => prepared.copy(stage = "ValidationPreparationRejected", validationPreparation = Some(refusal)))
@@ -751,8 +908,9 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
         val failed = state.receipts.last
         successful(state.receipts.dropRight(1), merge = true, selected = state.selected) &&
           failed.identity == check.identity && receiptMatches(failed, check) &&
-          storedProductOutputValid(failed) && ((failed.termination == "exited" && failed.exitCode.exists(_ != 0)) ||
-            failed.group.exists(_.knownFailure))
+          (if (check.native.nonEmpty) failed.native.exists(_.attempt.verdict == WorkflowValidation.Verdict.Failed)
+           else storedProductOutputValid(failed) && ((failed.termination == "exited" && failed.exitCode.exists(_ != 0)) ||
+            failed.group.exists(_.knownFailure)))
       }
     }
 
@@ -772,8 +930,8 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
       case None => Consequence.success(Vector.empty[Receipt])
     }
     results <- (0 until policy.checks.size + 2).foldLeft(Consequence.success(Vector.empty[N.Stage])) { (prior, index) =>
-      prior.flatMap(values => store.loadC(N.candidateKey(namespace, "validation-result-" + index))
-        .map(found => values ++ found.toVector))
+      prior.flatMap(values => retainedCheckResultC(store, namespace, index)
+        .map(found => values ++ found.toVector.map(_._2)))
     }
     selected = results.lastOption.filter(value => knownFailure(value, policy) && value.payload.validation.exists(state =>
       state.sourceRevision == pending.record.revision.value.toString && state.receipts.take(seed.size) == seed &&
@@ -812,6 +970,11 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
   private[admission] def receiptC(identity: String, result: ProcessExecutionResult): Consequence[Receipt] =
     _receipt_c(identity, result, id(identity))
 
+  private[admission] def nativeReceipt(identity: String, observation: WorkflowValidation.NativeObservation): Receipt =
+    Receipt(identity, WorkflowSbtCapture.termination(observation.process), WorkflowSbtCapture.exitCode(observation.process),
+      WorkflowSbtCapture.text(observation.process.stdout).value, WorkflowSbtCapture.text(observation.process.stderr).value,
+      native = Some(observation))
+
   private def _receipt_c(identity: String, result: ProcessExecutionResult, valididentity: Boolean): Consequence[Receipt] = {
     if (!valididentity || result == null || result.stdout == null || result.stderr == null ||
         result.stdout.content == null || result.stderr.content == null ||
@@ -844,6 +1007,12 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
   } yield Receipt(identity, WorkflowSbtCapture.termination(process), WorkflowSbtCapture.exitCode(process),
     WorkflowSbtCapture.text(process.stdout).value, WorkflowSbtCapture.text(process.stderr).value, Some(facts), Some(process))
 
+  /** A reassessment changes interpretation, never the retained process observation. */
+  private[admission] def withSbtFacts(receipt: Receipt, facts: WorkflowSbtValidation.Facts): Receipt =
+    receipt.copy(sbt = Some(facts), common = receipt.common.map(a => a.copy(
+      verdict = WorkflowSbtValidation.commonVerdict(facts.outcome),
+      evidence = WorkflowSbtValidation.commonEvidence(facts))))
+
   private[admission] def carLintReceiptC(identity: String, root: java.nio.file.Path,
     process: ProcessExecutionResult): Consequence[Receipt] =
     if (!id(identity)) N.uncertain("Invalid CAR lint receipt identity")
@@ -873,11 +1042,15 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
 
   /** Scope and reporter rows are part of the selected product observation. */
   private[admission] def receiptMatches(receipt: Receipt, check: Check): Boolean =
-    receipt != null && check != null && check.scopeValid && _receipt_kind(receipt, check.kind) &&
-      WorkflowSbtValidation.scopeReceiptValid(receipt.sbt, receipt.processObservation, check.effectiveTestScope)
+    receipt != null && check != null && check.scopeValid && (if (check.native.nonEmpty)
+      receipt.native.exists(_.request == check.native.get) && receipt.native.exists(n => nativeReceipt(receipt.identity, n) == receipt)
+    else receipt.native.isEmpty && _receipt_kind(receipt, check.kind) &&
+      WorkflowSbtValidation.scopeReceiptValid(receipt.sbt, receipt.processObservation, check.effectiveTestScope))
 
   private[admission] def productSuccessful(receipt: Receipt, check: Check): Boolean =
-    receiptMatches(receipt, check) && productSuccessful(receipt, check.kind)
+    receiptMatches(receipt, check) && (if (check.native.nonEmpty)
+      receipt.native.exists(_.attempt.verdict == WorkflowValidation.Verdict.Passed)
+    else productSuccessful(receipt, check.kind))
 
   private[admission] def emptyAdmission(receipt: Receipt): Boolean =
     _receipt_kind(receipt, WorkflowSbtValidation.Kind.Test) && receipt.termination == "exited" &&
@@ -929,7 +1102,7 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
           (productSuccessful(receipt, check) ||
             (check.effectiveTestScope == SbtTestScope.Admission && emptyAdmission(receipt) &&
               receipts.drop(count).take(index).zip(selected).exists { (prior, compile) =>
-                compile.kind == WorkflowSbtValidation.Kind.Compile && productSuccessful(prior, compile)
+                compile.sbtKind.contains(WorkflowSbtValidation.Kind.Compile) && productSuccessful(prior, compile)
               })))
       }
   }

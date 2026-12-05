@@ -66,6 +66,12 @@ Scheduling update — 2026-12-03: execute [Phase 30](phase-30.md) after Phase 7.
 and immediately before Phase 18. See the [implementation decision](../journal/2026/12/2026-12-03-bounded-review-and-repair.md)
 and [Phase 30 checklist](phase-30-checklist.md).
 
+Scheduling update — 2026-12-05: prioritize the March 10 demo. Keep Phase 18 on
+the bounded review-admission fix. Schedule the full structured-output migration
+as [Phase 31](phase-31.md) after the demo, with its own
+[acceptance checklist](phase-31-checklist.md). Cozy Phase 95 delivers the CML
+generator before Phase 31 adopts it. The existing Phase order is unchanged.
+
 **Deferred:** Phases 10 (CBD Review), 19 (Docker clean installation), and 16
 (experimentation). Phase 7.1 remains on hold. Phase 7.2 keeps its existing
 dependency delivery and local Phase closure boundaries.

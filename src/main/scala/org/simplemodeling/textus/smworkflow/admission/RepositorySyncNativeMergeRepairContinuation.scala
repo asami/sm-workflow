@@ -31,7 +31,7 @@ import RepositorySyncRepairBudgetContinuation as B
   * @since   Oct. 15, 2026
   *  version Oct. 28, 2026
   *  version Nov. 30, 2026
-  * @version Dec.  3, 2026
+  * @version Dec.  4, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object RepositorySyncNativeMergeRepairContinuation {
@@ -620,7 +620,8 @@ private[smworkflow] object RepositorySyncNativeMergeRepairContinuation {
         // Preserve the owning candidate capture and require a settled failure.
         case Some(purpose) if purpose.payload.stage == "PurposeRepairRequired" => for {
           failed <- purpose.payload.purposes.get.receipts.lastOption.filter(receipt =>
-            receipt.termination == "exited" && receipt.exitCode.exists(_ != 0)).map(Consequence.success)
+            receipt.termination == "exited" && receipt.exitCode.exists(_ != 0) &&
+              receipt.native.forall(_.attempt.verdict == WorkflowValidation.Verdict.Failed)).map(Consequence.success)
             .getOrElse(N.invalid("purpose FIX requires its actual failed check; unknown execution is not a failed check"))
           context <- RepositorySyncNativeMergeReview.capturePurposeC(store, purpose,
             RepositorySyncNativeMergeReview.Policy("purpose-check-origin-repair", 1))

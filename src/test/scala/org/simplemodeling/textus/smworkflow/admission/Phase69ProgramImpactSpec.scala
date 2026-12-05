@@ -20,7 +20,8 @@ import SplitPhaseExplicitPartitionFixture.take
   * Step acceptance establishes test inputs, never production AI/reviewer proof.
   * Failed/unknown observations and original review references remain distinct.
   * @since   Oct. 28, 2026
-  * @version Nov. 26, 2026
+  *  version Nov. 26, 2026
+  * @version Dec.  4, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
@@ -189,6 +190,14 @@ final class Phase69ProgramImpactSpec extends AnyWordSpec with GivenWhenThen with
         operation = "startRepositorySync", properties = List(Property("input", Record.data("repositoryIdentity" -> "sm-workflow", "syncMode" -> "FULL_STATE"), None))), actor))).sessionId
 
   "Phase 6.9 program impact through normal Operations" should {
+    "avoid reusing default unittest discovery across any tree change" in {
+      val request = WorkflowValidation.Request("python-tests", WorkflowValidation.Purpose.Test,
+        WorkflowValidation.Selection(WorkflowValidation.SelectionKind.All, Vector.empty),
+        "python-unittest", "project", None, None, None, "unittest-complete")
+      RepositorySyncProgramImpact.defaultDiscoveryReuseAllowed(Some(request), sameTree = true) shouldBe true
+      RepositorySyncProgramImpact.defaultDiscoveryReuseAllowed(Some(request), sameTree = false) shouldBe false
+      RepositorySyncProgramImpact.defaultDiscoveryReuseAllowed(None, sameTree = false) shouldBe true
+    }
     "retain a known submodule pointer update for detailed review after actual product checks" in {
       Given("a versioned submodule pointer outside all configured input scopes and an independent documentation change")
       val scenario = "Gitlink"

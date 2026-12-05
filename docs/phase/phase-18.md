@@ -1,6 +1,6 @@
 # Phase 18: Tool-Neutral Validation, Project Checks and Flutter Integration
 
-Status: planned; no implementation or acceptance claimed.
+Status: in progress; whole-Phase acceptance remains pending.
 Date: 2026-10-28
 Owner: sm-workflow development
 Scheduled: after [Phase 30](phase-30.md) and before [Phase 28.3](phase-28.3.md) in the [current roadmap](README.md#adopted-development-priority--2026-11-24)
@@ -57,6 +57,26 @@ delivery; independent producer handoff is sufficient for this initial integratio
 | W3 | W2 | Connect RepositorySync, StandaloneFix and other shared-engine consumers; add project-declared checks and Python defaults; qualify persistence/resume | Mixed Python/TOML/skill repositories use applicable checks; old records remain readable and new results resume through supported public routes without duplicate execution |
 | W4 | W3 and CNCF Phase 117 C5 | Bind Flutter configuration and typed DSLs | Analyze/test/build execute for the selected target/profile and convert real results to common validation |
 | W5 | W4 | Qualify real Flutter development, SBT regression and installed usage | Failure/repair/revalidation/review/acceptance and interrupted continuation are evidenced; consumer delivery is independently reviewed |
+
+W5 observed the opt-in managed fixture using Flutter 3.47.5 / Dart 3.13.4
+and seven pinned offline inputs. It retained failed invalid-Dart analysis,
+bounded repair, successful analyze, two selected widget tests, and Web/Release
+build artifacts with sizes and hashes. Independent fixture review and isolated
+Step commit `a7f0af6a854b5f69fd1f7072added2b0298c1bd2` (only `lib/main.dart`)
+preceded reopening; the retained failure, successful payloads, commit and
+progression were unchanged after reopening.
+
+The tested candidate was `b8dcb48f33a8201729606a2249cce98e38e3872b`, tree
+`ee5fb671a32441289656a310024e313a610fa28b`. Receipt
+`89e4bda039abf49c3e4246388219974a:ordered-validation:2011:validation`
+records Compile success, ADMISSION 103/103 and TestOnly 3/3, including the
+live managed fixture. The subsequent documentation update is not part of that
+tested tree. The selected CNCF artifact derives from `1ffe5054` and its loaded
+JAR SHA-256 is `8e5ba741420b218620637636775a3464d9e23a324921b298b31009f358aea623`.
+The managed fixture does not establish separately installed consumer CAR usage
+or production deployment. Other SDK versions and platforms and old-Session
+migration beyond this reopening are not qualified. Whole-Phase FULL, review and
+terminal acceptance remain pending.
 
 ## Contract and implementation boundary
 

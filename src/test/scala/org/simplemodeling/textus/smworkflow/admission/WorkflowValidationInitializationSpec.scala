@@ -11,7 +11,8 @@ import SplitPhaseExplicitPartitionFixture.take
 
 /** Shared defaults never create grants, precise coverage or successful results.
   * @since   Nov.  9, 2026
-  * @version Nov. 28, 2026
+  *  version Nov. 28, 2026
+  * @version Dec.  5, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -37,6 +38,168 @@ final class WorkflowValidationInitializationSpec extends AnyWordSpec with Matche
   private def assessment(paths: String*) = RepositorySyncDocumentInputs.Assessment(paths.toVector, Vector.empty, paths.toVector, Vector.empty, "actual merge delta")
 
   "Shared validation initialization" should {
+    "bind Flutter declarations to exactly one matching host profile and workspace" in {
+      import WorkflowValidation.*
+      // Given a declared web build and a matching v9 program
+      val declaration = Declaration("web", Vector("lib", "web"), "flutter-web", "project", None,
+        Vector.empty, "flutter-verified", Some(Purpose.Build), Some(SelectionKind.NotApplicable), Some("local"), Some("web/release"))
+      val candidate = WorkflowProjectDeclaration.Project(Vector("lib", "web"), Vector("README.md"), "Flutter project", false,
+        checks = Vector(declaration))
+      val program = Json.obj("target" -> "project".asJson, "profile" -> "local".asJson,
+        "operation" -> "build".asJson, "identity" -> "flutter-web".asJson)
+      val host = Json.obj("workspaces" -> Json.arr(Json.obj("identity" -> "project".asJson, "root" -> root.toString.asJson)),
+        "flutterPrograms" -> Json.arr(program))
+      // When initialization resolves the declaration
+      val request = take(I.assembleC(root, host, Some(candidate), None, None)).program.get.checks.head.native.get
+      // Then the exact profile, target and host binding are retained
+      request.target shouldBe Some("web/release")
+      request.fixedBinding shouldBe Some(program)
+      I.assembleC(root, host.mapObject(_.add("flutterPrograms", Json.arr(program, program))), Some(candidate), None, None).isSuccess shouldBe false
+      I.assembleC(root, host, Some(candidate.copy(checks = Vector(declaration.copy(profile = Some("other"))))), None, None).isSuccess shouldBe false
+    }
+    "select a Python marker default only from a matching fixed host program" in {
+      val marker = WorkflowProjectDeclaration.Project(Vector("src", "tests", "pyproject.toml"), Vector("README.md"),
+        "Python marker", false, pythonProject = true)
+      val host = Json.obj(
+        "workspaces" -> Json.arr(Json.obj("identity" -> Json.fromString("project"), "root" -> Json.fromString(root.toString))),
+        "validationChecks" -> Json.arr(Json.obj("target" -> Json.fromString("project"),
+          "checkIdentity" -> Json.fromString("python-tests"), "identity" -> Json.fromString("python-unittest"),
+          "purpose" -> Json.fromString("behavior"), "executable" -> Json.fromString("/usr/bin/python3"),
+          "fixedArguments" -> Json.arr(Json.fromString("-m"), Json.fromString("unittest"), Json.fromString("discover")))))
+      val selected = take(I.assembleC(root, host, Some(marker), None, None)).program.get.checks.head
+      selected.native.get.purpose shouldBe WorkflowValidation.Purpose.Test
+      selected.native.get.selection.kind shouldBe WorkflowValidation.SelectionKind.All
+      selected.native.get.successPolicy shouldBe "unittest-complete"
+      selected.sbtKind shouldBe None
+      I.assembleC(root, Json.obj(), Some(marker), None, None).isSuccess shouldBe false
+      val duplicate = host.mapObject(fields => fields.add("validationChecks",
+        fields("validationChecks").get.mapArray(rows => rows ++ rows)))
+      I.assembleC(root, duplicate, Some(marker), None, None).isSuccess shouldBe false
+    }
+    "read explicit validation check declarations without granting execution" in {
+      val declaration = """validation:
+        |  checks:
+        |    - check: python-tests
+        |      applicableInputs: [src, tests]
+        |      binding: python-unittest
+        |      workspace: project
+        |      environment: project-venv
+        |      targets: [tests]
+        |      successPolicy: nonempty
+        |""".stripMargin
+      val checks = take(WorkflowProjectDeclaration.validationDeclarationsTextC(Some(declaration)))
+      checks.map(_.check) shouldBe Vector("python-tests")
+      checks.head.binding shouldBe "python-unittest"
+      checks.head.environment shouldBe Some("project-venv")
+      take(WorkflowProjectDeclaration.validationDeclarationsTextC(None)) shouldBe empty
+      WorkflowProjectDeclaration.validationDeclarationsTextC(Some(declaration.replace("binding: python-unittest", "binding: python-unittest\n      command: arbitrary"))).isSuccess shouldBe false
+      WorkflowProjectDeclaration.validationDeclarationsTextC(Some(declaration.replace("binding: python-unittest", "binding: ''"))).isSuccess shouldBe false
+    }
+    "initialize declared non-test checks with non-applicable selection" in {
+      import WorkflowValidation.*
+      def check(purpose: Purpose, nativePurpose: String, selection: SelectionKind, targets: Vector[String]) = {
+        val declaration = Declaration("fixed-check", Vector("src"), "fixed-binding", "project", None,
+          targets, "exit-zero", Some(purpose), Some(selection))
+        val project = WorkflowProjectDeclaration.Project(Vector("src"), Vector("README.md"), "fixed checks", false,
+          checks = Vector(declaration))
+        val host = Json.obj(
+          "workspaces" -> Json.arr(Json.obj("identity" -> "project".asJson, "root" -> root.toString.asJson)),
+          "validationChecks" -> Json.arr(Json.obj("target" -> "project".asJson, "checkIdentity" -> "fixed-check".asJson,
+            "identity" -> "fixed-binding".asJson, "purpose" -> nativePurpose.asJson)))
+        I.assembleC(root, host, Some(project), None, None)
+      }
+      Vector(Purpose.Compile -> "compilation", Purpose.Analyze -> "lint", Purpose.FixCheck -> "lint").foreach {
+        case (purpose, nativePurpose) =>
+          val request = take(check(purpose, nativePurpose, SelectionKind.NotApplicable, Vector.empty)).program.get.checks.head.native.get
+          request.purpose shouldBe purpose
+          request.selection shouldBe Selection(SelectionKind.NotApplicable, Vector.empty)
+          check(purpose, nativePurpose, SelectionKind.NotApplicable, Vector("unexpected")).isSuccess shouldBe false
+          check(purpose, nativePurpose, SelectionKind.All, Vector.empty).isSuccess shouldBe false
+      }
+      check(Purpose.Test, "behavior", SelectionKind.NotApplicable, Vector.empty).isSuccess shouldBe false
+      check(Purpose.Test, "behavior", SelectionKind.Selected, Vector.empty).isSuccess shouldBe false
+      check(Purpose.Test, "behavior", SelectionKind.All, Vector("unexpected")).isSuccess shouldBe false
+    }
+    "bind project discovery and exact case overrides to the actual fixed host arguments" in {
+      import WorkflowValidation.*
+      def host(binding: String, args: Vector[String]) = Json.obj(
+        "workspaces" -> Json.arr(Json.obj("identity" -> "project".asJson, "root" -> root.toString.asJson)),
+        "validationChecks" -> Json.arr(Json.obj("target" -> "project".asJson, "checkIdentity" -> "python-tests".asJson,
+          "identity" -> binding.asJson, "purpose" -> "behavior".asJson,
+          "executable" -> "/project/.venv/bin/python3".asJson, "fixedArguments" -> args.asJson)))
+      def project(binding: String, selection: SelectionKind, targets: Vector[String], policy: String) =
+        WorkflowProjectDeclaration.Project(Vector("src", "tests"), Vector("README.md"), "Python configuration", false,
+          checks = Vector(Declaration("python-tests", Vector("src", "tests"), binding, "project", None,
+            targets, policy, Some(Purpose.Test), Some(selection))))
+      val discover = Vector("-m", "unittest", "discover", "-s", "tests/unit", "-p", "test_*.py")
+      val all = project("python-unittest", SelectionKind.All, Vector.empty, "unittest-complete")
+      take(I.assembleC(root, host("python-unittest", discover), Some(all), None, None)).program.get.checks.head.native.get
+        .fixedBinding.get.hcursor.get[Vector[String]]("fixedArguments") shouldBe Right(discover)
+      val cases = Vector("tests.unit.Case.test_first", "tests.unit.Case.test_second")
+      val selected = project("python-unittest", SelectionKind.Selected, cases, "unittest-selected-v1")
+      val args = Vector("-m", "unittest", "-v") ++ cases
+      take(I.assembleC(root, host("python-unittest", args), Some(selected), None, None)).program.get.checks.head.native.get
+        .selection.targets shouldBe cases
+      I.assembleC(root, host("python-unittest", args.dropRight(1)), Some(selected), None, None).isSuccess shouldBe false
+      val named = selected.copy(checks = selected.checks.map(_.copy(environment = Some("project-venv"))))
+      def namedHost(label: String, venv: String, executable: String = "/project/.venv/bin/python3") = {
+        val original = host("python-unittest", args)
+        val rows = original.hcursor.get[Vector[Json]]("validationChecks").toOption.get
+        val updated = rows.map(_.mapObject(row => row.add("executable", executable.asJson).add("environment", Json.obj(
+          "SM_WORKFLOW_PYTHON_ENVIRONMENT" -> label.asJson, "VIRTUAL_ENV" -> venv.asJson))))
+        original.mapObject(_.add("validationChecks", Json.fromValues(updated)))
+      }
+      val namedBinding = namedHost("project-venv", "/project/.venv")
+      val namedRequest = take(I.assembleC(root, namedBinding, Some(named), None, None)).program.get.checks.head.native.get
+      namedRequest.environment shouldBe Some("project-venv")
+      I.assembleC(root, host("python-unittest", args), Some(named), None, None).isSuccess shouldBe false
+      I.assembleC(root, namedHost("different", "/project/.venv"), Some(named), None, None).isSuccess shouldBe false
+      I.assembleC(root, namedHost("project-venv", "/other/.venv", "/other/.venv/bin/python3"), Some(named), None, None).isSuccess shouldBe true
+      I.assembleC(root, namedHost("project-venv", "/project/.venv", "/usr/bin/python3"), Some(named), None, None).isSuccess shouldBe false
+      val nodes = Vector("tests/test_math.py::test_add")
+      val pytest = project("python-pytest", SelectionKind.Selected, nodes, "pytest-selected-v1")
+      val pytestArgs = Vector("-m", "pytest", "-v") ++ nodes
+      I.assembleC(root, host("python-pytest", pytestArgs), Some(pytest), None, None).isSuccess shouldBe true
+      val relativePython = host("python-pytest", pytestArgs).mapObject(fields => fields.add("validationChecks",
+        fields("validationChecks").get.mapArray(_.map(_.mapObject(_.add("executable", "python3".asJson))))))
+      I.assembleC(root, relativePython, Some(pytest), None, None).isSuccess shouldBe false
+      I.assembleC(root, host("python-pytest", Vector("-m", "pytest")), Some(pytest), None, None).isSuccess shouldBe false
+      val broad = Vector("tests/test_math.py::TestMath")
+      I.assembleC(root, host("python-pytest", Vector("-m", "pytest", "-v") ++ broad),
+        Some(project("python-pytest", SelectionKind.Selected, broad, "pytest-selected-v1")), None, None).isSuccess shouldBe false
+      val parameterized = Vector("tests/test_math.py::test_add[one]")
+      I.assembleC(root, host("python-pytest", Vector("-m", "pytest", "-v") ++ parameterized),
+        Some(project("python-pytest", SelectionKind.Selected, parameterized, "pytest-selected-v1")), None, None).isSuccess shouldBe true
+      val unknownParameter = Vector("tests/test_math.py::test_add[one two]")
+      I.assembleC(root, host("python-pytest", Vector("-m", "pytest", "-v") ++ unknownParameter),
+        Some(project("python-pytest", SelectionKind.Selected, unknownParameter, "pytest-selected-v1")), None, None).isSuccess shouldBe false
+      I.assembleC(root, host("python-unittest", Vector("-m", "unittest", "discover", "-s", "../other")),
+        Some(all), None, None).isSuccess shouldBe false
+    }
+    "refuse a named venv whose registered interpreter resolves outside that environment" in {
+      val root = java.nio.file.Files.createTempDirectory("named-python-binding-").toRealPath()
+      val env = java.nio.file.Files.createDirectories(root.resolve("external-env"))
+      val bin = java.nio.file.Files.createDirectory(env.resolve("bin"))
+      val python = bin.resolve("python3")
+      val outside = java.nio.file.Files.createFile(root.resolve("base-python"))
+      def fixed = Json.obj("executable" -> python.toString.asJson, "environment" -> Json.obj(
+        "SM_WORKFLOW_PYTHON_ENVIRONMENT" -> "project-venv".asJson, "VIRTUAL_ENV" -> env.toString.asJson))
+      try {
+        java.nio.file.Files.createFile(python)
+        python.toFile.setExecutable(true) shouldBe true
+        WorkflowValidation.pythonEnvironmentHostValid(Some("project-venv"), fixed) shouldBe true
+        java.nio.file.Files.delete(python)
+        java.nio.file.Files.createSymbolicLink(python, outside)
+        WorkflowValidation.pythonEnvironmentValid(Some("project-venv"), fixed) shouldBe true
+        WorkflowValidation.pythonEnvironmentHostValid(Some("project-venv"), fixed) shouldBe false
+      } finally {
+        java.nio.file.Files.deleteIfExists(python)
+        java.nio.file.Files.deleteIfExists(outside)
+        java.nio.file.Files.deleteIfExists(bin)
+        java.nio.file.Files.deleteIfExists(env)
+        java.nio.file.Files.deleteIfExists(root)
+      }
+    }
     "require a fresh FixCheck for a new candidate when only coverage equivalence is known" in {
       Given("a prior successful check reference for an equivalent declared input scope")
       val lint = RepositorySyncNativeMergeValidation.Check("fix-check", 2, WorkflowSbtValidation.Kind.FixCheck)

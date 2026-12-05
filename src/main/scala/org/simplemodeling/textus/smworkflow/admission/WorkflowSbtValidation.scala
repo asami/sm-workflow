@@ -11,7 +11,8 @@ import org.goldenport.cncf.processexecution.*
 /** Actual typed SBT facts, without command or host-selection authority.
   * @since   Oct. 15, 2026
   *  version Oct. 25, 2026
-  * @version Nov. 28, 2026
+  *  version Nov. 28, 2026
+  * @version Dec.  4, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object WorkflowSbtValidation {
@@ -205,6 +206,107 @@ private[smworkflow] object WorkflowSbtValidation {
       _ <- Either.cond(value.valid, (), DecodingFailure("Invalid typed SBT validation facts", cursor.history))
     } yield value)
   }
+
+  /** Project retained SBT facts without changing their historical encoding or meaning. */
+  def commonPurpose(kind: Kind): WorkflowValidation.Purpose = kind match {
+    case Kind.Compile | Kind.TestCompile => WorkflowValidation.Purpose.Compile
+    case Kind.Test | Kind.TestOnly => WorkflowValidation.Purpose.Test
+    case Kind.FixCheck => WorkflowValidation.Purpose.FixCheck
+  }
+
+  /** Targets are the requested selectors, not inferred from a successful report. */
+  def commonSelection(kind: Kind, scope: SbtTestScope, targets: Vector[String]): WorkflowValidation.Selection =
+    if (kind == Kind.TestOnly || (kind == Kind.Test && scope == SbtTestScope.Admission))
+      WorkflowValidation.Selection(WorkflowValidation.SelectionKind.Selected, targets)
+    else if (kind == Kind.Test) WorkflowValidation.Selection(WorkflowValidation.SelectionKind.All, targets)
+    else WorkflowValidation.Selection(WorkflowValidation.SelectionKind.NotApplicable, targets)
+
+  def commonSelectionForTarget(kind: Kind, target: SbtTarget): WorkflowValidation.Selection = {
+    val selection = commonSelection(kind, target.testScope, Vector.empty)
+    val input = if (selection.kind == WorkflowValidation.SelectionKind.Selected)
+      target.scopedInput.map(value => WorkflowValidation.SelectionInput(value.ownerWorkspace.value, value.input.value))
+    else None
+    selection.copy(input = input)
+  }
+
+  def commonProcess(termination: ProcessExecutionTermination): WorkflowValidation.Process = {
+    import WorkflowValidation.{Process, ProcessState}
+    termination match {
+      case ProcessExecutionTermination.Exited(code) => Process(ProcessState.Exited, Some(code))
+      case ProcessExecutionTermination.NotStarted => Process(ProcessState.NotStarted, None)
+      case ProcessExecutionTermination.LaunchFailed => Process(ProcessState.LaunchFailed, None)
+      case ProcessExecutionTermination.TimedOut => Process(ProcessState.TimedOut, None)
+      case ProcessExecutionTermination.Cancelled => Process(ProcessState.Cancelled, None)
+      case ProcessExecutionTermination.TerminationUnconfirmed => Process(ProcessState.Unconfirmed, None)
+      case ProcessExecutionTermination.OutputLimitExceeded(_) => Process(ProcessState.OutputLimitExceeded, None)
+      case ProcessExecutionTermination.ArtifactLimitExceeded => Process(ProcessState.ArtifactLimitExceeded, None)
+    }
+  }
+
+  def commonVerdict(outcome: Outcome): WorkflowValidation.Verdict = outcome match {
+    case Outcome.Succeeded => WorkflowValidation.Verdict.Passed
+    case Outcome.Failed => WorkflowValidation.Verdict.Failed
+    case Outcome.NotExecuted => WorkflowValidation.Verdict.NotExecuted
+    case Outcome.Incomplete => WorkflowValidation.Verdict.Incomplete
+    case Outcome.Unverified => WorkflowValidation.Verdict.Unverified
+    case Outcome.AdmissionEmpty => WorkflowValidation.Verdict.Empty
+  }
+
+  /** Native facts remain authoritative, including mode, inventory and legacy scope. */
+  def commonEvidence(facts: Facts): WorkflowValidation.Evidence = {
+    val coverage = facts.selection.map(s => WorkflowValidation.Coverage(
+      None, Some(s.testsRun), None, Some(true)))
+    WorkflowValidation.Evidence(Vector.empty, Vector.empty, Vector.empty, coverage, "sbt", facts.asJson)
+  }
+
+  /** Project only an actual observation against its caller-owned request.
+    * Requested targets come from that request, never from the observed report.
+    * Capture and native facts remain authoritative for selection admission.
+    */
+  def commonAttemptC(request: WorkflowValidation.Request, kind: Kind,
+    result: SbtExecutionResult): Consequence[WorkflowValidation.Attempt] = for {
+    _ <- if (request != null && kind != null && request.selection != null && request.selection.targets != null &&
+        request.check != null && request.check.nonEmpty && request.binding != null && request.binding.nonEmpty &&
+        request.successPolicy != null && request.successPolicy.nonEmpty && result != null && result.target != null &&
+        result.processResult != null && result.target.scopedInput != null &&
+        request.binding == result.processResult.safeProgramIdentity &&
+        Option(result.target.workspaceId.value).contains(request.workspace) &&
+        request.purpose == commonPurpose(kind) &&
+        request.selection.kind == commonSelection(kind, result.target.testScope, request.selection.targets).kind &&
+        request.selection.input == commonSelectionForTarget(kind, result.target).input) Consequence.unit
+      else Consequence.stateConflict("SBT observation does not match its common request")
+    facts <- factsC(kind, result)
+    _ <- if (WorkflowSbtCapture.valid(result.processResult, facts)) Consequence.unit
+      else Consequence.stateConflict("SBT observation has invalid capture or contradictory facts")
+  } yield WorkflowValidation.Attempt(request, commonProcess(result.processResult.termination),
+    commonVerdict(facts.outcome), commonEvidence(facts))
+
+  /** Independently retained fields observed on the actual SBT target. */
+  final case class ObservedTarget(workspace: String, selectionInput: Option[WorkflowValidation.SelectionInput],
+    validationMode: Option[String])
+  given io.circe.Encoder[ObservedTarget] = io.circe.generic.semiauto.deriveEncoder
+  given io.circe.Decoder[ObservedTarget] = io.circe.generic.semiauto.deriveDecoder
+
+  def observedTarget(kind: Kind, target: SbtTarget): ObservedTarget =
+    ObservedTarget(target.workspaceId.value, commonSelectionForTarget(kind, target).input, target.validationMode)
+
+  def nativeRequest(identity: String, facts: Facts, process: ProcessExecutionResult,
+    target: ObservedTarget): WorkflowValidation.Request =
+    WorkflowValidation.Request(identity, commonPurpose(facts.kind),
+      commonSelection(facts.kind, facts.effectiveTestScope, Vector.empty).copy(input = target.selectionInput),
+      process.safeProgramIdentity, target.workspace, None, target.validationMode, None, "native-sbt")
+
+  def commonObservationMatches(attempt: WorkflowValidation.Attempt, identity: String,
+    facts: Facts, process: ProcessExecutionResult, workspace: Option[String], target: Option[ObservedTarget]): Boolean =
+    workspace != null && target != null && target.exists { observed =>
+      observed != null && observed.workspace != null &&
+        org.goldenport.cncf.workspace.WorkspaceId.parseC(observed.workspace).isSuccess &&
+        observed.selectionInput != null && observed.validationMode != null && workspace.contains(observed.workspace) &&
+        facts != null && process != null && attempt != null &&
+        attempt.request == nativeRequest(identity, facts, process, observed) &&
+        attempt.process == commonProcess(process.termination) && attempt.verdict == commonVerdict(facts.outcome) &&
+        attempt.evidence == commonEvidence(facts)
+    }
 
   /** Only an absent Check kind has historical Test meaning. */
   def checkKind(cursor: HCursor): Decoder.Result[Kind] =

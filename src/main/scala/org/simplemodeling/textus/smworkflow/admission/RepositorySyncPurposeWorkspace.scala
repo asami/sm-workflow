@@ -18,7 +18,8 @@ import WorkflowManagedProcessExecution as E
 /** Logical Session candidate selection and actual native materialization facts.
   * CNCF owns allocation, paths, executable admission and scoped reacquisition.
   * @since   Nov. 12, 2026
-  * @version Nov. 19, 2026
+  *  version Nov. 19, 2026
+  * @version Dec.  4, 2026
   */
 private[smworkflow] object RepositorySyncPurposeWorkspace {
   final case class Materialization(source: String, destination: String, candidate: String,
@@ -47,6 +48,28 @@ private[smworkflow] object RepositorySyncPurposeWorkspace {
   private val _setup_message = "Purpose candidate setup requires one ordinary v7 sessionCandidateWorkspaces entry for the actual component, disjoint admitted parent and alias Manage grants, source Manage grant, candidate alias Git Root/Head/index/status/check programs and ordinary typed validation programs"
   private def _rows_c(plan: Json, name: String): Consequence[Vector[Json]] =
     plan.hcursor.get[Vector[Json]](name).fold(_ => N.invalid(_setup_message + ": missing " + name), Consequence.success)
+
+  /** A candidate may use a native check only when the host explicitly binds
+    * the same fixed program to both the declared workspace and candidate alias.
+    * Comparing the entire binding prevents an alias from changing executable,
+    * arguments, environment, limits, or capability under the same check name.
+    */
+  private[admission] def nativeCandidateCheckC(plan: Json, component: String, alias: String,
+    check: C.Check): Consequence[C.Check] = for {
+    request <- check.native.map(Consequence.success).getOrElse(N.invalid("Native candidate check is missing its request"))
+    programs <- _rows_c(plan, "validationChecks")
+    grants <- _rows_c(plan, "grants")
+    capabilities = grants.filter(_.hcursor.get[String]("componentId").contains(component))
+      .flatMap(_.hcursor.get[Vector[String]]("capabilities").getOrElse(Vector.empty)).toSet
+    matching = programs.filter(row => row.hcursor.get[String]("checkIdentity").contains(check.identity) &&
+      row.hcursor.get[String]("identity").contains(request.binding))
+    source = matching.filter(_.hcursor.get[String]("target").contains(request.workspace))
+    destination = matching.filter(_.hcursor.get[String]("target").contains(alias))
+    _ <- if (check.setupRequired.isEmpty && request.selection.input.isEmpty && source.size == 1 && destination.size == 1 && request.fixedBinding.contains(source.head) &&
+        source.head.mapObject(_.remove("target")) == destination.head.mapObject(_.remove("target")) &&
+        destination.head.hcursor.get[String]("capability").toOption.exists(capabilities.contains)) Consequence.unit
+      else N.invalid(_setup_message + ": candidate alias has no equivalent granted native check for " + check.identity)
+  } yield check.copy(workspace = Some(alias), native = Some(request.copy(workspace = alias, fixedBinding = Some(destination.head))))
   private def _component_c(core: ActionCall.Core): Consequence[String] =
     core.component.map(value => Consequence.success(value.componentId.name))
       .getOrElse(N.invalid("Managed Purpose has no actual owning component"))
@@ -124,15 +147,16 @@ private[smworkflow] object RepositorySyncPurposeWorkspace {
     _ <- if (checks.exists(check => check.ordinaryDiscovery || check.metadata.nonEmpty || check.invocation.nonEmpty))
       N.invalid("ValidationSetupRequired: this Purpose candidate route requires an actual statically selected ordinary typed check; metadata/discovery coverage and invocation execution are unavailable")
       else Consequence.unit
-    programs <- _rows_c(plan, "sbtPrograms")
+    programs = plan.hcursor.get[Vector[Json]]("sbtPrograms").getOrElse(Vector.empty)
     processgrants <- _rows_c(plan, "grants")
     capabilities = processgrants.filter(_.hcursor.get[String]("componentId").contains(expected.component))
       .flatMap(_.hcursor.get[Vector[String]]("capabilities").getOrElse(Vector.empty))
-    _ <- checks.foldLeft(Consequence.unit) { (prior, check) => prior.flatMap { _ =>
+    boundChecks <- checks.foldLeft(Consequence.success(Vector.empty[C.Check])) { (prior, check) => prior.flatMap { bound =>
       val matches = programs.filter(row => row.hcursor.get[String]("target").contains(expected.alias) &&
         row.hcursor.get[String]("operation").contains(check.kind.wire))
-      if (check.setupRequired.isEmpty && matches.size == 1 &&
-          matches.head.hcursor.get[String]("capability").toOption.exists(capabilities.contains)) Consequence.unit
+      if (check.native.nonEmpty) nativeCandidateCheckC(plan, expected.component, expected.alias, check).map(bound :+ _)
+      else if (check.setupRequired.isEmpty && matches.size == 1 &&
+          matches.head.hcursor.get[String]("capability").toOption.exists(capabilities.contains)) Consequence.success(bound :+ check.copy(workspace = Some(expected.alias)))
       else N.invalid(_setup_message + ": candidate alias has no eligible ordinary typed program/grant for " + check.identity)
     } }
     action = GoalPhaseStepAssessment.Policy(policy.identity, if (document) "documentation" else "code",
@@ -147,8 +171,8 @@ private[smworkflow] object RepositorySyncPurposeWorkspace {
     source <- WorkspaceId.parseC(expected.source)
     _ <- GitExecutionPreflight.validateC(store.core.executionContext, GitTarget(source, Some(selection)),
       GitOperation.MaterializePurposeCandidate(selection.identity, candidate, alias))
-  } yield Binding(expected, P.Slot(expected.alias, checks.map(_.copy(workspace = Some(expected.alias))), action,
-    checks.map(_.identity -> expected.alias).toMap, Some(store.context.repositoryIdentity)))
+  } yield Binding(expected, P.Slot(expected.alias, boundChecks, action,
+    boundChecks.map(_.identity -> expected.alias).toMap, Some(store.context.repositoryIdentity)))
 
   private final class Allocate(val core: ActionCall.Core) extends ProcedureActionCall {
     def runC(record: SessionCandidateWorkspaceRecord): Consequence[SessionCandidateWorkspaceSelection] = for {

@@ -1,6 +1,7 @@
 package org.simplemodeling.textus.smworkflow.admission
 
 import org.simplemodeling.textus.smworkflow.admission.StandaloneFixExecution.given
+import org.simplemodeling.textus.smworkflow.admission.WorkflowValidation.given
 
 import io.circe.syntax.*
 import org.goldenport.Consequence
@@ -15,7 +16,8 @@ import RepositorySyncNativeMergeValidation as V
 /** Bounded admission specifications using explicitly fixture-owned receipts.
   * These do not assert installed delivery or execution of a real SBT process.
   * @since   Oct. 26, 2026
-  * @version Nov.  6, 2026
+  *  version Nov.  6, 2026
+  * @version Dec.  4, 2026
   * @author ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -52,6 +54,91 @@ final class StandaloneFixWorkflowSpec extends AnyWordSpec with Matchers with Giv
   private def passed(s: S.State) = checks.foldLeft(s)((state, check) => observe(state, receipt(check)))
 
   "Retained confirmed terminal validation" should {
+    "admit only an attributable passing native observation and retain an unresolved intent" in {
+      import org.goldenport.cncf.processexecution.*
+      import org.goldenport.cncf.workspace.WorkspaceId
+      def capture(text: String): ProcessExecutionCapture = {
+        val bytes = text.getBytes(java.nio.charset.StandardCharsets.UTF_8).toVector
+        ProcessExecutionCapture(bytes, bytes.size.toLong, false)
+      }
+      val request = WorkflowValidation.Request("python-tests", WorkflowValidation.Purpose.Test,
+        WorkflowValidation.Selection(WorkflowValidation.SelectionKind.All, Vector.empty), "python-unittest",
+        "project", None, None, None, "unittest-complete")
+      val check = GoalPhaseNativeValidation.Check("python-tests", 1, managedWorkspace = Some("project"), native = Some(request))
+      val task = input.copy(checks = Vector("python-tests"), scalaLint = "off")
+      val initial = take(S.candidateC(take(S.startC(task, "human", Vector(check))), candidate))
+      val intent = take(S.intentC(initial))
+      val target = ValidationCheckTarget(take(WorkspaceId.parseC("project")), take(ValidationCheckId.parseC("python-tests")))
+      val raw = ProcessExecutionResult(ProcessExecutionTermination.Exited(0), capture(""),
+        capture("Ran 2 tests in 0.001s\nOK\n"), Vector.empty, 1L, "python-unittest")
+      val result = ValidationCheckExecutionResult(target, ValidationCheckOperation.Run, raw, ValidationCheckPurpose.Behavior)
+      val actual = V.nativeReceipt("python-tests", take(WorkflowValidation.nativeObservationC(request, result)))
+      val analyzeRequest = request.copy(purpose = WorkflowValidation.Purpose.Analyze,
+        selection = WorkflowValidation.Selection(WorkflowValidation.SelectionKind.NotApplicable, Vector.empty),
+        successPolicy = "exit-zero")
+      val analyzeCheck = check.copy(native = Some(analyzeRequest))
+      val analyzeReceipt = V.nativeReceipt("python-tests", take(WorkflowValidation.nativeObservationC(
+        analyzeRequest, result.copy(purpose = ValidationCheckPurpose.Lint))))
+      val compileCheck = checks.head
+      val compileReceipt = receipt(compileCheck)
+      WorkflowRepairAssessment.standaloneSelectionC(task, Vector(compileCheck, analyzeCheck)).isSuccess shouldBe false
+      WorkflowRepairAssessment.checksC("code", "off", Vector(compileCheck, analyzeCheck),
+        Vector(compileReceipt, analyzeReceipt)).isSuccess shouldBe false
+      WorkflowRepairAssessment.purposeMixedChecksC("off", Vector(analyzeCheck), Vector(analyzeReceipt),
+        requireBehavior = false, requireCompilation = true).isSuccess shouldBe false
+      WorkflowRepairAssessment.purposeMixedChecksC("off", Vector(compileCheck, analyzeCheck),
+        Vector(compileReceipt, analyzeReceipt), requireBehavior = false, requireCompilation = true).isSuccess shouldBe true
+      WorkflowRepairAssessment.checksC("validation", "off", Vector(analyzeCheck), Vector(analyzeReceipt)).isSuccess shouldBe true
+      WorkflowRepairAssessment.standaloneSelectionC(task, Vector(compileCheck, check)).isSuccess shouldBe true
+      WorkflowRepairAssessment.checksC("code", "off", Vector(compileCheck, check),
+        Vector(compileReceipt, actual)).isSuccess shouldBe true
+      WorkflowRepairAssessment.checksC("code", "off", Vector(check), Vector(actual)).isSuccess shouldBe true
+      val observed = take(S.observedC(intent, actual))
+      observed.stage shouldBe "Assess"
+      observed.receipts shouldBe Vector(actual)
+      S.intentC(intent).isSuccess shouldBe false
+      val returned = intent.copy(validationExecutionError = Some(RepositorySyncNativeProgressStore.ValidationExecutionError(
+        "python-tests", "session:standalone-state:9", "uncertain", io.circe.Json.obj("diagnosticKey" -> io.circe.Json.fromString("timeout")))))
+      val retry = take(S.returnedValidationRetryC(returned, "session:standalone-state:9"))
+      retry.selected shouldBe intent.selected
+      retry.receipts shouldBe intent.receipts
+      retry.candidate shouldBe intent.candidate
+      retry.automaticCount shouldBe intent.automaticCount
+      retry.ordinaryCount shouldBe intent.ordinaryCount
+      take(S.intentC(retry)).pendingCheck shouldBe intent.pendingCheck
+      S.returnedValidationRetryC(intent, "session:standalone-state:9").isSuccess shouldBe false
+      S.returnedValidationRetryC(returned, "session:standalone-state:10").isSuccess shouldBe false
+      val rejected = returned.copy(validationExecutionError = returned.validationExecutionError.map(_.copy(kind = "admission-rejected")))
+      val afterRejection = take(S.returnedValidationRetryC(rejected, "session:standalone-state:9"))
+      afterRejection.receipts shouldBe intent.receipts
+      afterRejection.candidate shouldBe intent.candidate
+      S.observedC(intent, actual.copy(identity = "other")).isSuccess shouldBe false
+      take(S.assessC(observed)).stage shouldBe "NoChange"
+      val binding = io.circe.Json.obj("target" -> io.circe.Json.fromString("project"),
+        "checkIdentity" -> io.circe.Json.fromString("python-tests"), "identity" -> io.circe.Json.fromString("python-pytest"),
+        "purpose" -> io.circe.Json.fromString("behavior"), "executable" -> io.circe.Json.fromString("/project/.venv/bin/python3"),
+        "fixedArguments" -> io.circe.Json.arr(io.circe.Json.fromString("-m"), io.circe.Json.fromString("pytest")))
+      val pytest = request.copy(binding = "python-pytest", successPolicy = "pytest-complete-v2", fixedBinding = Some(binding))
+      val pytestCheck = check.copy(native = Some(pytest))
+      val pytestIntent = take(S.intentC(take(S.candidateC(take(S.startC(task, "human", Vector(pytestCheck))), candidate))))
+      val missingRaw = raw.copy(termination = ProcessExecutionTermination.Exited(1), safeProgramIdentity = "python-pytest",
+        stderr = capture("/project/.venv/bin/python3: No module named pytest\n"))
+      val missingObservation = take(WorkflowValidation.nativeObservationC(pytest, result.copy(processResult = missingRaw)))
+      val missing = V.nativeReceipt("python-tests", missingObservation)
+      val unavailable = take(S.observedC(pytestIntent, missing))
+      unavailable.stage shouldBe "Wait"
+      unavailable.receipts shouldBe Vector(missing)
+      unavailable.message should include ("prerequisite")
+      unavailable.findings shouldBe empty
+      val retainedPrerequisite = RepositorySyncNativeProgressStore.ValidationExecutionError("python-tests", "session:standalone-state:9",
+        "prerequisite-unavailable", io.circe.Json.obj("reason" -> io.circe.Json.fromString("pytest missing")),
+        Some(missingObservation.asJson))
+      val afterPrerequisite = take(S.returnedValidationRetryC(pytestIntent.copy(validationExecutionError = Some(retainedPrerequisite)),
+        "session:standalone-state:9"))
+      afterPrerequisite.receipts shouldBe pytestIntent.receipts
+      afterPrerequisite.candidate shouldBe pytestIntent.candidate
+      take(S.intentC(afterPrerequisite)).pendingCheck shouldBe pytestIntent.pendingCheck
+    }
     "resume only its affected check without consuming repair counts or replacing the candidate" in {
       Given("an existing selected candidate and a fixture-owned terminal incomplete capture")
       val captured = selected

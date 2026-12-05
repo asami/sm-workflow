@@ -8,7 +8,8 @@ import io.circe.syntax.*
   * causal classifier. Line locators address the original, unmodified capture.
   * @since   Oct. 25, 2026
   *  version Oct. 26, 2026
-  * @version Nov. 21, 2026
+  *  version Nov. 21, 2026
+  * @version Dec.  4, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object IncrementalSbtFailureDiagnosis {
@@ -139,7 +140,8 @@ private[smworkflow] object IncrementalSbtFailureDiagnosis {
     // Multiple aggregate summaries cannot be summed without an attributable
     // project/run identity. Retain the raw lines; counts then remain unknown.
     def unique[A](values: Vector[A]): Option[A] = Option.when(values.size == 1)(values.head)
-    val testsRun = verified.map(_.testsRun).orElse(unique(totals))
+    val commonCoverage = receipt.common.flatMap(a => Option(a.evidence).flatMap(_.coverage))
+    val testsRun = commonCoverage.flatMap(_.executed).orElse(verified.map(_.testsRun)).orElse(unique(totals))
     // A batch owner may know that this Compile precedes selected test checks.
     // Raw Compile callers retain tests-not-selected; actual execution evidence
     // still takes precedence over compilation blocking in a mixed run.

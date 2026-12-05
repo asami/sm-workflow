@@ -6,7 +6,8 @@ import org.goldenport.cncf.processexecution.SbtTestReassessment
 /** Shared evidence gate for a bounded repair and a formal Phase Step.
   * This selects no command, grants no authority and creates no review waiver.
   * @since   Oct. 26, 2026
-  * @version Nov. 29, 2026
+  *  version Nov. 29, 2026
+  * @version Dec.  4, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object WorkflowRepairAssessment {
@@ -15,7 +16,9 @@ private[smworkflow] object WorkflowRepairAssessment {
 
   def checksC(kind: String, scalaLint: String, selected: Vector[GoalPhaseNativeValidation.Check],
     receipts: Vector[V.Receipt]): Consequence[Unit] =
-    _checks_c(kind, scalaLint, selected, receipts, false)
+    if (selected != null && selected.exists(c => c != null && c.native.nonEmpty) && Set("code", "validation")(kind))
+      purposeMixedChecksC(scalaLint, selected, receipts, requireBehavior = kind == "code")
+    else _checks_c(kind, scalaLint, selected, receipts, false)
 
   def purposeFullChecksC(scalaLint: String, selected: Vector[GoalPhaseNativeValidation.Check],
     receipts: Vector[V.Receipt]): Consequence[Unit] =
@@ -25,18 +28,48 @@ private[smworkflow] object WorkflowRepairAssessment {
     receipts: Vector[V.Receipt]): Consequence[Unit] =
     _checks_c("code", scalaLint, selected, receipts, false, requiretest = false)
 
+  /** Native project checks carry their own selection and evidence policy. A
+    * mixed batch is accepted only against the exact selected typed requests;
+    * no synthetic SBT compile or test is inferred for another tool. */
+  def purposeMixedChecksC(scalaLint: String, selected: Vector[GoalPhaseNativeValidation.Check],
+    receipts: Vector[V.Receipt], requireBehavior: Boolean = true, allowFullTest: Boolean = false,
+    requireCompilation: Boolean = false): Consequence[Unit] = {
+    val complete = selected != null && receipts != null && selected.nonEmpty &&
+      selected.forall(c => c != null && c.scopeValid) && receipts.forall(_ != null) &&
+      selected.map(_.identity).distinct == selected.map(_.identity) &&
+      selected.map(_.identity) == receipts.map(_.identity) && selected.exists(_.native.nonEmpty) &&
+      selected.zip(receipts).forall { (check, receipt) =>
+        V.productSuccessful(receipt, check.repositoryCheck)
+      }
+    val lint = scalaLint == "off" || (scalaLint == "required" && selected != null &&
+      selected.exists(_.sbtKind.contains(T.Kind.FixCheck)))
+    val sbtPresent = selected != null && selected.exists(c => c != null && c.sbtKind.nonEmpty)
+    val compiled = !sbtPresent || selected.exists(_.sbtKind.contains(T.Kind.Compile))
+    val actualCompilation = complete && (if (sbtPresent) selected.exists(_.sbtKind.contains(T.Kind.Compile))
+      else selected.exists(_.native.exists(_.purpose == WorkflowValidation.Purpose.Compile)))
+    val behavioral = complete && selected.zip(receipts).exists { (check, receipt) =>
+      check.native.exists(_.purpose == WorkflowValidation.Purpose.Test) && receipt.native.exists { observation =>
+        observation.attempt.evidence.coverage.exists(c => c.executed.exists(n => n > 0 && c.skipped.exists(_ < n)))
+      } || (check.sbtKind.contains(T.Kind.TestOnly) && receipt.sbt.flatMap(_.selection).exists(s =>
+        s.completedSuites > 0 && s.testsRun > 0)) ||
+        (allowFullTest && check.sbtKind.contains(T.Kind.Test) && _nonempty_full_test(receipt))
+    }
+    if (complete && lint && (!requireCompilation || actualCompilation) && (!requireBehavior || (compiled && behavioral))) Consequence.unit
+    else Consequence.stateConflict("Purpose assessment requires exact successful selected checks, required Scala lint, and code compilation and nonempty behavioral evidence")
+  }
+
   private def _checks_c(kind: String, scalalint: String, selected: Vector[GoalPhaseNativeValidation.Check],
     receipts: Vector[V.Receipt], allowfulltest: Boolean, requiretest: Boolean = true): Consequence[Unit] = {
     val complete = selected != null && receipts != null && selected.nonEmpty && selected.forall(_ != null) && receipts.forall(_ != null) &&
       selected.map(_.identity).distinct == selected.map(_.identity) &&
       receipts.map(_.identity) == selected.map(_.identity) &&
-      selected.zip(receipts).forall((check, receipt) => V.productSuccessful(receipt, check.kind))
+      selected.zip(receipts).forall((check, receipt) => check.sbtKind.exists(V.productSuccessful(receipt, _)))
     val behavior = kind != "code" || (complete &&
-      selected.exists(_.kind == T.Kind.Compile) && (!requiretest || selected.zip(receipts).exists((check, receipt) =>
-        (check.kind == T.Kind.TestOnly && receipt.sbt.flatMap(_.selection).exists(s =>
+      selected.exists(_.sbtKind.contains(T.Kind.Compile)) && (!requiretest || selected.zip(receipts).exists((check, receipt) =>
+        (check.sbtKind.contains(T.Kind.TestOnly) && receipt.sbt.flatMap(_.selection).exists(s =>
           s.completedSuites > 0 && s.testsRun > 0)) ||
-          (allowfulltest && check.kind == T.Kind.Test && _nonempty_full_test(receipt)))))
-    val lint = kind == "validation" || scalalint != "required" || (complete && selected.exists(_.kind == T.Kind.FixCheck))
+          (allowfulltest && check.sbtKind.contains(T.Kind.Test) && _nonempty_full_test(receipt)))))
+    val lint = kind == "validation" || scalalint != "required" || (complete && selected.exists(_.sbtKind.contains(T.Kind.FixCheck)))
     if (!Set("code", "documentation", "validation")(kind) || !Set("off", "required")(scalalint))
       Consequence.stateConflict("Repair assessment requires its adopted code and lint policy")
     else if (!complete) Consequence.stateConflict("Repair assessment requires the exact complete successful typed check batch")
@@ -54,7 +87,12 @@ private[smworkflow] object WorkflowRepairAssessment {
 
   def standaloneSelectionC(input: StandaloneFixExecution.Input,
     selected: Vector[GoalPhaseNativeValidation.Check]): Consequence[Unit] =
-    if (input.kind != "code" || (selected != null && selected.forall(_ != null) &&
-        selected.exists(_.kind == T.Kind.Compile) && selected.exists(_.kind == T.Kind.TestOnly))) Consequence.unit
-    else Consequence.stateConflict("New standalone code requests require selected Compile and TestOnly before execution")
+    if (input.kind != "code" || (selected != null && selected.forall(_ != null) && {
+      val hasSbt = selected.exists(_.sbtKind.nonEmpty)
+      val compiled = !hasSbt || selected.exists(_.sbtKind.contains(T.Kind.Compile))
+      val behavior = selected.exists(c => c.sbtKind.contains(T.Kind.TestOnly) ||
+        c.native.exists(_.purpose == WorkflowValidation.Purpose.Test))
+      compiled && behavior
+    })) Consequence.unit
+    else Consequence.stateConflict("New standalone code requests require selected compilation for SBT and a behavioral test before execution")
 }

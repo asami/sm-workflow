@@ -26,7 +26,8 @@ import RepositorySyncPurposeContentContinuation.{canonical, exact, ordinary, rev
   * missing results remain UNKNOWN; typed preparation refusals remain refusals.
   * No adoption or source preparation performs a Git mutation or executes SBT.
   * @since   Nov.  4, 2026
- * @version Nov. 21, 2026
+  *  version Nov. 21, 2026
+  * @version Dec.  4, 2026
   */
 private[smworkflow] object RepositorySyncMergeCheckContinuation {
   val policy = "sm-workflow.repository-sync-merge-check-continuation.v1"
@@ -177,10 +178,12 @@ private[smworkflow] object RepositorySyncMergeCheckContinuation {
       (!resolved || (!p.unmerged && p.worktree == ' ' && p.index != '?' && p.index != '!')))
   def namespace(target: Target): String = "merge-check-continuation-" + target.frontierRevision
   def adoptionKey(target: Target): String = namespace(target) + "-adopted"
+  private def _retry_suffix(target: Target): String = target.intentKey.stripPrefix(
+    N.candidateKey(target.sourceNamespace, "validation-intent-" + target.checkIndex))
   private def _frontier_key(target: Target): String = N.candidateKey(target.sourceNamespace,
     if (target.preparationRefusal.nonEmpty) "validation-preparation-rejected-" + target.checkIndex
     else if (target.timedOut) "validation-result-" + target.checkIndex
-    else "validation-intent-" + target.checkIndex)
+    else "validation-intent-" + target.checkIndex + _retry_suffix(target))
   private def _phase_key(phase: Option[String], key: String): String = phase.fold(key)(_ + "-" + key)
   private[admission] def recordedTimeout(check: C.Check, receipt: C.Receipt): Boolean =
     receipt.identity == check.identity && receipt.termination == "timed-out" && receipt.exitCode.isEmpty &&
@@ -197,7 +200,10 @@ private[smworkflow] object RepositorySyncMergeCheckContinuation {
     Vector(t.frontierRevision, t.candidateRevision, t.intentRevision).forall(revision) && _namespace(t.sourceNamespace) &&
     t.candidateRevision.toLong < t.intentRevision.toLong && t.intentRevision.toLong <= t.frontierRevision.toLong &&
     t.candidateKey == N.candidateKey(t.sourceNamespace, "pending-merge") &&
-    t.intentKey == N.candidateKey(t.sourceNamespace, "validation-intent-" + t.checkIndex) &&
+    t.intentKey != null && t.intentKey.startsWith(N.candidateKey(t.sourceNamespace, "validation-intent-" + t.checkIndex)) &&
+    (_retry_suffix(t).isEmpty || (_retry_suffix(t).matches("-retry-[1-9][0-9]*") &&
+      t.check != null && t.check.native != null && t.check.native.nonEmpty && !t.timedOut &&
+      t.preparationRefusal != null && t.preparationRefusal.isEmpty)) &&
     t.phase != null && t.phase.forall(Set("local-main-local", "local-main-remote")) &&
     t.candidateReference == _reference(t.sessionId, _phase_key(t.phase, t.candidateKey)) &&
     t.intentReference == _reference(t.sessionId, _phase_key(t.phase, t.intentKey)) &&
@@ -313,7 +319,7 @@ private[smworkflow] object RepositorySyncMergeCheckContinuation {
     candidate <- _load_c(store, target.candidateKey)
     intent <- _load_c(store, target.intentKey)
     frontier <- _load_c(store, _frontier_key(target))
-    result <- store.scoped("").loadC(N.candidateKey(target.sourceNamespace, "validation-result-" + target.checkIndex))
+    result <- store.scoped("").loadC(N.candidateKey(target.sourceNamespace, "validation-result-" + target.checkIndex + _retry_suffix(target)))
     _ <- _history_c(before, candidate)
     _ <- _history_c(before, intent)
     _ <- if (frontier.record == before && before.lifecycle == Lifecycle.Active && before.suspension.isEmpty &&
@@ -341,8 +347,9 @@ private[smworkflow] object RepositorySyncMergeCheckContinuation {
     seed <- _inherited_c(store, candidate, target.sourceNamespace, target.validationPolicy, target.selectedChecks)
     _ <- if (target.successfulPrefix.take(seed.size) == seed) Consequence.unit else N.invalid("merge check prefix lost its authenticated inherited receipts")
     _ <- (seed.size until target.successfulPrefix.size).foldLeft(Consequence.unit) { (prior, index) => prior.flatMap { _ => for {
-      prepared <- _load_c(store, N.candidateKey(target.sourceNamespace, "validation-intent-" + index))
-      saved <- _load_c(store, N.candidateKey(target.sourceNamespace, "validation-result-" + index))
+      pair <- C.retainedCheckResultC(store.scoped(""), target.sourceNamespace, index).flatMap(_.map(Consequence.success)
+        .getOrElse(N.invalid("merge check prefix lacks an actual result")))
+      (prepared, saved) = pair
       _ <- _history_c(before, prepared)
       _ <- _history_c(before, saved)
       _ <- if (saved.record.revision == prepared.record.revision.next && saved.record.history.dropRight(1) == prepared.record.history &&
@@ -350,6 +357,18 @@ private[smworkflow] object RepositorySyncMergeCheckContinuation {
           saved.payload == candidate.payload.copy(stage = "ValidationChecking", validation = Some(state.copy(receipts = target.successfulPrefix.take(index + 1)))))
         Consequence.unit else N.invalid("merge check prefix lacks actual adjacent selected intent/result receipts")
     } yield () }}
+    _ <- if (_retry_suffix(target).isEmpty) Consequence.unit else for {
+      previous <- if (target.checkIndex == seed.size) Consequence.success(candidate)
+        else C.retainedCheckResultC(store.scoped(""), target.sourceNamespace, target.checkIndex - 1)
+          .flatMap(_.map(pair => Consequence.success(pair._2)).getOrElse(N.invalid("retry has no preceding successful prefix")))
+      resolved <- C.returnedErrorRetryC(store.scoped(""), target.sourceNamespace, previous, state,
+        target.check, target.checkIndex, merge = true)
+      _ <- if (C.retrySuffix(resolved._2) == _retry_suffix(target) &&
+          intent.record.revision == resolved._1.record.revision.next &&
+          intent.record.history.dropRight(1) == resolved._1.record.history &&
+          intent.payload == resolved._1.payload.copy(validationExecutionError = None)) Consequence.unit
+        else N.invalid("merge retry frontier crosses its returned-error chain")
+    } yield ()
   } yield (candidate, intent, frontier)
 
   def sourceC(identity: String, d: F.Declaration, definition: DefinitionBinding, core: ActionCall.Core,
@@ -370,7 +389,14 @@ private[smworkflow] object RepositorySyncMergeCheckContinuation {
     index = succeeded.size
     check <- (Vector(C.Check("index-local", 0), C.Check("index-remote", 0)) ++ state.selected).lift(index)
       .map(Consequence.success).getOrElse(N.invalid("merge check frontier has no missing selected check"))
-    intentkey = N.candidateKey(candidate.namespace, "validation-intent-" + index)
+    basekey = N.candidateKey(candidate.namespace, "validation-intent-" + index)
+    physical = current.causation.value.stripPrefix("native-repository:" + identity + ":")
+    basephysical = store.key(basekey)
+    suffix = if (physical.startsWith(basephysical)) physical.stripPrefix(basephysical) else ""
+    _ <- if (suffix.isEmpty || (check.native.nonEmpty && suffix.matches("-retry-[1-9][0-9]*") &&
+        !timedout && frontier.payload.validationPreparation.isEmpty)) Consequence.unit
+      else N.invalid("merge check frontier has an invalid retry ordinal")
+    intentkey = basekey + suffix
     intent <- _load_c(store, intentkey)
     actual <- G.inspectC(core)
     _ <- store.scopeC(actual.observed)

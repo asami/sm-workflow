@@ -17,7 +17,8 @@ import RepositorySyncManagedGitObservation as Git
   * storage; Git effects are not captured in the DB completion transaction.
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 21, 2026
+  *  version Nov. 21, 2026
+  * @version Dec.  4, 2026
   */
 private[smworkflow] object RepositorySyncNativeProgressStore {
   val schema = "sm-workflow.repository-sync-native-progress.v3"
@@ -47,7 +48,27 @@ private[smworkflow] object RepositorySyncNativeProgressStore {
     validationPreparation: Option[RepositorySyncMergeCheckContinuation.PreparationRefusal] = None,
     purposeTestEvidenceRequirement: Option[String] = None,
     reviewSupplemental: Option[RepositorySyncReviewInputContinuation.SupplementalEvidence] = None,
-    purposeAdditionalTestOnly: Option[RepositorySyncPurposeTestOnlyContinuation.Direction] = None)
+    purposeAdditionalTestOnly: Option[RepositorySyncPurposeTestOnlyContinuation.Direction] = None,
+    validationExecutionError: Option[ValidationExecutionError] = None)
+  final case class ValidationExecutionError(check: String, intent: String, kind: String, conclusion: Json,
+    observation: Option[Json] = None)
+  object ValidationExecutionError {
+    given Encoder[ValidationExecutionError] = io.circe.generic.semiauto.deriveEncoder[ValidationExecutionError]
+      .mapJson(_.mapObject(_.filter { case ("observation", value) => !value.isNull; case _ => true }))
+    given Decoder[ValidationExecutionError] = io.circe.generic.semiauto.deriveDecoder
+  }
+  private[admission] def validExecutionError(error: ValidationExecutionError,
+    expected: Option[WorkflowValidation.Request] = None): Boolean = {
+    import WorkflowValidation.given
+    error != null && error.check != null && error.check.nonEmpty && error.intent != null && error.intent.nonEmpty &&
+      error.conclusion != null && error.conclusion.isObject && error.observation != null &&
+      (error.kind match {
+        case "returned-error" | "uncertain" | "admission-rejected" => error.observation.isEmpty
+        case "prerequisite-unavailable" => error.observation.exists(_.as[WorkflowValidation.NativeObservation].toOption.exists(o =>
+          WorkflowValidation.retryablePrerequisite(o) && o.request.check == error.check && expected.forall(_ == o.request)))
+        case _ => false
+      })
+  }
   final case class Stage(record: InstanceRecord, payload: Payload)
   final case class Candidate(namespace: String, pending: Stage)
   def candidateKey(namespace: String, key: String): String =
@@ -96,9 +117,10 @@ private[smworkflow] object RepositorySyncNativeProgressStore {
       "validationPreparation" -> value.validationPreparation.asJson,
       "purposeTestEvidenceRequirement" -> value.purposeTestEvidenceRequirement.asJson,
       "reviewSupplemental" -> value.reviewSupplemental.asJson,
-      "purposeAdditionalTestOnly" -> value.purposeAdditionalTestOnly.asJson
+      "purposeAdditionalTestOnly" -> value.purposeAdditionalTestOnly.asJson,
+      "validationExecutionError" -> value.validationExecutionError.asJson
     )).mapJson(_.mapObject(_.filter {
-      case ("assessment" | "repairContext" | "continuation" | "hygiene" | "records" | "purposes" | "requiredLint" | "reviewInputs" | "publication" | "formalFailure" | "purposeContent" | "purposePreparation" | "purposePreparationIntent" | "purposeMaterialization" | "repairBudget" | "pushContinuation" | "pushObservation" | "mergeCheckContinuation" | "validationPreparation" | "purposeTestEvidenceRequirement" | "reviewSupplemental" | "purposeAdditionalTestOnly", value) => !value.isNull
+      case ("assessment" | "repairContext" | "continuation" | "hygiene" | "records" | "purposes" | "requiredLint" | "reviewInputs" | "publication" | "formalFailure" | "purposeContent" | "purposePreparation" | "purposePreparationIntent" | "purposeMaterialization" | "repairBudget" | "pushContinuation" | "pushObservation" | "mergeCheckContinuation" | "validationPreparation" | "purposeTestEvidenceRequirement" | "reviewSupplemental" | "purposeAdditionalTestOnly" | "validationExecutionError", value) => !value.isNull
       case _ => true
     }))
     given Decoder[Payload] = Decoder.instance(cursor => for {
@@ -135,6 +157,10 @@ private[smworkflow] object RepositorySyncNativeProgressStore {
       reviewsupplemental <- GoalPhaseNativeMetadata.optional[RepositorySyncReviewInputContinuation.SupplementalEvidence](cursor, "reviewSupplemental")
       purposeadditionaltestonly <- GoalPhaseNativeMetadata.optional[RepositorySyncPurposeTestOnlyContinuation.Direction](
         cursor, "purposeAdditionalTestOnly")
+      executionerror <- GoalPhaseNativeMetadata.optional[ValidationExecutionError](cursor, "validationExecutionError")
+      _ <- Either.cond(executionerror.forall(e => validExecutionError(e) &&
+        Set("IntegrationValidationChecking", "ValidationChecking", "PurposeMaterialized")(stage)), (),
+        DecodingFailure("Invalid validation execution error", cursor.history))
       _ <- Either.cond(!cursor.downField("purposeTestEvidenceRequirement").focus.exists(_.isNull) &&
         evidencerequirement.forall(value => value == strictPurposeTestEvidence && stage == "PurposeChecking"), (),
         DecodingFailure("Invalid direct Purpose Test evidence requirement", cursor.history))
@@ -149,7 +175,8 @@ private[smworkflow] object RepositorySyncNativeProgressStore {
       purposeMaterialization = purposematerialization, repairBudget = repairbudget, pushContinuation = pushcontinuation,
       pushObservation = pushobservation, mergeCheckContinuation = mergecheckcontinuation,
       validationPreparation = validationpreparation, purposeTestEvidenceRequirement = evidencerequirement,
-      reviewSupplemental = reviewsupplemental, purposeAdditionalTestOnly = purposeadditionaltestonly))
+      reviewSupplemental = reviewsupplemental, purposeAdditionalTestOnly = purposeadditionaltestonly,
+      validationExecutionError = executionerror))
   }
   val codec: WorkflowResultJsonV1.PayloadCodec[Payload] = new WorkflowResultJsonV1.PayloadCodec[Payload] {
     val typeIdentity = "RepositorySyncNativeProgressReceipt"
