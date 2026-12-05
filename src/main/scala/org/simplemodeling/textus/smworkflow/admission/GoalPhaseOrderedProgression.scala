@@ -819,7 +819,22 @@ private[smworkflow] object GoalPhaseOrderedProgression {
     def adoptValidationRepairRevisionC(proposed: Plan, evidence: String): Consequence[State] =
       _adopt_validation_repair_revision_c(proposed, evidence, true)
 
-    private def _adopt_validation_repair_revision_c(proposed: Plan, evidence: String, historical: Boolean): Consequence[State] = for {
+    private[admission] def adoptEmptySupplementalRepairRevisionC(proposed: Plan, evidence: String,
+      failedReceipt: String): Consequence[State] =
+      _adopt_validation_repair_revision_c(proposed, evidence, false, Some(failedReceipt))
+
+    /** Reconstruct the selection stage for read-only authentication of the failed check chain. */
+    private[admission] def emptySupplementalValidationSourceC(snapshot: Snapshot, failedReceipt: String): Consequence[State] =
+      if (stage == Stage.Decision && decisionSource.contains(Stage.PhaseValidation) &&
+          decision.contains("Selected native checks failed: " + failedReceipt) &&
+          phaseWide && !documentDecision && pendingRepair.isEmpty &&
+          checksReceipt.isEmpty && reviewEvidence.isEmpty && closureIntent.isEmpty &&
+          candidate.contains(snapshot) && validSnapshot(snapshot))
+        success(Stage.PhaseValidation, reason = None)
+      else invalid("Supplemental check proof requires its exact failed Phase qualification Decision")
+
+    private def _adopt_validation_repair_revision_c(proposed: Plan, evidence: String, historical: Boolean,
+      emptySupplementalReceipt: Option[String] = None): Consequence[State] = for {
       _ <- validatePlanC(proposed)
       _ <- GoalPhaseAcceptanceBoundary.savedPlanC(proposed)
       _ <- if (text(evidence) && !evidence.exists(c => Character.isISOControl(c))) Consequence.unit
@@ -829,7 +844,9 @@ private[smworkflow] object GoalPhaseOrderedProgression {
           !documentDecision && pendingRepair.isEmpty && closureIntent.isEmpty &&
           phaseReviewedCandidate.isEmpty && phaseRecordingPaths.isEmpty && reviewEvidence.isEmpty &&
           cursor == plan.steps.size && completed.map(_.step) == plan.steps.map(_.identity) &&
-          plan.steps.size < 64 && plan.phaseChecks.size == 1 && candidate.exists(validSnapshot) &&
+          plan.steps.size < 64 && (plan.phaseChecks.size == 1 || emptySupplementalReceipt.nonEmpty) &&
+          emptySupplementalReceipt.forall(receipt => text(receipt) && !policyRepairPending &&
+            decision.contains("Selected native checks failed: " + receipt)) && candidate.exists(validSnapshot) &&
           generation < Long.MaxValue) Consequence.unit
         else invalid("Failed Phase repair adoption requires the original completed-Plan Phase validation Decision")
       _ <- if (proposed.identity == plan.identity && proposed.revision != plan.revision &&

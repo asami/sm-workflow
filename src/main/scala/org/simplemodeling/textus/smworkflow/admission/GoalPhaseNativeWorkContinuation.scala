@@ -408,6 +408,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     dependencyAdmission: Option[GoalPhaseDependencyValidation.Admission] = None,
     completedDependencies: Vector[GoalPhaseNativeValidation.Payload] = Vector.empty,
     validationRepair: Option[(GoalPhaseValidationRepairAdoption.Source, GoalPhaseValidationRepairAdoption.Direction)] = None,
+    emptySupplementalRepair: Option[GoalPhaseFailedPhaseRepairAdoption.Target] = None,
     initialPhaseRepair: Option[J.Saved] = None,
     stepTestReportRepair: Option[U.Saved] = None,
     dependencyChain: DependencyChain = _empty_dependency_chain,
@@ -3816,6 +3817,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           Some(cursor.dependencyChain)), d, core)
         result <- _next_cursor_c(cursor.copy(from = retained.record, controller = retained.controller,
           candidate = None, validation = None, decisioncontext = None, recordingCandidate = None,
+          emptySupplementalRepair = retained.emptySupplemental,
           inspectionSource = None, sourceHistoryRecovery = None, sourceHistoryContinuation = None,
           sourceHistoryRecoveryConsumed = false, candidateObservation = None, candidateObservationContinuation = None,
           wholePhaseCandidateRecovery = None, lastresult = None))
@@ -5180,7 +5182,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
 
     private def _run_validation_c(source: F.Session, cursor: Cursor, core: ActionCall.Core,
       candidate: GoalPhaseNativeCandidate.Saved): Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] =
-      GoalPhaseNativeValidation.advanceC(source, d, core, candidate, cursor.controller, acknowledgement,
+      _empty_supplemental_correction_c(core, cursor, candidate).flatMap(_ =>
+        GoalPhaseNativeValidation.advanceC(source, d, core, candidate, cursor.controller, acknowledgement,
         Some(cursor.from), cursor.documentpolicy, N.managementPaths(cursor.findings),
         dependencyChain = Some(cursor.dependencyChain),
         prerequisiteRecovery = cursor.prerequisiteRecovery.exists(p => p.complete && p.candidate.contains(candidate)),
@@ -5191,8 +5194,17 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           .map(B.primaryArtifact).orElse(cursor.prerequisiteUnknownDirection.filter(s => s.direction.target.candidate == candidate.payload &&
             s.direction.target.generation == cursor.controller.generation).flatMap(W.existingArtifactAdoption)),
         confirmedFailureSuccessor = cursor.primaryPublicationDirections.lastOption.filter(_.fact.choice == "AuthorizePrimaryPublicationOnce").map(B.primaryPermit),
-        sourceAlignment = _source_alignment_permit(cursor))
+        sourceAlignment = _source_alignment_permit(cursor)))
         .flatMap(raw => _after_validation_c(source, cursor, raw, core).map(_invocation_validation(_, raw)))
+
+    private def _empty_supplemental_correction_c(core: ActionCall.Core, cursor: Cursor,
+      candidate: GoalPhaseNativeCandidate.Saved): Consequence[Unit] =
+      cursor.emptySupplementalRepair.filter(target =>
+        cursor.controller.plan.steps.lift(cursor.controller.cursor).contains(target.captured.plan.steps.last)).fold(Consequence.unit) { target =>
+        val carried = target.recovery.emptySupplemental.get.carriedPaths
+        val test = target.captured.plan.steps.last.ownedPaths.filterNot(carried.contains).head
+        GoalPhaseEmptySupplementalRepair.candidateC(core, target.recovery, test, target.suiteSource, candidate.payload)
+      }
 
     private def _dependency_freshness_c(cursor: Cursor, core: ActionCall.Core): Consequence[Unit] = for {
       _ <- if (cursor.dependencyChain.historicalPhase.forall(p => d.phaseDependencyValidation.contains(p.capture.admission.binding)))

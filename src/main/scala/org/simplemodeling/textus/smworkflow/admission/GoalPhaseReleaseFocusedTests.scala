@@ -115,6 +115,17 @@ private[smworkflow] object GoalPhaseReleaseFocusedTests {
     }
   }
 
+  private[admission] def declaresSuite(text: String, qualified: String): Boolean = {
+    val split = qualified.lastIndexOf('.')
+    split > 0 && WorkflowSourceHistoryRule.scalaTopLevelLines(text).exists { lines =>
+      val packages = lines.filter(_.matches("package\\b.*"))
+      packages == Vector("package " + qualified.take(split)) && lines.exists {
+        case _suite_class(_, name) => name == qualified.drop(split + 1)
+        case _ => false
+      }
+    }
+  }
+
   private[admission] def independentSuiteSource(text: String, qualified: String): Boolean =
     _suite_layout(text, qualified).exists(_.onlyDeclaration)
 

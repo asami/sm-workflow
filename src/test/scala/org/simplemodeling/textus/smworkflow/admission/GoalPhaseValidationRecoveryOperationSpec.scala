@@ -180,13 +180,13 @@ private[admission] trait GoalPhaseValidationRecoveryOperationFixture extends Thr
       V.GoalPhaseValidationRecoveryInput(description.sessionId, description.target, choice, rationale, reference)
     }
     /** Fixture-owned independent review and authority use the normal evidence ports. */
-    def acceptStep(review: V.GoalPhaseAdvanceResult): Unit = {
+    def acceptStep(review: V.GoalPhaseAdvanceResult, reviewIdentity: String = "known-failed-fixture-step-review"): Unit = {
       var assigned = Option.empty[WorkflowInteraction[GoalPhaseNativeWork.Request, Nothing]]
       prepare(call => call.goalWorkC(InstanceIdentity(review.sessionId)).map(value => { assigned = Some(value); () }))
       val work = assigned.get
       val order = work.current.asInstanceOf[WorkflowContinuation.WorkOrder[GoalPhaseNativeWork.Request]].request
       val selected = order.input.get.value
-      val reference = ContextReference("known-failed-fixture-step-review", "1")
+      val reference = ContextReference(reviewIdentity, "1")
       val completion = ContinuationResult(work.handle, order.runId, order.continuationId, order.expectedRevision,
         order.context.snapshot, TypedValue(GoalPhaseNativeWork.resultCodec.typeIdentity,
           GoalPhaseNativeWork.Result("accept", "Independent fixture reviewer accepts the exact Step", Vector.empty)),
@@ -198,9 +198,11 @@ private[admission] trait GoalPhaseValidationRecoveryOperationFixture extends Thr
       invoke[V.GoalPhaseWorkSubmissionResult]("submitGoalPhaseWorkResult",
         take(NativeWorkflowOperationInputFixture.submissionC(completion))).accepted shouldBe true
       val pending = current(review.sessionId)
+      val parent = selected.completed.lastOption.map(step => O.Snapshot(step.commit.identity, step.commit.tree))
+        .getOrElse(selected.originalBase)
       val closure = GoalPhaseNativeClosure.Input(review.sessionId, pending.revision.value.toString,
         selected.selectedPlan.identity, selected.selectedPlan.revision, selected.stepIdentity.get,
-        selected.generation, selected.originalBase, selected.candidate.get, reference.identity)
+        selected.generation, parent, selected.candidate.get, reference.identity)
       prepare(call => call.evidenceC(NativeExternalEvidence.Purpose.StepClosure,
         ThreeWorkflowExternalEvidencePorts.key(closure.instance, closure.sourceRevision), ContextReference("fixture-step-authority", "1"),
         "participant", take(ThreeWorkflowExternalEvidencePorts.stepClosureBindingC(call.core, closure))))

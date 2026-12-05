@@ -128,6 +128,50 @@ private[smworkflow] object WorkflowSourceHistoryRule {
   private[admission] def commentsEquivalent(before: String, after: String): Boolean =
     _without_comment_text(before).exists(value => _without_comment_text(after).contains(value))
 
+  /** Recognize only body-external, unindented declarations in the finite Scala
+    * layout used by the selected-suite reader. Comments and literals retain
+    * line breaks, but cannot supply declarations or affect delimiter depth. */
+  private[admission] def scalaTopLevelLines(text: String): Option[Vector[String]] = for {
+    source <- Option(text).filterNot(value => value.contains("\\u") ||
+      value.exists(c => c.isControl && c != '\t' && c != '\r' && c != '\n'))
+    spans = Vector.newBuilder[(Int, Int)]
+    comments <- _comments(source, includeLine = true, ignoredLiteral = (start, end) => { spans += ((start, end)); () }).toOption
+    lines <- _top_level_lines(_mask_spans(source, spans.result() ++ comments.map(span => span.start -> span.end)))
+  } yield lines
+
+  private def _mask_spans(source: String, spans: Vector[(Int, Int)]): String = {
+    val transitions = new Array[Int](source.length + 1)
+    spans.foreach { (start, end) =>
+      transitions(start) += 1
+      transitions(end) -= 1
+    }
+    val content = source.toCharArray
+    var masked = 0
+    content.indices.foreach { i =>
+      masked += transitions(i)
+      if (masked > 0 && content(i) != '\n' && content(i) != '\r') content(i) = ' '
+    }
+    new String(content)
+  }
+
+  private def _top_level_lines(source: String): Option[Vector[String]] = {
+    val selected = Vector.newBuilder[String]
+    var delimiters = List.empty[Char]
+    var valid = true
+    source.linesIterator.foreach { line =>
+      if (valid && delimiters.isEmpty && line.nonEmpty && !line.head.isWhitespace) selected += line.trim
+      line.foreach {
+        case '{' => delimiters = '}' :: delimiters
+        case '(' => delimiters = ')' :: delimiters
+        case '[' => delimiters = ']' :: delimiters
+        case end @ ('}' | ')' | ']') =>
+          if (delimiters.headOption.contains(end)) delimiters = delimiters.tail else valid = false
+        case _ => ()
+      }
+    }
+    Option.when(valid && delimiters.isEmpty)(selected.result())
+  }
+
   private val _declaration_start = """[ \t]*(?:val|var|def|class|object|trait|enum|type|given|extension|import|export|package)\b""".r
   private val _comment_slot = 0.toChar
 
@@ -269,11 +313,13 @@ private[smworkflow] object WorkflowSourceHistoryRule {
   /** Scan the whole Scala source. A quote starts a character only when its
     * complete character token is present; Scala 3 quote expressions stay code.
     */
-  private def _comments(text: String, includeLine: Boolean = false): Either[String, Vector[Block]] = {
+  private def _comments(text: String, includeLine: Boolean = false,
+    ignoredLiteral: (Int, Int) => Unit = (_, _) => ()): Either[String, Vector[Block]] = {
     val found = Vector.newBuilder[Block]
     var i = 0
     var error: Option[String] = None
     var states: List[ScanState] = List(ScanState.Code(0))
+    var rootLiteral = -1
     def _interpolated_(at: Int): Boolean = {
       val end = at - 1
       if (end < 0) false
@@ -295,6 +341,7 @@ private[smworkflow] object WorkflowSourceHistoryRule {
           i += delimiter.length
           if (triple) while (i < text.length && text(i) == '"') i += 1
           states = states.tail
+          if (states == List(ScanState.Code(0))) ignoredLiteral(rootLiteral, i)
         }
         else if (!triple && (text(i) == '\n' || text(i) == '\r')) error = Some("unterminated literal")
         else if (!triple && text(i) == '\\')
@@ -330,9 +377,11 @@ private[smworkflow] object WorkflowSourceHistoryRule {
           if (openings.nonEmpty) error = Some("unterminated block comment")
         } else if (text(i) == '"') {
           val triple = text.startsWith("\"\"\"", i)
+          if (states == List(ScanState.Code(0))) rootLiteral = i
           states = ScanState.Literal(triple, _interpolated_(i)) :: states
           i += (if (triple) 3 else 1)
         } else if (text(i) == '`') {
+          val start = i
           i += 1
           var closed = false
           while (i < text.length && !closed && error.isEmpty) {
@@ -341,8 +390,10 @@ private[smworkflow] object WorkflowSourceHistoryRule {
             else i += 1
           }
           if (!closed) error = Some("unterminated literal")
+          else ignoredLiteral(start, i)
         } else if (text(i) == '\'') {
           val end = _character_end(text, i)
+          if (end > i) ignoredLiteral(i, end)
           i = if (end > i) end else i + 1
         } else if (depth > 0 && text(i) == '{') {
           states = ScanState.Code(depth + 1) :: states.tail

@@ -59,6 +59,10 @@ private[smworkflow] object GoalPhaseValidationRecovery {
       Vector(value.definitionIdentity, value.definitionRevision, value.participant, value.failedReceiptIdentity).forall(exact) &&
       revision(value.failedReceiptRevision) && value.exitCode != 0
   }
+  final case class EmptySupplemental(participant: String, resultRevision: String, suites: Vector[String],
+    carriedPaths: Vector[String])
+      derives io.circe.Codec.AsObject
+
   def messageFor(target: RecoveryTarget): String = if (target.knownFailedPhase.nonEmpty)
     "The selected whole-Phase check is KNOWN FAILED with a typed terminated nonzero exit. " +
       "AuthorizeNewAttempt admits one fresh validation round for the SAME retained candidate and single check. " +
@@ -86,15 +90,19 @@ private[smworkflow] object GoalPhaseValidationRecovery {
     step: String, checkIdentity: String, checkOrdinal: Int, attempt: Int, intentRevision: String,
     knownFailedPhase: Option[KnownFailedPhase] = None,
     dependency: Option[GoalPhaseDependencyValidation.RecoverySubject] = None,
-    terminatedTimeoutPhase: Option[I.Source] = None)
+    terminatedTimeoutPhase: Option[I.Source] = None,
+    emptySupplemental: Option[EmptySupplemental] = None)
   object RecoveryTarget {
     given Encoder[RecoveryTarget] = deriveEncoder[RecoveryTarget].mapJson(_.mapObject(fields =>
-      fields.filter { case (key, value) => !Set("knownFailedPhase", "dependency", "terminatedTimeoutPhase")(key) || !value.isNull }))
+      fields.filter { case (key, value) => !Set("knownFailedPhase", "dependency", "terminatedTimeoutPhase", "emptySupplemental")(key) || !value.isNull }))
     private val _decoder: Decoder[RecoveryTarget] = deriveDecoder
     given Decoder[RecoveryTarget] = Decoder.instance(cursor => {
       val extension = cursor.downField("knownFailedPhase").focus
       val timeout = cursor.downField("terminatedTimeoutPhase").focus
-      if (timeout.exists(value => value.isNull || !value.isObject))
+      val empty = cursor.downField("emptySupplemental").focus
+      if (empty.exists(value => !value.isObject))
+        Left(io.circe.DecodingFailure("Empty supplemental extension must be absent or a complete object", cursor.history))
+      else if (timeout.exists(value => value.isNull || !value.isObject))
         Left(io.circe.DecodingFailure("Terminated timeout extension must be absent or a complete object", cursor.history))
       else if (cursor.downField("dependency").focus.exists(_.isNull))
         Left(io.circe.DecodingFailure("Dependency recovery subject must be absent or a complete object", cursor.history))
@@ -105,7 +113,7 @@ private[smworkflow] object GoalPhaseValidationRecovery {
         Left(io.circe.DecodingFailure("Known failed Phase extension requires a complete object and integer exit code", cursor.history))
       else _decoder(cursor).flatMap(value => if (value.knownFailedPhase.forall(KnownFailedPhase.valid) &&
           value.dependency.forall(GoalPhaseDependencyValidation.recoveryValid) &&
-          (timeout.isEmpty || (validTarget(value) && value.asJson == cursor.value))) Right(value)
+          ((timeout.isEmpty && empty.isEmpty) || (validTarget(value) && value.asJson == cursor.value))) Right(value)
         else Left(io.circe.DecodingFailure("Invalid known failed Phase extension", cursor.history)))
     })
   }
@@ -149,13 +157,26 @@ private[smworkflow] object GoalPhaseValidationRecovery {
       value.base == source.base && value.candidate == source.candidate && value.sourceRevision == source.sourceRevision &&
       value.frontierRevision == source.decisionRevision && value.step == source.step &&
       value.checkIdentity == source.checkIdentity && value.checkOrdinal == source.checkOrdinal &&
-      value.attempt == source.attempt && value.intentRevision == source.intent.revision)
+      value.attempt == source.attempt && value.intentRevision == source.intent.revision) &&
+    value.emptySupplemental != null && value.emptySupplemental.forall(source =>
+      source != null && exact(source.participant) && revision(source.resultRevision) &&
+      source.suites != null && source.suites.nonEmpty && source.suites.size <= 16 &&
+      source.suites.distinct == source.suites && source.suites.forall(suite => exact(suite) && suite.length <= 256 &&
+        suite.matches("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+")) &&
+      source.carriedPaths != null && source.carriedPaths.size <= 255 &&
+      source.carriedPaths.distinct == source.carriedPaths &&
+      source.carriedPaths.forall(RepositorySyncNativeConflictInput.relative) &&
+      value.step.startsWith("phase:") && value.knownFailedPhase.isEmpty && value.dependency.isEmpty &&
+      value.terminatedTimeoutPhase.isEmpty && value.attempt == 0 &&
+      value.intentRevision.toLong + 1 == source.resultRevision.toLong &&
+      source.resultRevision.toLong + 1 == value.frontierRevision.toLong)
 
   def bindingC(component: String, target: RecoveryTarget, choice: String, rationale: String,
     participant: String, reference: ContextReference): Consequence[Json] =
     if (!exact(component) || !validTarget(target) || !choicesFor(target).contains(choice) || !text(rationale) ||
         !exact(participant) || target.knownFailedPhase.exists(_.participant != participant) ||
         target.terminatedTimeoutPhase.exists(_.participant != participant) ||
+        target.emptySupplemental.nonEmpty ||
         reference == null || !exact(reference.identity) || !exact(reference.revision))
       _invalid("Human binding requires the exact target, declared choice, rationale, participant and actual reference")
     else Consequence.success(Json.obj("componentInstance" -> Json.fromString(component),
@@ -192,7 +213,8 @@ private[smworkflow] object GoalPhaseValidationRecovery {
     _ <- Either.cond(exact(component) && choicesFor(target).contains(choice) && text(rationale) &&
       Vector(participant, identity, revision).forall(exact) &&
       target.knownFailedPhase.forall(_.participant == participant) &&
-      target.terminatedTimeoutPhase.forall(_.participant == participant), (), "Validation recovery Human direction is invalid")
+      target.terminatedTimeoutPhase.forall(_.participant == participant) &&
+      target.emptySupplemental.isEmpty, (), "Validation recovery Human direction is invalid")
     selected = Json.obj("componentInstance" -> Json.fromString(component), "validationRecovery" -> Json.obj(
     "target" -> target.asJson, "answer" -> Json.obj("choice" -> Json.fromString(choice),
       "rationale" -> Json.fromString(rationale), "participant" -> Json.fromString(participant),

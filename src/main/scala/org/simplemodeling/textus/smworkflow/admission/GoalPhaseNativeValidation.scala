@@ -11,6 +11,7 @@ import org.goldenport.cncf.action.ActionCall
 import org.goldenport.cncf.unitofwork.UnitOfWorkOp
 import org.goldenport.cncf.processexecution.{ProcessExecutionTermination, SbtExecutionAttempt,
   SbtOperation, SbtTarget, SbtTestScope,
+  SbtTestReassessment, SbtTestSelectionFailure, SbtTestSelectionResult,
   ValidationCheckExecutionAttempt, ValidationCheckId, ValidationCheckOperation, ValidationCheckPurpose, ValidationCheckTarget}
 import org.goldenport.cncf.workspace.WorkspaceId
 import org.goldenport.cncf.workflow.*
@@ -200,7 +201,8 @@ private[smworkflow] object GoalPhaseNativeValidation {
     cause.startsWith(admissionReassessmentCause) || cause.startsWith(resumeCause)
 
   private[admission] def isCarriedPrefix(cause: String): Boolean =
-    isAdmissionPrefix(cause) || cause.startsWith(fixCheckResumeCause) || cause.startsWith(GoalPhaseReviewFollowup.causePrefix)
+    isAdmissionPrefix(cause) || cause.startsWith(fixCheckResumeCause) ||
+      cause.startsWith(GoalPhaseReviewFollowup.causePrefix)
 
   /** A corrected interpretation carries the same capture and successful prefix. */
   private[admission] def reassessedAdmissionPrefix(payload: Payload, successorSourceRevision: String): Option[Payload] = for {
@@ -582,6 +584,47 @@ private[smworkflow] object GoalPhaseNativeValidation {
     dependencyChain: Option[GoalPhaseNativeWorkContinuation.DependencyChain] = None): Consequence[TerminalFailedAttempt] =
     terminalAttemptC(session, d, core, candidate, controller, failed, TerminalOutcome.Failed, dependencyChain)
       .map(value => TerminalFailedAttempt(value.attempt, value.intent, value.result, value.validation))
+
+  private def _empty_supplemental_source_c(session: F.Session, failed: Saved): Consequence[InstanceRecord] = for {
+    revision <- _positive_revision(failed.payload.sourceRevision).map(Consequence.success)
+      .getOrElse(F.invalid("Supplemental TestOnly source revision is invalid"))
+    source <- GoalPhaseNativeHistory.prefixC(session.current, InstanceRevision(revision))
+    _ <- if (source.causation.value.startsWith("ordered-qualification-selected:"))
+      Consequence.unit else F.invalid("Supplemental TestOnly must originate in an ordinary qualification only once")
+  } yield source
+
+  private[admission] def emptySupplementalAttemptC(session: F.Session, d: F.Declaration, core: ActionCall.Core,
+    candidate: GoalPhaseNativeCandidate.Saved, controller: O.State, failed: Saved,
+    chain: Option[GoalPhaseNativeWorkContinuation.DependencyChain]): Consequence[(Saved, Saved)] = for {
+    source <- _empty_supplemental_source_c(session, failed)
+    selected <- controller.emptySupplementalValidationSourceC(failed.payload.candidate, _reference(source, "validation").identity)
+    store <- _store_c(session, d, core, candidate, selected, _ => Consequence.unit, Some(source), None,
+      Vector.empty, chain, StorePurpose.ReadRetained, historyonly = true)
+    proof <- store.emptySupplementalC(failed)
+  } yield proof
+
+  private[admission] def emptySupplementalSuites(payload: Payload): Option[Vector[String]] = for {
+    selected <- Option(payload).filter(p => p.outcome.contains("failed") && p.receipts.size > 1 &&
+      p.receipts.size == p.selected.size && successful(p.receipts.dropRight(1), p.selected) &&
+      p.metadata.isEmpty && p.lintRepairs.isEmpty)
+    qualification <- selected.qualification.map(_.target).filter(t =>
+      t.scope.startsWith("phase:") && t.priorReleaseFull.isEmpty &&
+        GoalPhaseQualification.orderedChecks(t) == selected.selected)
+    check <- selected.selected.lastOption.filter(c => c.kind == WorkflowSbtValidation.Kind.TestOnly &&
+      c.metadata.isEmpty && c.dependency.isEmpty && c.operation.isEmpty && qualification.supplemental.contains(c))
+    receipt <- selected.receipts.lastOption.filter(r => r.identity == check.identity && V.storedProductOutputValid(r))
+    process <- receipt.processObservation.filter(_.termination == ProcessExecutionTermination.Exited(0))
+    _ <- receipt.sbt.filter(f => f.kind == check.kind && f.outcome == WorkflowSbtValidation.Outcome.Unverified &&
+      f.reason.contains("ZeroTests") && WorkflowSbtCapture.valid(process, f))
+    host <- io.circe.parser.parse(qualification.hostPlan).toOption
+    program <- GoalPhaseEmptySupplementalRepair.program(host, check).filter(_.hcursor.get[String]("identity")
+      .contains(process.safeProgramIdentity))
+    classes <- program.hcursor.get[Vector[String]]("testClasses").toOption.filter(_.nonEmpty)
+    report = SbtTestReassessment.assess(classes, process)
+    if report.selection == SbtTestSelectionResult.Rejected(SbtTestSelectionFailure.ZeroTests) &&
+      report.observation.captureComplete && report.observation.testsRun.contains(0L) &&
+      report.observation.completedSuites.contains(0L) && report.observation.failed.contains(0L)
+  } yield classes
 
   /** Both repair sources use the ordinary retained intent/result reconciliation.
     * The closed outcome is checked before loading and never inferred from exit 143.
@@ -1669,6 +1712,25 @@ private[smworkflow] object GoalPhaseNativeValidation {
     def terminalAttemptC(failed: Saved, expected: TerminalOutcome): Consequence[TerminalAttempt] = for {
       actual <- actualTerminalAttemptC(failed, "failed", terminalOutcome(failed.payload).contains(expected))
     } yield TerminalAttempt(expected, actual._1, actual._2, actual._3, actual._4)
+    def emptySupplementalC(failed: Saved): Consequence[(Saved, Saved)] = for {
+      _ <- if (whole && emptySupplementalSuites(failed.payload).nonEmpty && compatible(failed.payload) &&
+          failed.payload.selected == initial.selected) Consequence.unit
+        else F.invalid("Final Phase recovery requires an actual terminal zero-test supplemental selection")
+      stored <- loadC("validation")
+      chain <- _chain_saved_c(Saved(selectionRecord.getOrElse(frontier), initial))
+      index = initial.selected.size - 1
+      intent <- loadC(_attempt_key("intent", index, 0)).flatMap(
+        _.map(Consequence.success).getOrElse(F.invalid("No actual supplemental TestOnly intent")))
+      result <- loadC(_attempt_key("result", index, 0)).flatMap(
+        _.map(Consequence.success).getOrElse(F.invalid("No actual supplemental TestOnly result")))
+      _ <- if (stored.contains(failed) && chain == result && result.payload.copy(outcome = Some("failed")) == failed.payload &&
+          intent.payload.receipts == result.payload.receipts.dropRight(1)) Consequence.unit
+        else F.invalid("Supplemental TestOnly evidence differs from its actual completed validation chain")
+      _ <- _adjacent_record_c(intent.record, result.record, "ordered-validation:" + _attempt_key("result", index, 0),
+        Some(ProgressionReference("phase.PhaseValidation")))
+      _ <- _adjacent_record_c(result.record, failed.record, "ordered-validation:validation",
+        Some(ProgressionReference("phase.Decision")))
+    } yield intent -> result
     def actualTerminalAttemptC(failed: Saved, expectedOutcome: String, eligible: Boolean):
       Consequence[(Int, Saved, Saved, Saved)] = for {
       _ <- if (whole && initial.selected.size == 1 && failed.payload.outcome.contains(expectedOutcome) &&

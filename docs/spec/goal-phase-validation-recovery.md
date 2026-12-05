@@ -771,3 +771,27 @@ missing. The next ordinary Advance uses the preserved successful prefix and
 the observed failure to enter the normal repair policy without executing the
 test again. A stale target, a changed candidate, conflicting or missing evidence
 or a report with extra suites cannot be collected through this operation.
+
+### Test-source correction after zero-test Phase qualification
+
+A completed Phase qualification with successful preceding checks and a last
+supplemental TestOnly confirmed as ZeroTests can use the existing
+describeGoalPhaseFailedPhaseRepair and adoptGoalPhaseFailedPhaseRepair route.
+The original candidate, finite suite list, terminal process, exact intent and
+result, full earlier check chain and accepted Steps must be attributable.
+
+The proposal appends one corrective Step with one owned Scala test source
+declaring a selected suite in its actual package. Native Git reads the exact
+registered path from the original candidate tree and verifies its bounded
+regular UTF-8 blob. Several top-level suites may share that file. A new
+direction retains the path, blob and matched suites. If the terminal Release already has staged
+paths, the same Step must list those exact paths as an unchanged contribution.
+Adoption checks the original index, branch and worktree. Before validation,
+native Git TreeChanges checks that the new tree differs only in the selected
+regular test source. Native path, check, closure and independent Human evidence
+requirements continue to apply. Adoption runs no SBT checks and
+retains the old unsuccessful result, applied checks and repair counts. A
+separate Advance issues the correction. The new candidate follows ordinary
+Step checks and review, then Phase qualification and independent review. Old
+check success remains historical evidence unless ordinary current-candidate
+validation can reuse it. No test or candidate is deemed passed by adoption.

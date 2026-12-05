@@ -31,7 +31,7 @@ object NativeFailedPhaseRepairPreparation {
     supplied <- A.boundTargetC(input.target)
     proposal <- GoalPhasePlanRevision.fromPublicProposalC(Some(input.proposal))
     matches = target.fold(value => value.recovery.sessionId == description.sessionId &&
-      proposal.contains(value.captured.proposal) && value.recovery.knownFailedPhase.exists(_.participant == participant),
+      proposal.contains(value.captured.proposal) && A.participantMatches(value, participant),
       value => value.source.sessionId == description.sessionId && proposal.contains(value.captured.proposal) &&
         value.source.participant == participant)
     _ <- if (target == supplied && matches)
