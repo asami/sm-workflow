@@ -7,8 +7,8 @@ execution binding owns invocation through its tool-specific CNCF operation. The
 common types describe requests and observations; constructing one does not execute
 anything or authorize a command. They do not replace SBT receipts or change a
 retained Session. Flutter analyze, test and build use the qualified CNCF Phase
-117 producer contract through registered bindings. Real consumer qualification
-and interrupted-resume evidence remain Phase 18 W5 work.
+117 producer contract through registered bindings. Phase 18 W5 has observed a
+managed Flutter fixture; separately installed consumer usage remains unqualified.
 
 ## Request and declaration
 
@@ -110,9 +110,9 @@ interpretation; future stricter coverage policy must not rewrite old outcomes.
 TestOnly verified selection, scenario and provider mode, complete captures and
 FixCheck failure/continuation remain subject to the existing native checks.
 
-This Step introduces vocabulary and a projection only. It does not wire GoalPhase,
-RepositorySync, StandaloneFix, Flutter or Python execution into the new contract;
-those changes and their installed continuation qualifications belong to later Steps.
+The initial vocabulary and projection Step did not wire GoalPhase, RepositorySync,
+StandaloneFix, Flutter or Python execution into the new contract. Later Steps own
+those integrations and their separate continuation qualifications.
 
 ## Candidate workspace binding
 
@@ -131,6 +131,38 @@ checked. An attributable pytest-module prerequisite failure follows that same
 path while retaining the actual process observation as error evidence. Ambiguous
 diagnostics and observed unconfirmed termination do not authorize this retry.
 # Flutter declarations
+
+The opt-in consumer qualification in `WorkflowFlutterValidationSpec` uses
+`SM_WORKFLOW_P18_FLUTTER_SDK` for the absolute Flutter executable and
+`SM_WORKFLOW_P18_FLUTTER_FIXTURE` for the prepared offline application. Both
+must be supplied together. Set `SM_WORKFLOW_P18_CNCF_SHA256` to the lowercase
+SHA-256 of the admitted CNCF runtime JAR as well; before starting the live
+fixture, it verifies the CodeSource of `FlutterExecutionResult` against
+that digest and fails if the JAR is absent or differs. The producer's published
+evidence does not itself establish consumer validation. The fixture uses a private
+managed GoalPhase repository and Session, a fixed v9 Flutter host binding, and the
+selected `test/widget_test.dart` and Web/Release target. In the observed W5 run,
+Flutter 3.47.5 / Dart 3.13.4 used seven pinned offline inputs. A failed analysis
+of invalid Dart was retained, followed by bounded repair, successful analyze,
+two named selected widget tests and a Web/Release build with attributed file
+sizes and hashes. Independent fixture review and the isolated Step commit
+`a7f0af6a854b5f69fd1f7072added2b0298c1bd2` preceded reopening; the earlier
+failure, successful payloads, commit and progression remained identical after
+reopening. The fixture commit changed only `lib/main.dart`.
+
+The tested sm-workflow candidate was commit
+`b8dcb48f33a8201729606a2249cce98e38e3872b`, tree
+`ee5fb671a32441289656a310024e313a610fa28b`; receipt
+`89e4bda039abf49c3e4246388219974a:ordered-validation:2011:validation`
+records Compile success, ADMISSION 103/103 and TestOnly 3/3, including one live
+managed fixture case. The later documentation correction is not part of that
+tested tree. The loaded CNCF artifact from `1ffe5054` had SHA-256
+`8e5ba741420b218620637636775a3464d9e23a324921b298b31009f358aea623`.
+This is managed-fixture qualification, not proof of a separately installed
+consumer CAR or production deployment. Other SDK versions and platforms, and
+old-Session migration beyond the observed reopening, remain unqualified.
+Phase FULL, integrated review and terminal acceptance remain pending. Running
+the ordinary offline suite without the fixture inputs does not qualify the SDK.
 
 Declare each Flutter check in `project.yaml` under `validation.checks`, using
 `purpose: Analyze`, `Test`, or `Build`; `profile` selects a host-admitted
