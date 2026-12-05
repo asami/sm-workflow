@@ -407,20 +407,26 @@ private[smworkflow] object GoalPhaseQualification {
   private[admission] def retainedReleaseProgramsMatch(target: Target, current: Vector[R.Program]): Boolean =
     R.captured(target).exists(_.forall(current.contains))
 
+  private def _automatic_validation_matches(d: F.Declaration, state: O.State,
+    saved: GoalPhaseNativeValidation.Saved, target: Target): Boolean =
+    R.automatic(target) && target.scope == scope(state) && _review_matches(d, state, saved) &&
+      saved.payload.outcome.contains("passed") &&
+      GoalPhaseNativeValidation.successful(saved.payload.receipts, saved.payload.selected)
+
   private def _automatic_release_matches(d: F.Declaration, state: O.State, saved: GoalPhaseNativeValidation.Saved,
     target: Target, release: Option[GoalPhaseNativeReleaseClosure.Saved], core: ActionCall.Core): Boolean =
-    target.generation == state.generation && R.automatic(target) &&
-      saved.payload.outcome.contains("passed") &&
-      GoalPhaseNativeValidation.successful(saved.payload.receipts, saved.payload.selected) &&
-      release.exists(_matches_release(d, state, saved, target, _)) &&
+    (target.generation == state.generation || _retained_matches(d, state, saved)) &&
+      _automatic_validation_matches(d, state, saved, target) &&
+      (if (_after_release_commit(state)) release.exists(_matches_release(d, state, saved, target, _))
+       else state.candidate.contains(target.candidate)) &&
       R.programsC(d, core).toOption.exists(retainedReleaseProgramsMatch(target, _))
 
   def satisfied(d: F.Declaration, state: O.State, validation: Option[GoalPhaseNativeValidation.Saved],
     core: ActionCall.Core, release: Option[GoalPhaseNativeReleaseClosure.Saved] = None): Boolean = configured(d, state) match {
     case None => !Set(O.Stage.PhaseReview, O.Stage.PhaseClosing)(state.stage) || validation.forall(saved =>
-      saved.payload.qualification.forall(q => if (_after_release_commit(state))
-        _automatic_release_matches(d, state, saved, q.target, release, core)
-      else q.target.generation == state.generation))
+      saved.payload.qualification.forall(q =>
+        (q.target.generation == state.generation && !_after_release_commit(state)) ||
+          _automatic_release_matches(d, state, saved, q.target, release, core)))
     case Some(selected) => validation.exists { saved =>
       _matches_current(d, state, selected, saved, release) && saved.payload.qualification.exists { q =>
         val samegeneration = q.target.generation == state.generation
@@ -437,10 +443,15 @@ private[smworkflow] object GoalPhaseQualification {
   def retainPhaseReview(d: F.Declaration, before: O.State, after: O.State,
     saved: GoalPhaseNativeValidation.Saved, next: InstanceRecord, choice: String,
     phaseDeferral: Boolean): GoalPhaseNativeValidation.Saved = {
-    val reviewed = configured(d, before).exists(_matches_current(d, before, _, saved)) &&
-      saved.payload.qualification.exists(q =>
-        (q.target.generation == before.generation && q.target.planRevision == before.plan.revision) ||
-          _retained_matches(d, before, saved))
+    val reviewed = saved.payload.qualification.exists { q =>
+      val selection = configured(d, before) match {
+        case Some(scope) => _matches_current(d, before, scope, saved)
+        case None => phaseDeferral && before.candidate.contains(q.target.candidate) &&
+          _automatic_validation_matches(d, before, saved, q.target)
+      }
+      selection && ((q.target.generation == before.generation && q.target.planRevision == before.plan.revision) ||
+        _retained_matches(d, before, saved))
+    }
     val continuation = if (phaseDeferral && choice == "AdoptPlanRevision")
       O.phaseAcceptanceDeferralConditionsC(before.plan, after.plan).isSuccess
       else choice == "ResumeAssignedWork" && before.plan == after.plan

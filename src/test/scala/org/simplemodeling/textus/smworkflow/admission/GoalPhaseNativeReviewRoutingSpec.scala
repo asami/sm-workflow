@@ -11,7 +11,7 @@ import org.goldenport.cncf.spi.{ResolvedSpiMember, SpiMemberMetadata}
 import org.goldenport.cncf.spi.ai.runner.{AiChatRequest, AiChatResponse, AiGenerateRequest, AiGenerateResponse,
   AiRecordRequest, AiRecordResponse, AiRunner, AiRunnerSocketSet}
 import org.goldenport.cncf.workflow.ContextReference
-import org.goldenport.cncf.workflow.WorkflowInstancePersistence.{HistoryEntry, InstanceIdentity}
+import org.goldenport.cncf.workflow.WorkflowInstancePersistence.{HistoryEntry, InstanceIdentity, InstanceRecord}
 import org.goldenport.cncf.workflow.WorkflowProtocolV1.{ContinuationResult, ExecutionEvidence, ExecutionObservation, TypedValue, WorkflowContinuation, WorkflowInteraction}
 import org.goldenport.convert.ValueReader
 import org.goldenport.protocol.{Property, Request}
@@ -49,8 +49,12 @@ final class GoalPhaseRepairCheckpointSpec extends GoalPhaseNativeReviewRoutingFi
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.PackagedRuntimeTestDeclaration])
 final class GoalPhaseCanonicalReviewFallbackSpec extends GoalPhaseNativeReviewRoutingFixture(true, canonicalFallbackOnly = true)
 
+@org.goldenport.cncf.validation.annotation.ValidationSpecification(
+  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.PackagedRuntimeTestDeclaration])
+final class GoalPhaseRetainedEmptyAcceptanceCliSpec extends GoalPhaseNativeReviewRoutingFixture(false, retainedEmptyAcceptanceOnly = true)
+
 private[admission] abstract class GoalPhaseNativeReviewRoutingFixture(continuationOnly: Boolean, partitionOnly: Boolean = false,
-    checkpointOnly: Boolean = false, canonicalFallbackOnly: Boolean = false)
+    checkpointOnly: Boolean = false, canonicalFallbackOnly: Boolean = false, retainedEmptyAcceptanceOnly: Boolean = false)
     extends AnyWordSpec with Matchers with GivenWhenThen with ThreeWorkflowManagedRepositoryFixture {
   private val _source_path = "src/main/scala/RepairExample.scala"
   private val _support_path = "src/main/scala/RepairSupport.scala"
@@ -210,8 +214,8 @@ private[admission] abstract class GoalPhaseNativeReviewRoutingFixture(continuati
       "legacy-only", "required-generic-only", "local-repair", "daily-repair-successor")
     val partitionModes = Vector("many-independent-findings", "compiler-independent-daily")
     val checkpointmodes = Vector("interrupted-group-repair", "interrupted-daily-repair", "interrupted-first-followup", "generic-repair-uncertain", "generic-repair-timeout", "generic-review-timeout")
-    val canonicalmodes = Vector("canonical-codex-fallback", "canonical-with-unresolved-route")
-    (if (canonicalFallbackOnly) canonicalmodes else if (checkpointOnly) checkpointmodes else if (partitionOnly) partitionModes
+    val canonicalmodes = Vector("canonical-codex-fallback", "canonical-with-unresolved-route", "public-result-to-codex")
+    (if (retainedEmptyAcceptanceOnly) Vector("retained-empty-criteria-review") else if (canonicalFallbackOnly) canonicalmodes else if (checkpointOnly) checkpointmodes else if (partitionOnly) partitionModes
       else if (continuationOnly) continuationModes else originalModes).foreach { mode =>
       s"exercise the $mode route without replay" in {
         Given("an isolated logical-dispatch Phase with a real candidate and a synthetic bounded OpenAI runner")
@@ -220,8 +224,10 @@ private[admission] abstract class GoalPhaseNativeReviewRoutingFixture(continuati
         val input = V.GoalPhaseStartInput("native-review-fixture", "sm-workflow")
         val check = GoalPhaseNativeValidation.Check("compile", 1, WorkflowSbtValidation.Kind.Compile)
         val normal = ThreeWorkflowNormalHostFixture.definition(root)
-        val configuredacceptance = mode == "missing-acceptance"
+        val retainedempty = mode == "retained-empty-criteria-review"
+        val configuredacceptance = mode == "missing-acceptance" || retainedempty
         val repeatcanonical = canonicalmodes.contains(mode)
+        val publicrejection = mode == "public-result-to-codex"
         val canonicalreissue = mode == "reissue-canonical-rejection" || repeatcanonical
         val many = mode == "many-independent-findings" || mode == "interrupted-group-repair"
         val interruptedFirst = mode == "interrupted-first-followup"
@@ -257,7 +263,8 @@ private[admission] abstract class GoalPhaseNativeReviewRoutingFixture(continuati
           input.repositoryIdentity, Vector(GoalPhaseOrderedProgression.Step("step-1", "Compile the isolated sources with value 42",
             paths, Vector.empty, Vector(check.identity))), Vector(check.identity), repairLimit = 4,
           acceptance = Option.when(configuredacceptance)(GoalPhaseAcceptanceBoundary.Adoption("Verify the source change",
-            Vector(GoalPhaseAcceptanceBoundary.Condition("source-ready", "step", true, "Verify the changed source")))))
+            Vector(GoalPhaseAcceptanceBoundary.Condition("source-ready", if (retainedempty) "phase" else "step",
+              true, "Verify the changed source")))))
         val parameters = Map(GoalPhaseDispatchPolicy.declaration.name -> GoalPhaseDispatchPolicy.revision,
           GoalPhaseNativeExecution.logicalOrigin.name -> "fixture-native-review-origin") ++
           (if (mode == "required-generic-only") Map(ThreeWorkflowRuntimeParameters.aiRoutingPolicy.name -> "local-complimentary-priority") else Map.empty[String, String]) ++
@@ -484,6 +491,9 @@ private[admission] abstract class GoalPhaseNativeReviewRoutingFixture(continuati
                 "findings" -> findings)
               else if (mode == "context-incomplete") Record.dataAuto("outcome" -> "insufficient-context",
                 "summary" -> "Fixture needs an external interface", "findings" -> Vector.empty[String])
+              else if (publicrejection && calls.size == 1) GoalPhaseNativeMetadata.record(Json.obj(
+                "outcome" -> Json.fromString("accepted"), "summary" -> Json.fromString("Fixture invalid verdict"),
+                "findings" -> Json.arr(), "newProviderField" -> Json.fromString("future-value"), "omittedNull" -> Json.Null))
               else if (canonicalreissue) Record.dataAuto("outcome" -> "accept",
                 "summary" -> "Fixture report includes an unrelated acceptance criterion", "findings" -> Vector.empty[String],
                 "acceptance" -> Record.dataAuto("conditions" -> Vector(Record.dataAuto("identity" -> "foreign-criterion",
@@ -522,7 +532,7 @@ private[admission] abstract class GoalPhaseNativeReviewRoutingFixture(continuati
                   }
                 return Consequence.success(AiRecordResponse(localresult, Some(model), facts))
               }
-              val facts = if (!Set("completed-http-identity", "generic-repair-timeout", "generic-review-timeout")(mode) && !canonicalreissue) metadata else {
+              val facts = if (!Set("completed-http-identity", "generic-repair-timeout", "generic-review-timeout")(mode) && !canonicalreissue && !retainedempty) metadata else {
                 val key = "ai.provider.http.request-id"
                 val observed = Map("ai.execution.provider" -> "openai", "ai.execution.model" -> "gpt-6-astra",
                   "ai.usage.reservation_basis" -> "verified-daily-reservation", key -> "req_original_review")
@@ -555,7 +565,7 @@ private[admission] abstract class GoalPhaseNativeReviewRoutingFixture(continuati
             SpiMemberMetadata("ai-runner", provider.name, ComponentInstanceId.default(provider),
               capabilities = Set(if (mode == "legacy-only") "textus-ai.bounded-included-task.v1"
                 else "textus-ai.generic-dispatch.v1") ++
-                Option.when(Set("completed-http-identity", "generic-repair-timeout", "generic-review-timeout")(mode) || localrepair || canonicalreissue)("textus-ai.phase-25.4-routing.v1") ++
+                Option.when(Set("completed-http-identity", "generic-repair-timeout", "generic-review-timeout")(mode) || localrepair || canonicalreissue || retainedempty)("textus-ai.phase-25.4-routing.v1") ++
                 Option.when(Set("configuration-no-send", "daily-uncertain")(mode) || localrepair)("textus-ai.bounded-included-task.v1"),
               isDefault = true))))
           prepare(call => for {
@@ -610,6 +620,41 @@ private[admission] abstract class GoalPhaseNativeReviewRoutingFixture(continuati
             take(NativeWorkflowOperationInputFixture.submissionC(implemented))).accepted shouldBe true
 
           When("ordinary Advance validates this Step and is then called again on the same Session")
+          if (retainedempty) {
+            def _sqlite_(sql: String): Unit = {
+              val connection = java.sql.DriverManager.getConnection(s"jdbc:sqlite:${root.resolve("operation.sqlite")}")
+              try {
+                val statement = connection.createStatement()
+                try { val _ = statement.execute(sql) } finally statement.close()
+              } finally connection.close()
+            }
+            Vector("INSERT", "UPDATE").foreach { operation =>
+              _sqlite_(s"""CREATE TRIGGER retain_review_$operation BEFORE $operation ON continuations
+                WHEN NEW.completionPayload IS NOT NULL
+                BEGIN SELECT RAISE(ABORT, 'fixture retained provider review'); END""")
+            }
+            try {
+              val interrupted = owner.executeOperationResponseInContext(Request.of(component = component.name,
+                service = "GoalPhaseService", operation = "advanceGoalPhase",
+                properties = NativeWorkflowOperationInputFixture.advance(session.value)), actor)
+              interrupted.isSuccess shouldBe false
+            } finally Vector("INSERT", "UPDATE").foreach(operation => _sqlite_(s"DROP TRIGGER retain_review_$operation"))
+            calls.size shouldBe 1
+            var current = Option.empty[InstanceRecord]
+            prepare(call => call.goalCurrentC(session).map(value => { current = Some(value); () }))
+            val retained = current.getOrElse(fail("Expected the persisted review frontier"))
+            val causes = retained.history.map(_.causation.value)
+            Then("the provider has completed and the exact review is issued, with only result admission pending")
+            causes.count(_ == GoalPhaseNativeReviewAttempt.resultCause) shouldBe 1
+            causes.count(_ == "ordered-validation:validation") shouldBe 1
+            causes.last should startWith ("ordered-review-issued:")
+            retained.suspension.nonEmpty shouldBe true
+            val proof = Json.obj("sessionId" -> Json.fromString(session.value),
+              "attempt" -> Json.fromString(_id(calls.head)), "revision" -> Json.fromLong(retained.revision.value),
+              "candidate" -> _packet(calls.head).hcursor.downField("candidate").focus.get)
+            Files.writeString(root.resolve("retained-acceptance.json"), proof.noSpaces)
+            scala.util.boundary.break(())
+          }
           if (Set("configuration-preflight", "configuration-no-send")(mode)) {
             def history() = {
               var entries = Vector.empty[HistoryEntry]
@@ -1053,14 +1098,15 @@ private[admission] abstract class GoalPhaseNativeReviewRoutingFixture(continuati
                 properties = NativeWorkflowOperationInputFixture.advance(session.value) :+
                   Property("reissueUnknownReview", _id(calls.head), None)), actor).isSuccess shouldBe false
               calls.size shouldBe 1
-            case "reissue-unknown" | "reissue-canonical-rejection" | "canonical-codex-fallback" | "canonical-with-unresolved-route" =>
+            case "reissue-unknown" | "reissue-canonical-rejection" | "canonical-codex-fallback" |
+                "canonical-with-unresolved-route" | "public-result-to-codex" =>
               first.kind shouldBe "Wait"
-              second.message should include ("UNKNOWN")
+              second.message should include (if (canonicalreissue) "returned an unusable review" else "UNKNOWN")
               calls.size shouldBe 1
               val attempt = _id(calls.head)
               if (canonicalreissue) {
-                second.message should include ("rejection stage=canonical-result")
-                second.message should include ("rejection reason=unexpected-condition-ids")
+                second.message should include (if (publicrejection) "rejection stage=public-result" else "rejection stage=canonical-result")
+                second.message should include (if (publicrejection) "rejection reason=invalid-public-outcome" else "rejection reason=unexpected-condition-ids")
                 second.message should include (attempt)
                 val reference = "evidence:(?:[A-Za-z0-9_-]+)".r.findFirstIn(second.message).getOrElse(
                   fail("Expected managed rejection Evidence reference: " + second.message))
@@ -1072,7 +1118,13 @@ private[admission] abstract class GoalPhaseNativeReviewRoutingFixture(continuati
                 retained.hcursor.get[String]("attempt").toOption shouldBe Some(attempt)
                 retained.hcursor.get[Vector[String]]("expectedCriteria").toOption shouldBe Some(Vector.empty)
                 retained.hcursor.get[String]("candidate").toOption shouldBe _packet(calls.head).hcursor.downField("candidate").get[String]("tree").toOption
-                retained.hcursor.downField("record").downField("acceptance").downField("conditions").downArray
+                val record = retained.hcursor.downField("record")
+                if (publicrejection) {
+                  record.get[String]("outcome").toOption shouldBe Some("accepted")
+                  record.get[String]("newProviderField").toOption shouldBe Some("future-value")
+                  record.downField("omittedNull").focus shouldBe None
+                  second.message should not include ("Fixture invalid verdict")
+                } else record.downField("acceptance").downField("conditions").downArray
                   .get[String]("identity").toOption shouldBe Some("foreign-criterion")
               }
               def reissue(identity: String, caller: ExecutionContext = actor) = owner.executeOperationResponseInContext(Request.of(component = component.name,
@@ -1095,7 +1147,8 @@ private[admission] abstract class GoalPhaseNativeReviewRoutingFixture(continuati
               val fresh = read_value[V.GoalPhaseAdvanceResult](take(reissue(attempt)))
               calls.size shouldBe 2
               if (canonicalreissue)
-                _materialized.get(calls.last) should include ("Use only IDs listed for this issued review")
+                _materialized.get(calls.last) should include (if (publicrejection) "Use exactly one of accept, repair or decision-needed"
+                  else "Use only IDs listed for this issued review")
               _id(calls.last) should not be attempt
               _packet(calls.last).hcursor.downField("candidate").focus shouldBe
                 _packet(calls.head).hcursor.downField("candidate").focus
@@ -1121,7 +1174,7 @@ private[admission] abstract class GoalPhaseNativeReviewRoutingFixture(continuati
               added.count(_ == "ordered-native-review-api:reissue-unknown") shouldBe 1
               added.exists(_.startsWith("ordered-validation")) shouldBe false
               fresh.repairProgress shouldBe first.repairProgress
-              if (mode == "canonical-codex-fallback") {
+              if (mode == "canonical-codex-fallback" || publicrejection) {
                 fresh.message should include ("retained independent Codex assignment")
                 fresh.message should include (attempt)
                 fresh.message should include (_id(calls.last))

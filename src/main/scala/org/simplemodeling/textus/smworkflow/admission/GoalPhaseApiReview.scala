@@ -1068,6 +1068,16 @@ private[smworkflow] object GoalPhaseApiReview {
     _provider_metadata_json(values, Map.empty, selectedModel)
   }
 
+  private[admission] val publicRejectionReason = "review.result.public-rejection"
+  private[admission] enum PublicRejection(val wire: String, val correction: String) {
+    case InvalidRecord extends PublicRejection("invalid-public-record",
+      "Return one JSON object matching the supplied review schema, with the required fields and their declared types.")
+    case InvalidOutcome extends PublicRejection("invalid-public-outcome",
+      "Use exactly one of accept, repair or decision-needed as the outcome.")
+    case MissingAcceptance extends PublicRejection("missing-acceptance-report",
+      "Return the required acceptance report and use exactly the condition IDs listed for this review.")
+  }
+
   private[admission] def providerResult(attempt: String, continuation: String, record: Record,
     model: Option[String], responseMetadata: Map[String, String], taskBinding: Map[String, String] = Map.empty,
     requireAcceptance: Boolean = false, includedOnly: Boolean = false): V.GoalPhaseApiReviewResult = {
@@ -1086,13 +1096,21 @@ private[smworkflow] object GoalPhaseApiReview {
           else Consequence.stateConflict("Invalid typed review follow-up")))
     } yield (value, followup)
     val value = converted.toOption.map(_._1)
-    val valid = value.exists(v => Set("accept", "repair", "decision-needed")(v.outcome) &&
-      (!requireAcceptance || v.acceptance.nonEmpty))
+    val rejection = value match {
+      case None => Some(PublicRejection.InvalidRecord)
+      case Some(result) if !Set("accept", "repair", "decision-needed")(result.outcome) => Some(PublicRejection.InvalidOutcome)
+      case Some(result) if requireAcceptance && result.acceptance.isEmpty => Some(PublicRejection.MissingAcceptance)
+      case _ => None
+    }
+    val valid = rejection.isEmpty
+    val metadata = _provider_metadata_json(responseMetadata, taskBinding, model)
+    val diagnostics = rejection.fold(metadata)(reason => Some(metadata.getOrElse(Json.obj())
+      .mapObject(_.add(publicRejectionReason, Json.fromString(reason.wire)))))
     V.GoalPhaseApiReviewResult(if (valid) "COMPLETED" else "FAILED", attempt, continuation,
       Option.when(valid)(value).flatten, model.filter(_safe_provider_fact), responseMetadata.get("ai.execution.provider").filter(_safe_provider_fact),
-      _provider_metadata(responseMetadata, taskBinding, model),
+      diagnostics.map(GoalPhaseNativeMetadata.record),
       if (valid) "Submit separately for Admission" else "Provider returned an invalid typed review result or outcome",
-      if (valid) converted.toOption.flatMap(_._2.map(GoalPhaseReviewFollowup.record)) else Some(record))
+      if (valid) converted.toOption.flatMap(_._2.map(GoalPhaseReviewFollowup.record)) else Option.unless(includedOnly)(record))
   }
 
   private def _insufficient_context(record: Record): Boolean =

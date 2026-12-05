@@ -96,15 +96,54 @@ final class GoalPhaseAcceptanceBoundarySpec extends AnyWordSpec with Matchers wi
       Given("explicitly configured empty project conditions")
       When("Start captures that configuration without an adoption")
       val empty = take(B.captureC(Some(B.Project(Vector.empty)), _plain))
-      Then("an explicit empty effective boundary is retained and still requires an empty report")
+      Then("an explicit empty boundary admits either no report or an empty report")
       empty.effectiveAcceptance shouldBe Some(B.Effective(None, Vector.empty))
-      B.admitC(empty, "ImplementStep", S.Result("completed", "Done", Vector.empty)).isSuccess shouldBe false
+      B.admitC(empty, "ImplementStep", S.Result("completed", "Done", Vector.empty)).isSuccess shouldBe true
       B.admitC(empty, "ImplementStep", S.Result("completed", "Done", Vector.empty,
         Some(B.Report(Vector.empty, Vector.empty)))).isSuccess shouldBe true
     }
   }
 
   "E2 malformed declarations and scoped reports" should {
+    "admit omitted or empty reports only when the issued kind has no applicable conditions" in {
+      Given("a captured Plan with a Phase-only condition")
+      val plan = take(B.captureC(Some(B.Project(Vector(_phase))), _plain))
+      val accept = S.Result("accept", "Independent review is complete", Vector.empty)
+      val empty = accept.copy(acceptance = Some(B.Report(Vector.empty, Vector.empty)))
+      val phase = accept.copy(acceptance = Some(B.Report(
+        Vector(B.Observation(_phase.identity, "satisfied", "Phase condition observed")), Vector.empty)))
+
+      When("the two report forms are checked against the issued Step and Phase reviews")
+      Then("Step accepts either representation while Phase requires its actual observation")
+      B.admitC(plan, "ReviewStep", accept).isSuccess shouldBe true
+      B.admitC(plan, "ReviewStep", empty).isSuccess shouldBe true
+      B.admitC(plan, "ReviewStep", phase).isSuccess shouldBe false
+      B.admitC(plan, "ReviewPhase", accept).isSuccess shouldBe false
+      B.admitC(plan, "ReviewPhase", empty).isSuccess shouldBe false
+      B.admitC(plan, "ReviewPhase", phase).isSuccess shouldBe true
+      val advisory = take(B.captureC(Some(B.Project(Vector(_behavior.copy(required = false)))), _plain))
+      B.admitC(advisory, "ReviewStep", accept).isSuccess shouldBe false
+      B.admitC(plan, "ReviewStep", accept.copy(findings = Vector("Unresolved"))).isSuccess shouldBe false
+      B.admitC(plan, "ReviewStep", accept.copy(outcome = "repair", findings = Vector("Unproven"))).isSuccess shouldBe false
+    }
+
+    "reconcile only the earlier acceptance instruction in a retained repair summary" in {
+      val plan = take(B.captureC(Some(B.Project(Vector(_phase))), _plain))
+      val prefix = "Repair the selected Step. Candidate and check context stays bound."
+      val suffix = " Use only the selected owned paths."
+      val current = prefix + B.instructions(plan) + suffix
+      val legacy = current.replace(
+        "If no conditions apply, acceptance may be omitted or contain an empty conditions array. Otherwise return acceptance with every applicable required condition observed. Completed/accept requires satisfied conditions, empty findings and no repairFindingSources.",
+        "Return acceptance with every applicable required condition observed; completed/accept requires satisfied, empty findings and no repairFindingSources.")
+      legacy should not be current
+      B.retainedRepairSummary(legacy, current) shouldBe current
+      B.retainedRepairSummary(current, current) shouldBe current
+      val changed = legacy.replace(suffix, " Use additional paths.")
+      B.retainedRepairSummary(changed, current) shouldBe changed
+      val substituted = legacy.replace("every applicable required condition", "only some required conditions")
+      B.retainedRepairSummary(substituted, current) shouldBe substituted
+    }
+
     "retain unmet required observations during inventory without accepting incomplete work" in {
       Given("spec:goal-phase-acceptance-boundary E2 R3; a configured current Step needs concrete additional files")
       val report = _report(status = "unsatisfied")

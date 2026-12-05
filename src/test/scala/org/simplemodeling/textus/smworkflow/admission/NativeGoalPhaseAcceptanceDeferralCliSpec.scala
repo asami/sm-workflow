@@ -146,15 +146,41 @@ abstract class GoalPhaseAcceptanceDeferralCliExamples extends AnyWordSpec with M
   }
   private final case class Pending(episode: Episode, review: V.GoalPhaseAdvanceResult, question: F.Result,
     proposal: R.Proposal, checks: Vector[String], head: String, index: String)
+  private val _focused_suite = "fixture.release.ReleaseFocusedSpec"
+
   private def _pending(name: String, launcherHome: Option[Path] = None, interleaved: Boolean = false,
-    localCompletion: Boolean = false, exhaustRepair: Boolean = false): Pending = {
+    localCompletion: Boolean = false, exhaustRepair: Boolean = false, automatic: Boolean = false): Pending = {
     val executable = TypedSbtHostPlanFixture.normalExecutable
     val scenario = if (interleaved) F.fresh("acceptance-deferral-" + name, sbtRepair = Some(executable),
       repairContinuation = true, acceptance = Some(A.Adoption("Retain the exact accepted input contract", Vector(
         A.Condition("usage-contract", "phase", true, "The usage document describes exactly expected followed by LF")))))
       else F.freshReleaseFix("acceptance-deferral-" + name, executable, requiredCondition = true,
         repairLimit = if (exhaustRepair) 1 else 2, additionalConditions = Option.when(exhaustRepair)(
-          A.Condition(_prior_condition, "phase", true, "The earlier externally verified behavior matches the contract")).toVector)
+          A.Condition(_prior_condition, "phase", true, "The earlier externally verified behavior matches the contract")).toVector,
+        focusedSuite = Option.when(automatic)(_focused_suite))
+    if (automatic && !sys.props.contains("smworkflow.spec.installedCommand")) {
+      val car = Path.of(Files.readString(Path.of("target/sm-workflow/packaged-test-car.txt")).trim)
+      val executable = sys.props.get("smworkflow.spec.cncfCommand").orElse(sys.env.get("SM_WORKFLOW_SPEC_CNCF_COMMAND"))
+        .map(Path.of(_)).getOrElse {
+          sys.env.getOrElse("PATH", "").split(java.io.File.pathSeparator).iterator.filter(_.nonEmpty)
+            .map(value => Path.of(value).toAbsolutePath.normalize.resolve("cncf"))
+            .find(Files.isExecutable(_)).getOrElse(fail("The packaged fixture requires the installed CNCF CLI"))
+        }
+      val archive = new java.util.zip.ZipFile(car.toFile)
+      val runtime = try {
+        val stream = archive.getInputStream(archive.getEntry("car-runtime-manifest.json"))
+        val text = try new String(stream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8) finally stream.close()
+        parse(text).toOption.get.hcursor.downField("runtime").downField("cncf").get[String]("minimum").toOption.get
+      } finally archive.close()
+      scenario.selectPackagedInstalled(F.PackagedInstalled(executable, car, Some(runtime)))
+      scenario.selectOfflineAiRuntime()
+      val config = scenario.root.resolve(".textus/config.json")
+      val offline = parse(Files.readString(config)).toOption.get.mapObject(_
+        .add("textus.ai.profile", io.circe.Json.fromString("codex-cli"))
+        .add("textus.ai.bounded-task.openai", io.circe.Json.False)
+        .add("textus.ai.bounded-task.local-ollama", io.circe.Json.False))
+      Files.writeString(config, offline.noSpaces)
+    }
     if (interleaved) scenario.prepareCandidateBaseline()
     else scenario.enablePreparedImportRetention()
     F.allowAcceptanceDeferralPendingIndex(scenario)
@@ -176,6 +202,8 @@ abstract class GoalPhaseAcceptanceDeferralCliExamples extends AnyWordSpec with M
     val initial = episode.view(episode.advance())
     val repository = Path.of(scenario.host.target.root)
     Files.writeString(repository.resolve("value.txt"), "expected\n")
+    if (automatic) Files.writeString(repository.resolve("build.sbt"),
+      "libraryDependencies += \"org.scalatest\" %% \"scalatest\" % \"3.2.19\" % Test\n", StandardOpenOption.APPEND)
     if (!interleaved)
       Files.writeString(repository.resolve("docs/usage.md"), "SPECIFICATION-OWNED usage awaiting external verification.\n")
     episode.submit(initial, _result(initial, "completed"), "deferral-implementation")
@@ -218,6 +246,21 @@ abstract class GoalPhaseAcceptanceDeferralCliExamples extends AnyWordSpec with M
       repair.work.get.stepIdentity shouldBe None
       repair.repairProgress.get.automaticCount shouldBe 1
       Files.writeString(repository.resolve("docs/usage.md"), "SPECIFICATION-OWNED clarified usage; external verification remains pending.\n")
+      if (automatic) {
+        val path = repository.resolve("src/test/scala/" + _focused_suite.replace('.', '/') + ".scala")
+        Files.createDirectories(path.getParent)
+        Files.writeString(path, """package fixture.release
+          |final class ReleaseFocusedSpec extends org.scalatest.wordspec.AnyWordSpec {
+          |  "The scoped Release TestOnly" should {
+          |    "record the checked candidate" in {
+          |      val marker = java.nio.file.Paths.get("").toAbsolutePath.getParent.resolve("focused-executions.txt")
+          |      java.nio.file.Files.writeString(marker, "checked" + System.lineSeparator(),
+          |        java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND)
+          |    }
+          |  }
+          |}
+          |""".stripMargin)
+      }
       episode.submit(repair, _result(repair, "completed"), "deferral-phase-repair")
       episode.advance()
     }
@@ -458,6 +501,61 @@ abstract class GoalPhaseAcceptanceDeferralCliExamples extends AnyWordSpec with M
     episode.view(episode.advance()).kind shouldBe "Terminal"
   }
 
+  protected final def automaticReleaseDeferralExample(): Unit = {
+    "An adopted Phase deferral after automatic Release TestOnly" should {
+      "retain the selected program and close on the same validated tree" in {
+        val pending = _question(_pending("automatic-release", localCompletion = true, automatic = true))
+        val episode = pending.episode
+        val original = pending.review.work.get
+        original.review.get.checks.map(_.identity) should contain ("release-test-only-2")
+        val marker = episode.scenario.root.resolve("focused-executions.txt")
+        Files.readAllLines(marker).size shouldBe 1
+        episode.answer(pending.question, "AdoptPlanRevision").business[V.GoalPhaseOrderedDecisionSubmissionResult].accepted shouldBe true
+
+        val config = episode.scenario.root.resolve(".textus/config.json")
+        val restored = Files.readString(config)
+        val crossed = restored.replace(_focused_suite, "fixture.release.OtherSpec")
+        crossed should not be restored
+        Files.writeString(config, crossed)
+        try {
+          val wait = episode.view(episode.advance())
+          wait.kind shouldBe "Wait"
+          wait.message should include ("Required qualification is not bound to these checks")
+        } finally Files.writeString(config, restored)
+
+        val issued = episode.advance()
+        val review = episode.view(issued)
+        val work = review.work.get
+        work.kind shouldBe "ReviewPhase"
+        work.selectedPlan.revision shouldBe pending.proposal.plan.revision
+        work.candidate shouldBe original.candidate
+        work.checksReceipt shouldBe original.checksReceipt
+        work.completed shouldBe original.completed
+        review.repairProgress shouldBe pending.review.repairProgress
+        val open = work.issues.get.issues.filter(_.status == "OPEN")
+        open.map(_.evidenceReference) shouldBe Vector("deferral-actual-phase-decision")
+        val report = V.GoalPhaseIssueReport(open.map(issue => V.GoalPhaseIssueDisposition(issue.identity, "NOT_REVIEWED",
+          "The outstanding judgment concerns the adopted optional condition", None)),
+          open.map(issue => V.GoalPhaseIssueDeferral(issue.identity, Vector("usage-contract"))))
+        episode.review(issued, _result(review, "accept", unmet = true).copy(issueReport = Some(report)),
+          "automatic-release-fresh-independent-review")
+        val closure = episode.advance()
+        val closing = episode.view(closure)
+        val terminal = if (closing.authorityContext.nonEmpty) {
+          episode.authority(closure)
+          episode.view(episode.advance())
+        } else closing
+        terminal.kind shouldBe "Terminal"
+        terminal.sessionId shouldBe episode.session
+        episode.scenario.candidateParent shouldBe pending.head
+        episode.scenario.candidateHeadTree shouldBe original.candidate.get.tree
+        episode.scenario.candidateIndex shouldBe ""
+        episode.checks shouldBe pending.checks
+        Files.readAllLines(marker).size shouldBe 1
+      }
+    }
+  }
+
   protected final def acceptanceDeferralExamples(): Unit = {
     "E2 ordinary Phase acceptance deferral" should afterWord(
       "in spec:goal-phase-acceptance-deferral, example:E2, rules:R1,R2,R3,R4,R5, phase:P68-PLAN-DEFERRAL-01") {
@@ -542,4 +640,10 @@ final class NativeGoalPhaseAcceptanceDeferralCliSpec extends GoalPhaseAcceptance
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
 final class NativeGoalPhaseHeldRepairDeferralCliSpec extends GoalPhaseAcceptanceDeferralCliExamples {
   heldRepairExample()
+}
+
+@org.goldenport.cncf.validation.annotation.ValidationSpecification(
+  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.PackagedRuntimeTestDeclaration])
+final class NativeGoalPhaseAutomaticReleaseDeferralCliSpec extends GoalPhaseAcceptanceDeferralCliExamples {
+  automaticReleaseDeferralExample()
 }

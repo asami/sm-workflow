@@ -430,7 +430,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     primaryPublicationDirections: Vector[B.PrimarySaved] = Vector.empty,
     primaryRepair: Option[A.Saved] = None,
     primaryPublicationAuthority: Vector[A.Directed] = Vector.empty,
-    reissuedUnknownReview: Option[NativeReviewAttempt.Attempt] = None,
+    reissuedUnknownReview: Option[NativeReviewAttempt.Retained] = None,
     dailyReviewRetry: Option[NativeReviewAttempt.Retained] = None,
     currentArtifactDirections: Vector[Z.Saved] = Vector.empty,
     hostPublicationDirections: Vector[HostPublication.Saved] = Vector.empty,
@@ -1170,7 +1170,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       plan <- _semantic_draft_c(source, cursor.copy(nativeReview = None), semantic)
       _ <- d.reviewInstallation.map(_.validateC).getOrElse(F.invalid("Independent review installation is unavailable"))
       _ <- _preissue_c(plan, core)
-      _ <- if (NativeReviewAttempt.returnedCanonicalRejection(old.value)) for {
+      _ <- if (NativeReviewAttempt.returnedResultRejection(old)) for {
         captured <- _capture_assigned_c(plan, Vector.empty)
         order <- _work_order_c(captured)
         _ <- if (order.requirement.disposition.exists(value => value.placement == ExecutionPlacement.Delegated &&
@@ -2899,8 +2899,11 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           result <- executionError.fold {
             GoalPhaseNativeReviewAttempt.reconcileGrouped(grouped.value, grouped.value.workResource, criteria) match {
             case Left(reason) if grouped.value.phase == "result" &&
-                grouped.value.firstOutcome.exists(_.status != "uncertain") &&
-                grouped.value.secondOutcome.exists(_.status != "uncertain") &&
+                grouped.value.firstOutcome.exists(outcome => outcome.status != "uncertain" ||
+                  NativeReviewAttempt.returnedResultRejection(NativeReviewAttempt.Attempt(binding, Some(outcome)))) &&
+                grouped.value.secondOutcome.exists(outcome => outcome.status != "uncertain" ||
+                  NativeReviewAttempt.returnedResultRejection(NativeReviewAttempt.Attempt(
+                    binding.copy(attempt = NativeReviewAttempt.followupRequestId(binding)), Some(outcome)))) &&
                 binding.profile.flatMap(_.fallbackDecision).exists(_.transport == "codex") =>
               val attempt = GoalPhaseNativeReviewAttempt.Attempt(binding,
                 Some(GoalPhaseNativeReviewAttempt.skipped("grouped-review-not-reconciled: " +
@@ -2908,7 +2911,12 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                     "provider-timeout" else reason))))
               _next_cursor_c(cursor.copy(from = grouped.record,
                 nativeReview = Some(GoalPhaseNativeReviewAttempt.Retained(grouped.record, attempt, grouped = Some(grouped)))))
-            case Left(reason) => _paused_c(source, cursor, "Grouped review remains retained: " + reason)
+            case Left(reason) =>
+              val results = grouped.value.firstOutcome.map(outcome =>
+                NativeReviewAttempt.summary(NativeReviewAttempt.Attempt(binding, Some(outcome)))).toVector ++
+                grouped.value.secondOutcome.map(outcome => NativeReviewAttempt.summary(NativeReviewAttempt.Attempt(
+                  binding.copy(attempt = NativeReviewAttempt.followupRequestId(binding)), Some(outcome))))
+              _paused_c(source, cursor, ("Grouped review remains retained: " + reason + ". " + results.mkString(" ")).trim)
             case Right(value) =>
               val original = grouped.value.firstOutcome.get
               val attempt = GoalPhaseNativeReviewAttempt.Attempt(binding, Some(original.copy(result = Some(value))))
@@ -2938,16 +2946,22 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             else F.invalid("native review dispatch crosses its candidate, check receipt or semantic frontier")
           binding = retained.value.binding
           reissue <- GoalPhaseNativeReviewAttempt.retainedReissueC(source, core, retained)
-          canonicalFallback = cursor.reissuedUnknownReview.flatMap(prior => NativeReviewAttempt.canonicalReissueFallback(prior, retained))
+          rejectedfallback = cursor.reissuedUnknownReview.flatMap(prior => NativeReviewAttempt.rejectedResultReissueFallback(prior, retained))
           errorBinding = retained.followup.filter(_.value.first.status == "context-request")
             .fold(binding)(round => binding.copy(attempt = round.value.requestId))
           result <- reissue match {
-            case Some(record) if cursor.reissuedUnknownReview.isEmpty =>
-              _next_cursor_c(cursor.copy(from = record, reissuedUnknownReview = Some(retained.value)))
+            case Some(record) if cursor.reissuedUnknownReview.isEmpty => for {
+              next <- GoalPhaseNativeHistory.nextC(source.current, record)
+              continued = cursor.copy(from = record, reissuedUnknownReview = Some(retained))
+              result <- if (NativeReviewAttempt.canResumeRetainedReissue(retained, next.map(_.causation.value)))
+                _next_cursor_c(continued)
+              else _paused_c(source, continued,
+                "The retained review reissue has no recorded successor and a provider route remains unresolved.")
+            } yield result
             case Some(_) => F.invalid("Independent review already consumed its one-time reissue")
-            case None if canonicalFallback.nonEmpty =>
+            case None if rejectedfallback.nonEmpty =>
               _next_cursor_c(cursor.copy(from = retained.record,
-                nativeReview = Some(retained.copy(canonicalFallbackFrom = canonicalFallback)), dailyReviewRetry = None))
+                nativeReview = Some(retained.copy(rejectedResultFallbackFrom = rejectedfallback)), dailyReviewRetry = None))
             case None if GoalPhaseNativeReviewAttempt.dailyRetryable(retained) => for {
               successor <- GoalPhaseNativeHistory.nextC(source.current, retained.record)
               next <- successor match {
@@ -2963,7 +2977,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             } yield next
             case None => NativeReviewAttempt.configurationDiagnostic(errorBinding, retained.value.outcome).fold {
               if (GoalPhaseNativeReviewAttempt.route(retained.value) == GoalPhaseNativeReviewAttempt.Route.Wait) {
-                val summary = GoalPhaseNativeReviewAttempt.summary(retained.value)
+                val summary = GoalPhaseNativeReviewAttempt.retainedSummary(retained)
                 val selection = if (GoalPhaseNativeReviewAttempt.reissuable(retained) && cursor.reissuedUnknownReview.isEmpty)
                   s" The current attempt for an explicit review reissue is ${binding.attempt}." else ""
                 _paused_c(source, cursor.copy(nativeReview = Some(retained)), summary + selection)
@@ -4296,8 +4310,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
               case GoalPhaseNativeReviewAttempt.Route.Native => input.operatingProfile == binding.profile &&
                 order.requirement.disposition.exists(d => d.placement == ExecutionPlacement.Delegated &&
                   d.independence == ExecutionIndependence.Required && binding.origin.contains(d.originContextIdentity))
-              case GoalPhaseNativeReviewAttempt.Route.Codex => retained.canonicalFallbackFrom.isEmpty ||
-                NativeReviewAttempt.canonicalFallbackWorkMatches(retained, input, order)
+              case GoalPhaseNativeReviewAttempt.Route.Codex => retained.rejectedResultFallbackFrom.isEmpty ||
+                NativeReviewAttempt.rejectedResultFallbackWorkMatches(retained, input, order)
               case GoalPhaseNativeReviewAttempt.Route.Wait => false
             })) Consequence.unit else F.invalid("native review continuation crosses its retained provider routing")
       }
@@ -5955,13 +5969,17 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       } yield result
     }
 
+    private def _retained_program_repair_context(saved: ContextBundle, current: ContextBundle): ContextBundle =
+      saved.copy(summary = GoalPhaseAcceptanceBoundary.retainedRepairSummary(saved.summary, current.summary))
+
     private def _program_repair_work_matches_c(plan: Prepared,
       captured: WorkflowInteraction[S.Request, Nothing]): Consequence[Unit] = for {
       input <- NativeWorkflowOperationOutput.workInputC(captured)
       current <- _work_order_c(plan)
       saved <- _work_order_c(plan.copy(work = captured))
+      savedcontext = _retained_program_repair_context(saved.request.context, current.request.context)
       _ <- if (captured.handle == plan.work.handle && input.copy(operatingProfile = None) == plan.input.copy(operatingProfile = None) &&
-          saved.request.copy(input = None) == current.request.copy(input = None) &&
+          saved.request.copy(input = None, context = savedcontext) == current.request.copy(input = None) &&
           saved.presentation == current.presentation) Consequence.unit
         else F.invalid("Retained program repair crosses its WorkOrder intent or generation")
     } yield ()
@@ -5983,6 +6001,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       binding = progress.providerBindings.headOption.getOrElse(progress.attempt.binding)
       actual = progress.attempt.record.revision.value
       providerSlots = ProgramRepair.providerSlots(progress.material.followupSlotsVersion)
+      savedcontext = _retained_program_repair_context(saved.request.context, current.request.context)
       expected = binding.sourceRevision + providerSlots + 2
       _ <- if (progress.attempt.outcome.exists(_.status == "caller-execution") && progress.application.isEmpty &&
           actual == binding.sourceRevision + providerSlots && plan.input.sourceRevision == actual.toString &&
@@ -6000,7 +6019,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           captured.handle == plan.work.handle && saved.presentation == current.presentation &&
           saved.request.copy(continuationId = current.request.continuationId,
             expectedRevision = current.request.expectedRevision, input = None,
-            context = saved.request.context.copy(snapshot = saved.request.context.snapshot.copy(
+            context = savedcontext.copy(snapshot = savedcontext.snapshot.copy(
               evidenceRevision = current.request.context.snapshot.evidenceRevision))) == current.request.copy(input = None) &&
           saved.request.context.snapshot.evidenceRevision.contains(expected.toString) &&
           current.request.context.snapshot.evidenceRevision.contains(actual.toString)) Consequence.unit
@@ -6190,7 +6209,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             firstValue = initial.copy(phase = "first-result", firstOutcome = Some(first))
             firstSaved <- NativeReviewAttempt.saveGroupedC(source, d.configuration, core, intended, firstValue)
             _ <- NativeReviewAttempt.configurationStopC(binding, Some(first))
-            next <- if (first.status == "uncertain")
+            next <- if (first.status == "uncertain" &&
+                !NativeReviewAttempt.returnedResultRejection(NativeReviewAttempt.Attempt(binding, Some(first))))
               F.waitC(firstSaved, "Grouped review retained", first.reason).flatMap(_after_native_c(source, cursor, _, core))
             else {
               val secondIntent = firstValue.copy(phase = "second-intent")
@@ -6255,7 +6275,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       continuationEnabled = selection.toOption.exists { case (runner, phase) => phase &&
         WorkflowAiDispatch.selectedSupportsContinuation(core, runner) }
       packet <- _native_review_input_c(prepared, binding, core, selection)
-      correction = cursor.reissuedUnknownReview.flatMap(NativeReviewAttempt.canonicalRetryCorrection)
+      correction = cursor.reissuedUnknownReview.flatMap(NativeReviewAttempt.rejectedResultRetryCorrection)
       input = packet.flatMap { case (_, text, limit) =>
         GoalPhaseApiReview.includedReviewPrompt(text, limit, correction).left.map(bytes => NativeReviewAttempt.packageOversized(bytes, limit))
           .flatMap { (prompt, acceptance) => GoalPhaseApiReview.coverageCriteria(text)
@@ -7258,7 +7278,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           order <- _work_order_c(captured)
           binding = retained.value.binding
           input = captured.input
-          _ <- if (retained.canonicalFallbackFrom.isEmpty || NativeReviewAttempt.canonicalFallbackWorkMatches(retained, input, order))
+          _ <- if (retained.rejectedResultFallbackFrom.isEmpty || NativeReviewAttempt.rejectedResultFallbackWorkMatches(retained, input, order))
             Consequence.unit else F.invalid("Returned review fallback crosses its retained independent Codex assignment")
           sameScope = input.instanceIdentity == binding.session && input.kind == binding.kind &&
             input.stepIdentity == binding.step && input.generation == binding.generation &&
@@ -7267,8 +7287,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             input.candidate.contains(binding.candidate) && input.checksReceipt.contains(binding.checksReceipt)
           sameOrder = order.request.continuationId.value == binding.continuation &&
             order.request.expectedRevision.value.toLong == binding.revision
-          summary = retained.canonicalFallbackFrom.fold(NativeReviewAttempt.summary(retained.value)) { original =>
-            s"Native provider reviews $original and ${binding.attempt} both returned and were rejected at canonical-result. " +
+          summary = retained.rejectedResultFallbackFrom.fold(NativeReviewAttempt.summary(retained.value)) { original =>
+            s"Native provider reviews $original and ${binding.attempt} returned unusable results. " +
+              NativeReviewAttempt.retainedSummary(retained) + " " +
               "Continuing with the retained independent Codex assignment."
           }
           reason = order.presentation.reason.filter(_.nonEmpty).fold(summary) { existing =>

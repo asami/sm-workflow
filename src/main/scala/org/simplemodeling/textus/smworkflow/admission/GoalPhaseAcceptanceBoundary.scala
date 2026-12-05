@@ -144,32 +144,45 @@ private[smworkflow] object GoalPhaseAcceptanceBoundary {
     _ <- _check(Set("ImplementStep", "RepairStep", "ReviewStep", "ReviewPhase")(kind) &&
       result != null && result.acceptance != null && result.repairFindingSources != null &&
       (typed || result.repairFindingSources.isEmpty), "assigned kind or result report option is invalid")
-    _ <- (plan.effectiveAcceptance, result.acceptance) match {
-      case (None, None) => Consequence.unit
-      case (None, Some(_)) => _invalid("unconfigured Plan cannot claim an acceptance report")
-      case (Some(_), None) => _invalid("configured Plan requires an acceptance report")
-      case (Some(boundary), Some(report)) => for {
-        _ <- validateReportC(report)
-        conditions = applicable(boundary, kind)
-        required = conditions.filter(_.required).map(_.identity)
-        observations = report.conditions.map(o => o.identity -> o).toMap
-        _ <- _check(report.conditions.forall(o => conditions.exists(_.identity == o.identity)) &&
-          required.forall(observations.contains), "report omits required or names unknown/inapplicable conditions")
-        failures = report.conditions.filter(o => required.contains(o.identity) && o.status == "unsatisfied").map(_.detail)
-        _ <- result.outcome match {
-          case "completed" | "accept" => _check(required.forall(id => observations(id).status == "satisfied") &&
-            result.findings != null && result.findings.isEmpty, "required quality conditions prevent acceptance")
-          case "repair" => _check(typed || (failures.nonEmpty && result.findings == failures),
-            "repair findings must be exactly the ordered unsatisfied required observation details")
-          case "decision-needed" => Consequence.unit
-          case _ => _invalid("quality report has no assigned semantic disposition")
-        }
-      } yield ()
+    _ <- plan.effectiveAcceptance match {
+      case None => _check(result.acceptance.isEmpty, "unconfigured Plan cannot claim an acceptance report")
+      case Some(boundary) =>
+        val conditions = applicable(boundary, kind)
+        val supplied = result.acceptance.orElse(Option.when(conditions.isEmpty)(Report(Vector.empty, Vector.empty)))
+        for {
+          report <- supplied.map(Consequence.success).getOrElse(_invalid("configured Plan requires an acceptance report"))
+          _ <- validateReportC(report)
+          required = conditions.filter(_.required).map(_.identity)
+          observations = report.conditions.map(o => o.identity -> o).toMap
+          _ <- _check(report.conditions.forall(o => conditions.exists(_.identity == o.identity)) &&
+            required.forall(observations.contains), "report omits required or names unknown/inapplicable conditions")
+          failures = report.conditions.filter(o => required.contains(o.identity) && o.status == "unsatisfied").map(_.detail)
+          _ <- result.outcome match {
+            case "completed" | "accept" => _check(required.forall(id => observations(id).status == "satisfied") &&
+              result.findings != null && result.findings.isEmpty, "required quality conditions prevent acceptance")
+            case "repair" => _check(typed || (failures.nonEmpty && result.findings == failures),
+              "repair findings must be exactly the ordered unsatisfied required observation details")
+            case "decision-needed" => Consequence.unit
+            case _ => _invalid("quality report has no assigned semantic disposition")
+          }
+        } yield ()
     }
   } yield ()
 
+  private val _report_instruction =
+    "If no conditions apply, acceptance may be omitted or contain an empty conditions array. Otherwise return acceptance with every applicable required condition observed. Completed/accept requires satisfied conditions, empty findings and no repairFindingSources."
+  private val _legacy_report_instruction =
+    "Return acceptance with every applicable required condition observed; completed/accept requires satisfied, empty findings and no repairFindingSources."
+
+  /** Reconcile the wording emitted before zero-condition omission was made explicit.
+    * The caller still compares the full WorkOrder context and its typed bindings.
+    */
+  private[admission] def retainedRepairSummary(saved: String, current: String): String =
+    if (saved != null && current != null && current.contains(_report_instruction) &&
+        saved.replace(_legacy_report_instruction, _report_instruction) == current) current else saved
+
   def instructions(plan: GoalPhaseOrderedProgression.Plan): String = if (plan.effectiveAcceptance.isEmpty) "" else
-    ". Consume the saved effectiveAcceptance and Usage Contract for this assigned kind: all applies to every kind, step to ImplementStep/RepairStep/ReviewStep, phase only to ReviewPhase. Return acceptance with every applicable required condition observed; completed/accept requires satisfied, empty findings and no repairFindingSources. The legacy required-only repair form omits sources and exactly matches ordered unsatisfied required details. Only an actual issued ReviewStep purposeRepair contract permits additional independently judged original-purpose defects inside its owned scope: provide one explicit ordinal source per finding and cover every required failure exactly, with every required condition evaluated. This ordinary repair needs no per-finding Human approval. Excluded ideas and advisories never create repair scope. Quality conditions grant no execution or review authority."
+    ". Consume the saved effectiveAcceptance and Usage Contract for this assigned kind: all applies to every kind, step to ImplementStep/RepairStep/ReviewStep, phase only to ReviewPhase. " + _report_instruction + " The legacy required-only repair form omits sources and exactly matches ordered unsatisfied required details. Only an actual issued ReviewStep purposeRepair contract permits additional independently judged original-purpose defects inside its owned scope: provide one explicit ordinal source per finding and cover every required failure exactly, with every required condition evaluated. This ordinary repair needs no per-finding Human approval. Excluded ideas and advisories never create repair scope. Quality conditions grant no execution or review authority."
 
   // Pure projections retain invalid nested nulls for the typed admission owner.
   private def _map[A, B](values: Vector[A])(f: A => B): Vector[B] =

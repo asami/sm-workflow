@@ -125,7 +125,10 @@ UTF-8 text bounded to 8192 bytes. There are at most 128 advisories, each under
 the same text rule. Every applicable required condition needs one observation;
 excluded observations are optional.
 
-A configured Effective requires a report, including an empty applicable subset.
+A configured Effective requires a report when any condition applies to the
+issued kind. For an empty applicable subset, the result may omit the report
+or supply a report with no condition observations. Both use the same outcome
+checks, and omission remains intact in the stored result.
 An unconfigured Plan forbids a report. Existing outcome/summary/findings validity
 and independent evidence checks continue to apply. For ImplementStep or Step
 acceptance under the example boundary, an accepted report can retain exclusions:

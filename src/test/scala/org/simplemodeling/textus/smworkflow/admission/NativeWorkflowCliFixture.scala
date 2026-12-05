@@ -579,6 +579,7 @@ private[admission] object NativeWorkflowCliFixture {
     def candidateHead: String = _candidate_git(Vector("rev-parse", "--verify", "HEAD"))
     def candidateParent: String = _candidate_git(Vector("rev-parse", "--verify", "HEAD^"))
     def candidateIndex: String = _candidate_git(Vector("diff", "--cached", "--name-only", "--"))
+    def candidateHeadTree: String = _candidate_git(Vector("rev-parse", "HEAD^{tree}"))
     def candidateIndexDiff: String = _candidate_git(Vector("diff", "--cached", "--binary", "--"), retainWhitespace = true)
     def candidateWorktreeDiff: String = _candidate_git(Vector("diff", "--binary", "--"), retainWhitespace = true)
     def candidateStatus: String = _candidate_git(Vector("status", "--porcelain=v1", "--untracked-files=all"))
@@ -1415,9 +1416,14 @@ private[admission] object NativeWorkflowCliFixture {
   /** Release FIX keeps the accepted Step and uses a distinct fixed Final program. */
   def freshReleaseFix(name: String, executable: Path, recording: Boolean = false,
     requiredCondition: Boolean = false, repairLimit: Int = 1,
-    additionalConditions: Vector[A.Condition] = Vector.empty): Scenario = {
+    additionalConditions: Vector[A.Condition] = Vector.empty,
+    focusedSuite: Option[String] = None): Scenario = {
     val original = fresh(name, sbtRepair = Some(executable))
-    val paths = if (recording) findingRecordingPaths else Vector("value.txt", "docs/usage.md")
+    require(!recording || focusedSuite.isEmpty)
+    val suitePaths = focusedSuite.toVector.map(suite => "src/test/scala/" + suite.replace('.', '/') + ".scala")
+    val buildPaths = if (focusedSuite.nonEmpty) Vector("build.sbt") else Vector.empty
+    val stepPaths = (if (recording) findingRecordingPaths else Vector("value.txt", "docs/usage.md")) ++ buildPaths
+    val paths = stepPaths ++ suitePaths
     val host = original.host.copy(goal = original.host.goal.copy(candidatePaths = paths,
       closure = original.host.goal.closure.copy(programs = Vector(
         GoalPhaseNativeClosure.StepProgram("step-1", 1),
@@ -1431,10 +1437,22 @@ private[admission] object NativeWorkflowCliFixture {
     val target = Programs.Target(Path.of(host.target.root), host.target.localBranch, host.target.remote,
       host.target.remoteBranch, host.target.endpoint)
     val git = TypedGitHostPlanFixture.plan(target, kinds = TypedGitHostPlanFixture.observations ++ Vector(
-      GitOperationKind.IndexTree, GitOperationKind.PendingPaths, GitOperationKind.PendingDiff, GitOperationKind.CommitMetadata),
+      GitOperationKind.IndexTree, GitOperationKind.PendingPaths, GitOperationKind.PendingDiff, GitOperationKind.CommitMetadata) ++
+      (if (focusedSuite.nonEmpty) Vector(GitOperationKind.TreeChanges, GitOperationKind.BlobContent) else Vector.empty),
       goalPaths = paths, goalMessages = Vector("Complete selected Step", "Complete accepted Release FIX"),
-      goalSelections = Vector(paths, paths.filterNot(_ == "value.txt")))
-    val process = TypedSbtHostPlanFixture.plan(scenario.root, executable, Vector(1), Some(git))
+      goalSelections = Vector(stepPaths, paths.filterNot(Set("value.txt", "build.sbt"))))
+    val baseProcess = TypedSbtHostPlanFixture.plan(scenario.root, executable, Vector(1), Some(git))
+    val process = focusedSuite.fold(baseProcess) { suite =>
+      val focused = TypedSbtHostPlanFixture.plan(scenario.root, executable, Vector(2),
+        operation = SbtOperation.TestOnly, testClasses = Vector(suite))
+      def rows(value: Json, name: String): Vector[Json] =
+        value.hcursor.get[Vector[Json]](name).toOption.get
+      Vector("sbtPrograms", "workspaces", "workspaceGrants").foldLeft(baseProcess) { (current, name) =>
+        current.mapObject(_.add(name, Json.fromValues(rows(baseProcess, name) ++ rows(focused, name))))
+      }.mapObject(_.add("grants", Json.arr(rows(baseProcess, "grants").head.mapObject(_.add("capabilities",
+        Json.fromValues(rows(rows(baseProcess, "grants").head, "capabilities") ++
+          rows(rows(focused, "grants").head, "capabilities")))))))
+    }
     val configfile = scenario.root.resolve(".textus/config.json")
     val config = parse(Files.readString(configfile)).toOption.get
     Files.writeString(configfile, config.mapObject { fields =>

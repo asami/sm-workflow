@@ -14,14 +14,14 @@ import GoalPhaseNativeReviewAttempt as A
 /**
   * @since   Nov. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec.  3, 2026
+  * @version Dec.  5, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
 final class GoalPhaseNativeReviewAttemptSpec extends AnyWordSpec with Matchers with GivenWhenThen {
   "A retained native review attempt" should {
-    "recognize only a returned canonical rejection with the exact completed provider receipt" in {
-      Given("a canonical rejection with a retained provider route and no admitted result")
+    "recognize each returned rejection only with the exact complete provider receipt" in {
+      Given("a historic rejection with a retained provider route and no admitted result or original Record")
       val model = "gpt-6-astra"
       val execution = Json.obj("ai.execution.provider" -> "openai".asJson,
         "ai.execution.model" -> model.asJson, "ai.usage.reservation_basis" -> "verified-daily-reservation".asJson)
@@ -42,23 +42,51 @@ final class GoalPhaseNativeReviewAttemptSpec extends AnyWordSpec with Matchers w
       }
 
       When("the public reissue boundary checks the retained provider facts")
-      Then("an absent, crossed or unfinished response cannot prove a canonical rejection")
-      A.returnedCanonicalRejection(attempt) shouldBe true
-      A.returnedCanonicalRejection(attempt.copy(outcome = None)) shouldBe false
-      A.returnedCanonicalRejection(attempt.copy(binding = _binding.copy(continuation = "other-review"))) shouldBe false
-      A.returnedCanonicalRejection(attempt.copy(binding = _binding.copy(origin = None))) shouldBe false
-      A.returnedCanonicalRejection(_with_fact_("review.result.rejection-stage", "public-result")) shouldBe false
-      A.returnedCanonicalRejection(_with_fact_("ai.task.disposition", "api-uncertain")) shouldBe false
+      Then("the retained stage is actionable only for a concluded matching response")
+      A.returnedResultRejection(attempt) shouldBe true
+      A.returnedResultRejection(attempt.copy(outcome = None)) shouldBe false
+      A.returnedResultRejection(attempt.copy(binding = _binding.copy(continuation = "other-review"))) shouldBe false
+      A.returnedResultRejection(attempt.copy(binding = _binding.copy(origin = None))) shouldBe false
+      Vector("public-result", "typed-conversion", "canonical-result").foreach { stage =>
+        val historical = _with_fact_("review.result.rejection-stage", stage)
+        val decoded = A.codec.decode(A.codec.encode(historical)).toOption.get
+        A.returnedResultRejection(decoded) shouldBe true
+        A.summary(decoded) should include ("returned an unusable review")
+      }
+      A.returnedResultRejection(_with_fact_("review.result.rejection-stage", "unknown-stage")) shouldBe false
+      A.returnedResultRejection(_with_fact_("ai.task.disposition", "api-uncertain")) shouldBe false
       val unfinished = entry.mapObject(_.add("disposition", "uncertain".asJson))
       val unresolved = routes.mapObject(_.add("attempts", Vector(unfinished).asJson))
-      A.returnedCanonicalRejection(_with_fact_("ai.task.route_attempts", unresolved.noSpaces)) shouldBe false
+      A.returnedResultRejection(_with_fact_("ai.task.route_attempts", unresolved.noSpaces)) shouldBe false
 
+      val receiptHistory = A.Retained(null, attempt)
       val successor = _binding.copy(sourceRevision = 20, attempt = "session:native-review-api:20",
         continuation = "session:ordered-review:22", revision = 23)
-      A.reissueSuccessorMatches(attempt, successor) shouldBe true
-      A.reissueSuccessorMatches(attempt, successor.copy(origin = Some("foreign-origin"))) shouldBe false
-      A.reissueSuccessorMatches(attempt, successor.copy(checksReceipt = "other-checks")) shouldBe false
-      A.reissueSuccessorMatches(attempt, successor.copy(candidate = _binding.candidate.copy(tree = "other-tree"))) shouldBe false
+      A.reissueSuccessorMatches(receiptHistory, successor) shouldBe true
+      A.reissueSuccessorMatches(receiptHistory, successor.copy(origin = Some("foreign-origin"))) shouldBe false
+      A.reissueSuccessorMatches(receiptHistory, successor.copy(checksReceipt = "other-checks")) shouldBe false
+      A.reissueSuccessorMatches(receiptHistory, successor.copy(candidate = _binding.candidate.copy(tree = "other-tree"))) shouldBe false
+
+      When("the prior runtime saved a reissue after an active completion and a separate unresolved route")
+      val earlier = Json.obj("route" -> "local-ollama".asJson, "attempt_id" -> "local-uncertain".asJson,
+        "disposition" -> "uncertain".asJson)
+      val priorRoutes = routes.mapObject(_.add("attempts", Vector(earlier, entry).asJson))
+      val historical = _with_fact_("ai.task.route_attempts", priorRoutes.noSpaces)
+      val oldBinding = historical.binding.copy(followupSlotsVersion = Some(2))
+      val oldOutcome = historical.outcome.get
+      val followup = A.FollowupCheckpoint(oldBinding, oldOutcome, A.followupRequestId(oldBinding),
+        "result", Some(A.skippedFollowup(oldOutcome)))
+      val saved = A.Retained(null, historical.copy(binding = oldBinding), Some(A.RetainedFollowup(null, followup)))
+      Then("only an already recorded successor proceeds from the historical reissue")
+      A.reissuable(saved) shouldBe false
+      A.retainedReissuable(saved) shouldBe true
+      A.canResumeRetainedReissue(saved, None) shouldBe false
+      A.canResumeRetainedReissue(saved, Some(A.intentCause)) shouldBe true
+      A.canResumeRetainedReissue(saved, Some(A.resultCause)) shouldBe false
+      A.retainedReissuable(saved.copy(followup = None)) shouldBe false
+      A.retainedReissuable(saved.copy(value = saved.value.copy(binding = oldBinding.copy(origin = None)))) shouldBe false
+      A.reissueSuccessorMatches(saved, successor) shouldBe true
+      A.reissueSuccessorMatches(saved, successor.copy(checksReceipt = "foreign-checks")) shouldBe false
     }
 
     "admit the OpenAI HTTP identity only from the exact active included route receipt" in {
@@ -273,7 +301,10 @@ final class GoalPhaseNativeReviewAttemptSpec extends AnyWordSpec with Matchers w
         None, record, None, facts)
 
       When("the runtime rejects the result once and rereads its saved observation")
-      val outcome = A.genericObservation(_binding, response, requireAcceptance = false)
+      var observed = Option.empty[(String, Json)]
+      val outcome = A.genericObservation(_binding, response, requireAcceptance = false,
+        retainRejected = (reason, raw) => { observed = Some(reason -> raw); None })
+      observed shouldBe Some("invalid-public-outcome" -> WorkflowRejectedProviderRecord.snapshot(record).get)
       val saved = A.codec.encode(A.Attempt(_binding, Some(outcome)))
       val retained = A.codec.decode(saved).toOption.getOrElse(fail("Expected retained rejection"))
 
@@ -372,6 +403,27 @@ final class GoalPhaseNativeReviewAttemptSpec extends AnyWordSpec with Matchers w
       A.genericObservation(_binding, incoming.copy(record = GoalPhaseNativeMetadata.record(replay)),
         requireAcceptance = true, expectedCriteria = Some(Vector.empty)).status shouldBe "uncertain"
       store.writes shouldBe 1
+    }
+
+    "retain the original Record when typed conversion refuses the public result" in {
+      Given("a bound public result whose internal review follow-up cannot be decoded")
+      val reply = _completed(_resource, "verified-daily-reservation").copy(
+        providerRecord = Some(Record.dataAuto("reviewFollowup" -> "malformed")))
+      val raw = Json.obj("unrecognized" -> Json.Null, "summary" -> "Original provider text".asJson)
+      var observed = Option.empty[(String, Json)]
+
+      When("native review attempts to convert the returned Record")
+      val outcome = A.observation(_binding, _resource, Consequence.success(reply), rawRecord = Some(raw),
+        retainRejected = (reason, value) => { observed = Some(reason -> value); None })
+      val result = A.Attempt(_binding, Some(outcome))
+
+      Then("the typed conversion reason and exact Record are kept and no verdict is admitted")
+      A.rejectionStage(result) shouldBe Some("typed-conversion")
+      observed shouldBe Some("typed-conversion" -> raw)
+      A.returnedResultRejection(result) shouldBe true
+      result.outcome.flatMap(_.result) shouldBe None
+      A.rejectedResultRetryCorrection(A.Retained(null, result)).get should include ("typed fields")
+      A.codec.encode(result).noSpaces should not include ("Original provider text")
     }
 
     "distinguish a verified allowance refusal from an unspecified decline" in {
