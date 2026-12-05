@@ -32,7 +32,7 @@ import SplitPhaseExplicitPartitionFixture.take
   * compilation. Fixture setup creates inputs; SBT effects use CNCF's native UoW.
   * @since   Nov. 12, 2026
   *  version Nov. 30, 2026
-  * @version Dec.  4, 2026
+  * @version Dec.  5, 2026
   * @author ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -2797,9 +2797,12 @@ allowedKinds = ["text"]
       else Map.empty[String, String]
       var reconnect = Option.empty[(V.DelegateTaskInput, String)]
       var unavailable = Option.empty[(String, V.GoalPhaseHumanQuestion, GoalPhaseDependencyScope.Proposal)]
+      val resourceparameters = Map("textus.resource.url.file.roots" ->
+        (Vector(root.toRealPath().resolve("repository"), root.resolve("b/repository").toRealPath()) ++
+          Option.when(mode == "CanonicalAliases")(root.resolve("canonical/repository").toRealPath())).map(_.toString).mkString(","))
       val hostparameters = BoundedWorkExecutionAdmissionFixture.parameters ++ Map(
         "sm-workflow.managed-development" -> selectedPolicy.asJson.noSpaces, "textus.subsystem.storage.plan" -> storage.noSpaces) ++
-        completionParameters ++ publicationparameters
+        resourceparameters ++ completionParameters ++ publicationparameters
       _with_runtime_(root, mode, Some(settings), hostparameters,
         componentInstance = if (machine || managedInventory.nonEmpty || consumerRecovery.nonEmpty || localReceiptRecovery ||
           managedApprovalSuccessor.nonEmpty || managedIncludedAi.nonEmpty) "default" else "repository-spec") { (owner, component, actor, prepare) =>
@@ -3797,7 +3800,7 @@ allowedKinds = ["text"]
         val registered = connectedPolicy.copy(delivery = Some(Vector(DependencyDevelopmentDelivery.Binding(
           connectedEdge.identity, DependencyDevelopmentDelivery.assignedChat,
           Some(DelegateTaskRequesterRoutingFixture.input("owner").delegation.destinationIdentity)))))
-        _with_runtime_(root, mode, Some(settings), BoundedWorkExecutionAdmissionFixture.parameters ++ Map(
+        _with_runtime_(root, mode, Some(settings), BoundedWorkExecutionAdmissionFixture.parameters ++ resourceparameters ++ Map(
           "sm-workflow.managed-development" -> registered.asJson.noSpaces, "textus.subsystem.storage.plan" -> storage.noSpaces)) {
           (owner, component, actor, prepare) =>
             def _goal_(operation: String, properties: List[Property]) = take(owner.executeOperationResponseInContext(
@@ -3849,7 +3852,7 @@ allowedKinds = ["text"]
         Vector(DependencyDevelopmentDelivery.Binding(connectedEdge.identity, DependencyDevelopmentDelivery.fixed),
           DependencyDevelopmentDelivery.Binding(connectedEdge.identity, DependencyDevelopmentDelivery.assignedChat, Some("new-development-chat"))).foreach { binding =>
           val changedPolicy = connectedPolicy.copy(delivery = Some(Vector(binding)))
-          _with_runtime_(root, mode, Some(settings), BoundedWorkExecutionAdmissionFixture.parameters ++ Map(
+          _with_runtime_(root, mode, Some(settings), BoundedWorkExecutionAdmissionFixture.parameters ++ resourceparameters ++ Map(
             "sm-workflow.managed-development" -> changedPolicy.asJson.noSpaces, "textus.subsystem.storage.plan" -> storage.noSpaces)) { (owner, component, actor, prepare) =>
             def invoke(operation: String, properties: List[Property]) = owner.executeOperationResponseInContext(
               Request.of(component = component.name, service = "DelegateTaskService", operation = operation, properties = properties), actor)

@@ -417,6 +417,8 @@ private[admission] trait ThreeWorkflowManagedRepositoryFixture extends Matchers 
         "continuation-collection" -> _collection_("continuations").print)
         .map((key, value) => ("sm-workflow.goal-phase.persistence." + key) -> value) ++
       fixture_global_fix_check.map(value => WorkflowFixCheckPolicy.global.name -> value.toString).toMap ++
+      (if (standard_runtime) Map("textus.resource.url.file.roots" -> root.resolve("repository").toRealPath().toString)
+       else Map.empty[String, String]) ++
       hostParameters // Explicit specification-owned configuration selected before this episode boots.
     val raw = if (standard_runtime) configured - ThreeWorkflowRuntimeParameters.definition.name else configured
     val directory = Files.createDirectories(root.resolve(".textus"))
@@ -1043,6 +1045,7 @@ final class ThreeWorkflowRepositoryOperationSpec extends AnyWordSpec with GivenW
           var pending = Option.empty[RepositorySyncNativeProgressStore.Stage]
           var intent = Option.empty[RepositorySyncNativeProgressStore.Stage]
           var checkintent = Option.empty[RepositorySyncNativeProgressStore.Stage]
+          var checkrefusal = Option.empty[RepositorySyncNativeProgressStore.Stage]
           var current = Option.empty[InstanceRecord]
           var observed = Option.empty[RepositorySyncManagedGitObservation.Observed]
           var proposal = Option.empty[InstanceRecord]
@@ -1100,15 +1103,21 @@ final class ThreeWorkflowRepositoryOperationSpec extends AnyWordSpec with GivenW
             })
 
             When("separate Advance applies and stages actual typed File text then reaches the missing required SBT target")
-            val denied = invoke("advanceRepositorySync", NativeWorkflowOperationInputFixture.advance(start.sessionId))
+            val denied = read_value[V.RepositorySyncAdvanceResult](take(invoke("advanceRepositorySync",
+              NativeWorkflowOperationInputFixture.advance(start.sessionId))))
             Then("the required check is denied without an SBT launch while the pending merge and real File/index results remain saved")
-            denied.isSuccess shouldBe false
+            denied.kind shouldBe "Wait"
+            denied.condition shouldBe Some("ValidationPreparationRejected")
+            denied.message shouldBe RepositorySyncMergeCheckContinuation.preparationMessage
+            denied.convergence shouldBe None
+            denied.review shouldBe None
             Files.exists(root.resolve("sbt-executions.txt")) shouldBe false
             Files.readString(root.resolve("repository").resolve(path)) shouldBe replacement
             prepare(call => for {
               savedPending <- call.nativeStageC(input, identity.get, root, "pending-merge")
               savedIntent <- call.nativeStageC(input, identity.get, root, "conflict-materialization")
               savedCheck <- call.nativeStageC(input, identity.get, root, "validation-intent-2")
+              savedRefusal <- call.nativeStageC(input, identity.get, root, "validation-preparation-rejected-2")
               checkResult <- call.nativeStageC(input, identity.get, root, "validation-result-2")
               validated <- call.nativeStageC(input, identity.get, root, "merge-validated")
               converged <- call.nativeStageC(input, identity.get, root, "converged")
@@ -1120,12 +1129,22 @@ final class ThreeWorkflowRepositoryOperationSpec extends AnyWordSpec with GivenW
                 savedPending should not be empty
                 savedIntent should not be empty
                 savedCheck should not be empty
+                savedRefusal should not be empty
                 savedPending.get.payload.stage shouldBe "PendingMergePrepared"
                 savedPending.get.payload.method shouldBe Some("resolved-conflict")
                 savedPending.get.payload.mergeHead should not be empty
                 savedPending.get.payload.indexTree shouldBe Some(index)
                 savedIntent.get.record.history.take(proposal.get.history.size) shouldBe proposal.get.history
                 savedCheck.get.payload.validation.get.receipts.map(_.identity) shouldBe Vector("index-local", "index-remote")
+                val selectedcheck = savedCheck.get.payload.validation.get.selected.head
+                val refusal = savedRefusal.get.payload.validationPreparation.get
+                refusal.workspaceId shouldBe selectedcheck.workspaceIdentity
+                refusal.kind shouldBe selectedcheck.kind
+                refusal.diagnostic.trim should not be empty
+                savedRefusal.get.payload shouldBe savedCheck.get.payload.copy(
+                  stage = "ValidationPreparationRejected", validationPreparation = Some(refusal))
+                savedRefusal.get.record.history.dropRight(1) shouldBe savedCheck.get.record.history
+                savedRefusal.get.record.revision shouldBe savedCheck.get.record.revision.next
                 checkResult shouldBe None
                 validated shouldBe None
                 converged shouldBe None
@@ -1136,6 +1155,7 @@ final class ThreeWorkflowRepositoryOperationSpec extends AnyWordSpec with GivenW
                 pending = savedPending
                 intent = savedIntent
                 checkintent = savedCheck
+                checkrefusal = savedRefusal
                 current = Some(state)
                 observed = Some(native)
               }
@@ -1152,6 +1172,8 @@ final class ThreeWorkflowRepositoryOperationSpec extends AnyWordSpec with GivenW
                 properties = NativeWorkflowOperationInputFixture.advance(identity.get.value)), actor)))
             Then("Wait retains the same intent and history without an SBT launch, convergence or File rewrite")
             wait.kind shouldBe "Wait"
+            wait.condition shouldBe Some("ValidationPreparationRejected")
+            wait.message shouldBe RepositorySyncMergeCheckContinuation.preparationMessage
             wait.convergence shouldBe None
             wait.review shouldBe None
             Files.readString(leaf) shouldBe replacement
@@ -1162,6 +1184,7 @@ final class ThreeWorkflowRepositoryOperationSpec extends AnyWordSpec with GivenW
               savedPending <- call.nativeStageC(input, identity.get, root, "pending-merge")
               savedIntent <- call.nativeStageC(input, identity.get, root, "conflict-materialization")
               savedCheck <- call.nativeStageC(input, identity.get, root, "validation-intent-2")
+              savedRefusal <- call.nativeStageC(input, identity.get, root, "validation-preparation-rejected-2")
               checkResult <- call.nativeStageC(input, identity.get, root, "validation-result-2")
               validated <- call.nativeStageC(input, identity.get, root, "merge-validated")
               converged <- call.nativeStageC(input, identity.get, root, "converged")
@@ -1174,6 +1197,8 @@ final class ThreeWorkflowRepositoryOperationSpec extends AnyWordSpec with GivenW
                 savedIntent.get.record.history shouldBe intent.get.record.history
                 savedCheck.get.payload shouldBe checkintent.get.payload
                 savedCheck.get.record.history shouldBe checkintent.get.record.history
+                savedRefusal.get.payload shouldBe checkrefusal.get.payload
+                savedRefusal.get.record.history shouldBe checkrefusal.get.record.history
                 state.copy(definition = current.get.definition) shouldBe current.get
                 native shouldBe observed.get
                 checkResult shouldBe None
