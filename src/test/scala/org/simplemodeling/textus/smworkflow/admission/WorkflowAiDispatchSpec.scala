@@ -394,6 +394,10 @@ final class WorkflowAiDispatchSpec extends AnyWordSpec with Matchers {
       val monthly = metadata("openai-complimentary-monthly", "openai", "terra", Some("verified-promotional-credit-reservation"))
       phaseReceiptValid(monthly, scope.identity, "continuation:1", Some("terra")) shouldBe true
       phaseReceiptValid(monthly.updated("ai.usage.reservation_basis", "unverified"), scope.identity, "continuation:1", Some("terra")) shouldBe false
+      val prepaid = metadata("openai-prepaid-credit", "openai", "terra", Some("provider-prepaid-balance"))
+      phaseReceiptValid(prepaid, scope.identity, "continuation:1", Some("terra")) shouldBe true
+      val crossed = metadata("openai-prepaid-credit", "openai", "terra", Some("verified-promotional-credit-reservation"))
+      phaseReceiptValid(crossed, scope.identity, "continuation:1", Some("terra")) shouldBe false
       val task = GoalPhaseApiReview.BoundedRecordTask("strategic-design", scope.identity, "continuation:1", "input",
         "prompt", Record.dataAuto("type" -> "object"), Some("gpt-6-astra"))
       def strategicFacts(m: Map[String, String]) = m ++ Map("ai.task.contract" -> "textus-ai.generic-dispatch.v1",

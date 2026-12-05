@@ -528,7 +528,7 @@ private[smworkflow] object WorkflowAiDispatch {
               val ids = entries.flatMap(_.get[String]("attempt_id").toOption)
               val wellformed = ids.size == entries.size && ids.forall(ExternalId.isValidValue) && ids.distinct.size == ids.size &&
                 entries.forall { entry =>
-                  entry.get[String]("route").toOption.exists(Set("local-ollama", "openai-daily", "openai-complimentary-monthly")) &&
+                  entry.get[String]("route").toOption.exists(_provider_routes) &&
                     entry.get[String]("disposition").toOption.exists(Set("completed", "declined", "failed", "uncertain"))
                 }
               val activeField = cursor.get[Option[String]]("active_attempt_id")
@@ -564,6 +564,7 @@ private[smworkflow] object WorkflowAiDispatch {
   }
   private val _timeout_reasons = Set("provider-http-timeout", "provider-timeout-before-dispatch",
     "provider-timeout-after-dispatch")
+  private val _provider_routes = Set("local-ollama", "openai-daily", "openai-complimentary-monthly", "openai-prepaid-credit")
 
   def providerTimeout(facts: Json, request: String, work: String): Option[String] =
     facts.hcursor.get[String]("ai.task.route_attempts").toOption.flatMap(io.circe.parser.parse(_).toOption)
@@ -578,8 +579,7 @@ private[smworkflow] object WorkflowAiDispatch {
         if (unresolved) None
         else observed.reverseIterator.flatMap { entry => for {
           reason <- entry.get[String]("reason").toOption.filter(_timeout_reasons)
-          route <- entry.get[String]("route").toOption.filter(
-            Set("local-ollama", "openai-daily", "openai-complimentary-monthly"))
+          route <- entry.get[String]("route").toOption.filter(_provider_routes)
           disposition <- entry.get[String]("disposition").toOption
           if disposition == "declined" ||
             disposition == (if (reason == "provider-timeout-before-dispatch") "failed" else "uncertain")
@@ -598,7 +598,7 @@ private[smworkflow] object WorkflowAiDispatch {
       val entriesValid = ids.size == entries.size && ids.forall(id => id.nonEmpty && id == id.trim && !id.exists(_.isControl)) &&
         ids.distinct.size == ids.size && entries.forall { entry =>
           val item = entry.hcursor
-          item.get[String]("route").toOption.exists(Set("local-ollama", "openai-daily", "openai-complimentary-monthly")) &&
+          item.get[String]("route").toOption.exists(_provider_routes) &&
             item.get[String]("disposition").toOption.exists(Set("completed", "declined", "failed", "uncertain"))
         }
       entriesValid && cursor.get[String]("schema_version").contains("textus-ai.route-attempts.v1") &&
@@ -616,7 +616,9 @@ private[smworkflow] object WorkflowAiDispatch {
             ((route.contains("local-ollama") && provider.contains("ollama") && basis.isEmpty) ||
               (route.contains("openai-daily") && provider.contains("openai") && basis.contains("verified-daily-reservation")) ||
               (route.contains("openai-complimentary-monthly") && provider.contains("openai") &&
-                basis.contains("verified-promotional-credit-reservation")))
+                basis.contains("verified-promotional-credit-reservation")) ||
+              (route.contains("openai-prepaid-credit") && provider.contains("openai") &&
+                basis.contains("provider-prepaid-balance")))
         }
     }
   enum DecisionSource(val wire: String) {
