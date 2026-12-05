@@ -1,7 +1,7 @@
 /**
  * @since   Nov. 29, 2026
  *  version Nov. 30, 2026
- * @version Dec.  5, 2026
+ * @version Dec.  6, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -466,7 +466,7 @@ private[smworkflow] object WorkflowAiDispatch {
     val fields = Vector(
       "id" -> intent.requestId.value.asJson, "workIdentity" -> intent.workId.value.asJson,
       "resultIdentity" -> intent.outputContractId.value.asJson, "contextAccess" -> intent.contextAccess.wire.asJson,
-      "reasoning" -> thinking.fold(intent.legacyReasoning.wire)(_.wire).asJson,
+      "reasoning" -> intent.legacyReasoning.wire.asJson,
       "requiredCapabilities" -> intent.capabilities.map(_.value).asJson,
       "requiredTools" -> intent.tools.map(_.value).asJson, "maxLatencyMillis" -> intent.limits.maxLatency.toMillis.asJson,
       "budgetMicrounits" -> intent.limits.costBudget.value.asJson, "maxOutputCharacters" -> intent.limits.outputLimit.value.asJson,

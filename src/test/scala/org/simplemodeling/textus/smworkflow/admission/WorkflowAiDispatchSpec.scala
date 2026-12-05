@@ -1,7 +1,7 @@
 /**
  * @since   Nov. 29, 2026
  *  version Nov. 30, 2026
- * @version Dec.  1, 2026
+ * @version Dec.  6, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -214,9 +214,10 @@ final class WorkflowAiDispatchSpec extends AnyWordSpec with Matchers {
     }
 
     "send the abstract model and retain the caller resolved by Textus AI" in {
+      Given("an abstract independent review, issued work class, and stored legacy model values")
       given ExecutionContext = ExecutionContext.create()
       val old = GenericWork(scope, "continuation:1", Record.dataAuto("type" -> "object"),
-        Some(Route("codex", "previous-release", "medium")), "high", 60000L, 0L, 4096,
+        Some(Route("codex", "previous-release", "medium")), "simple-thinking", 60000L, 0L, 4096,
         reviewMaximumBytes, requestedModel = Some("previous-api-release"))
       val abstractModel = ThinkingModel.IndependentTechnicalReview
       val typed = _retained_work_c(old, Some(abstractModel)).toOption.get
@@ -232,6 +233,7 @@ final class WorkflowAiDispatchSpec extends AnyWordSpec with Matchers {
         def generateRecord(req: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] = {
           val request = io.circe.parser.parse(req.metadata("ai.task.generic")).toOption.get.hcursor
           request.get[String]("thinkingModel").toOption shouldBe Some("independent-technical-review")
+          request.get[String]("reasoning").toOption shouldBe Some("simple-thinking")
           request.get[Long]("maxLatencyMillis").toOption shouldBe Some(60000L)
           request.get[Long]("budgetMicrounits").toOption shouldBe Some(0L)
           request.get[Int]("maxOutputCharacters").toOption shouldBe Some(4096)
@@ -246,7 +248,9 @@ final class WorkflowAiDispatchSpec extends AnyWordSpec with Matchers {
             "ai.task.caller_effort" -> "high")))
         }
       }
+      When("the existing typed runner chooses the caller for this request")
       val returned = dispatchC(runner, typed, () => fail("Caller selection does not encode API input")).toOption.get
+      Then("the issued work class and the current caller are retained")
       returned.caller.map(_.model.wire) shouldBe Some("current-textus-binding")
     }
 
