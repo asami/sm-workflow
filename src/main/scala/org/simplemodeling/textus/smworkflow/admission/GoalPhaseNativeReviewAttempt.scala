@@ -117,10 +117,13 @@ private[admission] object GoalPhaseNativeReviewAttempt {
   }
   final case class Attempt(binding: Binding, outcome: Option[Outcome])
   final case class Retained(record: InstanceRecord, value: Attempt,
-    followup: Option[RetainedFollowup] = None, grouped: Option[RetainedGrouped] = None) {
+    followup: Option[RetainedFollowup] = None, grouped: Option[RetainedGrouped] = None,
+    canonicalFallbackFrom: Option[String] = None) {
     def outcomeFollowup(outcome: Outcome): Option[RetainedFollowup] =
       followup.filter(item => item.value.phase == "result" &&
         item.value.first.status == "context-request" && item.value.second.contains(outcome))
+
+    def route: Route = if (canonicalFallbackFrom.nonEmpty) Route.Codex else GoalPhaseNativeReviewAttempt.route(value)
   }
 
   private final case class Reissue(attempt: String, participant: String)
@@ -141,11 +144,58 @@ private[admission] object GoalPhaseNativeReviewAttempt {
   // outcome of a provider. An intent with no recorded result can still be live.
   def reissuable(value: Retained): Boolean =
     value.grouped.isEmpty &&
-      value.value.outcome.exists(o => o.status == "uncertain" && o.reason == "provider-result-unconfirmed") &&
+      (value.value.outcome.exists(o => o.status == "uncertain" && o.reason == "provider-result-unconfirmed") ||
+        returnedCanonicalRejection(value.value)) &&
       (if (value.value.binding.followupSlotsVersion.contains(2))
         value.followup.exists(round => round.value.phase == "result" &&
           round.value.first.status == "uncertain" && round.value.second.contains(skippedFollowup(round.value.first)))
       else value.record.causation.value == resultCause)
+
+  def returnedCanonicalRejection(value: Attempt): Boolean = value.outcome.exists { outcome =>
+    outcome.status == "uncertain" && outcome.reason == _result_not_admitted && outcome.result.isEmpty &&
+      outcome.receipt.exists { receipt =>
+        val facts = receipt.facts.hcursor
+        facts.get[String](_rejection_stage).contains(ResultRejection.CanonicalResult.wire) &&
+          facts.get[String]("ai.task.disposition").contains("api-completed") &&
+          _phase_receipt(value.binding, receipt) && _completed_receipt(value.binding, receipt, None)
+      }
+  }
+
+  def reissueSuccessorMatches(original: Attempt, successor: Binding): Boolean =
+    !returnedCanonicalRejection(original) || original.binding.sameReview(successor)
+
+  /** This is derived from the actual one-time reissue while walking history.
+    * It never replaces the rejected provider outcome or allocates another attempt. */
+  def canonicalReissueFallback(original: Attempt, successor: Retained): Option[String] = {
+    val next = successor.value
+    val fallback = original.binding.profile.flatMap(_.fallbackDecision)
+    Option.when(reissuable(successor) && _terminal_canonical_rejection(original) && _terminal_canonical_rejection(next) &&
+      original.binding.sameReview(next.binding) && original.binding.attempt != next.binding.attempt &&
+      original.binding.sourceRevision < next.binding.sourceRevision && !original.binding.dailyOnly.contains(true) &&
+      !next.binding.dailyOnly.contains(true) && fallback.exists(_.transport == "codex") &&
+      next.binding.profile.flatMap(_.fallbackDecision) == fallback)(original.binding.attempt)
+  }
+
+  private def _terminal_canonical_rejection(value: Attempt): Boolean =
+    returnedCanonicalRejection(value) && value.outcome.flatMap(_.receipt).exists { receipt =>
+      val routes = for {
+        raw <- receipt.facts.hcursor.get[String]("ai.task.route_attempts").toOption
+        json <- io.circe.parser.parse(raw).toOption
+        attempts <- json.hcursor.get[Vector[Json]]("attempts").toOption
+      } yield attempts.map(_.hcursor.get[String]("disposition").toOption)
+      routes.exists(attempts => attempts.count(_.contains("completed")) == 1 && !attempts.exists(_.contains("uncertain")))
+    }
+
+  def canonicalFallbackWorkMatches(retained: Retained, input: S.Request,
+    order: WorkflowContinuation.WorkOrder[S.Request]): Boolean = {
+    val binding = retained.value.binding
+    binding.matches(input) && binding.continuation == order.request.continuationId.value &&
+      binding.revision == order.request.expectedRevision.value.toLong &&
+      order.requirement.disposition.exists(value => value.placement == ExecutionPlacement.Delegated &&
+        value.independence == ExecutionIndependence.Required && binding.origin.contains(value.originContextIdentity)) &&
+      binding.profile.flatMap(_.fallbackDecision).exists(decision => decision.transport == "codex" &&
+        input.operatingProfile.flatMap(_.dispatchDecision).contains(decision))
+  }
 
   def reissueC(session: F.Session, configuration: Configuration, core: ActionCall.Core, original: Retained):
     Consequence[InstanceRecord] = for {
@@ -162,19 +212,24 @@ private[admission] object GoalPhaseNativeReviewAttempt {
   } yield saved.receipt.next
 
   def retainedReissueC(session: F.Session, core: ActionCall.Core, original: Retained):
+    Consequence[Option[InstanceRecord]] =
+    _retained_reissue_c(session.storage, session.current, session.participantIdentity, core, original)
+
+  private def _retained_reissue_c(storage: WorkflowComponentStorage, current: InstanceRecord,
+    participant: String, core: ActionCall.Core, original: Retained):
     Consequence[Option[InstanceRecord]] = for {
-    next <- GoalPhaseNativeHistory.nextC(session.current, original.record)
+    next <- GoalPhaseNativeHistory.nextC(current, original.record)
     result <- if (!next.exists(_.causation.value == _reissue_cause)) Consequence.success(None)
       else for {
         _ <- if (reissuable(original)) Consequence.unit else F.invalid("reissue crosses an ineligible review attempt")
-        adapter <- session.storage.bindMechanicalC(F.advanceOperation, _reissue_codec)
+        adapter <- storage.bindMechanicalC(F.advanceOperation, _reissue_codec)
         binding = original.value.binding
         saved <- adapter.loadRetainedC(_reference(binding.session, binding.sourceRevision, "reissue-unknown"))(using core.executionContext)
           .flatMap(_.fold(F.invalid("review reissue receipt is missing"))(Consequence.success))
         _ <- if (saved.receipt.current == original.record &&
-            saved.receipt.payload.value == Reissue(binding.attempt, session.participantIdentity)) Consequence.unit
+            saved.receipt.payload.value == Reissue(binding.attempt, participant)) Consequence.unit
           else F.invalid("review reissue crosses the retained attempt or participant")
-        record <- GoalPhaseSourceHistoryRecovery._adjacent_c(session.current, original.record, saved.receipt.next, _reissue_cause)
+        record <- GoalPhaseSourceHistoryRecovery._adjacent_c(current, original.record, saved.receipt.next, _reissue_cause)
       } yield Some(record)
   } yield result
 
@@ -1063,8 +1118,31 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       original <- GoalPhaseNativeHistory.prefixC(current, InstanceRevision(revision))
       attempt <- retainedC(storage, current, original, core)
       _ <- if (attempt.value.binding.matches(input) && route(attempt.value) == Route.Codex) Consequence.unit
+        else if (original.causation.value == _reissue_cause && returnedCanonicalRejection(attempt.value))
+          _canonical_caller_readable_c(storage, current, original, attempt, input, work, core)
         else F.invalid("issued review belongs to the native provider route")
     } yield () else Consequence.unit
+  } yield ()
+
+  private def _canonical_caller_readable_c(storage: WorkflowComponentStorage, current: InstanceRecord,
+    reissue: InstanceRecord, successor: Retained, input: S.Request,
+    work: WorkflowInteraction[S.Request, Nothing], core: ActionCall.Core): Consequence[Unit] = for {
+    previous <- GoalPhaseNativeHistory.prefixC(current, InstanceRevision(reissue.revision.value - 1))
+    offset <- previous.causation.value match {
+      case `resultCause` => Consequence.success(2)
+      case `followupResultCause` => Consequence.success(4)
+      case _ => F.invalid("review fallback has no prior returned attempt")
+    }
+    source <- GoalPhaseNativeHistory.prefixC(current, InstanceRevision(previous.revision.value - offset))
+    prior <- retainedC(storage, current, source, core)
+    participant = org.goldenport.cncf.security.SecuritySubject.from(core.executionContext.security).subjectId
+    authorization <- _retained_reissue_c(storage, current, participant, core, prior)
+    _ <- if (prior.record == previous && authorization.contains(reissue) && canonicalReissueFallback(prior.value, successor).nonEmpty)
+      Consequence.unit else F.invalid("review fallback crosses its retained canonical rejection or reissue")
+    _ <- work.current match {
+      case order: WorkflowContinuation.WorkOrder[S.Request] if canonicalFallbackWorkMatches(successor, input, order) => Consequence.unit
+      case _ => F.invalid("review fallback crosses its issued independent Codex WorkOrder")
+    }
   } yield ()
 
   val codec: WorkflowResultJsonV1.PayloadCodec[Attempt] = new WorkflowResultJsonV1.PayloadCodec[Attempt] {

@@ -429,7 +429,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     primaryPublicationDirections: Vector[B.PrimarySaved] = Vector.empty,
     primaryRepair: Option[A.Saved] = None,
     primaryPublicationAuthority: Vector[A.Directed] = Vector.empty,
-    reissuedUnknownReview: Boolean = false,
+    reissuedUnknownReview: Option[NativeReviewAttempt.Attempt] = None,
     dailyReviewRetry: Option[NativeReviewAttempt.Retained] = None,
     currentArtifactDirections: Vector[Z.Saved] = Vector.empty,
     hostPublicationDirections: Vector[HostPublication.Saved] = Vector.empty,
@@ -1156,7 +1156,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       initial <- _initial_cursor_c(source)
       located <- _walk_c(source, initial, None, None, None, core, historyonly = true)
       cursor <- located match {
-        case Paused(value, _, false) if !value.reissuedUnknownReview => Consequence.success(value)
+        case Paused(value, _, false) if value.reissuedUnknownReview.isEmpty => Consequence.success(value)
         case _ => F.invalid("The review reissue requires a current UNKNOWN review with unused continuation")
       }
       old <- cursor.nativeReview.filter(value => value.value.binding.attempt == attempt &&
@@ -1169,6 +1169,13 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       plan <- _semantic_draft_c(source, cursor.copy(nativeReview = None), semantic)
       _ <- d.reviewInstallation.map(_.validateC).getOrElse(F.invalid("Independent review installation is unavailable"))
       _ <- _preissue_c(plan, core)
+      _ <- if (NativeReviewAttempt.returnedCanonicalRejection(old.value)) for {
+        captured <- _capture_assigned_c(plan, Vector.empty)
+        order <- _work_order_c(captured)
+        _ <- if (order.requirement.disposition.exists(value => value.placement == ExecutionPlacement.Delegated &&
+            value.independence == ExecutionIndependence.Required && old.value.binding.origin.contains(value.originContextIdentity)))
+          Consequence.unit else F.invalid("The review reissue crosses its retained independent authority")
+      } yield () else Consequence.unit
       _ <- if (GoalPhaseQualification.satisfied(d, plan.controller, plan.validation, core)) Consequence.unit
         else F.invalid("The current candidate does not meet the retained review qualification")
       saved <- NativeReviewAttempt.reissueC(source, d.configuration, core, old)
@@ -2918,6 +2925,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           context <- _review_context_c(bound, semantic.key.kind.toString)
           expected = _request(source, bound, semantic, context, None, None)
           _ <- if (cursor.nativeReview.isEmpty && retained.value.binding.matches(expected) &&
+              cursor.reissuedUnknownReview.forall(prior => NativeReviewAttempt.reissueSuccessorMatches(prior, retained.value.binding)) &&
               cursor.dailyReviewRetry.forall(prior => retained.value.binding.dailyOnly == _review_retry_daily(prior) &&
                 prior.value.binding.sameReview(retained.value.binding)) &&
               retained.value.binding.intervening.forall(e => context.exists(_.priorReviews.exists(prior =>
@@ -2927,12 +2935,16 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             else F.invalid("native review dispatch crosses its candidate, check receipt or semantic frontier")
           binding = retained.value.binding
           reissue <- GoalPhaseNativeReviewAttempt.retainedReissueC(source, core, retained)
+          canonicalFallback = cursor.reissuedUnknownReview.flatMap(prior => NativeReviewAttempt.canonicalReissueFallback(prior, retained))
           errorBinding = retained.followup.filter(_.value.first.status == "context-request")
             .fold(binding)(round => binding.copy(attempt = round.value.requestId))
           result <- reissue match {
-            case Some(record) if !cursor.reissuedUnknownReview =>
-              _next_cursor_c(cursor.copy(from = record, reissuedUnknownReview = true))
+            case Some(record) if cursor.reissuedUnknownReview.isEmpty =>
+              _next_cursor_c(cursor.copy(from = record, reissuedUnknownReview = Some(retained.value)))
             case Some(_) => F.invalid("Independent review already consumed its one-time reissue")
+            case None if canonicalFallback.nonEmpty =>
+              _next_cursor_c(cursor.copy(from = retained.record,
+                nativeReview = Some(retained.copy(canonicalFallbackFrom = canonicalFallback)), dailyReviewRetry = None))
             case None if GoalPhaseNativeReviewAttempt.dailyRetryable(retained) => for {
               successor <- GoalPhaseNativeHistory.nextC(source.current, retained.record)
               next <- successor match {
@@ -2945,7 +2957,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             case None => NativeReviewAttempt.executionDiagnostic(errorBinding, retained.value.outcome).fold {
               if (GoalPhaseNativeReviewAttempt.route(retained.value) == GoalPhaseNativeReviewAttempt.Route.Wait) {
                 val summary = GoalPhaseNativeReviewAttempt.summary(retained.value)
-                val selection = if (GoalPhaseNativeReviewAttempt.reissuable(retained) && !cursor.reissuedUnknownReview)
+                val selection = if (GoalPhaseNativeReviewAttempt.reissuable(retained) && cursor.reissuedUnknownReview.isEmpty)
                   s" The current attempt for an explicit review reissue is ${binding.attempt}." else ""
                 _paused_c(source, cursor.copy(nativeReview = Some(retained)), summary + selection)
               } else _next_cursor_c(cursor.copy(from = retained.record, nativeReview = Some(retained), dailyReviewRetry = None))
@@ -3496,7 +3508,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                       decisioncontext = if (providerStop) cursor.decisioncontext else None,
                       validationRepair = if (!providerStop && prepared.input.kind == "ImplementStep") None else cursor.validationRepair,
                       issues = issues, findings = findings, priorReviews = priorreviews, nativeReview = None,
-                      reissuedUnknownReview = false, dailyReviewRetry = None, nativeProgramRepair = None,
+                      reissuedUnknownReview = None, dailyReviewRetry = None, nativeProgramRepair = None,
                       programRepairSource = if (prepared.input.kind == "ReviewStep" && state.stage == O.Stage.Repair)
                         prepared.candidate.zip(cursor.validation) else None,
                       diagnoses = IncrementalSbtDiagnosisRepair.append(cursor.diagnoses, prepared.input,
@@ -4269,11 +4281,12 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       _ <- cursor.nativeReview.fold(Consequence.unit) { retained =>
         val binding = retained.value.binding
         if (binding.matches(input) && binding.continuation == boundary.continuationIdentity.value &&
-            binding.revision == pending.revision.value && (GoalPhaseNativeReviewAttempt.route(retained.value) match {
+            binding.revision == pending.revision.value && (retained.route match {
               case GoalPhaseNativeReviewAttempt.Route.Native => input.operatingProfile == binding.profile &&
                 order.requirement.disposition.exists(d => d.placement == ExecutionPlacement.Delegated &&
                   d.independence == ExecutionIndependence.Required && binding.origin.contains(d.originContextIdentity))
-              case GoalPhaseNativeReviewAttempt.Route.Codex => true
+              case GoalPhaseNativeReviewAttempt.Route.Codex => retained.canonicalFallbackFrom.isEmpty ||
+                NativeReviewAttempt.canonicalFallbackWorkMatches(retained, input, order)
               case GoalPhaseNativeReviewAttempt.Route.Wait => false
             })) Consequence.unit else F.invalid("native review continuation crosses its retained provider routing")
       }
@@ -6024,7 +6037,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
 
     private def _start_native_review_c(source: F.Session, cursor: Cursor, semantic: O.Semantic,
       core: ActionCall.Core): Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] =
-      if (cursor.reissuedUnknownReview || cursor.dailyReviewRetry.nonEmpty || !_is_review_kind(semantic.key.kind.toString))
+      if (cursor.reissuedUnknownReview.nonEmpty || cursor.dailyReviewRetry.nonEmpty || !_is_review_kind(semantic.key.kind.toString))
         _start_single_native_review_c(source, cursor, semantic, core)
       else _start_grouped_review_c(source, cursor, semantic, core).flatMap {
         case Some(value) => Consequence.success(value)
@@ -6165,6 +6178,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       order <- _work_order_c(prepared)
       initialBinding <- NativeReviewAttempt.bindingC(cursor.from, prepared.input, order)
       binding = initialBinding.copy(dailyOnly = cursor.dailyReviewRetry.flatMap(_review_retry_daily))
+      _ <- if (cursor.reissuedUnknownReview.forall(prior => NativeReviewAttempt.reissueSuccessorMatches(prior, binding)))
+        Consequence.unit else F.invalid("Review reissue crosses its retained candidate, checks or independent authority")
       _ <- if (cursor.dailyReviewRetry.forall(_.value.binding.sameReview(binding))) Consequence.unit
         else F.invalid("Daily review successor crosses its retained candidate, checks or independent authority")
       exchange = WorkflowAiDispatch.initialContinuation(WorkflowAiDispatch.continuationScope(binding.continuation,
@@ -7126,7 +7141,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         case None => _owned_native_review(plan) match {
         case Some(retained) => _restore_native_review_c(plan, retained)
         case None => _capture_assigned_c(plan, failureHistory).flatMap { captured =>
-          plan.nativeReview.filter(r => NativeReviewAttempt.route(r.value) == NativeReviewAttempt.Route.Codex)
+          plan.nativeReview.filter(_.route == NativeReviewAttempt.Route.Codex)
             .flatMap(_.value.binding.profile).flatMap(_.fallbackDecision) match {
             case None => Consequence.success(captured)
             case Some(fallback) => for {
@@ -7149,13 +7164,14 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         }
         }
       }}
-      presented <- plan.nativeReview.filter(retained =>
-        NativeReviewAttempt.route(retained.value) == NativeReviewAttempt.Route.Codex) match {
+      presented <- plan.nativeReview.filter(_.route == NativeReviewAttempt.Route.Codex) match {
         case None => Consequence.success(captured)
         case Some(retained) => for {
           order <- _work_order_c(captured)
           binding = retained.value.binding
           input = captured.input
+          _ <- if (retained.canonicalFallbackFrom.isEmpty || NativeReviewAttempt.canonicalFallbackWorkMatches(retained, input, order))
+            Consequence.unit else F.invalid("Returned review fallback crosses its retained independent Codex assignment")
           sameScope = input.instanceIdentity == binding.session && input.kind == binding.kind &&
             input.stepIdentity == binding.step && input.generation == binding.generation &&
             input.selectedPlan.identity == binding.plan.identity && input.selectedPlan.revision == binding.plan.revision &&
@@ -7163,7 +7179,10 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             input.candidate.contains(binding.candidate) && input.checksReceipt.contains(binding.checksReceipt)
           sameOrder = order.request.continuationId.value == binding.continuation &&
             order.request.expectedRevision.value.toLong == binding.revision
-          summary = NativeReviewAttempt.summary(retained.value)
+          summary = retained.canonicalFallbackFrom.fold(NativeReviewAttempt.summary(retained.value)) { original =>
+            s"Native provider reviews $original and ${binding.attempt} both returned and were rejected at canonical-result. " +
+              "Continuing with the retained independent Codex assignment."
+          }
           reason = order.presentation.reason.filter(_.nonEmpty).fold(summary) { existing =>
             if (existing.contains(summary)) existing else existing + " " + summary
           }

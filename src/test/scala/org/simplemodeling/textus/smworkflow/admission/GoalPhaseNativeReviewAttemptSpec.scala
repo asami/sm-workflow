@@ -20,6 +20,47 @@ import GoalPhaseNativeReviewAttempt as A
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
 final class GoalPhaseNativeReviewAttemptSpec extends AnyWordSpec with Matchers with GivenWhenThen {
   "A retained native review attempt" should {
+    "recognize only a returned canonical rejection with the exact completed provider receipt" in {
+      Given("a canonical rejection with a retained provider route and no admitted result")
+      val model = "gpt-6-astra"
+      val execution = Json.obj("ai.execution.provider" -> "openai".asJson,
+        "ai.execution.model" -> model.asJson, "ai.usage.reservation_basis" -> "verified-daily-reservation".asJson)
+      val entry = Json.obj("route" -> "openai-daily".asJson, "attempt_id" -> "daily-completed".asJson,
+        "disposition" -> "completed".asJson, "receipt" -> execution)
+      val routes = Json.obj("schema_version" -> "textus-ai.route-attempts.v1".asJson,
+        "request_id" -> _binding.attempt.asJson, "work_identity" -> _binding.continuation.asJson,
+        "active_attempt_id" -> "daily-completed".asJson, "attempts" -> Vector(entry).asJson)
+      val facts = execution.mapObject(_.add("ai.task.contract", "textus-ai.generic-dispatch.v1".asJson)
+        .add("ai.task.id", _binding.attempt.asJson).add("ai.task.disposition", "api-completed".asJson)
+        .add("review.result.rejection-stage", "canonical-result".asJson).add("ai.task.route_attempts", routes.noSpaces.asJson))
+      val receipt = A.Receipt(Some("openai"), Some(model), facts)
+      val outcome = A.Outcome("uncertain", "typed-result-not-admitted", Some(receipt))
+      val attempt = A.Attempt(_binding, Some(outcome))
+      def _with_fact_(key: String, value: String): A.Attempt = {
+        val changed = receipt.copy(facts = facts.mapObject(_.add(key, value.asJson)))
+        attempt.copy(outcome = Some(outcome.copy(receipt = Some(changed))))
+      }
+
+      When("the public reissue boundary checks the retained provider facts")
+      Then("an absent, crossed or unfinished response cannot prove a canonical rejection")
+      A.returnedCanonicalRejection(attempt) shouldBe true
+      A.returnedCanonicalRejection(attempt.copy(outcome = None)) shouldBe false
+      A.returnedCanonicalRejection(attempt.copy(binding = _binding.copy(continuation = "other-review"))) shouldBe false
+      A.returnedCanonicalRejection(attempt.copy(binding = _binding.copy(origin = None))) shouldBe false
+      A.returnedCanonicalRejection(_with_fact_("review.result.rejection-stage", "public-result")) shouldBe false
+      A.returnedCanonicalRejection(_with_fact_("ai.task.disposition", "api-uncertain")) shouldBe false
+      val unfinished = entry.mapObject(_.add("disposition", "uncertain".asJson))
+      val unresolved = routes.mapObject(_.add("attempts", Vector(unfinished).asJson))
+      A.returnedCanonicalRejection(_with_fact_("ai.task.route_attempts", unresolved.noSpaces)) shouldBe false
+
+      val successor = _binding.copy(sourceRevision = 20, attempt = "session:native-review-api:20",
+        continuation = "session:ordered-review:22", revision = 23)
+      A.reissueSuccessorMatches(attempt, successor) shouldBe true
+      A.reissueSuccessorMatches(attempt, successor.copy(origin = Some("foreign-origin"))) shouldBe false
+      A.reissueSuccessorMatches(attempt, successor.copy(checksReceipt = "other-checks")) shouldBe false
+      A.reissueSuccessorMatches(attempt, successor.copy(candidate = _binding.candidate.copy(tree = "other-tree"))) shouldBe false
+    }
+
     "admit the OpenAI HTTP identity only from the exact active included route receipt" in {
       Given("OpenAI supplied request metadata but no legacy response identifier")
       val key = "ai.provider.http.request-id"
