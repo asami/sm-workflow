@@ -6,9 +6,9 @@ A Workflow owns Check selection, acceptance, progression and repair. A registere
 execution binding owns invocation through its tool-specific CNCF operation. The
 common types describe requests and observations; constructing one does not execute
 anything or authorize a command. They do not replace SBT receipts or change a
-retained Session. Flutter operations and their concrete producer contract are not
-implemented here. CNCF Phase 117 C1 is specified as the alignment point, but its
-checklist has not established a completed producer contract at this revision.
+retained Session. Flutter analyze, test and build use the qualified CNCF Phase
+117 producer contract through registered bindings. Real consumer qualification
+and interrupted-resume evidence remain Phase 18 W5 work.
 
 ## Request and declaration
 
@@ -130,3 +130,21 @@ a fresh attempt of the same check after its current binding and candidate are
 checked. An attributable pytest-module prerequisite failure follows that same
 path while retaining the actual process observation as error evidence. Ambiguous
 diagnostics and observed unconfirmed termination do not authorize this retry.
+# Flutter declarations
+
+Declare each Flutter check in `project.yaml` under `validation.checks`, using
+`purpose: Analyze`, `Test`, or `Build`; `profile` selects a host-admitted
+Flutter profile, and `binding` identifies its fixed program. Set `selection` to
+`NotApplicable` for analyze and build. For tests use `All` with no targets,
+or `Selected` with the explicit workspace-relative test files in `targets`.
+Build currently accepts `target: web/release`. Use
+`successPolicy: flutter-verified` and list the inputs whose changes require
+the check in `applicableInputs`.
+
+The v9 runtime host must independently declare a matching `flutterPrograms`
+entry for workspace, profile, operation and binding identity, together with
+the executable, bounded environment and limits. The component must have the
+workspace Manage grant and program capability. Project declarations do not
+grant access or select an arbitrary command. The producer's decoded diagnostic,
+test and build observations accompany the original process capture. Missing,
+unverified, incomplete, empty or mismatched evidence cannot establish success.

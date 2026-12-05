@@ -26,7 +26,7 @@ import WorkflowValidation.given
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
   *  version Nov. 29, 2026
-  * @version Dec.  4, 2026
+  * @version Dec.  5, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object RepositorySyncNativeMergeValidation {
@@ -679,22 +679,18 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
                   else reused.get(check.identity) match {
                     case Some(actual) => Consequence.success(prepared.payload.copy(validation = Some(state.copy(receipts = receipts :+ actual))))
                     case None if check.native.nonEmpty => for {
-                      workspace <- WorkspaceId.parseC(check.workspaceIdentity)
-                      identity <- ValidationCheckId.parseC(check.identity)
-                      target = ValidationCheckTarget(workspace, identity)
-                      attempt <- E.validationCheckAttemptC(store.core, target,
+                      attempt <- E.commonValidationAttemptC(store.core, check.native.get,
                         Some(reason => _save_execution_error_c(store, prepared, namespace, index, attemptOrdinal, check, "returned-error", reason)))
                       observation <- attempt match {
-                        case ValidationCheckExecutionAttempt.Observed(result) => WorkflowValidation.nativeObservationC(check.native.get, result).flatMap { observed =>
+                        case E.CommonValidationAttempt.Observed(observed) =>
                           WorkflowValidation.prerequisiteConclusion(observed) match {
                             case Some(cause) => _save_execution_error_c(store, prepared, namespace, index, attemptOrdinal,
                               check, "prerequisite-unavailable", cause, Some(observed))
                             case _ => Consequence.success(observed)
                           }
-                        }
-                        case ValidationCheckExecutionAttempt.AdmissionRejected(_, _, reason) =>
+                        case E.CommonValidationAttempt.AdmissionRejected(reason) =>
                           _save_execution_error_c(store, prepared, namespace, index, attemptOrdinal, check, "admission-rejected", reason)
-                        case ValidationCheckExecutionAttempt.Uncertain(_, _, reason) =>
+                        case E.CommonValidationAttempt.Uncertain(reason) =>
                           _save_execution_error_c(store, prepared, namespace, index, attemptOrdinal, check, "uncertain", reason)
                       }
                     } yield prepared.payload.copy(validation = Some(state.copy(receipts = receipts :+ nativeReceipt(check.identity, observation))))

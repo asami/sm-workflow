@@ -16,19 +16,27 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Real public Operations with standard composition and no per-run impact JSON.
   * The isolated product has Java source and two actually declared SBT checks.
   * @since   Nov.  9, 2026
-  * @version Nov. 28, 2026
+  *  version Nov. 28, 2026
+  * @version Dec.  5, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
 final class WorkflowValidationInitializationOperationSpec extends AnyWordSpec with GivenWhenThen with ThreeWorkflowManagedRepositoryFixture {
   override protected def standard_runtime: Boolean = true
+  override protected def fixture_global_fix_check: Option[Boolean] = Some(true)
   private val _declared_lint = Set("ScalaWithLint", "ScalaLintUnbound")
   private val _merged_declaration = "ScalaDeclaresLintInMerge"
+  private val _merge_lint = Set("ScalaWithLint", _merged_declaration)
   private val _scala = _declared_lint + "ScalaWithoutLint" + _merged_declaration
+  private val _scala_path = "src/main/scala/Initialized.scala"
+  private def _scala_content(local: Int, remote: Int): String =
+    "object Initialized {\n  val local = " + local + "\n" +
+      (1 to 12).map(i => s"  val stable$i = $i\n").mkString +
+      "  val remote = " + remote + "\n}\n"
   private def _local_path(scenario: String): String = scenario match {
     case "DeclaredReadme" => "README.md"
-    case name if _scala(name) => "src/main/scala/Initialized.scala"
+    case name if _scala(name) => _scala_path
     case _ => "src/main/java/Initialized.java"
   }
   override protected def _prepare_sbt_build_(root: Path, scenario: String): Unit = {
@@ -36,6 +44,11 @@ final class WorkflowValidationInitializationOperationSpec extends AnyWordSpec wi
     val fresh = !Files.exists(repository.resolve("build.sbt"))
     super._prepare_sbt_build_(root, scenario)
     if (fresh && _declared_lint(scenario)) _declare_lint(repository)
+    if (fresh && _merge_lint(scenario)) {
+      val source = repository.resolve(_scala_path)
+      Files.createDirectories(source.getParent)
+      Files.writeString(source, _scala_content(0, 0))
+    }
   }
   private def _declare_lint(repository: Path): Unit = {
     Files.writeString(repository.resolve("project.yaml"), "validation:\n  fixCheck: true\n")
@@ -49,19 +62,22 @@ final class WorkflowValidationInitializationOperationSpec extends AnyWordSpec wi
       case other => other
     }).map { command =>
       if (command.contains("add") && command.last == "docs/notes/remote.md")
-        command ++ (if (scenario == _merged_declaration) Vector("build.sbt", "project.yaml") else Vector("build.sbt"))
+        command ++ (if (scenario == _merged_declaration) Vector("build.sbt", "project.yaml") else Vector("build.sbt")) ++
+          (if (_merge_lint(scenario)) Vector(_scala_path) else Vector.empty)
       else command
     }
-    if (_declared_lint(scenario)) commands.patch(2, Vector(Vector("-C", root.resolve("repository").toString,
-      "add", "--", "project.yaml")), 0)
+    if (_declared_lint(scenario) || _merge_lint(scenario)) commands.patch(2, Vector(Vector("-C", root.resolve("repository").toString,
+      "add", "--") ++ (if (_declared_lint(scenario)) Vector("project.yaml") else Vector.empty) ++
+      (if (_merge_lint(scenario)) Vector(_scala_path) else Vector.empty)), 0)
     else commands
   }
   override protected def _setup_files_(root: Path, scenario: String, index: Int): Unit = {
     val diverged = Set("Diverged", "DeclaredReadme")(scenario) || _scala(scenario)
-    val offset = if (_declared_lint(scenario)) 1 else 0
+    val offset = if (_declared_lint(scenario) || _merge_lint(scenario)) 1 else 0
     if (diverged && index == 5 + offset) {
       val path = root.resolve("peer/docs/notes/remote.md")
       Files.createDirectories(path.getParent); Files.writeString(path, "A remote development note\n")
+      if (_merge_lint(scenario)) Files.writeString(root.resolve("peer").resolve(_scala_path), _scala_content(0, 2))
       if (scenario == _merged_declaration) _declare_lint(root.resolve("peer"))
       else {
         // A changed build input requires FULL and exercises the fixture's standard Test task.
@@ -73,6 +89,7 @@ final class WorkflowValidationInitializationOperationSpec extends AnyWordSpec wi
       val path = root.resolve("repository").resolve(_local_path(scenario))
       val content = scenario match {
         case "DeclaredReadme" => "Declared product input\n"
+        case name if _merge_lint(name) => _scala_content(1, 0)
         case name if _scala(name) => "object Initialized { val value = 42 }\n"
         case _ => "public final class Initialized { public static int value() { return 42; } }\n"
       }
@@ -143,14 +160,34 @@ final class WorkflowValidationInitializationOperationSpec extends AnyWordSpec wi
         val prepared = read_value[V.RepositorySyncAdvanceResult](take(owner.executeOperationResponseInContext(request, actor)))
         prepared.kind shouldBe "Progress"
         val result = read_value[V.RepositorySyncAdvanceResult](take(owner.executeOperationResponseInContext(request, actor)))
-        Then("existing managed checks execute before native convergence with explicit consumption taking priority")
-        result.kind shouldBe "Terminal"
+        Then("existing managed checks execute before convergence or the independent merge review")
+        if (_merge_lint(scenario)) {
+          withClue(result.message) { result.kind shouldBe "Request" }
+          result.review should not be empty
+        } else withClue(result.message) { result.kind shouldBe "Terminal" }
         prepare(call => call.validationC(ThreeWorkflowNormalHostFixture.definition(directory).repository.input,
           InstanceIdentity(session), directory, "merge-validated").map { state =>
           val selected = if (Set("ScalaWithLint", _merged_declaration)(scenario)) Vector("compile" -> 1, "fix-check" -> 3, "test" -> 2)
             else Vector("compile" -> 1, "test" -> 2)
           state.selected.map(c => c.identity -> c.ordinal) shouldBe selected
+          if (_merge_lint(scenario))
+            state.selected.find(_.identity == "fix-check").flatMap(_.lintPaths) shouldBe Some(Vector(_scala_path))
           state.receipts.map(_.identity) shouldBe Vector("index-local", "index-remote") ++ selected.map(_._1)
+          state.receipts.foreach { receipt =>
+            receipt.termination shouldBe "exited"
+            receipt.exitCode shouldBe Some(0)
+          }
+          if (_merge_lint(scenario)) {
+            val lint = state.receipts.find(_.identity == "fix-check").get.sbt.get
+            lint.kind shouldBe WorkflowSbtValidation.Kind.FixCheck
+            lint.outcome shouldBe WorkflowSbtValidation.Outcome.Succeeded
+            val input = lint.lintInput.get
+            input.identity shouldBe "sm-workflow-shared-scala-lint"
+            val config = io.circe.parser.parse(input.configJson).toOption.get
+            val delta = config.hcursor.downField("sm-workflow").downField("scala-lint").downField("context")
+              .get[Vector[Json]]("delta").toOption.get
+            delta.map(_.hcursor.get[String]("path").toOption.get) shouldBe Vector(_scala_path)
+          }
           state.impact.get.depth shouldBe "FULL"
           state.receipts.filter(_.identity == "test").foreach(r => _assert_product_check_(directory, r.stdout))
         })

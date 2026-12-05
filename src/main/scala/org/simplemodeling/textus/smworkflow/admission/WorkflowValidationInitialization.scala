@@ -13,7 +13,7 @@ import WorkflowSbtValidation.Kind
   * Actual fetched deltas and retained native evidence still select/exempt work.
   * @since   Nov.  9, 2026
   *  version Nov. 28, 2026
-  * @version Dec.  4, 2026
+  * @version Dec.  5, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object WorkflowValidationInitialization {
@@ -42,7 +42,7 @@ private[smworkflow] object WorkflowValidationInitialization {
         case _ => Consequence.success(initialized)
       }
       _ <- if (bound.program.toVector.flatMap(_.checks).flatMap(_.native).forall(request =>
-          request.environment.isEmpty || request.fixedBinding.exists(fixed =>
+          request.profile.nonEmpty || request.environment.isEmpty || request.fixedBinding.exists(fixed =>
             WorkflowValidation.pythonEnvironmentHostValid(request.environment, fixed)))) Consequence.unit
         else Consequence.configurationInvalid("Named Python environment does not resolve to its registered environment interpreter")
     } yield bound.copy(declarationReadFailure = discovery.swap.toOption)
@@ -120,17 +120,29 @@ private[smworkflow] object WorkflowValidationInitialization {
             case WorkflowValidation.Purpose.FixCheck | WorkflowValidation.Purpose.Analyze => "lint"
             case _ => "unsupported"
           }
+          flutter = declaration.profile.nonEmpty
+          flutterOperation = purpose match {
+            case WorkflowValidation.Purpose.Analyze => "analyze"
+            case WorkflowValidation.Purpose.Test => "test"
+            case WorkflowValidation.Purpose.Build => "build"
+            case _ => "unsupported"
+          }
           workspaces = plan.hcursor.get[Vector[Json]]("workspaces").getOrElse(Vector.empty).filter(row =>
             row.hcursor.get[String]("identity").contains(declaration.workspace) && row.hcursor.get[String]("root").contains(root.toString))
-          programs = plan.hcursor.get[Vector[Json]]("validationChecks").getOrElse(Vector.empty).filter(row =>
+          programs = if (flutter) plan.hcursor.get[Vector[Json]]("flutterPrograms").getOrElse(Vector.empty).filter(row =>
+            row.hcursor.get[String]("target").contains(declaration.workspace) &&
+            row.hcursor.get[String]("identity").contains(declaration.binding) &&
+            row.hcursor.get[String]("profile").toOption == declaration.profile &&
+            row.hcursor.get[String]("operation").contains(flutterOperation))
+          else plan.hcursor.get[Vector[Json]]("validationChecks").getOrElse(Vector.empty).filter(row =>
             row.hcursor.get[String]("target").contains(declaration.workspace) &&
             row.hcursor.get[String]("checkIdentity").contains(declaration.check) &&
             row.hcursor.get[String]("identity").contains(declaration.binding) &&
             row.hcursor.get[String]("purpose").contains(nativePurpose))
-          _ <- if (workspaces.size == 1 && programs.size == 1 && nativePurpose != "unsupported" &&
+          _ <- if (workspaces.size == 1 && programs.size == 1 && (if (flutter) flutterOperation != "unsupported" else nativePurpose != "unsupported") &&
               declaration.applicableInputs.forall(RepositorySyncNativeConflictInput.relative)) Consequence.unit
             else Consequence.configurationInvalid("Declared validation requires one matching fixed host check and workspace")
-          _ <- if (declaration.environment.isEmpty ||
+          _ <- if ((flutter && declaration.environment.isEmpty) || declaration.environment.isEmpty ||
               (Set("python-unittest", "python-pytest")(declaration.binding) &&
                 WorkflowValidation.pythonEnvironmentValid(declaration.environment, programs.head))) Consequence.unit
             else Consequence.configurationInvalid("Named Python environment requires an explicit matching host venv interpreter binding")
@@ -156,7 +168,9 @@ private[smworkflow] object WorkflowValidationInitialization {
             else Consequence.configurationInvalid("Python selected policy requires exact verbose fixed cases and an explicit Python interpreter")
           request = WorkflowValidation.Request(declaration.check, purpose,
             WorkflowValidation.Selection(selection, declaration.targets), declaration.binding, declaration.workspace,
-            declaration.environment, None, None, declaration.successPolicy, Some(programs.head))
+            declaration.environment, declaration.profile, declaration.target, declaration.successPolicy, Some(programs.head))
+          _ <- if (!flutter || WorkflowFlutterValidation.bindingValid(request)) Consequence.unit
+            else Consequence.configurationInvalid("Invalid Flutter declaration or host binding")
           check = V.Check(declaration.check, index + 1, workspace = Some(declaration.workspace), native = Some(request))
         } yield values :+ RepositorySyncProgramImpact.Coverage(check, declaration.applicableInputs, declaration.applicableInputs, "Declared fixed validation")
       }.map { coverage =>

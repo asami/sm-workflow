@@ -43,7 +43,8 @@ import SplitPhaseTypedStartFixture as StorageFixture
   * Optional completion timing observations delegate the actual product action.
   * @since   Oct.  7, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 28, 2026
+  *  version Nov. 28, 2026
+  * @version Dec.  5, 2026
   * @author  ASAMI, Tomoharu
   */
 private[admission] trait ThreeWorkflowManagedRepositoryFixture extends Matchers {
@@ -373,6 +374,7 @@ private[admission] trait ThreeWorkflowManagedRepositoryFixture extends Matchers 
   protected def standard_runtime: Boolean = false
   /** Only an explicit fixture override enables the configured shared scheduler. */
   protected def realtime_scheduler: Boolean = false
+  protected def fixture_global_fix_check: Option[Boolean] = None
 
   protected final case class InstalledBootstrapSelection(component: Path)
 
@@ -414,13 +416,15 @@ private[admission] trait ThreeWorkflowManagedRepositoryFixture extends Matchers 
         "retention-policy" -> "v1", "lease-policy" -> "v1", "instance-collection" -> _collection_("instances").print,
         "continuation-collection" -> _collection_("continuations").print)
         .map((key, value) => ("sm-workflow.goal-phase.persistence." + key) -> value) ++
+      fixture_global_fix_check.map(value => WorkflowFixCheckPolicy.global.name -> value.toString).toMap ++
       hostParameters // Explicit specification-owned configuration selected before this episode boots.
     val raw = if (standard_runtime) configured - ThreeWorkflowRuntimeParameters.definition.name else configured
     val directory = Files.createDirectories(root.resolve(".textus"))
     val stepauthority = ThreeWorkflowRuntimeParameters.plannedStepCommits.name
     val syncfixcheck = RepositorySyncPolicies.fixCheck.name
+    val globalfixcheck = WorkflowFixCheckPolicy.global.name
     val config = Json.obj((raw - stepauthority).toVector.map((key, value) =>
-      key -> (if (key == syncfixcheck) Json.fromBoolean(value.toBoolean) else Json.fromString(value)))*)
+      key -> (if (key == syncfixcheck || key == globalfixcheck) Json.fromBoolean(value.toBoolean) else Json.fromString(value)))*)
     val configuredauthority = raw.get(stepauthority).map(value => Json.fromBoolean(value.toBoolean))
       .orElse(Option.when(requires_separate_step_authority)(Json.False))
     Files.writeString(directory.resolve("config.json"),
@@ -477,9 +481,18 @@ private[admission] trait ThreeWorkflowManagedRepositoryFixture extends Matchers 
     val runtime = new CncfRuntime()
     val installedargs = installedBootstrap.toVector.flatMap(value => Vector("--no-default-components",
       s"--component-file=${value.component}"))
+    val fixcheckoverrides = raw.toVector.collect {
+      case (key, value) if key == globalfixcheck || key == syncfixcheck =>
+        key -> Json.fromBoolean(value.toBoolean)
+    }
+    val fixcheckargs = if (fixcheckoverrides.nonEmpty) {
+      val overridefile = directory.resolve("fix-check-overrides.json")
+      Files.writeString(overridefile, Json.obj(fixcheckoverrides*).noSpaces)
+      Vector(s"--textus.config.file=$overridefile")
+    } else Vector.empty
     val handle = try take(runtime.initializeHandle(BootstrapConfig(cwd = root, args = (Vector(
       s"--textus.assembly.descriptor=${directory.resolve("assembly.yaml")}",
-      s"--textus.test.descriptor=${directory.resolve("test.yaml")}") ++ installedargs).toArray)))
+      s"--textus.test.descriptor=${directory.resolve("test.yaml")}") ++ installedargs ++ fixcheckargs).toArray)))
     catch { case error: Throwable => runtime.closeEmbedding(); throw error }
     try {
       val owner = RuntimeBindingAdmissionFixture.admit(handle.subsystem)
@@ -531,6 +544,12 @@ private[admission] trait ThreeWorkflowManagedRepositoryFixture extends Matchers 
         name = Some(id.name), componentName = Some(id.name), version = Some("0.1.0-SNAPSHOT"), schemaVersion = Some(3),
         componentId = Some(id), config = raw))).withInstanceMetadata(ComponentInstanceMetadata(id.name, componentInstance, componentId = Some(id)))
       val component = take(factory.createPrimaryC(creation))
+      if (fixcheckargs.nonEmpty) {
+        raw.get(globalfixcheck).foreach(value =>
+          take(component.initializationParameters.resolve(WorkflowFixCheckPolicy.global)).value shouldBe Some(value.toBoolean))
+        raw.get(syncfixcheck).foreach(value =>
+          take(component.initializationParameters.resolve(RepositorySyncPolicies.fixCheck)).value shouldBe Some(value.toBoolean))
+      }
       if (installedBootstrap.nonEmpty) {
         // The specification-owned acknowledgement hook replaces the already admitted
         // same-instance service solely in this embedding fixture. Ordinary CLI runs

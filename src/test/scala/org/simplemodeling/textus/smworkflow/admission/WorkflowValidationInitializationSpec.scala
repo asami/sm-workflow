@@ -12,7 +12,7 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Shared defaults never create grants, precise coverage or successful results.
   * @since   Nov.  9, 2026
   *  version Nov. 28, 2026
-  * @version Dec.  4, 2026
+  * @version Dec.  5, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -38,6 +38,25 @@ final class WorkflowValidationInitializationSpec extends AnyWordSpec with Matche
   private def assessment(paths: String*) = RepositorySyncDocumentInputs.Assessment(paths.toVector, Vector.empty, paths.toVector, Vector.empty, "actual merge delta")
 
   "Shared validation initialization" should {
+    "bind Flutter declarations to exactly one matching host profile and workspace" in {
+      import WorkflowValidation.*
+      // Given a declared web build and a matching v9 program
+      val declaration = Declaration("web", Vector("lib", "web"), "flutter-web", "project", None,
+        Vector.empty, "flutter-verified", Some(Purpose.Build), Some(SelectionKind.NotApplicable), Some("local"), Some("web/release"))
+      val candidate = WorkflowProjectDeclaration.Project(Vector("lib", "web"), Vector("README.md"), "Flutter project", false,
+        checks = Vector(declaration))
+      val program = Json.obj("target" -> "project".asJson, "profile" -> "local".asJson,
+        "operation" -> "build".asJson, "identity" -> "flutter-web".asJson)
+      val host = Json.obj("workspaces" -> Json.arr(Json.obj("identity" -> "project".asJson, "root" -> root.toString.asJson)),
+        "flutterPrograms" -> Json.arr(program))
+      // When initialization resolves the declaration
+      val request = take(I.assembleC(root, host, Some(candidate), None, None)).program.get.checks.head.native.get
+      // Then the exact profile, target and host binding are retained
+      request.target shouldBe Some("web/release")
+      request.fixedBinding shouldBe Some(program)
+      I.assembleC(root, host.mapObject(_.add("flutterPrograms", Json.arr(program, program))), Some(candidate), None, None).isSuccess shouldBe false
+      I.assembleC(root, host, Some(candidate.copy(checks = Vector(declaration.copy(profile = Some("other"))))), None, None).isSuccess shouldBe false
+    }
     "select a Python marker default only from a matching fixed host program" in {
       val marker = WorkflowProjectDeclaration.Project(Vector("src", "tests", "pyproject.toml"), Vector("README.md"),
         "Python marker", false, pythonProject = true)

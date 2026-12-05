@@ -19,7 +19,7 @@ import WorkflowManagedProcessExecution as E
   * reset, stashed or used as the candidate's product-check workspace.
   * @since   Oct. 28, 2026
   *  version Nov. 26, 2026
-  * @version Dec.  4, 2026
+  * @version Dec.  5, 2026
   */
 private[smworkflow] object RepositorySyncPurposeRuntime {
   type Finish = (N.Stage, G.Observed) => Consequence[V.RepositorySyncAdvanceResult]
@@ -511,20 +511,18 @@ private[smworkflow] object RepositorySyncPurposeRuntime {
             workspace <- WorkspaceId.parseC(slot.checkWorkspaces.getOrElse(check.identity, slot.workspace))
             _ <- if (workspace.value == check.native.get.workspace) Consequence.unit
               else N.invalid("native purpose check workspace differs from its fixed selection")
-            identity <- ValidationCheckId.parseC(check.identity)
-            result <- E.validationCheckAttemptC(scoped, ValidationCheckTarget(workspace, identity),
+            result <- E.commonValidationAttemptC(scoped, check.native.get,
               Some(cause => _purpose_validation_error_c(store, intent, prefix, done, retry, check, "returned-error", cause)))
             observed <- result match {
-              case ValidationCheckExecutionAttempt.Observed(value) => WorkflowValidation.nativeObservationC(check.native.get, value).flatMap { observed =>
+              case E.CommonValidationAttempt.Observed(observed) =>
                 WorkflowValidation.prerequisiteConclusion(observed) match {
                   case Some(cause) => _purpose_validation_error_c(store, intent, prefix, done, retry, check,
                     "prerequisite-unavailable", cause, Some(observed))
                   case None => Consequence.success(observed)
                 }
-              }
-              case ValidationCheckExecutionAttempt.AdmissionRejected(_, _, cause) =>
+              case E.CommonValidationAttempt.AdmissionRejected(cause) =>
                 _purpose_validation_error_c(store, intent, prefix, done, retry, check, "admission-rejected", cause)
-              case ValidationCheckExecutionAttempt.Uncertain(_, _, cause) =>
+              case E.CommonValidationAttempt.Uncertain(cause) =>
                 _purpose_validation_error_c(store, intent, prefix, done, retry, check, "uncertain", cause)
             }
           } yield C.nativeReceipt(check.identity, observed)

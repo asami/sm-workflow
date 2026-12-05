@@ -14,7 +14,7 @@ import org.simplemodeling.scalalint.ScalaLintProfiles
   * Optional discovery grants no file access and never executes a build definition.
   * @since   Nov.  9, 2026
   *  version Nov. 24, 2026
-  * @version Dec.  4, 2026
+  * @version Dec.  5, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object WorkflowProjectDeclaration {
@@ -181,7 +181,7 @@ private[smworkflow] object WorkflowProjectDeclaration {
         if (!field.succeeded) Consequence.success(Vector.empty)
         else {
           val required = Set("check", "applicableInputs", "binding", "workspace", "targets", "successPolicy")
-          val allowed = required ++ Set("environment", "purpose", "selection")
+          val allowed = required ++ Set("environment", "purpose", "selection", "profile", "target")
           val parsed = field.focus.flatMap(_.asArray).toRight("checks must be an array").flatMap { entries =>
             entries.foldLeft[Either[String, Vector[WorkflowValidation.Declaration]]](Right(Vector.empty)) { (acc, entry) => for {
               prior <- acc

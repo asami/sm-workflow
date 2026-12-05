@@ -1,6 +1,6 @@
 /**
  * @since   Dec.  4, 2026
- * @version Dec.  4, 2026
+ * @version Dec.  5, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -45,11 +45,13 @@ private[smworkflow] object WorkflowValidation {
   /** Declarations refer to registered bindings; they do not authorize arbitrary commands. */
   final case class Declaration(check: String, applicableInputs: Vector[String], binding: String,
     workspace: String, environment: Option[String], targets: Vector[String], successPolicy: String,
-    purpose: Option[Purpose] = None, selection: Option[SelectionKind] = None)
+    purpose: Option[Purpose] = None, selection: Option[SelectionKind] = None,
+    profile: Option[String] = None, target: Option[String] = None)
 
   /** Native fixed-program observations are distinct from SBT receipts. The raw
     * process is retained so readback can rederive, rather than trust, verdicts. */
-  final case class NativeObservation(request: Request, process: ProcessExecutionResult, attempt: Attempt)
+  final case class NativeObservation(request: Request, process: ProcessExecutionResult, attempt: Attempt,
+    flutter: Option[WorkflowFlutterValidation.Receipt] = None)
 
   /** Only a proved launcher-level unavailable prerequisite permits the same
     * check to be attempted again after its returned process was retained. */
@@ -348,7 +350,7 @@ private[smworkflow] object WorkflowValidation {
   given Encoder[Attempt] = deriveEncoder
   given Decoder[Attempt] = deriveDecoder
   given Encoder[Declaration] = deriveEncoder[Declaration].mapJson(_.mapObject(_.filter {
-    case ("purpose" | "selection", value) => !value.isNull
+    case ("purpose" | "selection" | "profile" | "target", value) => !value.isNull
     case _ => true
   }))
   given Decoder[Declaration] = deriveDecoder
@@ -362,14 +364,31 @@ private[smworkflow] object WorkflowValidation {
   }
   given Encoder[NativeObservation] = Encoder.instance(value => Json.obj(
     "request" -> value.request.asJson, "process" -> WorkflowSbtCapture.encode(value.process),
-    "attempt" -> value.attempt.asJson))
+    "attempt" -> value.attempt.asJson).mapObject(fields => value.flutter.fold(fields)(receipt =>
+      fields.add("flutter", WorkflowFlutterValidation.encode(receipt)))))
   given Decoder[NativeObservation] = Decoder.instance(cursor => for {
-    _ <- Either.cond(cursor.keys.exists(_.toSet == Set("request", "process", "attempt")), (),
+    _ <- Either.cond(cursor.keys.exists(keys => Set(Set("request", "process", "attempt"),
+      Set("request", "process", "attempt", "flutter"))(keys.toSet)), (),
       DecodingFailure("Malformed native validation observation", cursor.history))
     request <- cursor.get[Request]("request")
     raw <- cursor.get[Json]("process")
     process <- WorkflowSbtCapture.decode(raw).left.map(DecodingFailure(_, cursor.history))
     attempt <- cursor.get[Attempt]("attempt")
+    flutter <- cursor.downField("flutter").focus match {
+      case None => Right(None)
+      case Some(value) => WorkflowFlutterValidation.decode(value).map(Some(_)).left.map(DecodingFailure(_, cursor.history))
+    }
+    actual <- flutter match {
+      case Some(receipt) => WorkflowFlutterValidation.observationC(request, process, receipt).toOption
+        .toRight(DecodingFailure("Invalid Flutter validation result", cursor.history))
+      case None => _decode_native_c(cursor, request, process)
+    }
+    _ <- Either.cond(actual.attempt == attempt || (flutter.isEmpty && _legacyNativeAttempt(actual).contains(attempt)), (),
+      DecodingFailure("Native verdict or evidence differs from capture", cursor.history))
+  } yield actual.copy(attempt = attempt))
+
+  private def _decode_native_c(cursor: io.circe.HCursor, request: Request,
+    process: ProcessExecutionResult): Decoder.Result[NativeObservation] = for {
     workspace <- org.goldenport.cncf.workspace.WorkspaceId.parseC(request.workspace).toOption
       .toRight(DecodingFailure("Invalid native workspace", cursor.history))
     check <- org.goldenport.cncf.processexecution.ValidationCheckId.parseC(request.check).toOption
@@ -384,7 +403,5 @@ private[smworkflow] object WorkflowValidation {
       ValidationCheckOperation.Run, process, purpose)
     actual <- nativeObservationC(request, result).toOption
       .toRight(DecodingFailure("Invalid native validation result", cursor.history))
-    _ <- Either.cond(actual.attempt == attempt || _legacyNativeAttempt(actual).contains(attempt), (),
-      DecodingFailure("Native verdict or evidence differs from capture", cursor.history))
-  } yield NativeObservation(request, process, attempt))
+  } yield actual
 }

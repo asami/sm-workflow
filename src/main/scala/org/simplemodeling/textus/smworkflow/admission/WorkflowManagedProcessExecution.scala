@@ -21,7 +21,7 @@ import org.goldenport.protocol.operation.OperationResponse
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
   *  version Nov. 30, 2026
-  * @version Dec.  4, 2026
+  * @version Dec.  5, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object WorkflowManagedProcessExecution {
@@ -309,6 +309,56 @@ private[smworkflow] object WorkflowManagedProcessExecution {
     _ <- if (matched) Consequence.unit else Consequence.stateConflict("Workflow native validation result differs from its selected intent")
   } yield result
 
+  enum CommonValidationAttempt {
+    case Observed(value: WorkflowValidation.NativeObservation)
+    case AdmissionRejected(cause: Conclusion)
+    case Uncertain(cause: Conclusion)
+  }
+
+  def commonValidationAttemptC(core: ActionCall.Core, request: WorkflowValidation.Request,
+    returnedError: Option[Conclusion => Consequence[CommonValidationAttempt]] = None): Consequence[CommonValidationAttempt] = {
+    def _returned_(result: Consequence[CommonValidationAttempt]): Consequence[CommonValidationAttempt] = result match {
+      case Consequence.Failure(reason) => returnedError.fold[Consequence[CommonValidationAttempt]](Consequence.Failure(reason))(_(reason))
+      case other => other
+    }
+    val flutter = request.fixedBinding.exists(_.hcursor.get[String]("operation").toOption.exists(Set("analyze", "test", "build")))
+    if (flutter) _returned_(for {
+      _ <- if (WorkflowFlutterValidation.bindingValid(request)) Consequence.unit
+        else Consequence.configurationInvalid("Flutter request differs from its fixed host binding")
+      plan <- RepositorySyncPurposeMaterializationContinuation.hostPlanC(core)
+      programs = plan.hcursor.get[Vector[Json]]("flutterPrograms").getOrElse(Vector.empty)
+      _ <- if (plan.hcursor.get[String]("schema").contains("cncf.runtime-process-execution.v9") &&
+        request.fixedBinding.exists(binding => programs.count(_ == binding) == 1)) Consequence.unit
+        else Consequence.configurationInvalid("Flutter fixed host binding is absent or changed")
+      target <- WorkflowFlutterValidation.targetC(request)
+      result <- new Execution(core).runFlutterAttemptC(target)
+      actual <- result match {
+        case FlutterExecutionAttempt.Observed(value) => WorkflowFlutterValidation.observedC(request, value).map(CommonValidationAttempt.Observed.apply)
+        case FlutterExecutionAttempt.AdmissionRejected(selected, operation, cause) if selected == target &&
+            operation == _flutter_operation(target) && cause != null => Consequence.success(CommonValidationAttempt.AdmissionRejected(cause))
+        case FlutterExecutionAttempt.Uncertain(selected, operation, cause) if selected == target &&
+            operation == _flutter_operation(target) && cause != null => Consequence.success(CommonValidationAttempt.Uncertain(cause))
+        case _ => Consequence.stateConflict("Flutter attempt differs from its selected intent")
+      }
+    } yield actual)
+    else _returned_(for {
+      workspace <- WorkspaceId.parseC(request.workspace)
+      identity <- ValidationCheckId.parseC(request.check)
+      result <- validationCheckAttemptC(core, ValidationCheckTarget(workspace, identity))
+      actual <- result match {
+        case ValidationCheckExecutionAttempt.Observed(value) => WorkflowValidation.nativeObservationC(request, value).map(CommonValidationAttempt.Observed.apply)
+        case ValidationCheckExecutionAttempt.AdmissionRejected(_, _, cause) => Consequence.success(CommonValidationAttempt.AdmissionRejected(cause))
+        case ValidationCheckExecutionAttempt.Uncertain(_, _, cause) => Consequence.success(CommonValidationAttempt.Uncertain(cause))
+      }
+    } yield actual)
+  }
+
+  private def _flutter_operation(target: FlutterTarget): FlutterOperation = target match {
+    case _: FlutterAnalyzeTarget => FlutterOperation.Analyze
+    case _: FlutterTestTarget => FlutterOperation.Test
+    case _: FlutterBuildTarget => FlutterOperation.Build
+  }
+
   /** Preserve the originating command failure, including its complete cause chain. */
   private[admission] def validationExecutionError[A](cause: org.goldenport.Conclusion): Consequence[A] =
     Consequence.Failure(cause)
@@ -381,6 +431,11 @@ private[smworkflow] object WorkflowManagedProcessExecution {
     def runSbtAttemptC(program: ExecUowM[SbtExecutionAttempt]): Consequence[SbtExecutionAttempt] = executeProgram(program)
     def runValidationCheckAttemptC(target: ValidationCheckTarget): Consequence[ValidationCheckExecutionAttempt] =
       executeProgram(validation_check_attempt(target))
+    def runFlutterAttemptC(target: FlutterTarget): Consequence[FlutterExecutionAttempt] = target match {
+      case value: FlutterAnalyzeTarget => executeProgram(flutter_analyze_attempt(value))
+      case value: FlutterTestTarget => executeProgram(flutter_test_attempt(value))
+      case value: FlutterBuildTarget => executeProgram(flutter_build_attempt(value))
+    }
     def prepareGit[A](target: GitTarget, operation: GitOperation[A]): ExecUowM[GitExecutionResult[A]] = operation match {
       case GitOperation.Branch => git_branch(target)
       case GitOperation.Root => git_root(target)

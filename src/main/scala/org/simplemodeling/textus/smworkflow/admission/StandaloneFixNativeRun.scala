@@ -98,7 +98,7 @@ private[smworkflow] object BoundedWorkRuntime {
   * @since   Oct. 26, 2026
   *  version Oct. 28, 2026
   *  version Nov. 30, 2026
-  * @version Dec.  4, 2026
+  * @version Dec.  5, 2026
   */
 private[smworkflow] object StandaloneFixNativeRun extends BoundedWorkNativeRun(false) {
   type Host = BoundedWorkRuntime.Host
@@ -1154,23 +1154,22 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
         request <- check.native.map(Consequence.success).getOrElse(invalid("Native validation request is missing"))
         plan <- RepositorySyncPurposeMaterializationContinuation.hostPlanC(core)
         workspaces <- plan.hcursor.get[Vector[Json]]("workspaces").fold(e => invalid(e.message), Consequence.success)
-        bindings <- plan.hcursor.get[Vector[Json]]("validationChecks").fold(e => invalid(e.message), Consequence.success)
+        bindings <- plan.hcursor.get[Vector[Json]](if (request.profile.nonEmpty) "flutterPrograms" else "validationChecks").fold(e => invalid(e.message), Consequence.success)
         matching = bindings.filter(row => row.hcursor.get[String]("target").contains(request.workspace) &&
-          row.hcursor.get[String]("identity").contains(request.binding) && row.hcursor.get[String]("checkIdentity").contains(request.check))
+          row.hcursor.get[String]("identity").contains(request.binding) &&
+          (if (request.profile.nonEmpty) row.hcursor.get[String]("profile").toOption == request.profile
+           else row.hcursor.get[String]("checkIdentity").contains(request.check)))
         _ <- if (check.scopeValid && request.check == check.identity && matching.size == 1 && request.fixedBinding.contains(matching.head) &&
           workspaces.count(row => row.hcursor.get[String]("identity").contains(request.workspace) &&
             row.hcursor.get[String]("root").contains(payload.root)) == 1) Consequence.unit
           else invalid("Native validation binding or workspace differs from its selected candidate")
-        workspace <- WorkspaceId.parseC(request.workspace)
-        identity <- ValidationCheckId.parseC(request.check)
         intent <- S.intentC(s)
         executing = payload.copy(state = intent)
         savedIntent <- saveC(h, store, record, executing, core)
-        attempt <- E.validationCheckAttemptC(core, ValidationCheckTarget(workspace, identity),
+        attempt <- E.commonValidationAttemptC(core, request,
           Some(reason => _save_validation_error_c(h, store, savedIntent, executing, check, "returned-error", reason, core)))
         response <- attempt match {
-          case ValidationCheckExecutionAttempt.Observed(actual) => for {
-            observation <- WorkflowValidation.nativeObservationC(request, actual)
+          case E.CommonValidationAttempt.Observed(observation) => for {
             _ <- WorkflowValidation.prerequisiteConclusion(observation) match {
               case Some(cause) => _save_validation_error_c(h, store, savedIntent, executing, check,
                 "prerequisite-unavailable", cause, core, Some(observation))
@@ -1183,9 +1182,9 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
             saved <- saveC(h, store, savedIntent, retained, core)
             result <- _progress_c(h, definition, store, saved, retained, core, depth + 1)
           } yield result
-          case ValidationCheckExecutionAttempt.AdmissionRejected(_, _, reason) =>
+          case E.CommonValidationAttempt.AdmissionRejected(reason) =>
             _save_validation_error_c(h, store, savedIntent, executing, check, "admission-rejected", reason, core)
-          case ValidationCheckExecutionAttempt.Uncertain(_, _, reason) =>
+          case E.CommonValidationAttempt.Uncertain(reason) =>
             _save_validation_error_c(h, store, savedIntent, executing, check, "uncertain", reason, core)
         }
       } yield response
