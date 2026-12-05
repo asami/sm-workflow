@@ -71,3 +71,10 @@ evidence and accepted Steps. It does not retroactively condition that release.
 
 Retain the Phase 8 origin Session and its 10/10 history. Planning this Phase
 changes neither that history nor any earlier successful or uncertain result.
+
+- [ ] P22-14: [Phase 6.8 delegation operational qualification](phase-22.md#phase-68-delegation-operational-qualification).
+      Retain real installed cross-chat evidence from authorized dispatch
+      through selected checks, commit, required publication, result return
+      and requester adoption/re-entry. Reuse equivalent Phase 17/ordinary-use
+      evidence. Retain missing live or recovery provenance as unverified;
+      no historical result replay or implicit authority.
