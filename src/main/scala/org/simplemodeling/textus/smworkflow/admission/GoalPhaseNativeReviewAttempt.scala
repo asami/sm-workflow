@@ -577,13 +577,6 @@ private[admission] object GoalPhaseNativeReviewAttempt {
   def configurationStopC(binding: Binding, outcome: Option[Outcome]): Consequence[Unit] =
     configurationDiagnostic(binding, outcome).fold(Consequence.unit)(Consequence.Failure(_))
 
-  def executionDiagnostic(binding: Binding, outcome: Option[Outcome]): Option[Conclusion] =
-    outcome.flatMap(timeout(binding, _)).map(WorkflowAiDispatch.providerTimeoutDiagnostic)
-      .orElse(configurationDiagnostic(binding, outcome))
-
-  def executionStopC(binding: Binding, outcome: Option[Outcome]): Consequence[Unit] =
-    executionDiagnostic(binding, outcome).fold(Consequence.unit)(Consequence.Failure(_))
-
   private val _daily_reservation = "verified-daily-reservation"
 
   def dailyUncertain(binding: Binding, outcome: Outcome): Boolean =
@@ -622,6 +615,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
 
   def route(value: Attempt): Route = value.outcome.map(_.status) match {
     case Some("completed") => Route.Native
+    case Some("timed-out") if value.binding.profile.flatMap(_.fallbackDecision).exists(_.transport == "codex") => Route.Codex
     case Some("not-dispatched" | "terminated-failure") if value.binding.dailyOnly.contains(true) => Route.Wait
     case Some("not-dispatched" | "terminated-failure" | "caller-execution") => Route.Codex
     case _ => Route.Wait
@@ -639,6 +633,8 @@ private[admission] object GoalPhaseNativeReviewAttempt {
         detail.fold("")(reason => ", rejection reason=" + reason.wire) + evidence.map(", " + _).mkString + ")."
     case Some(outcome) if outcome.status == "not-dispatched" =>
       "Native provider review was not dispatched (" + noSendDetail(outcome) + ")."
+    case Some(outcome) if outcome.status == "timed-out" =>
+      "Native provider review declined after timeout (" + timeout(value.binding, outcome).getOrElse(outcome.reason) + ")."
     case Some(outcome) if outcome.status == "caller-execution" =>
       "Native provider selected caller execution (" + outcome.reason +
         outcome.receipt.flatMap(_.facts.hcursor.get[String]("ai.task.api_disposition").toOption)
@@ -757,7 +753,8 @@ private[admission] object GoalPhaseNativeReviewAttempt {
           if (raw.isDefined) WorkflowRejectedProviderRecord.mark(explained, reference) else explained
         })))
     }
-    if (WorkflowAiDispatch.providerTimeout(facts, binding.attempt, binding.continuation).nonEmpty)
+    if (value.disposition != WorkflowAiDispatch.Disposition.ApiCompleted &&
+        WorkflowAiDispatch.providerTimeout(facts, binding.attempt, binding.continuation).nonEmpty)
       return Outcome("timed-out", "provider-timeout", receipt)
     value.disposition match {
       case WorkflowAiDispatch.Disposition.CallerExecution if value.apiDisposition.contains(WorkflowAiDispatch.ApiDisposition.Uncertain) &&
@@ -1063,7 +1060,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       } yield Retained(record, actual)
     }
     complete <- if (!result.value.binding.followupSlotsVersion.contains(2) || result.value.outcome.isEmpty ||
-        result.value.outcome.exists(outcome => Set("configuration-error", "timed-out")(outcome.status)))
+        result.value.outcome.exists(_.status == "configuration-error"))
       Consequence.success(result)
     else retainedFollowupC(storage, current, result, core).map { followup =>
       followup match {
@@ -1075,6 +1072,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
             else None
           Retained(retained.record, result.value.copy(outcome = effective), Some(retained))
         case Some(retained) => Retained(retained.record, result.value.copy(outcome = None), Some(retained))
+        case None if result.value.outcome.exists(_.status == "timed-out") => result
         case None => result.copy(value = result.value.copy(outcome = None))
       }
     }
@@ -1135,7 +1133,9 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     found <- adapter.loadRetainedC(_reference(first.value.binding.session, first.value.binding.sourceRevision, "followup-intent"))(using core.executionContext)
     result <- found match {
       case None => GoalPhaseNativeHistory.nextC(current, first.record).flatMap { next =>
-        if (next.isEmpty) Consequence.success(None) else F.invalid("review history crossed an absent follow-up intent")
+        if (next.isEmpty || (first.value.outcome.exists(_.status == "timed-out") &&
+            next.exists(_.causation.value == intentCause))) Consequence.success(None)
+        else F.invalid("review history crossed an absent follow-up intent")
       }
       case Some(saved) => for {
         intent <- followupCodec.decode(followupCodec.encode(saved.receipt.payload.value)).fold(F.invalid, Consequence.success)

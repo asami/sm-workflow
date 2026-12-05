@@ -571,22 +571,20 @@ private[smworkflow] object WorkflowAiDispatch {
         cursor.get[String]("schema_version").contains("textus-ai.route-attempts.v1") &&
         cursor.get[String]("request_id").contains(request) &&
         cursor.get[String]("work_identity").contains(work))
-      .flatMap(_.get[Vector[Json]]("attempts").toOption).flatMap(_.lastOption).flatMap { entry =>
-        val cursor = entry.hcursor
-        for {
-          reason <- cursor.get[String]("reason").toOption.filter(_timeout_reasons)
-          route <- cursor.get[String]("route").toOption.filter(
+      .flatMap(_.get[Vector[Json]]("attempts").toOption).flatMap { attempts =>
+        val observed = attempts.map(_.hcursor)
+        val unresolved = observed.exists(entry => entry.get[String]("disposition").contains("uncertain") &&
+          !entry.get[String]("reason").toOption.exists(_timeout_reasons))
+        if (unresolved) None
+        else observed.reverseIterator.flatMap { entry => for {
+          reason <- entry.get[String]("reason").toOption.filter(_timeout_reasons)
+          route <- entry.get[String]("route").toOption.filter(
             Set("local-ollama", "openai-daily", "openai-complimentary-monthly"))
-          disposition = if (reason == "provider-timeout-before-dispatch") "failed" else "uncertain"
-          if cursor.get[String]("disposition").contains(disposition)
-        } yield s"$route: $reason"
+          disposition <- entry.get[String]("disposition").toOption
+          if disposition == "declined" ||
+            disposition == (if (reason == "provider-timeout-before-dispatch") "failed" else "uncertain")
+        } yield s"$route: $reason" }.nextOption()
       }
-
-  def providerTimeoutDiagnostic(detail: String): Conclusion =
-    Conclusion.from(new java.net.SocketTimeoutException("AI provider I/O timeout: " + detail))
-
-  def providerTimeoutC[A](detail: String): Consequence[A] =
-    Consequence.Failure(providerTimeoutDiagnostic(detail))
 
   /** A completed result is admitted only for the active, identity-bound route
     * and the producer receipt must agree with the returned execution facts. */

@@ -733,42 +733,21 @@ private[admission] abstract class GoalPhaseNativeReviewRoutingFixture(continuati
               retained.exists(_.causation.value.endsWith(":file-result")) shouldBe false
             } finally _sqlite_("DROP TRIGGER fixture_interrupt_next_repair")
           }
-          if (mode == "generic-review-timeout") {
-            When("the first independent review receives a provider HTTP timeout")
-            val timedout = owner.executeOperationResponseInContext(Request.of(component = component.name,
-              service = "GoalPhaseService", operation = "advanceGoalPhase",
-              properties = NativeWorkflowOperationInputFixture.advance(session.value)), actor)
-            Then("ordinary Advance reports the I/O error and retry accepts one review in the same Session")
-            timedout match {
-              case Consequence.Failure(error) => error.display should include ("AI provider I/O timeout")
-              case _ => fail("The first independent review must return a timeout error")
-            }
-            calls.size shouldBe 1
-            read_value[V.GoalPhaseAdvanceResult](_advance_()).message should include ("included-provider-result")
-            _advance_()
-            calls.map(_id).distinct.size shouldBe 2
-            calls.size shouldBe 2
-            scala.util.boundary.break(())
-          }
-          if (mode == "generic-repair-timeout") {
-            When("the first native repair receives a provider HTTP timeout")
-            val timedout = owner.executeOperationResponseInContext(Request.of(component = component.name, service = "GoalPhaseService",
-              operation = "advanceGoalPhase", properties = NativeWorkflowOperationInputFixture.advance(session.value)), actor)
-            Then("ordinary Advance reports the I/O error and retry applies one result in the same Session")
-            timedout match {
-              case Consequence.Failure(error) => error.display should include ("AI provider I/O timeout")
-              case Consequence.Success(value) => fail("The first repair Advance must return a timeout error: " +
-                read_value[V.GoalPhaseAdvanceResult](value).message)
-            }
-            calls.count(_isRepair) shouldBe 1
-            read_value[V.GoalPhaseAdvanceResult](_advance_())
-            val repairs = calls.filter(_isRepair).map(_id)
-            repairs.size shouldBe 2
-            repairs.distinct.size shouldBe 2
+          if (Set("generic-review-timeout", "generic-repair-timeout")(mode)) {
+            When("the native provider returns an HTTP timeout")
+            val first = read_value[V.GoalPhaseAdvanceResult](_advance_())
+            Then("ordinary Advance issues one fallback assignment in the same Session")
+            val kind = if (mode == "generic-repair-timeout") "RepairStep" else "ReviewStep"
+            first.work.map(_.kind) shouldBe Some(kind)
+            first.message should include ("timeout")
+            val observedcalls = calls.map(_id)
+            observedcalls.size shouldBe (if (kind == "RepairStep") 2 else 1)
+            val second = read_value[V.GoalPhaseAdvanceResult](_advance_())
+            second.issuedWorkContext shouldBe first.issuedWorkContext
+            calls.map(_id) shouldBe observedcalls
             prepare(call => call.goalCurrentC(session).map { state =>
               val causes = state.history.map(_.causation.value)
-              causes.count(_ == repairs.head + ":result") shouldBe 1
-              causes.count(_ == repairs.last + ":file-result") shouldBe 1
+              causes.exists(_.endsWith(":file-result")) shouldBe false
             })
             scala.util.boundary.break(())
           }

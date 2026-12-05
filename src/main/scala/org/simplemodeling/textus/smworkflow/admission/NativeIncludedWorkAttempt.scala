@@ -65,7 +65,7 @@ private[admission] object NativeIncludedWorkAttempt {
     if Set("openai", "ollama")(provider)
   } yield provider + ":" + id
 
-  def interrupted(outcome: Outcome): Boolean = Set("timed-out", "uncertain")(outcome.status)
+  def interrupted(outcome: Outcome): Boolean = outcome.status == "uncertain"
 
   def timeout(retained: Retained): Option[String] = retained.outcome.filter(_.status == "timed-out")
     .flatMap(_.evidence).flatMap(WorkflowAiDispatch.providerTimeout(_, identity(retained.binding), retained.binding.continuation))
@@ -490,7 +490,7 @@ private[admission] object NativeIncludedWorkAttempt {
         key == WorkflowRejectedProviderRecord.referenceKey || key == WorkflowRejectedProviderRecord.unavailableKey
     }.map { case (key, entry) => key -> Json.fromString(entry) }.toVector*)
     val evidence = Some(facts)
-    if (binding.kind == "phase-repair" &&
+    if (binding.kind == "phase-repair" && value.disposition != WorkflowAiDispatch.Disposition.ApiCompleted &&
         WorkflowAiDispatch.providerTimeout(facts, identity(binding), binding.continuation).nonEmpty)
       return Outcome("timed-out", "provider-timeout", evidence)
     val version = binding.input.hcursor.get[Int]("followupSlotsVersion").toOption
