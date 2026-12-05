@@ -120,7 +120,7 @@ private[smworkflow] object WorkflowScalaToolProcess {
     _ <- if (_valid_input(input)) Consequence.unit
       else Consequence.stateConflict("Invalid Scalafix preview input")
     _ <- WorkspaceFilePath.parseC(input.path)
-    _ <- if (Set[String]("RedundantSyntax.finalObject", "ProcedureSyntax").contains(rule) &&
+    _ <- if (Set[String]("RedundantSyntax.finalObject", "RedundantSyntax.configured", "ProcedureSyntax").contains(rule) &&
       Set[String]("2.12.18", "3.3.8").contains(scalaVersion))
       Consequence.unit else Consequence.stateConflict("Unsupported Scalafix preview rule or dialect")
     json = _input_json(input).mapObject(_.add("schemaVersion", "sm-workflow.scalafix-preview-input.v1".asJson)

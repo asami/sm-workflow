@@ -279,10 +279,12 @@ private[smworkflow] object GoalPhaseNativeScalaCleanup {
     _run_c(session, declaration, core, source, current, step, paths, inspect, _lint_provider, workspace => {
       def _configuration_() = WorkflowScalaLintAction.rewriteC(core, declaration.target.root, workspace.value, _cleanup_rule)
       _configuration_().map(_.map(config => Selection("scalafix", _lint_path, config.configuration,
-        input => Tool.scalafixC(core, input, "RedundantSyntax.finalObject", config.scalaVersion),
+        input => Tool.scalafixC(core, input,
+          if (config.syntaxRewrites == Set("finalObject")) "RedundantSyntax.finalObject" else "RedundantSyntax.configured",
+          config.scalaVersion),
         () => _configuration_().map(_.exists(value =>
           value.scalaVersion == config.scalaVersion && value.configuration == config.configuration)),
-        (_, original, replacement) => Consequence.success(_redundant_final_object(original, replacement)))))
+        (_, original, replacement) => Consequence.success(_redundant_syntax(original, replacement, config.syntaxRewrites)))))
     })
 
   /** A semantic rule reads a single compiler snapshot for its entire selection.
@@ -308,7 +310,7 @@ private[smworkflow] object GoalPhaseNativeScalaCleanup {
     } yield result
   }
 
-  private val _named_import = raw"import (?:_root_\.)?(?:java|scala)\.(?:[a-z][A-Za-z0-9_]*\.)*([A-Z][A-Za-z0-9_]*)(?:[ \t]*)".r
+  private val _named_import = raw"import (?:_root_\.)?(?:[a-z][A-Za-z0-9_]*\.)+([A-Z][A-Za-z0-9_]*)(?:[ \t]*)".r
   private final case class ImportRegion(prefix: Vector[String], names: Vector[String], suffix: Vector[String])
 
   private def _import_region(source: String): Option[ImportRegion] = {
@@ -326,16 +328,24 @@ private[smworkflow] object GoalPhaseNativeScalaCleanup {
     }
   }
 
-  private def _redundant_final_object(original: String, replacement: String): Boolean = {
+  private val _plain_interpolated_val = "( *(?:private )?val [A-Za-z_][A-Za-z0-9_]*(?:: String)? = )s(\"[A-Za-z0-9 .,!?_-]*\")".r
+
+  private def _redundant_syntax(original: String, replacement: String, enabled: Set[String]): Boolean = {
     val before = original.split("\\n", -1).toVector
     val after = replacement.split("\\n", -1).toVector
     before.size == after.size && !original.contains('\r') && original != replacement &&
       before.zip(after).zipWithIndex.forall { case ((previous, next), ordinal) =>
         if (previous == next) true
+        else if (!DeterministicRepair.codeAtLine(before, ordinal)) false
         else {
           val offset = previous.takeWhile(_ == ' ').length
-          previous.matches(" *final object [A-Za-z_][A-Za-z0-9_]* \\{\\}?") &&
-            next == previous.patch(offset, "", 6) && DeterministicRepair.codeAtLine(before, ordinal)
+          val finalobject = enabled("finalObject") && previous.matches(" *final object [A-Za-z_][A-Za-z0-9_]* \\{\\}?") &&
+            next == previous.patch(offset, "", 6)
+          val plainstring = enabled("stringInterpolator") && (previous match {
+            case _plain_interpolated_val(prefix, literal) => next == prefix + literal
+            case _ => false
+          })
+          finalobject || plainstring
         }
       }
   }

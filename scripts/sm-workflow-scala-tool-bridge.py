@@ -121,7 +121,7 @@ def scalafix(request, executable):
     rule = request['rule']
     version = request['scalaVersion']
     if (not str(path).endswith('.scala') or not isinstance(request['source'], str)
-            or rule not in ('RedundantSyntax.finalObject', 'ProcedureSyntax', 'OrganizeImports')
+            or rule not in ('RedundantSyntax.finalObject', 'RedundantSyntax.configured', 'ProcedureSyntax', 'OrganizeImports')
             or version not in ('2.12.18', '3.3.8')
             or (semantic != (rule == 'OrganizeImports')) or (semantic and version != '3.3.8')):
         raise ValueError('unsupported Scalafix rule or Scala dialect')
@@ -143,6 +143,16 @@ def scalafix(request, executable):
     elif rule == 'RedundantSyntax.finalObject':
         config = ('rules = [RedundantSyntax]\nRedundantSyntax.finalObject = true\n'
                   'RedundantSyntax.stringInterpolator = false\n')
+    elif rule == 'RedundantSyntax.configured':
+        effective = json.loads(configs.get('.scalafix.conf', '{}'), object_pairs_hook=unique)
+        selected = effective.get('RedundantSyntax') if isinstance(effective, dict) else None
+        if not isinstance(selected, dict) or any(type(selected.get(option, False)) is not bool
+                for option in ('finalObject', 'stringInterpolator')):
+            raise ValueError('missing or invalid selected RedundantSyntax settings')
+        rewrite = {option: selected.get(option, False) for option in ('finalObject', 'stringInterpolator')}
+        if not any(rewrite.values()):
+            raise ValueError('no admitted RedundantSyntax rewrite is enabled')
+        config = json.dumps({'rules': ['RedundantSyntax'], 'RedundantSyntax': rewrite}, separators=(',', ':'))
     else:
         config = 'rules = [ProcedureSyntax]\n'
     with tempfile.TemporaryDirectory(prefix='sm-scalafix-preview-', dir=Path.cwd()) as temp:

@@ -575,7 +575,7 @@ private[smworkflow] object DeterministicRepair {
 
   def matchesCompilerSource(session: GoalPhaseNativeRun.Session, source: InstanceRecord,
     candidate: GoalPhaseNativeCandidate.Saved, validation: GoalPhaseNativeValidation.Saved,
-    transaction: Transaction, owned: Set[String]): Boolean = {
+    transaction: Transaction, owned: Set[String], diagnosticAttempt: Option[ScalaMetalsProcess.Attempt] = None): Boolean = {
     val proof = for {
       finding <- deterministicCompilerFinding(validation.payload)
       root <- Try(Path.of(session.started.receipt.payload.value.root).normalize).toOption
@@ -587,7 +587,8 @@ private[smworkflow] object DeterministicRepair {
     } yield rendered
     val toolproof = for {
       root <- Try(Path.of(session.started.receipt.payload.value.root).normalize).toOption.toVector
-      finding <- compilerLocators(validation.payload)
+      (finding, index) <- compilerLocators(validation.payload).zipWithIndex
+      if diagnosticAttempt.forall(_.diagnosticOrdinal.forall(_ == index + 1))
       if compilerOwnedPath(root, finding, owned).toOption.contains(transaction.path) &&
         java.util.Objects.equals(transaction.validationReference, validation.record.revision.value.toString + ":" + finding.checkIdentity)
       document = Document(root.resolve(transaction.path).toUri.toString, transaction.candidate, 0, transaction.expected)
@@ -595,7 +596,10 @@ private[smworkflow] object DeterministicRepair {
       diagnostic = Diagnostic("scala-compiler", document.uri, document.revision, 0, "compiler-error", Range(point, point), finding.message)
       material = CompilerMaterial(transaction.session, transaction.sourceRevision, transaction.candidate,
         transaction.validationReference, transaction.path, transaction.workspace, document, diagnostic)
-      rendered <- ScalaMetalsRepair.productionRendered(material).orElse(ScalaLintRepair.procedureRendered(material))
+      rendered <- diagnosticAttempt match {
+        case Some(attempt) => ScalaMetalsProcess.renderRetainedProposal(material, attempt)
+        case None => ScalaMetalsRepair.productionRendered(material).orElse(ScalaLintRepair.procedureRendered(material))
+      }
     } yield rendered
     retainedPrefix(validation.record, source) && retainedPrefix(candidate.record, validation.record) &&
       candidate.payload.candidate.contains(validation.payload.candidate) && transaction.candidate == validation.payload.candidate.tree &&

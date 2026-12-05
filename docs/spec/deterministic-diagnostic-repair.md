@@ -28,7 +28,7 @@ Other language adapters are deferred. See the [Metals editor integration guide](
 and [LSP 3.17 specification](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/).
 
 `validation.metals` in `project.yaml` is an optional mapping; unknown and null
-fields are invalid. `enabled` defaults to true; `timeoutMillis` defaults to 10000
+fields are invalid. `enabled` defaults to true; `timeoutMillis` defaults to 30000
 (1–60000), `maxEdits` to 32 (1–256), `maxActions` to 64 (1–256), and
 `maxReplacementChars` to 65536 (0–1048576). Optional `serverIdentity` is a logical
 registration name, not a path or execution authority. Enabling policy grants no
@@ -416,3 +416,13 @@ Projects using managed ScalaDoc history can explicitly configure Scalafmt with
 `docstrings.style = keep` to preserve that metadata. A formatter preview that
 changes managed history or cannot be interpreted as valid history is rejected;
 the workflow does not rewrite the header or override the project formatter.
+
+### Retained Metals response
+
+Each attempt retains the bounded provider stream in its private process receipt.
+The capture records the exact received frame bytes as Base64 and the number of
+bytes received and retained. It records the cutoff reason when the complete
+response could not be preserved. The short diagnostic reports the failing LSP
+stage and JSON-RPC code when available. Timing, sanitized server stderr and
+negotiated capabilities are separate fields. Ordinary progress and route logs
+refer to the attempt and do not include its private response.

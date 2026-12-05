@@ -1011,7 +1011,7 @@ private[admission] object NativeWorkflowCliFixture {
     formatter: Boolean = false, excludeFormatter: Boolean = false, scalafixRule: Option[String] = None,
     history: Boolean = false, rejectFormattedCandidate: Boolean = false, structuralLint: Boolean = false,
     terminalMetrics: Boolean = false, declareProcedurePolicy: Boolean = true,
-    metalsBeforeProcedure: Boolean = false): Scenario = {
+    metalsBeforeProcedure: Boolean = false, stringInterpolationCleanup: Boolean = false): Scenario = {
     val membershipRepair = Option.when(mode.startsWith("membership-"))(mode.stripPrefix("membership-"))
     val metalsMode = if (membershipRepair.nonEmpty) "completed" else mode
     val registerMetals = !scalafixRule.contains("ProcedureSyntax") || metalsBeforeProcedure
@@ -1039,7 +1039,7 @@ private[admission] object NativeWorkflowCliFixture {
     scalafixRule.foreach { rule =>
       require(Set("RedundantSyntax", "ProcedureSyntax", "OrganizeImports")(rule))
       if (declarepolicy) Files.writeString(repository.resolve(".scalafix.conf"), "rules = [" + rule + "]\n" +
-        (if (rule == "RedundantSyntax") "RedundantSyntax.finalObject = true\nRedundantSyntax.stringInterpolator = false\n"
+        (if (rule == "RedundantSyntax") s"RedundantSyntax.finalObject = true\nRedundantSyntax.stringInterpolator = $stringInterpolationCleanup\n"
          else if (rule == "OrganizeImports") "OrganizeImports.removeUnused = false\n" else ""))
       if (rule == "OrganizeImports") Files.writeString(build, Files.readString(build) + """
         |Compile / scalacOptions ++= Seq("-Xsemanticdb", "-sourceroot", baseDirectory.value.toString,

@@ -9,7 +9,7 @@ import org.simplemodeling.textus.smworkflow.admission.DeterministicRepair.*
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object ScalaMetalsRepair {
-  final case class Policy(enabled: Boolean = true, timeoutMillis: Int = 10000, maxEdits: Int = 32,
+  final case class Policy(enabled: Boolean = true, timeoutMillis: Int = 30000, maxEdits: Int = 32,
     maxReplacementChars: Int = 65536, maxActions: Int = 64, serverIdentity: Option[String] = None)
   sealed trait Outcome
   final case class Available(patch: Patch) extends Outcome
@@ -106,7 +106,38 @@ private[smworkflow] object ScalaMetalsRepair {
       .split("\n", -1).forall(value => value.trim.isEmpty ||
         value.matches("(?:package|import) [A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*"))
 
-  def productionDiagnostic(material: CompilerMaterial): Option[Diagnostic] = _invalid_import(material).map(_._1)
+  private def _missing_import(material: CompilerMaterial): Option[(Diagnostic, String)] = for {
+    selected <- compilerDiagnosticSelection(material)
+    (range, name) = selected
+    lines = material.diagnostic.message.linesIterator.toVector
+    if name.matches("[A-Z][A-Za-z0-9_]*") && material.diagnostic.producer == "scala-compiler" &&
+      material.diagnostic.code == "compiler-error" && material.document.revision == material.candidate &&
+      lines.headOption.exists(_.startsWith("[error] -- [E006] Not Found Error:")) &&
+      lines.exists(_.matches("\\[error\\] +\\| *Not found: " + name + "(?: - did you mean .+)? *")) &&
+      material.document.text.split("\n", -1).lift(range.start.line).exists(!_.trim.startsWith("import "))
+  } yield material.diagnostic.copy(producer = "metals", range = range, message = "Not found: " + name) -> name
+
+  def productionDiagnostic(material: CompilerMaterial): Option[Diagnostic] =
+    _invalid_import(material).map(_._1).orElse(_missing_import(material).map(_._1))
+
+  private final class MissingImportRule(name: String, selected: Diagnostic) extends Rule {
+    def accepts(document: Document, diagnostic: Diagnostic, action: Action): Boolean = action.edits match {
+      case Vector(edit) if diagnostic == selected && edit.range.start == edit.range.end =>
+        val line = edit.range.start.line
+        val column = edit.range.start.character
+        val lines = document.text.split("\n", -1).toVector
+        val insertion = edit.replacement.trim
+        val namePattern = "import (?:_root_\\.)?(?:[A-Za-z_][A-Za-z0-9_]*\\.)+" + name
+        line <= diagnostic.range.start.line && lines.lift(line).exists { existing =>
+          val boundary = column == 0 && edit.replacement.endsWith("\n") ||
+            column == existing.length && edit.replacement.startsWith("\n") && _import_prefix(Vector(existing))
+          boundary && _import_prefix(lines.take(line)) && DeterministicRepair.codeAtLine(lines, line) &&
+            insertion.matches(namePattern) && edit.replacement.matches("\\n*" + namePattern + "\\n*") &&
+            !lines.exists(_.trim.matches(namePattern))
+        }
+      case _ => false
+    }
+  }
 
   private final class ExactRule(material: CompilerMaterial, diagnostic: Diagnostic, expected: Action) extends Rule {
     def accepts(document: Document, selected: Diagnostic, action: Action): Boolean =
@@ -123,10 +154,14 @@ private[smworkflow] object ScalaMetalsRepair {
   }
 
   def productionOutcome(material: CompilerMaterial, policy: Policy, response: Json): Outcome = {
-    _invalid_import(material) match {
+    val selected = _invalid_import(material).map { case (diagnostic, expected) =>
+      diagnostic -> new ExactRule(material, diagnostic, expected)
+    }.orElse(_missing_import(material).map { case (diagnostic, name) =>
+      diagnostic -> new MissingImportRule(name, diagnostic)
+    })
+    selected match {
       case None => Unavailable("unsupported compiler diagnostic")
-      case Some((diagnostic, expected)) => {
-        val rule = new ExactRule(material, diagnostic, expected)
+      case Some((diagnostic, rule)) => {
         if (response.isNull) NoAction else response.asArray match {
           case None => Malformed("protocol: invalid code action response")
           case Some(items) if items.size > policy.maxActions || items.exists(!_.isObject) => Malformed("protocol: invalid action collection")

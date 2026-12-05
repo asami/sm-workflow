@@ -2980,10 +2980,13 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                 val expectedReference: String = validation.record.revision.value.toString + ":" + finding.checkIdentity
                 expectedReference.equals(value.validationReference)
               } &&
+              value.diagnosticOrdinal.forall(ordinal => locators.lift(ordinal - 1).exists(finding =>
+                value.validationReference == validation.record.revision.value.toString + ":" + finding.checkIdentity &&
+                value.proposal.forall(proposal => ScalaLintRepair.handwrittenPath(d.target.root, finding.path).contains(proposal.path)))) &&
               ScalaMetalsProcess.permitsAttempt(previous, value) &&
-              (!cursor.deterministicRepairs.contains(step.identity) || value.tool.nonEmpty && _remaining_after_metals(cursor)) &&
+              (!cursor.deterministicRepairs.contains(step.identity) || _remaining_after_metals(cursor)) &&
               saved.value.proposal.forall(proposal => DeterministicRepair.matchesCompilerSource(source, cursor.from,
-                candidate, validation, proposal, step.ownedPaths.toSet))) Consequence.unit
+                candidate, validation, proposal, step.ownedPaths.toSet, Some(value)))) Consequence.unit
             else F.invalid("Metals attempt crosses failed candidate or allowlisted source")
           diagnostic = Metrics.DiagnosticObservation(source.current.identity.value + ":scala-metals:" + value.sourceRevision,
             if (value.tool.nonEmpty) "scalafix" else "metals", value.outcome,
@@ -3050,13 +3053,13 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             saved.record.revision == cursor.from.revision && saved.value.proposal.exists(proposal =>
               java.util.Objects.equals(proposal.copy(sourceRevision = cursor.from.revision.value.toString), retained.value.transaction)))
           compilerMatch = DeterministicRepair.matchesCompilerSource(source, cursor.from, candidate, validation,
-            retained.value.transaction, step.ownedPaths.toSet)
+            retained.value.transaction, step.ownedPaths.toSet, diagnosticTool.map(_.value))
           builtIn = ScalaLintRepair.matches(source, cursor.from, candidate, validation, retained.value.transaction, step.ownedPaths.toSet) ||
             ScalaLintRepair.matchesTerminal(cursor.from, cursor.controller, candidate, validation, retained.value.transaction,
               cursor.lastresult, cursor.issues)
           _ <- if (java.util.Objects.equals(cursor.controller.stage, O.Stage.Repair) &&
               ((!cursor.deterministicRepairs.contains(step.identity) && (compilerMatch || builtIn)) ||
-                diagnosticTool.exists(_.value.tool.nonEmpty) && compilerMatch && _remaining_after_metals(cursor) ||
+                diagnosticTool.nonEmpty && compilerMatch && _remaining_after_metals(cursor) ||
                 validprovider)) Consequence.unit
             else F.invalid("deterministic repair differs from its original validated Step and ownership")
           transaction = retained.value.transaction

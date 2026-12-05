@@ -41,6 +41,8 @@ final class DeterministicRepairSpec extends AnyWordSpec with Matchers with Given
     "separate multiple retained compiler errors from unavailable diagnostic evidence"
   private val _local_metals_case =
     "apply the exact subprocess proposal through ordinary Step admission and real Scala 2 and 3 revalidation without AI"
+  private val _metals_capture_case =
+    "use the admitted finite-input companion with a controlled LSP process and confirmed cleanup"
   private val _installed_scalafix_default_case =
     "run default Scalafix after Metals returns no edit and revalidate a real Scala 3 migration repair"
   private val _native_circe_repair_case =
@@ -57,9 +59,15 @@ final class DeterministicRepairSpec extends AnyWordSpec with Matchers with Given
         require(selected.size == 1, "bounded-compiler-readback selection requires exactly one registered test")
         require(testName.forall(selected.contains), "supplied test name must match the bounded-compiler-readback selection")
         super.run(selected.headOption, args)
-      case Some("compiler-tool-routing") =>
-        val selected = testNames.filter(name => Vector(_compiler_eligibility_case, _local_metals_case).exists(name.endsWith))
-        require(selected.size == 2, "compiler-tool-routing selection requires the two registered scenarios")
+      case Some(mode @ ("compiler-tool-routing" | "local-tool-expansion" | "metals-observation")) =>
+        val routing = Vector(_compiler_eligibility_case, _local_metals_case)
+        val expansion = Vector("format a compile-clean candidate (scala3=false, excluded=false)",
+          "format a compile-clean candidate (scala3=true, excluded=false)",
+          "repair an invalid import, refresh SemanticDB, organize imports, normalize history, and format one candidate")
+        val endings = if (mode == "local-tool-expansion") routing ++ expansion
+          else if (mode == "metals-observation") routing :+ _metals_capture_case else routing
+        val selected = testNames.filter(name => endings.exists(name.endsWith))
+        require(selected.size == endings.size, "selected tool routing and cleanup tests must be registered")
         val status = selected.toVector.sorted.map(name => super.run(Some(name), args))
         new org.scalatest.CompositeStatus(status.toSet)
       case Some("installed-scalafix-default") =>
@@ -332,11 +340,26 @@ while True:
         continue
     if method == "initialize":
         encoding = "utf-8" if mode == "encoding" else "utf-16"
-        result = {"capabilities": {"codeActionProvider": True, "positionEncoding": encoding}}
+        provider = {"resolveProvider": True} if mode == "resolve-import" else True
+        result = {"capabilities": {"codeActionProvider": provider, "positionEncoding": encoding}}
     elif method == "shutdown":
         result = None
     elif method == "textDocument/codeAction":
         log("only:" + json.dumps(message["params"]["context"].get("only")))
+        if mode in ("long-error", "partial-error"):
+            body = json.dumps({"jsonrpc": "2.0", "id": message["id"], "error": {
+                "code": -32603, "message": "first line\n" + "x" * 8192 + "\nend",
+                "data": {"empty": None, "unrecognized": ["retained", "déjà"]}}}, indent=2).encode()
+            frame = b"Content-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body
+            if mode == "partial-error":
+                frame = frame[:len(frame) // 2]
+            log("raw-frame:" + frame.hex())
+            sys.stdout.buffer.write(frame)
+            sys.stdout.buffer.flush()
+            if mode == "partial-error":
+                os.close(sys.stdout.fileno())
+                time.sleep(5)
+            continue
         if mode == "timeout":
             time.sleep(10)
         if mode == "framing":
@@ -357,6 +380,16 @@ while True:
         if mode == "command":
             action["command"] = {"command": "execute-arbitrary"}
         result = [action, action] if mode == "ambiguous" else [action]
+        if mode == "resolve-import":
+            diagnostic = message["params"]["context"]["diagnostics"][0]["message"]
+            imports = {"Not found: Paths": "java.nio.file.Paths", "Not found: URI": "java.net.URI"}
+            result = ([{"kind": "quickfix", "title": "Add import", "data": imports[diagnostic]}]
+                      if diagnostic in imports else [])
+    elif method == "codeAction/resolve" and mode == "resolve-import":
+        result = message["params"]
+        position = {"line": 0, "character": 0}
+        result["edit"] = {"changes": {uri: [{"range": {"start": position, "end": position},
+            "newText": "import " + result["data"] + "\n"}]}}
     else:
         sys.exit(3)
     body = json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}).encode()
@@ -505,15 +538,19 @@ while True:
 
   "The fixed Metals production route" should {
     _local_metals_case in {
-      Vector((false, false), (true, false), (false, true)).foreach { case (scala3, noAction) =>
-      Given("an isolated native Phase with a configured fixed Metals recipe and one invalid import")
+      val fixtureCases = Vector((false, false, false), (true, false, false), (false, true, false), (true, false, true))
+        .map { case (scala3, noAction, imports) => (scala3, noAction, imports, Option.empty[Path]) }
+      val realCase = sys.env.get("SM_WORKFLOW_SPEC_METALS_E007_SERVER").map(path => (true, true, false, Some(Path.of(path))))
+      (realCase.toVector ++ fixtureCases).foreach { case (scala3, noAction, imports, realServer) =>
+      Given("an isolated native Phase with a configured Metals recipe and concrete compiler diagnostics")
       val parent = Files.createDirectories(Path.of("target/sm-workflow/work/metals-native").toAbsolutePath)
       val root = Files.createTempDirectory(parent, if (scala3) "scala3-" else "scala2-").toRealPath()
       if (scala3) Files.writeString(root.resolve("scala3-fixture"), "3.3.8")
       val server = root.resolve("metals-fixture-server")
-      Files.writeString(server, metalsServerSource)
+      realServer.fold(Files.writeString(server, metalsServerSource))(
+        path => Files.copy(path.toRealPath(), server))
       server.toFile.setExecutable(true) shouldBe true
-      Files.writeString(root.resolve("metals.mode"), if (noAction) "refactor" else "completed")
+      Files.writeString(root.resolve("metals.mode"), if (imports) "resolve-import" else if (noAction) "refactor" else "completed")
       val input = V.GoalPhaseStartInput("native-metals-fixture", "sm-workflow")
       val check = GoalPhaseNativeValidation.Check("compile", 1, WorkflowSbtValidation.Kind.Compile)
       val paths = Vector(_compiler_path, "project.yaml")
@@ -543,9 +580,13 @@ while True:
         val source = root.resolve("repository").resolve(_compiler_path)
         Files.createDirectories(source.getParent)
         val invalidImport = if (scala3) "import MissingPackage.Member" else "import scala.DoesNotExist"
-        Files.writeString(source, invalidImport + "\nobject RepairExample {}\n")
+        val original = if (imports) "object RepairExample {\n  val path = Paths.get(\".\")\n  val uri = URI.create(\"urn:test\")\n}\n"
+          else if (realServer.nonEmpty) "object RepairExample { val value: Int = \"broken\" }\n"
+          else invalidImport + "\nobject RepairExample {}\n"
+        Files.writeString(source, original)
         Files.writeString(root.resolve("repository/project.yaml"),
-          "validation:\n  metals:\n    enabled: true\n    serverIdentity: scala-metals-1-5-3\n    timeoutMillis: 1000\n" +
+          "validation:\n  metals:\n    enabled: true\n    serverIdentity: scala-metals-1-5-3\n    timeoutMillis: " +
+            (if (realServer.nonEmpty) ScalaMetalsRepair.Policy().timeoutMillis.toString + "\n" else "1000\n") +
             (if (noAction) "  scalafix:\n    enabled: false\n" else ""))
         val result = V.GoalPhaseWorkResult("completed", "Fixture invalid import", Vector.empty,
           None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
@@ -558,12 +599,15 @@ while True:
         if (noAction) {
           Then("the observed Metals result and Scalafix decision precede the delegated repair")
           resumed.work.map(_.kind) shouldBe Some("RepairStep")
-          Files.readString(source) should include(invalidImport)
+          Files.readString(source) shouldBe original
           val route = _repair_log_events(root.resolve("repository"))
           def _event_(tool: String, state: String, reason: String): Int = route.indexWhere(event =>
             _repair_log_field(event, "tool") == tool && _repair_log_field(event, "event") == state &&
               _repair_log_field(event, "reason") == reason)
-          val metals = _event_("metals", "result", "no-action")
+          val metals = if (realServer.isEmpty) _event_("metals", "result", "no-action") else {
+            _event_("metals", "launched", "Exited(0)") should be >= 0
+            Vector("no-action", "incompatible", "timed-out").map(_event_("metals", "result", _)).find(_ >= 0).getOrElse(-1)
+          }
           val scalafix = _event_("scalafix", "skip", "scalafix-disabled")
           val ai = _event_("included-ai", "not-dispatched", "typed-dispatch-runner-unavailable")
           withClue(route.map(_repair_log_field(_, "reason"))) {
@@ -577,13 +621,25 @@ while True:
         Then("the native file update is revalidated and the same Step reaches independent review")
         resumed.work.map(_.kind) shouldBe Some("ReviewStep")
         Files.readString(source) should not include invalidImport
-        Files.readString(source).linesIterator.toVector.lastOption shouldBe Some("object RepairExample {}")
+        if (imports) {
+          Files.readString(source) should include ("import java.nio.file.Paths")
+          Files.readString(source) should include ("import java.net.URI")
+          Files.readString(root.resolve("metals.trace")).linesIterator.count(_ == "codeAction/resolve") shouldBe 2
+          _repair_log_events(root.resolve("repository")).filter(event =>
+            _repair_log_field(event, "tool") == "metals" && _repair_log_field(event, "event") == "revalidation")
+            .map(_repair_log_field(_, "reason")) shouldBe Vector("repair-required", "passed")
+          _repair_log_events(root.resolve("repository")).filter(event =>
+            Set("included-ai", "codex").contains(_repair_log_field(event, "tool")) &&
+              Set("selected", "dispatch", "launched").contains(_repair_log_field(event, "event")) &&
+              _repair_log_field(event, "workKind") == "RepairStep") shouldBe empty
+        } else Files.readString(source).linesIterator.toVector.lastOption shouldBe Some("object RepairExample {}")
+        val count = if (imports) 2 else 1
         var causes = Vector.empty[String]
         prepare(call => call.goalCurrentC(InstanceIdentity(started.sessionId)).map(current =>
           { causes = current.history.map(_.causation.value); () }))
-        causes.count(value => java.util.Objects.equals(value, ScalaMetalsProcess.intentCause)) shouldBe 1
-        causes.count(value => java.util.Objects.equals(value, "ordered-scala-metals:result")) shouldBe 1
-        causes.count(value => java.util.Objects.equals(value, DeterministicRepair.applyIntentCause)) shouldBe 1
+        causes.count(value => java.util.Objects.equals(value, ScalaMetalsProcess.intentCause)) shouldBe count
+        causes.count(value => java.util.Objects.equals(value, "ordered-scala-metals:result")) shouldBe count
+        causes.count(value => java.util.Objects.equals(value, DeterministicRepair.applyIntentCause)) shouldBe count
         val composition = take(ThreeWorkflowRuntimeParameters.decodeC(
           ComponentCreate(owner, ComponentOrigin.Builtin), component.initializationParameters, actor))
         val port = take(GoalPhaseNativeWorkContinuation.bindC(composition.goal, take(GoalPhaseRuntimeCatalog.loadC()).definition))
@@ -603,13 +659,13 @@ while True:
         val metals = metrics.observations.filter(_.tool.contains("metals"))
         metals.size shouldBe 1
         metals.head.changed shouldBe Some(true)
-        metals.head.revalidated shouldBe Some(true)
+        metals.last.revalidated shouldBe Some(true)
         metals.head.validation should not be empty
         metals.head.retained shouldBe None
         metals.head.sources should not be empty
         metrics.tools.find(_.tool == "metals").flatMap(_.count) shouldBe None
         causes should not contain "ordered-bounded-compiler:intent"
-        Files.readString(root.resolve("metals.trace")).linesIterator.count(value => java.util.Objects.equals(value, "textDocument/codeAction")) shouldBe 1
+        Files.readString(root.resolve("metals.trace")).linesIterator.count(value => java.util.Objects.equals(value, "textDocument/codeAction")) shouldBe count
         Files.readString(root.resolve("metals.trace")) should include ("only:[\"quickfix\"]")
       }
         }
@@ -641,6 +697,15 @@ while True:
       compilerEligibility(payload.copy(receipts = Vector(receipt.copy(processObservation = Some(process.copy(
         stdout = process.stdout.copy(truncated = true))))))) shouldBe Left("process-capture-truncated")
       compilerEligibility(payload.copy(outcome = Some("passed"))) shouldBe Left("validation-outcome-not-repair-required")
+      def _remaining_(message: String): GoalPhaseNativeValidation.Payload = {
+        val stdout = message.getBytes(UTF_8).toVector
+        payload.copy(receipts = Vector(receipt.copy(stdout = message, processObservation = Some(process.copy(
+          stdout = ProcessExecutionCapture(stdout, stdout.size.toLong, false))))))
+      }
+      val one = second + "[error] one error found\n[error] (Compile / compileIncremental) Compilation failed\n"
+      ScalaMetalsProcess.fewerCompilerErrors(payload, _remaining_(one)) shouldBe true
+      ScalaMetalsProcess.fewerCompilerErrors(payload, _remaining_(one.replace("String", "Int"))) shouldBe false
+      ScalaMetalsProcess.fewerCompilerErrors(payload, payload) shouldBe false
     }
 
     "admit only the authenticated whole-line invalid-import deletion" in {
@@ -693,8 +758,9 @@ while True:
       ScalaMetalsRepair.productionRendered(material.copy(document = material.document.copy(revision = "b" * 40))) shouldBe None
     }
 
-    "use the admitted finite-input companion with a controlled LSP process and confirmed cleanup" in {
-      for (mode <- Vector("completed", "timeout", "encoding", "framing", "original-uri", "original-legacy-uri", "unowned", "command", "ambiguous", "refactor", "source", "unavailable")) {
+    _metals_capture_case in {
+      for (mode <- Vector("completed", "timeout", "encoding", "framing", "long-error", "partial-error",
+          "original-uri", "original-legacy-uri", "unowned", "command", "ambiguous", "refactor", "source", "unavailable")) {
         Given("one fixture-owned fixed capability and an isolated subprocess with bounded stdio")
         val parent = Files.createDirectories(Path.of("target/sm-workflow/work/metals-process").toAbsolutePath)
         val root = Files.createTempDirectory(parent, mode + "-").toRealPath()
@@ -728,7 +794,7 @@ while True:
         val expected = mode match {
           case "completed" => "completed"
           case "timeout" => "timed-out"
-          case "encoding" | "framing" | "original-uri" | "original-legacy-uri" => "incompatible"
+          case "encoding" | "framing" | "long-error" | "partial-error" | "original-uri" | "original-legacy-uri" => "incompatible"
           case "unavailable" => "unavailable"
           case _ => "no-action"
         }
@@ -737,6 +803,24 @@ while True:
         ScalaMetalsProcess.codec.decode(ScalaMetalsProcess.codec.encode(outcome)) shouldBe Right(outcome)
         if (mode != "unavailable") {
           val trace = Files.readString(root.resolve("metals.trace")).linesIterator.toVector
+          val persisted = ScalaMetalsProcess.codec.decode(ScalaMetalsProcess.codec.encode(outcome)).toOption.get
+          val capture = parse(persisted.process.get.stdout).toOption.get.hcursor.downField("lsp")
+          val bytes = java.util.Base64.getDecoder.decode(capture.get[String]("responseBase64").toOption.get)
+          capture.get[Int]("responseBytesRetained").toOption shouldBe Some(bytes.length)
+          if (Set("long-error", "partial-error")(mode)) {
+            val expectedFrame = trace.find(_.startsWith("raw-frame:")).get.stripPrefix("raw-frame:")
+            java.util.HexFormat.of().formatHex(bytes) should include (expectedFrame)
+            capture.get[Boolean]("complete").toOption shouldBe Some(mode == "long-error")
+            if (mode == "long-error") {
+              outcome.diagnostic shouldBe Some("code-action rpc-error (JSON-RPC -32603)")
+              bytes.length should be > 8192
+            } else capture.get[String]("cutoff").toOption shouldBe Some("early-eof")
+          }
+          if (mode == "timeout") {
+            capture.get[String]("cutoff").toOption shouldBe Some("timeout")
+            capture.get[Boolean]("complete").toOption shouldBe Some(false)
+            bytes.length should be > 0
+          }
           val pid = trace.collectFirst { case value if value.startsWith("pid:") => value.stripPrefix("pid:").toLong }
             .getOrElse(fail("expected child pid observation"))
           java.lang.ProcessHandle.of(pid).isPresent && java.lang.ProcessHandle.of(pid).get.isAlive shouldBe false
@@ -1631,7 +1715,7 @@ while True:
         val cleanup = !scala3 && !excluded
         val scenario = F.freshPackagedMetals(car, scala3, metalsServerSource, "completed", formatter = true,
           excludeFormatter = excluded, scalafixRule = Option.when(cleanup)("RedundantSyntax"), history = cleanup,
-          structuralLint = scala3)
+          structuralLint = scala3, stringInterpolationCleanup = cleanup)
         _install_empty_http_plan(scenario)
         if (scala3 && !excluded) {
           val configPath = scenario.root.resolve(".textus/config.json")
@@ -1666,7 +1750,8 @@ while True:
           |    compute(input)
           |  }
           |}
-          |""".stripMargin else header + (if (cleanup) "final " else "") + "object RepairExample {\n  val value=1\n}\n"
+          |""".stripMargin else header + (if (cleanup) "final " else "") + "object RepairExample {\n  val value=1\n" +
+            (if (cleanup) "  val label = s\"ready\"\n" else "") + "}\n"
         Files.writeString(source, original)
         val result = V.GoalPhaseWorkResult("completed", "Fixture compile-clean candidate", Vector.empty,
           None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
@@ -1700,6 +1785,7 @@ while True:
           }
           if (cleanup) {
             Files.readString(source) should not include ("final object")
+            formatted should include ("val label = \"ready\"")
             formatted should include ("@since   Nov.  1, 2025")
             formatted should include ("@author  Fixture")
             formatted should not include ("@version Nov.  1, 2025")
@@ -1838,8 +1924,8 @@ while True:
       val repository = Path.of(scenario.host.target.root)
       val source = repository.resolve(_compiler_path)
       val original = "/**\n  * @since   Nov. 1, 2025\n  * @version Nov. 1, 2025\n  * @author  Fixture\n  */\n" +
-        "import MissingPackage.Member\nimport scala.util.Try\nimport scala.util.Success\n" +
-        "object RepairExample { val value=Try(1).map(Success(_)) }\n"
+        "import MissingPackage.Member\nimport javax.crypto.Mac\nimport javax.crypto.Cipher\n" +
+        "object RepairExample { val value=List(classOf[Mac], classOf[Cipher]) }\n"
       Files.writeString(source, original)
       val result = V.GoalPhaseWorkResult("completed", "Fixture combined semantic candidate", Vector.empty,
         None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
@@ -1856,7 +1942,7 @@ while True:
       next.work.getOrElse(fail("Missing work")).review.getOrElse(fail("Missing review")).checks.map(check => check.identity -> check.exitCode) shouldBe Vector("compile" -> Some(0))
       val finaltext = Files.readString(source)
       finaltext should not include ("MissingPackage")
-      finaltext.indexOf("import scala.util.Success") should be < finaltext.indexOf("import scala.util.Try")
+      finaltext.indexOf("import javax.crypto.Cipher") should be < finaltext.indexOf("import javax.crypto.Mac")
       finaltext should include ("val value =")
       finaltext should include ("@since   Nov.  1, 2025")
       finaltext should include ("@author  Fixture")

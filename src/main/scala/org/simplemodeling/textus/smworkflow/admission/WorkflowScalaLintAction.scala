@@ -26,7 +26,7 @@ private[smworkflow] object WorkflowScalaLintAction {
     Consequence.configurationInvalid("Shared Scala lint Action: " + message)
 
   final case class Rewrite(scalaVersion: String, configuration: String,
-    semanticdbRoots: Map[String, String] = Map.empty)
+    semanticdbRoots: Map[String, String] = Map.empty, syntaxRewrites: Set[String] = Set.empty)
 
   private[admission] def formatterConfigurationC(core: ActionCall.Core, root: Path, workspace: String):
     Consequence[Option[String]] = for {
@@ -74,10 +74,15 @@ private[smworkflow] object WorkflowScalaLintAction {
       _ <- gate(if (project.forall(!_.hasPathOrNull(ScalaLintInput.contextKey))) Consequence.unit
         else invalid("project configuration cannot override native lint context"), "scalafix-context-override")
       effective <- gate(WorkflowScalaLintParameters.resolveSelectionC(lint.selection, project), "scalafix-rule-selection-invalid")
+      syntax <- gate(scala.util.Try {
+        if (rule != "RedundantSyntax" || !effective.rules.contains(rule)) Set.empty[String]
+        else Set("finalObject", "stringInterpolator").filter { option =>
+          val key = rule + "." + option
+          effective.config.hasPath(key) && effective.config.getBoolean(key)
+        }
+      }.fold(e => invalid(e.getMessage), Consequence.success), "scalafix-rule-settings-invalid")
       reason <- gate(scala.util.Try(rule match {
-        case "RedundantSyntax" => Option.when(!(effective.rules.contains(rule) &&
-          effective.config.getBoolean("RedundantSyntax.finalObject") &&
-          !effective.config.getBoolean("RedundantSyntax.stringInterpolator")))("scalafix-rule-settings-not-admitted")
+        case "RedundantSyntax" => Option.when(syntax.isEmpty)("scalafix-rule-settings-not-admitted")
         case "ProcedureSyntax" if dialect != "3.3.8" => Some("unsupported-scala-dialect")
         case "ProcedureSyntax" => Option.when(effective.removedRules.contains(rule))("procedure-syntax-removed")
         case "OrganizeImports" if dialect != "3.3.8" => Some("unsupported-scala-dialect")
@@ -93,7 +98,7 @@ private[smworkflow] object WorkflowScalaLintAction {
       roots <- if (rule == "OrganizeImports")
         gate(WorkflowProjectDeclaration.semanticdbRootsTextC(declaration), "semanticdb-roots-invalid")
       else Right(Map.empty[String, String])
-    } yield Rewrite(dialect, configuration, roots)
+    } yield Rewrite(dialect, configuration, roots, syntax)
   }
 
   def inputC(parameters: ResolvedParameters, project: Option[Config], base: String,
