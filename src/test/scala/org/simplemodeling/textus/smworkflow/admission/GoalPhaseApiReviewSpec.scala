@@ -690,16 +690,24 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
       When("the producer advertises the included contract explicitly")
       socket.installSpiMembers(Vector(ResolvedSpiMember[AiRunner](runner, SpiMemberMetadata("ai-runner", "included",
         instance, capabilities = Set(contract), isDefault = true))))
-      val daily = _run_()
+      var observed = Option.empty[Record]
+      val correction = "Use only the issued condition IDs."
+      val daily = GoalPhaseApiReview.reviewWithSocketC(Some(socket), false, input, "continuation", "packet",
+        includedOnly = true, verifiedDaily = true, observeReturned = record => observed = Some(record),
+        priorCorrection = Some(correction))(using execution).toOption.get
       val request = captured.getOrElse(fail("Expected the bounded request"))
       Then("the exact binding and its verified allowance fact are retained")
       daily.status shouldBe "COMPLETED"
       daily.metadata.flatMap(_.getString(basis)) shouldBe Some("verified-daily-reservation")
       daily.metadata.flatMap(_.getString("ai.task.kind")) shouldBe Some("independent-review")
+      observed shouldBe Some(output)
+      request.prompt should include (correction)
+      request.prompt shouldBe GoalPhaseApiReview.includedReviewPrompt("packet", WorkflowAiDispatch.reviewMaximumBytes,
+        Some(correction)).toOption.get._1
       request.requirement.provider shouldBe Some("openai")
       request.metadata shouldBe Map("ai.task.contract" -> contract, "ai.task.id" -> "attempt",
         "ai.task.continuation" -> "continuation", "ai.task.input-reference" -> "work:exact",
-        "ai.task.kind" -> "independent-review")
+        "ai.task.kind" -> "independent-review", "ai.task.allowance-mode" -> "verified-daily")
       facts = facts.updated(basis, "verified-promotional-credit-reservation")
       val promotional = _run_()
       promotional.status shouldBe "COMPLETED"

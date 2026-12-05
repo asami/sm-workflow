@@ -16,6 +16,8 @@ import org.goldenport.cncf.workflow.WorkflowProtocolV1.{ContinuationResult, Exec
 import org.goldenport.convert.ValueReader
 import org.goldenport.protocol.{Property, Request}
 import org.goldenport.record.Record
+import org.simplemodeling.model.datatype.EntityCollectionId
+import org.simplemodeling.textus.smworkflow.SmWorkflowComponent
 import org.scalatest.GivenWhenThen
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
@@ -94,6 +96,27 @@ private[admission] abstract class GoalPhaseNativeReviewRoutingFixture(continuati
     super.process_plan(root, scenario, goal).mapObject(fields => fields.add("sbtPrograms",
       fields("sbtPrograms").getOrElse(fail("sbtPrograms absent")).mapArray(_.map(_.mapObject(
         _.add("operation", Json.fromString("compile")))))))
+
+  private def _evidence_parameters(root: Path, goal: ThreeWorkflowRuntimeParameters.Goal): Map[String, String] = {
+    Files.createDirectories(root.resolve("repository"))
+    val path = Files.createDirectories(root.resolve("evidence")).toRealPath()
+    val collection = EntityCollectionId("smworkflow", "cli", "provider_rejection_evidence").print
+    val component = Json.fromString(SmWorkflowComponent.componentId.name)
+    val workspace = Json.fromString("provider-rejection-evidence")
+    val storage = ThreeWorkflowNormalHostFixture.storagePlan.mapObject(fields =>
+      fields.add("records", Json.fromValues(fields("records").get.asArray.get :+ Json.obj(
+        "componentId" -> component, "storeName" -> Json.fromString("workflow"), "collection" -> Json.fromString(collection)))))
+    val process = process_plan(root, "Goal", goal).mapObject(fields => fields
+      .add("workspaces", Json.fromValues(fields("workspaces").get.asArray.get :+ Json.obj(
+        "identity" -> workspace, "root" -> Json.fromString(path.toString))))
+      .add("workspaceGrants", Json.fromValues(fields("workspaceGrants").get.asArray.get :+ Json.obj(
+        "componentId" -> component, "workspaceId" -> workspace, "access" -> Json.fromString("manage")))))
+    Map(CommonEvidence.declaration.name -> Json.obj("schemaVersion" -> Json.fromString(CommonEvidence.schemaVersion),
+      "storeName" -> Json.fromString("workflow"), "collection" -> Json.fromString(collection),
+      "hostIdentity" -> Json.fromString("spec-host"), "workspaceIdentity" -> workspace,
+      "directory" -> Json.fromString("entries")).noSpaces,
+      "textus.subsystem.storage.plan" -> storage.noSpaces, "textus.subsystem.process-execution.plan" -> process.noSpaces)
+  }
 
   override protected def _prepare_sbt_build_(root: Path, scenario: String): Unit = {
     super._prepare_sbt_build_(root, scenario)
@@ -233,10 +256,12 @@ private[admission] abstract class GoalPhaseNativeReviewRoutingFixture(continuati
         val plan = GoalPhaseOrderedProgression.Plan("fixture-native-review", "1", input.phaseIdentity,
           input.repositoryIdentity, Vector(GoalPhaseOrderedProgression.Step("step-1", "Compile the isolated sources with value 42",
             paths, Vector.empty, Vector(check.identity))), Vector(check.identity), repairLimit = 4,
-          acceptance = Option.when(configuredacceptance)(GoalPhaseAcceptanceBoundary.Adoption("Verify the source change", Vector.empty)))
+          acceptance = Option.when(configuredacceptance)(GoalPhaseAcceptanceBoundary.Adoption("Verify the source change",
+            Vector(GoalPhaseAcceptanceBoundary.Condition("source-ready", "step", true, "Verify the changed source")))))
         val parameters = Map(GoalPhaseDispatchPolicy.declaration.name -> GoalPhaseDispatchPolicy.revision,
           GoalPhaseNativeExecution.logicalOrigin.name -> "fixture-native-review-origin") ++
-          (if (mode == "required-generic-only") Map(ThreeWorkflowRuntimeParameters.aiRoutingPolicy.name -> "local-complimentary-priority") else Map.empty[String, String])
+          (if (mode == "required-generic-only") Map(ThreeWorkflowRuntimeParameters.aiRoutingPolicy.name -> "local-complimentary-priority") else Map.empty[String, String]) ++
+          (if (canonicalreissue) _evidence_parameters(root, host.goal) else Map.empty[String, String])
         val provider = ComponentId("org.example.NativeReviewFixture")
         var calls = Vector.empty[AiRecordRequest]
         var sentReviews = Vector.empty[AiRecordRequest]
@@ -1056,7 +1081,20 @@ private[admission] abstract class GoalPhaseNativeReviewRoutingFixture(continuati
               val attempt = _id(calls.head)
               if (canonicalreissue) {
                 second.message should include ("rejection stage=canonical-result")
+                second.message should include ("rejection reason=unexpected-condition-ids")
                 second.message should include (attempt)
+                val reference = "evidence:(?:[A-Za-z0-9_-]+)".r.findFirstIn(second.message).getOrElse(
+                  fail("Expected managed rejection Evidence reference: " + second.message))
+                val result = read_value[V.EvidenceReadResult](take(owner.executeOperationResponseInContext(
+                  Request.of(component = component.name, service = "EvidenceService", operation = "readEvidence",
+                    properties = List(Property("input", V.EvidenceReadInput(reference, Some("1")).toRecord(), None))), actor)))
+                result.status shouldBe "found"
+                val retained = parse(result.text.get).toOption.get
+                retained.hcursor.get[String]("attempt").toOption shouldBe Some(attempt)
+                retained.hcursor.get[Vector[String]]("expectedCriteria").toOption shouldBe Some(Vector.empty)
+                retained.hcursor.get[String]("candidate").toOption shouldBe _packet(calls.head).hcursor.downField("candidate").get[String]("tree").toOption
+                retained.hcursor.downField("record").downField("acceptance").downField("conditions").downArray
+                  .get[String]("identity").toOption shouldBe Some("foreign-criterion")
               }
               def reissue(identity: String, caller: ExecutionContext = actor) = owner.executeOperationResponseInContext(Request.of(component = component.name,
                 service = "GoalPhaseService", operation = "advanceGoalPhase",
@@ -1077,6 +1115,8 @@ private[admission] abstract class GoalPhaseNativeReviewRoutingFixture(continuati
               calls.size shouldBe 1
               val fresh = read_value[V.GoalPhaseAdvanceResult](take(reissue(attempt)))
               calls.size shouldBe 2
+              if (canonicalreissue)
+                _materialized.get(calls.last) should include ("Use only IDs listed for this issued review")
               _id(calls.last) should not be attempt
               _packet(calls.last).hcursor.downField("candidate").focus shouldBe
                 _packet(calls.head).hcursor.downField("candidate").focus

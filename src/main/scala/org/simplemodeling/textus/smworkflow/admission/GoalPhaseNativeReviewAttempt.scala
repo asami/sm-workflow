@@ -29,12 +29,36 @@ private[admission] object GoalPhaseNativeReviewAttempt {
 
   private val _result_not_admitted = "typed-result-not-admitted"
   private val _rejection_stage = "review.result.rejection-stage"
+  private val _rejection_reason = "review.result.rejection-reason"
   private val _provider_configuration = "provider-preflight-configuration-error"
   private enum ResultRejection(val wire: String) {
     case PublicResult extends ResultRejection("public-result")
     case TypedConversion extends ResultRejection("typed-conversion")
     case CanonicalResult extends ResultRejection("canonical-result")
   }
+  private enum CanonicalRejection(val wire: String, val correction: String) {
+    case InvalidOutcome extends CanonicalRejection("invalid-outcome",
+      "Use exactly one of accept, repair or decision-needed.")
+    case CallerObservation extends CanonicalRejection("caller-route-observation",
+      "Omit callerRouteObservation. Runtime evidence is attached by the workflow.")
+    case Codec extends CanonicalRejection("native-result-codec",
+      "Use only the declared result fields and combinations for the selected verdict. Omit inapplicable optional fields.")
+    case MissingConditions extends CanonicalRejection("missing-condition-ids",
+      "Include every applicable acceptance condition ID listed in the supplied contract.")
+    case ExtraConditions extends CanonicalRejection("unexpected-condition-ids",
+      "Use only IDs listed for this issued review. If none are listed, omit acceptance or use an empty conditions array.")
+    case CrossedConditions extends CanonicalRejection("missing-and-unexpected-condition-ids",
+      "Replace the acceptance conditions with exactly the condition IDs listed for this issued review.")
+  }
+
+  private def _canonical_rejection_reason(outcome: Outcome): Option[CanonicalRejection] =
+    outcome.receipt.flatMap(_.facts.hcursor.get[String](_rejection_reason).toOption)
+      .flatMap(reason => CanonicalRejection.values.find(_.wire == reason))
+
+  def canonicalRetryCorrection(prior: Attempt): Option[String] =
+    Option.when(returnedCanonicalRejection(prior))(
+      prior.outcome.flatMap(_canonical_rejection_reason).map(_.correction).getOrElse(
+        "Use only declared result fields for this verdict and exactly the applicable acceptance condition IDs."))
 
   final case class Binding(session: String, sourceRevision: Long, kind: String, step: Option[String],
     plan: ContextReference, phase: String, repository: String, generation: Long, candidate: O.Snapshot,
@@ -609,7 +633,10 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       val stage = Option.when(outcome.reason == _result_not_admitted)(outcome.receipt)
         .flatten.flatMap(_.facts.hcursor.get[String](_rejection_stage).toOption)
         .filter(wire => ResultRejection.values.exists(_.wire == wire))
-      "Native provider review remains UNKNOWN (" + outcome.reason + stage.fold("")(", rejection stage=" + _) + ")."
+      val detail = stage.filter(_ == ResultRejection.CanonicalResult.wire).flatMap(_ => _canonical_rejection_reason(outcome))
+      val evidence = stage.toVector.flatMap(_ => outcome.receipt.toVector.flatMap(r => WorkflowRejectedProviderRecord.diagnostics(r.facts)))
+      "Native provider review remains UNKNOWN (" + outcome.reason + stage.fold("")(", rejection stage=" + _) +
+        detail.fold("")(reason => ", rejection reason=" + reason.wire) + evidence.map(", " + _).mkString + ")."
     case Some(outcome) if outcome.status == "not-dispatched" =>
       "Native provider review was not dispatched (" + noSendDetail(outcome) + ")."
     case Some(outcome) if outcome.status == "caller-execution" =>
@@ -626,7 +653,8 @@ private[admission] object GoalPhaseNativeReviewAttempt {
         }
         receipt.provider.map("provider=" + _).toVector ++ receipt.model.map("model=" + _) ++ allowance ++ usage
       }
-      val details = if (observed.isEmpty) "" else ", " + observed.mkString(", ")
+      val evidence = outcome.receipt.toVector.flatMap(r => WorkflowRejectedProviderRecord.diagnostics(r.facts))
+      val details = (observed ++ evidence).map(", " + _).mkString
       "Native provider review ended (" + outcome.reason + details + ")."
   }) + value.outcome.flatMap(outcome => _local_input_limit(outcome).filterNot(_ == outcome.reason)).fold("")(" " + _ + ".")
 
@@ -714,14 +742,21 @@ private[admission] object GoalPhaseNativeReviewAttempt {
 
   def genericObservation(binding: Binding, value: WorkflowAiDispatch.GenericOutcome, requireAcceptance: Boolean,
     expectedCriteria: Option[Vector[String]] = None, packet: Option[String] = None,
-    retainedSource: Option[String] = None): Outcome = {
-    val metadata = value.metadata - _rejection_stage - "ai.provider.http.body"
+    retainedSource: Option[String] = None, retainRejected: (String, Json) => Option[String] = (_, _) => None): Outcome = {
+    val metadata = value.metadata - _rejection_stage - _rejection_reason - WorkflowRejectedProviderRecord.referenceKey -
+      WorkflowRejectedProviderRecord.unavailableKey - "ai.provider.http.body"
     val facts = Json.obj(metadata.toVector.map { case (key, entry) => key -> Json.fromString(entry) }*)
     val receipt = Some(Receipt(value.metadata.get("ai.execution.provider"), value.model.map(_.wire).orElse(
       value.metadata.get("ai.execution.model")), facts))
-    def _rejected_(stage: ResultRejection): Outcome =
+    def _rejected_(raw: Option[Json], stage: ResultRejection, detail: Option[CanonicalRejection] = None): Outcome = {
+      val reference = raw.flatMap(value => retainRejected(detail.fold(stage.wire)(_.wire), value))
       Outcome("uncertain", _result_not_admitted, receipt.map(_.copy(
-        facts = facts.mapObject(_.add(_rejection_stage, Json.fromString(stage.wire))))))
+        facts = facts.mapObject { fields =>
+          val known = fields.add(_rejection_stage, Json.fromString(stage.wire))
+          val explained = detail.fold(known)(reason => known.add(_rejection_reason, Json.fromString(reason.wire)))
+          if (raw.isDefined) WorkflowRejectedProviderRecord.mark(explained, reference) else explained
+        })))
+    }
     if (WorkflowAiDispatch.providerTimeout(facts, binding.attempt, binding.continuation).nonEmpty)
       return Outcome("timed-out", "provider-timeout", receipt)
     value.disposition match {
@@ -732,10 +767,10 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       case WorkflowAiDispatch.Disposition.ApiDeclined => Outcome("not-dispatched", "included-allowance-declined", receipt)
       case WorkflowAiDispatch.Disposition.ApiFailed => Outcome("terminated-failure", "provider-terminal-failure", receipt)
       case WorkflowAiDispatch.Disposition.ApiCompleted =>
+        val rawRecord = WorkflowRejectedProviderRecord.snapshot(value.record)
         val requested = for {
           text <- packet
-          raw <- value.record.toJsonStringC.toOption
-          json <- io.circe.parser.parse(raw).toOption
+          json <- rawRecord
           parsed <- GoalPhaseApiReview.reviewMissingEvidence(text, json, binding.continuation,
             binding.candidate.tree, binding.checksReceipt)
           if receipt.exists(_completed_receipt(binding, _, None))
@@ -744,8 +779,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
           missingEvidence = requested)
         val sourceRequested = for {
           text <- packet
-          raw <- value.record.toJsonStringC.toOption
-          json <- io.circe.parser.parse(raw).toOption
+          json <- rawRecord
           parsed <- GoalPhaseApiReview.reviewMissingSource(text, json, binding.continuation,
             binding.candidate.tree, binding.checksReceipt)
           if receipt.exists(_completed_receipt(binding, _, None))
@@ -753,22 +787,22 @@ private[admission] object GoalPhaseNativeReviewAttempt {
         if (sourceRequested.nonEmpty) return Outcome("context-request", "review-evidence-requested", receipt,
           missingSource = sourceRequested)
         val public = GoalPhaseApiReview.providerResult(binding.attempt, binding.continuation, value.record,
-          value.model.map(_.wire), value.metadata, requireAcceptance = requireAcceptance, includedOnly = true)
+          value.model.map(_.wire), value.metadata,
+          requireAcceptance = requireAcceptance && !expectedCriteria.exists(_.isEmpty), includedOnly = true)
         if (public.status == "COMPLETED" && packet.exists(value => GoalPhaseNativeReviewPackage.hasSourceGaps(value) &&
           !retainedSource.exists(GoalPhaseNativeReviewPackage.sourceGapsClosed(value, _))))
           Outcome("terminated-failure", "review-context-incomplete", receipt)
         else if (public.status == "COMPLETED") _public_result(public) match {
-          case Some(result) if _valid_result(result) && expectedCriteria.forall { expected =>
-            result.acceptance.exists(report => report.conditions.map(_.identity).toSet == expected.toSet) ||
-              (expected.isEmpty && result.acceptance.isEmpty)
-          } => Outcome("completed", "included-provider-result", receipt, Some(result))
-          case Some(_) => _rejected_(ResultRejection.CanonicalResult)
-          case None => _rejected_(ResultRejection.TypedConversion)
+          case Some(result) => _canonical_rejection(result, expectedCriteria) match {
+            case None => Outcome("completed", "included-provider-result", receipt, Some(result))
+            case reason => _rejected_(rawRecord, ResultRejection.CanonicalResult, reason)
+          }
+          case None => _rejected_(rawRecord, ResultRejection.TypedConversion)
         }
         else if (public.status == "CONTEXT_INCOMPLETE" && public.result.isEmpty &&
           receipt.exists(_completed_receipt(binding, _, None)))
           Outcome("terminated-failure", "review-context-incomplete", receipt)
-        else _rejected_(ResultRejection.PublicResult)
+        else _rejected_(rawRecord, ResultRejection.PublicResult)
       case _ => Outcome("uncertain", "provider-result-unconfirmed", receipt)
     }
   }
@@ -900,17 +934,30 @@ private[admission] object GoalPhaseNativeReviewAttempt {
   }
 
   def observation(binding: Binding, resource: String,
-    observed: Consequence[V.GoalPhaseApiReviewResult]): Outcome = observed match {
+    observed: Consequence[V.GoalPhaseApiReviewResult], expectedCriteria: Option[Vector[String]] = None,
+    rawRecord: Option[Json] = None, retainRejected: (String, Json) => Option[String] = (_, _) => None): Outcome = observed match {
     case Consequence.Success(value) if value.attemptIdentity == binding.attempt && value.continuationId == binding.continuation =>
       val projected = value.metadata.flatMap(_.toJsonStringC.toOption).flatMap(io.circe.parser.parse(_).toOption)
         .map(_project).getOrElse(Json.obj())
       val receipt = Option.when(projected != Json.obj() || value.provider.nonEmpty || value.model.nonEmpty)(
         Receipt(value.provider.filter(_identifier), value.model.filter(_identifier), projected))
+      def _rejection_(stage: ResultRejection, detail: Option[CanonicalRejection]): Option[Receipt] =
+        receipt.map { value =>
+          val ref = rawRecord.flatMap(record => retainRejected(detail.fold(stage.wire)(_.wire), record))
+          value.copy(facts = value.facts.mapObject { fields =>
+            val staged = fields.add(_rejection_stage, Json.fromString(stage.wire))
+            val categorized = detail.fold(staged)(reason => staged.add(_rejection_reason, Json.fromString(reason.wire)))
+            if (rawRecord.isDefined) WorkflowRejectedProviderRecord.mark(categorized, ref) else categorized
+          })
+        }
       value.status match {
         case "COMPLETED" if receipt.exists(_completed_receipt(binding, _, Some(resource))) =>
           _public_result(value) match {
-            case Some(result) if _valid_result(result) => Outcome("completed", "included-provider-result", receipt, Some(result))
-            case _ => Outcome("uncertain", _result_not_admitted, receipt)
+            case Some(result) => _canonical_rejection(result, expectedCriteria) match {
+              case None => Outcome("completed", "included-provider-result", receipt, Some(result))
+              case detail => Outcome("uncertain", _result_not_admitted, _rejection_(ResultRejection.CanonicalResult, detail))
+            }
+            case None => Outcome("uncertain", _result_not_admitted, _rejection_(ResultRejection.TypedConversion, None))
           }
         case "COMPLETED" => Outcome("uncertain", "provider-result-unbound", receipt)
         case "CONTEXT_INCOMPLETE" if value.result.isEmpty && receipt.exists(_completed_receipt(binding, _, Some(resource))) =>
@@ -920,6 +967,8 @@ private[admission] object GoalPhaseNativeReviewAttempt {
           .getOrElse("included-allowance-declined"), receipt)
         case "BLOCKED" => Outcome("not-dispatched", "provider-budget-blocked", receipt)
         case "UNAVAILABLE" => Outcome("not-dispatched", "bounded-runner-unavailable", receipt)
+        case "FAILED" if rawRecord.nonEmpty =>
+          Outcome("terminated-failure", "provider-terminal-failure", _rejection_(ResultRejection.PublicResult, None))
         case "FAILED" => Outcome("terminated-failure", "provider-terminal-failure", receipt)
         case _ => Outcome("uncertain", "provider-result-unconfirmed", receipt)
       }
@@ -1183,6 +1232,14 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     }) => Some("conclusionCauses" -> causes)
     case ("providerHttp", http) => Some("providerHttp" -> Json.obj(http.asObject.toVector.flatMap(_.toVector)
       .filter(pair => Set("status", "requestId")(pair._1))*))
+    case (key, fact) if key == _rejection_stage && fact.asString.exists(stage => ResultRejection.values.exists(_.wire == stage)) =>
+      Some(key -> fact)
+    case (key, fact) if key == _rejection_reason && fact.asString.exists(reason => CanonicalRejection.values.exists(_.wire == reason)) =>
+      Some(key -> fact)
+    case (key, fact) if key == WorkflowRejectedProviderRecord.referenceKey && fact.asString.exists(CommonEvidence.validIdentity) =>
+      Some(key -> fact)
+    case (key, fact) if key == WorkflowRejectedProviderRecord.unavailableKey && fact.asString.contains("confirmed-storage-unavailable") =>
+      Some(key -> fact)
     case ("ai.usage.allowance_refusal", fact) if fact.asString.exists(Set("no-verified-candidate", "known-exhausted")) =>
       Some("ai.usage.allowance_refusal" -> fact)
     case ("ai.usage.settlement_status", fact) if fact.asString.exists(Set("settled", "pending")) =>
@@ -1298,9 +1355,23 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       receipt.responseIdentity.exists(_.matches("(?:resp|req)_[A-Za-z0-9_-]{1,128}"))))
   }
 
-  private def _valid_result(result: S.Result): Boolean =
-    Set("accept", "repair", "decision-needed")(result.outcome) && result.callerRouteObservation.isEmpty &&
-      S.resultCodec.decode(S.resultCodec.encode(result)).contains(result)
+  private def _canonical_rejection(result: S.Result, expectedCriteria: Option[Vector[String]]): Option[CanonicalRejection] =
+    if (!Set("accept", "repair", "decision-needed")(result.outcome)) Some(CanonicalRejection.InvalidOutcome)
+    else if (result.callerRouteObservation.nonEmpty) Some(CanonicalRejection.CallerObservation)
+    else if (!S.resultCodec.decode(S.resultCodec.encode(result)).contains(result)) Some(CanonicalRejection.Codec)
+    else expectedCriteria.flatMap { expected =>
+      val actual = result.acceptance.toVector.flatMap(_.conditions.map(_.identity)).toSet
+      val missing = expected.exists(id => !actual(id))
+      val extra = actual.exists(id => !expected.contains(id))
+      (missing, extra) match {
+        case (true, true) => Some(CanonicalRejection.CrossedConditions)
+        case (true, false) => Some(CanonicalRejection.MissingConditions)
+        case (false, true) => Some(CanonicalRejection.ExtraConditions)
+        case _ => None
+      }
+    }
+
+  private def _valid_result(result: S.Result): Boolean = _canonical_rejection(result, None).isEmpty
 
   private def _attempt(session: String, revision: Long): String = session + ":native-review-api:" + revision
 

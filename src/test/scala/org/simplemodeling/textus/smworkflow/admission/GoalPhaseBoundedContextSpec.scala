@@ -375,5 +375,50 @@ final class GoalPhaseBoundedContextSpec extends AnyWordSpec with org.scalatest.G
       assert(NativeIncludedWorkAttempt.missingEvidence(binding, response("tree", "work", "a.scala", 1, 4)).isEmpty)
       assert(NativeIncludedWorkAttempt.missingEvidence(binding.copy(kind = "phase-review"), valid).isEmpty)
     }
+
+    "retain a typed refusal for missing or invalid ranges without copying the result or inventing a usage split" in {
+      val total = Some(Json.obj("ai.usage.total_tokens" -> "73136".asJson))
+      val missing = NativeIncludedWorkAttempt.contextIncomplete(binding,
+        Json.obj("outcome" -> "insufficient-context".asJson), total)
+      val invalid = NativeIncludedWorkAttempt.contextIncomplete(binding,
+        response("other", "work", "a.scala", 1, 2), total)
+      val valid = NativeIncludedWorkAttempt.contextIncomplete(binding,
+        response("tree", "work", "a.scala", 1, 2), total)
+      assert(NativeIncludedWorkAttempt.repairRangeRefusal(missing).contains("followup-requested-ranges-missing"))
+      assert(NativeIncludedWorkAttempt.repairRangeRefusal(invalid).contains("followup-requested-ranges-invalid"))
+      assert(NativeIncludedWorkAttempt.repairRangeRefusal(valid).isEmpty)
+      val finalRequest = response("tree", "work", "a.scala", 1, 2)
+      var finalCapture = Option.empty[Json]
+      val terminal = NativeIncludedWorkAttempt.contextIncomplete(binding.copy(requestSuffix = Some("followup-1")),
+        finalRequest, total, (_, _, record) => { finalCapture = Some(record); None })
+      assert(NativeIncludedWorkAttempt.repairRangeRefusal(terminal).contains("followup-range-round-exhausted"))
+      assert(finalCapture.contains(finalRequest))
+      assert(terminal.evidence.toVector.flatMap(WorkflowRejectedProviderRecord.diagnostics)
+        .contains("provider Record evidence storage unconfirmed"))
+      assert(missing.result.isEmpty && invalid.result.isEmpty && valid.result.nonEmpty)
+      assert(missing.evidence.flatMap(_.hcursor.get[String]("ai.usage.total_tokens").toOption).contains("73136"))
+      assert(missing.evidence.forall(_.hcursor.downField("ai.usage.input_tokens").focus.isEmpty))
+
+      val store = new CommonEvidenceLifecycleFixture.Memory
+      val policy = CommonEvidenceLifecycleFixture.policy
+      val clock = CommonEvidenceLifecycleFixture.clock
+      val capture = WorkflowRejectedProviderRecord.Binding("session", "repository", "phase", Some("step"),
+        "repair-attempt", "work", 1L, "tree", Some("check-revision"), Vector.empty)
+      val raw = Json.obj("outcome" -> "insufficient-context".asJson, "summary" -> Json.Null,
+        "unknown-field" -> Json.obj("optional" -> Json.Null))
+      val observed = NativeIncludedWorkAttempt.contextIncomplete(binding, raw, total, (_, reason, record) =>
+        CommonEvidence.archiveManagedC(store, policy, capture.source,
+          WorkflowRejectedProviderRecord.content(capture, reason, record).noSpaces, "identity", clock)
+          .toOption.flatMap(_._2).filter(_._2.status == "stored").map(_._1.identity))
+      val id = observed.evidence.flatMap(_.hcursor.get[String](WorkflowRejectedProviderRecord.referenceKey).toOption).get
+      val allocation = CommonEvidence.loadedC(store, id).toOption.flatten.get._1
+      val text = CommonEvidence.payloadC(store, allocation).toOption.flatten.get
+      val reason = "followup-requested-ranges-missing"
+      val replay = WorkflowRejectedProviderRecord.replayRecord(text, capture, reason).get
+      assert(replay == raw && replay.hcursor.downField("summary").focus.contains(Json.Null))
+      assert(replay.hcursor.downField("missingEvidence").focus.isEmpty)
+      assert(NativeIncludedWorkAttempt.repairRangeRefusal(NativeIncludedWorkAttempt.contextIncomplete(binding, replay, total)).contains(reason))
+      assert(store.writes == 1)
+    }
   }
 }

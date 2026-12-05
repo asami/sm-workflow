@@ -5504,6 +5504,16 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       original.copy(sourceRevision = previous.record.revision.value, requestSuffix = Some(suffix),
         decision = if (daily) None else original.decision)
 
+    private def _retain_rejected_repair(source: F.Session, step: String, core: ActionCall.Core): IncludedAttempt.RejectionCapture =
+      (binding, reason, record) => {
+        val plan = source.started.receipt.payload.value.plan
+        val qualification = binding.input.hcursor.get[Long]("validationRevision").toOption.map(_.toString)
+        val evidence = WorkflowRejectedProviderRecord.Binding(binding.session, plan.repository, plan.phase,
+          Some(step), IncludedAttempt.identity(binding), binding.continuation, binding.sourceRevision,
+          binding.candidate, qualification, Vector.empty)
+        WorkflowRejectedProviderRecord.retain(d.evidencePolicy, core, evidence, reason, record)
+      }
+
     private def _retained_repair_slot_c(source: F.Session, core: ActionCall.Core, previous: IncludedAttempt.Retained,
       original: IncludedAttempt.Binding, suffix: String, daily: Boolean): Consequence[Option[IncludedAttempt.Retained]] =
       IncludedAttempt.retainedC(source.storage, F.advanceOperation, core, source.current,
@@ -5541,7 +5551,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         intended => GoalPhaseRepairExecutionLog.providerDispatch(core, d, binding.session, step, binding.candidate,
           request, binding.continuation, IncludedAttempt.identity(binding), "RepairStep",
           intended.identity.value + "@" + intended.revision.value,
-          prompt.fold(0L)(_.getBytes(java.nio.charset.StandardCharsets.UTF_8).length.toLong), Some(limit.toLong)))
+          prompt.fold(0L)(_.getBytes(java.nio.charset.StandardCharsets.UTF_8).length.toLong), Some(limit.toLong)),
+        retainRejected = _retain_rejected_repair(source, step, core))
         .map { attempt =>
           if (selected.isRight) _log_repair_outcome(core, attempt, step, request)
           attempt
@@ -5678,7 +5689,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                         bound, runner, generic, () => Consequence.success(value.packet.noSpaces), onDispatch = intended =>
                           GoalPhaseRepairExecutionLog.providerDispatch(core, d, bound.session, step, bound.candidate,
                             request, bound.continuation, attemptidentity, "RepairStep", intended.identity.value + "@" + intended.revision.value,
-                            value.bytes.toLong, Some(generic.maxInputBytes.toLong)))
+                            value.bytes.toLong, Some(generic.maxInputBytes.toLong)),
+                        retainRejected = _retain_rejected_repair(source, step, core))
                     repairMaterial <- ProgramRepair.materialC(attempt)
                     _ = _log_repair_outcome(core, attempt, step, request)
                     output <- if (attempt.outcome.forall(IncludedAttempt.interrupted))
@@ -5724,11 +5736,15 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           IncludedAttempt.Outcome("not-dispatched", "scope-unavailable")
         else if (directDaily) (GoalPhaseApiReview.boundedRunner(core, includedOnly = true), originalPacket) match {
           case (Some(selected), Some(packet)) => _record_(packet.getBytes(java.nio.charset.StandardCharsets.UTF_8).length.toLong) {
-            IncludedAttempt.invokeDailyRepairFollowup(core, selected, followup, packet)
+            IncludedAttempt.invokeDailyRepairFollowup(core, selected, followup, packet,
+              _retain_rejected_repair(source, step, core))
           }
           case (None, _) => IncludedAttempt.Outcome("not-dispatched", "bounded-runner-unavailable")
           case _ => IncludedAttempt.Outcome("not-dispatched", "followup-evidence-unavailable")
         }
+        else if (extra.isEmpty)
+          IncludedAttempt.Outcome("not-dispatched",
+            first.outcome.flatMap(IncludedAttempt.repairRangeRefusal).getOrElse("followup-evidence-unavailable"))
         else if (!IncludedAttempt.repairFirstUsageKnown(followup))
           IncludedAttempt.Outcome("not-dispatched", "followup-first-usage-unavailable")
         else {
@@ -5748,17 +5764,25 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                 case Left(_) => IncludedAttempt.Outcome("not-dispatched", "followup-input-limit-exceeded")
                 case Right(value) => _record_(value.bytes.toLong) {
                   IncludedAttempt.invokeRepairFollowup(core, selected, followup,
-                    generic.copy(scope = scope, continuationExchange = previous), () => Consequence.success(value.packet.noSpaces))
+                    generic.copy(scope = scope, continuationExchange = previous), () => Consequence.success(value.packet.noSpaces),
+                    _retain_rejected_repair(source, step, core))
                 }
               }
             case _ => IncludedAttempt.Outcome("not-dispatched", "followup-evidence-unavailable")
           }
         }
       }
-      completed <- IncludedAttempt.repairFollowupResult(followup, outcome).fold(F.invalid, Consequence.success)
+      qualified = if (outcome.status != "not-dispatched" || outcome.reason == "followup-not-required") outcome else {
+        first.outcome.flatMap(_.result).fold(outcome) { raw =>
+          val reference = _retain_rejected_repair(source, step, core)(first.binding, outcome.reason, raw)
+          outcome.copy(evidence = Some(outcome.evidence.getOrElse(io.circe.Json.obj())
+            .mapObject(WorkflowRejectedProviderRecord.mark(_, reference))))
+        }
+      }
+      completed <- IncludedAttempt.repairFollowupResult(followup, qualified).fold(F.invalid, Consequence.success)
       record <- IncludedAttempt.saveRepairFollowupC(source.storage, F.advanceOperation, d.configuration,
         core, first, intent, completed)
-      current = IncludedAttempt.Retained(record, followup.second, Some(outcome))
+      current = IncludedAttempt.Retained(record, followup.second, Some(qualified))
       _ = _log_repair_outcome(core, current, step, request)
       prompt = _ordinary_daily_repair_prompt(first.binding, current, material, completed, generic.scope, decision, limit)
       terminal <- if (IncludedAttempt.interrupted(outcome)) Consequence.success(current)
@@ -5882,7 +5906,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             () => Consequence.success(value.packet.noSpaces), intended =>
               GoalPhaseRepairExecutionLog.providerDispatch(core, d, next.session, step, next.candidate, request,
                 next.continuation, IncludedAttempt.identity(next), "RepairStep",
-                intended.identity.value + "@" + intended.revision.value, value.bytes.toLong, Some(generic.maxInputBytes.toLong)))
+                intended.identity.value + "@" + intended.revision.value, value.bytes.toLong, Some(generic.maxInputBytes.toLong)),
+            retainRejected = _retain_rejected_repair(source, step, core))
         }
         launched.flatMap { saved =>
           _log_repair_outcome(core, saved, step, request)
@@ -6203,8 +6228,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       continuationEnabled = selection.toOption.exists { case (runner, phase) => phase &&
         WorkflowAiDispatch.selectedSupportsContinuation(core, runner) }
       packet <- _native_review_input_c(prepared, binding, core, selection)
+      correction = cursor.reissuedUnknownReview.flatMap(NativeReviewAttempt.canonicalRetryCorrection)
       input = packet.flatMap { case (_, text, limit) =>
-        GoalPhaseApiReview.includedReviewPrompt(text, limit).left.map(bytes => NativeReviewAttempt.packageOversized(bytes, limit))
+        GoalPhaseApiReview.includedReviewPrompt(text, limit, correction).left.map(bytes => NativeReviewAttempt.packageOversized(bytes, limit))
           .flatMap { (prompt, acceptance) => GoalPhaseApiReview.coverageCriteria(text)
             .map(criteria => (prompt, acceptance, criteria, text))
             .toRight(NativeReviewAttempt.skipped("complete-review-package-unavailable")) }
@@ -6229,13 +6255,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             prompt.getBytes(java.nio.charset.StandardCharsets.UTF_8).length.toLong, packet.toOption.map(_._3.toLong)) {
             if (binding.dailyOnly.contains(true)) {
               val request = packet.toOption.get._1
-              val response = GoalPhaseApiReview.runC(core, request, binding.continuation, text,
-                includedOnly = true, verifiedDaily = true)
-              response match {
-                case Consequence.Failure(conclusion) =>
-                  NativeReviewAttempt.dispatchFailure(conclusion, WorkflowAiDispatch.dailyConfigurationProperty(core))
-                case _ => NativeReviewAttempt.observation(binding, request.workResource, response)
-              }
+              _invoke_observed_bounded_review(binding, request, text, core, daily = true, priorCorrection = correction)
             } else _invoke_native_review(binding, prompt, requireacceptance, criteria, text, core, selection,
               Option.when(continuationEnabled)(exchange))
           }
@@ -6359,7 +6379,10 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             WorkflowAiDispatch.dispatchRetainedC(runner, work, () => Consequence.success(prompt), core)(using core.executionContext)
           }
           result match {
-            case Consequence.Success(value) => NativeReviewAttempt.genericObservation(binding, value, requireAcceptance = requireacceptance, expectedCriteria = Some(criteria), packet = Some(packet), retainedSource = retainedSource)
+            case Consequence.Success(value) =>
+              NativeReviewAttempt.genericObservation(binding, value, requireAcceptance = requireacceptance,
+                expectedCriteria = Some(criteria), packet = Some(packet), retainedSource = retainedSource,
+                retainRejected = _retain_rejected_review(binding, criteria, core))
             case Consequence.Failure(conclusion) =>
               NativeReviewAttempt.dispatchFailure(conclusion, WorkflowAiDispatch.dailyConfigurationProperty(core))
           }
@@ -6448,9 +6471,32 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     private def _invoke_released_review(binding: NativeReviewAttempt.Binding,
       request: org.simplemodeling.textus.smworkflow.value.GoalPhaseApiReviewInput, packet: String,
       core: ActionCall.Core): NativeReviewAttempt.Outcome =
-      try NativeReviewAttempt.observation(binding, request.workResource,
-        GoalPhaseApiReview.runC(core, request, binding.continuation, packet, includedOnly = true))
+      try _invoke_observed_bounded_review(binding, request, packet, core, daily = false)
       catch { case NonFatal(_) => NativeReviewAttempt.Outcome("uncertain", "provider-result-unconfirmed") }
+
+    private def _retain_rejected_review(binding: NativeReviewAttempt.Binding, criteria: Vector[String],
+      core: ActionCall.Core): (String, io.circe.Json) => Option[String] = {
+      val evidence = WorkflowRejectedProviderRecord.Binding(binding.session, binding.repository, binding.phase,
+        binding.step, binding.attempt, binding.continuation, binding.revision, binding.candidate.tree,
+        Some(binding.checksReceipt), criteria)
+      (reason, record) => WorkflowRejectedProviderRecord.retain(d.evidencePolicy, core, evidence, reason, record)
+    }
+
+    private def _invoke_observed_bounded_review(binding: NativeReviewAttempt.Binding,
+      request: org.simplemodeling.textus.smworkflow.value.GoalPhaseApiReviewInput, packet: String,
+      core: ActionCall.Core, daily: Boolean, priorCorrection: Option[String] = None): NativeReviewAttempt.Outcome = {
+      var returned = Option.empty[io.circe.Json]
+      val criteria = GoalPhaseApiReview.coverageCriteria(packet)
+      val response = GoalPhaseApiReview.runC(core, request, binding.continuation, packet,
+        includedOnly = true, verifiedDaily = daily,
+        observeReturned = record => returned = WorkflowRejectedProviderRecord.snapshot(record), priorCorrection = priorCorrection)
+      response match {
+        case Consequence.Failure(conclusion) if daily =>
+          NativeReviewAttempt.dispatchFailure(conclusion, WorkflowAiDispatch.dailyConfigurationProperty(core))
+        case _ => NativeReviewAttempt.observation(binding, request.workResource, response, criteria, returned,
+          _retain_rejected_review(binding, criteria.getOrElse(Vector.empty), core))
+      }
+    }
 
     private def _suspended_review_result_c(plan: Prepared, policy: GoalPhaseSuspendedReviewRoute.Storage,
       scope: GoalPhaseSuspendedReviewRoute.Scope, outcome: NativeReviewAttempt.Outcome,

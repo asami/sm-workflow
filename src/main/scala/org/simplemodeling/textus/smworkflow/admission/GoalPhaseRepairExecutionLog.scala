@@ -370,6 +370,8 @@ private[smworkflow] object GoalPhaseRepairExecutionLog {
     "dependency-review-context-unavailable", "complete-review-package-unavailable", "complete-review-package-too-large",
     "runtime-scope-unavailable", "runtime-scope-or-policy-unavailable", "included-provider-result",
     "provider-declined", "provider-budget-blocked", "provider-terminal-failure", "provider-context-incomplete",
+    "followup-requested-ranges-missing", "followup-requested-ranges-invalid",
+    "followup-evidence-unavailable", "followup-first-usage-unavailable", "followup-range-round-exhausted",
     "provider-timeout", "provider-http-timeout", "provider-timeout-before-dispatch", "provider-timeout-after-dispatch",
     "unsupported-provider-result", "provider-result-unbound", "provider-result-unconfirmed", "typed-result-not-admitted",
     "review-context-incomplete", "no-verified-candidate", "known-exhausted", "included-allowance-declined",

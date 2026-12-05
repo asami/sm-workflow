@@ -1104,11 +1104,12 @@ private[smworkflow] object GoalPhaseApiReview {
     }
   private[admission] def runC(core: ActionCall.Core, input: V.GoalPhaseApiReviewInput, continuation: String,
     packageJson: String, includedOnly: Boolean = false, selectedModel: Option[String] = None,
-    selectedExecutionClass: Option[String] = None, verifiedDaily: Boolean = false): Consequence[V.GoalPhaseApiReviewResult] = {
+    selectedExecutionClass: Option[String] = None, verifiedDaily: Boolean = false,
+    observeReturned: Record => Unit = _ => (), priorCorrection: Option[String] = None): Consequence[V.GoalPhaseApiReviewResult] = {
     val provider = ProviderCall.Core(ProviderRequest("goal-phase-api-review", "review",
       Map("attempt" -> input.attemptIdentity)), core.executionContext, core.component, core.correlationId)
     ProviderEngine.execute(ReviewCall(provider, input, continuation, packageJson, includedOnly, selectedModel,
-      selectedExecutionClass, verifiedDaily))
+      selectedExecutionClass, verifiedDaily, observeReturned, priorCorrection))
   }
 
   /** An exact native work binding and one closed structured-output task. */
@@ -1324,7 +1325,8 @@ private[smworkflow] object GoalPhaseApiReview {
 
   private def _review_prompt(packagejson: String, includedonly: Boolean): (String, Boolean) = {
     val packet = normalized(packagejson).toOption
-    val requireacceptance = packet.exists { packet =>
+    val noApplicableCriteria = includedonly && coverageCriteria(packagejson).exists(_.isEmpty)
+    val requireacceptance = !noApplicableCriteria && packet.exists { packet =>
       val contract = field(packet, "contract")
       field(contract, "effectiveAcceptance").isObject || field(contract, "acceptance").isObject
     }
@@ -1346,7 +1348,9 @@ private[smworkflow] object GoalPhaseApiReview {
           Json.fromValues(identities.map(Json.fromString)).noSpaces + ".\n"
       }
       report + scope
-    } else ""
+    } else if (noApplicableCriteria)
+      "No acceptance conditions apply to this issued review. Omit acceptance or return it with an empty conditions array.\n"
+    else ""
     val contextinstructions = if (includedonly) "If you need material beyond the supplied package to judge this work independently, return outcome insufficient-context, a brief summary and an empty findings array. For an omitted check capture, missingEvidence identifies candidate, continuation, criterion, checksReceipt, checkIdentity, stream, firstLine and lastLine. For candidate source use candidate, continuation, criterion, checksReceipt, path, firstLine, lastLine and blob (empty if unknown). Choose exactly one shape. Use the issued stepIdentity as criterion when no criterion applies. This is not a review verdict. When the supplied material is sufficient, follow the verdict instructions below.\n"
       else ""
     val groupinstructions = if (packet.exists(value => field(value, "group").isObject))
@@ -1357,19 +1361,26 @@ private[smworkflow] object GoalPhaseApiReview {
     (prompt, requireacceptance)
   }
 
-  private[admission] def includedReviewPrompt(packageJson: String, limit: Int): Either[Long, (String, Boolean)] = {
-    val (prompt, requireacceptance) = _review_prompt(packageJson, includedonly = true)
+  private[admission] def includedReviewPrompt(packageJson: String, limit: Int,
+    priorCorrection: Option[String] = None): Either[Long, (String, Boolean)] = {
+    val (base, requireacceptance) = _review_prompt(packageJson, includedonly = true)
+    val prompt = _corrected_prompt(base, priorCorrection)
     val bytes = prompt.getBytes(UTF_8).length.toLong
     Either.cond(bytes <= math.min(limit, maximum), (prompt, requireacceptance), bytes)
   }
 
+  private def _corrected_prompt(base: String, correction: Option[String]): String =
+    correction.fold(base)("Result format correction from the prior completed attempt on this candidate: " + _ + "\n" + base)
+
   private[admission] def reviewWithSocketC(socket: Option[AiRunnerSocketSet], bounded: Boolean,
     input: V.GoalPhaseApiReviewInput, continuation: String, packageJson: String,
     includedOnly: Boolean = false, selectedModel: Option[String] = None,
-    selectedExecutionClass: Option[String] = None, verifiedDaily: Boolean = false)(using ExecutionContext): Consequence[V.GoalPhaseApiReviewResult] = {
+    selectedExecutionClass: Option[String] = None, verifiedDaily: Boolean = false,
+    observeReturned: Record => Unit = _ => (), priorCorrection: Option[String] = None)(using ExecutionContext): Consequence[V.GoalPhaseApiReviewResult] = {
     def _result_(status: String, message: String) = V.GoalPhaseApiReviewResult(status, input.attemptIdentity,
       continuation, None, None, None, None, message, None)
-    val (prompt, requireacceptance) = _review_prompt(packageJson, includedOnly)
+    val (base, requireacceptance) = _review_prompt(packageJson, includedOnly)
+    val prompt = _corrected_prompt(base, priorCorrection)
     val selectedschema = if (includedOnly) includedReviewSchema else if (requireacceptance) acceptanceSchema else schema
     if (verifiedDaily && !includedOnly) return Consequence.configurationInvalid("Daily review requires an included-only dispatch")
     if (prompt.getBytes(UTF_8).length > maximum)
@@ -1385,8 +1396,10 @@ private[smworkflow] object GoalPhaseApiReview {
         var declined = Option.empty[Conclusion]
         var blocked = Option.empty[Conclusion]
         boundedRecord(value, task, conclusion => declined = Some(conclusion), conclusion => blocked = Some(conclusion)) match {
-          case BoundedRecordResult.Completed(response) => providerResult(input.attemptIdentity, continuation,
-            response.record, response.model, response.metadata, task.responseBinding, requireacceptance, includedOnly)
+          case BoundedRecordResult.Completed(response) =>
+            observeReturned(response.record)
+            providerResult(input.attemptIdentity, continuation,
+              response.record, response.model, response.metadata, task.responseBinding, requireacceptance, includedOnly)
           case BoundedRecordResult.Blocked(reason) => V.GoalPhaseApiReviewResult("BLOCKED", input.attemptIdentity,
             continuation, None, None, None, blocked.map(c => GoalPhaseNativeMetadata.record(classifiedFailureEvidence(c, uncertain = false))),
             reason, None)
@@ -1413,21 +1426,24 @@ private[smworkflow] object GoalPhaseApiReview {
       case Some(value) => _record_c(value, prompt, selectedschema, None, Map.empty) match {
         case Consequence.Failure(conclusion) => blockedReason(conclusion).fold(
           failureResult(input.attemptIdentity, continuation, conclusion))(_result_("BLOCKED", _))
-        case Consequence.Success(response) => providerResult(input.attemptIdentity, continuation,
-          response.record, response.model, response.metadata, requireAcceptance = requireacceptance)
+        case Consequence.Success(response) =>
+          observeReturned(response.record)
+          providerResult(input.attemptIdentity, continuation,
+            response.record, response.model, response.metadata, requireAcceptance = requireacceptance)
       }
     }
     Consequence.success(result)
   }
   private final case class ReviewCall(core: ProviderCall.Core, input: V.GoalPhaseApiReviewInput, continuation: String,
     packageJson: String, includedonly: Boolean = false, selectedModel: Option[String] = None,
-    selectedExecutionClass: Option[String] = None, verifiedDaily: Boolean = false)
+    selectedExecutionClass: Option[String] = None, verifiedDaily: Boolean = false, observeReturned: Record => Unit = _ => (),
+    priorCorrection: Option[String] = None)
       extends ProviderCall[V.GoalPhaseApiReviewResult] {
     override def calltreeResultAttributes(result: V.GoalPhaseApiReviewResult): Map[String, String] = Map.empty
     protected def build_Program: ExecUowM[V.GoalPhaseApiReviewResult] = provider_step("goal-phase-api-review", Map.empty) {
       given ExecutionContext = executionContext
       reviewWithSocketC(_socket(core.component), input.boundedTask.getOrElse(false), input, continuation, packageJson,
-        includedonly, selectedModel, selectedExecutionClass, verifiedDaily)
+        includedonly, selectedModel, selectedExecutionClass, verifiedDaily, observeReturned, priorCorrection)
     }
   }
 }

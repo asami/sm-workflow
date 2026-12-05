@@ -321,6 +321,59 @@ final class GoalPhaseNativeReviewAttemptSpec extends AnyWordSpec with Matchers w
       retained.outcome.flatMap(_.receipt).flatMap(_.responseIdentity) shouldBe Some("resp_native_test")
     }
 
+    "distinguish conflicting condition IDs from an empty issued condition list without retaining the provider result" in {
+      val facts = Map("ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> _binding.attempt,
+        "ai.execution.provider" -> "openai", "ai.execution.model" -> "gpt-6-astra",
+        "ai.usage.reservation_basis" -> "verified-daily-reservation", "openai.response_id" -> "resp_native_test")
+      val plain = Record.dataAuto("outcome" -> "accept", "summary" -> "Reviewer authored text",
+        "findings" -> Vector.empty[String])
+      def response(ids: Option[Vector[String]]) = {
+        val record = ids.fold(plain)(conditions => Record.dataAuto(
+          "outcome" -> "accept", "summary" -> "Reviewer authored text", "findings" -> Vector.empty[String],
+          "acceptance" -> Record.dataAuto("conditions" -> conditions.map(id => Record.dataAuto(
+            "identity" -> id, "status" -> "satisfied", "detail" -> "Fixture only")), "advisories" -> Vector.empty[String])))
+        WorkflowAiDispatch.GenericOutcome(WorkflowAiDispatch.Disposition.ApiCompleted, None, None,
+          None, record, None, facts)
+      }
+      def rejected(expected: Vector[String], actual: Vector[String], reason: String): Unit = {
+        val observed = A.genericObservation(_binding, response(Some(actual)), requireAcceptance = true, expectedCriteria = Some(expected))
+        val wire = A.codec.encode(A.Attempt(_binding, Some(observed)))
+        val retained = A.codec.decode(wire).fold(error => fail(error), identity)
+        A.summary(retained) should include ("rejection reason=" + reason)
+        retained.outcome.flatMap(_.result) shouldBe None
+        wire.noSpaces should not include "Reviewer authored text"
+      }
+      rejected(Vector.empty, Vector("foreign"), "unexpected-condition-ids")
+      rejected(Vector("one", "two"), Vector("one"), "missing-condition-ids")
+      rejected(Vector("one"), Vector("foreign"), "missing-and-unexpected-condition-ids")
+      A.genericObservation(_binding, response(None), requireAcceptance = true,
+        expectedCriteria = Some(Vector.empty)).status shouldBe "completed"
+
+      val incoming = response(Some(Vector("foreign")))
+      val capture = WorkflowRejectedProviderRecord.Binding(_binding.session, _binding.repository, _binding.phase,
+        _binding.step, _binding.attempt, _binding.continuation, _binding.revision, _binding.candidate.tree,
+        Some(_binding.checksReceipt), Vector.empty)
+      val store = new CommonEvidenceLifecycleFixture.Memory
+      val policy = CommonEvidenceLifecycleFixture.policy
+      val clock = CommonEvidenceLifecycleFixture.clock
+      val outcome = A.genericObservation(_binding, incoming, requireAcceptance = true, expectedCriteria = Some(Vector.empty),
+        retainRejected = (reason, raw) => {
+          val text = WorkflowRejectedProviderRecord.content(capture, reason, raw).noSpaces
+          CommonEvidence.archiveManagedC(store, policy, capture.source, text, "identity", clock).toOption
+            .flatMap(_._2).filter(_._2.status == "stored").map(_._1.identity)
+        })
+      val id = outcome.receipt.flatMap(_.facts.hcursor.get[String](WorkflowRejectedProviderRecord.referenceKey).toOption).get
+      val allocation = CommonEvidence.loadedC(store, id).toOption.flatten.get._1
+      val text = CommonEvidence.payloadC(store, allocation).toOption.flatten.get
+      val reason = "unexpected-condition-ids"
+      val replay = WorkflowRejectedProviderRecord.replayRecord(text, capture, reason).get
+      replay shouldBe WorkflowRejectedProviderRecord.snapshot(incoming.record).get
+      WorkflowRejectedProviderRecord.replayRecord(text, capture.copy(qualification = Some("another-check")), reason) shouldBe None
+      A.genericObservation(_binding, incoming.copy(record = GoalPhaseNativeMetadata.record(replay)),
+        requireAcceptance = true, expectedCriteria = Some(Vector.empty)).status shouldBe "uncertain"
+      store.writes shouldBe 1
+    }
+
     "distinguish a verified allowance refusal from an unspecified decline" in {
       Given("typed before-dispatch refusals from the included-allowance producer")
       val reasons = Vector("no-verified-candidate", "known-exhausted")
