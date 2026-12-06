@@ -390,6 +390,16 @@ See the [runtime orchestration contract](../../docs/spec/repository-sync-runtime
 
 ## Continue retained validation or review
 
+For a declared native check on a materialized Purpose candidate, keep its
+selected binding, workspace, process observation and verdict. A retained
+command error, admission rejection or attributable missing prerequisite can
+exit the invocation with its original error. After correction, use ordinary
+`advanceRepositorySync` on the same child. The runtime checks the candidate
+and binding before a fresh attempt and reuses applicable successful checks.
+A resultless execution intent or unconfirmed termination follows its existing
+recovery route. An SBT interruption receipt cannot establish termination of a
+different native check.
+
 For a managed Purpose materialization with an existing worktree and a
 missing Git result, use ordinary `advanceRepositorySync` on the same child.
 The runtime can verify and reuse the worktree while keeping the original Git

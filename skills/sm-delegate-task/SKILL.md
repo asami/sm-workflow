@@ -234,6 +234,12 @@ When an issued DeliveryAcceptance judgment needs new evidence, use the
 [supplemental delivery evidence route](../../docs/spec/delegate-task.md#supplemental-delivery-evidence)
 for an offered `ReevaluateDelivery` on that destination Session.
 
+Use the actual selected behavioral checks for the destination. Registered
+native Test checks can satisfy the delivery check policy. Broad impact requires
+a selected full behavioral check, such as SBT FULL or a native Test with
+selection `All`. A focused selection or zero executed tests does not prove full
+coverage. Preserve the actual candidate, execution observations and verdicts.
+
 Runtime owns validation selection/execution, diagnostic recovery, counters,
 integrated acceptance, local commit and required `publishLocal`. Do not call a
 sibling skill as an executor, run SBT/publication, add FULL merely for delegation,

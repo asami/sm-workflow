@@ -555,6 +555,21 @@ and successful Compile qualify it. Distinguish unavailable discovery. Keep
 the selected Phase FULL and focused obligations. Naming an unrestricted suite
 can select more than the changed case.
 
+For a Release repair that changes test suites, follow the runtime's focused
+TestOnly selection before any still-required FULL. If the runtime can retain
+coverage from a complete prior FULL, and the repair is confined to eligible
+suite edits and ordinary Scala comment edits, passing TestOnly can lead
+directly to independent Phase review. Preserve the original FULL result and
+report the actual new checks. Shared test changes, executable product or build
+changes and incomplete prior evidence are subject to the normal check selection.
+
+For a declared native check, use the issued Check, binding, workspace and
+selection. Python or Flutter checks run through their registered hosts. Report
+the process observation and the check verdict separately. A zero exit alone
+does not prove the selected tests ran or an artifact was verified. Preserve
+earlier successful checks and follow the supported continuation for the actual
+returned error or unresolved process.
+
 FixCheck runs only when all applicable host flags are enabled. Both
 `sm-workflow.fix-check` (workflow-wide) and `sm-workflow.goal-phase.fix-check-all`
 (the owning Phase, including its RepositorySync child) default to `true`.
@@ -745,9 +760,11 @@ the retained files in place without starting a workflow operation.
 For an authorized review-only resume or Phase acceptance deferral, use
 ordinary `advanceGoalPhase` on the same Session. The runtime carries the
 retained qualification into re-review when the checked candidate, selected
-checks and validation policy still apply. After the normal Release commit, the
-runtime can close using that qualification when the recorded commit has the
-checked HEAD as its sole parent and the same checked tree. Keep the original
+checks and validation policy still apply, including an unchanged automatic
+Release TestOnly selection. Deferred conditions retain their recorded status.
+After the normal Release commit, the runtime can close using that qualification
+when the recorded commit has the checked HEAD as its sole parent and the same
+checked tree. Keep the original
 receipts and follow any actual returned stop. A review-only resume or accepted
 deferral does not itself require another validation or commit.
 
@@ -821,6 +838,34 @@ corresponding runtime-issued Request. Report the returned routing reason and
 distinguish a pre-dispatch skip from a result that could not be used. Follow
 the owning continuation for a pending or uncertain attempt.
 
+Keep the exact attempt and report the returned rejection stage, reason and
+managed Evidence reference when present. Use `EvidenceService.readEvidence` for
+a needed diagnostic read of the original provider Record. Keep its payload
+out of routine progress and handoffs. A legacy receipt may prove a completed
+response without a readable Record.
+
+Use ordinary `advanceGoalPhase` for recovery after a daily-policy preparation
+error or an UNKNOWN attributable to daily review. The runtime checks current
+allowance, candidate and independence before a fresh attempt. A pending intent
+without a result or UNKNOWN without daily attribution follows its existing
+recovery boundary.
+
+For a retained unusable provider response at public decoding, typed conversion
+or canonical validation, use `reissueUnknownReview` only when the authenticated
+Phase participant authorizes it for the exact eligible current attempt. The
+runtime can issue one fresh independent review with the same candidate and
+checks. If both responses conclusively returned unusable and the retained Codex
+assignment is authorized, ordinary Advance may issue that assignment. A
+provider timeout reported as a decline follows the runtime's returned route.
+Dispatch only an actual issued Request and keep the original attempts, accepted
+checks and repair counts.
+
+Use `releaseUnstartedReview` only for the current issued review whose retained
+API package preparation stopped before send. The owning caller must be able
+to attest that it never launched or submitted the external review and must
+relinquish that launch. Pass the exact retained Work resource. The runtime
+checks eligibility and resumes the same WorkOrder.
+
 For an issued independent `ReviewStep` or `ReviewPhase`, the current
 `goal-phase-dispatch.py review_package` prepares a package from the retained
 work, candidate, diff, checks and complete supplied files. To assemble the
@@ -844,7 +889,9 @@ reason. For an already dispatched review, continue from its retained outcome.
 
 Pass a READY result's `suppliedReview` as `supplied_review` when preparing the
 assigned Codex reviewer. Use the retained invocation and its original result
-contract for an already-started caller-owned API attempt. See
+contract for an already-started caller-owned API attempt. The ordinary Phase
+caller launches only the assigned Codex work and leaves API routing to the
+runtime. See
 [bounded API review](../../docs/spec/native-host-execution.md#bounded-api-review-and-provider-usage).
 
 ## Journal results and purpose-driven lookup
@@ -1466,6 +1513,12 @@ rationale for each disposition and only genuinely available evidence. An optiona
 `fixAssessment` may describe the actual logical change, affected units and
 convergence with honest confidence. Depth, minor-fix and convergence advice do
 not authorize continuation or determine/refund repair counts.
+
+For a configured Plan, use the conditions applicable to the issued work kind.
+When that scope has zero conditions, omit `acceptance` or supply a report with
+an empty `conditions` array. Keep independent review and applicable issue coverage in either
+case. When conditions apply, report their actual observations and cover every
+required condition.
 
 For independent review, assess the original requirements and current Candidate
 against the actual test diagnostics and review findings, including every required
