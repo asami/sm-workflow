@@ -33,6 +33,10 @@ relationship as new AI work. Wait on the actual command/result, not a caller
 polling loop. Returned setup/failure/unknown conditions keep their public
 continuation and original Session rather than starting another workflow.
 
+If execution approval refuses the launch, report the refusal and its stated
+reason. Keep the requested scope and runtime policy. The refusal does not
+select `confirm`, authorize excluding files, or select a direct Git push.
+
 The user's intended scope takes precedence over a convenient entry mode.
 "Committed changes only; preserve unrelated uncommitted work" is not permission
 to commit that work or silently select broader FULL_STATE behavior. Use only an
@@ -229,14 +233,18 @@ operations and evidence.
 
 On a new call, `mainIntegration` accepts `local-first`, `direct` or `confirm`,
 and `uncommittedPolicy` accepts `auto-commit`, `confirm` or `error`. Omitted
-values use the host configuration, with defaults of `local-first` and
-`auto-commit`. Pass an explicit policy when the user selects it. `direct`
-syncs the selected checkout with its remote. `auto-commit` groups intended
-dirty work by purpose, while `error` stops at the reported dirty inventory.
-The Session retains both policies. For `confirm`, present the returned Human
-choices and submit the genuine answer with its independent host evidence through
-`submitRepositorySyncPolicyDecision`, then let the caller Advance. Route
-selection and acceptance of dirty-work preparation are separate choices.
+values are resolved by the runtime from host configuration, with defaults of
+`local-first` and `auto-commit`. Forward an override only when the user explicitly
+selects it. For an already authorized scope, let `auto-commit` proceed through
+the runtime's purpose grouping, validation, commits and synchronization without
+a caller approval prompt. `error` stops at the reported dirty inventory.
+The Session retains both policies. If the operator has answered the exact
+runtime-issued Human decision, submit that answer with its independent host
+evidence through `submitRepositorySyncPolicyDecision` in the same Session.
+Otherwise, present the decision's actual scope and choices and await the answer.
+Keep standing policy in host configuration for its authorized repositories and
+destinations. A one-time Human answer or execution approval provides no standing
+synchronization policy.
 The matching host properties are `sm-workflow.repository-sync.main-integration`
 and `sm-workflow.repository-sync.uncommitted-policy`. These choices select new
 work and preserve the captured Session target and excluded changes. See
