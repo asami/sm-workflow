@@ -3029,6 +3029,44 @@ OperationResult
 | repositoryIdentity | string | 1 |
 | phaseIdentity | string | 1 |
 
+## AiRecordDiagnosticInput
+
+- input-kind :: COMMAND
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| target | string | 1 |
+| workKind | string | 1 |
+| prompt | string | 1 |
+| schema | record | 1 |
+| followUp | record | ? |
+
+## AiRecordDiagnosticResult
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| requestId | string | 1 |
+| target | string | 1 |
+| workKind | string | 1 |
+| disposition | string | 1 |
+| reason | string | ? |
+| output | record | ? |
+| attempts | record | * |
+| provider | string | ? |
+| model | string | ? |
+| reasoningEffort | string | ? |
+| modelGroup | string | ? |
+| reservationBasis | string | ? |
+| totalTokens | long | ? |
+| tokenSource | string | ? |
+| rounds | record | * |
+| followUpReason | string | ? |
+| followUpError | record | ? |
+
 ## DevelopmentStateReadInput
 
 - input-kind :: COMMAND
@@ -13069,6 +13107,42 @@ EvidenceDueInput
 ###### TYPE
 
 EvidenceDueResult
+
+## AiRecordDiagnosticService
+
+### DESCRIPTION
+
+Run a bounded structured generation diagnostic using the configured Textus AI provider routing.
+
+### OPERATION
+
+#### generateRecord
+
+##### DESCRIPTION
+
+Accept a prompt, object JSON Schema and workflow work kind. The required target is local, api-daily-1m, api-daily-10m, api-prepaid or normal. Individual targets allow only the named provider route and daily allowance group. Normal uses configured priority across local, both daily groups and prepaid. Existing host policy, natural work classification and verified allowance apply. This authenticated local operation starts no workflow Session and offers neither the caller nor the separate complimentary monthly route. A repair may supply followUp with one editId and an inventory of approved id/text documents. The first response may request at most two exact document IDs with need_context. A single follow-up uses only those documents on the original OpenAI route and allowance group. The original edit scope remains fixed. The returned rounds preserve provider outcomes if the service must produce defer.
+
+##### TYPE
+
+COMMAND
+
+##### INPUT
+
+###### TYPE
+
+AiRecordDiagnosticInput
+
+##### PARAMETER
+
+| name | type | multiplicity |
+|------+------|--------------|
+| input | AiRecordDiagnosticInput | 1 |
+
+##### OUTPUT
+
+###### TYPE
+
+AiRecordDiagnosticResult
 
 ## DevelopmentObservationService
 

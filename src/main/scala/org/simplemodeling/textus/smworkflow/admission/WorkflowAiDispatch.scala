@@ -296,7 +296,8 @@ private[smworkflow] object WorkflowAiDispatch {
   private def _valid_wire_text(value: String): Boolean =
     Option(value).exists(v => v.nonEmpty && v == v.trim && !v.exists(_.isControl))
 
-  private[admission] def _retained_work_c(work: GenericWork, thinking: Option[ThinkingModel]): Consequence[Work] =
+  private[admission] def _retained_work_c(work: GenericWork, thinking: Option[ThinkingModel],
+      diagnostic: Boolean = false): Consequence[Work] =
     if (work != null && work.scope != null && WorkflowAiId.isValidValue(work.scope.identity) &&
         WorkflowAiId.isValidValue(work.workIdentity) && WorkflowAiId.isValidValue(work.scope.resultType) &&
         work.schema != null && _valid_wire_text(work.reasoning) &&
@@ -312,7 +313,7 @@ private[smworkflow] object WorkflowAiDispatch {
         work.requestedModel.forall(ExternalId.isValidValue) && ContextAccess.values.exists(_.wire == work.contextAccess) &&
         work.maxLatencyMillis > 0 && work.maxLatencyMillis <= 86400000L && work.budgetMicrounits >= 0 &&
         work.maxOutputCharacters > 0 && work.maxInputBytes > 0 && work.maxInputBytes <= reviewMaximumBytes)
-      WorkflowAiOutputSchema._read_c(work.schema).map(schema => Work(
+      WorkflowAiOutputSchema._read_c(work.schema, diagnostic).map(schema => Work(
         requestId = RequestId(work.scope.identity),
         workId = WorkId(work.workIdentity),
         outputContractId = OutputContractId(work.scope.resultType),
@@ -405,7 +406,18 @@ private[smworkflow] object WorkflowAiDispatch {
   /** A route-local preparation failure is insufficient. The producer must
     * attest that the entire synchronous request ended before any dispatch. */
   def configurationPreflight(value: Conclusion, dailyProperty: Option[String] = None): Option[ConfigurationPreflight] = {
+    _configuration_preflight(value.causes.toVector, dailyProperty)
+  }
+
+  private[admission] def diagnosticConfigurationPreflight(value: Conclusion): Option[ConfigurationPreflight] = {
     val causes = value.causes.toVector
+    val tail = causes.takeRight(3).map(_cause_code)
+    val normalized = if (tail == Vector(preparationNoSendCode, "ai.task.dispatch", _adapter_code))
+      causes.patch(causes.size - 2, Vector.empty, 1) else causes
+    _configuration_preflight(normalized, None)
+  }
+
+  private def _configuration_preflight(causes: Vector[Conclusion], dailyproperty: Option[String]): Option[ConfigurationPreflight] = {
     val configurations = causes.filter(_.observation.taxonomy.category == Taxonomy.Category.Configuration)
     val properties = configurations.flatMap(_.observation.getMessage).flatMap { message =>
       message.split("[^a-zA-Z0-9_.-]+").filter(_configuration_properties)
@@ -415,10 +427,10 @@ private[smworkflow] object WorkflowAiDispatch {
       PreparationCause(taxonomy.category.name, taxonomy.symptom.name, _cause_code(cause))
     }
     val effect = if (ordered.exists(_.code == preparationNoSendCode)) "not-dispatched" else "unconfirmed"
-    val daily = _daily_preparation_failure(value)
+    val daily = causes.exists(_daily_preparation_failure)
     val projected = ConfigurationPreflight(if (daily) "daily-provider-preparation" else "provider-preparation", effect, properties match {
       case Vector(single) => Some(single)
-      case _ => dailyProperty.filter(_ => daily).filter(_configuration_properties)
+      case _ => dailyproperty.filter(_ => daily).filter(_configuration_properties)
     }, ordered)
     Option.when(projected.valid)(projected)
   }
@@ -452,13 +464,24 @@ private[smworkflow] object WorkflowAiDispatch {
     _retained_work_c(work, None).flatMap(request => dispatchC(runner, request, () => encode().flatMap(InputPayload.fromWireC)))
 
   def dispatchC(runner: AiRunner, request: Work, encode: () => Consequence[InputPayload])
-      (using ExecutionContext): Consequence[GenericOutcome] = Consequence.run {
-    _dispatch_wire_c(runner, request, encode)
+      (using ExecutionContext): Consequence[GenericOutcome] =
+    _dispatch_with_context_c(runner, request, encode, None)
+
+  private[admission] def diagnosticRecordC(runner: AiRunner, request: Work, input: InputPayload,
+      target: AiRecordDiagnosticService.Target)(using ExecutionContext): Consequence[GenericOutcome] =
+    if (!request.phaseRouting || request.thinking.isEmpty || request.caller.nonEmpty ||
+        request.contextAccess != ContextAccess.SuppliedContent || request.continuationExchange.nonEmpty)
+      Consequence.operationIllegal("ai.task.invalid", "Invalid structured diagnostic dispatch")
+    else _dispatch_with_context_c(runner, request, () => Consequence.success(input), Some(target))
+
+  private def _dispatch_with_context_c(runner: AiRunner, intent: Work, encode: () => Consequence[InputPayload],
+      target: Option[AiRecordDiagnosticService.Target])(using ExecutionContext): Consequence[GenericOutcome] = Consequence.run {
+    _dispatch_wire_c(runner, intent, encode, target)
   }.leftMap(original => original ++ Consequence.operationIllegal[Unit]("ai.dispatch.adapter",
     "Generic workflow dispatch failed").conclusion)
 
-  private def _dispatch_wire_c(runner: AiRunner, intent: Work, encode: () => Consequence[InputPayload])
-      (using ExecutionContext): Consequence[GenericOutcome] = {
+  private def _dispatch_wire_c(runner: AiRunner, intent: Work, encode: () => Consequence[InputPayload],
+      target: Option[AiRecordDiagnosticService.Target])(using ExecutionContext): Consequence[GenericOutcome] = {
     val thinking = intent.thinking
     def _invalid_ = Consequence.operationIllegal("ai.task.invalid", "Invalid generic workflow dispatch or response")
     def _valid_(s: String) = _valid_wire_text(s)
@@ -472,6 +495,7 @@ private[smworkflow] object WorkflowAiDispatch {
       "budgetMicrounits" -> intent.limits.costBudget.value.asJson, "maxOutputCharacters" -> intent.limits.outputLimit.value.asJson,
       "maxInputBytes" -> intent.limits.inputLimit.value.asJson, "callerEligible" -> intent.caller.nonEmpty.asJson) ++
       intent.kind.toVector.map(value => "workKind" -> value.wire.asJson) ++
+      target.map(value => "diagnosticTarget" -> value.wire.asJson) ++
       intent.continuationExchange.toVector.map(_ => "continuationExchange" -> Json.True) ++
       (thinking match {
         case Some(value) => Vector("thinkingModel" -> value.wire.asJson)
@@ -502,7 +526,8 @@ private[smworkflow] object WorkflowAiDispatch {
       } yield Caller(ModelId(model), ReasoningEffort(effort))
       val bound = metadata.get("ai.task.contract").contains(contract) &&
         metadata.get("ai.task.id").contains(intent.requestId.value) &&
-        metadata.get("ai.task.thinking_model") == thinking.map(_.wire)
+        metadata.get("ai.task.thinking_model") == thinking.map(_.wire) &&
+        target.forall(value => metadata.get("ai.task.diagnostic_target").contains(value.wire))
       val structured = (api, metadata.get("ai.task.api_result")) match {
         case (None, None) => true
         case (Some(_), Some(raw)) =>
@@ -528,7 +553,9 @@ private[smworkflow] object WorkflowAiDispatch {
               val ids = entries.flatMap(_.get[String]("attempt_id").toOption)
               val wellformed = ids.size == entries.size && ids.forall(ExternalId.isValidValue) && ids.distinct.size == ids.size &&
                 entries.forall { entry =>
-                  entry.get[String]("route").toOption.exists(_provider_routes) &&
+                  entry.get[String]("route").toOption.exists(route => _provider_routes(route) && target.forall(_.allows(route))) &&
+                    (!entry.get[String]("disposition").contains("completed") || target.forall(_.dailyPool.forall(pool =>
+                      entry.downField("receipt").get[String]("ai.usage.model_group").contains(pool)))) &&
                     entry.get[String]("disposition").toOption.exists(Set("completed", "declined", "failed", "uncertain"))
                 }
               val activeField = cursor.get[Option[String]]("active_attempt_id")

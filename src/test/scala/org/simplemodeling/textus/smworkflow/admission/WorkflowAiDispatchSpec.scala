@@ -17,13 +17,14 @@ import org.goldenport.cncf.subsystem.Subsystem
 import org.goldenport.cncf.testutil.RuntimeBindingAdmissionFixture
 import org.goldenport.configuration.{Configuration, ConfigurationTrace, ConfigurationValue, ResolvedConfiguration}
 import org.goldenport.record.Record
+import org.scalatest.GivenWhenThen
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 import org.simplemodeling.textus.smworkflow.SmWorkflowComponent
 
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
-final class WorkflowAiDispatchSpec extends AnyWordSpec with Matchers {
+final class WorkflowAiDispatchSpec extends AnyWordSpec with Matchers with GivenWhenThen {
   import WorkflowAiDispatch.*
   import WorkflowAiThinkingPolicy.{ThinkingModel, WorkKind}
   private val capture = GoalPhaseDispatchPolicy.Capture(GoalPhaseDispatchPolicy.revision, "ordinary",
@@ -33,6 +34,48 @@ final class WorkflowAiDispatchSpec extends AnyWordSpec with Matchers {
   private val work = UnitOfWork(scope, capture, Vector(Reference("source", "tree:1")), Vector("diff", "diff"))
 
   "The shared AI encoding boundary" should {
+    "pin an explicit diagnostic route without enabling a caller or rewriting the supplied prompt" in {
+      Given("a structured program repair diagnostic pinned to the ten-million-token daily group")
+      given ExecutionContext = ExecutionContext.create()
+      val target = AiRecordDiagnosticService.Target.DailyTenMillion
+      val scope = Scope("diagnostic:1", WorkKind.ProgramRepair, "Fixture", None,
+        Vector.empty, Vector.empty, "sm-workflow.ai-record-diagnostic.v1")
+      val nullable = Record.dataAuto("anyOf" -> Vector(Record.dataAuto("type" -> "string"), Record.dataAuto("type" -> "null")))
+      val schema = Record.dataAuto("type" -> "object", "properties" -> Record.dataAuto("edit_id" -> nullable),
+        "required" -> Vector("edit_id"), "additionalProperties" -> false)
+      val work = GenericWork(scope, scope.identity, schema, None, "standard-work", 1000L, 0L, 1024, 4096,
+        requiredCapabilities = Vector("structured-record"), phaseRoutingCapability = Some(phaseRoutingCapability),
+        workKind = Some(WorkKind.ProgramRepair))
+      _retained_work_c(work, Some(ThinkingModel.BoundedSourceCorrection)).isSuccess shouldBe false
+      val intent = _retained_work_c(work, Some(ThinkingModel.BoundedSourceCorrection), diagnostic = true).toOption.get
+      val prompt = "Use edit S1 exactly.\n診断"
+      val payload = InputPayload.fromWireC(prompt).toOption.get
+      var echo = true
+      val runner = new AiRunner {
+        def generate(req: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] = fail("unexpected generate")
+        def chat(req: AiChatRequest)(using ExecutionContext): Consequence[AiChatResponse] = fail("unexpected chat")
+        def generateRecord(req: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] = {
+          val wire = io.circe.parser.parse(req.metadata("ai.task.generic")).toOption.get.hcursor
+          wire.get[String]("diagnosticTarget").toOption shouldBe Some("api-daily-10m")
+          wire.get[Boolean]("callerEligible").toOption shouldBe Some(false)
+          wire.get[String]("workKind").toOption shouldBe Some("program-repair")
+          val supplier = req.properties.head.value.asInstanceOf[java.util.function.Supplier[?]]
+          supplier.get() shouldBe Consequence.success(prompt)
+          val meta = Map("ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> scope.identity,
+            "ai.task.disposition" -> "unavailable", "ai.task.reason" -> "fixture unavailable",
+            "ai.task.thinking_model" -> "bounded-source-correction")
+          Consequence.success(AiRecordResponse(Record.empty, None,
+            if (echo) meta.updated("ai.task.diagnostic_target", target.wire) else meta))
+        }
+      }
+      When("the configured runner declines without selecting a substitute")
+      val refused = diagnosticRecordC(runner, intent, payload, target)
+      Then("the returned disposition is bound to the exact requested diagnostic target")
+      refused.toOption.get.disposition shouldBe Disposition.Unavailable
+      echo = false
+      diagnosticRecordC(runner, intent, payload, target).isSuccess shouldBe false
+    }
+
     "require a live provider-routing runner before advancing an explicitly routed workflow" in {
       import org.goldenport.cncf.action.{CommandAction, ProcedureActionCall}
       import org.goldenport.cncf.component.ComponentInstanceId

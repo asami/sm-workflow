@@ -21,23 +21,28 @@ private[smworkflow] object WorkflowAiOutputSchema {
   enum Shape {
     case ObjectValue(fields: Vector[Field], allowAdditionalFields: Boolean)
     case ArrayValue(item: Shape)
+    case BoundedArray(item: Shape, maximum: Int)
+    case AnyOf(alternatives: Vector[Shape])
+    case NullValue
     case Text(values: Vector[Literal])
     case Numeric(integral: Boolean, minimum: Option[BigDecimal], maximum: Option[BigDecimal])
     case BooleanValue
   }
 
-  private[admission] def _read_c(record: Record): Consequence[WorkflowAiOutputSchema] =
+  private[admission] def _read_c(record: Record, diagnostic: Boolean = false): Consequence[WorkflowAiOutputSchema] =
     record.toJsonStringC.flatMap { raw =>
-      io.circe.parser.parse(raw).toOption.flatMap(_shape(_, 0)) match {
+      io.circe.parser.parse(raw).toOption.flatMap(_shape(_, 0, diagnostic)) match {
         case Some(root: Shape.ObjectValue) => Consequence.success(new WorkflowAiOutputSchema(root, record))
         case _ => Consequence.operationIllegal("ai.output.schema", "Invalid workflow AI output schema")
       }
     }
 
-  private def _shape(value: Json, depth: Int): Option[Shape] = for {
+  private def _shape(value: Json, depth: Int, diagnostic: Boolean): Option[Shape] = for {
     obj <- value.asObject if depth <= 32
-    kind <- obj("type").flatMap(_.asString)
-    shape <- kind match {
+    shape <- if (diagnostic && obj.keys.toSet == Set("anyOf"))
+      obj("anyOf").flatMap(_.asArray).filter(_.nonEmpty).flatMap(values =>
+        _sequence(values.map(_shape(_, depth + 1, diagnostic)))).map(Shape.AnyOf.apply)
+    else obj("type").flatMap(_.asString).flatMap {
       case "object" if obj.keys.toSet.subsetOf(Set("type", "properties", "required", "additionalProperties")) =>
         for {
           properties <- obj("properties").fold(Some(io.circe.JsonObject.empty))(_.asObject)
@@ -45,15 +50,21 @@ private[smworkflow] object WorkflowAiOutputSchema {
           open <- obj("additionalProperties").fold(Some(true))(_.asBoolean)
           if required == required.distinct && required.forall(properties.contains)
           fields <- _sequence(properties.toVector.map { case (name, schema) =>
-            _shape(schema, depth + 1).filter(_ => name.nonEmpty)
+            _shape(schema, depth + 1, diagnostic).filter(_ => name.nonEmpty)
               .map(field => Field(FieldName(name), field, required.contains(name)))
           })
         } yield Shape.ObjectValue(fields, open)
-      case "array" if obj.keys.toSet == Set("type", "items") => obj("items").flatMap(_shape(_, depth + 1)).map(Shape.ArrayValue.apply)
+      case "array" if obj.keys.toSet == Set("type", "items") =>
+        obj("items").flatMap(_shape(_, depth + 1, diagnostic)).map(Shape.ArrayValue.apply)
+      case "array" if diagnostic && obj.keys.toSet == Set("type", "items", "maxItems") => for {
+        items <- obj("items").flatMap(_shape(_, depth + 1, diagnostic))
+        maximum <- obj("maxItems").flatMap(_.asNumber).flatMap(_.toInt).filter(_ >= 0)
+      } yield Shape.BoundedArray(items, maximum)
+      case "null" if diagnostic && obj.keys.toSet == Set("type") => Some(Shape.NullValue)
       case "string" if obj.keys.toSet.subsetOf(Set("type", "enum")) =>
         obj("enum").fold(Some(Vector.empty[String]))(choices => _strings(choices).filter(v => v.nonEmpty && v == v.distinct))
           .map(v => Shape.Text(v.map(Literal.apply)))
-      case "integer" | "number" if obj.keys.toSet.subsetOf(Set("type", "minimum", "maximum")) => for {
+      case kind @ ("integer" | "number") if obj.keys.toSet.subsetOf(Set("type", "minimum", "maximum")) => for {
         minimum <- obj("minimum").fold(Some(Option.empty[BigDecimal]))(_.asNumber.flatMap(_.toBigDecimal).map(Some(_)))
         maximum <- obj("maximum").fold(Some(Option.empty[BigDecimal]))(_.asNumber.flatMap(_.toBigDecimal).map(Some(_)))
         if minimum.forall(n => maximum.forall(_ >= n))

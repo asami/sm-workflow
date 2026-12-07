@@ -179,7 +179,7 @@ private[smworkflow] object ThreeWorkflowRuntimeParameters extends ThreeWorkflowL
         case None => GoalPhaseRuntimeParameters.decodeC(parameters).map { _ =>
           DeferredWorkflowServices.bind(ThreeWorkflowLauncherAssembly.deferredDeclarations,
             (request, core) => StandardWorkflowRuntime.bindForCallC(creation, parameters, request, core)) :+
-            NativeWorkflowPreparationServiceAssembly.bind
+            NativeWorkflowPreparationServiceAssembly.bind :+ AiRecordDiagnosticService.bind
         }
       }
     }
