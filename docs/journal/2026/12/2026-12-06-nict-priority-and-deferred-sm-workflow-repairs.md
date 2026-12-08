@@ -122,3 +122,166 @@ expected remote tip without a caller-generated approval prompt. Verify
 that `confirm` presents the native Human question and returns the real
 answer to the same Session. Exercise a launch refusal and verify that the
 skill reports it without changing policy or using a different push route.
+
+## RepositorySync host initialization source inventory
+
+**Status** Deferred until the weekly allowance recovers.
+
+During a directory sync, adding the declared checkouts for `textus-ai-core`
+and `development-workstation` left `workspaceInitializations.sources` incomplete.
+CNCF rejected host initialization before Git started. The caller then inspected
+the process plan and patched the two IDs into the list by hand. The same
+aggregate Session completed after the correction. Preparing this redundant
+list through an AI caller incurs cost for work that can be deterministic.
+[Current host initialization contract](../../../spec/repository-sync-directory-list.md#packaged-ordinary-candidate-binding)
+
+Make sm-workflow's host preparation derive the source inventory from the
+workspace declarations already admitted for the selected host and supply it
+before CNCF initialization. Keep CNCF's authority and root-separation checks
+in force. A missing workspace or grant should identify the missing host
+binding. The sync skill supplies the selected directories and follows the
+public Session result.
+
+For a directory sync, the skill forwards the selected checkout directories
+and any explicit policy choice. sm-workflow's `RepositorySync` asks CNCF's
+typed Git operations for each selected checkout's status and builds the
+change inventory from the returned paths. RepositorySync applies the
+configured uncommitted-change policy, with any explicit override retained
+in the Session. `auto-commit` groups the intended changes by purpose and
+commits them after the applicable checks. `confirm` returns a Human decision,
+and `error` stops with the changes preserved. When staging, RepositorySync
+passes the selected paths to CNCF. The mechanical path inventory and policy
+selection run without an AI call.
+[Ordinary sync responsibilities](../../../spec/repository-sync-directory-list.md#ordinary-entry-and-responsibility)
+
+When work resumes, verify that adding an already authorized checkout lets the
+ordinary installed directory-sync entry proceed without caller edits to the
+process plan or an AI action for configuration bookkeeping. Use an isolated
+fixture to verify a missing grant and overlapping roots still fail before Git
+effects. Exercise continuation from an existing configuration wait and confirm
+that earlier results and completed effects are preserved under the same Session.
+
+## Returning workflow-owned decision targets through the skill
+
+**Status** Deferred until the weekly allowance recovers. Source and caller
+contract inspection identified three additional round trips. Their runtime
+frequency and token cost have not been measured.
+
+- [GoalPhase completion policy](../../../../src/main/scala/org/simplemodeling/textus/smworkflow/admission/GoalPhaseCompletionPolicyAdoption.scala#L104). Describe constructs the target from the closing Session, including the candidate, review and completed Steps. The skill supplies the described target for adoption and the runtime resolves the current target again.
+- [GoalPhase legacy release repair](../../../../src/main/scala/org/simplemodeling/textus/smworkflow/admission/GoalPhaseReleaseRepairContinuation.scala#L249). Recover requires the complete target returned by Describe, reconstructs it and tests equality. The operator supplies the actual choice and rationale.
+- [DelegateTask validation recovery](../../../../src/main/scala/org/simplemodeling/textus/smworkflow/admission/DelegateTaskValidationRecovery.scala#L216). The runtime loads the Session and observes the recovery target before comparing it with the caller's copy. Independent host observations about an uncertain process can still supply facts absent from the Session.
+
+Use the compact target in [DelegateTask review continuation](../../../../src/main/scala/org/simplemodeling/textus/smworkflow/admission/DelegateTaskReviewContinuation.scala) as a design precedent. Return an immutable, revision-bound decision reference from Describe. Give the operator a readable summary of the scope. On submission, accept the reference, actual choice and attributable external evidence applicable to that operation. Resolve the full target internally and bind the decision and evidence to that same target. An intervening Session change must never redirect an earlier decision to newer work.
+
+Qualify the installed skill with an unchanged target, a stale revision, a foreign Session and a repeated accepted submission. Verify the ordinary caller transports no full target and preserves the existing authorization, evidence and replay checks. Cover outstanding legacy descriptions and existing Sessions. Use offline fixtures after the reset.
+
+A separate optimization candidate is the [semantic result projection](../../../spec/semantic-result-submission.md). The complete caller projects a worker result to public JSON and writes it to an intermediate artifact for submission. Check whether projection and submission can share the validated resource internally. The worker's new result and actual execution attribution are inputs. Measure intermediate I/O and model-visible tokens separately because the documented helper already transfers JSON mechanically.
+
+## GoalPhase review submission throws None.get
+
+The Curator HC4-REST submission in Session
+`3e52e34422f7acc7ae1e412f9d806649` retained a projected independent
+ReviewStep result with outcome `accept`. Eight retained XML reports contain
+38 tests with zero failures, errors or skips. The completion command emitted
+HTTP 500 and `java.util.NoSuchElementException: None.get` in
+`complete-review-step-01/stderr.log`. The diagnostic has no application stack
+frame. The issued work contains both a candidate and a checks receipt. The
+exact failing expression and the persisted admission outcome require confirmation.
+
+Identify the throwing expression from an application stack frame or an isolated
+reproduction with the same runtime, configuration and retained review input.
+Check the persisted admission outcome before continuing the existing Session.
+Regression coverage should exercise the actual positive ReviewStep and the
+specific absent field once identified. Verify a typed response, unchanged
+history on rejected admission, and idempotent collection after an already
+accepted submission. Resume the existing Session from its observed state with
+the retained tests and independent review. The scan itself ran no Workflow
+operation.
+
+## GoalPhase design corrections for optional values
+
+The December 6 static scan of 131 production Scala files named GoalPhase*.scala
+found 519 bare-get text matches in 85 files. The following design changes are
+tracked independently of the unresolved HC4-REST exception.
+
+1. **External review route construction.** The general Phase declaration permits
+   an absent review installation. When constructing the external review route,
+   resolve and validate the installation once. Return a configuration error naming
+   the missing installation at that point. Pass the validated installation as a
+   required value to evidence admission. See the [declaration validation](../../../../src/main/scala/org/simplemodeling/textus/smworkflow/admission/GoalPhaseNativeRun.scala#L326)
+   and the [external review Submit path](../../../../src/main/scala/org/simplemodeling/textus/smworkflow/admission/GoalPhaseNativeWorkContinuation.scala#L7752).
+2. **Review work construction and restoration.** Require the candidate and checks
+   receipt when creating a ReviewStep or ReviewPhase work value. Use the same
+   validated constructor when decoding retained work. Report which field is
+   absent and give admission a typed review value containing both fields.
+   See [work construction](../../../../src/main/scala/org/simplemodeling/textus/smworkflow/admission/GoalPhaseOrderedProgression.scala#L531)
+   and [review admission](../../../../src/main/scala/org/simplemodeling/textus/smworkflow/admission/GoalPhaseNativeReview.scala#L280).
+3. **Test report recovery source selection.** Selection already verifies that
+   the failure reason is either `InvalidReport` or `SuiteMismatch`. Capture that
+   validated reason as a required member of the recovery `Source` when selecting
+   it. Use the captured value for both the repair directive and the message
+   emitted after persistence. Cover both accepted reasons and verify that a
+   missing or unrelated reason remains ineligible. See the [existing selection
+   check](../../../../src/main/scala/org/simplemodeling/textus/smworkflow/admission/GoalPhaseStepTestReportRepair.scala#L263),
+   [directive](../../../../src/main/scala/org/simplemodeling/textus/smworkflow/admission/GoalPhaseStepTestReportRepair.scala#L398)
+   and [post-save message](../../../../src/main/scala/org/simplemodeling/textus/smworkflow/admission/GoalPhaseNativeWorkContinuation.scala#L5372).
+
+## GoalPhase uses an implicit caller route despite configured AI routing
+
+**Status** Deferred until the weekly allowance recovers.
+
+Air had a configured OpenAI provider and provider-routing policy. In Curator
+HC4-REST Session `3e52e34422f7acc7ae1e412f9d806649`, the issued work captured
+the default `standard` operating profile without a dispatch decision or a work
+scope for the API route. `sm-workflow.goal-phase.dispatch-policy` was absent
+from the inspected host and checkout configurations. The opportunity log
+records six repairs with `runtime-scope-or-policy-unavailable` and two reviews
+with `runtime-api-route-not-selected`. All eight continued on the caller side
+before any OpenAI request or allowance reservation. [Profile capture](../../../../src/main/scala/org/simplemodeling/textus/smworkflow/admission/GoalPhaseOperatingProfiles.scala#L260)
+
+Resolve the configured operating profile and AI routing policy together when
+issuing eligible work. Retain the selected route, its policy source, and the
+applicable work scope with the issued work. If a required routing setting is
+missing, return a specific configuration condition before issuing work to
+another executor. Use a different route only when the effective policy admits
+that fallback, and expose the selected route and reason before dispatch.
+
+After the allowance recovers, reproduce the Curator setup with offline
+providers. Verify that eligible repairs and independent reviews use the
+configured route, an incomplete configuration stops before any alternate AI
+dispatch, and an explicitly configured fallback records its reason and route.
+Keep prior work, accepted reviews, and the original Session history during
+rollout. Apply changes to newly issued work.
+
+### Shared GoalPhase configuration
+
+Record the absence of `sm-workflow.goal-phase.dispatch-policy` as a defect when
+it prevents eligible GoalPhase repairs and reviews from using the configured
+shared AI route. The common home AI configuration should work across projects
+without repeating the policy in each checkout.
+
+The current implementation also requires a genuine caller context when logical
+dispatch is selected. With only `standard-2026-11-01` set and no admitted
+`origin-context` or concrete execution origin, fresh work fails during profile
+capture. The inspected home and project configurations supply neither origin.
+Derive or carry the genuine origin at the host invocation boundary so the
+common policy can be enabled once. Verify both work kinds from two checkouts
+that inherit the home policy, with no project-local overrides, using offline
+providers. Cover missing origin and a caller identity that disagrees with the
+concrete origin. [Origin validation and fixture](../../../../src/test/scala/org/simplemodeling/textus/smworkflow/admission/Phase610OperatingProfilesSpec.scala#L234)
+
+### GoalPhase requires manual caller context
+
+**Status** Deferred until the weekly allowance recovers.
+
+The installed launcher forwards the supplied arguments to CNCF and leaves
+caller context unset. Requiring the operator to supply `origin-context` when
+the normal invocation already has an attributable caller is a separate defect
+from the missing dispatch policy. On Codex, bind the identity of the current
+native thread at invocation time and retain it with the issued work. If the
+host cannot establish the caller, return a specific error before issuing
+independent review work.
+
+Verify that two distinct callers inherit the same home dispatch policy, obtain
+distinct origins without manual configuration, and retain independent-review
+checks. Check that a conflicting origin is rejected before dispatch.
