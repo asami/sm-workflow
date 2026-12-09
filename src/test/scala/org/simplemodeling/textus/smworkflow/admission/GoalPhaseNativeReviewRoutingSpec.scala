@@ -27,7 +27,7 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Executable specification for the actual GoalPhase Advance review route.
   * @since   Nov. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec.  5, 2026
+  * @version Dec.  9, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.PackagedRuntimeTestDeclaration])
@@ -608,7 +608,9 @@ private[admission] abstract class GoalPhaseNativeReviewRoutingFixture(continuati
           val implemented = ContinuationResult(work.handle, order.request.runId, order.request.continuationId,
             order.request.expectedRevision, order.request.context.snapshot, TypedValue(GoalPhaseNativeWork.resultCodec.typeIdentity,
               GoalPhaseNativeWork.Result("completed", "Fixture implementation", Vector.empty,
-                acceptance = Option.when(configuredacceptance)(GoalPhaseAcceptanceBoundary.Report(Vector.empty, Vector.empty)))),
+                acceptance = Option.when(configuredacceptance)(GoalPhaseAcceptanceBoundary.Report(
+                  if (retainedempty) Vector.empty else Vector(GoalPhaseAcceptanceBoundary.Observation(
+                    "source-ready", "satisfied", "Fixture implementation provides the changed source")), Vector.empty)))),
             reference, Vector.empty, execution)
           val checkout = root.resolve("repository")
           sources.foreach { (path, text) =>
@@ -929,6 +931,14 @@ private[admission] abstract class GoalPhaseNativeReviewRoutingFixture(continuati
           if (mode != "completed" && mode != "grouped-completed" && !repairing) calls.size shouldBe 1
           val request = stepcalls.head
           request.metadata("ai.task.contract") shouldBe "textus-ai.generic-dispatch.v1"
+          if (mode == "review-repair") {
+            val originalPrompt = _materialized.get(request)
+            originalPrompt should include (GoalPhaseApiReview.stepReviewPurpose(false))
+            originalPrompt should not include GoalPhaseApiReview.stepReviewPurpose(true)
+            val original = _packet(request).hcursor
+            original.downField("candidate").get[String]("tree").toOption.exists(_.nonEmpty) shouldBe true
+            original.get[String]("checksReceipt").toOption.exists(_.nonEmpty) shouldBe true
+          }
           if (!compiler) _materialized.get(request) should include ("object RepairExample")
           val continuation = _generic(request).get[String]("workIdentity").fold(error => fail(error.message), identity)
           continuation should include (session.value)
@@ -1058,6 +1068,36 @@ private[admission] abstract class GoalPhaseNativeReviewRoutingFixture(continuati
                 purposeContract.copy(ownedPaths = purposeContract.ownedPaths :+ "unowned.scala")))).isSuccess shouldBe false
               GoalPhasePurposeRepair.validateRequestC(retainedReview.copy(review = None)).isSuccess shouldBe false
               rereviewOrder.presentation.reason.getOrElse("") should include ("known-exhausted")
+              if (mode == "review-repair") {
+                val focused = stepcalls.last
+                val focusedPrompt = _materialized.get(focused)
+                focusedPrompt should include (GoalPhaseApiReview.stepReviewPurpose(true))
+                focusedPrompt should not include GoalPhaseApiReview.stepReviewPurpose(false)
+                val focusedPacket = _packet(focused).hcursor
+                focusedPacket.downField("candidate").get[String]("tree").toOption shouldBe Some(newtree)
+                focusedPacket.get[String]("checksReceipt").toOption shouldBe retainedReview.checksReceipt
+                retainedReview.review.toVector.flatMap(_.priorReviews).flatMap(_.result.findings) should contain allElementsOf findings
+                rereviewOrder.request.context.summary should include (GoalPhaseApiReview.stepReviewPurpose(true))
+                val disposition = rereviewOrder.requirement.disposition.get
+                val role = retainedReview.operatingProfile.get.dispatch.get.role
+                val ref = ContextReference("fixture-focused-review-result", "1")
+                val resolved = retainedReview.issues.toVector.flatMap(_.issues)
+                  .filter(issue => issue.source == "REVIEW")
+                  .map(issue => GoalPhaseFixIssues.Disposition(issue.identity, "RESOLVED", "The corrected candidate addresses the finding.", None))
+                val result = GoalPhaseNativeWork.Result("accept", "Reviewed the repaired candidate and its retained checks.", Vector.empty,
+                  issueReport = Some(GoalPhaseFixIssues.Report(resolved)))
+                val submitted = ContinuationResult(rereviewWork.get.handle, rereviewOrder.request.runId,
+                  rereviewOrder.request.continuationId, rereviewOrder.request.expectedRevision,
+                  rereviewOrder.request.context.snapshot, TypedValue(GoalPhaseNativeWork.resultCodec.typeIdentity, result),
+                  ref, Vector.empty, ExecutionEvidence(Vector(ref), Some("fixture-focused-reviewer"),
+                    execution = Some(ExecutionObservation(disposition.placement, disposition.originContextIdentity,
+                      "fixture-focused-reviewer", role))))
+                prepare(call => ThreeWorkflowExternalEvidencePorts.goalReviewBindingC(call.core, retainedReview, submitted)
+                  .flatMap(binding => call.evidenceC(NativeExternalEvidence.Purpose.GoalReview,
+                    ThreeWorkflowExternalEvidencePorts.key(ref.identity, ref.revision), ref, "fixture-focused-reviewer", binding)))
+                _invoke_[V.GoalPhaseWorkSubmissionResult]("submitGoalPhaseWorkResult",
+                  take(NativeWorkflowOperationInputFixture.submissionC(submitted))).accepted shouldBe true
+              }
             case "completed" | "completed-http-identity" =>
               first.work.map(_.kind) should not contain "ReviewStep"
               second.work.map(_.kind) should not contain "ReviewStep"
@@ -1066,6 +1106,11 @@ private[admission] abstract class GoalPhaseNativeReviewRoutingFixture(continuati
               control.message should include ("input tokens=8")
             case "declined" =>
               first.work.map(_.kind) shouldBe Some("ReviewStep")
+              var issued = Option.empty[WorkflowInteraction[GoalPhaseNativeWork.Request, Nothing]]
+              prepare(call => call.goalWorkC(session).map(value => { issued = Some(value); () }))
+              val originalOrder = issued.get.current.asInstanceOf[WorkflowContinuation.WorkOrder[GoalPhaseNativeWork.Request]]
+              originalOrder.request.context.summary should include (GoalPhaseApiReview.stepReviewPurpose(false))
+              originalOrder.request.context.summary should not include GoalPhaseApiReview.stepReviewPurpose(true)
               val profile = first.work.flatMap(_.operatingProfile).map(DevelopmentOperationalView.json)
                 .getOrElse(fail("GoalPhase review operating profile is absent"))
               val opportunity = profile.hcursor.downField("aiOpportunity")

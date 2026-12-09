@@ -1,7 +1,7 @@
 /**
  * @since   Nov. 21, 2026
  *  version Nov. 30, 2026
- * @version Dec.  3, 2026
+ * @version Dec.  9, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -31,6 +31,30 @@ import org.simplemodeling.textus.smworkflow.{SmWorkflowComponent, value as V}
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
 final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenWhenThen {
   "The supplied API review byte bound" should {
+    "give Step completion and focused re-review distinct purposes without changing the issued evidence" in {
+      val completion = """{"kind":"ReviewStep","purpose":"Complete the Step","candidate":{"tree":"tree-1"},"checksReceipt":"check-1","contract":{},"reviewContext":{"priorReviews":[]}}"""
+      val focused = """{"kind":"ReviewStep","purpose":"Re-review the Step","candidate":{"tree":"tree-2"},"checksReceipt":"check-2","contract":{},"reviewContext":{"priorReviews":[{"findings":["issue-1"]}]}}"""
+      val limit = WorkflowAiDispatch.reviewMaximumBytes
+      val first = GoalPhaseApiReview.includedReviewPrompt(completion, limit).toOption.get._1
+      val again = GoalPhaseApiReview.includedReviewPrompt(focused, limit).toOption.get._1
+
+      first should include ("Review the completed Step against its issued purpose")
+      first should not include "Perform a focused Step re-review"
+      again should include ("Perform a focused Step re-review of the current candidate")
+      again should include ("each prior finding and its disposition")
+      again should include ("Do not infer that a finding is resolved")
+      for ((prompt, packet) <- Vector(first -> completion, again -> focused)) {
+        prompt should include (GoalPhaseApiReview.reviewResultInstructions)
+        prompt should endWith (packet)
+      }
+      val full = focused.replace("\"reviewContext\"", "\"review\"")
+      GoalPhaseApiReview.includedReviewPrompt(full, limit).toOption.get._1 should include (
+        "Perform a focused Step re-review")
+      val phase = focused.replace("ReviewStep", "ReviewPhase")
+      GoalPhaseApiReview.includedReviewPrompt(phase, limit).toOption.get._1 should not include (
+        "Perform a focused Step re-review")
+    }
+
     "preserve the issued packet and bound the full included-review prompt by its UTF-8 size" in {
       Given("an included Step review whose supplied packet quotes a Japanese approval and has only a Phase condition")
       val packet = """{"kind":"ReviewStep","contract":{"effectiveAcceptance":{"conditions":[
@@ -643,6 +667,15 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
       val completed = run(bounded, packet)
       completed.status shouldBe "COMPLETED"
       completed.result.flatMap(_.acceptance).map(_.conditions.size) shouldBe Some(0)
+      captured.getOrElse(fail("Expected Step completion request")).prompt should include (
+        "Review the completed Step against its issued purpose")
+      val rereview = packet.dropRight(1) + ",\"reviewContext\":{\"priorReviews\":[{\"findings\":[\"prior finding\"]}]}}"
+      val rereviewResult = run(bounded, rereview)
+      rereviewResult.status shouldBe "COMPLETED"
+      rereviewResult.result.flatMap(_.acceptance).map(_.conditions.size) shouldBe Some(0)
+      val rereviewPrompt = captured.getOrElse(fail("Expected focused re-review request")).prompt
+      rereviewPrompt should include ("Perform a focused Step re-review")
+      rereviewPrompt should include ("prior finding")
       run(bounded, packet.replace("ReviewStep", "ReviewPhase"))
       captured.getOrElse(fail("Expected Phase review request")).prompt should include (
         "Only these condition identities may appear in acceptance.conditions for this issued review: [\"phase-ready\"]")
