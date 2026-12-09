@@ -40,9 +40,9 @@ has a user-approved formal local release with comparison work carried to Phase 2
 | Order | Group | Phases |
 | --- | --- | --- |
 | 1–5 | Immediate AI-cost reductions and Scala comparison follow-up | [25](phase-25.md) (OpenAI Task API, locally released) → [28.1](phase-28.1.md) (Metals and deterministic Scala fixes, locally released) → [25.1](phase-25.1.md) (OpenAI daily allowance sizing and settlement) → [25.2](phase-25.2.md) (completion metrics and short Step validation through CNCF) → [28.2](phase-28.2.md) (strict Scala comparison migration) |
-| 6–17 | OpenAI routing, AI task design and instruction reuse, worktree retirement, validation, convergence, and stabilization | [25.3](phase-25.3.md) (ordinary OpenAI routing and dual daily allowances) → [25.4](phase-25.4.md) (strategic judgement, task design, and operational validation of 25.3) → [7.2](phase-7.2.md) (temporary dependency worktree retirement) → [30](phase-30.md) (bounded AI review and repair inputs) → [18](phase-18.md) (tool-neutral validation and Flutter) → [17](phase-17.md) (Task, Standalone Fix and delegated delivery) → [28.3](phase-28.3.md) (Scala equality diagnostics) → [23](phase-23.md) (strategic convergence) → [25.6](phase-25.6.md) (AI processing stabilization) → [25.5](phase-25.5.md) (hierarchical instruction generation and caching) → [22](phase-22.md) (runtime stabilization) → [29](phase-29.md) (Scala lint quality) |
-| 18–20 | Development support | [21](phase-21.md) (recursive repository catch-up) → [15](phase-15.md) (workspace operations) → [14](phase-14.md) (investigation) |
-| 21–24 | AI measurement and provider expansion | [13](phase-13.md) (usage baseline) → [26](phase-26.md) (shared-server, two-CLI baseline) → [27](phase-27.md) (capability/cost-aware routing) → [20](phase-20.md) (Phase-total usage) |
+| 6–20 | OpenAI routing, AI task design and instruction reuse, worktree retirement, validation, convergence, and stabilization | [25.3](phase-25.3.md) (ordinary OpenAI routing and dual daily allowances) → [25.4](phase-25.4.md) (strategic judgement, task design, and operational validation of 25.3) → [7.2](phase-7.2.md) (temporary dependency worktree retirement) → [30](phase-30.md) (bounded AI review and repair inputs) → [18](phase-18.md) (tool-neutral validation and Flutter) → [17](phase-17.md) (Task, Standalone Fix and delegated delivery) → [32](phase-32.md) (purpose-specific review prompts and spot Claude work) → [33](phase-33.md) (Phase and Step strategy, per-task selection) → [28.3](phase-28.3.md) (Scala equality diagnostics) → [23](phase-23.md) (strategic convergence) → [31](phase-31.md) (generated standard, OpenAI and Claude Code schemas, provisional) → [25.6](phase-25.6.md) (AI processing stabilization) → [25.5](phase-25.5.md) (hierarchical instruction generation and caching) → [22](phase-22.md) (runtime stabilization) → [29](phase-29.md) (Scala lint quality) |
+| 21–23 | Development support | [21](phase-21.md) (recursive repository catch-up) → [15](phase-15.md) (workspace operations) → [14](phase-14.md) (investigation) |
+| 24–27 | AI measurement and provider expansion | [13](phase-13.md) (usage baseline) → [26](phase-26.md) (shared-server, two-CLI baseline) → [27](phase-27.md) (forecasting and dynamic cross-provider allocation) → [20](phase-20.md) (Phase-total usage) |
 
 Scheduling update — 2026-11-27: Phase 25.3 follows Phase 28.2. Run Phase 25.4
 next and use its ordinary development work for
@@ -66,21 +66,38 @@ Scheduling update — 2026-12-03: execute [Phase 30](phase-30.md) after Phase 7.
 and immediately before Phase 18. See the [implementation decision](../journal/2026/12/2026-12-03-bounded-review-and-repair.md)
 and [Phase 30 checklist](phase-30-checklist.md).
 
-Current scheduling update — deliver **18 → 17 → 28.3 → 23** in sm-workflow.
-Bring Phase 17 forward for cost reduction through the shared local and verified
-complimentary AI routes, and finish known functional gaps in the existing Task,
-Standalone Fix and delegated-delivery commands. Once Phase 17 is formally
-complete, pause this roadmap and switch to NICT work before starting Phase 28.3.
-Phase 28.3 remains next when sm-workflow work resumes; do not automatically
-start it at Phase 17 closure. The Phase 6.8 operational residual stays assigned
-to [P22-14](phase-22.md#phase-68-delegation-operational-qualification).
+The Phase 17 scheduling decision brings that Phase forward to reduce cost
+through the shared local and verified complimentary AI routes and to close
+known functional gaps in Task, Standalone Fix and delegated delivery.
+Once Phase 17 is formally complete, pause this roadmap and switch to NICT
+work. Resume sm-workflow development with Phase 32 after the NICT handoff.
+The Phase 6.8 operational residual stays assigned to
+[P22-14](phase-22.md#phase-68-delegation-operational-qualification).
 This scheduling and ownership change does not close the Phase 6.8 Session.
 
 Scheduling update — 2026-12-05: prioritize the March 10 demo. Keep Phase 18 on
 the bounded review-admission fix. Schedule the full structured-output migration
 as [Phase 31](phase-31.md) after the demo, with its own
-[acceptance checklist](phase-31-checklist.md). Cozy Phase 95 delivers the CML
-generator before Phase 31 adopts it. Adding Phase 31 does not change the sequence above.
+[acceptance checklist](phase-31-checklist.md). Give Phase 31 a provisional
+slot immediately after [Phase 23](phase-23.md) and before
+[Phase 25.6](phase-25.6.md). Phase 31 adopts the generator after Cozy Phase 95
+qualifies it, and covers both OpenAI and Claude Code.
+
+Current scheduling update — 2026-12-10: after Phase 17 and the NICT handoff,
+resume with [Phase 32](phase-32.md) → [Phase 33](phase-33.md) →
+[Phase 28.3](phase-28.3.md) → [Phase 23](phase-23.md).
+
+[Phase 32 acceptance](phase-32-checklist.md) covers purpose-specific prompts
+and spot work under a Codex parent. The eligible opportunity order is local
+LLM → verified free OpenAI API → Claude Code Pro → Codex.
+[Phase 33 acceptance](phase-33-checklist.md) covers Phase and Step design,
+prompt delivery and selection by difficulty and current allowance on those
+routes. Both Phases can close before shared-server operation or forecasting.
+Continue tuning with operational evidence.
+
+Later, Phase 26 qualifies independent CLI clients taking turns on one Server
+and Phase 27 uses measured demand and surplus across providers. See the
+[allocation decision](../journal/2026/12/2026-12-10-phase-and-step-strategy.md).
 
 **Deferred:** Phases 10 (CBD Review), 19 (Docker clean installation), and 16
 (experimentation). Phase 7.1 remains on hold. Phase 7.2 keeps its existing

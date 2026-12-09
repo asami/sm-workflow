@@ -14,6 +14,14 @@ Schedule Phase 26 after Phase 13 and before Phase 27, following the validation a
 
 Enable one developer to use Codex CLI and Claude Code CLI interchangeably against **one authoritative sm-workflow Server** through the same sm-workflow CLI, while preserving existing Workflow state, Continuation, review and Admission semantics. The first deliverable is practical dual-client operation, **not** an autonomous worker fleet, generalized scheduler, provider benchmark, or dashboard.
 
+## Advanced client handoff — 2026-12-10
+
+[Phase 32](phase-32.md) and [Phase 33](phase-33.md) already plan bounded
+Claude Code execution under a Codex parent. Here each CLI acts as a client
+in its own right. Qualify both directions of handoff across client restarts
+against one authoritative Server. Reuse existing attempt evidence and
+preserve adopted strategies, candidate, pending work and accepted checks.
+
 ## Architecture and ownership
 
 - CNCF Workflow runtime on the sm-workflow Server owns Workflow authority and durable state. Do not create a second mutable workflow store.

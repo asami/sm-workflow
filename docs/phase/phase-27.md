@@ -14,6 +14,15 @@ Schedule Phase 27 after Phase 26 and before Phase 20. Use applicable Phase 13 us
 
 Extend the proven common sm-workflow Server and CLI client boundary from Phase 26 to practical selection among Codex, Claude Code, and optionally GitHub Copilot, with **separate execution route, provider/model and billing/allowance identity**. Choose suitable routes based on capability, availability, quality/convergence and verifiable cost constraints. Reuse existing provider and usage capabilities; do not create a parallel router or ledger.
 
+## Advanced allocation — 2026-12-10
+
+Use [Phase 32](phase-32.md) route evidence and [Phase 33](phase-33.md)
+per-task decisions as the baseline. Estimate demand by work class over
+each quota reset window, reconcile shared pools and reserve headroom for
+forecast difficult work. Compare dynamic allocation with recorded baseline
+decisions on the same workload. Keep the baseline for insufficient data.
+This extension follows Phase 26 and supplies no prerequisite for 32 or 33.
+
 ## AI Capability Pool and surplus-capacity allocation
 
 Treat all eligible AI execution routes as a **capability pool**, not a fixed Local -> API -> CLI hierarchy. After capability, quality, security, authorization and convergence constraints, choose the route with lowest **expected total incremental cost**, including retries, validation, latency constraints and the opportunity cost of consuming scarce allowance. Favor otherwise-expiring surplus capacity (e.g., eligible Copilot free allowance, subscription headroom or promotional API credits) when actually available, permitted for automation, and fit for the task; preserve scarce capacity for forecast demand. Never spend or exhaust allowances merely to use them.
@@ -84,20 +93,13 @@ SDK is **not** assumed to be an independent inference API or separate quota. Dis
 
 #### Configurable provider order for small compiler repairs
 
-Keep the [Phase 25 OpenAI-first default](phase-25.md#ordinary-openai-use).
-Allow an explicit local-first setting for the small compiler-repair task kind
-using the same textus-ai task contract. The setting applies to repairs that
-remain after applicable Phase 28 deterministic fixes and have complete bounded
-input and a supported typed patch result. Reviews and other task kinds retain
-their own routing policy.
-
-With local-first enabled, try the configured capable Local LLM once. Apply and
-revalidate an eligible patch through the existing sm-workflow repair path. A
-successful local repair completes without an OpenAI call. Use OpenAI next if
-the local provider is known to be unavailable, declines, returns no usable
-patch, or leaves the error unresolved after revalidation and any required
-rollback. Apply the existing capability, quota, budget, and paid-overage policy
-before dispatching to OpenAI.
+For eligible small compiler repairs after deterministic fixes, inherit
+Phase 32's local-first order by default. Preserve explicit authorized route
+preferences. Exercise an opt-in forecast-based choice that conserves scarce
+allowance or uses verified surplus. Record the reason for each departure.
+Validate the patch before acceptance and confirm rollback of a failed edit
+before switching routes. Apply the same capability and billing checks on
+every attempt.
 
 An uncertain execution or patch application stays in the existing recovery
 path until its outcome is known. Keep the same Session and repair allowance
@@ -131,9 +133,8 @@ validation semantics for this policy.
 
 The same sm-workflow Server supports the Phase 26 Codex/Claude CLI path and at least one verified additional route (API, Copilot CLI or SDK), with explicit route/allowance identity, bounded selection, no unapproved paid overage, correct continuation/admission and actual evidence. Copilot integration is conditional on available entitlement and supported SDK/CLI functionality.
 
-The ordinary small compiler-repair path demonstrates the default OpenAI-first
-order and the opt-in local-first order, including successful local repair and
-an authorized switch to OpenAI after a known unresolved result.
+Compare local-first repair with forecast-based allocation, including a
+successful local repair and an authorized switch after a known failure.
 
 ## Scheduling
 

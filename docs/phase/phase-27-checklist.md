@@ -10,8 +10,11 @@ Status: planned; no acceptance or implementation claimed.
 - [ ] P27-06 Qualify one additional actual route (selected API, Copilot CLI or Copilot SDK) on a bounded task.
 - [ ] P27-07 Demonstrate deterministic capability/availability/cost-aware route selection and finite refusal/fallback.
 - [ ] P27-07a Verify configurable provider order for small compiler repairs in the ordinary workflow after applicable deterministic fixes.
-  - With the setting omitted, an eligible repair selects OpenAI first. The setting is scoped to small compiler repairs.
-  - With local-first enabled, one successful local patch passes revalidation and completes without an OpenAI call.
+  - With allocation disabled or forecast data missing, reproduce Phase 32's
+    eligible local-first order. Verify an authorized override and explain a
+    forecast-driven change using observed demand and available headroom.
+
+  - Under the baseline, one successful local patch passes revalidation and completes without an OpenAI call.
   - An unavailable local provider, a known decline, no usable patch, or a failed revalidation can continue to OpenAI under the existing usage policy. For a failed patch, confirm rollback before the switch. Retain the Session, attempt outcomes, and shared repair allowance.
   - Ineligible OpenAI usage or an unresolved uncertain result prevents automatic OpenAI dispatch. Exhausted or unknown allowance cannot silently cause paid overage.
 - [ ] P27-07b Use the [Phase 25.1](phase-25.1-checklist.md) allowance outcome for OpenAI routing decisions and reuse its provider-level validation.
@@ -21,6 +24,9 @@ Status: planned; no acceptance or implementation claimed.
 
 ## Surplus AI capability allocation (2026-11-22)
 
+- [ ] Replay Phase 33 decisions against forecast-based allocation across
+  quota resets. Measure avoided spend, quality, latency and rework. Verify
+  shared pools are counted once and reconcile forecast error with actual use.
 - [ ] Verify capability-pool scheduling across eligible routes without fixed provider hierarchy.
 - [ ] Distinguish shared quota pools, observable remaining allowances, reset/expiry and unknowns.
 - [ ] Demonstrate deterministic preference for suitable otherwise-expiring surplus allowance over scarce capacity, subject to quality and forecast demand.
