@@ -3,8 +3,8 @@
 Status: planned; implementation and acceptance pending
 Planned: 2026-10-26 (Asia/Tokyo)
 Owner: sm-workflow development
-Scheduled: after [Phase 18](phase-18.md) and before [Phase 32](phase-32.md).
-After formal Phase 17 completion, switch to NICT work before starting Phase 32.
+Scheduled: immediately after [Phase 34](phase-34.md) in the [current roadmap](README.md#adopted-development-priority--2026-11-24).
+After formal Phase 17 completion, switch to NICT work before starting [Phase 28.3](phase-28.3.md).
 Predecessors: [Phase 6.7](phase-6.7.md) shared Task/FIX route and the delivered [Phase 6.8](phase-6.8.md) delegation contract
 Checklist: [P17 acceptance](phase-17-checklist.md)
 
@@ -18,7 +18,7 @@ skill. The original [GoalTask](../notes/goal-task-delivery-plan.md) and
 
 ## Practical delivery before Phase 23
 
-Bring forward Phase 17 as a whole, keeping X1–X5 and adding X6–X9 below.
+Deliver Phase 17 as a whole, keeping X1–X5 and adding X6–X9 below.
 Do not reimplement or reopen the existing commands. Bring
 `sm-goal-task`, `sm-test-fix`, `sm-review-fix` and `sm-delegate-task`
 to practical readiness, preserving each command's scope, review, commit and

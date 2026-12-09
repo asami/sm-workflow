@@ -2,7 +2,7 @@
 
 - Status — planned.
 - Owner — sm-workflow development.
-- Schedule — after [Phase 17](phase-17.md) and the NICT work handoff, immediately before [Phase 33](phase-33.md).
+- Schedule — immediately after [Phase 18](phase-18.md) and before [Phase 33](phase-33.md).
 
 [Acceptance checklist](phase-32-checklist.md) · [Design rationale](../journal/2026/12/2026-12-08-review-prompt-by-purpose.md)
 

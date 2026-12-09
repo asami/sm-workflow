@@ -2,7 +2,7 @@
 
 Status: planned, execution not started
 Planned: 2026-12-10 (Asia/Tokyo)
-Scheduled: immediately after [Phase 33](phase-33.md) and immediately before [Phase 28.3](phase-28.3.md) in the [roadmap](README.md#adopted-development-priority--2026-11-24)
+Scheduled: immediately after [Phase 33](phase-33.md) and immediately before [Phase 17](phase-17.md) in the [roadmap](README.md#adopted-development-priority--2026-11-24)
 Checklist: [Phase 34 acceptance](phase-34-checklist.md)
 Rationale: [Worktree diagnosis and repair handoff](../journal/2026/12/2026-12-10-worktree-scala-repair.md)
 
