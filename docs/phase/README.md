@@ -40,9 +40,9 @@ has a user-approved formal local release with comparison work carried to Phase 2
 | Order | Group | Phases |
 | --- | --- | --- |
 | 1–5 | Immediate AI-cost reductions and Scala comparison follow-up | [25](phase-25.md) (OpenAI Task API, locally released) → [28.1](phase-28.1.md) (Metals and deterministic Scala fixes, locally released) → [25.1](phase-25.1.md) (OpenAI daily allowance sizing and settlement) → [25.2](phase-25.2.md) (completion metrics and short Step validation through CNCF) → [28.2](phase-28.2.md) (strict Scala comparison migration) |
-| 6–20 | OpenAI routing, AI task design and instruction reuse, worktree retirement, validation, convergence, and stabilization | [25.3](phase-25.3.md) (ordinary OpenAI routing and dual daily allowances) → [25.4](phase-25.4.md) (strategic judgement, task design, and operational validation of 25.3) → [7.2](phase-7.2.md) (temporary dependency worktree retirement) → [30](phase-30.md) (bounded AI review and repair inputs) → [18](phase-18.md) (tool-neutral validation and Flutter) → [17](phase-17.md) (Task, Standalone Fix and delegated delivery) → [32](phase-32.md) (purpose-specific review prompts and spot Claude work) → [33](phase-33.md) (Phase and Step strategy, per-task selection) → [28.3](phase-28.3.md) (Scala equality diagnostics) → [23](phase-23.md) (strategic convergence) → [31](phase-31.md) (generated standard, OpenAI and Claude Code schemas, provisional) → [25.6](phase-25.6.md) (AI processing stabilization) → [25.5](phase-25.5.md) (hierarchical instruction generation and caching) → [22](phase-22.md) (runtime stabilization) → [29](phase-29.md) (Scala lint quality) |
-| 21–23 | Development support | [21](phase-21.md) (recursive repository catch-up) → [15](phase-15.md) (workspace operations) → [14](phase-14.md) (investigation) |
-| 24–27 | AI measurement and provider expansion | [13](phase-13.md) (usage baseline) → [26](phase-26.md) (shared-server, two-CLI baseline) → [27](phase-27.md) (forecasting and dynamic cross-provider allocation) → [20](phase-20.md) (Phase-total usage) |
+| 6–21 | OpenAI routing, AI task design and instruction reuse, worktree retirement, validation, convergence, and stabilization | [25.3](phase-25.3.md) (ordinary OpenAI routing and dual daily allowances) → [25.4](phase-25.4.md) (strategic judgement, task design, and operational validation of 25.3) → [7.2](phase-7.2.md) (temporary dependency worktree retirement) → [30](phase-30.md) (bounded AI review and repair inputs) → [18](phase-18.md) (tool-neutral validation and Flutter) → [17](phase-17.md) (Task, Standalone Fix and delegated delivery) → [32](phase-32.md) (purpose-specific review prompts and spot Claude work) → [33](phase-33.md) (Phase and Step strategy, per-task selection) → [34](phase-34.md) (project-aware Scala repair and formatting) → [28.3](phase-28.3.md) (Scala equality diagnostics) → [23](phase-23.md) (strategic convergence) → [31](phase-31.md) (generated standard, OpenAI and Claude Code schemas, provisional) → [25.6](phase-25.6.md) (AI processing stabilization) → [25.5](phase-25.5.md) (hierarchical instruction generation and caching) → [22](phase-22.md) (runtime stabilization) → [29](phase-29.md) (Scala lint quality) |
+| 22–24 | Development support | [21](phase-21.md) (recursive repository catch-up) → [15](phase-15.md) (workspace operations) → [14](phase-14.md) (investigation) |
+| 25–28 | AI measurement and provider expansion | [13](phase-13.md) (usage baseline) → [26](phase-26.md) (shared-server, two-CLI baseline) → [27](phase-27.md) (forecasting and dynamic cross-provider allocation) → [20](phase-20.md) (Phase-total usage) |
 
 Scheduling update — 2026-11-27: Phase 25.3 follows Phase 28.2. Run Phase 25.4
 next and use its ordinary development work for
@@ -85,7 +85,7 @@ qualifies it, and covers both OpenAI and Claude Code.
 
 Current scheduling update — 2026-12-10: after Phase 17 and the NICT handoff,
 resume with [Phase 32](phase-32.md) → [Phase 33](phase-33.md) →
-[Phase 28.3](phase-28.3.md) → [Phase 23](phase-23.md).
+[Phase 34](phase-34.md) → [Phase 28.3](phase-28.3.md) → [Phase 23](phase-23.md).
 
 [Phase 32 acceptance](phase-32-checklist.md) covers purpose-specific prompts
 and spot work under a Codex parent. The eligible opportunity order is local
@@ -98,6 +98,13 @@ Continue tuning with operational evidence.
 Later, Phase 26 qualifies independent CLI clients taking turns on one Server
 and Phase 27 uses measured demand and surplus across providers. See the
 [allocation decision](../journal/2026/12/2026-12-10-phase-and-step-strategy.md).
+
+Planning update — 2026-12-10: [Phase 34](phase-34.md) uses the active
+development worktree for Metals QuickFix and Scalafix and passes useful
+diagnostics to subsequent repair even when no edit is adopted. Scalafmt
+uses bundled defaults with project overrides before validation and review.
+See the [checklist](phase-34-checklist.md) and
+[implementation rationale](../journal/2026/12/2026-12-10-worktree-scala-repair.md).
 
 **Deferred:** Phases 10 (CBD Review), 19 (Docker clean installation), and 16
 (experimentation). Phase 7.1 remains on hold. Phase 7.2 keeps its existing
