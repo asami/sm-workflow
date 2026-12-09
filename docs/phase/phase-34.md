@@ -1,0 +1,96 @@
+# Phase 34: Project-aware Scala repair and Scalafmt before review
+
+Status: planned, execution not started
+Planned: 2026-12-10 (Asia/Tokyo)
+Scheduled: immediately after [Phase 33](phase-33.md) and immediately before [Phase 28.3](phase-28.3.md) in the [roadmap](README.md#adopted-development-priority--2026-11-24)
+Checklist: [Phase 34 acceptance](phase-34-checklist.md)
+Rationale: [Worktree diagnosis and repair handoff](../journal/2026/12/2026-12-10-worktree-scala-repair.md)
+
+## Goal
+
+Use the active development worktree's build context to correct Scala
+compiler failures before AI repair. Carry diagnostic evidence into later
+repair even when a tool cannot produce an applicable edit. Extend the
+[existing repair path](../spec/deterministic-diagnostic-repair.md).
+
+## Runtime order
+
+1. Compile the implementation. On failure, try deterministic repair,
+   Metals QuickFix and matching Scalafix rules in that order. Recheck each
+   edit and skip remaining repair routes as soon as the errors clear.
+2. Run Scalafmt on eligible changed Scala files even when the first compile
+   succeeds. Compile the formatted candidate. If syntax prevents formatting,
+   retain the parse error and retry formatting after syntax repair.
+3. For remaining compiler errors, carry diagnostics and attempted fixes into
+   the [Phase 32](phase-32.md) route order. Try eligible local LLM, verified
+   free OpenAI API, Claude Code CLI and Codex in order.
+4. After every applied AI repair, run Scalafmt again and repeat the relevant
+   Compile or TestCompile on the resulting candidate. Route remaining errors
+   back through bounded repair. Proceed to required tests and independent
+   review only with successful compilation of the candidate under review.
+
+## Delivery
+
+### P34-01 — Resolve the active build target
+
+Bind the failed Compile or TestCompile receipt to the Session worktree,
+candidate, module, source set, Scala version, compiler options and classpath.
+Establish a runtime-owned BSP connection and verify target readiness.
+Capture baseline failures and update the affected host and repair contracts.
+
+### P34-02 — Obtain and classify Metals QuickFix actions
+
+After existing deterministic fixes, request code actions against the actual
+source URI and matching diagnostic. Qualify project-dependent suggestions
+such as missing imports. Distinguish applicable edits, advisory alternatives,
+empty responses, unavailable context and execution failures.
+
+### P34-03 — Select Scalafix rules by diagnostic
+
+Match remaining diagnostics to applicable configured rules and dialects.
+Use project-aware previews and matching semantic data where required.
+Remove the first-diagnostic fallback. Record skipped rules and reasons.
+
+### P34-04 — Apply and verify bounded edits
+
+Let sm-workflow inspect each proposed diff, apply only authorized edits and
+repeat the failing compiler check. Recompute residual diagnostics after
+progress. Revert ineffective edits without disturbing concurrent work.
+
+### P34-05 — Normalize changed Scala files before review
+
+Reuse managed Scalafmt after implementation and repair, following Scalafix
+and source-history updates, before final validation and independent review.
+Ship a versioned default Scalafmt configuration in the sm-workflow CAR.
+Use the active build target for dialect defaults and merge explicit project
+settings over the defaults in memory. Respect path overrides, exclusions
+and explicit disablement. Limit edits to owned changed files and measure
+formatting churn. Bind validation and review to the same formatted candidate.
+
+Follow the [Scala 3 structural layout policy](../spec/scala-lint-profiles.md#structural-layout-braces-outside-expression-leaves).
+Default to explicit braces for structure and complex bodies. Permit indentation
+for short terminal expressions. Preserve valid leaf styles and check structural
+boundaries separately from formatting.
+
+Qualify actual application through installed sm-workflow and ordinary
+Advance in goldenport-cncf. Check the effective engine version, source
+filters and brace rewrites against CNCF's checked-in configuration. Trace
+an owned, visibly unformatted change from preview to the applied diff and
+staged candidate used by validation and review. If project policy prevents
+the positive case, coordinate a correction with the CNCF owner and repeat
+the ordinary run. Require this evidence for Phase closure.
+
+### P34-06 — Carry evidence into subsequent repair
+
+Project tool observations into the ordinary repair request. Include relevant
+diagnostics, suggestions, uncertainty and reasons for non-adoption even on
+zero-edit paths. Verify delivery in the final API inputs and CLI messages.
+Reuse [Phase 30](phase-30.md) evidence retrieval and integrate with the
+prompt selection and strategy of Phases 32 and 33 where available.
+
+### P34-07 — Qualify real work and measure benefit
+
+Replay known failures and exercise positive cases through ordinary Advance
+with installed tools. Compare matched failures with the earlier path.
+Measure verified automatic resolution, AI requests avoided, residual repair
+quality, total tokens and elapsed time. Obtain independent review.

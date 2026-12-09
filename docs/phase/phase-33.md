@@ -2,7 +2,7 @@
 
 Status: planned, execution not started
 Planned: 2026-12-10 (Asia/Tokyo)
-Scheduled: immediately after [Phase 32](phase-32.md) and before [Phase 28.3](phase-28.3.md) in the [roadmap](README.md#adopted-development-priority--2026-11-24)
+Scheduled: immediately after [Phase 32](phase-32.md) and immediately before [Phase 34](phase-34.md) in the [roadmap](README.md#adopted-development-priority--2026-11-24)
 Checklist: [Phase 33 acceptance](phase-33-checklist.md)
 Rationale: [Strategy and execution cost](../journal/2026/12/2026-12-10-phase-and-step-strategy.md)
 
