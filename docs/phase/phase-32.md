@@ -2,7 +2,7 @@
 
 - Status — planned.
 - Owner — sm-workflow development.
-- Schedule — after [Phase 17](phase-17.md) and the NICT work handoff, immediately before [Phase 33](phase-33.md).
+- Schedule — immediately after [Phase 18](phase-18.md) and before [Phase 33](phase-33.md).
 
 [Acceptance checklist](phase-32-checklist.md) · [Design rationale](../journal/2026/12/2026-12-08-review-prompt-by-purpose.md)
 
@@ -107,6 +107,14 @@ Both diagnostics pin execution to Claude and return its actual outcome.
 They run outside a development Session and perform no candidate writes.
 Qualify both entry points with offline CLI fixtures. Use the prompt
 diagnostic for live comparisons and tuning after closure.
+
+The SmWorkflow diagnostic operation accepts target `claude-code`. Supply the
+ordinary `workKind`, `prompt`, and `schema` fields; for the fixed connectivity
+probe use only `{"target":"claude-code","workKind":"ping"}`.
+The host must register the fixed no-tools Claude process capability. A pinned
+attempt does not consult provider routing or start a development Session.
+The Phase 33 handoff includes the selected work kind, response and actual
+attempt outcome; it does not imply permission for a live provider call.
 
 ## Handoff to Phase 33
 

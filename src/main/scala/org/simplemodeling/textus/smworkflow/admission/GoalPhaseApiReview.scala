@@ -1,7 +1,7 @@
 /**
  * @since   Nov. 21, 2026
  *  version Nov. 30, 2026
- * @version Dec.  3, 2026
+ * @version Dec. 10, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -1341,6 +1341,15 @@ private[smworkflow] object GoalPhaseApiReview {
       metadata = metadata, properties = Vector(Property("ai.record.retry-limit", "0", None),
         Property("ai.record.capture-provider-http", "true", None))))
 
+  private[admission] def stepReviewPurpose(focused: Boolean): String =
+    if (focused)
+      "Perform a focused Step re-review of the current candidate. Examine each prior finding and its disposition against the current diff and candidate-bound checks; also assess regressions and interactions caused by the repair. Retain applicable prior judgments only where the supplied evidence supports them. Do not infer that a finding is resolved or that missing evidence passed. "
+    else
+      "Review the completed Step against its issued purpose and applicable conditions. Examine the candidate-bound diff, relevant source and check evidence, including correctness, integration and regressions within the issued scope. Identify missing evidence rather than assuming a check passed. "
+
+  private[admission] val phaseReviewPurpose: String =
+    "Review the whole Phase against its issued purpose and applicable Phase conditions. Assess the integrated candidate across all completed Steps, including cross-Step interactions, regressions and the retained candidate-bound validation. Examine prior findings and dispositions where supplied; do not assume an earlier result applies to a changed candidate. Identify missing evidence rather than inferring success. "
+
   private def _review_prompt(packagejson: String, includedonly: Boolean): (String, Boolean) = {
     val packet = normalized(packagejson).toOption
     val noApplicableCriteria = includedonly && coverageCriteria(packagejson).exists(_.isEmpty)
@@ -1374,8 +1383,14 @@ private[smworkflow] object GoalPhaseApiReview {
     val groupinstructions = if (packet.exists(value => field(value, "group").isObject))
       "Review the assigned group paths against every applicable condition, considering the complete issued diff and interactions. All owned source files are included in each group. If additional source is needed, return insufficient-context; do not infer it. This is a group verdict, not a verdict on the complete review.\n"
       else ""
+    val purposeinstructions = packet.filter(value => field(value, "kind").asString.contains("ReviewStep"))
+      .map { value =>
+        val compact = field(field(value, "reviewContext"), "priorReviews")
+        val full = field(field(value, "review"), "priorReviews")
+        stepReviewPurpose(Vector(compact, full).exists(_.asArray.exists(_.nonEmpty)))
+      }.getOrElse(if (packet.exists(value => field(value, "kind").asString.contains("ReviewPhase"))) phaseReviewPurpose else "")
     val prompt = "Independently review only the supplied package. Do not use tools or external context. " +
-      contextinstructions + groupinstructions + "In supplied-review.v2, a selectedPlan field containing a $ref is the exact value at the indicated JSON pointer in this same packet.\n" + reviewResultInstructions + acceptanceinstructions + packagejson
+      purposeinstructions + contextinstructions + groupinstructions + "In supplied-review.v2, a selectedPlan field containing a $ref is the exact value at the indicated JSON pointer in this same packet.\n" + reviewResultInstructions + acceptanceinstructions + packagejson
     (prompt, requireacceptance)
   }
 

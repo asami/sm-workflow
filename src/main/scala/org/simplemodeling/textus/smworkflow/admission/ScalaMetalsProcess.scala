@@ -75,12 +75,22 @@ private[smworkflow] object ScalaMetalsProcess {
             .map(" (" + _ + ")").getOrElse("")
           _metals + "=" + value.outcome.getOrElse("unknown") + explanation
         }
-        def _scalafix_(material: CompilerMaterial, prior: Vector[Saved]): Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] =
-          _procedure_c(source, declaration, core, frontier, step.identity, material, log).flatMap {
+        def _scalafix_(materials: Vector[(Int, CompilerMaterial)], prior: Vector[Saved]):
+            Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = {
+          val selected = materials.iterator.map(_._2).find(ScalaLintRepair.procedureRendered(_).nonEmpty)
+          val attempt: Consequence[Either[String, Saved]] = selected match {
+            case Some(material) => _procedure_c(source, declaration, core, frontier, step.identity, material, log)
+            case None =>
+              val reason = "procedure-syntax-diagnostic-not-applicable"
+              log.record(_scalafix, "skip", reason, Some(request))
+              Consequence.success(Left(reason))
+          }
+          attempt.flatMap {
             case Left(reason) => _after_tools_((prior.map(_metals_outcome_) :+ (_scalafix + "=" + reason)).mkString(", "))
             case Right(saved) => GoalPhaseNativeRun.waitC(saved.record, "Scalafix diagnostic attempt retained",
               "Continue using the actual bounded process outcome.").flatMap(after)
           }
+        }
         DeterministicRepair.compilerEligibility(checked.payload) match {
           case Left(reason) =>
             if (retainedPrefix(selected.record, checked.record) && retainedPrefix(checked.record, frontier))
@@ -127,16 +137,12 @@ private[smworkflow] object ScalaMetalsProcess {
                   .fold(Consequence.success(Option.empty[String]))(_ => _missing_executable_c(log, _metals, capability))
                 missing.flatMap {
                   case Some(executable) =>
-                    val next = materials.map(_._2).find(ScalaLintRepair.procedureRendered(_).nonEmpty).getOrElse(materials.head._2)
                     _missing_tool_c(log, _metals, executable,
-                      WorkflowConfigurationRecovery.Alternative("ordered-scalafix-or-ordinary-repair", () => _scalafix_(next, attempts)))
+                      WorkflowConfigurationRecovery.Alternative("ordered-scalafix-or-ordinary-repair", () => _scalafix_(materials, attempts)))
                   case None => _execute_c(source, declaration, core, frontier, step.identity, material, ordinal, request, policy).flatMap(saved =>
                     GoalPhaseNativeRun.waitC(saved.record, "Metals attempt retained", "Continue using the actual bounded process outcome.").flatMap(after))
                 }
-              } else {
-                val material = materials.map(_._2).find(ScalaLintRepair.procedureRendered(_).nonEmpty).getOrElse(materials.head._2)
-                _scalafix_(material, attempts)
-              }
+              } else _scalafix_(materials, attempts)
             } yield result
           }
           }

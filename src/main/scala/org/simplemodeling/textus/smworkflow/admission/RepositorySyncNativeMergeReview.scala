@@ -17,7 +17,7 @@ import WorkflowManagedProcessExecution as E
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
   *  version Nov. 21, 2026
-  * @version Dec.  3, 2026
+  * @version Dec. 10, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object RepositorySyncNativeMergeReview {
@@ -131,12 +131,12 @@ private[smworkflow] object RepositorySyncNativeMergeReview {
       case None => Consequence.success(None)
       case Some((context, capture)) =>
         _present_diff_c(store, source, context.indexTree, "repair-delta", policy.maximumDiffBytes, capture)
-        .map(delta => Some(PriorReview(context, delta.text)))
+        .map(delta => Some(PriorReview(context, delta.text) -> delta.uncertainties))
     }
     input = Request(store.identity, source.record.revision.value.toString, source.payload.before.head,
       source.payload.mergeHead.get, source.payload.indexTree.get, paths, localDiff.text, remoteDiff.text,
       state.mode, state.reason, state.selected.map(_.identity), state.receipts,
-      uncertainties = localDiff.uncertainties ++ remoteDiff.uncertainties, priorReview = prior)
+      uncertainties = localDiff.uncertainties ++ remoteDiff.uncertainties ++ prior.toVector.flatMap(_._2), priorReview = prior.map(_._1))
   } yield input
 
   def capturePurposeC(store: N.Store, source: N.Stage, policy: Policy): Consequence[Request] =

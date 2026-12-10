@@ -114,6 +114,7 @@ final class GoalPhaseStepTestReportRepairSpec extends AnyWordSpec with Matchers 
       Then("the failure and selected suites remain unverified and one ordinary same-Step repair is reserved")
       A.terminalFailureValid(f.validation.payload) shouldBe true
       V.repairable(f.validation.payload) shouldBe false
+      source.reportReason shouldBe "SuiteMismatch"
       payload.directive.reason should include("SuiteMismatch")
       A.codec.decode(A.codec.encode(payload)) shouldBe Right(payload)
       payload.frozenDependencyBranch shouldBe None
@@ -249,6 +250,8 @@ final class GoalPhaseStepTestReportRepairSpec extends AnyWordSpec with Matchers 
       val state = take(A.admittedStateC(source, payload))
       val again = take(A.admittedStateC(source, payload))
       Then("one reservation preserves Plan base completed Steps and historical v1 source bytes")
+      source.reportReason shouldBe "InvalidReport"
+      payload.directive.reason should include("InvalidReport")
       f.validation.payload.outcome shouldBe Some("failed")
       f.validation.payload.receipts.last.sbt.get.outcome shouldBe WorkflowSbtValidation.Outcome.Unverified
       V.repairable(f.validation.payload) shouldBe false
@@ -302,6 +305,7 @@ final class GoalPhaseStepTestReportRepairSpec extends AnyWordSpec with Matchers 
           stderr = raw.stderr.copy(truncated = true)))))),
         value.copy(receipts = value.receipts.updated(1, last.copy(processObservation = Some(raw.copy(
           stdout = ProcessExecutionCapture(Vector(0xc3.toByte), 1L, false)))))),
+        value.copy(receipts = value.receipts.updated(1, last.copy(sbt = last.sbt.map(_.copy(reason = None))))),
         value.copy(receipts = value.receipts.updated(1, last.copy(sbt = last.sbt.map(_.copy(reason = Some("NoTestsRun")))))))
       When("one required terminal fact or successful ordered prefix is removed")
       val classified = variants.map { altered =>

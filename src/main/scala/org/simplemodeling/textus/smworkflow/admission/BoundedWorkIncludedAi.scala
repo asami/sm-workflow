@@ -5,8 +5,10 @@ import io.circe.generic.semiauto.{deriveDecoder, deriveEncoder}
 import io.circe.syntax.*
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Path
+import java.security.MessageDigest
 import org.goldenport.Consequence
 import org.goldenport.cncf.action.ActionCall
+import org.goldenport.cncf.resource.{ResourceReadLimits, ResourceReference}
 import org.goldenport.cncf.spi.ai.runner.{AiRecordResponse, AiRunner}
 import org.goldenport.cncf.workflow.{ContextReference, WorkflowComponentStorage, WorkflowMechanicalTransition}
 import org.goldenport.cncf.workflow.WorkflowInstancePersistence.{InstanceRecord, Lifecycle}
@@ -47,6 +49,7 @@ private[admission] object BoundedWorkIncludedAi {
     case RepairScopeUnavailable extends Reason("repair-write-scope-unavailable")
     case IncompleteContext extends Reason("complete-context-unavailable")
     case ReferenceContextUnavailable extends Reason("reference-context-unavailable")
+    case SourceReferenceUnavailable extends Reason("source-reference-unavailable")
     case Oversize extends Reason("context-oversize")
     case AllowanceExhausted extends Reason("allowance-exhausted")
     case NoVerifiedAllowance extends Reason("no-verified-allowance")
@@ -310,10 +313,10 @@ private[admission] object BoundedWorkIncludedAi {
       case (Some(context), Some(candidate), Some(checks)) => for {
         _ <- plan.owner.freshC(payload, plan.core)
         limit <- GoalPhaseApiReview.packageLimitC(plan.core)
-        references <- _reference_context_c(plan, record, payload)
+        references <- _reference_context_c(plan, record, payload, limit)
         pack <- references match {
-          case None => Consequence.success(Left(Skip(Reason.ReferenceContextUnavailable)))
-          case Some(observations) => for {
+          case Left(reason) => Consequence.success(Left(Skip(reason)))
+          case Right(observations) => for {
             files <- if (repair) _repair_files_c(plan, payload, candidate) else Consequence.success(Vector.empty)
             result <- if (repair && files.isEmpty) Consequence.success(Left(Skip(Reason.RepairScopeUnavailable)))
               else _packet_c(plan.core, payload.state, candidate, files, context, checks, observations, limit, repair)
@@ -325,19 +328,77 @@ private[admission] object BoundedWorkIncludedAi {
   } yield prepared
 
   private def _reference_context_c(plan: Execution, record: InstanceRecord,
-    payload: Payload): Consequence[Option[Vector[Json]]] = {
+    payload: Payload, limit: Int): Consequence[Either[Reason, Vector[Json]]] = {
     val state = payload.state
     (for {
       managed <- _managed_provenance_c(plan, record, payload)
       references = (state.input.sourceReferences ++ state.evidenceReferences).distinct.filterNot(managed.contains)
-      included <- references.foldLeft(Consequence.success(Option(Vector.empty[Json]))) { (prior, reference) =>
+      included <- references.foldLeft(Consequence.success[Either[Reason, (Vector[Json], Long)]](Right(Vector.empty -> 0L))) { (prior, reference) =>
         prior.flatMap {
-          case None => Consequence.success(None)
-          case Some(observations) => _reference_observation_c(plan, record, payload, reference)
-            .map(_.map(observations :+ _))
+          case left @ Left(_) => Consequence.success(left)
+          case Right((observations, usedbytes)) =>
+            val sourcefile = plan.owner.wire == "goal-task" && state.input.sourceReferences.contains(reference) &&
+              !state.evidenceReferences.contains(reference) && reference.identity.startsWith("file:")
+            val reason = if (sourcefile) Reason.SourceReferenceUnavailable else Reason.ReferenceContextUnavailable
+            val observation = if (sourcefile) _source_observation_c(plan, record, reference, limit)
+              else _reference_observation_c(plan, record, payload, reference)
+            observation.map(_.toRight(reason).flatMap { item =>
+              val size = usedbytes + _bytes(item.noSpaces)
+              Either.cond(size <= limit, (observations :+ item) -> size, Reason.Oversize)
+            }).recoverWith(_ => Consequence.success(Left(reason)))
         }
       }
-    } yield included).recoverWith(_ => Consequence.success(None))
+    } yield included.map(_._1)).recoverWith(_ => Consequence.success(Left(Reason.ReferenceContextUnavailable)))
+  }
+
+  private def _source_observation_c(plan: Execution, record: InstanceRecord,
+    reference: ContextReference, limit: Int): Consequence[Option[Json]] = plan.host.evidence match {
+    case Some(policy) =>
+      val store = CommonEvidence.storage(plan.core, policy)
+      val digest = java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(reference.identity.getBytes(UTF_8)))
+      val session = record.identity.value
+      val source = CommonEvidence.Source(ContextReference(session + ":goal-task-source:" + digest, reference.revision),
+        plan.host.repository, plan.owner.wire, None, session, "source-document", "passed")
+      retainedSourceC(store, policy, source, reference, limit, plan.core.executionContext.clock, () => for {
+        resource <- ResourceReference.parseC(reference.identity).flatMap {
+          case file: ResourceReference.Url if file.scheme == "file" => Consequence.success(file)
+          case _ => Consequence.stateConflict("GoalTask source document must be an admitted local file URI")
+        }
+        configured <- WorkflowArtifactBudget.limitsC(plan.core)
+        limits <- ResourceReadLimits.createC(math.min(limit, configured.maximumBytes))
+        text <- plan.core.executionContext.readResourceText(resource, limits, Some(UTF_8))
+      } yield text)
+    case None => Consequence.success(None)
+  }
+
+  private[admission] def retainedSourceC(store: CommonEvidence.Storage, policy: CommonEvidence.Policy,
+    source: CommonEvidence.Source, reference: ContextReference, limit: Int, clock: java.time.Clock,
+    read: () => Consequence[String]): Consequence[Option[Json]] = {
+    def _decode_(text: String): Option[Json] = io.circe.parser.parse(text).toOption.filter { packet =>
+      val cursor = packet.hcursor
+      packet.asObject.exists(_.keys.toSet == Set("sourceReference", "content")) &&
+        cursor.get[ContextReference]("sourceReference").contains(reference) &&
+        cursor.get[String]("content").toOption.exists(value => _bytes(value) <= limit)
+    }
+    CommonEvidence.loadedC(store, CommonEvidence.identity(source)).flatMap {
+      case Some((allocation, Some(observed))) if allocation.source == source && allocation.host == policy.hostIdentity &&
+          allocation.workspace == policy.workspaceIdentity && observed.status == "stored" =>
+        CommonEvidence.payloadC(store, allocation).map(_.flatMap(_decode_))
+      case Some(_) => Consequence.success(None)
+      case None => read().flatMap { content =>
+        if (_bytes(content) > limit) Consequence.success(None)
+        else {
+          val packet = Json.obj("sourceReference" -> reference.asJson, "content" -> content.asJson)
+          CommonEvidence.archiveManagedC(store, policy, source, packet.noSpaces, "identity", clock).flatMap { case (_, retained) =>
+            retained match {
+              case Some((allocation, observed)) if observed.status == "stored" =>
+                CommonEvidence.payloadC(store, allocation).map(_.flatMap(_decode_))
+              case _ => Consequence.success(None)
+            }
+          }
+        }
+      }
+    }
   }
 
   private def _managed_provenance_c(plan: Execution, record: InstanceRecord,

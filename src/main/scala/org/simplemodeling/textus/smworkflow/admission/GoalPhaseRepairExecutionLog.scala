@@ -267,7 +267,8 @@ private[smworkflow] object GoalPhaseRepairExecutionLog {
       val events = for {
         identity <- item.get[String]("attempt_id").toOption
           .filter(value => value.matches("[A-Za-z0-9:_.+@#/-]{1,512}") && !value.toLowerCase(java.util.Locale.ROOT).contains("sk-"))
-        route <- item.get[String]("route").toOption.filter(Set("local-ollama", "openai-daily", "openai-complimentary-monthly"))
+        route <- item.get[String]("route").toOption.filter(
+          Set("local-ollama", "openai-daily", "openai-complimentary-monthly", "openai-prepaid-credit"))
         disposition <- item.get[String]("disposition").toOption.filter(Set("completed", "declined", "failed", "uncertain"))
       } yield _provider_route_events(entry, identity, route, disposition)
       events.toVector.flatten
@@ -320,6 +321,7 @@ private[smworkflow] object GoalPhaseRepairExecutionLog {
       case "openai" => receipt.get[String]("ai.usage.reservation_basis").toOption match {
         case Some("verified-daily-reservation") => "openai-daily"
         case Some("verified-promotional-credit-reservation") => "openai-complimentary-monthly"
+        case Some("provider-prepaid-balance") => "openai-prepaid-credit"
         case _ => "openai"
       }
     }
@@ -373,6 +375,8 @@ private[smworkflow] object GoalPhaseRepairExecutionLog {
     "followup-requested-ranges-missing", "followup-requested-ranges-invalid",
     "followup-evidence-unavailable", "followup-first-usage-unavailable", "followup-range-round-exhausted",
     "provider-timeout", "provider-http-timeout", "provider-timeout-before-dispatch", "provider-timeout-after-dispatch",
+    "credit_balance_exhausted", "credit_balance_exhausted: local observation unavailable",
+    "prepaid-credit-exhausted-until-next-utc-day",
     "unsupported-provider-result", "provider-result-unbound", "provider-result-unconfirmed", "typed-result-not-admitted",
     "review-context-incomplete", "no-verified-candidate", "known-exhausted", "included-allowance-declined",
     "no-verified-included-allowance", "included-allowance-exhausted",

@@ -829,11 +829,18 @@ Ordinary Advance owns execution routing for a fresh independent ReviewStep or
 ReviewPhase. When it can assemble the complete candidate-bound package, it sends
 one bounded included-allowance request to Textus AI. Textus AI applies its
 configured daily and monthly grant policy, reserves the verified allowance,
-dispatches the request, and settles usage. A confirmed
-pre-dispatch decline can lead to an ordinary independent Codex assignment. An
-uncertain invocation retains its original identity and remains pending. Advance
-admits the completed typed review with attribution through normal review
-completion. Provider, model and usage come from the retained result.
+dispatches the request, and settles usage. A confirmed pre-dispatch decline
+can lead to an ordinary independent Codex assignment. Advance admits completed
+typed reviews with attribution through normal review completion. Provider, model
+and usage come from the retained result.
+
+The runtime retains an uncertain attempt under its original identity. Ordinary
+Advance can make a new attempt for a retained UNKNOWN attributable to daily
+review when current allowance, candidate and independent authority qualify.
+A pending intent without a result or an UNKNOWN without daily attribution
+retains its existing recovery boundary. A returned but rejected result has its
+own rejection stage and Evidence reference when available. Follow the
+supported same-Session continuation for that attempt.
 
 The caller prepares a Codex reviewer for an issued review Request. For any
 legacy API attempt already started by the caller, use the retained invocation

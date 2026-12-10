@@ -41,7 +41,7 @@ private[smworkflow] object GoalPhaseStepTestReportRepair {
   private[admission] final class Source private[GoalPhaseStepTestReportRepair](
     val from: InstanceRecord, val controller: O.State,
     val candidate: GoalPhaseNativeCandidate.Saved, val validation: V.Saved,
-    val directive: O.RepairDirective, val nativeSource: Json) {
+    val reportReason: String, val directive: O.RepairDirective, val nativeSource: Json) {
     def exhausted: Boolean = controller.repairs == controller.effectiveRepairLimit
     def causationValue: String = if (exhausted) budgetCausation else causation
     def targetStage: String = if (exhausted) "Decision" else "Repair"
@@ -80,6 +80,8 @@ private[smworkflow] object GoalPhaseStepTestReportRepair {
         "source has no exact unsuspended native Step Decision candidate and validation")
       actualcandidate = candidate.get
       actualvalidation = validation.get
+      reason <- _report_reason(actualvalidation.payload).map(Consequence.success)
+        .getOrElse(F.invalid("Step test report repair source is missing InvalidReport or SuiteMismatch"))
       _ <- _check(_candidate_valid(actualcandidate.payload) && _roundtrip_candidate(actualcandidate.payload) &&
         _revision(actualvalidation.payload.sourceRevision) && _roundtrip_validation(actualvalidation.payload),
         "source has no complete codec-proven candidate and validation")
@@ -103,11 +105,11 @@ private[smworkflow] object GoalPhaseStepTestReportRepair {
         "Decision changes its original candidate, Step or failed receipt identity")
       _ <- _dependency_source_c(from, controller, actualcandidate.payload, actualvalidation.payload, requiredchecks, dependencyChain)
       _ <- _coverage_c(controller.stepValidationChecks, requiredchecks, actualvalidation.payload)
-      directive = _directive(actualvalidation.payload)
+      directive = _directive(actualvalidation.payload, reason)
       _ <- controller.continueStepTestReportRepairC(_checks_reference(actualvalidation), directive)
       encoded <- WorkflowInstanceRecordJsonV1.encodeC(from)
       native <- io.circe.parser.parse(encoded).fold(e => F.invalid(e.getMessage), Consequence.success)
-    } yield Some(new Source(from, controller, actualcandidate, actualvalidation, directive, native))
+    } yield Some(new Source(from, controller, actualcandidate, actualvalidation, reason, directive, native))
   } yield selected
 
   final case class FrozenDependencyBranch(contract: String, binding: ContextReference,
@@ -277,9 +279,12 @@ private[smworkflow] object GoalPhaseStepTestReportRepair {
         check.dependency.isEmpty && check.kind == WorkflowSbtValidation.Kind.TestOnly &&
           last.termination == "exited" && last.exitCode.contains(0) &&
           last.sbt.exists(facts => facts.kind == WorkflowSbtValidation.Kind.TestOnly &&
-            facts.outcome == WorkflowSbtValidation.Outcome.Unverified && facts.selection.isEmpty &&
-            facts.reason.exists(Set("InvalidReport", "SuiteMismatch")))
+            facts.outcome == WorkflowSbtValidation.Outcome.Unverified && facts.selection.isEmpty) &&
+          _report_reason(value).nonEmpty
       }
+
+  private def _report_reason(value: V.Payload): Option[String] =
+    value.receipts.lastOption.flatMap(_.sbt).flatMap(_.reason).filter(Set("InvalidReport", "SuiteMismatch"))
 
   private def _dependency_source_c(from: InstanceRecord, controller: O.State,
     candidate: GoalPhaseNativeCandidate.Payload, validation: V.Payload, required: Vector[V.Check],
@@ -392,10 +397,9 @@ private[smworkflow] object GoalPhaseStepTestReportRepair {
     _ <- _check(afterroot == root && after == actual, "repair source drifted during read-only observation")
   } yield ()
 
-  private def _directive(value: V.Payload): O.RepairDirective = {
+  private def _directive(value: V.Payload, reason: String): O.RepairDirective = {
     val failed = value.selected(value.receipts.size - 1)
-    O.RepairDirective("Correct selected Step TestOnly report for " + failed.identity + " after terminated unverified " +
-      value.receipts.last.sbt.flatMap(_.reason).get,
+    O.RepairDirective("Correct selected Step TestOnly report for " + failed.identity + " after terminated unverified " + reason,
       Vector("Retain the original failed/unverified receipt for " + value.step + "; repair the selected test orchestration " +
         "within the same adopted Step scope. Submit fresh semantic work before new candidate checks and applicable independent review. " +
         "The old exit zero does not verify selected tests. Runtime contract: " + correctionContract))
@@ -435,7 +439,8 @@ private[smworkflow] object GoalPhaseStepTestReportRepair {
         candidate.candidate.contains(value.candidate) && validation.sourceRevision == value.validationSourceRevision &&
         validation.step == value.step && validation.candidate == value.candidate &&
         candidate.dependency == validation.dependency && candidate.dependencySourceCapture == validation.dependencySource &&
-        GoalPhaseNativeCandidate.sourceCaptureValid(candidate) && value.directive == _directive(validation) &&
+        GoalPhaseNativeCandidate.sourceCaptureValid(candidate) &&
+        _report_reason(validation).exists(reason => value.directive == _directive(validation, reason)) &&
         GoalPhaseRuntimeCatalog.loadC().flatMap(catalog => WorkflowInstanceRecordJsonV1.catalogC(Vector(catalog.definition)))
           .flatMap(definitions => WorkflowInstanceRecordJsonV1.decodeC(value.nativeSource.noSpaces, definitions)).toOption.exists { native =>
           native.revision.value.toString == value.sourceRevision && native.lifecycle == Lifecycle.Active &&

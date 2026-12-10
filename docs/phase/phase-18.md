@@ -1,17 +1,27 @@
 # Phase 18: Tool-Neutral Validation, Project Checks and Flutter Integration
 
-Status: in progress; whole-Phase acceptance remains pending.
+Status: closed on 2026-12-05 under adopted Plan 12.
 Date: 2026-10-28
 Owner: sm-workflow development
-Scheduled: after [Phase 30](phase-30.md) and before [Phase 17](phase-17.md) in the [current roadmap](README.md#adopted-development-priority--2026-11-24)
+Roadmap: after [Phase 30](phase-30.md), followed by [Phase 32](phase-32.md)
 Predecessor: [Phase 6.7](phase-6.7.md) shared Task/FIX route and existing GoalPhase/RepositorySync validation
 Producer: CNCF Phase 117 (required for W4–W5)
 Checklist: [P18 acceptance](phase-18-checklist.md)
 Handoff: [design handoff](https://github.com/asami/sm-workflow/blob/9debf6484e3e16e6739b83688a30a814772c7b29/docs/journal/2026/10/2026-10-28-tool-neutral-validation-handoff.md)
 
+## Release acceptance
+
+The Phase Session `89e4bda039abf49c3e4246388219974a` reached `Terminal` with
+outcome `completed` on release commit `8393cdc636f338cf37b55b0d3df61294b7b25f6d`.
+All five Steps and all 13 conditions required by Plan 12 were accepted.
+The [acceptance checklist](phase-18-checklist.md) records the validation and
+review references, the three deferred qualifications, and the FixCheck deferral.
+
 ## Current scheduling
 
-The current schedule places Phase 18 after Phase 30 and immediately before Phase 17. Phase 28.3 is not a prerequisite for Phase 18. Flutter producer dependencies and all acceptance requirements are unchanged. See the [current roadmap](README.md#adopted-development-priority--2026-11-24). Earlier scheduling notes below are historical.
+The [current roadmap](README.md#adopted-development-priority--2026-11-24)
+continues with Phase 32 after Phase 18. Earlier scheduling notes below are
+historical.
 
 ## Purpose and preservation
 
@@ -75,8 +85,9 @@ tested tree. The selected CNCF artifact derives from `1ffe5054` and its loaded
 JAR SHA-256 is `8e5ba741420b218620637636775a3464d9e23a324921b298b31009f358aea623`.
 The managed fixture does not establish separately installed consumer CAR usage
 or production deployment. Other SDK versions and platforms and old-Session
-migration beyond this reopening are not qualified. Whole-Phase FULL, review and
-terminal acceptance remain pending.
+migration beyond this reopening are not qualified. See
+[Release acceptance](#release-acceptance) for the later whole-Phase
+validation, review and terminal outcome.
 
 ## Contract and implementation boundary
 

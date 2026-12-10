@@ -27,7 +27,7 @@ import RepositorySyncNativeProgressStore as N
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
   *  version Nov. 30, 2026
-  * @version Dec.  3, 2026
+  * @version Dec. 10, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object RepositorySyncNativeMergeReviewContinuation {
@@ -81,10 +81,10 @@ private[smworkflow] object RepositorySyncNativeMergeReviewContinuation {
         line.startsWith("Submodule ") || line.startsWith("index ") && (line.endsWith(" 160000") || line.endsWith(" 120000")) ||
         line.endsWith(" mode 160000") || line.endsWith(" mode 120000")))
 
-  private def _review_prompt(input: I.Request): String = {
+  private[admission] def reviewPrompt(input: I.Request): String = {
     val instruction = if (input.judgmentMode == "triage")
-      "Independently triage only the recorded uncertainties. Return clean, suspicious, or decline without findings."
-    else "Independently review the exact candidate against both parents and its retained validation. " +
+      "Independently triage only the recorded uncertainties against the supplied candidate, both parent diffs and retained validation. Return clean, suspicious, or decline without findings."
+    else "Independently review the exact candidate against both parents and its retained validation. Assess cross-parent interactions and conflicting changes, not just each parent diff in isolation. If both parent identities are equal, assess the single-parent purpose candidate and its issued validation rather than inventing another parent. " +
       "When priorReview is present, assess its original findings and complete repairDelta, preserving unaffected judgments. " +
       "Return accept with no findings, repair with concrete findings on changed paths, or reject with rationale."
     val facts = Json.fromValues(input.checks.map(check => Json.obj(
@@ -340,7 +340,7 @@ private[smworkflow] object RepositorySyncNativeMergeReviewContinuation {
         else _complete_repair_delta_c(plan).flatMap {
           case false => Consequence.success(Left("incomplete-context: prior review delta"))
           case true => GoalPhaseApiReview.packageLimitC(plan.source.store.core).map { limit =>
-            val prompt = _review_prompt(plan.input)
+            val prompt = reviewPrompt(plan.input)
             val input = plan.input
             val scope = WorkflowAiDispatch.Scope(order.request.continuationId.value, WorkflowAiThinkingPolicy.WorkKind.RepositoryReview,
               "Independently review the captured merge candidate", Some(input.indexTree),

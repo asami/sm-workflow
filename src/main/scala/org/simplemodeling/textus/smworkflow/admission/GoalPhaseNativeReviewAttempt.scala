@@ -18,7 +18,7 @@ import GoalPhaseOrderedProgression as O
 /** Owns the saved dispatch boundary for one independent native GoalPhase review.
   * @since   Nov. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec.  5, 2026
+  * @version Dec. 10, 2026
   */
 private[admission] object GoalPhaseNativeReviewAttempt {
   val intentCause = "ordered-native-review-api:intent"
@@ -78,7 +78,11 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     checksReceipt: String, attempt: String, continuation: String, revision: Long,
     origin: Option[String], profile: Option[GoalPhaseOperatingProfiles.Capture],
     intervening: Option[GoalPhaseNativeReview.InterveningEvidence] = None,
-    followupSlotsVersion: Option[Int] = None, dailyOnly: Option[Boolean] = None) {
+    followupSlotsVersion: Option[Int] = None, dailyOnly: Option[Boolean] = None,
+    claudeProgram: Option[String] = None, groupedVerifiedFree: Option[Boolean] = None,
+    verifiedFreePolicy: Option[Boolean] = None) {
+    def verifiedFree: Boolean = claudeProgram.nonEmpty || groupedVerifiedFree.contains(true) || verifiedFreePolicy.contains(true)
+
     def matches(input: S.Request): Boolean =
       input.instanceIdentity == session && input.sourceRevision == (revision - 1).toString &&
         input.kind == kind && input.stepIdentity == step && input.generation == generation &&
@@ -94,7 +98,8 @@ private[admission] object GoalPhaseNativeReviewAttempt {
   }
   object Binding {
     given Encoder[Binding] = deriveEncoder[Binding].mapJsonObject(fields =>
-      if (fields("dailyOnly").contains(Json.Null)) fields.remove("dailyOnly") else fields)
+      Vector("dailyOnly", "claudeProgram", "groupedVerifiedFree", "verifiedFreePolicy").foldLeft(fields)((current, key) =>
+        if (current(key).contains(Json.Null)) current.remove(key) else current))
     given Decoder[Binding] = deriveDecoder
   }
 
@@ -556,17 +561,25 @@ private[admission] object GoalPhaseNativeReviewAttempt {
         x <- reviewExecutor(value.binding, a).map(_._1)
         y <- reviewExecutor(secondBinding, b).map(_._1) if x != y
       } yield ()
+      if (receipts.isEmpty) Left("grouped-review-receipt-unavailable")
+      else (for {
+        a <- first.result if first.status == "completed"
+        b <- second.result if second.status == "completed"
+        result <- _merge_grouped_verdicts(a, b, requiredCriteria)
+      } yield result).toRight("grouped-review-verdict-not-reconciled")
+    }
+  }
+
+  private def _merge_grouped_verdicts(a: S.Result, b: S.Result, requiredCriteria: Set[String]): Option[S.Result] = {
       def complete(result: S.Result): Boolean = result.outcome == "accept" && result.findings.isEmpty &&
         result.planRevision.isEmpty && result.dependencyProposal.isEmpty && result.repairFindingSources.isEmpty &&
         (result.acceptance.exists(r => r.conditions.map(_.identity).toSet == requiredCriteria &&
           r.conditions.map(_.identity).distinct.size == r.conditions.size &&
           r.conditions.forall(_.status == "satisfied")) || (requiredCriteria.isEmpty && result.acceptance.isEmpty))
-      val result = for {
-        a <- first.result
-        b <- second.result
-        if first.status == "completed" && second.status == "completed" && complete(a) && complete(b) &&
+      for {
+        _ <- Option.when(complete(a) && complete(b) &&
           a.issueReport.isEmpty && b.issueReport.isEmpty &&
-          a.copy(summary = b.summary, acceptance = b.acceptance) == b
+          a.copy(summary = b.summary, acceptance = b.acceptance) == b)(())
         summary = "Group 1: " + a.summary + "\nGroup 2: " + b.summary
         if summary.length <= 4096
         merged <- (a.acceptance, b.acceptance) match {
@@ -580,10 +593,66 @@ private[admission] object GoalPhaseNativeReviewAttempt {
           case _ => None
         }
       } yield a.copy(summary = summary, acceptance = merged)
-      if (receipts.isEmpty) Left("grouped-review-receipt-unavailable")
-      else result.toRight("grouped-review-verdict-not-reconciled")
-    }
   }
+
+  private[admission] def groupedClaudeResultC(work: WorkflowInteraction[S.Request, Nothing],
+    retained: RetainedGrouped, resource: String, claude: Vector[ClaudeCode.ReviewStore.GroupedResult]):
+    Consequence[Option[ContinuationResult[S.Result]]] = for {
+    input <- NativeWorkflowOperationOutput.workInputC(work)
+    order <- work.current match {
+      case value: WorkflowContinuation.WorkOrder[S.Request] => Consequence.success(value)
+      case _ => F.invalid("grouped Claude review requires its exact WorkOrder")
+    }
+    value = retained.value
+    binding = value.binding
+    request = order.request
+    disposition <- order.requirement.disposition.filter(d => d.placement == ExecutionPlacement.Delegated &&
+      d.independence == ExecutionIndependence.Required && binding.origin.contains(d.originContextIdentity))
+      .map(Consequence.success).getOrElse(F.invalid("grouped Claude review has no independent disposition"))
+    _ <- if (validGroupedCheckpoint(value) && value.phase == "result" && value.workResource == resource &&
+      value.first.identity == "complete-context-group-1" && value.second.identity == "complete-context-group-2" &&
+      claude != null && claude.nonEmpty && claude.size <= 2 &&
+      claude.forall(_.group.checkpoint == value) &&
+      binding.matches(input) && work.handle.instanceIdentity.value == binding.session &&
+      request.runId.value == binding.session && request.continuationId.value == binding.continuation &&
+      request.expectedRevision.value == binding.revision.toString && request.evidence.requiredEvidence.isEmpty &&
+      request.completion.requiredFacts.isEmpty) Consequence.unit else F.invalid("grouped Claude review crosses its retained scopes")
+    ordinals = ClaudeCode.ReviewStore.groupedEligibleOrdinals(value)
+    selected = ordinals.map(i => if (i == 1) value.first else value.second)
+    _ <- if (ordinals.nonEmpty && claude.size == ordinals.size &&
+      claude.map(x => x.group.identity -> x.group.packetDigest).toSet == selected.map(x => x.identity -> x.packetSha256).toSet &&
+      claude.map(_.group.identity).distinct.size == claude.size)
+      Consequence.unit else F.invalid("grouped Claude results cross their exact unresolved packets")
+    parts <- Vector(1, 2).foldLeft(Consequence.success(Vector.empty[(S.Result, String, ContextReference)])) { (prior, ordinal) =>
+      prior.flatMap { parts =>
+        val scope = if (ordinal == 1) value.first else value.second
+        claude.find(_.group.identity == scope.identity) match {
+          case Some(result) => Consequence.success(parts :+ ((result.result, result.worker, result.reference)))
+          case None =>
+            val nativeBinding = if (ordinal == 1) binding else binding.copy(attempt = followupRequestId(binding))
+            val outcome = if (ordinal == 1) value.firstOutcome else value.secondOutcome
+            val native = for {
+              actual <- outcome.filter(_.status == "completed")
+              result <- actual.result
+              receipt <- actual.receipt.filter(_completed_receipt(nativeBinding, _, Some(resource)))
+              worker <- reviewExecutor(nativeBinding, receipt).map(_._1)
+            } yield (result, worker, ContextReference(_group_reference(binding, if (ordinal == 1) "first-result" else "result").identity, "1"))
+            native.map(x => Consequence.success(parts :+ x)).getOrElse(F.invalid("retained grouped verdict has no independent execution receipt"))
+        }
+      }
+    }
+    _ <- if (parts.size == 2 && parts.map(_._2).distinct.size == 2 &&
+      parts.forall(_._2 != disposition.originContextIdentity)) Consequence.unit
+      else F.invalid("grouped review executors must be independent")
+    criteria = input.selectedPlan.effectiveAcceptance.toVector.flatMap(
+      GoalPhaseAcceptanceBoundary.applicable(_, input.kind)).map(_.identity).toSet
+    result = _merge_grouped_verdicts(parts(0)._1, parts(1)._1, criteria)
+    providerRef = ContextReference(_group_reference(binding, "result").identity, "1")
+    evidence = ExecutionEvidence((parts.map(_._3) :+ providerRef).distinct, Some(claude.last.worker), None,
+      execution = Some(ExecutionObservation(ExecutionPlacement.Delegated, disposition.originContextIdentity,
+        claude.last.worker, "native-grouped-claude-review")))
+  } yield result.map(value => ContinuationResult(work.handle, request.runId, request.continuationId, request.expectedRevision,
+    request.context.snapshot, TypedValue(S.resultCodec.typeIdentity, value), claude.last.reference, Vector.empty, evidence))
 
   enum Route {
     case Wait, Codex, Native
@@ -617,9 +686,9 @@ private[admission] object GoalPhaseNativeReviewAttempt {
           s"overall dispatch effect=${value.dispatchEffect}): $causes.$reason")
     }
 
-  def timeout(binding: Binding, outcome: Outcome): Option[String] =
+  def timeout(binding: Binding, outcome: Outcome, terminalOnly: Boolean = false): Option[String] =
     Option.when(outcome.status == "timed-out")(outcome.receipt).flatten
-      .flatMap(receipt => WorkflowAiDispatch.providerTimeout(receipt.facts, binding.attempt, binding.continuation))
+      .flatMap(receipt => WorkflowAiDispatch.providerTimeout(receipt.facts, binding.attempt, binding.continuation, terminalOnly))
 
   def configurationStopC(binding: Binding, outcome: Option[Outcome]): Consequence[Unit] =
     configurationDiagnostic(binding, outcome).fold(Consequence.unit)(Consequence.Failure(_))
@@ -795,7 +864,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     val receipt = Some(Receipt(value.metadata.get("ai.execution.provider"), value.model.map(_.wire).orElse(
       value.metadata.get("ai.execution.model")), facts))
     if (value.disposition != WorkflowAiDispatch.Disposition.ApiCompleted &&
-        WorkflowAiDispatch.providerTimeout(facts, binding.attempt, binding.continuation).nonEmpty)
+        WorkflowAiDispatch.providerTimeout(facts, binding.attempt, binding.continuation, terminalOnly = binding.verifiedFree).nonEmpty)
       return Outcome("timed-out", "provider-timeout", receipt)
     value.disposition match {
       case WorkflowAiDispatch.Disposition.CallerExecution if value.apiDisposition.contains(WorkflowAiDispatch.ApiDisposition.Uncertain) &&
@@ -803,6 +872,10 @@ private[admission] object GoalPhaseNativeReviewAttempt {
         Outcome("uncertain", "provider-result-unconfirmed", receipt)
       case WorkflowAiDispatch.Disposition.CallerExecution => Outcome("caller-execution", value.reason.map(_.wire).getOrElse("missing reason"), receipt)
       case WorkflowAiDispatch.Disposition.ApiDeclined => Outcome("not-dispatched", "included-allowance-declined", receipt)
+      case WorkflowAiDispatch.Disposition.Unavailable if binding.verifiedFree &&
+          value.metadata.get("ai.task.routing_policy").contains("verified-free-v1") &&
+          value.reason.exists(reason => Set("no-verified-candidate", "known-exhausted")(reason.wire)) =>
+        Outcome("not-dispatched", value.reason.get.wire, receipt)
       case WorkflowAiDispatch.Disposition.ApiFailed => Outcome("terminated-failure", "provider-terminal-failure", receipt)
       case WorkflowAiDispatch.Disposition.ApiCompleted =>
         val rawRecord = WorkflowRejectedProviderRecord.snapshot(value.record)
@@ -866,6 +939,29 @@ private[admission] object GoalPhaseNativeReviewAttempt {
         GoalPhaseReviewFollowup.fromResultC).flatMap(followup =>
           NativeWorkflowResultInput.goalReviewResultC(result, followup)).toOption
     }
+
+  /** Decode the structured object of a terminated Claude invocation using the
+    * same public and canonical review rules as the included provider route.
+    * This is only semantic validation: it neither proves a process launch nor
+    * authorizes admission. The caller must bind the result to its immutable
+    * execution claim and candidate before using it. */
+  private[admission] def claudeReviewResult(record: Json, attempt: String, continuation: String,
+    criteria: Vector[String]): Either[String, S.Result] = {
+    if (!record.isObject || criteria == null) Left("invalid-structured-review")
+    else scala.util.Try {
+      val public = GoalPhaseApiReview.providerResult(attempt, continuation,
+        GoalPhaseNativeMetadata.record(record), None, Map.empty,
+        requireAcceptance = criteria.nonEmpty, includedOnly = true)
+      if (public.status != "COMPLETED") Left("public-result")
+      else _public_result(public) match {
+        case None => Left("typed-conversion")
+        case Some(value) => _canonical_rejection(value, Some(criteria)) match {
+          case Some(reason) => Left(reason.wire)
+          case None => Right(value)
+        }
+      }
+    }.getOrElse(Left("invalid-structured-review"))
+  }
 
   private[admission] def checkCaptureSlice(capture: org.goldenport.cncf.processexecution.ProcessExecutionCapture,
     first: Int, last: Int): Option[String] = {
@@ -1293,12 +1389,17 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       Some("ai.usage.allowance_refusal" -> fact)
     case ("ai.usage.settlement_status", fact) if fact.asString.exists(Set("settled", "pending")) =>
       Some("ai.usage.settlement_status" -> fact)
+    case ("ai.task.routing_policy", fact) if fact.asString.contains("verified-free-v1") =>
+      Some("ai.task.routing_policy" -> fact)
     case (key, fact) if _facts(key) => Some(key -> fact)
     case _ => None
   }*)
 
   private def _valid_binding(binding: Binding): Boolean =
-    binding.sourceRevision > 0 && binding.followupSlotsVersion != null &&
+    binding.sourceRevision > 0 && binding.followupSlotsVersion != null && binding.claudeProgram != null &&
+      binding.groupedVerifiedFree != null && binding.groupedVerifiedFree.forall(identity) &&
+      binding.verifiedFreePolicy != null && binding.verifiedFreePolicy.forall(identity) &&
+      binding.claudeProgram.forall(_.matches("[a-z][a-z0-9-]{0,63}")) &&
       binding.followupSlotsVersion.forall(_ == 2) && binding.dailyOnly.forall(identity) &&
       binding.sourceRevision <= Long.MaxValue - (if (binding.followupSlotsVersion.contains(2)) 5 else 3) &&
       Set("ReviewStep", "ReviewPhase")(binding.kind) && (binding.kind == "ReviewStep") == binding.step.nonEmpty &&

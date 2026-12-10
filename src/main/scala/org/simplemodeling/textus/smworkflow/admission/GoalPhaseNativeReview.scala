@@ -224,6 +224,19 @@ private[smworkflow] object GoalPhaseNativeReview {
     def validateC = if (policy == null || evidence == null) F.invalid("independent review verifier is missing")
       else policy.validateC
   }
+
+  def requireInstallationC(installation: Option[Installation]): Consequence[Installation] =
+    Option(installation).flatten.flatMap(Option(_)).map(value => value.validateC.map(_ => value)).getOrElse(
+      Consequence.configurationInvalid("GoalPhase independent review installation is missing"))
+
+  final case class CheckedCandidate(candidate: O.Snapshot, checksReceipt: String)
+
+  def checkedCandidate(candidate: Option[O.Snapshot], checksReceipt: Option[String]): Either[String, CheckedCandidate] = for {
+    actual <- Option(candidate).flatten.filter(_ != null).toRight("GoalPhase review candidate is missing [field=candidate]")
+    receipt <- Option(checksReceipt).flatten.filter(ref => ref != null && ref.nonEmpty)
+      .toRight("GoalPhase review checks receipt is missing [field=checksReceipt]")
+  } yield CheckedCandidate(actual, receipt)
+
   /** The owning adapter reconciles the actual issued issue context/report
     * before this controller transition, including its unresolved accept guard.
     * It reconstructs from actual completions, never from a submitted stage.
@@ -249,6 +262,7 @@ private[smworkflow] object GoalPhaseNativeReview {
           value.key.kind == O.WorkKind.ReviewPhase => Consequence.success(value)
       case _ => F.invalid("review result has no assigned semantic frontier")
     }
+    checked <- checkedCandidate(work.candidate, work.checksReceipt).fold(F.invalid, Consequence.success)
     _ <- GoalPhaseReviewFollowup.admitC(work.key.kind.toString, result)
     _ <- GoalPhaseReviewFollowup.firstRequestC(request, result)
     _ <- admitPlanRevisionC(work.key.kind.toString, result)
@@ -277,7 +291,7 @@ private[smworkflow] object GoalPhaseNativeReview {
       case _ => O.ReviewOutcome.Human
     }
     directive = if (result.outcome == "repair") Some(O.RepairDirective(result.summary, result.findings)) else None
-    next <- controller.acceptC(O.ReviewAdmitted(work.key, work.candidate.get, work.checksReceipt.get,
+    next <- controller.acceptC(O.ReviewAdmitted(work.key, checked.candidate, checked.checksReceipt,
       evidence, outcome, directive, allowPhaseRepair = request.exists(_.releaseRepairContract.contains(S.RELEASE_REPAIR_CONTRACT)),
       decisionQuestion = result.reviewFollowup.flatMap(_.question)))
   } yield next

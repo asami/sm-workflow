@@ -79,6 +79,14 @@ silently change them. Source prose is a semantic requirement input; it is not
 executed as a command or used as private runtime storage. No Phase number, Plan
 or Phase-management file is required. The first route has one coherent work unit.
 
+Included review and repair acquire an adopted `file:` source document through
+the authorized, bounded Resource reader. The first successful observation keeps
+the original reference, revision and text as managed evidence for that Session.
+Later provider preparation for the same source reuses the observation. An
+unreadable source or unavailable observation yields `source-reference-unavailable`
+before dispatch. Test and semantic result references still require matching
+retained execution evidence.
+
 The Task has its own derived `GoalTaskWorkflow` definition and codecs. It uses
 `BoundedWorkNativeRun`, the same native progression owner used by standalone FIX,
 and `StandaloneFixExecution` for retained candidate/check/diagnostic/repair policy.

@@ -193,7 +193,7 @@ private[smworkflow] object ThreeWorkflowLauncherAssembly {
       DevelopmentJournalService.bind(host.goal.journalPolicy),
       CommonEvidenceService.bind(host.goal.evidencePolicy, host.goal.journalPolicy),
       DevelopmentObservationService.bind(host.goal, goalCatalog.definition),
-      publication,
+      publication, AiRecordDiagnosticService.bind,
       ManagedDevelopmentService.bind(host.managedDevelopment, Some(ProviderPhaseDelivery.Storage(
         host.goal.configuration, host.goal.instances, host.goal.continuations)))).map(NativeWorkflowCompactResponse.bind) :+
       WorkflowRetainedWork.bind

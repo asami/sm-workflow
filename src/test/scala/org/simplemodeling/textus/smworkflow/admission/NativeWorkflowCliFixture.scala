@@ -216,7 +216,7 @@ private[admission] object NativeWorkflowCliFixture {
     private var _additional_components = Vector.empty[String]
 
     /** Bind the ordinary AI SPI companion only for scenarios which require it. */
-    def selectOfflineAiRuntime(): Unit = {
+    def selectOfflineAiRuntime(isolateHome: Boolean = false): Unit = {
       require(_sequence.isEmpty && _additional_components.isEmpty, "Select the companion before invoking the scenario")
       val car = sys.props.get("smworkflow.spec.aiRuntimeCar").orElse(sys.env.get("SM_WORKFLOW_SPEC_AI_RUNTIME_CAR"))
         .map(Path.of(_)).getOrElse(Path.of(System.getProperty("user.home"), ".cncf/local/repository/car/org/simplemodeling/textus/textus-ai-runtime/0.2.3-SNAPSHOT/textus-ai-runtime-0.2.3-SNAPSHOT.car"))
@@ -226,7 +226,10 @@ private[admission] object NativeWorkflowCliFixture {
       require(descriptor.contains(marker) && !descriptor.contains("id: AiRuntime"), "Expected scenario assembly")
       Files.writeString(_assembly, descriptor.replace(marker,
         "  - namespace: org.simplemodeling.textus\n    id: AiRuntime\n    version: 0.2.3-SNAPSHOT\n" + marker))
-      _additional_components = Vector("--component-file", car.toString)
+      val home = Option.when(isolateHome)(Files.createDirectories(root.resolve("offline-home"))).toVector.flatMap(path =>
+        Vector(s"--textus.test.home.path=$path", "--textus.test.home.inherit.runtime=false",
+          "--textus.test.home.inherit.credentials=false", "--textus.test.home.inherit.repositories=true"))
+      _additional_components = Vector("--component-file", car.toString) ++ home
     }
 
     def selectPackagedInstalled(selection: PackagedInstalled): Unit = {

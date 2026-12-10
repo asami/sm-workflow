@@ -49,7 +49,10 @@ recipe decides which returned edits are safe to apply. A concrete diagnostic
 outside that recipe can still receive a Metals request.
 
 Once Metals returns a conclusive result without an edit, the runtime checks
-Scalafix eligibility. A matching, applied tool edit requires normal candidate
+Scalafix eligibility. The compiler-repair `ProcedureSyntax` preview requires
+an admitted diagnostic and source span matching that recipe. If none match,
+the ordinary repair continues with `procedure-syntax-diagnostic-not-applicable`
+and no Scalafix process starts. A matching, applied tool edit requires normal candidate
 inspection and revalidation before the next effect. If Metals reduces the
 complete diagnostic set to a strict subset with the same selected checks, the
 runtime may keep that edit and let Scalafix examine the remaining diagnostics.

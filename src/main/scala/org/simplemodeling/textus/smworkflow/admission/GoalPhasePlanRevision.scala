@@ -98,6 +98,11 @@ private[smworkflow] object GoalPhasePlanRevision {
       text <- record.toJsonStringC
       json <- io.circe.parser.parse(text).fold(error => Consequence.stateConflict(error.message), Consequence.success)
       normalized <- normalizeJsonC(json)
+      _ <- Vector("identity", "revision", "reason", "plan").find(key =>
+        !normalized.asObject.exists(_.contains(key))) match {
+        case Some(key) => _check(false, "missing required field planRevision." + key)
+        case None => Consequence.unit
+      }
       proposal <- normalized.as[Proposal].fold(error => Consequence.stateConflict(error.message), Consequence.success)
       _ <- _check(proposal.plan.phaseRepairInventory.isEmpty || normalized == proposal.asJson,
         "Phase repair inventory proposal requires exactly its complete canonical non-null fields")
@@ -109,8 +114,10 @@ private[smworkflow] object GoalPhasePlanRevision {
     value.map(captured => GoalPhaseNativeMetadata.record(captured.asJson))
 
   def validateProposalC(value: Proposal): Consequence[Unit] = for {
-    _ <- _check(value != null && _identity(value.identity) && _identity(value.revision) &&
-      _reason(value.reason), "proposal identity, revision or reason is invalid")
+    _ <- _check(value != null, "planRevision is invalid")
+    _ <- _check(_identity(value.identity), "planRevision.identity requires a valid proposal identity")
+    _ <- _check(_identity(value.revision), "planRevision.revision requires a valid proposal revision")
+    _ <- _check(_reason(value.reason), "planRevision.reason requires a nonempty rationale")
     _ <- O.validatePlanC(value.plan)
     _ <- _check(value.plan.effectiveAcceptance.isEmpty, "proposal must contain a raw complete Plan")
   } yield ()

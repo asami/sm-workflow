@@ -19,7 +19,7 @@ import org.scalatest.wordspec.AnyWordSpec
  * @since   Oct.  5, 2026
  *  version Oct. 28, 2026
  *  version Nov. 30, 2026
- * @version Dec.  1, 2026
+ * @version Dec.  8, 2026
  * @author  ASAMI, Tomoharu
  */
 /**
@@ -35,6 +35,7 @@ final class SmWorkflowGeneratedHelpSpec extends SmWorkflowGeneratedHelpBehavior
 /** Shared declarations register real tests on each concrete suite. */
 private[smworkflow] trait SmWorkflowGeneratedHelpBehavior extends AnyWordSpec with Matchers with GivenWhenThen {
   private val _declarations: Vector[(ServiceDefinition, Vector[String])] = Vector(
+    SmWorkflowComponent.AiRecordDiagnosticServiceService -> Vector("generateRecord"),
     SmWorkflowComponent.WorkflowRetainedWorkServiceService -> Vector(
       "readWorkflowRetainedWork", "readWorkflowRetainedSnapshot"),
     SmWorkflowComponent.NativeWorkflowPreparationServiceService -> Vector(

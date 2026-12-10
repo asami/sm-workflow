@@ -205,7 +205,7 @@ final class GoalPhaseCurrentInventoryContinuationSpec extends AnyWordSpec with M
           GoalPhaseAcceptanceBoundary.Effective(Some("Supplied derived usage"), Vector.empty))))))) shouldBe false
     }
 
-    "keep unresolved findings and adjunct judgments Human while retaining concern-free progressing metadata" in {
+    "retain descriptive findings and progressing metadata while keeping typed concerns Human" in {
       Given("docs/spec/goal-phase-current-inventory-continuation.md R3 E2: an inventory proposal alongside valid unresolved repair judgments")
       val source = _decision(_started)
       val request = _request(source, "RepairStep")
@@ -220,8 +220,7 @@ final class GoalPhaseCurrentInventoryContinuationSpec extends AnyWordSpec with M
       GoalPhaseFixAssessment.admitC("RepairStep", "decision-needed", Some(assessment)).isSuccess shouldBe true
       GoalPhaseFixIssues.validateReportC(issues).isSuccess shouldBe true
       When("the current inventory selector receives a finding, assessment, acceptance report, issue report or another adjunct")
-      val mixed = Vector(inventory.copy(findings = Vector("Actual unresolved product requirement")),
-        inventory.copy(fixAssessment = Some(assessment)), inventory.copy(fixAssessment = Some(null)),
+      val mixed = Vector(inventory.copy(fixAssessment = Some(assessment)), inventory.copy(fixAssessment = Some(null)),
         inventory.copy(issueReport = Some(issues)),
         inventory.copy(fixAssessment = Some(progressing.copy(change = progressing.change.copy(requirementChanged = true)))),
         inventory.copy(fixAssessment = Some(progressing.copy(change = progressing.change.copy(contractChanged = true)))),
@@ -241,6 +240,8 @@ final class GoalPhaseCurrentInventoryContinuationSpec extends AnyWordSpec with M
       val selected = (mixed ++ malformed).map(C.pureProposal(source, request, _))
       Then("the proposal with no concern or with valid progressing metadata qualifies; no judgment or null Option is discarded")
       C.pureProposal(source, request, inventory) shouldBe true
+      val descriptive = inventory.copy(findings = Vector("The new source needs its existing build definition"))
+      C.pureProposal(source, request, descriptive) shouldBe true
       val benign = inventory.copy(fixAssessment = Some(progressing))
       C.pureProposal(source, request, benign) shouldBe true
       benign.fixAssessment shouldBe Some(progressing)

@@ -58,12 +58,11 @@ private[smworkflow] object GoalPhaseCurrentInventoryContinuation {
       (input.kind == "RepairStep" || input.review.isEmpty) && input.publicationFailure.isEmpty &&
       input.checkFailure.forall(failure => failure.validation.dependency.isEmpty && failure.validation.dependencySource.isEmpty) &&
       result.outcome == "decision-needed" && result.findings != null &&
-      (result.findings.isEmpty || result.acceptance != null && result.acceptance.nonEmpty) &&
       GoalPhaseAcceptanceBoundary.admitC(input.selectedPlan, input.kind, result).isSuccess &&
       _concern_free_assessment(result.fixAssessment) && _retained_issues(input, result.issueReport) &&
       _absent(result.dependencyProposal) && _absent(result.dependencyAdmission) &&
       _absent(result.dependencyValidation) && _absent(result.diagnosticRepair) && _absent(result.completionConditions) &&
-      _absent(result.repairFindingSources) && _absent(result.reviewObservations) &&
+      _absent(result.repairFindingSources) && _absent(result.reviewObservations) && _absent(result.reviewFollowup) &&
       result.planRevision != null && result.planRevision.exists { proposal =>
         R.validateProposalC(proposal).isSuccess && O.currentInventoryPathsC(controller.plan,
           _effective_proposal(controller.plan, proposal, "qualification").plan.copy(

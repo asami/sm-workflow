@@ -169,11 +169,14 @@ selectionId and idempotencyKey. Preparation, authentication and a pasted referen
 are not Human consent. Missing host/check/Git registration is a concrete setup gap.
 Never substitute a GoalPhase, private store access or a caller-owned executor.
 
-Use `StandaloneFixService.advanceStandaloneFix` on the retained Session. Native runtime owns candidate capture,
-SBT selection/execution, evidence, diagnosis, repair limits, waiting and closure.
-Do not run SBT, build a command runner, select extra tests, poll, reset counts or
-replay an uncertain effect. Information requests use the assigned finite native
-information operation and existing caller tools. No periodic AI status calls.
+Use `StandaloneFixService.advanceStandaloneFix` on the retained Session. The
+runtime owns candidate capture, typed checks through their registered bindings,
+evidence, diagnosis, repair limits, waiting and closure. Report process state
+and check verdict separately. After correcting a returned check execution or
+prerequisite error, use the same Session and ordinary Advance for a fresh
+attempt when the runtime admits it. A process with no returned outcome follows
+its existing recovery route. Use the assigned finite information operation for
+information requests. Keep validation and execution with the runtime.
 
 For actual issued semantic work, consume the complete work request and
 `issuedWorkContext`, including adopted conditions, candidate, prior review,
