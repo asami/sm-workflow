@@ -126,6 +126,77 @@ private[admission] object ClaudeCode {
     }
   }
 
+  /** Validate only the finite schema vocabulary admitted by WorkflowAiOutputSchema. */
+  private[admission] def diagnosticMatches(value: Json, shape: WorkflowAiOutputSchema.Shape): Boolean = {
+    import WorkflowAiOutputSchema.Shape
+    shape match {
+      case Shape.ObjectValue(fields, additional) => value.asObject.exists { obj =>
+        val names = fields.map(_.name.value).toSet
+        (additional || obj.keys.forall(names)) && fields.forall { f =>
+          obj(f.name.value).fold(!f.required)(v => diagnosticMatches(v, f.shape))
+        }
+      }
+      case Shape.ArrayValue(item) => value.asArray.exists(_.forall(diagnosticMatches(_, item)))
+      case Shape.BoundedArray(item, maximum) => value.asArray.exists(v => v.size <= maximum && v.forall(diagnosticMatches(_, item)))
+      case Shape.AnyOf(alternatives) => alternatives.exists(diagnosticMatches(value, _))
+      case Shape.NullValue => value.isNull
+      case Shape.Text(values) => value.asString.exists(v => values.isEmpty || values.exists(_.value == v))
+      case Shape.Numeric(integral, minimum, maximum) => value.asNumber.flatMap(_.toBigDecimal).exists { n =>
+        (!integral || n.isWhole) && minimum.forall(n >= _) && maximum.forall(n <= _)
+      }
+      case Shape.BooleanValue => value.asBoolean.nonEmpty
+    }
+  }
+
+  private[admission] def diagnosticResult(execution: Execution, schema: Option[WorkflowAiOutputSchema], ping: Boolean): Json = {
+    val observed = execution match {
+      case Execution.Observed(p) => Some(p)
+      case _ => None
+    }
+    val complete = observed.exists(p => p.stdout != null && p.stderr != null &&
+      p.stdout.content != null && p.stderr.content != null &&
+      p.stdout.byteCount == p.stdout.content.size.toLong && p.stderr.byteCount == p.stderr.content.size.toLong)
+    val result = if (observed.nonEmpty && !complete) Result.Uncertain("Claude Code process capture is incomplete") else observe(execution)
+    val envelope = observed.filter(_ => complete).flatMap(p =>
+      scala.util.Try(UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(p.stdout.content.toArray)).toString).toOption)
+      .flatMap(text => io.circe.jawn.JawnParser(allowDuplicateKeys = false).parse(text).toOption)
+    val subtype = envelope.flatMap(_.hcursor.get[String]("subtype").toOption)
+    val (status, reason, output) = result match {
+      case Result.Completed(record) if ping && !(record.asObject.exists(_.keys.toSet == Set("reply")) &&
+          record.hcursor.get[String]("reply").toOption.contains("pong")) =>
+        ("refused", "unexpected-ping-response", Json.Null)
+      case Result.Completed(record) if !ping && !schema.exists(s => diagnosticMatches(record, s.root)) =>
+        ("refused", "schema-mismatch", Json.Null)
+      case Result.Completed(record) => ("completed", "completed", record)
+      case Result.NotStarted(_) => ("not-started", "capability-unavailable", Json.Null)
+      case Result.Uncertain(_) => ("uncertain", "execution-unconfirmed", Json.Null)
+      case Result.Refused(_) if observed.exists(_.termination == ProcessExecutionTermination.TimedOut) =>
+        ("timed-out", "timed-out", Json.Null)
+      case Result.Refused(_) if subtype.exists(s => Set("error_authentication", "error_auth", "error_unauthorized")(s)) =>
+        ("refused", "authentication", Json.Null)
+      case Result.Refused(_) if subtype.exists(s => Set("error_usage", "error_rate_limit", "error_max_budget_usd")(s)) =>
+        ("refused", "usage-limit", Json.Null)
+      case Result.Refused(_) => ("refused", "execution-or-response-error", Json.Null)
+    }
+    def tokens(field: String): Json = envelope.flatMap(_.hcursor.downField("usage").get[Long](field).toOption)
+      .filter(_ >= 0).fold(Json.Null)(Json.fromLong)
+    Json.obj("disposition" -> Json.fromString(status), "reason" -> Json.fromString(reason),
+      "output" -> output, "provider" -> Json.fromString("claude-code"),
+      "program" -> observed.flatMap(p => Option(p.safeProgramIdentity))
+        .filter(_.matches("[a-z][a-z0-9-]{0,63}")).fold(Json.Null)(Json.fromString),
+      "elapsedMillis" -> observed.fold(Json.Null)(p => Json.fromLong(p.elapsedMillis)),
+      "model" -> envelope.flatMap { value =>
+        val cursor = value.hcursor
+        cursor.get[String]("model").toOption.orElse(cursor.downField("modelUsage").focus.flatMap(_.asObject)
+          .filter(_.size == 1).flatMap(_.keys.headOption))
+      }.filter(_.matches("[A-Za-z0-9._:-]{1,128}")).fold(Json.Null)(Json.fromString),
+      "inputTokens" -> tokens("input_tokens"), "outputTokens" -> tokens("output_tokens"),
+      "cacheReadInputTokens" -> tokens("cache_read_input_tokens"),
+      "cacheCreationInputTokens" -> tokens("cache_creation_input_tokens"),
+      "totalTokens" -> tokens("total_tokens"),
+      "attempts" -> Json.arr())
+  }
+
   /** Process facts for a repair proposal, never an admitted workflow result. */
   final case class RepairObservation(status: String, reason: String, program: Option[String],
     elapsedMillis: Option[Long], exitCode: Option[Int], result: Option[Json])

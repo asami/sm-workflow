@@ -24,6 +24,46 @@ final class ClaudeCodeSpec extends AnyWordSpec with Matchers {
       ClaudeCode.requestC("x" * 524289, Json.obj()).isSuccess shouldBe false
       ClaudeCode.requestC("prompt", Json.Null).isSuccess shouldBe false
     }
+    "validate pinned diagnostic responses and require an actual pong" in {
+      import org.goldenport.cncf.processexecution.*
+      import org.goldenport.record.Record
+      val schema = Record.dataAuto("type" -> "object")
+      val shape = WorkflowAiOutputSchema._read_c(schema, diagnostic = true).toOption.get
+      def execution(text: String): ClaudeCode.Execution = {
+        val bytes = text.getBytes(java.nio.charset.StandardCharsets.UTF_8).toVector
+        val stdout = ProcessExecutionCapture(bytes, bytes.size.toLong, false)
+        val empty = ProcessExecutionCapture(Vector.empty, 0L, false)
+        ClaudeCode.Execution.Observed(ProcessExecutionResult(ProcessExecutionTermination.Exited(0), stdout, empty, Vector.empty, 42L, "claude-code"))
+      }
+      val valid = execution("""{"type":"result","subtype":"success","is_error":false,"structured_output":{"reply":"pong"}}""")
+      ClaudeCode.diagnosticResult(valid, None, true).hcursor.get[String]("disposition").toOption shouldBe Some("completed")
+      ClaudeCode.diagnosticResult(valid, Some(shape), false).hcursor.get[String]("disposition").toOption shouldBe Some("completed")
+      val bounded = Record.dataAuto("type" -> "object", "properties" -> Record.dataAuto(
+        "n" -> Record.dataAuto("type" -> "integer", "minimum" -> 1)),
+        "required" -> Vector("n"), "additionalProperties" -> false)
+      val boundedShape = WorkflowAiOutputSchema._read_c(bounded, diagnostic = true).toOption.get
+      ClaudeCode.diagnosticResult(valid, Some(boundedShape), false).hcursor.get[String]("reason").toOption shouldBe Some("schema-mismatch")
+      val authentication = execution("""{"type":"result","subtype":"error_authentication","is_error":true}""")
+      ClaudeCode.diagnosticResult(authentication, None, true).hcursor.get[String]("reason").toOption shouldBe Some("authentication")
+      val withModel = execution("""{"type":"result","subtype":"success","is_error":false,"modelUsage":{"claude-sonnet":{"inputTokens":4}},"usage":{"input_tokens":4,"output_tokens":2,"cache_read_input_tokens":17},"structured_output":{"reply":"pong"}}""")
+      val observedModel = ClaudeCode.diagnosticResult(withModel, None, true).hcursor
+      observedModel.get[String]("model").toOption shouldBe Some("claude-sonnet")
+      observedModel.get[Long]("inputTokens").toOption shouldBe Some(4L)
+      observedModel.get[Long]("outputTokens").toOption shouldBe Some(2L)
+      observedModel.get[Long]("cacheReadInputTokens").toOption shouldBe Some(17L)
+      observedModel.downField("cacheCreationInputTokens").focus shouldBe Some(Json.Null)
+      observedModel.downField("totalTokens").focus shouldBe Some(Json.Null)
+      val mixedModel = execution("""{"type":"result","subtype":"success","is_error":false,"modelUsage":{"model-a":{},"model-b":{}},"structured_output":{"reply":"pong"}}""")
+      ClaudeCode.diagnosticResult(mixedModel, None, true).hcursor.downField("model").focus shouldBe Some(Json.Null)
+      val wrong = execution("""{"type":"result","subtype":"success","is_error":false,"structured_output":{"reply":"hello"}}""")
+      ClaudeCode.diagnosticResult(wrong, None, true).hcursor.get[String]("reason").toOption shouldBe Some("unexpected-ping-response")
+      val required = WorkflowAiOutputSchema.Shape.ObjectValue(Vector(
+        WorkflowAiOutputSchema.Field(WorkflowAiOutputSchema.FieldName("n"),
+          WorkflowAiOutputSchema.Shape.Numeric(true, Some(BigDecimal(1)), None), true)), false)
+      ClaudeCode.diagnosticMatches(Json.obj("n" -> Json.fromInt(2)), required) shouldBe true
+      ClaudeCode.diagnosticMatches(Json.obj("n" -> Json.fromInt(0)), required) shouldBe false
+      ClaudeCode.diagnosticMatches(Json.obj("extra" -> Json.True), required) shouldBe false
+    }
     "preserve a structured response for subsequent native admission" in {
       val text = """{"type":"result","subtype":"success","is_error":false,"structured_output":{"outcome":"accept"}}"""
       ClaudeCode.classify(Some(0), true, text) match {

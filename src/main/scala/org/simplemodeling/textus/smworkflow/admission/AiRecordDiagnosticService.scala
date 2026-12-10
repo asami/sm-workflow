@@ -1,3 +1,7 @@
+/**
+ * @since   Dec. 10, 2026
+ * @version Dec. 10, 2026
+ */
 package org.simplemodeling.textus.smworkflow.admission
 
 import cats.data.NonEmptyVector
@@ -22,12 +26,13 @@ private[admission] object AiRecordDiagnosticService {
     case DailyOneMillion extends Target("api-daily-1m", Some("openai-daily"), Some("openai-daily-group-1"))
     case DailyTenMillion extends Target("api-daily-10m", Some("openai-daily"), Some("openai-daily-group-2"))
     case Prepaid extends Target("api-prepaid", Some("openai-prepaid-credit"))
+    case Claude extends Target("claude-code", Some("claude-code"))
 
     def allows(value: String): Boolean = route.fold(Set("local-ollama", "openai-daily", "openai-prepaid-credit")(value))(_ == value)
   }
 
   private final case class Input(target: Target, workkind: WorkKind, prompt: String, schema: Record,
-    followup: Option[AiRecordDiagnosticRepair.Context])
+    followup: Option[AiRecordDiagnosticRepair.Context], ping: Boolean = false)
 
   private val _declared = SmWorkflowComponent.AiRecordDiagnosticServiceService
   private val _fields = Set("target", "workKind", "prompt", "schema")
@@ -47,21 +52,24 @@ private[admission] object AiRecordDiagnosticService {
   private def _input_c(record: Record): Consequence[Input] = {
     val fields = record.fields.map(_.key)
     val input = for {
-      _ <- Option.when(fields.size == fields.distinct.size && _fields.subsetOf(fields.toSet) &&
+      _ <- Option.when(fields.size == fields.distinct.size && Set("target", "workKind").subsetOf(fields.toSet) &&
         fields.toSet.subsetOf(_fields + "followUp"))(())
       targetname <- record.getString("target")
       target <- Target.values.find(_.wire == targetname)
       workname <- record.getString("workKind")
-      workkind <- WorkKind.fromWire(workname).toOption.filter(_.generic)
-      prompt <- record.getString("prompt").filter(_.trim.nonEmpty)
-      schema <- record.getAny("schema").collect { case value: Record => value }
-    } yield (target, workkind, prompt, schema)
+      workkind <- if (target == Target.Claude && workname == "ping") Some(WorkKind.Classification)
+        else WorkKind.fromWire(workname).toOption.filter(_.generic)
+      _ <- Option.when(workname != "ping" || fields.toSet == Set("target", "workKind"))(() )
+      prompt <- if (workname == "ping") Some("fixed ping") else record.getString("prompt").filter(_.trim.nonEmpty)
+      schema <- if (workname == "ping") Some(Record.dataAuto("type" -> "object"))
+        else record.getAny("schema").collect { case value: Record => value }
+    } yield (target, workkind, prompt, schema, workname == "ping")
     input.fold(Consequence.valueInvalid[Input](
       "Structured diagnostic requires a known target, generic workKind, nonempty prompt and object schema")) {
-      case (target, workkind, prompt, schema) =>
+      case (target, workkind, prompt, schema, ping) =>
         record.getAny("followUp") match {
-          case None => Consequence.success(Input(target, workkind, prompt, schema, None))
-          case Some(value: Record) if target != Target.Local &&
+          case None => Consequence.success(Input(target, workkind, prompt, schema, None, ping))
+          case Some(value: Record) if target != Target.Local && target != Target.Claude &&
               Set[WorkKind](WorkKind.ProgramRepair, WorkKind.CompilerRepair)(workkind) =>
             AiRecordDiagnosticRepair.readC(value).map(context => Input(target, workkind, prompt, schema, Some(context)))
           case _ => Consequence.valueInvalid("Repair followUp requires a cloud or normal target and a program-repair or compiler-repair workKind")
@@ -83,6 +91,7 @@ private[admission] object AiRecordDiagnosticService {
   }
 
   private def _execute_c(input: Input, core: ActionCall.Core): Consequence[Json] = {
+    if (input.target == Target.Claude) return _claude_c(input, core)
     val logicalid = core.executionContext.idGeneration.opaqueId("sm-ai-diagnostic")
     val maxbytes = Dispatch.reviewMaximumBytes
     val scope = Dispatch.Scope(logicalid, input.workkind, "Structured provider diagnostic", None,
@@ -114,6 +123,25 @@ private[admission] object AiRecordDiagnosticService {
           context => AiRecordDiagnosticRepair.runC(input.target, input.prompt, context, budget)(_send_))
       }
     } yield result.mapObject(_.add("target", Json.fromString(input.target.wire)))
+  }
+
+  private def _claude_c(input: Input, core: ActionCall.Core): Consequence[Json] = {
+    val id = core.executionContext.idGeneration.opaqueId("sm-ai-diagnostic")
+    val pingSchema = Json.obj("type" -> Json.fromString("object"),
+      "properties" -> Json.obj("reply" -> Json.obj("type" -> Json.fromString("string"),
+        "enum" -> Json.arr(Json.fromString("pong")))),
+      "required" -> Json.arr(Json.fromString("reply")), "additionalProperties" -> Json.False)
+    for {
+      shape <- if (input.ping) Consequence.success(None) else
+        WorkflowAiOutputSchema._read_c(input.schema, diagnostic = true).map(Some(_))
+      raw <- if (input.ping) Consequence.success(pingSchema) else input.schema.toJsonStringC.flatMap { text =>
+        parser.parse(text).fold(_ => Consequence.valueInvalid[Json]("Invalid diagnostic schema"), Consequence.success)
+      }
+      request <- ClaudeCode.requestC(if (input.ping) "Respond with the single field reply set to pong." else input.prompt, raw)
+      execution <- ClaudeCode.executeC(core, request)
+      response = ClaudeCode.diagnosticResult(execution, shape, input.ping)
+    } yield response.mapObject(_.add("requestId", Json.fromString(id)).add("target", Json.fromString("claude-code"))
+      .add("workKind", Json.fromString(if (input.ping) "ping" else input.workkind.wire)))
   }
 
   private def _result_c(id: String, target: Target, workkind: WorkKind, outcome: Dispatch.GenericOutcome): Consequence[Json] = {

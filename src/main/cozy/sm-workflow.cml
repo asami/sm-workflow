@@ -3039,8 +3039,8 @@ OperationResult
 |------+------|--------------|
 | target | string | 1 |
 | workKind | string | 1 |
-| prompt | string | 1 |
-| schema | record | 1 |
+| prompt | string | ? |
+| schema | record | ? |
 | followUp | record | ? |
 
 ## AiRecordDiagnosticResult
@@ -3063,6 +3063,8 @@ OperationResult
 | reservationBasis | string | ? |
 | totalTokens | long | ? |
 | tokenSource | string | ? |
+| program | string | ? |
+| elapsedMillis | long | ? |
 | rounds | record | * |
 | followUpReason | string | ? |
 | followUpError | record | ? |
@@ -13120,7 +13122,7 @@ Run a bounded structured generation diagnostic using the configured Textus AI pr
 
 ##### DESCRIPTION
 
-Accept a prompt, object JSON Schema and workflow work kind. The required target is local, api-daily-1m, api-daily-10m, api-prepaid or normal. Individual targets allow only the named provider route and daily allowance group. Normal uses configured priority across local, both daily groups and prepaid. Existing host policy, natural work classification and verified allowance apply. This authenticated local operation starts no workflow Session and offers neither the caller nor the separate complimentary monthly route. A repair may supply followUp with one editId and an inventory of approved id/text documents. The first response may request at most two exact document IDs with need_context. A single follow-up uses only those documents on the original OpenAI route and allowance group. The original edit scope remains fixed. The returned rounds preserve provider outcomes if the service must produce defer.
+Accept a prompt, object JSON Schema and workflow work kind. The required target is local, api-daily-1m, api-daily-10m, api-prepaid, normal or claude-code. For claude-code, workKind ping runs a fixed pong probe using only target and workKind; prompt and schema are required for other work kinds. The pinned target uses only the registered no-tools Claude program, validates structured output against the admitted schema and never falls back or writes candidates. Individual targets allow only the named provider route and daily allowance group. Normal uses configured priority across local, both daily groups and prepaid. Existing host policy, natural work classification and verified allowance apply. This authenticated local operation starts no workflow Session and offers neither the caller nor the separate complimentary monthly route. A repair may supply followUp with one editId and an inventory of approved id/text documents. The first response may request at most two exact document IDs with need_context. A single follow-up uses only those documents on the original OpenAI route and allowance group. The original edit scope remains fixed. The returned rounds preserve provider outcomes if the service must produce defer.
 
 ##### TYPE
 

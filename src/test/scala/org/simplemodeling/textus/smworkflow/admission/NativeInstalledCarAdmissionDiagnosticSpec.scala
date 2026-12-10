@@ -15,7 +15,8 @@ import org.scalatest.wordspec.AnyWordSpec
 /** Opt-in evidence for ordinary CAR admission against one materialized runtime.
   * This diagnostic neither selects an installation nor operates on a Session.
   * @since   Oct. 22, 2026
-  * @version Oct. 24, 2026
+  *  version Oct. 24, 2026
+  * @version Dec. 10, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -275,6 +276,130 @@ final class NativeInstalledCarAdmissionDiagnosticSpec extends AnyWordSpec with M
         timedout shouldBe false
         exitBeforeCleanup shouldBe Json.fromInt(0)
       }
+    }
+  }
+}
+
+/** Offline CLI qualification using the candidate CAR selected by native TestOnly. */
+@org.goldenport.cncf.validation.annotation.ValidationSpecification(
+  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.PackagedRuntimeTestDeclaration])
+final class NativeInstalledClaudeDiagnosticSpec extends AnyWordSpec with Matchers {
+  "The installed Claude diagnostic" should {
+    "use only the registered fake for fixed ping and structured prompt" in {
+      val producer = Path.of("").toAbsolutePath.normalize()
+      val evidence = Files.createTempDirectory(Files.createDirectories(producer.resolve("target/sm-workflow/claude-diagnostic-spec")), "case-").toRealPath()
+      val host = Files.createDirectory(evidence.resolve("host"))
+      val home = Files.createDirectory(evidence.resolve("home"))
+      val textus = Files.createDirectory(host.resolve(".textus"))
+      val candidate = host.resolve("candidate.scala")
+      Files.writeString(candidate, "unchanged candidate\n")
+      val trace = evidence.resolve("claude.trace")
+      val fake = evidence.resolve("fake-claude")
+      val received = evidence.resolve("claude-request.jsonl")
+      val fakeResponse = evidence.resolve("fake-response.json")
+      Files.writeString(fake, "#!/bin/sh\ncat >> '" + received + "'\nprintf '\\n' >> '" + received +
+        "'\nprintf '%s\\n' called >> '" + trace + "'\ncat '" + fakeResponse + "'\n")
+      fake.toFile.setExecutable(true) shouldBe true
+      val limits = Json.obj(Vector("launchTimeoutMillis" -> 10000L, "executionTimeoutMillis" -> 180000L,
+        "terminationGraceMillis" -> 1000L, "stdinBytes" -> 524288L, "stdoutBytes" -> 1048576L,
+        "stderrBytes" -> 65536L, "argumentCount" -> 1L, "argumentBytes" -> 1L,
+        "artifactCount" -> 1L, "artifactBytes" -> 1L, "workAreaBytes" -> 4194304L)
+        .map((key, value) => key -> Json.fromLong(value))*)
+      val program = Json.obj("capability" -> Json.fromString(ClaudeCode.capability),
+        "identity" -> Json.fromString("fixture-claude-diagnostic"), "executable" -> Json.fromString(fake.toString),
+        "fixedArguments" -> Json.arr(), "argumentTemplates" -> Json.arr(Json.arr()), "limits" -> limits,
+        "environment" -> Json.obj("PATH" -> Json.fromString("/usr/bin:/bin")), "allowedArtifacts" -> Json.arr(),
+        "allowedInputFiles" -> Json.obj(), "allowsWorkingDirectory" -> Json.False)
+      val descriptor = SplitPhaseExplicitPartitionFixture.take(
+        org.goldenport.cncf.subsystem.GenericSubsystemDescriptor.loadComponentArchive(producer.resolve("src/main/car")))
+      val template = parse(descriptor.config("textus.subsystem.process-execution.plan")).toOption.get
+      val grant = Json.obj("componentId" -> Json.fromString("org.simplemodeling.textus.SmWorkflow"),
+        "capabilities" -> Json.arr(Json.fromString(ClaudeCode.capability)))
+      val plan = template.mapObject { source =>
+        Vector("workspaces", "workspaceGrants", "sbtPrograms", "gitPrograms", "gitRepositories", "validationChecks",
+          "sessionCandidateWorkspaces", "workspaceInitializations").foldLeft(source) { (o, key) =>
+          if (o.contains(key)) o.add(key, Json.arr()) else o
+        }.add("programs", Json.arr(program)).add("grants", Json.arr(grant))
+      }
+      // Resolve the packaged assembly's dependencies while keeping runtime settings and dispatch isolated.
+      val config = Json.obj("textus.subsystem.process-execution.plan" -> Json.fromString(plan.noSpaces),
+        "textus.datastore.path" -> Json.fromString(host.resolve("workflow.sqlite").toString),
+        "textus.ai.bounded-task.openai" -> Json.fromString("false"),
+        "textus.ai.bounded-task.local-ollama" -> Json.fromString("false"),
+        "textus.ai.codex.enabled" -> Json.fromString("false"))
+      Files.writeString(textus.resolve("config.json"), config.spaces2)
+      val car = Path.of(Files.readString(producer.resolve("target/sm-workflow/packaged-test-car.txt")).trim).toAbsolutePath.normalize()
+      Files.isRegularFile(car) shouldBe true
+      val ai = sys.props.get("smworkflow.spec.aiRuntimeCar").orElse(sys.env.get("SM_WORKFLOW_SPEC_AI_RUNTIME_CAR"))
+        .map(Path.of(_)).getOrElse(Path.of(sys.props("user.home"),
+          ".cncf/local/repository/car/org/simplemodeling/textus/textus-ai-runtime/0.2.3-SNAPSHOT/textus-ai-runtime-0.2.3-SNAPSHOT.car"))
+      withClue("Published AiRuntime companion CAR ") { Files.isRegularFile(ai) shouldBe true }
+      val prefix = Vector(producer.resolve("bin/launcher").toString, "--classpath-file",
+        producer.resolve("target/cncf.d/runtime-classpath.txt").toString, "--main-class", "org.goldenport.cncf.CncfMain",
+        "--", "--force-exit", "--no-default-components", "--component-file", car.toString,
+        "--component-file", ai.toString,
+        "--textus.test.home.path=" + home, "--textus.test.home.inherit.runtime=false",
+        "--textus.test.home.inherit.repositories=true", "command", "org.simplemodeling.textus.SmWorkflow.AiRecordDiagnosticService.generateRecord")
+      val ping = Json.obj("target" -> Json.fromString("claude-code"), "workKind" -> Json.fromString("ping"))
+      val prompt = Json.obj("target" -> Json.fromString("claude-code"), "workKind" -> Json.fromString("independent-review"),
+        "prompt" -> Json.fromString("Return a reply."), "schema" -> Json.obj("type" -> Json.fromString("object"),
+          "properties" -> Json.obj("reply" -> Json.obj("type" -> Json.fromString("string"))),
+          "required" -> Json.arr(Json.fromString("reply")), "additionalProperties" -> Json.False))
+      val success = """{"type":"result","subtype":"success","is_error":false,"structured_output":{"reply":"pong"},"modelUsage":{"fixture-model":{}},"usage":{"total_tokens":37}}"""
+      val authentication = """{"type":"result","subtype":"error_authentication","is_error":true}"""
+      val invalid = """{"type":"result","subtype":"success","is_error":false,"structured_output":{"reply":42}}"""
+      val cases = Vector((ping, success, "completed", "completed"), (prompt, success, "completed", "completed"),
+        (ping, authentication, "refused", "authentication"), (prompt, invalid, "refused", "schema-mismatch"))
+      cases.zipWithIndex.foreach { case ((input, response, disposition, reason), index) =>
+        Files.writeString(fakeResponse, response)
+        val stdout = evidence.resolve(s"result-$index.json")
+        val stderr = evidence.resolve(s"result-$index.stderr")
+        val builder = new ProcessBuilder((prefix ++ Vector("--input", input.noSpaces, "--json")).asJava)
+          .directory(host.toFile).redirectOutput(stdout.toFile).redirectError(stderr.toFile)
+        val process = builder.start()
+        process.getOutputStream.close()
+        try {
+          if (!process.waitFor(120, TimeUnit.SECONDS)) {
+            process.destroyForcibly()
+            process.waitFor(10, TimeUnit.SECONDS)
+            fail("Installed diagnostic timed out; see " + stderr)
+          }
+          withClue("Installed diagnostic stderr: " + stderr + " ") { process.exitValue() shouldBe 0 }
+        } finally if (process.isAlive) {
+          process.destroyForcibly()
+          process.waitFor(10, TimeUnit.SECONDS)
+        }
+        val output = parse(Files.readString(stdout)).fold(e => fail(e.message), identity).hcursor
+        output.get[String]("target").toOption shouldBe Some("claude-code")
+        output.get[String]("workKind").toOption shouldBe input.hcursor.get[String]("workKind").toOption
+        output.get[String]("program").toOption shouldBe Some("fixture-claude-diagnostic")
+        output.get[String]("provider").toOption shouldBe Some("claude-code")
+        output.get[String]("disposition").toOption shouldBe Some(disposition)
+        output.get[String]("reason").toOption shouldBe Some(reason)
+        if (disposition == "completed") {
+          output.get[String]("model").toOption shouldBe Some("fixture-model")
+          output.get[Long]("totalTokens").toOption shouldBe Some(37L)
+          output.downField("output").get[String]("reply").toOption shouldBe Some("pong")
+        } else output.downField("output").focus shouldBe Some(Json.Null)
+        output.get[String]("requestId").toOption.filter(_.nonEmpty) should not be empty
+        output.get[Vector[Json]]("attempts").toOption shouldBe Some(Vector.empty)
+        Files.readAllLines(trace).size shouldBe index + 1
+        Files.readString(candidate) shouldBe "unchanged candidate\n"
+        Files.exists(host.resolve(".codex-workflow")) shouldBe false
+        val database = host.resolve("workflow.sqlite")
+        if (Files.exists(database)) Files.size(database) shouldBe 0L
+      }
+      Files.readAllLines(trace).size shouldBe 4
+      val requests = Files.readAllLines(received).asScala.toVector.map(line => parse(line).toOption.get.hcursor)
+      requests.map(_.get[String]("prompt").toOption) shouldBe Vector(
+        Some("Respond with the single field reply set to pong."), Some("Return a reply."),
+        Some("Respond with the single field reply set to pong."), Some("Return a reply."))
+      requests.head.downField("schema").downField("properties").downField("reply").get[Vector[String]]("enum").toOption shouldBe
+        Some(Vector("pong"))
+      Files.readString(candidate) shouldBe "unchanged candidate\n"
+      Files.exists(host.resolve(".codex-workflow")) shouldBe false
+      val database = host.resolve("workflow.sqlite")
+      if (Files.exists(database)) Files.size(database) shouldBe 0L
     }
   }
 }

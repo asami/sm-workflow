@@ -108,6 +108,14 @@ They run outside a development Session and perform no candidate writes.
 Qualify both entry points with offline CLI fixtures. Use the prompt
 diagnostic for live comparisons and tuning after closure.
 
+The SmWorkflow diagnostic operation accepts target `claude-code`. Supply the
+ordinary `workKind`, `prompt`, and `schema` fields; for the fixed connectivity
+probe use only `{"target":"claude-code","workKind":"ping"}`.
+The host must register the fixed no-tools Claude process capability. A pinned
+attempt does not consult provider routing or start a development Session.
+The Phase 33 handoff includes the selected work kind, response and actual
+attempt outcome; it does not imply permission for a live provider call.
+
 ## Handoff to Phase 33
 
 Deliver the work-kind prompts, route eligibility, diagnostics and attempt
