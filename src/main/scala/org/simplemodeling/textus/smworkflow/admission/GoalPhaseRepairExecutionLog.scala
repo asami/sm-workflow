@@ -99,10 +99,23 @@ private[smworkflow] object GoalPhaseRepairExecutionLog {
   }
 
   final case class Details(encodedBytes: Option[Long] = None, maximumBytes: Option[Long] = None,
-    minimumBytes: Option[Long] = None, elapsedMillis: Option[Long] = None, httpStatus: Option[Int] = None) {
-    def json: Json = Json.obj((Vector("encodedBytes" -> encodedBytes, "maximumBytes" -> maximumBytes,
+    minimumBytes: Option[Long] = None, elapsedMillis: Option[Long] = None, httpStatus: Option[Int] = None,
+    routePreflight: Option[GoalPhaseOperatingProfiles.ProviderBlock] = None, inputSizeMeasured: Option[Boolean] = None,
+    providerConfiguration: Option[WorkflowAiDispatch.ConfigurationPreflight] = None) {
+    def json: Json = {
+      val numbers = Vector("encodedBytes" -> encodedBytes, "maximumBytes" -> maximumBytes,
       "minimumBytes" -> minimumBytes, "elapsedMillis" -> elapsedMillis, "httpStatus" -> httpStatus.map(_.toLong))
-      .flatMap { case (key, value) => value.map(n => key -> Json.fromLong(n)) })*)
+        .flatMap { case (key, value) => value.map(n => key -> Json.fromLong(n)) }
+      val preflight = routePreflight.toVector.flatMap(block => Vector(
+        "operatingProfile" -> block.selection.identity.asJson,
+        "profileSource" -> block.selection.source.asJson,
+        "prerequisiteSource" -> block.configurationSource.asJson) ++
+        block.property.map(key => "setting" -> key.asJson))
+      val configuration = providerConfiguration.toVector.flatMap(value =>
+        Vector("configurationStage" -> value.stage.asJson, "dispatchEffect" -> value.dispatchEffect.asJson) ++
+          value.property.map(key => "setting" -> key.asJson))
+      Json.obj((numbers ++ preflight ++ configuration ++ inputSizeMeasured.map(value => "inputSizeMeasured" -> value.asJson))*)
+    }
   }
 
   def record(core: ActionCall.Core, declaration: GoalPhaseNativeRun.Declaration,
@@ -197,6 +210,26 @@ private[smworkflow] object GoalPhaseRepairExecutionLog {
     }
   }
 
+  def routesNotEvaluated(core: ActionCall.Core, opportunity: Opportunity, attempt: String,
+    continuation: Option[String], reason: String, evidence: Option[String],
+    block: Option[GoalPhaseOperatingProfiles.ProviderBlock], facts: Option[Json] = None): Unit = {
+    val (projected, details) = providerReason(reason, facts)
+    val code = block.map(_.reason).getOrElse(projected)
+    val preflight = details.copy(routePreflight = block,
+      inputSizeMeasured = Some(details.encodedBytes.nonEmpty || details.minimumBytes.nonEmpty))
+    _record(core, opportunity, attempt, "included-ai", "not-dispatched", code, evidence, continuation,
+      disposition = Some("not-dispatched"), details = preflight)
+    Vector("local-ollama", "openai-daily", "openai-prepaid-credit", "claude-code").foreach { route =>
+      _record(core, opportunity, attempt, route, "not-evaluated", code, evidence, continuation,
+        disposition = Some("not-evaluated"), details = preflight)
+    }
+  }
+
+  def claudeEvaluation(core: ActionCall.Core, opportunity: Opportunity, continuation: String,
+    attempt: String, event: String, reason: String, evidence: Option[String], facts: Option[Json] = None): Unit =
+    _record(core, opportunity, attempt, "claude-code", event, reason, evidence, Some(continuation),
+      disposition = Some(event), details = providerReason(reason, facts)._2)
+
   def callerIssued(core: ActionCall.Core, opportunity: Opportunity, continuation: String, route: CallerRoute): Unit = {
     val evidence = Some(continuation)
     if (route == CallerRoute.Codex)
@@ -266,7 +299,8 @@ private[smworkflow] object GoalPhaseRepairExecutionLog {
       val item = entry.hcursor
       val events = for {
         identity <- item.get[String]("attempt_id").toOption
-          .filter(value => value.matches("[A-Za-z0-9:_.+@#/-]{1,512}") && !value.toLowerCase(java.util.Locale.ROOT).contains("sk-"))
+          .filter(value => value.length <= 512 && value.replace("%3A", ":").matches("[A-Za-z0-9:_.+@#/-]{1,512}") &&
+            !value.toLowerCase(java.util.Locale.ROOT).contains("sk-"))
         route <- item.get[String]("route").toOption.filter(
           Set("local-ollama", "openai-daily", "openai-complimentary-monthly", "openai-prepaid-credit"))
         disposition <- item.get[String]("disposition").toOption.filter(Set("completed", "declined", "failed", "uncertain"))
@@ -389,6 +423,8 @@ private[smworkflow] object GoalPhaseRepairExecutionLog {
     ++ WorkflowAiDispatch.RunnerRefusal.values.map(_.wire) ++ BoundedWorkIncludedAi.Reason.values.map(_.code)
 
   def providerReason(reason: String, facts: Option[Json]): (String, Details) = {
+    val configuration = Option.when(reason == "provider-preflight-configuration-error")(facts).flatten
+      .flatMap(_.as[WorkflowAiDispatch.ConfigurationPreflight].toOption).filter(_.valid)
     val reviewsize = for {
       receipt <- facts if reason == "complete-review-package-too-large"
       minimum <- receipt.hcursor.get[Long]("reviewPackageMinimumBytes").toOption
@@ -402,7 +438,8 @@ private[smworkflow] object GoalPhaseRepairExecutionLog {
         Option.when(limit > 0 && limit < actual && actual <= Int.MaxValue)(Details(Some(actual), Some(limit)))
       case _ => None
     }}.nextOption()
-    reviewsize.map(reason -> _).orElse(packagesize.map("package-size-limit" -> _))
+    configuration.map(value => reason -> Details(providerConfiguration = Some(value)))
+      .orElse(reviewsize.map(reason -> _)).orElse(packagesize.map("package-size-limit" -> _))
       .getOrElse(_reason_codes.getOrElse(reason, if (_known_reasons(reason)) reason else "provider-reason-unclassified") -> Details())
   }
 }

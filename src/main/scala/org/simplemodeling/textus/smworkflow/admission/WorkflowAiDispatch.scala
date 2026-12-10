@@ -95,6 +95,11 @@ private[smworkflow] object WorkflowAiDispatch {
       }
     }
 
+  private[admission] def goalRoutingRequired(core: ActionCall.Core): Boolean =
+    _configured_routing(core).nonEmpty || core.component.exists(component =>
+      component.initializationParameters.resolve(ThreeWorkflowRuntimeParameters.aiRoutingPolicy)
+        .toOption.exists(_.value.nonEmpty))
+
   def admitConfiguredRoutingC(core: ActionCall.Core): Consequence[Unit] =
     _configured_routing(core) match {
       case Some((profile, assembly)) if _provider_routing_runner(core).isEmpty =>

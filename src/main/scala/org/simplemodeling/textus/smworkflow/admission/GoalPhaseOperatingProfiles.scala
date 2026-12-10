@@ -97,6 +97,47 @@ private[smworkflow] object GoalPhaseOperatingProfiles {
   def context(d: GoalPhaseNativeRun.Declaration): Context = Context(d.operatingProfile, d.operatingMappings,
     d.executionProfiles, d.executionOrigin, d.invocationOperatingProfile, d.logicalOrigin, d.dispatchPolicy)
 
+  private[admission] val providerPolicyMissing = "dispatch-policy-absent"
+  private[admission] val providerOriginMissing = "caller-origin-unresolved"
+  private[admission] val providerScopeMissing = "provider-work-scope-missing"
+  private[admission] val providerPolicyExcluded = "provider-excluded-by-policy"
+
+  private[admission] final case class ProviderBlock(reason: String, selection: Selection, fatal: Boolean,
+    resolvedSource: Option[String] = None) {
+    def property: Option[String] = reason match {
+      case `providerPolicyExcluded` if selection.identity != standard => Some(declaration.name)
+      case `providerPolicyMissing` | `providerPolicyExcluded` => Some(GoalPhaseDispatchPolicy.declaration.name)
+      case `providerOriginMissing` => Some(GoalPhaseNativeExecution.logicalOrigin.name)
+      case _ => None
+    }
+    def configurationSource: String = resolvedSource.getOrElse(reason match {
+      case `providerPolicyMissing` | `providerOriginMissing` => "absent"
+      case `providerScopeMissing` => "issued-work"
+      case `providerPolicyExcluded` if selection.identity != standard => selection.source
+      case `providerPolicyExcluded` => "unavailable"
+      case _ => "runtime-preparation"
+    })
+    def detail: String =
+      s"$reason; operating profile=${selection.identity}, profile source=${selection.source}" +
+        property.fold("")(key => s", setting=$key") + s", prerequisite source=$configurationSource"
+  }
+
+  private[admission] def providerConfigurationBlock(d: Context, selection: Selection,
+    required: Boolean): Option[ProviderBlock] =
+    if (selection.identity != standard)
+      Some(ProviderBlock(providerPolicyExcluded, selection, fatal = false))
+    else if (d.dispatchPolicy.isEmpty)
+      Some(ProviderBlock(providerPolicyMissing, selection, fatal = required))
+    else if (d.logicalOrigin.isEmpty && d.executionOrigin.isEmpty)
+      Some(ProviderBlock(providerOriginMissing, selection, fatal = true))
+    else None
+
+  private[admission] def providerAssignmentBlock(profile: Capture): Option[ProviderBlock] =
+    if (profile.dispatch.exists(_.placement != "DELEGATED"))
+      Some(ProviderBlock(providerPolicyExcluded, profile.selection, fatal = false))
+    else Option.when(profile.dispatch.nonEmpty && profile.workScope.isEmpty)(
+      ProviderBlock(providerScopeMissing, profile.selection, fatal = true))
+
   def validateContextC(d: Context): Consequence[Unit] =
     if (d == null || d.operatingProfile == null || d.operatingMappings == null ||
         d.operatingMappings.exists((name, mapping) => !optInNames(name) || mapping == null) ||
@@ -278,7 +319,8 @@ private[smworkflow] object GoalPhaseOperatingProfiles {
       val placement = if (logical.get.placement == "INLINE") ExecutionPlacement.Inline else ExecutionPlacement.Delegated
       val independence = if (requirement.reviewRequired || isolateContext) ExecutionIndependence.Required else ExecutionIndependence.Optional
       Consequence.success((requirement.copy(disposition = Some(ExecutionDisposition(placement, independence, origin))), Option.empty[WorkflowConcreteExecutionProfile]))
-    }.getOrElse(invalid("Logical dispatch requires the actual origin context")) else (execution.profiles, execution.origin) match {
+    }.getOrElse(invalid("Logical dispatch requires the actual origin context; " +
+      ProviderBlock(providerOriginMissing, execution.selection, fatal = true).detail)) else (execution.profiles, execution.origin) match {
       case (Some(mapping), Some(origin)) => mapping.resolveC(requirement, origin.current,
         if (isolateContext) origin.preference.copy(isolateContext = true) else origin.preference).flatMap { selected =>
         if (execution.selection.identity != standard && !configured.exists(_.matches(selected.profile)))

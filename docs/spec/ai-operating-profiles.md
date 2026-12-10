@@ -538,6 +538,27 @@ Fresh logical-only preparation selects the dispatch policy and registers
 model/provider descriptor or duplicate runtime concrete assignment. When a
 legacy concrete origin is also present its context must agree. Pending work
 retains its original capture; later registration affects only fresh issuance.
+
+Fresh GoalPhase review and repair distinguish an absent logical dispatch
+policy, unresolved caller origin, missing issued provider scope and explicit
+policy exclusion. The default operating profile alone supplies no logical
+dispatch policy. Without a configured provider-routing requirement the
+ordinary caller path remains available when the policy is absent. A required
+policy, origin or work scope that cannot be resolved stops before caller
+assignment. Malformed component configuration is reported during CNCF
+initialization with its setting and provenance, before any opportunity exists.
+
+At an identified review or repair opportunity, a shared preflight stop
+records `not-evaluated` for the local LLM, OpenAI daily, OpenAI prepaid credit
+and Claude Code in `ai-opportunities.jsonl` under the same opportunity ID.
+The reason and its provenance describe the shared prerequisite. The event
+reports whether input size was measured. It carries no invented provider
+decision, allowance observation or launch. Claude review uses the admitted
+independent review packet and Phase routing capability. An admitted result
+from an earlier route or an ineligible prior outcome leaves a distinct
+Claude observation, while a registered Claude process keeps its ordinary
+claim, launch and result evidence.
+
 The adapter accepts real `task_name` tool returns, preserves them unchanged and
 refuses disagreement with a simultaneous `agent_id` alias. A verified absolute
 `request_artifact` public Request file provides bounded launch context while the

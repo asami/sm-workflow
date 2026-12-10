@@ -4883,12 +4883,11 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           }
         def _semantic_(reason: Option[String]) = _semantic_frontier_c(source, cursor, core, reason)
         def _general_(reason: Option[String]) = _general_repair_c(source, cursor, core, fallback => _semantic_(fallback.orElse(reason)))
-        def _claude_configured_ = WorkflowAiDispatch.selectTypedRunner(core).toOption.exists(_._2) &&
-          ClaudeCode.requestC("configuration probe", io.circe.Json.obj("type" -> io.circe.Json.fromString("object")))
-            .toOption.exists(request => ClaudeCode.registeredProgramC(core, request).isSuccess)
+        def _legacy_compiler_runner_ = WorkflowAiDispatch.selectTypedRunner(core).toOption.exists(selection => !selection._2) &&
+          !WorkflowAiDispatch.goalRoutingRequired(core)
         def _bounded_or_general_ =
           if (BoundedCompilerSupport.hasRetainedAttempt(cursor) ||
-              (BoundedCompilerSupport.preferred(cursor) && !_claude_configured_))
+              (BoundedCompilerSupport.preferred(cursor) && _legacy_compiler_runner_))
             BoundedCompilerSupport.executeC(source, cursor, core, d, _semantic_, _after_native_c(source, cursor, _, core))
           else _general_(None)
         val compiler = cursor.validation.exists(saved => DeterministicRepair.compilerLocators(saved.payload).nonEmpty)
@@ -5458,6 +5457,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         case Vector(one) => Consequence.success(one)
         case _ => F.invalid("Retained program repair needs one exact intent")
       }
+      _ <- IncludedAttempt.configurationStopC(firstAttempt)
       material <- ProgramRepair.materialC(firstAttempt)
       _ <- if (firstAttempt.binding.continuation == ProgramRepair.continuation(cursor.from, material.followupSlotsVersion))
         Consequence.unit else F.invalid("Retained repair slot version crosses its continuation")
@@ -5674,6 +5674,13 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       GoalPhaseRepairExecutionLog.providerOutcome(core, d, binding.session, step, binding.candidate, request,
         binding.continuation, IncludedAttempt.identity(binding), "RepairStep",
         outcome.status, outcome.reason, IncludedAttempt.resultReference(binding).identity, outcome.evidence)
+      if (outcome.status == "configuration-error") {
+        val opportunity = GoalPhaseRepairExecutionLog.phaseOpportunity(d, binding.session, step, binding.candidate,
+          request, "RepairStep")
+        GoalPhaseRepairExecutionLog.claudeEvaluation(core, opportunity, binding.continuation,
+          IncludedAttempt.identity(binding), "not-evaluated", outcome.reason,
+          Some(IncludedAttempt.resultReference(binding).identity), outcome.evidence)
+      }
     }
 
     private def _ordinary_repair_work_c(cursor: Cursor): Consequence[O.Semantic] = cursor.controller.next match {
@@ -5681,12 +5688,26 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       case _ => F.invalid("Ordinary RepairStep has no actual semantic assignment")
     }
 
+    private def _provider_configuration_c(source: F.Session, core: ActionCall.Core):
+      Consequence[Option[GoalPhaseOperatingProfiles.ProviderBlock]] =
+      GoalPhaseOperatingProfiles.forIssueC(d, source.started.receipt.payload.value.operatingProfile).map(execution =>
+        GoalPhaseOperatingProfiles.providerConfigurationBlock(GoalPhaseOperatingProfiles.context(d), execution.selection,
+          WorkflowAiDispatch.goalRoutingRequired(core)))
+
+    private def _provider_policy_source(core: ActionCall.Core): Option[String] =
+      core.component.flatMap(_.initializationParameters.resolve(GoalPhaseDispatchPolicy.declaration).toOption)
+        .map(_.provenance.token)
+
+    private def _provider_runner_stop(reason: String): Boolean =
+      Set(WorkflowAiDispatch.RunnerRefusal.InvalidPolicy.wire,
+        WorkflowAiDispatch.RunnerRefusal.RequiredUnavailable.wire)(reason)
+
     private def _general_repair_c(source: F.Session, cursor: Cursor, core: ActionCall.Core,
       fallback: Option[String] => Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult]):
       Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = {
       val step = cursor.controller.plan.steps.lift(cursor.controller.cursor).map(_.identity)
         .getOrElse(cursor.controller.plan.phase)
-      def _skip_(reason: String) = {
+      def _skip_(reason: String, block: Option[GoalPhaseOperatingProfiles.ProviderBlock] = None) = {
         val session = source.current.identity.value
         val work = session + ":ordered-repair:" + cursor.from.revision.value
         val pair = _program_repair_source(cursor)
@@ -5694,9 +5715,11 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         val validation = pair.flatMap(p => _failed_validation_log_request(session, p._2.payload))
         val request = validation.getOrElse(work)
         val opportunity = GoalPhaseRepairExecutionLog.phaseOpportunity(d, session, step, candidate, request, "RepairStep")
-        GoalPhaseRepairExecutionLog.providerPreflightRefused(core, opportunity, work, None, reason, validation, None)
-        val message = s"Phase Repair $step: API not-dispatched at preflight ($reason)."
-        fallback(Some(message)).map(result => if (result.kind == "Wait") result.copy(message = message + " " + result.message) else result)
+        GoalPhaseRepairExecutionLog.routesNotEvaluated(core, opportunity, work, Some(work), reason, validation, block)
+        val detail = block.map(_.detail).getOrElse(reason)
+        val message = s"Phase Repair $step: provider routing stopped at preflight ($detail)."
+        if (block.exists(_.fatal) || _provider_runner_stop(reason)) Consequence.configurationInvalid(message)
+        else fallback(Some(message)).map(result => if (result.kind == "Wait") result.copy(message = message + " " + result.message) else result)
       }
       cursor.nativeProgramRepair match {
         case Some(progress) if progress.pendingSlot.nonEmpty =>
@@ -5762,7 +5785,10 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             cursor.dependencyAdmission.nonEmpty || cursor.dependencySourceDirection.nonEmpty || cursor.initialPhaseRepair.nonEmpty ||
             cursor.stepTestReportRepair.nonEmpty || _current_primary_repair_cause(cursor).nonEmpty ||
             _source_history_failure_provenance(cursor).nonEmpty => _skip_("unsupported-work-shape: nonordinary Step repair")
-        case None => (_program_repair_source(cursor), WorkflowAiDispatch.selectTypedRunner(core)) match {
+        case None => _provider_configuration_c(source, core).flatMap {
+          case Some(block) => _skip_(block.reason, Some(block))
+          case None => (_program_repair_source(cursor), WorkflowAiDispatch.selectTypedRunner(core)) match {
+          case (_, Left(reason)) if _provider_runner_stop(reason.wire) => _skip_(reason.wire)
           case (None, _) => _skip_("incomplete-context: no attributable candidate and selected checks")
           case (_, Left(reason)) => _skip_(reason.wire)
           case (Some((candidate, validation)), Right((runner, usingPhaseRunner))) => for {
@@ -5776,7 +5802,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                 raw <- _capture_assigned_c(draft, _provider_failures(cursor, draft.input.kind))
                 rawOrder <- _work_order_c(raw)
                 result <- raw.input.operatingProfile match {
-                  case Some(profile) if profile.workScope.nonEmpty =>
+                  case Some(profile) if GoalPhaseOperatingProfiles.providerAssignmentBlock(profile).isEmpty &&
+                      profile.workScope.nonEmpty =>
                     profile.dispatch.flatMap(policy =>
                       WorkflowAiDispatch.includedReviewDecision(policy, capability = true, independent = true, contextAvailable = true)) match {
                       case Some(decision) =>
@@ -5818,14 +5845,23 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                           case Right(ProgramRepair.Preflight.Grouped(nextVersion)) => _prepare_(nextVersion)
                           case Left(reason) => Consequence.success(Left(reason))
                         }
-                      case None => Consequence.success(Left("runtime-scope-or-policy-unavailable"))
+                      case None => Consequence.success(Left(GoalPhaseOperatingProfiles.providerPolicyExcluded))
                     }
-                  case _ => Consequence.success(Left("runtime-scope-or-policy-unavailable"))
+                  case Some(profile) => Consequence.success(Left(GoalPhaseOperatingProfiles.providerAssignmentBlock(profile)
+                    .map(_.reason).getOrElse(GoalPhaseOperatingProfiles.providerScopeMissing)))
+                  case None => Consequence.success(Left(GoalPhaseOperatingProfiles.providerScopeMissing))
                 }
               } yield result
               _prepare_(if (usingPhaseRunner) 7 else 3)
             }
             result <- selected match {
+              case Left(reason) if Set(GoalPhaseOperatingProfiles.providerPolicyExcluded,
+                  GoalPhaseOperatingProfiles.providerScopeMissing)(reason) =>
+                GoalPhaseOperatingProfiles.forIssueC(d, source.started.receipt.payload.value.operatingProfile)
+                  .flatMap(execution => _skip_(reason, Some(GoalPhaseOperatingProfiles.ProviderBlock(reason,
+                    execution.selection, fatal = reason == GoalPhaseOperatingProfiles.providerScopeMissing,
+                    resolvedSource = Option.when(reason == GoalPhaseOperatingProfiles.providerPolicyExcluded)(
+                      _provider_policy_source(core)).flatten))))
               case Left(reason) => _skip_(reason)
               case Right((captured, bound, prompt, decision, profile)) => for {
                 order <- _work_order_c(captured)
@@ -5865,6 +5901,23 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                         retainRejected = _retain_rejected_repair(source, step, core))
                     repairMaterial <- ProgramRepair.materialC(attempt)
                     _ = _log_repair_outcome(core, attempt, step, request)
+                    _ <- IncludedAttempt.configurationStopC(attempt)
+                    _ = if (!ProgramRepair.hasClaudeSlot(repairMaterial.followupSlotsVersion) &&
+                        ProgramRepair.groupCount(repairMaterial.followupSlotsVersion).isEmpty) {
+                      val admitted = ProgramRepair.proposal(ProgramRepair.Progress(attempt, repairMaterial),
+                        captured.input, d.target.root).nonEmpty
+                      val outcome = if (admitted) "not-evaluated" -> "prior-route-satisfied"
+                      else if (!usingPhaseRunner) "not-evaluated" -> "claude-repair-requires-phase-provider-runner"
+                      else if (!IncludedAttempt.claudeRepairEligible(attempt))
+                        "not-evaluated" -> "prior-repair-outcome-ineligible"
+                      else if (ProgramRepair.claudeSingleCompilerScope(captured.input, repairMaterial, d.target.root))
+                        "prelaunch-refused" -> "claude-compiler-repair-program-not-admitted"
+                      else "not-evaluated" -> "claude-repair-has-no-admitted-bounded-recipe"
+                      val opportunity = GoalPhaseRepairExecutionLog.phaseOpportunity(d, bound.session, step,
+                        bound.candidate, request, "RepairStep")
+                      GoalPhaseRepairExecutionLog.claudeEvaluation(core, opportunity, bound.continuation, attemptidentity,
+                        outcome._1, outcome._2, Some(attempt.record.causation.value))
+                    }
                     output <- if (attempt.outcome.forall(IncludedAttempt.interrupted))
                       _wait_cursor_c(cursor.copy(from = attempt.record), IncludedAttempt.summary(attempt))
                     else if (ProgramRepair.groupCount(repairMaterial.followupSlotsVersion).nonEmpty)
@@ -5878,6 +5931,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
               } yield resumed
             }
           } yield result
+          }
         }
       }
     }
@@ -6025,7 +6079,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                 case _ => ()
               })
             _ = saved.value.outcome.foreach(observed => _claude_repair_event(core, claudeBinding, step,
-              request, if (observed.status == "skipped") "skip" else "route-result", observed.reason,
+              request, _claude_terminal_event(observed.status), observed.reason,
               Some(saved.record.causation.value)))
             wait <- F.waitC(saved.record, "Claude repair slot retained", "Continue the same candidate-bound repair.")
             continued <- _after_native_c(source, cursor, wait, core)
@@ -6055,7 +6109,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
               case _ => ()
             })
           _ = saved.value.outcome.foreach(observed => _claude_repair_event(core, claudeBinding, step,
-            request, if (observed.status == "skipped") "skip" else "route-result", observed.reason,
+            request, _claude_terminal_event(observed.status), observed.reason,
             Some(saved.record.causation.value)))
           wait <- F.waitC(saved.record, "Claude repair group retained", "Continue the same candidate-bound repair.")
           continued <- _after_native_c(source, cursor, wait, core)
@@ -6335,12 +6389,45 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
 
     private def _start_native_review_c(source: F.Session, cursor: Cursor, semantic: O.Semantic,
       core: ActionCall.Core): Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] =
-      if (cursor.reissuedUnknownReview.nonEmpty || cursor.dailyReviewRetry.nonEmpty || !_is_review_kind(semantic.key.kind.toString))
-        _start_single_native_review_c(source, cursor, semantic, core)
-      else _start_grouped_review_c(source, cursor, semantic, core).flatMap {
-        case Some(value) => Consequence.success(value)
-        case None => _start_single_native_review_c(source, cursor, semantic, core)
+      _provider_configuration_c(source, core).flatMap { block =>
+        if (block.nonEmpty || cursor.reissuedUnknownReview.nonEmpty || cursor.dailyReviewRetry.nonEmpty ||
+            !_is_review_kind(semantic.key.kind.toString))
+          _start_single_native_review_c(source, cursor, semantic, core, block)
+        else _start_grouped_review_c(source, cursor, semantic, core).flatMap {
+          case Some(value) => Consequence.success(value)
+          case None => _start_single_native_review_c(source, cursor, semantic, core, None)
+        }
       }
+
+    private def _claude_review_program(core: ActionCall.Core, prompt: String, packet: String): Either[String, String] = for {
+      _ <- Either.cond(_suspended_review_policy.nonEmpty, (), "claude-review-evidence-storage-unavailable")
+      _ <- Either.cond(!GoalPhaseNativeReviewPackage.hasSourceGaps(packet), (), "claude-review-package-source-gaps")
+      text <- GoalPhaseApiReview.includedReviewSchema.toJsonStringC.toOption.toRight("claude-review-schema-unavailable")
+      schema <- io.circe.parser.parse(text).left.map(_ => "claude-review-schema-unavailable")
+      request <- ClaudeCode.requestC(prompt, schema).toOption.toRight("claude-review-recipe-unavailable")
+      program <- ClaudeCode.registeredProgramC(core, request).toOption.toRight("claude-program-not-admitted")
+    } yield program
+
+    private def _claude_preparation_event(reason: String): String =
+      if (reason == "retained-review-route-excludes-claude") "skip"
+      else if (reason == "claude-program-not-admitted") "prelaunch-refused"
+      else "not-evaluated"
+
+    private def _claude_terminal_event(status: String): String = status match {
+      case "skipped" => "skip"
+      case "not-started" => "prelaunch-refused"
+      case "uncertain" => "outcome-unknown"
+      case _ => "route-result"
+    }
+
+    private def _review_provider_outcome(core: ActionCall.Core, opportunity: GoalPhaseRepairExecutionLog.Opportunity,
+      binding: NativeReviewAttempt.Binding, outcome: NativeReviewAttempt.Outcome, evidence: String): Unit = {
+      GoalPhaseRepairExecutionLog.providerOutcome(core, opportunity, binding.continuation, binding.attempt,
+        outcome.status, NativeReviewAttempt.noSendDetail(outcome), evidence, outcome.receipt.map(_.facts))
+      if (outcome.status == "configuration-error")
+        GoalPhaseRepairExecutionLog.claudeEvaluation(core, opportunity, binding.continuation, binding.attempt,
+          "not-evaluated", outcome.reason, Some(evidence), outcome.receipt.map(_.facts))
+    }
 
     private def _start_grouped_review_c(source: F.Session, cursor: Cursor, semantic: O.Semantic,
       core: ActionCall.Core): Consequence[Option[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult]] = for {
@@ -6406,36 +6493,51 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       result <- ready match {
         case None => Consequence.success(None)
         case Some(pair) =>
-          val selectedProgram = for {
-            _ <- _suspended_review_policy
-            schemaText <- GoalPhaseApiReview.includedReviewSchema.toJsonStringC.toOption
-            schema <- io.circe.parser.parse(schemaText).toOption
-            selections = pair.map { case (packet, (prompt, _), _) => for {
-              _ <- Option.when(!GoalPhaseNativeReviewPackage.hasSourceGaps(packet.text))(())
-              recipe <- ClaudeCode.requestC(prompt, schema).toOption
-              program <- ClaudeCode.registeredProgramC(core, recipe).toOption
-            } yield program }
-            program <- selections match {
-              case Vector(Some(first), Some(second)) if first == second => Some(first)
-              case _ => None
+          val selections = pair.map { case (packet, (prompt, _), _) =>
+            _claude_review_program(core, prompt, packet.text)
+          }
+          val program = selections match {
+            case Vector(Right(first), Right(second)) if first == second => Right(first)
+            case _ => Left(selections.collectFirst { case Left(reason) => reason }
+              .getOrElse("claude-grouped-program-mismatch"))
+          }
+          val groupedBinding = binding.copy(claudeProgram = program.toOption)
+          val opportunity = GoalPhaseRepairExecutionLog.phaseOpportunity(d, binding.session, binding.step.getOrElse(binding.phase),
+            binding.candidate.tree, binding.continuation, binding.kind)
+          def _log_claude_(attempt: NativeReviewAttempt.Binding, outcome: NativeReviewAttempt.Outcome,
+            eligible: Boolean, evidence: String): Unit = {
+            val reason = if (outcome.status == "completed") Some("not-evaluated" -> "prior-route-satisfied")
+              else if (outcome.status == "configuration-error") None
+              else if (!eligible) Some("not-evaluated" ->
+                (if (outcome.reason == "grouped-first-not-completed") outcome.reason else "prior-review-outcome-ineligible"))
+              else program.left.toOption.map(code => _claude_preparation_event(code) -> code)
+            reason.foreach { case (event, code) =>
+              GoalPhaseRepairExecutionLog.claudeEvaluation(core, opportunity, attempt.continuation, attempt.attempt,
+                event, code, Some(evidence))
             }
-          } yield program
-          val groupedBinding = binding.copy(claudeProgram = selectedProgram)
+          }
           def digest(text: String): String = java.security.MessageDigest.getInstance("SHA-256")
             .digest(text.getBytes(java.nio.charset.StandardCharsets.UTF_8)).map(b => f"${b & 0xff}%02x").mkString
-          def invoke(index: Int, attempt: NativeReviewAttempt.Binding): NativeReviewAttempt.Outcome = {
+          def _invoke_(index: Int, attempt: NativeReviewAttempt.Binding, retained: InstanceRecord): NativeReviewAttempt.Outcome = {
             val (packet, (prompt, requires), criteria) = pair(index)
             if (digest(packet.text) != packet.scope.packetSha256)
               NativeReviewAttempt.skipped("grouped-packet-digest-mismatch")
-            else _invoke_native_review(attempt, prompt, requires, criteria, packet.text, core, selection)
+            else GoalPhaseRepairExecutionLog.withProviderDispatch(core, opportunity, attempt.continuation, attempt.attempt,
+              retained.identity.value + "@" + retained.revision.value,
+              prompt.getBytes(java.nio.charset.StandardCharsets.UTF_8).length.toLong, Some(limit.toLong)) {
+              _invoke_native_review(attempt, prompt, requires, criteria, packet.text, core, selection)
+            }
           }
           val initial = NativeReviewAttempt.GroupedCheckpoint(groupedBinding, resource, pair(0)._1.scope, pair(1)._1.scope,
             "intent", None, None)
           for {
             intended <- NativeReviewAttempt.saveGroupedC(source, d.configuration, core, cursor.from, initial)
-            first = invoke(0, groupedBinding)
+            first = _invoke_(0, groupedBinding, intended)
             firstValue = initial.copy(phase = "first-result", firstOutcome = Some(first))
             firstSaved <- NativeReviewAttempt.saveGroupedC(source, d.configuration, core, intended, firstValue)
+            firstref = firstSaved.identity.value + "@" + firstSaved.revision.value
+            _ = _review_provider_outcome(core, opportunity, groupedBinding, first, firstref)
+            _ = _log_claude_(groupedBinding, first, ClaudeCode.ReviewStore.groupedInitialEligible(firstValue), firstref)
             _ <- NativeReviewAttempt.configurationStopC(groupedBinding, Some(first))
             next <- if (first.status == "uncertain" &&
                 !NativeReviewAttempt.returnedResultRejection(NativeReviewAttempt.Attempt(groupedBinding, Some(first))))
@@ -6446,10 +6548,13 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
               secondSaved <- NativeReviewAttempt.saveGroupedC(source, d.configuration, core, firstSaved, secondIntent)
               secondBinding = groupedBinding.copy(attempt = NativeReviewAttempt.followupRequestId(groupedBinding))
               second = if (first.status == "completed" || groupedBinding.claudeProgram.nonEmpty &&
-                  ClaudeCode.ReviewStore.groupedInitialEligible(firstValue)) invoke(1, secondBinding)
+                  ClaudeCode.ReviewStore.groupedInitialEligible(firstValue)) _invoke_(1, secondBinding, secondSaved)
                 else NativeReviewAttempt.skipped("grouped-first-not-completed")
               finalValue = secondIntent.copy(phase = "result", secondOutcome = Some(second))
               finalSaved <- NativeReviewAttempt.saveGroupedC(source, d.configuration, core, secondSaved, finalValue)
+              secondref = finalSaved.identity.value + "@" + finalSaved.revision.value
+              _ = _review_provider_outcome(core, opportunity, secondBinding, second, secondref)
+              _ = _log_claude_(secondBinding, second, ClaudeCode.ReviewStore.groupedEligibleOrdinals(finalValue).contains(2), secondref)
               _ <- NativeReviewAttempt.configurationStopC(secondBinding, Some(second))
               advanced <- F.waitC(finalSaved, "Grouped review retained", second.reason).flatMap(_after_native_c(source, cursor, _, core))
               } yield advanced
@@ -6463,7 +6568,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         prior.value.binding.dailyOnly else Some(true)
 
     private def _start_single_native_review_c(source: F.Session, cursor: Cursor, semantic: O.Semantic,
-      core: ActionCall.Core): Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = for {
+      core: ActionCall.Core, configurationblock: Option[GoalPhaseOperatingProfiles.ProviderBlock]): Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = for {
       anticipated <- NativeReviewAttempt.anticipatedC(cursor.from, Some(2))
       current <- cursor.candidate.flatMap(_.payload.candidate).map(Consequence.success)
         .getOrElse(F.invalid("native re-review candidate is missing"))
@@ -6478,11 +6583,27 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       _ <- _preissue_c(draft, core)
       _ <- if (GoalPhaseQualification.satisfied(d, draft.controller, draft.validation, core)) Consequence.unit
         else F.invalid("native review cannot dispatch before required qualification")
+      prospective = _assigned_id(source, draft.input).value
+      preflight = GoalPhaseRepairExecutionLog.phaseOpportunity(d, source.current.identity.value,
+        draft.input.stepIdentity.getOrElse(cursor.controller.plan.phase), current.tree, prospective, draft.input.kind)
+      _ <- configurationblock.filter(_.fatal).fold(Consequence.unit) { block =>
+        GoalPhaseRepairExecutionLog.routesNotEvaluated(core, preflight, prospective, Some(prospective),
+          block.reason, None, Some(block))
+        Consequence.configurationInvalid("GoalPhase review provider preflight: " + block.detail)
+      }
       captured <- _capture_assigned_c(draft, Vector.empty)
       capturedOrder <- _work_order_c(captured)
       independent = capturedOrder.requirement.disposition.exists(d => d.placement == ExecutionPlacement.Delegated &&
         d.independence == ExecutionIndependence.Required)
       selection = WorkflowAiDispatch.selectTypedRunner(core)
+      block = configurationblock.orElse(captured.input.operatingProfile.flatMap(GoalPhaseOperatingProfiles.providerAssignmentBlock)
+        .map(value => if (value.reason == GoalPhaseOperatingProfiles.providerPolicyExcluded)
+          value.copy(resolvedSource = _provider_policy_source(core)) else value))
+      refusal = selection.left.toOption.filter(value => _provider_runner_stop(value.wire)).map(_.wire)
+      _ <- block.filter(_.fatal).map(_.reason).orElse(refusal.filter(_ => block.isEmpty)).fold(Consequence.unit) { reason =>
+        GoalPhaseRepairExecutionLog.routesNotEvaluated(core, preflight, prospective, Some(prospective), reason, None, block)
+        Consequence.configurationInvalid("GoalPhase review provider preflight: " + block.map(_.detail).getOrElse(reason))
+      }
       choice = captured.input.operatingProfile.flatMap(_.dispatch).flatMap(policy =>
         WorkflowAiDispatch.includedReviewDecision(policy, selection.isRight,
           independent, captured.input.review.exists(r => r.dependencyValidations.isEmpty)))
@@ -6504,7 +6625,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         unselectedBinding.attempt))
       continuationEnabled = selection.toOption.exists { case (runner, phase) => phase &&
         WorkflowAiDispatch.selectedSupportsContinuation(core, runner) }
-      packet <- _native_review_input_c(prepared, unselectedBinding, core, selection)
+      packet <- block.fold(_native_review_input_c(prepared, unselectedBinding, core, selection))(value =>
+        Consequence.success(Left(NativeReviewAttempt.routePreflight(value))))
       correction = cursor.reissuedUnknownReview.flatMap(NativeReviewAttempt.rejectedResultRetryCorrection)
       input = packet.flatMap { case (_, text, limit) =>
         GoalPhaseApiReview.includedReviewPrompt(text, limit, correction).left.map(bytes => NativeReviewAttempt.packageOversized(bytes, limit))
@@ -6512,17 +6634,16 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             .map(criteria => (prompt, acceptance, criteria, text))
             .toRight(NativeReviewAttempt.skipped("complete-review-package-unavailable")) }
       }
-      claudeProgram = if (cursor.reissuedUnknownReview.nonEmpty || cursor.dailyReviewRetry.nonEmpty ||
-          _suspended_review_policy.isEmpty || !independent || !selection.toOption.exists(_._2)) None else for {
-        (_, _, _, text) <- input.toOption
-        if !GoalPhaseNativeReviewPackage.hasSourceGaps(text)
-        (prompt, _, _, _) <- input.toOption
-        schemaText <- GoalPhaseApiReview.includedReviewSchema.toJsonStringC.toOption
-        schema <- io.circe.parser.parse(schemaText).toOption
-        request <- ClaudeCode.requestC(prompt, schema).toOption
-        program <- ClaudeCode.registeredProgramC(core, request).toOption
+      claude = if (cursor.reissuedUnknownReview.nonEmpty || cursor.dailyReviewRetry.nonEmpty)
+        Left("retained-review-route-excludes-claude")
+      else if (!independent) Left("independent-disposition-unavailable")
+      else if (!selection.toOption.exists(_._2)) Left("claude-review-requires-phase-provider-runner")
+      else for {
+        packet <- input.left.map(NativeReviewAttempt.noSendDetail)
+        (prompt, _, _, text) = packet
+        program <- _claude_review_program(core, prompt, text)
       } yield program
-      binding = unselectedBinding.copy(claudeProgram = claudeProgram,
+      binding = unselectedBinding.copy(claudeProgram = claude.toOption,
         verifiedFreePolicy = Option.when(selection.toOption.exists(_._2))(true))
       _ <- if (binding.dailyOnly.contains(true)) input match {
         case Left(skipped) => Consequence.configurationInvalid(
@@ -6551,6 +6672,11 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       }
       firstValue = initial.copy(outcome = Some(outcome))
       saved <- NativeReviewAttempt.saveC(source, d.configuration, core, intended, firstValue)
+      resultref = saved.identity.value + "@" + saved.revision.value
+      _ = if (input.isLeft)
+        GoalPhaseRepairExecutionLog.routesNotEvaluated(core, opportunity, binding.attempt, Some(binding.continuation),
+          NativeReviewAttempt.noSendDetail(outcome), Some(resultref), block, outcome.receipt.map(_.facts))
+      else _review_provider_outcome(core, opportunity, binding, outcome, resultref)
       _ <- NativeReviewAttempt.configurationStopC(binding, Some(outcome))
       first = NativeReviewAttempt.Retained(saved, firstValue)
       followup <- NativeReviewAttempt.followupIntent(firstValue).fold(F.invalid, Consequence.success)
@@ -6587,14 +6713,23 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         }
       completedFollowup <- NativeReviewAttempt.followupResult(followup, followupOutcome).fold(F.invalid, Consequence.success)
       finalSaved <- NativeReviewAttempt.saveFollowupC(source, d.configuration, core, first, followupSaved, completedFollowup)
+      _ = if (outcome.status == "context-request" && followupOutcome.status != "not-dispatched")
+        _review_provider_outcome(core, opportunity, binding.copy(attempt = followup.requestId), followupOutcome,
+          finalSaved.identity.value + "@" + finalSaved.revision.value)
       _ <- NativeReviewAttempt.configurationStopC(binding.copy(attempt = followup.requestId), Some(followupOutcome))
       combined = NativeReviewAttempt.combinedFollowupUsage(completedFollowup)
-      resultref = saved.identity.value + "@" + saved.revision.value
-      _ = if (input.isLeft)
-        GoalPhaseRepairExecutionLog.providerPreflightRefused(core, opportunity, binding.attempt, Some(binding.continuation),
-          NativeReviewAttempt.noSendDetail(outcome), Some(resultref), outcome.receipt.map(_.facts))
-      else GoalPhaseRepairExecutionLog.providerOutcome(core, opportunity, binding.continuation, binding.attempt,
-        outcome.status, NativeReviewAttempt.noSendDetail(outcome), resultref, outcome.receipt.map(_.facts))
+      _ = if (input.isRight) {
+        val reason = if (outcome.status == "completed" || followupOutcome.status == "completed")
+          Some("not-evaluated" -> "prior-route-satisfied")
+        else if (outcome.status == "context-request") Some("not-evaluated" -> "retained-review-followup-owns-route")
+        else if (!ClaudeCode.ReviewStore.eligible(firstValue))
+          Some("not-evaluated" -> "prior-review-outcome-ineligible")
+        else claude.left.toOption.map(code => _claude_preparation_event(code) -> code)
+        reason.foreach { case (event, code) =>
+          GoalPhaseRepairExecutionLog.claudeEvaluation(core, opportunity, binding.continuation, binding.attempt,
+            event, code, Some(resultref))
+        }
+      }
       detail = combined.fold(followupOutcome.reason) { (in, out) =>
         followupOutcome.reason + s"; combined input tokens=$in, output tokens=$out"
       }
@@ -6608,10 +6743,11 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       import GoalPhaseApiReview.NativePackagePreparation
       def _skip_(reason: String) = Left(NativeReviewAttempt.skipped(reason))
       if (selection.isLeft && !claude) Consequence.success(_skip_(selection.left.toOption.map(_.wire).getOrElse(WorkflowAiDispatch.RunnerRefusal.Unavailable.wire)))
-      else if (!released && !binding.profile.flatMap(_.dispatchDecision).exists(_.transport == "api")) Consequence.success(_skip_("runtime-api-route-not-selected"))
       else if (binding.origin.isEmpty) Consequence.success(_skip_("independent-disposition-unavailable"))
       else if (plan.input.review.exists(_.dependencyValidations.nonEmpty))
         Consequence.success(_skip_("dependency-review-context-unavailable"))
+      else if (!released && !binding.profile.flatMap(_.dispatchDecision).exists(_.transport == "api"))
+        Consequence.success(_skip_("independent-disposition-unavailable"))
       else for {
         required <- (if (plan.input.kind == "ReviewPhase") Consequence.success(plan.input.selectedPlan.steps.flatMap(_.ownedPaths).distinct)
           else plan.input.selectedPlan.steps.find(step => plan.input.stepIdentity.contains(step.identity)).map(_.ownedPaths)
@@ -6879,7 +7015,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
               case _ => ()
             }
             terminal <- ClaudeCode.ReviewStore.saveC(core, policy, scope, nonce, execution)
-            _ = _claude_event(plan, scope.prior.binding, nonce, "route-result", terminal.reason,
+            _ = _claude_event(plan, scope.prior.binding, nonce, _claude_terminal_event(terminal.status), terminal.reason,
               Some(ClaudeCode.ReviewStore.resultReference(scope).identity), core)
             next <- _advance_claude_review_scopes_c(plan, policy, selected, core, fresh = true)
           } yield next

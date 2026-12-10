@@ -122,8 +122,11 @@ private[admission] object NativeIncludedWorkAttempt {
     _ = try onDispatch(intended) catch { case NonFatal(_) => () }
     outcome = try WorkflowAiDispatch.dispatchRetainedC(runner, work, encode, core)(using core.executionContext) match {
       case Consequence.Success(value) => _generic_outcome(value, binding, retainRejected)
-      case Consequence.Failure(conclusion) => Outcome("uncertain", "provider-result-unconfirmed",
-        Some(WorkflowAiDispatch.conclusionEvidence(conclusion)))
+      case Consequence.Failure(conclusion) =>
+        Option.when(binding.kind == "phase-repair")(WorkflowAiDispatch.configurationPreflight(conclusion)).flatten
+          .map(value => Outcome("configuration-error", _configuration_error, Some(value.asJson)))
+          .getOrElse(Outcome("uncertain", "provider-result-unconfirmed",
+            Some(WorkflowAiDispatch.conclusionEvidence(conclusion))))
     } catch { case NonFatal(_) => Outcome("uncertain", "provider-result-unconfirmed") }
     saved <- _save_c(adapter, configuration, core, intended, initial.copy(outcome = Some(outcome)), "result")
   } yield Retained(saved, binding, Some(outcome))
@@ -203,7 +206,8 @@ private[admission] object NativeIncludedWorkAttempt {
         case ("completed", "structured-proposal" | "structured-assignment") => o.program.contains(value.program) && o.elapsedMillis.nonEmpty &&
           o.exitCode.contains(0) && o.result.exists(_.isObject)
         case ("refused", "invalid-response") => o.program.contains(value.program) && o.elapsedMillis.nonEmpty && o.exitCode.contains(0) && o.result.isEmpty
-        case ("refused", "process-failed") => o.program.contains(value.program) && o.elapsedMillis.nonEmpty && o.exitCode.exists(_ != 0) && o.result.isEmpty
+        case ("refused", "process-failed" | "authentication" | "usage-limit") =>
+          o.program.contains(value.program) && o.elapsedMillis.nonEmpty && o.exitCode.exists(_ != 0) && o.result.isEmpty
         case ("timed-out", "timed-out") => o.program.contains(value.program) && o.elapsedMillis.nonEmpty && o.exitCode.isEmpty && o.result.isEmpty
         case ("not-started", "not-started") => o.exitCode.isEmpty && o.result.isEmpty && (o.program.isEmpty == o.elapsedMillis.isEmpty)
         case ("uncertain", "unconfirmed" | "incomplete-capture") => o.exitCode.isEmpty && o.result.isEmpty && (o.program.isEmpty == o.elapsedMillis.isEmpty)
@@ -539,6 +543,19 @@ private[admission] object NativeIncludedWorkAttempt {
   private val _refusal_reasons = Set("no-verified-candidate", "known-exhausted", "provider-declined", "provider-budget-blocked")
   private val _unusable_reasons = Set("provider-terminal-failure", "unsupported-provider-result", "provider-context-incomplete")
   private val _uncertain_reasons = Set("provider-result-unbound", "provider-result-unconfirmed")
+  private val _configuration_error = "provider-preflight-configuration-error"
+
+  private def _configuration(outcome: Outcome): Option[WorkflowAiDispatch.ConfigurationPreflight] =
+    if (outcome.status != "configuration-error" || outcome.reason != _configuration_error || outcome.result.nonEmpty) None
+    else outcome.evidence.flatMap(facts => facts.as[WorkflowAiDispatch.ConfigurationPreflight].toOption
+      .filter(value => value.valid && value.asJson == facts))
+
+  def configurationStopC(retained: Retained): Consequence[Unit] =
+    retained.outcome.flatMap(_configuration).fold(Consequence.unit) { value =>
+      val setting = value.property.fold("")(key => s", property=$key")
+      Consequence.Failure(value.conclusion(s"GoalPhase repair provider configuration error " +
+        s"(stage=${value.stage}$setting, attempt=${identity(retained.binding)}, dispatch effect=${value.dispatchEffect})."))
+    }
 
   private val _codec: WorkflowResultJsonV1.PayloadCodec[Attempt] = new WorkflowResultJsonV1.PayloadCodec[Attempt] {
     val typeIdentity = "NativeIncludedWorkAttempt"
@@ -602,6 +619,7 @@ private[admission] object NativeIncludedWorkAttempt {
     case "timed-out" => outcome.reason == "provider-timeout" && outcome.result.isEmpty &&
       outcome.evidence.exists(WorkflowAiDispatch.providerTimeout(_, identity(binding), binding.continuation).nonEmpty)
     case "uncertain" => _uncertain_reasons(outcome.reason) && outcome.result.isEmpty
+    case "configuration-error" => binding.kind == "phase-repair" && _configuration(outcome).nonEmpty
     case "caller-execution" => _text(outcome.reason) && outcome.result.isEmpty && outcome.evidence.nonEmpty
     case _ => false
   })

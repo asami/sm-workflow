@@ -172,10 +172,8 @@ private[admission] object ClaudeCode {
       case Result.Uncertain(_) => ("uncertain", "execution-unconfirmed", Json.Null)
       case Result.Refused(_) if observed.exists(_.termination == ProcessExecutionTermination.TimedOut) =>
         ("timed-out", "timed-out", Json.Null)
-      case Result.Refused(_) if subtype.exists(s => Set("error_authentication", "error_auth", "error_unauthorized")(s)) =>
-        ("refused", "authentication", Json.Null)
-      case Result.Refused(_) if subtype.exists(s => Set("error_usage", "error_rate_limit", "error_max_budget_usd")(s)) =>
-        ("refused", "usage-limit", Json.Null)
+      case Result.Refused(_) if subtype.flatMap(_service_refusal).nonEmpty =>
+        ("refused", subtype.flatMap(_service_refusal).getOrElse("execution-or-response-error"), Json.Null)
       case Result.Refused(_) => ("refused", "execution-or-response-error", Json.Null)
     }
     def tokens(field: String): Json = envelope.flatMap(_.hcursor.downField("usage").get[Long](field).toOption)
@@ -201,6 +199,19 @@ private[admission] object ClaudeCode {
   final case class RepairObservation(status: String, reason: String, program: Option[String],
     elapsedMillis: Option[Long], exitCode: Option[Int], result: Option[Json])
 
+  private def _service_refusal(subtype: String): Option[String] = subtype match {
+    case "error_authentication" | "error_auth" | "error_unauthorized" => Some("authentication")
+    case "error_usage" | "error_rate_limit" | "error_max_budget_usd" => Some("usage-limit")
+    case _ => None
+  }
+
+  private def _process_refusal(process: ProcessExecutionResult, code: Int): String =
+    if (code == 0) "invalid-response"
+    else scala.util.Try(UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(process.stdout.content.toArray)).toString).toOption
+      .flatMap(text => io.circe.jawn.JawnParser(allowDuplicateKeys = false).parse(text).toOption)
+      .filter(value => value.hcursor.get[String]("type").contains("result") && value.hcursor.get[Boolean]("is_error").contains(true))
+      .flatMap(_.hcursor.get[String]("subtype").toOption).flatMap(_service_refusal).getOrElse("process-failed")
+
   def repairObservationC(program: String, execution: Execution,
     assignedEdit: Boolean = false): Consequence[RepairObservation] = execution match {
     case Execution.NotStarted(_) => Consequence.success(RepairObservation("not-started", "not-started", None, None, None, None))
@@ -221,7 +232,8 @@ private[admission] object ClaudeCode {
         case Result.Uncertain(_) => RepairObservation("uncertain", "unconfirmed", proc, elapsed, None, None)
         case Result.Refused(_) => p.termination match {
           case ProcessExecutionTermination.TimedOut => RepairObservation("timed-out", "timed-out", proc, elapsed, None, None)
-          case ProcessExecutionTermination.Exited(code) => RepairObservation("refused", if (code == 0) "invalid-response" else "process-failed", proc, elapsed, Some(code), None)
+          case ProcessExecutionTermination.Exited(code) =>
+            RepairObservation("refused", _process_refusal(p, code), proc, elapsed, Some(code), None)
           case _ => RepairObservation("uncertain", "unconfirmed", proc, elapsed, None, None)
         }
       }
@@ -446,8 +458,9 @@ private[admission] object ClaudeCode {
       process && result && (t.status match {
         case "completed" => t.reason == "typed-review" && t.result.nonEmpty && t.process.contains(scope.program) &&
           t.elapsedMillis.nonEmpty && t.exitCode.contains(0)
-        case "refused" => Set("invalid-response", "process-failed")(t.reason) && t.result.isEmpty &&
-          t.process.contains(scope.program) && t.elapsedMillis.nonEmpty && t.exitCode.nonEmpty
+        case "refused" => t.result.isEmpty && t.process.contains(scope.program) && t.elapsedMillis.nonEmpty &&
+          (Set("invalid-response", "process-failed")(t.reason) && t.exitCode.nonEmpty ||
+            Set("authentication", "usage-limit")(t.reason) && t.exitCode.exists(_ != 0))
         case "timed-out" => t.reason == "timed-out" && t.result.isEmpty && t.process.contains(scope.program) &&
           t.elapsedMillis.nonEmpty && t.exitCode.isEmpty
         case "not-started" => t.reason == "not-started" && t.result.isEmpty && t.exitCode.isEmpty
@@ -606,7 +619,7 @@ private[admission] object ClaudeCode {
             }
           case Result.Refused(_) => p.termination match {
             case ProcessExecutionTermination.Exited(code) => Consequence.success(Terminal("refused",
-              if (code == 0) "invalid-response" else "process-failed", None, process, elapsed, Some(code)))
+              _process_refusal(p, code), None, process, elapsed, Some(code)))
             case ProcessExecutionTermination.TimedOut =>
               Consequence.success(Terminal("timed-out", "timed-out", None, process, elapsed, None))
             case _ => Consequence.success(Terminal("uncertain", "unconfirmed", None, process, elapsed, None))

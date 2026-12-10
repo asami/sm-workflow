@@ -750,7 +750,8 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       summary + " (" + outcome.reason + stage.fold("")(", rejection stage=" + _) +
         detail.fold("")(", rejection reason=" + _) + evidence.map(", " + _).mkString + ")."
     case Some(outcome) if outcome.status == "not-dispatched" =>
-      "Native provider review was not dispatched (" + noSendDetail(outcome) + ")."
+      val detail = _route_preflight(value.binding, outcome).map(_.detail)
+      "Native provider review was not dispatched (" + detail.getOrElse(noSendDetail(outcome)) + ")."
     case Some(outcome) if outcome.status == "timed-out" =>
       "Native provider review declined after timeout (" + timeout(value.binding, outcome).getOrElse(outcome.reason) + ")."
     case Some(outcome) if outcome.status == "caller-execution" =>
@@ -813,6 +814,24 @@ private[admission] object GoalPhaseNativeReviewAttempt {
   } yield next
 
   def skipped(reason: String): Outcome = Outcome("not-dispatched", reason)
+
+  def routePreflight(block: GoalPhaseOperatingProfiles.ProviderBlock): Outcome =
+    skipped(block.reason).copy(receipt = Some(Receipt(None, None,
+      Json.obj("routePreflightSource" -> Json.fromString(block.configurationSource)))))
+
+  private def _route_preflight(binding: Binding, outcome: Outcome): Option[GoalPhaseOperatingProfiles.ProviderBlock] = for {
+    profile <- binding.profile
+    if outcome.status == "not-dispatched" && outcome.result.isEmpty
+    if Set(GoalPhaseOperatingProfiles.providerPolicyMissing, GoalPhaseOperatingProfiles.providerPolicyExcluded)(outcome.reason)
+    receipt <- outcome.receipt
+    if receipt.provider.isEmpty && receipt.model.isEmpty &&
+      receipt.facts.asObject.exists(_.keys.toSet == Set("routePreflightSource"))
+    source <- receipt.facts.hcursor.get[String]("routePreflightSource").toOption
+    if (outcome.reason == GoalPhaseOperatingProfiles.providerPolicyMissing && source == "absent") ||
+      (outcome.reason == GoalPhaseOperatingProfiles.providerPolicyExcluded &&
+        (Set("config", "default", "explicit", "unavailable")(source) ||
+          org.goldenport.cncf.config.ComponentParameterProvenance.values.exists(_.token == source)))
+  } yield GoalPhaseOperatingProfiles.ProviderBlock(outcome.reason, profile.selection, fatal = false, resolvedSource = Some(source))
 
   private val _package_oversized = "complete-review-package-too-large"
   private val _package_size_fields = Set("reviewPackageMinimumBytes", "reviewPackageLimitBytes")
@@ -1355,7 +1374,9 @@ private[admission] object GoalPhaseNativeReviewAttempt {
   private val _source_followup_failures = Set("source-evidence-unavailable-or-crossed", "crossed-context", "invalid-context",
     "invalid-range", "duplicate-evidence", "source-unavailable", "crossed-source", "source-identity-mismatch",
     "range-unavailable", "encoded-limit-exceeded", "unsupported-round")
-  private val _no_dispatch = _source_followup_failures ++ Set(WorkflowAiDispatch.RunnerRefusal.RequiredUnavailable.wire, WorkflowAiDispatch.RunnerRefusal.InvalidPolicy.wire, "runtime-api-route-not-selected", "bounded-runner-unavailable", "typed-dispatch-runner-unavailable", "independent-disposition-unavailable",
+  private val _no_dispatch = _source_followup_failures ++ Set(
+    GoalPhaseOperatingProfiles.providerPolicyMissing, GoalPhaseOperatingProfiles.providerPolicyExcluded,
+    WorkflowAiDispatch.RunnerRefusal.RequiredUnavailable.wire, WorkflowAiDispatch.RunnerRefusal.InvalidPolicy.wire, "runtime-api-route-not-selected", "bounded-runner-unavailable", "typed-dispatch-runner-unavailable", "independent-disposition-unavailable",
     "complete-review-package-unavailable", "dependency-review-context-unavailable", "included-allowance-declined", "provider-budget-blocked",
     "no-verified-candidate", "known-exhausted", "followup-not-configured", "followup-not-required", "followup-evidence-unavailable",
     "followup-first-usage-unavailable", "followup-cumulative-budget-unavailable", "followup-input-limit-exceeded",
@@ -1415,7 +1436,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
 
   private def _valid_outcome(binding: Binding, outcome: Outcome): Boolean = {
     val packagesize = _package_size(outcome).nonEmpty
-    val valid = packagesize || _configuration(outcome).nonEmpty ||
+    val valid = packagesize || _configuration(outcome).nonEmpty || _route_preflight(binding, outcome).nonEmpty ||
       outcome.receipt.forall(value => value.provider.forall(_identifier) && value.model.forall(_identifier) &&
       (_project(value.facts) == value.facts || _generic_receipt(binding, value)))
     valid && outcome.missingEvidence != null && outcome.missingSource != null &&

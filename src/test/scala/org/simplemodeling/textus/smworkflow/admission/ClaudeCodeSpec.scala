@@ -29,11 +29,11 @@ final class ClaudeCodeSpec extends AnyWordSpec with Matchers {
       import org.goldenport.record.Record
       val schema = Record.dataAuto("type" -> "object")
       val shape = WorkflowAiOutputSchema._read_c(schema, diagnostic = true).toOption.get
-      def execution(text: String): ClaudeCode.Execution = {
+      def execution(text: String, code: Int = 0): ClaudeCode.Execution = {
         val bytes = text.getBytes(java.nio.charset.StandardCharsets.UTF_8).toVector
         val stdout = ProcessExecutionCapture(bytes, bytes.size.toLong, false)
         val empty = ProcessExecutionCapture(Vector.empty, 0L, false)
-        ClaudeCode.Execution.Observed(ProcessExecutionResult(ProcessExecutionTermination.Exited(0), stdout, empty, Vector.empty, 42L, "claude-code"))
+        ClaudeCode.Execution.Observed(ProcessExecutionResult(ProcessExecutionTermination.Exited(code), stdout, empty, Vector.empty, 42L, "claude-code"))
       }
       val valid = execution("""{"type":"result","subtype":"success","is_error":false,"structured_output":{"reply":"pong"}}""")
       ClaudeCode.diagnosticResult(valid, None, true).hcursor.get[String]("disposition").toOption shouldBe Some("completed")
@@ -45,6 +45,14 @@ final class ClaudeCodeSpec extends AnyWordSpec with Matchers {
       ClaudeCode.diagnosticResult(valid, Some(boundedShape), false).hcursor.get[String]("reason").toOption shouldBe Some("schema-mismatch")
       val authentication = execution("""{"type":"result","subtype":"error_authentication","is_error":true}""")
       ClaudeCode.diagnosticResult(authentication, None, true).hcursor.get[String]("reason").toOption shouldBe Some("authentication")
+      val refused = Vector("error_authentication" -> "authentication", "error_rate_limit" -> "usage-limit")
+      refused.foreach { (subtype, reason) =>
+        val response = execution(s"""{"type":"result","subtype":"$subtype","is_error":true}""", 1)
+        val observed = ClaudeCode.repairObservationC("claude-code", response).toOption.get
+        observed.status shouldBe "refused"
+        observed.reason shouldBe reason
+        observed.exitCode shouldBe Some(1)
+      }
       val withModel = execution("""{"type":"result","subtype":"success","is_error":false,"modelUsage":{"claude-sonnet":{"inputTokens":4}},"usage":{"input_tokens":4,"output_tokens":2,"cache_read_input_tokens":17},"structured_output":{"reply":"pong"}}""")
       val observedModel = ClaudeCode.diagnosticResult(withModel, None, true).hcursor
       observedModel.get[String]("model").toOption shouldBe Some("claude-sonnet")
