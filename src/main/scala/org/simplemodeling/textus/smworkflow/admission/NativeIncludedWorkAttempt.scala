@@ -18,7 +18,7 @@ import GoalPhaseApiReview.{BoundedRecordResult, BoundedRecordTask}
 /** Retains the provider attempt at the owning native workflow frontier.
   * @since   Nov. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec.  5, 2026
+  * @version Dec. 10, 2026
   */
 private[admission] object NativeIncludedWorkAttempt {
   final case class Binding(session: String, sourceRevision: Long, kind: String, continuation: String,
@@ -67,8 +67,8 @@ private[admission] object NativeIncludedWorkAttempt {
 
   def interrupted(outcome: Outcome): Boolean = outcome.status == "uncertain"
 
-  def timeout(retained: Retained): Option[String] = retained.outcome.filter(_.status == "timed-out")
-    .flatMap(_.evidence).flatMap(WorkflowAiDispatch.providerTimeout(_, identity(retained.binding), retained.binding.continuation))
+  def timeout(retained: Retained, terminalOnly: Boolean = false): Option[String] = retained.outcome.filter(_.status == "timed-out")
+    .flatMap(_.evidence).flatMap(WorkflowAiDispatch.providerTimeout(_, identity(retained.binding), retained.binding.continuation, terminalOnly))
 
   def summary(retained: Retained): String = {
     val provider = retained.outcome.flatMap(_.evidence).flatMap(_.hcursor.get[String]("ai.execution.provider").toOption)
@@ -169,6 +169,145 @@ private[admission] object NativeIncludedWorkAttempt {
         } yield Some(result)
     }
   } yield retained
+
+  /** Only a conclusively unsent provider outcome is eligible. In particular,
+    * caller-execution may conceal an uncertain earlier send and is not enough. */
+  def claudeRepairEligible(prior: Retained): Boolean = prior != null &&
+    _valid_binding(prior.binding) && prior.binding.kind == "phase-repair" &&
+    prior.outcome.exists(outcome => _valid_outcome(prior.binding, outcome) && (
+      outcome.status == "not-dispatched" &&
+        Set("provider-declined", "provider-budget-blocked", "no-verified-candidate", "known-exhausted")(outcome.reason) ||
+      timeout(prior, terminalOnly = true).nonEmpty ||
+      outcome.status == "returned-unusable" && outcome.reason == "provider-terminal-failure" && workerIdentity(outcome).nonEmpty))
+
+  /** A distinct process-backed slot; its result is proposal data only. */
+  final case class ClaudeAttempt(binding: Binding, program: String, requestDigest: String, outcome: Option[ClaudeCode.RepairObservation])
+  final case class RetainedClaude(record: InstanceRecord, value: ClaudeAttempt)
+  private val _claudeCodec: WorkflowResultJsonV1.PayloadCodec[ClaudeAttempt] = new WorkflowResultJsonV1.PayloadCodec[ClaudeAttempt] {
+    val typeIdentity = "NativeClaudeRepairAttempt"
+    def encode(value: ClaudeAttempt): Json = Json.obj("schemaVersion" -> Json.fromString("sm-workflow.native-claude-repair-attempt.v1"),
+      "payload" -> value.asJson)
+    def decode(value: Json): Either[String, ClaudeAttempt] = for {
+      attempt <- value.hcursor.get[ClaudeAttempt]("payload").left.map(_.message)
+      _ <- Either.cond(encode(attempt) == value && _valid_claude(attempt), (), "invalid native Claude repair attempt")
+    } yield attempt
+  }
+
+  private def _valid_claude(value: ClaudeAttempt): Boolean = value != null && _valid_binding(value.binding) &&
+    value.binding.kind == "phase-repair" && value.binding.requestSuffix.exists(_claude_slot) &&
+    value.binding.decision.isEmpty && Option(value.program).exists(_.matches("[a-z][a-z0-9-]{0,63}")) &&
+    Option(value.requestDigest).exists(_.matches("[0-9a-f]{64}")) && value.outcome != null && value.outcome.forall { o =>
+      o != null && o.program.forall(_ == value.program) && o.elapsedMillis.forall(_ >= 0) &&
+      ((o.status, o.reason) match {
+        case ("skipped", "prior-proposal-admissible" | "prior-not-eligible") => o.program.isEmpty && o.elapsedMillis.isEmpty && o.exitCode.isEmpty && o.result.isEmpty
+        case ("completed", "structured-proposal" | "structured-assignment") => o.program.contains(value.program) && o.elapsedMillis.nonEmpty &&
+          o.exitCode.contains(0) && o.result.exists(_.isObject)
+        case ("refused", "invalid-response") => o.program.contains(value.program) && o.elapsedMillis.nonEmpty && o.exitCode.contains(0) && o.result.isEmpty
+        case ("refused", "process-failed") => o.program.contains(value.program) && o.elapsedMillis.nonEmpty && o.exitCode.exists(_ != 0) && o.result.isEmpty
+        case ("timed-out", "timed-out") => o.program.contains(value.program) && o.elapsedMillis.nonEmpty && o.exitCode.isEmpty && o.result.isEmpty
+        case ("not-started", "not-started") => o.exitCode.isEmpty && o.result.isEmpty && (o.program.isEmpty == o.elapsedMillis.isEmpty)
+        case ("uncertain", "unconfirmed" | "incomplete-capture") => o.exitCode.isEmpty && o.result.isEmpty && (o.program.isEmpty == o.elapsedMillis.isEmpty)
+        case _ => false
+      })
+    }
+
+  private def _claude_request_digest(request: org.goldenport.cncf.processexecution.ProcessExecutionRequest): Option[String] =
+    Option(request).flatMap { value => value.input match {
+      case org.goldenport.cncf.processexecution.ProcessExecutionInput.Bytes(data) if data.nonEmpty =>
+        Some(java.security.MessageDigest.getInstance("SHA-256").digest(data.toArray).map(b => f"${b & 0xff}%02x").mkString)
+      case _ => None
+    }}
+
+  private def _save_claude_c(adapter: WorkflowManagedMechanicalTransition[ClaudeAttempt], configuration: Configuration,
+    core: ActionCall.Core, previous: InstanceRecord, value: ClaudeAttempt, boundary: String): Consequence[InstanceRecord] = for {
+    progression <- previous.currentProgression.filter(_ => previous.lifecycle == Lifecycle.Active && previous.suspension.isEmpty)
+      .map(Consequence.success).getOrElse(_conflict("Claude attempt requires an active unsuspended frontier"))
+    _ <- _claudeCodec.decode(_claudeCodec.encode(value)).fold(_conflict, _ => Consequence.unit)
+    reference = _reference(identity(value.binding), boundary)
+    entry = GoalPhaseNativeRun.history(previous, progression.value, reference.identity)
+    expected <- previous.appendC(previous.revision, entry)
+    pure = ConsequenceT.pure[[X] =>> org.goldenport.cncf.Program[UnitOfWorkOp, X], Unit](())
+    saved <- adapter.executeC(WorkflowMechanicalTransition.Intent(configuration, reference, previous, previous.revision,
+      entry, TypedValue(_claudeCodec.typeIdentity, value)), pure)(using core.executionContext)
+    _ <- if (saved.receipt.current == previous && saved.receipt.next == expected && saved.receipt.payload.value == value)
+      Consequence.unit else _conflict("Claude checkpoint did not retain the exact native transition")
+  } yield saved.receipt.next
+
+  def startClaudeC(storage: WorkflowComponentStorage, operation: StateMachineOperationIdentity,
+    configuration: Configuration, core: ActionCall.Core, original: InstanceRecord, binding: Binding,
+    program: String, request: org.goldenport.cncf.processexecution.ProcessExecutionRequest,
+    selected: InstanceRecord => Unit, observed: ClaudeCode.Execution => Unit): Consequence[RetainedClaude] = for {
+    digest <- _claude_request_digest(request).map(Consequence.success).getOrElse(_conflict("invalid Claude request input"))
+    initial = ClaudeAttempt(binding, program, digest, None)
+    _ <- if (_valid_claude(initial) && original.identity.value == binding.session && original.revision.value == binding.sourceRevision)
+      Consequence.unit else _conflict("Claude dispatch crosses its source or binding")
+    registered <- ClaudeCode.registeredProgramC(core, request)
+    _ <- if (registered == program) Consequence.unit else _conflict("Claude registered program changed")
+    adapter <- storage.bindMechanicalC(operation, _claudeCodec)
+    intended <- _save_claude_c(adapter, configuration, core, original, initial, "intent")
+    _ = selected(intended)
+    execution = ClaudeCode.executeC(core, request) match {
+      case Consequence.Success(value) => value
+      case Consequence.Failure(reason) => ClaudeCode.Execution.Uncertain(reason)
+    }
+    _ = observed(execution)
+    outcome <- ClaudeCode.repairObservationC(program, execution, request.capability.value == ClaudeCode.assignedEditCapability)
+    value = initial.copy(outcome = Some(outcome))
+    saved <- _save_claude_c(adapter, configuration, core, intended, value, "result")
+  } yield RetainedClaude(saved, value)
+
+  /** Reserve and close the optional process slot without launching anything.
+    * The reason is an observed decision of the caller, not execution evidence. */
+  def skipClaudeC(storage: WorkflowComponentStorage, operation: StateMachineOperationIdentity,
+    configuration: Configuration, core: ActionCall.Core, original: InstanceRecord, binding: Binding,
+    program: String, request: org.goldenport.cncf.processexecution.ProcessExecutionRequest,
+    reason: String): Consequence[RetainedClaude] = for {
+    _ <- if (Set("prior-proposal-admissible", "prior-not-eligible")(reason)) Consequence.unit
+      else _conflict("invalid Claude skip reason")
+    digest <- _claude_request_digest(request).map(Consequence.success).getOrElse(_conflict("invalid Claude request input"))
+    initial = ClaudeAttempt(binding, program, digest, None)
+    _ <- if (_valid_claude(initial) && original.identity.value == binding.session && original.revision.value == binding.sourceRevision)
+      Consequence.unit else _conflict("Claude skip crosses its source or binding")
+    adapter <- storage.bindMechanicalC(operation, _claudeCodec)
+    intended <- _save_claude_c(adapter, configuration, core, original, initial, "intent")
+    observation = ClaudeCode.RepairObservation("skipped", reason, None, None, None, None)
+    value = initial.copy(outcome = Some(observation))
+    saved <- _save_claude_c(adapter, configuration, core, intended, value, "result")
+  } yield RetainedClaude(saved, value)
+
+  def retainedClaudeC(storage: WorkflowComponentStorage, operation: StateMachineOperationIdentity, core: ActionCall.Core,
+    current: InstanceRecord, binding: Binding, request: org.goldenport.cncf.processexecution.ProcessExecutionRequest): Consequence[Option[RetainedClaude]] = for {
+    digest <- _claude_request_digest(request).map(Consequence.success).getOrElse(_conflict("invalid Claude request input"))
+    _ <- current.validateC
+    _ <- if (_valid_binding(binding) && binding.kind == "phase-repair" && binding.requestSuffix.exists(_claude_slot) &&
+      binding.session == current.identity.value) Consequence.unit else _conflict("invalid Claude lookup binding")
+    intentref = _reference(identity(binding), "intent")
+    resultref = _reference(identity(binding), "result")
+    adapter <- storage.bindMechanicalC(operation, _claudeCodec)
+    intent <- adapter.loadRetainedC(intentref)(using core.executionContext)
+    result <- adapter.loadRetainedC(resultref)(using core.executionContext)
+    found <- intent match {
+      case None if result.isEmpty && !current.history.exists(_.causation.value == intentref.identity) => Consequence.success(None)
+      case None => _conflict("Claude result or history has no intent")
+      case Some(saved) => for {
+        initial <- Consequence.success(saved.receipt.payload.value)
+        _ <- if (initial.binding == binding && initial.requestDigest == digest && initial.outcome.isEmpty) Consequence.unit else _conflict("Claude intent crosses its binding")
+        original <- GoalPhaseNativeHistory.prefixC(current, InstanceRevision(binding.sourceRevision))
+        _ <- if (saved.receipt.current == original && original.suspension.isEmpty) Consequence.unit else _conflict("Claude intent crosses its source")
+        intended <- GoalPhaseSourceHistoryRecovery._adjacent_c(current, original, saved.receipt.next, intentref.identity)
+        retained <- result match {
+          case None if current == intended && saved.current == intended => Consequence.success(RetainedClaude(intended, initial))
+          case None => _conflict("native history crossed an incomplete Claude attempt")
+          case Some(completion) => for {
+            value <- Consequence.success(completion.receipt.payload.value)
+            _ <- if (value.binding == binding && value.program == initial.program && value.requestDigest == digest && value.outcome.nonEmpty && completion.receipt.current == intended)
+              Consequence.unit else _conflict("Claude result crosses its intent")
+            record <- GoalPhaseSourceHistoryRecovery._adjacent_c(current, intended, completion.receipt.next, resultref.identity)
+          } yield RetainedClaude(record, value)
+        }
+      } yield Some(retained)
+    }
+  } yield found
 
   /** Two fixed optional repair slots, kept separate from the legacy initial
     * attempt. Creating this value neither sends nor applies an edit. */
@@ -407,7 +546,7 @@ private[admission] object NativeIncludedWorkAttempt {
       "payload" -> value.asJson)
     def decode(value: Json): Either[String, Attempt] = for {
       attempt <- value.hcursor.get[Attempt]("payload").left.map(_.message)
-      _ <- Either.cond(encode(attempt) == value && _valid_binding(attempt.binding) && attempt.outcome.forall(outcome =>
+      _ <- Either.cond(encode(attempt) == value && _valid_binding(attempt.binding) && !attempt.binding.requestSuffix.exists(_claude_slot) && attempt.outcome.forall(outcome =>
         _valid_outcome(attempt.binding, outcome) && (outcome.status != "caller-execution" || _generic_caller(attempt.binding, outcome)) &&
           (outcome.status != "returned" || _phase_receipt(attempt.binding, outcome) || attempt.binding.decision.forall(decision =>
           outcome.evidence.flatMap(_.hcursor.get[String]("ai.execution.model").toOption).contains(decision.model)))),
@@ -419,7 +558,7 @@ private[admission] object NativeIncludedWorkAttempt {
     binding.sourceRevision > 0 && binding.sourceRevision <= Long.MaxValue - 2 && _task_kinds.contains(binding.kind) &&
       Vector(binding.session, binding.continuation, binding.candidate).forall(_text) && binding.input != null &&
       binding.requestSuffix != null && binding.requestSuffix.forall(suffix => binding.kind == "phase-repair" &&
-        (suffix == "followup-1" || _daily_slot(suffix) ||
+        (suffix == "followup-1" || _claude_slot(suffix) && _claude_slot_in_material(binding, suffix) || _daily_slot(suffix) ||
           (2 to GoalPhaseNativeProgramRepair.maximumUnits).exists(n => suffix == s"repair-unit-$n"))) &&
       binding.decision != null && binding.decision.forall(d => WorkflowAiDispatch.decisionValid(
         GoalPhaseDispatchPolicy.Capture(GoalPhaseDispatchPolicy.revision, d.role, GoalPhaseDispatchPolicy.chain(d.role),
@@ -428,6 +567,17 @@ private[admission] object NativeIncludedWorkAttempt {
 
   private def _daily_slot(suffix: String): Boolean =
     (1 to GoalPhaseNativeProgramRepair.maximumUnits).exists(n => suffix == s"repair-daily-$n")
+
+  private def _claude_slot(suffix: String): Boolean = suffix == "repair-claude-1" ||
+    (1 to GoalPhaseNativeProgramRepair.maximumUnits).exists(n => suffix == s"repair-claude-group-$n")
+
+  private def _claude_slot_in_material(binding: Binding, suffix: String): Boolean =
+    suffix == "repair-claude-1" || {
+      val version = binding.input.hcursor.get[Option[Int]]("followupSlotsVersion").toOption.flatten
+      GoalPhaseNativeProgramRepair.hasGroupedClaude(version) &&
+        GoalPhaseNativeProgramRepair.groupCount(version).exists(count =>
+          (1 to count).exists(n => suffix == s"repair-claude-group-$n"))
+    }
 
   private def _valid_selection(binding: Binding, selected: Either[String, (AiRunner, BoundedRecordTask)]): Boolean = selected match {
     case Left(reason) => _skip_reasons(reason)
@@ -490,16 +640,21 @@ private[admission] object NativeIncludedWorkAttempt {
         key == WorkflowRejectedProviderRecord.referenceKey || key == WorkflowRejectedProviderRecord.unavailableKey
     }.map { case (key, entry) => key -> Json.fromString(entry) }.toVector*)
     val evidence = Some(facts)
-    if (binding.kind == "phase-repair" && value.disposition != WorkflowAiDispatch.Disposition.ApiCompleted &&
-        WorkflowAiDispatch.providerTimeout(facts, identity(binding), binding.continuation).nonEmpty)
-      return Outcome("timed-out", "provider-timeout", evidence)
     val version = binding.input.hcursor.get[Int]("followupSlotsVersion").toOption
+    if (binding.kind == "phase-repair" && value.disposition != WorkflowAiDispatch.Disposition.ApiCompleted &&
+        WorkflowAiDispatch.providerTimeout(facts, identity(binding), binding.continuation,
+          terminalOnly = GoalPhaseNativeProgramRepair.verifiedFree(version)).nonEmpty)
+      return Outcome("timed-out", "provider-timeout", evidence)
     val unresolved = value.apiDisposition.contains(WorkflowAiDispatch.ApiDisposition.Uncertain) ||
       value.metadata.get("ai.task.route_attempts").flatMap(io.circe.parser.parse(_).toOption)
         .flatMap(_.hcursor.get[Vector[Json]]("attempts").toOption)
         .exists(_.exists(_.hcursor.get[String]("disposition").contains("uncertain")))
     if (binding.kind == "phase-repair" &&
-        (GoalPhaseNativeProgramRepair.groupCount(version).nonEmpty || version.contains(3)) && unresolved)
+        (GoalPhaseNativeProgramRepair.groupCount(version).nonEmpty || version.exists(Set(3, 5, 6, 7))) && unresolved)
+      return Outcome("uncertain", "provider-result-unconfirmed", evidence)
+    if (binding.kind == "phase-repair" && GoalPhaseNativeProgramRepair.verifiedFree(version) &&
+        value.disposition == WorkflowAiDispatch.Disposition.Unavailable &&
+        !value.reason.exists(reason => Set("no-verified-candidate", "known-exhausted")(reason.wire)))
       return Outcome("uncertain", "provider-result-unconfirmed", evidence)
     value.disposition match {
       case WorkflowAiDispatch.Disposition.CallerExecution => Outcome("caller-execution", value.reason.map(_.wire).getOrElse("missing reason"), evidence)

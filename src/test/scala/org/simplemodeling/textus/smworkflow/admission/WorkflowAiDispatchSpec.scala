@@ -1,7 +1,7 @@
 /**
  * @since   Nov. 29, 2026
  *  version Nov. 30, 2026
- * @version Dec.  6, 2026
+ * @version Dec. 10, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -34,6 +34,33 @@ final class WorkflowAiDispatchSpec extends AnyWordSpec with Matchers with GivenW
   private val work = UnitOfWork(scope, capture, Vector(Reference("source", "tree:1")), Vector("diff", "diff"))
 
   "The shared AI encoding boundary" should {
+    "bind the explicit verified-free policy to the producer response" in {
+      given ExecutionContext = ExecutionContext.create()
+      val request = GenericWork(scope, "continuation:free", Record.dataAuto("type" -> "object"), None,
+        "standard-work", 1000L, 0L, 1024, 4096, phaseRoutingCapability = Some(phaseRoutingCapability),
+        workKind = Some(WorkKind.IndependentReview), verifiedFreeOnly = true)
+      _retained_work_c(request, None).isSuccess shouldBe false
+      val intent = _retained_work_c(request, Some(ThinkingModel.IndependentTechnicalReview)).toOption.get
+      var policy: Option[String] = Some("verified-free-v1")
+      val runner = new AiRunner {
+        def generate(req: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] = fail("unexpected generate")
+        def chat(req: AiChatRequest)(using ExecutionContext): Consequence[AiChatResponse] = fail("unexpected chat")
+        def generateRecord(req: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] = {
+          val wire = io.circe.parser.parse(req.metadata("ai.task.generic")).toOption.get.hcursor
+          wire.get[String]("routingPolicy").toOption shouldBe Some("verified-free-v1")
+          val metadata = Map("ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> scope.identity,
+            "ai.task.thinking_model" -> "independent-technical-review", "ai.task.disposition" -> "unavailable",
+            "ai.task.reason" -> "fixture") ++ policy.map("ai.task.routing_policy" -> _)
+          Consequence.success(AiRecordResponse(Record.empty, None, metadata))
+        }
+      }
+      dispatchC(runner, intent, () => InputPayload.fromWireC("fixture")).isSuccess shouldBe true
+      policy = None
+      dispatchC(runner, intent, () => InputPayload.fromWireC("fixture")).isSuccess shouldBe false
+      policy = Some("default")
+      dispatchC(runner, intent, () => InputPayload.fromWireC("fixture")).isSuccess shouldBe false
+    }
+
     "pin an explicit diagnostic route without enabling a caller or rewriting the supplied prompt" in {
       Given("a structured program repair diagnostic pinned to the ten-million-token daily group")
       given ExecutionContext = ExecutionContext.create()

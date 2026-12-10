@@ -1,7 +1,7 @@
 /**
  * @since   Nov. 29, 2026
  *  version Nov. 30, 2026
- * @version Dec.  6, 2026
+ * @version Dec. 10, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -226,7 +226,8 @@ private[smworkflow] object WorkflowAiDispatch {
     maxInputBytes: Int, requestedModel: Option[String] = None,
     requiredCapabilities: Vector[String] = Vector.empty, requiredTools: Vector[String] = Vector.empty,
     contextAccess: String = "supplied-content", phaseRoutingCapability: Option[String] = None,
-    workKind: Option[WorkKind] = None, continuationExchange: Option[ContinuationExchange] = None)
+    workKind: Option[WorkKind] = None, continuationExchange: Option[ContinuationExchange] = None,
+    verifiedFreeOnly: Boolean = false)
   final case class GenericOutcome(disposition: Disposition, apiDisposition: Option[ApiDisposition], reason: Option[OutcomeReason],
     caller: Option[Caller], record: Record, model: Option[ModelId], metadata: Map[String, String])
 
@@ -291,7 +292,8 @@ private[smworkflow] object WorkflowAiDispatch {
     schema: WorkflowAiOutputSchema, thinking: Option[ThinkingModel],
     contextAccess: ContextAccess, kind: Option[WorkKind], capabilities: Vector[CapabilityId],
     tools: Vector[ToolId], limits: Limits, phaseRouting: Boolean, legacyModel: Option[ModelId],
-    legacyReasoning: ReasoningClass, caller: Option[Caller], continuationExchange: Option[ContinuationExchange])
+    legacyReasoning: ReasoningClass, caller: Option[Caller], continuationExchange: Option[ContinuationExchange],
+    verifiedFreeOnly: Boolean)
 
   private def _valid_wire_text(value: String): Boolean =
     Option(value).exists(v => v.nonEmpty && v == v.trim && !v.exists(_.isControl))
@@ -303,6 +305,7 @@ private[smworkflow] object WorkflowAiDispatch {
         work.schema != null && _valid_wire_text(work.reasoning) &&
         work.caller != null && work.requestedModel != null && work.requiredCapabilities != null && work.requiredTools != null &&
         work.phaseRoutingCapability != null && work.workKind != null && work.continuationExchange != null &&
+        (!work.verifiedFreeOnly || (work.phaseRoutingCapability.nonEmpty && thinking.nonEmpty && !diagnostic)) &&
         (work.continuationExchange.isEmpty || (work.phaseRoutingCapability.nonEmpty && thinking.nonEmpty)) &&
         work.continuationExchange.forall(_.matches(work.workIdentity, work.scope.identity)) &&
         work.phaseRoutingCapability.forall(value => value == phaseRoutingCapability || value == _legacy_routing_capability) &&
@@ -329,7 +332,7 @@ private[smworkflow] object WorkflowAiDispatch {
         legacyModel = work.requestedModel.map(ModelId.apply),
         legacyReasoning = ReasoningClass(work.reasoning),
         caller = work.caller.map(route => Caller(ModelId(route.model), ReasoningEffort(route.effort))),
-        continuationExchange = work.continuationExchange))
+        continuationExchange = work.continuationExchange, verifiedFreeOnly = work.verifiedFreeOnly))
     else Consequence.operationIllegal("ai.task.invalid", "Invalid workflow AI dispatch request")
 
   private[admission] val preparationNoSendCode = "ai.task.generic.preparation.no-send"
@@ -496,6 +499,7 @@ private[smworkflow] object WorkflowAiDispatch {
       "maxInputBytes" -> intent.limits.inputLimit.value.asJson, "callerEligible" -> intent.caller.nonEmpty.asJson) ++
       intent.kind.toVector.map(value => "workKind" -> value.wire.asJson) ++
       target.map(value => "diagnosticTarget" -> value.wire.asJson) ++
+      Option.when(intent.verifiedFreeOnly)("routingPolicy" -> "verified-free-v1".asJson) ++
       intent.continuationExchange.toVector.map(_ => "continuationExchange" -> Json.True) ++
       (thinking match {
         case Some(value) => Vector("thinkingModel" -> value.wire.asJson)
@@ -527,6 +531,7 @@ private[smworkflow] object WorkflowAiDispatch {
       val bound = metadata.get("ai.task.contract").contains(contract) &&
         metadata.get("ai.task.id").contains(intent.requestId.value) &&
         metadata.get("ai.task.thinking_model") == thinking.map(_.wire) &&
+        (!intent.verifiedFreeOnly || metadata.get("ai.task.routing_policy").contains("verified-free-v1")) &&
         target.forall(value => metadata.get("ai.task.diagnostic_target").contains(value.wire))
       val structured = (api, metadata.get("ai.task.api_result")) match {
         case (None, None) => true
@@ -553,7 +558,8 @@ private[smworkflow] object WorkflowAiDispatch {
               val ids = entries.flatMap(_.get[String]("attempt_id").toOption)
               val wellformed = ids.size == entries.size && ids.forall(ExternalId.isValidValue) && ids.distinct.size == ids.size &&
                 entries.forall { entry =>
-                  entry.get[String]("route").toOption.exists(route => _provider_routes(route) && target.forall(_.allows(route))) &&
+                  entry.get[String]("route").toOption.exists(route => _provider_routes(route) &&
+                    (!intent.verifiedFreeOnly || route != "openai-prepaid-credit") && target.forall(_.allows(route))) &&
                     (!entry.get[String]("disposition").contains("completed") || target.forall(_.dailyPool.forall(pool =>
                       entry.downField("receipt").get[String]("ai.usage.model_group").contains(pool)))) &&
                     entry.get[String]("disposition").toOption.exists(Set("completed", "declined", "failed", "uncertain"))
@@ -593,7 +599,7 @@ private[smworkflow] object WorkflowAiDispatch {
     "provider-timeout-after-dispatch")
   private val _provider_routes = Set("local-ollama", "openai-daily", "openai-complimentary-monthly", "openai-prepaid-credit")
 
-  def providerTimeout(facts: Json, request: String, work: String): Option[String] =
+  def providerTimeout(facts: Json, request: String, work: String, terminalOnly: Boolean = false): Option[String] =
     facts.hcursor.get[String]("ai.task.route_attempts").toOption.flatMap(io.circe.parser.parse(_).toOption)
       .map(_.hcursor).filter(cursor =>
         cursor.get[String]("schema_version").contains("textus-ai.route-attempts.v1") &&
@@ -602,7 +608,7 @@ private[smworkflow] object WorkflowAiDispatch {
       .flatMap(_.get[Vector[Json]]("attempts").toOption).flatMap { attempts =>
         val observed = attempts.map(_.hcursor)
         val unresolved = observed.exists(entry => entry.get[String]("disposition").contains("uncertain") &&
-          !entry.get[String]("reason").toOption.exists(_timeout_reasons))
+          (terminalOnly || !entry.get[String]("reason").toOption.exists(_timeout_reasons)))
         if (unresolved) None
         else observed.reverseIterator.flatMap { entry => for {
           reason <- entry.get[String]("reason").toOption.filter(_timeout_reasons)
