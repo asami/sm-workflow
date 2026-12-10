@@ -834,29 +834,46 @@ private[admission] object GoalPhaseNativeReviewAttempt {
   } yield GoalPhaseOperatingProfiles.ProviderBlock(outcome.reason, profile.selection, fatal = false, resolvedSource = Some(source))
 
   private val _package_oversized = "complete-review-package-too-large"
-  private val _package_size_fields = Set("reviewPackageMinimumBytes", "reviewPackageLimitBytes")
+  private val _package_minimum_bytes = "reviewPackageMinimumBytes"
+  private val _package_encoded_bytes = "reviewPackageEncodedBytes"
+  private val _package_limit_bytes = "reviewPackageLimitBytes"
+
+  final case class PackageSize(bytes: Long, limit: Int, measured: Boolean)
 
   def packageOversized(minimumBytes: Long, limitBytes: Int): Outcome =
+    _package_size_outcome(minimumBytes, limitBytes, _package_minimum_bytes)
+
+  def measuredPackageOversized(encodedBytes: Long, limitBytes: Int): Outcome =
+    _package_size_outcome(encodedBytes, limitBytes, _package_encoded_bytes)
+
+  private def _package_size_outcome(bytes: Long, limit: Int, bytefield: String): Outcome =
     skipped(_package_oversized).copy(receipt = Some(Receipt(None, None, Json.obj(
-      "reviewPackageMinimumBytes" -> Json.fromLong(minimumBytes), "reviewPackageLimitBytes" -> Json.fromInt(limitBytes)))))
+      bytefield -> Json.fromLong(bytes), _package_limit_bytes -> Json.fromInt(limit)))))
 
   def packageNonstart(value: Outcome): Boolean =
     value == skipped("complete-review-package-unavailable") || _package_size(value).nonEmpty
 
   def noSendDetail(value: Outcome): String =
-    _package_size(value).fold(value.reason) { (minimum, limit) =>
-      s"${value.reason}, at least $minimum UTF-8 bytes, limit $limit bytes"
+    _package_size(value).fold(value.reason) { size =>
+      val qualifier = if (size.measured) "" else "at least "
+      s"${value.reason}, $qualifier${size.bytes} UTF-8 bytes, limit ${size.limit} bytes"
     }
 
-  private def _package_size(value: Outcome): Option[(Long, Int)] = for {
+  private def _package_size(value: Outcome): Option[PackageSize] = for {
     receipt <- value.receipt if value.reason == _package_oversized && value.status == "not-dispatched" &&
       value.result.isEmpty && receipt.provider.isEmpty && receipt.model.isEmpty
-    facts <- receipt.facts.asObject if facts.keys.toSet == _package_size_fields
-    cursor = receipt.facts.hcursor
-    minimum <- cursor.get[Long]("reviewPackageMinimumBytes").toOption
-    limit <- cursor.get[Int]("reviewPackageLimitBytes").toOption
-    if limit > 0 && limit <= WorkflowAiDispatch.reviewMaximumBytes && minimum > limit
-  } yield (minimum, limit)
+    size <- packageSizeFacts(receipt.facts)
+  } yield size
+
+  def packageSizeFacts(facts: Json): Option[PackageSize] = for {
+    fields <- facts.asObject
+    measured = fields.contains(_package_encoded_bytes)
+    bytefield = if (measured) _package_encoded_bytes else _package_minimum_bytes
+    if fields.keys.toSet == Set(bytefield, _package_limit_bytes)
+    bytes <- facts.hcursor.get[Long](bytefield).toOption
+    limit <- facts.hcursor.get[Int](_package_limit_bytes).toOption
+    if limit > 0 && limit <= WorkflowAiDispatch.reviewMaximumBytes && bytes > limit
+  } yield PackageSize(bytes, limit, measured)
 
   private def _local_input_limit(value: Outcome): Option[String] = for {
     receipt <- value.receipt

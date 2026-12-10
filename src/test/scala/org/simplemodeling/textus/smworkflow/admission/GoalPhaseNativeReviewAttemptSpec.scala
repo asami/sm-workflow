@@ -253,23 +253,82 @@ final class GoalPhaseNativeReviewAttemptSpec extends AnyWordSpec with Matchers w
       }
     }
 
-    "retain the common package size refusal and preserve the release of an unstarted review" in {
-      Given("a measured required common packet and a historical package-only refusal")
+    "retain an early common package lower bound and preserve the release of an unstarted review" in {
+      Given("a historical package-only refusal and a lower bound known before rendering the full prompt")
       val limit = WorkflowAiDispatch.reviewMaximumBytes
-      val oversized = A.packageOversized(limit.toLong + 3L, limit)
+      val minimum = limit.toLong + 3L
+      val oversized = A.packageOversized(minimum, limit)
       val old = A.skipped("complete-review-package-unavailable")
       val invalid = A.packageOversized(limit.toLong, limit)
 
-      When("the runtime rereads the outcome against the issued work")
-      val retained = A.codec.decode(A.codec.encode(A.Attempt(_binding, Some(oversized)))).toOption.get
-      Then("the exact measured sizes stay visible without a provider receipt or new judgment")
-      A.summary(retained) should include (s"at least ${limit + 3} UTF-8 bytes, limit $limit bytes")
-      retained.outcome.flatMap(_.receipt).flatMap(_.provider) shouldBe None
+      When("the runtime rereads the outcome and projects it to the opportunity log")
+      val retained = A.codec.decode(A.codec.encode(A.Attempt(_binding, Some(oversized)))).toOption
+        .getOrElse(fail("Expected retained package refusal"))
+      val receipt = retained.outcome.flatMap(_.receipt).getOrElse(fail("Expected lower-bound facts"))
+      val (reason, details) = GoalPhaseRepairExecutionLog.providerReason(oversized.reason, Some(receipt.facts))
+
+      Then("the lower bound has its historical wire shape and the review remains eligible for Codex")
+      receipt shouldBe A.Receipt(None, None, Json.obj(
+        "reviewPackageMinimumBytes" -> minimum.asJson, "reviewPackageLimitBytes" -> limit.asJson))
+      A.summary(retained) should include (s"at least $minimum UTF-8 bytes, limit $limit bytes")
+      reason shouldBe "complete-review-package-too-large"
+      details shouldBe GoalPhaseRepairExecutionLog.Details(maximumBytes = Some(limit.toLong), minimumBytes = Some(minimum))
       retained.outcome.flatMap(_.result) shouldBe None
       A.route(retained) shouldBe A.Route.Codex
       retained.outcome.exists(A.packageNonstart) shouldBe true
       A.packageNonstart(old) shouldBe true
       A.codec.decode(A.codec.encode(A.Attempt(_binding, Some(invalid)))).isLeft shouldBe true
+    }
+
+    "retain the exact UTF-8 size of a rendered prompt refused before dispatch" in {
+      Given("a rendered review prompt containing multibyte text and a prior-attempt correction")
+      val packet = """{"summary":"修正内容"}"""
+      val correction = Some("前回の結果形式を修正する")
+      val (prompt, _) = GoalPhaseApiReview.includedReviewPrompt(packet, WorkflowAiDispatch.reviewMaximumBytes, correction)
+        .toOption.getOrElse(fail("Expected rendered prompt"))
+      val expected = prompt.getBytes(java.nio.charset.StandardCharsets.UTF_8).length.toLong
+      val limit = expected.toInt - 1
+
+      When("the same complete prompt is measured over its configured limit")
+      val measured = GoalPhaseApiReview.includedReviewPrompt(packet, limit, correction).left.toOption
+        .getOrElse(fail("Expected measured oversize refusal"))
+      val oversized = A.measuredPackageOversized(measured, limit)
+      val retained = A.codec.decode(A.codec.encode(A.Attempt(_binding, Some(oversized)))).toOption
+        .getOrElse(fail("Expected retained measured refusal"))
+      val receipt = retained.outcome.flatMap(_.receipt).getOrElse(fail("Expected measured size facts"))
+      val (reason, details) = GoalPhaseRepairExecutionLog.providerReason(oversized.reason, Some(receipt.facts))
+
+      Then("the exact encoded size is visible, with no provider or review judgment, and Codex remains eligible")
+      measured shouldBe expected
+      measured should be > prompt.length.toLong
+      receipt shouldBe A.Receipt(None, None, Json.obj(
+        "reviewPackageEncodedBytes" -> measured.asJson, "reviewPackageLimitBytes" -> limit.asJson))
+      A.noSendDetail(oversized) shouldBe s"complete-review-package-too-large, $measured UTF-8 bytes, limit $limit bytes"
+      reason shouldBe "complete-review-package-too-large"
+      details shouldBe GoalPhaseRepairExecutionLog.Details(encodedBytes = Some(measured), maximumBytes = Some(limit.toLong))
+      retained.outcome.flatMap(_.result) shouldBe None
+      retained.outcome.exists(A.packageNonstart) shouldBe true
+      A.route(retained) shouldBe A.Route.Codex
+    }
+
+    "refuse invalid or provider-attributed measurements for a common review package nonstart" in {
+      Given("a measured refusal and a receipt that mixes measured and lower-bound facts")
+      val oversized = A.measuredPackageOversized(1200L, 1000)
+      val receipt = oversized.receipt.getOrElse(fail("Expected measured size facts"))
+      val mixed = receipt.copy(facts = receipt.facts.mapObject(_.add("reviewPackageMinimumBytes", 1100L.asJson)))
+      val invalid = Vector(A.measuredPackageOversized(1000L, 1000), oversized.copy(receipt = Some(mixed)),
+        oversized.copy(receipt = Some(receipt.copy(provider = Some("openai")))),
+        oversized.copy(receipt = Some(receipt.copy(model = Some("fixture-model")))))
+
+      When("the retained decoder and package nonstart classifier read the invalid outcomes")
+      val decoded = invalid.map(outcome => A.codec.decode(A.codec.encode(A.Attempt(_binding, Some(outcome)))))
+      val classified = invalid.map(A.packageNonstart)
+      val (_, details) = GoalPhaseRepairExecutionLog.providerReason(oversized.reason, Some(mixed.facts))
+
+      Then("none can represent a package nonstart or project mixed byte evidence")
+      all(decoded.map(_.isLeft)) shouldBe true
+      all(classified) shouldBe false
+      details shouldBe GoalPhaseRepairExecutionLog.Details()
     }
 
     "retain the bound typed review, included usage and original execution identity without provider content" in {

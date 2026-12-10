@@ -6651,7 +6651,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         Consequence.success(Left(NativeReviewAttempt.routePreflight(value))))
       correction = cursor.reissuedUnknownReview.flatMap(NativeReviewAttempt.rejectedResultRetryCorrection)
       input = packet.flatMap { case (_, text, limit) =>
-        GoalPhaseApiReview.includedReviewPrompt(text, limit, correction).left.map(bytes => NativeReviewAttempt.packageOversized(bytes, limit))
+        GoalPhaseApiReview.includedReviewPrompt(text, limit, correction).left.map(bytes =>
+          NativeReviewAttempt.measuredPackageOversized(bytes, limit))
           .flatMap { (prompt, acceptance) => GoalPhaseApiReview.coverageCriteria(text)
             .map(criteria => (prompt, acceptance, criteria, text))
             .toRight(NativeReviewAttempt.skipped("complete-review-package-unavailable")) }

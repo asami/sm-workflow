@@ -458,10 +458,9 @@ private[smworkflow] object GoalPhaseRepairExecutionLog {
       .flatMap(_.as[WorkflowAiDispatch.ConfigurationPreflight].toOption).filter(_.valid)
     val reviewsize = for {
       receipt <- facts if reason == "complete-review-package-too-large"
-      minimum <- receipt.hcursor.get[Long]("reviewPackageMinimumBytes").toOption
-      limit <- receipt.hcursor.get[Int]("reviewPackageLimitBytes").toOption
-      if limit > 0 && minimum > limit
-    } yield Details(maximumBytes = Some(limit.toLong), minimumBytes = Some(minimum))
+      size <- GoalPhaseNativeReviewAttempt.packageSizeFacts(receipt)
+    } yield if (size.measured) Details(encodedBytes = Some(size.bytes), maximumBytes = Some(size.limit.toLong))
+      else Details(maximumBytes = Some(size.limit.toLong), minimumBytes = Some(size.bytes))
     val packagesize = _preflight_sizes.iterator.flatMap { pattern => reason match {
       case pattern(encoded, maximum) =>
         val actual = encoded.toLong
