@@ -7,6 +7,9 @@ sm-workflow repairs in this journal until the allowance recovers. Append
 further confirmed defects here as design records, with their cause, proposed
 correction and acceptance conditions.
 
+See [Maintenance follow-up](#maintenance-follow-up) for the current state
+and validation results.
+
 ## GoalTask source references in provider review and repair
 
 **Status** Deferred until the weekly allowance recovers.
@@ -285,3 +288,83 @@ independent review work.
 Verify that two distinct callers inherit the same home dispatch policy, obtain
 distinct origins without manual configuration, and retain independent-review
 checks. Check that a conflicting origin is rejected before dispatch.
+
+## Skill and sm-workflow disagree on operation parameters
+
+**Status** Deferred until the weekly allowance recovers. Added 2026-12-10.
+
+In P9-R1, the skill put the reason for adding two files in both
+`planRevision.reason` and `findings`. The submission left the automatic
+inventory path, and the manual continuation encountered a candidate-path
+registration conflict (`409 Conflict`). In P32-02, both file additions
+continued automatically after the caller reassembled the submission payload.
+These cases show how the placement of explanatory text and caller-side payload
+construction can change continuation even when the intended work is the same.
+The [inventory continuation contract](../../../spec/goal-phase-current-inventory-continuation.md#goal-phase-current-inventory-continuation)
+already allows a same-purpose append under existing authority. The HC4-REST
+`None.get` failure recorded above still has a separate, unconfirmed cause.
+
+Use the sm-workflow public operation's typed input as the shared contract for
+the skill and runtime. Have the normal caller serialize that input without
+reconstructing workflow-owned data. Route decisions using the typed delta and
+explicit decision fields. A file-only append within the existing purpose and
+authority should continue automatically while retaining its reason and any
+genuine findings. An invalid input should return a typed error naming the
+field and the required correction. Ask the user when a valid proposal needs
+a new decision about scope, requirements, permissions, or effects.
+
+Qualify the actual skill-generated payload at the public operation with a
+same-purpose append, a missing or malformed field, and a genuine scope or
+permission change. Verify automatic continuation, a field-specific error, and
+a Human decision respectively. Keep the original result, Session, history,
+accepted validation and repair counts. Use an offline fixture and verify that
+rejected input neither advances the Session nor repeats completed work.
+
+## Scope of Phase completion review regression coverage
+
+**Status** Deferred validation improvement. Added 2026-12-10.
+
+[P32-02](../../../phase/phase-32.md#p32-02--add-phase-completion-and-merge-prompts)
+changes prompt selection and the evidence delivered for the selected purpose.
+The test added to the existing native Phase fixture checks issued work and
+then constructs a review packet itself. That verifies prompt rendering for
+the assembled packet while leaving the production packet construction
+unobserved. Running a separate Phase from Start to closure would add cost
+without resolving that gap by itself.
+
+Cover the changed boundary through the ordinary review issuance path. Reuse
+the existing fixture and observe the request the runtime actually prepares.
+Check the Phase purpose, candidate, applicable conditions and validation
+evidence, and verify that the typed reply reaches ordinary admission. Use a
+controlled response. Add focused coverage for an identified gap that the
+existing checks miss, keeping the Phase closure fixture as coverage for its
+own workflow behavior.
+
+## Maintenance follow-up
+
+The local implementation and remaining qualification are tracked separately
+from the original incidents above.
+
+| Item | Current state |
+| --- | --- |
+| GoalTask source documents | The provider path reads admitted local `file:` sources through the resource reader and retains the exact text and revision as managed evidence for the Session. Execution evidence still requires its existing attribution. The retention and rejection paths are covered directly. Offline end-to-end qualification of GoalTask review and repair using that document remains open. |
+| Phase 117 review result admission | The current review path retains rejected provider Records and bounded rejection reasons. Zero applicable conditions permit an omitted acceptance report or an explicit empty report. Existing checks still reject missing and extra condition IDs. The failed predicate for the discarded historical responses remains unresolved. Shared schema work stays with Phase 31. |
+| Metals and Scalafix | The fallback checks the actual diagnostic before selecting the bounded `ProcedureSyntax` rewrite. An unrelated Scala E172 comparison skips the rewrite with `procedure-syntax-diagnostic-not-applicable`. The existing positive routing case still exercises an eligible rewrite. |
+| GoalPhase review requirements and TestOnly recovery | Review work requires a candidate and a checks receipt at issuance, restoration and result admission. An absent independent-review installation produces a configuration error. TestOnly recovery carries the selected `InvalidReport` or `SuiteMismatch` through persistence. The separate Curator `None.get` incident still needs its failing stack frame or an isolated reproduction. |
+| Same-purpose inventory | An explanatory finding can accompany a file-only Plan delta. The automatic route still checks the typed Plan delta, current authority, acceptance and structured concerns. The public proposal input reports a missing field such as `planRevision.reason`. Qualification of serialization by the actual installed skill remains open. |
+| RepositorySync policy and execution approval | Native `auto-commit` remains the default. The reported launch refusal occurred before native policy evaluation. End-to-end qualification of the installed entry with a dirty checkout and a test remote remains open. |
+| RepositorySync source initialization | CNCF admits `workspaceInitializations` while constructing the process plan. The remaining change needs a host preparation boundary that supplies the source inventory before that admission. |
+| GoalPhase caller routing | The runtime reads the dispatch policy and caller context from configuration. Carrying the actual chat identity from the normal invocation boundary remains open. |
+| Decision target return and Phase completion review coverage | Typed decision return through the skill and observation of the production Phase-completion provider packet remain separate pending work. |
+
+The isolated TestOnly runs recorded 54 passes and one failure across seven
+suites. The public same-purpose inventory case passed. A missing
+`planRevision.reason` left the same WorkOrder pending. A valid Submit added
+exactly the two selected paths, and repeated Advance returned the same
+continued work. The existing interrupted-staging case expected `Wait` and
+received a `ReviewStep` request. The current [staging recovery contract](../../../spec/goal-phase-candidate-recovery.md#continue-ordinary-local-staging-from-the-current-index)
+allows continuation when the current index and worktree establish the remaining
+work. The operator deferred further qualification and kept the existing test
+expectation for now. If staging continuation fails in ordinary operation,
+investigate from the retained intent, current index and worktree of that
+Session. Keep the recorded test failure as evidence.
