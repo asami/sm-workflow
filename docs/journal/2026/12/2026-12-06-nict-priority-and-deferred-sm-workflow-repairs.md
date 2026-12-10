@@ -256,6 +256,36 @@ dispatch, and an explicitly configured fallback records its reason and route.
 Keep prior work, accepted reviews, and the original Session history during
 rollout. Apply changes to newly issued work.
 
+### Recurrence in Mac mini Phase 33
+
+Phase 33 again issued review and repair work with the default `standard`
+profile and no dispatch decision or provider work scope. The dispatch policy
+was absent from the inspected home, checkout, and retained phase host
+configuration. The public Start selected the Phase without a routing
+override. The opportunity records gave `runtime-api-route-not-selected` and
+`runtime-scope-or-policy-unavailable` before falling through to the caller.
+Those reasons locate the stop but cannot distinguish a missing policy, a
+missing caller context, a missing scope, or a deliberate policy exclusion.
+Providers shared that preflight and were never individually evaluated.
+Claude Code review and repair selection also depend on earlier preparation.
+
+Treat missing or invalid routing prerequisites as a configuration error when
+provider routing is enabled. Report the setting or prerequisite, the
+effective configuration source, and the specific resolution failure in both
+the public response and the workflow opportunity event. For routes blocked
+by a common preflight, retain `not-evaluated` with a reference to that cause
+for local inference, OpenAI daily, OpenAI credit and Claude Code. For routes
+actually evaluated, retain their own selection or refusal reason. Preserve
+explicitly configured caller fallback and separate it from configuration
+failure. Record no launch for either preflight refusal or policy exclusion.
+
+Reproduce the ordinary Mac mini startup with an isolated home and offline
+providers. Test a missing policy, missing caller origin, missing work scope,
+and an explicitly excluded route separately. Verify a valid home configuration
+reaches provider selection and that only actual provider evaluation can report
+an unavailable executable, exhausted allowance or credit ineligibility.
+Verify that preflight failures record the precise cause before caller handoff.
+
 ### Shared GoalPhase configuration
 
 Record the absence of `sm-workflow.goal-phase.dispatch-policy` as a defect when
