@@ -98,6 +98,16 @@ object NativeCallerPhaseMetrics {
       candidates.lift(attempts.size) == resolved && resolved.nonEmpty && reason.contains("candidate-available")) ||
       (disposition.contains("excluded") && status.contains("UNAVAILABLE") && attempts.size == candidates.size && reason.contains("all-candidates-unavailable")) ||
       (disposition.contains("unknown") && status.contains("CAPABILITY_UNKNOWN") && reason.contains("capability-unknown")))
+    val codex = state.hcursor.downField("codexLaunch")
+    val codexLaunch = for {
+      _ <- Option.when(dispatchValid && disposition.contains("selected") && status.contains("RETURNED"))(())
+      fields <- codex.focus.flatMap(_.asObject)
+      if fields.keys.toSet == Set("model", "reasoning_effort", "executor")
+      model <- codex.get[String]("model").toOption.filter(_.matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}"))
+      effort <- codex.get[String]("reasoning_effort").toOption.filter(_.matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}"))
+      executor <- codex.get[String]("executor").toOption.filter(value =>
+        value.nonEmpty && value.length <= 512 && value == value.trim && !value.exists(_.isControl))
+    } yield M.CodexLaunch(model, effort, executor)
     val response = state.hcursor.downField("response")
     val apiBound = state.hcursor.downField("arguments").downField("input").get[Boolean]("boundedTask").toOption.contains(true)
     val metadata = response.downField("metadata")
@@ -123,7 +133,7 @@ object NativeCallerPhaseMetrics {
         decision.get[String]("session").toOption == run && decision.get[String]("continuation").toOption == continuation &&
         decision.get[String]("kind").toOption == kind && (dispatchValid || apiValid))(())
       id <- continuation; typ <- owner; role <- kind; selected <- route; result <- disposition; why <- reason
-    } yield M.RouteFact(phaseSession, id, typ, revision, source, role, selected, result, why, step)
+    } yield M.RouteFact(phaseSession, id, typ, revision, source, role, selected, result, why, step, codexLaunch)
   }
 
   /** Parse a retained dispatch or bounded API observation. The caller supplies

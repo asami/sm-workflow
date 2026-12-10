@@ -98,6 +98,10 @@ final class GoalPhaseReviewPackageLoggingSpec extends GoalPhaseNativeReviewRouti
 
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.PackagedRuntimeTestDeclaration])
+final class GoalPhaseCodexCallerObservationSpec extends GoalPhaseNativeReviewRoutingFixture(false, codexObservationOnly = true)
+
+@org.goldenport.cncf.validation.annotation.ValidationSpecification(
+  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.PackagedRuntimeTestDeclaration])
 final class GoalPhaseProviderPreflightSpec extends GoalPhaseNativeReviewRoutingFixture(false, preflightOnly = true) {
   "Routing prerequisite attribution" should {
     "distinguish absent origin, missing issued scope and an excluded placement" in {
@@ -130,7 +134,8 @@ private[admission] abstract class GoalPhaseNativeReviewRoutingFixture(continuati
     checkpointOnly: Boolean = false, canonicalFallbackOnly: Boolean = false, retainedEmptyAcceptanceOnly: Boolean = false,
     claudeOnly: Boolean = false, assignedOnly: Boolean = false, prelaunchOnly: Boolean = false,
     groupedFreeOnly: Boolean = false, groupedClaudeOnly: Boolean = false, groupedClaudeRepairOnly: Boolean = false,
-    singleFreeOnly: Boolean = false, preflightOnly: Boolean = false, profileDefaultsOnly: Boolean = false, reviewOversizeOnly: Boolean = false)
+    singleFreeOnly: Boolean = false, preflightOnly: Boolean = false, profileDefaultsOnly: Boolean = false,
+    reviewOversizeOnly: Boolean = false, codexObservationOnly: Boolean = false)
     extends AnyWordSpec with Matchers with GivenWhenThen with ThreeWorkflowManagedRepositoryFixture {
   private val _source_path = "src/main/scala/RepairExample.scala"
   private val _support_path = "src/main/scala/RepairSupport.scala"
@@ -437,7 +442,8 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
     val partitionModes = Vector("many-independent-findings", "compiler-independent-daily")
     val checkpointmodes = Vector("interrupted-group-repair", "interrupted-daily-repair", "interrupted-first-followup", "generic-repair-uncertain", "generic-repair-timeout", "generic-review-timeout")
     val canonicalmodes = Vector("canonical-codex-fallback", "canonical-with-unresolved-route", "public-result-to-codex")
-    val modes = if (reviewOversizeOnly) Vector("review-package-oversize", "compiler-preflight-log-join")
+    val auditCaller = reviewOversizeOnly || codexObservationOnly
+    val modes = if (auditCaller) Vector("review-package-oversize", "compiler-preflight-log-join")
       else if (preflightOnly) Vector("default-policy-review", "compiler-preflight-no-policy", "required-missing-policy",
         "compiler-preflight-local", "compiler-preflight-daily", "compiler-preflight-excluded",
         "compiler-preflight-provider-config", "configuration-no-send")
@@ -456,13 +462,15 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
       "compiler-preflight-daily" -> Some("mini-api"),
       "completed-http-identity" -> Some("air-full"),
       "caller-profile-default" -> Some("codex-cli"),
-      "caller-profile-override" -> Some("codex-cli")
+      "caller-profile-override" -> Some("codex-cli"),
+      "caller-role-resolution" -> Some("codex-cli")
     ) else modes.map(_ -> Option.empty[String])
     episodes.foreach { (mode, profile) =>
       val scenario = profile.fold(mode)(name => s"$mode with $name")
       val explicitOrigin = mode == "caller-profile-override"
+      val resolveRole = mode == "caller-role-resolution" || codexObservationOnly
       val auditRepair = mode == "compiler-preflight-log-join"
-      val callerOnly = mode == "caller-profile-default" || explicitOrigin || auditRepair
+      val callerOnly = mode == "caller-profile-default" || explicitOrigin || resolveRole || auditRepair
       s"exercise the $scenario route without replay" in {
         Given("an isolated logical-dispatch Phase with a real candidate and a synthetic bounded OpenAI runner")
         val parent = Files.createDirectories(Path.of("target/sm-workflow/work/native-review-attempt").toAbsolutePath)
@@ -530,8 +538,8 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
             GoalPhaseNativeExecution.logicalOrigin.name -> "fixture-native-review-origin")) ++
           Option.when(explicitOrigin)(GoalPhaseNativeExecution.logicalOrigin.name -> "fixture-native-review-origin") ++
           (if (Set("required-generic-only", "required-missing-policy")(mode)) Map(ThreeWorkflowRuntimeParameters.aiRoutingPolicy.name -> "local-complimentary-priority") else Map.empty[String, String]) ++
-          Option.when(reviewOversizeOnly && !auditRepair)(GoalPhaseApiReview.maxBytes.name -> "256") ++
-          (if (reviewOversizeOnly && !auditRepair) {
+          Option.when(auditCaller && !auditRepair)(GoalPhaseApiReview.maxBytes.name -> "256") ++
+          (if (auditCaller && !auditRepair) {
             val storage = ThreeWorkflowNormalHostFixture.storagePlan.mapObject(fields => fields.add("records",
               Json.fromValues(fields("records").get.asArray.get :+ Json.obj(
                 "componentId" -> Json.fromString(SmWorkflowComponent.componentId.name),
@@ -547,6 +555,8 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
         var dailyAttempts = Vector.empty[AiRecordRequest]
         var configurationCorrected = false
         var callerLocalWorks = Vector.empty[String]
+        var callerRoles = Vector.empty[String]
+        var callerObservations = Vector.empty[Json]
         var liverepairintents = Map.empty[String, String]
         var fixtureErrors = Vector.empty[String]
         def _repaired_(packet: Json): Record = {
@@ -574,6 +584,17 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
           def chat(req: AiChatRequest)(using ExecutionContext): Consequence[AiChatResponse] =
             Consequence.operationInvalid("Unexpected chat")
           def generateRecord(req: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] = try {
+            if (req.metadata.get("ai.task.contract").contains("textus-ai.codex-caller-observation.v1")) {
+              codexObservationOnly shouldBe true
+              req.prompt shouldBe empty
+              req.properties shouldBe empty
+              callerObservations :+= parse(req.metadata("ai.task.codex-observation")).toOption.get
+              Files.writeString(root.resolve("typed-codex-observations.jsonl"),
+                callerObservations.last.noSpaces + "\n", java.nio.file.StandardOpenOption.CREATE,
+                java.nio.file.StandardOpenOption.APPEND)
+              return Consequence.success(AiRecordResponse(Record.empty, None, Map(
+                "ai.task.contract" -> "textus-ai.codex-caller-observation.v1", "ai.task.disposition" -> "recorded")))
+            }
             if (req.metadata.get("ai.task.contract").contains("textus-ai.bounded-included-task.v1")) {
               dailyAttempts :+= req
               req.metadata("ai.task.allowance-mode") shouldBe "verified-daily"
@@ -614,6 +635,19 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
             val wire = _generic(req)
             val typedId = _id(req)
             val thinking = wire.get[String]("thinkingModel").fold(error => fail(error.message), identity)
+            if (wire.get[String]("callerRole").isRight) {
+              wire.get[String]("contextAccess").toOption shouldBe Some("caller-local")
+              wire.get[String]("callerModel").isRight shouldBe false
+              wire.get[String]("callerEffort").isRight shouldBe false
+              val role = wire.get[String]("callerRole").toOption.get
+              callerRoles :+= role
+              return Consequence.success(AiRecordResponse(Record.empty, None, Map(
+                "ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> typedId,
+                "ai.task.disposition" -> "caller-execution", "ai.task.reason" -> "caller role fixture",
+                "ai.task.thinking_model" -> thinking, "ai.task.caller_role" -> role,
+                "ai.task.caller_model" -> (if (codexObservationOnly) "gpt-6.1-terra" else "fixture-" + role),
+                "ai.task.caller_effort" -> (if (codexObservationOnly) "high" else "medium"))))
+            }
             val caller = thinking match {
               case "standard-thinking" => ("gpt-6.1-terra", "high")
               case "independent-technical-review" => ("gpt-6.1-sol", "high")
@@ -902,7 +936,16 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
               parent.observabilityContext, processexecutiondriveroption = Some(driver)))
             actor
           } else actor
-          val socket = if (profileDefaultsOnly && !callerOnly) component.port.get[WorkflowAiDispatch.ProviderRoutingSocket].getOrElse {
+          if (resolveRole) {
+            val callerSocket = component.port.get[WorkflowAiDispatch.CodexCallerSelectionSocket]
+              .getOrElse(fail("The component lacks the normal caller selection socket"))
+            val contract = callerSocket.spiContract.name
+            callerSocket.installSpiMembers(Vector(ResolvedSpiMember[AiRunner](runner,
+              SpiMemberMetadata(contract, provider.name, ComponentInstanceId.default(provider),
+                capabilities = Set(contract), isDefault = true))))
+          }
+          val socket = if ((profileDefaultsOnly || codexObservationOnly) && !callerOnly)
+            component.port.get[WorkflowAiDispatch.ProviderRoutingSocket].getOrElse {
             fail("The standard component did not expose its provider-routing socket")
           } else component.port.entries.collectFirst { case value: AiRunnerSocketSet => value }.getOrElse {
             val created = new AiRunnerSocketSet {}
@@ -913,7 +956,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
             SpiMemberMetadata(socket.spiContract.name, provider.name, ComponentInstanceId.default(provider),
               capabilities = Set(if (mode == "legacy-only") "textus-ai.bounded-included-task.v1"
                 else "textus-ai.generic-dispatch.v1") ++
-                Option.when(profileDefaultsOnly)(WorkflowAiDispatch.phaseRoutingCapability) ++
+                Option.when(profileDefaultsOnly || codexObservationOnly)(WorkflowAiDispatch.phaseRoutingCapability) ++
                 Option.when(Set("completed-http-identity", "generic-repair-timeout", "generic-review-timeout",
                   "grouped-completed")(mode) || preflightOnly || localrepair || canonicalreissue || retainedempty || claudeOnly)("textus-ai.phase-25.4-routing.v1") ++
                 Option.when(Set("configuration-no-send", "daily-uncertain")(mode) || localrepair)("textus-ai.bounded-included-task.v1"),
@@ -981,7 +1024,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
             take(NativeWorkflowOperationInputFixture.submissionC(implemented))).accepted shouldBe true
 
           When("ordinary Advance validates this Step and is then called again on the same Session")
-          if (reviewOversizeOnly) {
+          if (auditCaller) {
             val response = _advance_()
             val offered = read_value[V.GoalPhaseAdvanceResult](response)
             val kind = if (auditRepair) "RepairStep" else "ReviewStep"
@@ -991,7 +1034,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
               .map(line => parse(line).fold(error => fail(error.message), _.hcursor)).toVector
             val events = rows("ai-opportunities.jsonl").filter(_.get[String]("workKind").contains(kind))
             val blocked = events.filter(_.get[String]("reason").contains("complete-review-package-too-large"))
-            if (!auditRepair) {
+            if (!auditRepair && !codexObservationOnly) {
               read_control_value[V.GoalPhaseAdvanceResult](response).message should include ("at least")
               blocked.flatMap(_.get[String]("tool").toOption).sorted shouldBe
                 Vector("claude-code", "included-ai", "local-ollama", "openai-daily", "openai-prepaid-credit")
@@ -1002,16 +1045,32 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
                 details.get[Long]("encodedBytes").toOption shouldBe None
                 details.get[Boolean]("inputSizeMeasured").toOption shouldBe Some(false)
               }
+            } else if (!auditRepair) {
+              val control = read_control_value[V.GoalPhaseAdvanceResult](response)
+              control.message should include ("Native provider review was not dispatched")
             }
             val selected = events.find(event => event.get[String]("tool").contains("codex") &&
               event.get[String]("event").contains("selected")).getOrElse(fail(s"The Codex $kind was not issued"))
             val opportunity = selected.get[String]("opportunityId").toOption.get
             val issued = offered.issuedWorkContext.get
+            def reflected = callerObservations.map(_.hcursor).filter(cursor =>
+              cursor.get[String]("opportunityId").contains(opportunity))
+            if (codexObservationOnly) {
+              val selection = selected.downField("details").downField("codexSelection")
+              selection.get[String]("model").toOption shouldBe Some("gpt-6.1-terra")
+              selection.get[String]("effort").toOption shouldBe Some("high")
+              selection.get[String]("source").toOption shouldBe Some("textus-ai")
+              selected.downField("details").downField("confirmedCodexLaunch").succeeded shouldBe false
+              reflected.map(_.get[String]("event").toOption.get) shouldBe Vector("caller-selected")
+              reflected.head.downField("confirmedLaunch").succeeded shouldBe false
+              Files.exists(logs.resolve("codex-ai-opportunities.jsonl")) shouldBe false
+            }
             if (auditRepair) {
               opportunity should include (":ordered-validation:")
               opportunity should not be issued.continuationId
               Files.writeString(checkout.resolve(_source_path), expected)
-            } else blocked.map(_.get[String]("opportunityId")).distinct shouldBe Vector(Right(opportunity))
+            } else if (!codexObservationOnly)
+              blocked.map(_.get[String]("opportunityId")).distinct shouldBe Vector(Right(opportunity))
             val worker = "fixture-opportunity-worker"
             var assigned = Vector.empty[GoalPhaseFixIssues.Issue]
             prepare(call => call.goalWorkC(session).map { retained =>
@@ -1049,6 +1108,19 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
               submission :+ Property("callerRouteObservation", GoalPhaseNativeMetadata.record(route), None)).accepted shouldBe true
             val native = rows("ai-opportunities.jsonl").filter(row => row.get[String]("opportunityId").contains(opportunity) &&
               row.get[String]("tool").contains("codex"))
+            if (codexObservationOnly) {
+              val admitted = native.find(_.get[String]("event").contains("result-admitted")).get
+              val emitted = admitted.downField("details")
+              emitted.downField("codexSelection").focus shouldBe selected.downField("details").downField("codexSelection").focus
+              val launch = emitted.downField("confirmedCodexLaunch")
+              launch.get[String]("model").toOption shouldBe Some("gpt-6.1-terra")
+              launch.get[String]("effort").toOption shouldBe Some("high")
+              launch.get[String]("executor").toOption shouldBe Some(worker)
+              reflected.map(_.get[String]("event").toOption.get) shouldBe Vector("caller-selected", "caller-result-admitted")
+              reflected.last.get[String]("session").toOption shouldBe Some(session.value)
+              reflected.last.get[String]("continuation").toOption shouldBe Some(issued.continuationId)
+              reflected.last.downField("confirmedLaunch").focus shouldBe launch.focus
+            }
             native.flatMap(_.get[String]("event").toOption) should contain allOf ("selected", "result-admitted")
             val observed = rows("codex-ai-opportunities.jsonl")
             observed.map(_.get[String]("event").toOption) shouldBe Vector(Some("launched"), Some("result"))
@@ -1067,8 +1139,19 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
               val reviewOrder = retained.current.asInstanceOf[WorkflowContinuation.WorkOrder[GoalPhaseNativeWork.Request]]
               reviewOrder.request.input.flatMap(_.value.operatingProfile).flatMap(_.workScope).nonEmpty shouldBe true
               reviewOrder.requirement.disposition.map(_.independence.value) shouldBe Some("REQUIRED")
+              if (resolveRole) {
+                val implementation = order.request.input.flatMap(_.value.operatingProfile).flatMap(_.dispatchDecision).get
+                val review = reviewOrder.request.input.flatMap(_.value.operatingProfile).flatMap(_.dispatchDecision).get
+                Vector(implementation, review).foreach { decision =>
+                  decision.source shouldBe Some(WorkflowAiDispatch.DecisionSource.TextusAi)
+                  decision.model shouldBe ("fixture-" + decision.role)
+                }
+                callerRoles shouldBe Vector(implementation.role, review.role)
+              }
+              ()
             })
             read_value[V.GoalPhaseAdvanceResult](_advance_()).issuedWorkContext shouldBe offered.issuedWorkContext
+            if (resolveRole) callerRoles.size shouldBe 2
             calls shouldBe empty
             scala.util.boundary.break(())
           }

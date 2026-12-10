@@ -532,6 +532,19 @@ runtime concrete-model table or provider discovery is added.
 
 ## Passive retained observations
 
+The standard SmWorkflow assembly defaults `textus.ai.profile` to `codex-cli`.
+An explicit setting overrides it. For fresh delegated work, SmWorkflow
+classifies the work, binds its independence requirement and selects the
+logical role within the existing finite sequence. The standard assembly uses
+`textus-ai.codex-caller-selection.v1` to resolve that role. The caller-local
+request conveys the role without a concrete model, effort or source payload.
+Textus AI Core supplies the model and effort, and the WorkOrder retains that
+decision for the Codex caller. A provider fallback keeps that same bound Codex
+choice. If an assembly declares this resolver, fresh work requires an active
+binding. Retained WorkOrders use their original decisions. Earlier assemblies
+without this binding and historical captures keep their v1 compatibility path.
+
+
 An effective `textus.ai.profile` supplies the packaged logical dispatch
 policy for fresh standard-profile work. The selected profile and existing
 provider admission still determine which routes are available. It binds the origin to the

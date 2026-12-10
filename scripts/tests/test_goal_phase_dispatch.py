@@ -207,6 +207,30 @@ class DispatchSpec(unittest.TestCase):
                     self.assertEqual(rows[-1]['disposition'], outcome)
                     self.assertNotIn('private ', raw)
 
+    def test_caller_observation_requires_the_matching_returned_worker_for_launch_arguments(self):
+        with tempfile.TemporaryDirectory() as directory:
+            checkout = Path(directory).resolve()
+            request, scope = self._codex_opportunity_request(checkout, True)
+            request['session_id'] = scope['session']
+            prepared = A.prepare(request, self.mapping, self.facts, ROOT, checkout)
+            started = A.launched(prepared, prepared['launch'], {'task_name': '/root/fixture-worker'})
+            returned = A.complete(started, '/root/fixture-worker', {'outcome': 'accept', 'summary': 'Fixture review'})
+
+            self.assertNotIn('codexLaunch', A.caller_route_observation(prepared)['state'])
+            self.assertNotIn('codexLaunch', A.caller_route_observation(started)['state'])
+            observation = A.caller_route_observation(returned)['state']['codexLaunch']
+            self.assertEqual(observation, {
+                'model': started['launch']['model'],
+                'reasoning_effort': started['launch']['reasoning_effort'],
+                'executor': '/root/fixture-worker',
+            })
+            self.assertNotIn('codexLaunch', A.caller_route_observation(dict(returned,
+                launchReturn={'task_name': '/root/other-worker'}))['state'])
+            self.assertNotIn('codexLaunch', A.caller_route_observation(dict(returned, launchReturn={}))['state'])
+            for identity in ('worker\ninvalid', 'x' * 513):
+                self.assertNotIn('codexLaunch', A.caller_route_observation(dict(returned,
+                    launchReturn={'task_name': identity}, executorIdentity=identity))['state'])
+
     def test_cli_should_leave_no_codex_log_for_historical_or_crossed_scope(self):
         with tempfile.TemporaryDirectory() as directory:
             directory = Path(directory)

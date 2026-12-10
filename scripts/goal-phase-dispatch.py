@@ -771,6 +771,17 @@ def caller_route_observation(state):
         if resolved.get('candidate') not in roles:
             raise ValueError('Invalid selected caller candidate')
         selected['resolved'] = resolved
+    if (state.get('status') == 'RETURNED' and isinstance(state.get('launch'), dict)
+            and isinstance(state.get('semanticResult'), dict)):
+        try:
+            executor = launch_identity(state.get('launchReturn'))
+            launch = scalar_fields(state['launch'], ('model', 'reasoning_effort'))
+            if (executor == state.get('executorIdentity') and len(executor) <= 512
+                    and set(launch) == {'model', 'reasoning_effort'}):
+                launch.update(scalar_fields({'executor': executor}, ('executor',)))
+                selected['codexLaunch'] = launch
+        except ValueError:
+            pass
     if 'arguments' in state:
         args = state['arguments'].get('input', {})
         selected['arguments'] = {'input': scalar_fields(args, ('attemptIdentity',))}

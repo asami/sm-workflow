@@ -9,7 +9,7 @@ components:
   - namespace: org.simplemodeling.textus
     id: AiRuntime
     version: 0.2.3-SNAPSHOT
-    capabilities: [textus-ai.bounded-task.v1, textus-ai.bounded-included-task.v1, textus-ai.generic-dispatch.v1, textus-ai.provider-routing.v1]
+    capabilities: [textus-ai.bounded-task.v1, textus-ai.bounded-included-task.v1, textus-ai.generic-dispatch.v1, textus-ai.provider-routing.v1, textus-ai.codex-caller-selection.v1]
 spi:
   bindings:
     - socket:
@@ -24,11 +24,18 @@ spi:
         cardinality: many
       provider:
         component: org.simplemodeling.textus.AiRuntime
+    - socket:
+        component: org.simplemodeling.textus.SmWorkflow
+        contract: textus-ai.codex-caller-selection.v1
+        cardinality: many
+      provider:
+        component: org.simplemodeling.textus.AiRuntime
 security:
   authentication:
     local_subject:
       id: sm-workflow-local
 config:
+  textus.ai.profile: codex-cli
   textus.subsystem.process-execution.packaged-scala-tools: '["metals-path-v1","scalafix-preview-path-v1"]'
   sm-workflow.external-evidence.issuer: 'sm-workflow'
   sm-workflow.external-evidence.record-collection: 'smworkflow-local-entity_collection-ec1_10_smworkflow_5_local_13_host_evidence-0-stable'

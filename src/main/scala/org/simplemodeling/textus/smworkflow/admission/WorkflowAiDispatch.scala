@@ -30,12 +30,35 @@ private[smworkflow] object WorkflowAiDispatch {
 
   val reviewMaximumBytes = 512 * 1024
   val phaseRoutingCapability = "textus-ai.provider-routing.v1"
+  private val _caller_selection_capability = "textus-ai.codex-caller-selection.v1"
   private val _legacy_routing_capability = "textus-ai.phase-25.4-routing.v1"
   private val _generic_capability = "textus-ai.generic-dispatch.v1"
   private val _continuation_capability = "textus-ai.response-continuation.v1"
 
   final class ProviderRoutingSocket extends AiRunnerSocketSet {
     override def spiContract: SpiContract[AiRunner] = SpiContract(phaseRoutingCapability, classOf[AiRunner])
+  }
+
+  final class CodexCallerSelectionSocket extends AiRunnerSocketSet {
+    override def spiContract: SpiContract[AiRunner] = SpiContract(_caller_selection_capability, classOf[AiRunner])
+  }
+
+  private def _caller_selection_runner(core: ActionCall.Core): Option[AiRunner] =
+    core.component.flatMap(_.port.get[CodexCallerSelectionSocket]).flatMap(
+      _.aiRunner(ComponentSelector(capabilities = Set(_caller_selection_capability)))(using core.executionContext).toOption)
+
+  private[admission] def recordCodexObservationC(core: ActionCall.Core, observation: Json): Consequence[Unit] = Consequence.run {
+    _caller_selection_runner(core).fold(Consequence.operationInvalid[Unit](
+      "Textus AI Codex caller observation is unavailable")) { runner =>
+      val contract = "textus-ai.codex-caller-observation.v1"
+      val request = AiRecordRequest("", Record.empty, metadata = Map(
+        "ai.task.contract" -> contract, "ai.task.codex-observation" -> observation.noSpaces))
+      executeRecordC(runner, request)(using core.executionContext).flatMap { response =>
+        if (response.metadata.get("ai.task.contract").contains(contract) &&
+            response.metadata.get("ai.task.disposition").contains("recorded")) Consequence.unit
+        else Consequence.operationInvalid("Textus AI did not acknowledge the Codex caller observation")
+      }
+    }
   }
 
   private def _advertised_runner(core: ActionCall.Core, capabilities: Set[String]): Option[AiRunner] =
@@ -238,7 +261,7 @@ private[smworkflow] object WorkflowAiDispatch {
     requiredCapabilities: Vector[String] = Vector.empty, requiredTools: Vector[String] = Vector.empty,
     contextAccess: String = "supplied-content", phaseRoutingCapability: Option[String] = None,
     workKind: Option[WorkKind] = None, continuationExchange: Option[ContinuationExchange] = None,
-    verifiedFreeOnly: Boolean = false)
+    verifiedFreeOnly: Boolean = false, callerRole: Option[String] = None)
   final case class GenericOutcome(disposition: Disposition, apiDisposition: Option[ApiDisposition], reason: Option[OutcomeReason],
     caller: Option[Caller], record: Record, model: Option[ModelId], metadata: Map[String, String])
 
@@ -304,7 +327,7 @@ private[smworkflow] object WorkflowAiDispatch {
     contextAccess: ContextAccess, kind: Option[WorkKind], capabilities: Vector[CapabilityId],
     tools: Vector[ToolId], limits: Limits, phaseRouting: Boolean, legacyModel: Option[ModelId],
     legacyReasoning: ReasoningClass, caller: Option[Caller], continuationExchange: Option[ContinuationExchange],
-    verifiedFreeOnly: Boolean)
+    verifiedFreeOnly: Boolean, callerRole: Option[String])
 
   private def _valid_wire_text(value: String): Boolean =
     Option(value).exists(v => v.nonEmpty && v == v.trim && !v.exists(_.isControl))
@@ -315,6 +338,9 @@ private[smworkflow] object WorkflowAiDispatch {
         WorkflowAiId.isValidValue(work.workIdentity) && WorkflowAiId.isValidValue(work.scope.resultType) &&
         work.schema != null && _valid_wire_text(work.reasoning) &&
         work.caller != null && work.requestedModel != null && work.requiredCapabilities != null && work.requiredTools != null &&
+        work.callerRole != null && work.callerRole.forall(role => _legacy_standard.contains(role) &&
+          work.contextAccess == ContextAccess.CallerLocal.wire && thinking.nonEmpty && work.caller.isEmpty &&
+          work.requestedModel.isEmpty && !diagnostic) &&
         work.phaseRoutingCapability != null && work.workKind != null && work.continuationExchange != null &&
         (!work.verifiedFreeOnly || (work.phaseRoutingCapability.nonEmpty && thinking.nonEmpty && !diagnostic)) &&
         (work.continuationExchange.isEmpty || (work.phaseRoutingCapability.nonEmpty && thinking.nonEmpty)) &&
@@ -343,7 +369,7 @@ private[smworkflow] object WorkflowAiDispatch {
         legacyModel = work.requestedModel.map(ModelId.apply),
         legacyReasoning = ReasoningClass(work.reasoning),
         caller = work.caller.map(route => Caller(ModelId(route.model), ReasoningEffort(route.effort))),
-        continuationExchange = work.continuationExchange, verifiedFreeOnly = work.verifiedFreeOnly))
+        continuationExchange = work.continuationExchange, verifiedFreeOnly = work.verifiedFreeOnly, callerRole = work.callerRole))
     else Consequence.operationIllegal("ai.task.invalid", "Invalid workflow AI dispatch request")
 
   private[admission] val preparationNoSendCode = "ai.task.generic.preparation.no-send"
@@ -507,7 +533,9 @@ private[smworkflow] object WorkflowAiDispatch {
       "requiredCapabilities" -> intent.capabilities.map(_.value).asJson,
       "requiredTools" -> intent.tools.map(_.value).asJson, "maxLatencyMillis" -> intent.limits.maxLatency.toMillis.asJson,
       "budgetMicrounits" -> intent.limits.costBudget.value.asJson, "maxOutputCharacters" -> intent.limits.outputLimit.value.asJson,
-      "maxInputBytes" -> intent.limits.inputLimit.value.asJson, "callerEligible" -> intent.caller.nonEmpty.asJson) ++
+      "maxInputBytes" -> intent.limits.inputLimit.value.asJson,
+      "callerEligible" -> (intent.caller.nonEmpty || intent.callerRole.nonEmpty).asJson) ++
+      intent.callerRole.map(role => "callerRole" -> role.asJson) ++
       intent.kind.toVector.map(value => "workKind" -> value.wire.asJson) ++
       target.map(value => "diagnosticTarget" -> value.wire.asJson) ++
       Option.when(intent.verifiedFreeOnly)("routingPolicy" -> "verified-free-v1".asJson) ++
@@ -536,12 +564,14 @@ private[smworkflow] object WorkflowAiDispatch {
       val caller = for {
         model <- metadata.get("ai.task.caller_model")
         effort <- metadata.get("ai.task.caller_effort")
-        offered <- intent.caller if ExternalId.isValidValue(model) && _valid_(effort)
-        if thinking.nonEmpty || (offered.model.wire == model && offered.effort.wire == effort)
+        if ExternalId.isValidValue(model) && _valid_(effort)
+        if intent.callerRole.nonEmpty || intent.caller.exists(offered =>
+          thinking.nonEmpty || (offered.model.wire == model && offered.effort.wire == effort))
       } yield Caller(ModelId(model), ReasoningEffort(effort))
       val bound = metadata.get("ai.task.contract").contains(contract) &&
         metadata.get("ai.task.id").contains(intent.requestId.value) &&
         metadata.get("ai.task.thinking_model") == thinking.map(_.wire) &&
+        metadata.get("ai.task.caller_role") == intent.callerRole &&
         (!intent.verifiedFreeOnly || metadata.get("ai.task.routing_policy").contains("verified-free-v1")) &&
         target.forall(value => metadata.get("ai.task.diagnostic_target").contains(value.wire))
       val structured = (api, metadata.get("ai.task.api_result")) match {
@@ -682,6 +712,38 @@ private[smworkflow] object WorkflowAiDispatch {
         if (fields("source").contains(Json.Null)) fields.remove("source") else fields))
   }
   private val _resolved_caller_reason = "Textus AI selected the caller from the abstract thinking model"
+  private val _resolved_role_reason = "Textus AI resolved the issued Codex role"
+
+  private[admission] def roleResolved(decision: Decision): Boolean =
+    decision != null && decision.source.contains(DecisionSource.TextusAi) && decision.reason == _resolved_role_reason
+
+  /** Use the registered resolver only for a fresh assignment. Legacy assembly
+    * owners without this socket and retained decisions keep their existing path. */
+  private[admission] def resolveFreshCallerC(core: ActionCall.Core, scope: Scope, fallback: Decision):
+      Consequence[Decision] = _caller_selection_runner(core) match {
+    case None =>
+      core.component.flatMap(_.subsystem).flatMap(_.descriptor).fold(Consequence.success(fallback)) { descriptor =>
+        org.goldenport.cncf.subsystem.GenericSubsystemDescriptor.resolveAssemblySpiBindings(descriptor).flatMap { bindings =>
+          if (bindings.exists(_.socket.contract == _caller_selection_capability))
+            Consequence.configurationInvalid(s"The selected assembly requires an active ${_caller_selection_capability} runner")
+          else Consequence.success(fallback)
+        }
+      }
+    case Some(runner) =>
+      val work = GenericWork(scope, scope.identity, Record.dataAuto("type" -> "object"), None,
+        "standard-work", 60000L, 0L, 4096, reviewMaximumBytes, contextAccess = ContextAccess.CallerLocal.wire,
+        callerRole = Some(fallback.role))
+      dispatchRetainedC(runner, work,
+        () => Consequence.operationIllegal("ai.task.encoder", "Caller-local work has no API payload"), core)(using core.executionContext)
+        .flatMap {
+          case value if value.disposition == Disposition.CallerExecution && value.caller.nonEmpty =>
+            val caller = value.caller.get
+            Consequence.success(fallback.copy(model = caller.model.wire, effort = caller.effort.wire,
+              reason = _resolved_role_reason, source = Some(DecisionSource.TextusAi)))
+          case _ => Consequence.configurationInvalid("Textus AI did not resolve the issued Codex role")
+        }
+  }
+
   private def _valid_execution_label(value: String): Boolean =
     value.matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 
@@ -692,6 +754,7 @@ private[smworkflow] object WorkflowAiDispatch {
       effort <- fields.get[String]("ai.task.caller_effort").toOption.filter(_valid_execution_label)
       if template.transport == "codex"
       decision <- fields.get[String]("ai.task.thinking_model").toOption match {
+        case Some(thinking) if _valid_execution_label(thinking) && roleResolved(template) => Some(template)
         case Some(thinking) if _valid_execution_label(thinking) =>
           Some(template.copy(model = model, effort = effort, reason = _resolved_caller_reason,
             source = Some(DecisionSource.TextusAi)))
@@ -751,14 +814,15 @@ private[smworkflow] object WorkflowAiDispatch {
   }
   // Versioned counterparts of the standard caller mapping. This is a policy
   // choice, not evidence that an executor is available or an effect authorized.
-  private val standard = Map(
+  // Read compatibility for historical v1 decisions and older runtime assemblies.
+  private val _legacy_standard = Map(
     "mechanical" -> ("gpt-6-luna", "medium"), "small" -> ("gpt-6.1-terra", "medium"),
     "ordinary" -> ("gpt-6.1-terra", "high"), "sol-medium" -> ("gpt-6.1-sol", "medium"),
     "difficult" -> ("gpt-6.1-sol", "high"), "hardest" -> ("gpt-6.1-sol", "xhigh"))
   def standardDecision(dispatch: GoalPhaseDispatchPolicy.Capture): Option[Decision] = {
     if (!GoalPhaseDispatchPolicy.valid(dispatch) || dispatch.placement != "DELEGATED") None
     else {
-      val candidates = dispatch.candidates.flatMap(role => standard.get(role).map { case (model, effort) =>
+      val candidates = dispatch.candidates.flatMap(role => _legacy_standard.get(role).map { case (model, effort) =>
         Candidate(role, Route("codex", model, effort), available = true, admittedByPolicy = true,
           "Versioned standard policy selection; executor availability remains unverified")
       })
@@ -766,6 +830,9 @@ private[smworkflow] object WorkflowAiDispatch {
         Decision(route.provider, c.role, route.model, route.effort, c.reason)))
     }
   }
+  private[admission] def fallbackDecisionValid(dispatch: GoalPhaseDispatchPolicy.Capture, decision: Decision): Boolean =
+    standardDecision(dispatch).contains(decision) || (roleResolved(decision) && decisionValid(dispatch, decision))
+
   def decisionValid(dispatch: GoalPhaseDispatchPolicy.Capture, decision: Decision): Boolean =
     decision != null && (standardDecision(dispatch).contains(decision) ||
       (decision.source.contains(DecisionSource.TextusAi) && decision.transport == "codex" &&

@@ -169,8 +169,10 @@ private[smworkflow] object GoalPhasePhaseMetrics {
     outcome: String, reason: Option[String], candidates: Option[Int], selectedCases: Option[Int],
     caseCoverage: Option[String])
   final case class DiagnosticObservation(identity: String, tool: String, outcome: Option[String], selected: Option[Boolean], started: Option[Boolean])
+  final case class CodexLaunch(model: String, effort: String, executor: String) derives io.circe.Codec.AsObject
   final case class RouteFact(phaseSession: String, continuation: String, owner: String, revision: Long, source: String,
-    role: String, route: String, disposition: String, reason: String, stepIdentity: Option[String] = None)
+    role: String, route: String, disposition: String, reason: String, stepIdentity: Option[String] = None,
+    codexLaunch: Option[CodexLaunch] = None)
   given Encoder[RouteFact] = deriveEncoder
   given Decoder[RouteFact] = deriveDecoder
   final case class CountRow(identity: String, unit: String, total: Option[Int], selected: Option[Int],

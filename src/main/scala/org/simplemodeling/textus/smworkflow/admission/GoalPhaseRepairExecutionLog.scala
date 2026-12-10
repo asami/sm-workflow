@@ -98,10 +98,27 @@ private[smworkflow] object GoalPhaseRepairExecutionLog {
     case _ => "launch-unconfirmed" -> "termination-unrecognized"
   }
 
+  final case class CodexSelection(model: String, effort: String, source: String) derives io.circe.Codec.AsObject
+
+  private def _codex_selection(decision: Option[WorkflowAiDispatch.Decision]): Option[CodexSelection] =
+    decision.filter(_.transport == "codex").map(value =>
+      CodexSelection(value.model, value.effort, value.source.fold("workflow-policy")(_.wire)))
+
+  private def _record_codex_observation(core: ActionCall.Core, opportunity: Opportunity, continuation: String,
+      event: String, selected: CodexSelection, launch: Option[GoalPhasePhaseMetrics.CodexLaunch]): Unit = {
+    val body = Json.obj("session" -> opportunity.session.asJson, "opportunityId" -> opportunity.opportunityId.asJson,
+      "continuation" -> continuation.asJson, "event" -> event.asJson,
+      "selection" -> selected.asJson, "confirmedLaunch" -> launch.asJson).dropNullValues
+    if (!WorkflowAiDispatch.recordCodexObservationC(core, body).isSuccess)
+      _record(core, opportunity, continuation, "codex", "caller-observation-not-mirrored",
+        "textus-ai-caller-observation-unavailable", None, Some(continuation), disposition = Some("not-recorded"))
+  }
+
   final case class Details(encodedBytes: Option[Long] = None, maximumBytes: Option[Long] = None,
     minimumBytes: Option[Long] = None, elapsedMillis: Option[Long] = None, httpStatus: Option[Int] = None,
     routePreflight: Option[GoalPhaseOperatingProfiles.ProviderBlock] = None, inputSizeMeasured: Option[Boolean] = None,
-    providerConfiguration: Option[WorkflowAiDispatch.ConfigurationPreflight] = None) {
+    providerConfiguration: Option[WorkflowAiDispatch.ConfigurationPreflight] = None,
+    codexSelection: Option[CodexSelection] = None, confirmedCodexLaunch: Option[GoalPhasePhaseMetrics.CodexLaunch] = None) {
     def json: Json = {
       val numbers = Vector("encodedBytes" -> encodedBytes, "maximumBytes" -> maximumBytes,
       "minimumBytes" -> minimumBytes, "elapsedMillis" -> elapsedMillis, "httpStatus" -> httpStatus.map(_.toLong))
@@ -114,7 +131,9 @@ private[smworkflow] object GoalPhaseRepairExecutionLog {
       val configuration = providerConfiguration.toVector.flatMap(value =>
         Vector("configurationStage" -> value.stage.asJson, "dispatchEffect" -> value.dispatchEffect.asJson) ++
           value.property.map(key => "setting" -> key.asJson))
-      Json.obj((numbers ++ preflight ++ configuration ++ inputSizeMeasured.map(value => "inputSizeMeasured" -> value.asJson))*)
+      Json.obj((numbers ++ preflight ++ configuration ++ inputSizeMeasured.map(value => "inputSizeMeasured" -> value.asJson) ++
+        codexSelection.map(value => "codexSelection" -> value.asJson) ++
+        confirmedCodexLaunch.map(value => "confirmedCodexLaunch" -> value.asJson))*)
     }
   }
 
@@ -230,18 +249,30 @@ private[smworkflow] object GoalPhaseRepairExecutionLog {
     _record(core, opportunity, attempt, "claude-code", event, reason, evidence, Some(continuation),
       disposition = Some(event), details = providerReason(reason, facts)._2)
 
-  def callerIssued(core: ActionCall.Core, opportunity: Opportunity, continuation: String, route: CallerRoute): Unit = {
+  def callerIssued(core: ActionCall.Core, opportunity: Opportunity, continuation: String, route: CallerRoute,
+      decision: Option[WorkflowAiDispatch.Decision] = None): Unit = {
     val evidence = Some(continuation)
+    val selected = Option.when(route == CallerRoute.Codex)(_codex_selection(decision)).flatten
     if (route == CallerRoute.Codex)
       _record(core, opportunity, continuation, route.tool, "candidate", "caller-route-available", evidence, evidence)
     _record(core, opportunity, continuation, route.tool, "selected", route.reason, evidence, evidence,
-      disposition = Some(route.disposition))
+      disposition = Some(route.disposition), details = Details(codexSelection = selected))
+    selected.foreach(_record_codex_observation(core, opportunity, continuation, "caller-selected", _, None))
   }
 
   def callerResultAdmitted(core: ActionCall.Core, opportunity: Opportunity, continuation: String,
-    outcome: String, evidence: String): Unit =
+    outcome: String, evidence: String, decision: Option[WorkflowAiDispatch.Decision] = None,
+    observedLaunch: Option[GoalPhasePhaseMetrics.CodexLaunch] = None, executor: Option[String] = None): Unit = {
+    val selected = _codex_selection(decision)
+    val launch = for {
+      pair <- selected
+      observed <- observedLaunch
+      if observed.model == pair.model && observed.effort == pair.effort && executor.contains(observed.executor)
+    } yield observed
     _record(core, opportunity, continuation, "codex", "result-admitted", outcome, Some(evidence), Some(continuation),
-      disposition = Some(outcome))
+      disposition = Some(outcome), details = Details(codexSelection = selected, confirmedCodexLaunch = launch))
+    selected.foreach(_record_codex_observation(core, opportunity, continuation, "caller-result-admitted", _, launch))
+  }
 
   /** Project finite, attributable provider facts from the existing retained
     * provider receipt. A route disposition is not a process-start receipt. */

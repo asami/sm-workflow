@@ -361,7 +361,7 @@ private[smworkflow] object GoalPhaseOperatingProfiles {
       value.dispatch.exists(WorkflowAiDispatch.decisionValid(_, decision))) &&
     value.workScope != null && value.fallbackDecision != null && value.fallbackDecision.forall(decision =>
       value.dispatchDecision.exists(_.transport == "api") && value.dispatch.exists(policy =>
-        WorkflowAiDispatch.standardDecision(policy).contains(decision))) &&
+        WorkflowAiDispatch.fallbackDecisionValid(policy, decision))) &&
     value.providerTakeover.forall(evidence => value.dispatch.exists(GoalPhaseProviderTakeover.valid(evidence, _))) &&
     value.reasoningClass != null && value.reasoningClass.forall(_name) && value.mappingIdentity != null &&
     value.mappingRevision != null && value.configured != null && value.selected != null &&

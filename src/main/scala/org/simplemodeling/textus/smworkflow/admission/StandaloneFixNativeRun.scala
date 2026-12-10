@@ -380,8 +380,23 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
     selected <- GoalPhaseOperatingProfiles.captureFreshC(context, input.kind, Some(classification), order.requirement, None,
       input.kind == "Review" || input.deliveryReevaluation.nonEmpty)
     captured <- _task_dispatch_work_c(input.copy(operatingProfile = Some(selected._2)), order.request.continuationId, payload)
+    resolved <- _resolve_fresh_task_caller_c(captured, core)
   } yield work.copy(current = order.copy(requirement = selected._1,
-    request = order.request.copy(input = order.request.input.map(_.copy(value = captured)))))
+    request = order.request.copy(input = order.request.input.map(_.copy(value = resolved)))))
+
+  private def _resolve_fresh_task_caller_c(work: S.Work, core: Option[ActionCall.Core]): Consequence[S.Work] = {
+    val selection = for {
+      current <- core
+      profile <- work.operatingProfile
+      scope <- profile.workScope
+      fallback <- profile.dispatchDecision.filter(_.transport == "codex")
+    } yield (current, profile, scope, fallback)
+    selection.fold(Consequence.success(work)) { (current, profile, scope, fallback) =>
+      WorkflowAiDispatch.resolveFreshCallerC(current, scope, fallback).map { decision =>
+        work.copy(operatingProfile = Some(profile.copy(dispatchDecision = Some(decision))))
+      }
+    }
+  }
 
   private def _task_dispatch_work_c(work: S.Work, continuation: ContinuationIdentity, payload: Payload): Consequence[S.Work] =
     work.operatingProfile.filter(_.dispatchDecision.nonEmpty) match {

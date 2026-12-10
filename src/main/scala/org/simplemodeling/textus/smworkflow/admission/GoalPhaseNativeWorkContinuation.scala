@@ -6458,7 +6458,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       _ <- _preissue_c(draft, core)
       _ <- if (GoalPhaseQualification.satisfied(d, draft.controller, draft.validation, core)) Consequence.unit
         else F.invalid("grouped review cannot dispatch before required qualification")
-      captured <- _capture_assigned_c(draft, Vector.empty, core)
+      captured <- _capture_assigned_c(draft, Vector.empty, core, resolveCaller = false)
       capturedOrder <- _work_order_c(captured)
       independent = capturedOrder.requirement.disposition.exists(d => d.placement == ExecutionPlacement.Delegated &&
         d.independence == ExecutionIndependence.Required)
@@ -6514,7 +6514,6 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             case _ => Left(selections.collectFirst { case Left(reason) => reason }
               .getOrElse("claude-grouped-program-mismatch"))
           }
-          val groupedBinding = binding.copy(claudeProgram = program.toOption)
           val opportunity = GoalPhaseRepairExecutionLog.phaseOpportunity(d, binding.session, binding.step.getOrElse(binding.phase),
             binding.candidate.tree, binding.continuation, binding.kind)
           def _log_claude_(attempt: NativeReviewAttempt.Binding, outcome: NativeReviewAttempt.Outcome,
@@ -6541,9 +6540,19 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
               _invoke_native_review(attempt, prompt, requires, criteria, packet.text, core, selection)
             }
           }
-          val initial = NativeReviewAttempt.GroupedCheckpoint(groupedBinding, resource, pair(0)._1.scope, pair(1)._1.scope,
-            "intent", None, None)
+          val caller = for {
+            profile <- binding.profile
+            scope <- profile.workScope
+            fallback <- profile.fallbackDecision
+          } yield (profile, scope, fallback)
           for {
+            profile <- caller.fold(Consequence.success(binding.profile)) { (profile, scope, fallback) =>
+              WorkflowAiDispatch.resolveFreshCallerC(core, scope, fallback).map(decision =>
+                Some(profile.copy(fallbackDecision = Some(decision))))
+            }
+            groupedBinding = binding.copy(profile = profile, claudeProgram = program.toOption)
+            initial = NativeReviewAttempt.GroupedCheckpoint(groupedBinding, resource, pair(0)._1.scope, pair(1)._1.scope,
+              "intent", None, None)
             intended <- NativeReviewAttempt.saveGroupedC(source, d.configuration, core, cursor.from, initial)
             first = _invoke_(0, groupedBinding, intended)
             firstValue = initial.copy(phase = "first-result", firstOutcome = Some(first))
@@ -7896,15 +7905,16 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         } yield restored.copy(work = restored.work.copy(current = marked)) }
         case None => _owned_native_review(plan) match {
         case Some(retained) => _restore_native_review_c(plan, retained)
-        case None => _capture_assigned_c(plan, failureHistory, core).flatMap { captured =>
+        case None => _capture_assigned_c(plan, failureHistory, core, resolveCaller = plan.nativeReview.isEmpty).flatMap { captured =>
           plan.nativeReview.filter(_.route == NativeReviewAttempt.Route.Codex)
-            .flatMap(_.value.binding.profile).flatMap(_.fallbackDecision) match {
+            .flatMap(_.value.binding.profile).flatMap(profile => profile.fallbackDecision.orElse(
+              profile.dispatchDecision.filter(WorkflowAiDispatch.roleResolved))) match {
             case None => Consequence.success(captured)
             case Some(fallback) => for {
               order <- _work_order_c(captured)
               profile <- captured.input.operatingProfile.map(Consequence.success)
                 .getOrElse(F.invalid("Retained fallback has no issued operating profile"))
-              _ <- if (profile.dispatch.exists(policy => WorkflowAiDispatch.standardDecision(policy).contains(fallback)))
+              _ <- if (profile.dispatch.exists(policy => WorkflowAiDispatch.fallbackDecisionValid(policy, fallback)))
                 Consequence.unit else F.invalid("Retained Codex fallback differs from the issued logical policy")
               selected <- plan.nativeReview.flatMap(_.value.outcome).filter(_.status == "caller-execution")
                 .flatMap(_.receipt) match {
@@ -7965,7 +7975,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       }
       observed <- if (strategic.isEmpty && plan.nativeReview.isEmpty && plan.nativeProgramRepair.isEmpty &&
           Set("ImplementStep", "RepairStep", "TriageStep")(withfallback.input.kind) &&
-          withfallback.input.operatingProfile.flatMap(_.dispatch).exists(_.placement == "DELEGATED"))
+          withfallback.input.operatingProfile.flatMap(_.dispatch).exists(_.placement == "DELEGATED") &&
+          !withfallback.input.operatingProfile.flatMap(_.dispatchDecision).exists(WorkflowAiDispatch.roleResolved))
         _caller_local_decision_c(withfallback, core)
       else Consequence.success(withfallback)
       _ <- issued.suspendC(intent, observed.work)(using core.executionContext)
@@ -7976,7 +7987,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
               GoalPhaseRepairExecutionLog.isPhaseCodexCaller(observed.work) =>
           val continuation = order.request.continuationId.value
           GoalPhaseRepairExecutionLog.callerIssued(core, _caller_opportunity(observed, continuation), continuation,
-            GoalPhaseRepairExecutionLog.CallerRoute.Codex)
+            GoalPhaseRepairExecutionLog.CallerRoute.Codex, observed.input.operatingProfile.flatMap(_.dispatchDecision))
         case _ => ()
       }
     } yield observed
@@ -8037,7 +8048,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     } yield ()
 
     private def _capture_assigned_c(plan: Prepared, history: Vector[GoalPhaseProviderTakeover.Failure],
-      core: ActionCall.Core): Consequence[Prepared] = {
+      core: ActionCall.Core, resolveCaller: Boolean = true): Consequence[Prepared] = {
       val context = _current_operating_context(core)
       for {
         work <- GoalPhaseOperatingProfiles.bindFreshC(plan.work,
@@ -8046,7 +8057,23 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           isolateContext = plan.input.kind == "TriageStep", failureHistory = history,
           optimizationProfile = plan.source.started.receipt.payload.value.optimizationProfile)
         captured <- NativeWorkflowOperationOutput.workInputC(work)
-      } yield plan.copy(work = work, input = captured)
+        prepared = plan.copy(work = work, input = captured)
+        selected <- if (resolveCaller) _resolve_fresh_caller_c(prepared, core) else Consequence.success(prepared)
+      } yield selected
+    }
+
+    private def _resolve_fresh_caller_c(plan: Prepared, core: ActionCall.Core): Consequence[Prepared] = {
+      val selection = for {
+        profile <- plan.input.operatingProfile
+        scope <- profile.workScope
+        fallback <- profile.dispatchDecision.filter(_.transport == "codex")
+      } yield (profile, scope, fallback)
+      selection.fold(Consequence.success(plan)) { (profile, scope, fallback) => for {
+        decision <- WorkflowAiDispatch.resolveFreshCallerC(core, scope, fallback)
+        order <- _work_order_c(plan)
+        input = plan.input.copy(operatingProfile = Some(profile.copy(dispatchDecision = Some(decision))))
+        work = order.copy(request = order.request.copy(input = order.request.input.map(_.copy(value = input))))
+      } yield plan.copy(work = plan.work.copy(current = work), input = input) }
     }
 
     private def _work_order_c(plan: Prepared): Consequence[WorkflowContinuation.WorkOrder[S.Request]] =
@@ -8353,9 +8380,11 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
               opportunity <- admittedopportunity
               route <- submitted.result.value.callerRouteObservation
               if route.owner == "dispatch" && route.route == "codex" && route.disposition == "selected"
-              _ <- submitted.evidence.execution
+              execution <- submitted.evidence.execution
             } GoalPhaseRepairExecutionLog.callerResultAdmitted(call, opportunity, submitted.continuationId.value,
-              submitted.result.value.outcome, submitted.resultReference.identity)
+              submitted.result.value.outcome, submitted.resultReference.identity,
+              admittedMetricsWork.flatMap(_._1.operatingProfile).flatMap(_.dispatchDecision),
+              route.codexLaunch, Some(execution.executorContextIdentity))
             accepted = NativeWorkflowOperationOutput.accepted(submitted, record, journal)
             projected = accepted match {
               case value: org.simplemodeling.textus.smworkflow.value.GoalPhaseWorkSubmissionResult =>
