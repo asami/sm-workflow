@@ -15,6 +15,7 @@ import argparse
 from contextlib import ExitStack
 import copy
 from datetime import datetime, timezone
+from functools import wraps
 import hashlib
 import json
 import os
@@ -1059,6 +1060,16 @@ def subscription_design_receipt(state, worker, terminal, directive_bytes, observ
                 'directiveBytes': directive_bytes, 'observed': copy.deepcopy(observed)}}
 
 
+def _observes_codex_opportunity(transition):
+    @wraps(transition)
+    def observed(state, *args, **kwargs):
+        advanced = transition(state, *args, **kwargs)
+        _record_codex_opportunity_transition(transition.__name__, state, advanced)
+        return advanced
+    return observed
+
+
+@_observes_codex_opportunity
 def launched(state, arguments, result):
     """Bind the actual successful start tool return. Provider identity stays unknown."""
     if state['status'] != 'PREPARED' or arguments != state['launch']:
@@ -1109,6 +1120,7 @@ def recover_delivery_launch(state, request, arguments, result):
     return retained
 
 
+@_observes_codex_opportunity
 def rejected(state, arguments, rejection, capabilities):
     """Only an explicit model/effort absence proving no execution permits the next edge."""
     if state['status'] != 'PREPARED' or arguments != state['launch']:
@@ -1189,6 +1201,7 @@ def returned_result(request, value):
     return copy.deepcopy(value)
 
 
+@_observes_codex_opportunity
 def complete(state, agent_id, semantic_result, observed=None, resources=None):
     if state['status'] not in ('STARTED', 'UNCERTAIN') or launch_identity(state['launchReturn']) != agent_id:
         raise ValueError('Only the actual launched agent can supply its return')
@@ -1244,6 +1257,7 @@ def clarify_delivery_result(state, agent_id, semantic_result):
     return state
 
 
+@_observes_codex_opportunity
 def uncertain(state, agent_id, reason):
     """Retain a lost response after a real start; it cannot select a fallback."""
     if (state.get('status') != 'STARTED' or launch_identity(state.get('launchReturn')) != agent_id
@@ -1505,7 +1519,6 @@ def dispatch(request, mapping, capabilities, launch, root=None, repository=None,
 
 
 CODEX_OPPORTUNITY_SCHEMA = 'sm-workflow.codex-opportunity-event.v1'
-CODEX_OPPORTUNITY_TRANSITIONS = {'launched', 'recover_delivery_launch', 'complete', 'uncertain', 'rejected'}
 CODEX_OPPORTUNITY_WORKFLOWS = {
     'GoalPhaseWorkResult': 'goal-phase',
     'DelegateTaskWorkResult': 'delegate-task',
@@ -1641,20 +1654,36 @@ def _append_codex_opportunity_events(scope, facts):
                 pass
             directory = os.open(name, directory_flags, dir_fd=directory)
             close.callback(os.close, directory)
-        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+        flags = os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
         log = os.open('codex-ai-opportunities.jsonl', flags, 0o600, dir_fd=directory)
         close.callback(os.close, log)
         info = os.fstat(log)
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise OSError('Codex opportunity log must be a regular file owned by the checkout')
+        pending = {(f"{scope['continuation']}:codex:{index + 1}", event)
+                   for index, event, _, _ in facts}
+        with os.fdopen(os.dup(log), 'rb') as retained:
+            for line in retained:
+                try:
+                    row = json.loads(line)
+                except (UnicodeDecodeError, ValueError):
+                    continue
+                if (isinstance(row, dict) and row.get('schemaVersion') == CODEX_OPPORTUNITY_SCHEMA
+                        and all(row.get(key) == scope[key] for key in ('session', 'opportunityId', 'continuation'))
+                        and isinstance(row.get('attempt'), str) and isinstance(row.get('event'), str)):
+                    pending.discard((row['attempt'], row['event']))
         for index, event, reason, disposition in facts:
+            attempt = f"{scope['continuation']}:codex:{index + 1}"
+            if (attempt, event) not in pending:
+                continue
             row = dict(scope, schemaVersion=CODEX_OPPORTUNITY_SCHEMA,
                        timestamp=datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z'),
-                       attempt=f"{scope['continuation']}:codex:{index + 1}", tool='codex',
+                       attempt=attempt, tool='codex',
                        event=event, reason=reason, disposition=disposition)
             line = (json.dumps(row, ensure_ascii=False, separators=(',', ':')) + '\n').encode('utf-8')
             if os.write(log, line) != len(line):
                 raise OSError('Short Codex opportunity log write')
+            pending.remove((attempt, event))
 
 
 def _record_codex_opportunity_transition(operation, previous, state):
@@ -1680,8 +1709,6 @@ def main():
     args = parser.parse_args()
     values = json.loads(Path(args.input).read_text())
     state = globals()[args.operation](**values)
-    if args.operation in CODEX_OPPORTUNITY_TRANSITIONS:
-        _record_codex_opportunity_transition(args.operation, values['state'], state)
     print(json.dumps(state, ensure_ascii=False, indent=2))
 
 

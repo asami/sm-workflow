@@ -6430,8 +6430,13 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
 
     private def _review_provider_outcome(core: ActionCall.Core, opportunity: GoalPhaseRepairExecutionLog.Opportunity,
       binding: NativeReviewAttempt.Binding, outcome: NativeReviewAttempt.Outcome, evidence: String): Unit = {
-      GoalPhaseRepairExecutionLog.providerOutcome(core, opportunity, binding.continuation, binding.attempt,
-        outcome.status, NativeReviewAttempt.noSendDetail(outcome), evidence, outcome.receipt.map(_.facts))
+      val facts = outcome.receipt.map(_.facts)
+      if (NativeReviewAttempt.packageNonstart(outcome))
+        GoalPhaseRepairExecutionLog.routesNotEvaluated(core, opportunity, binding.attempt, Some(binding.continuation),
+          outcome.reason, Some(evidence), None, facts)
+      else
+        GoalPhaseRepairExecutionLog.providerOutcome(core, opportunity, binding.continuation, binding.attempt,
+          outcome.status, outcome.reason, evidence, facts)
       if (outcome.status == "configuration-error")
         GoalPhaseRepairExecutionLog.claudeEvaluation(core, opportunity, binding.continuation, binding.attempt,
           "not-evaluated", outcome.reason, Some(evidence), outcome.receipt.map(_.facts))
@@ -6515,7 +6520,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           def _log_claude_(attempt: NativeReviewAttempt.Binding, outcome: NativeReviewAttempt.Outcome,
             eligible: Boolean, evidence: String): Unit = {
             val reason = if (outcome.status == "completed") Some("not-evaluated" -> "prior-route-satisfied")
-              else if (outcome.status == "configuration-error") None
+              else if (outcome.status == "configuration-error" || NativeReviewAttempt.packageNonstart(outcome)) None
               else if (!eligible) Some("not-evaluated" ->
                 (if (outcome.reason == "grouped-first-not-completed") outcome.reason else "prior-review-outcome-ineligible"))
               else program.left.toOption.map(code => _claude_preparation_event(code) -> code)
@@ -6683,7 +6688,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       resultref = saved.identity.value + "@" + saved.revision.value
       _ = if (input.isLeft)
         GoalPhaseRepairExecutionLog.routesNotEvaluated(core, opportunity, binding.attempt, Some(binding.continuation),
-          NativeReviewAttempt.noSendDetail(outcome), Some(resultref), block, outcome.receipt.map(_.facts))
+          outcome.reason, Some(resultref), block, outcome.receipt.map(_.facts))
       else _review_provider_outcome(core, opportunity, binding, outcome, resultref)
       _ <- NativeReviewAttempt.configurationStopC(binding, Some(outcome))
       first = NativeReviewAttempt.Retained(saved, firstValue)

@@ -153,34 +153,42 @@ class DispatchSpec(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'different issued Request'):
                     A.restore(retained, reread)
 
-    def test_cli_should_write_codex_lifecycle_to_the_separate_log_in_each_admitted_checkout(self):
+    def test_cli_and_import_should_share_codex_lifecycle_logging_and_idempotence(self):
         with tempfile.TemporaryDirectory() as directory:
             directory = Path(directory)
-            for phase in (True, False):
-                with self.subTest(workflow='phase' if phase else 'delegation'):
+            for workflow in ('review', 'validation-repair', 'delegation'):
+                with self.subTest(workflow=workflow):
                     # Given an admitted checkout with a runtime-owned log and issued caller work.
-                    checkout = directory / ('phase' if phase else 'delegation')
+                    phase = workflow != 'delegation'
+                    checkout = directory / workflow
                     logs = checkout / 'target/sm-workflow/logs'
                     logs.mkdir(parents=True)
                     native_log = logs / 'ai-opportunities.jsonl'
                     native_log.write_bytes(b'{"native":"original"}\n')
                     request, scope = self._codex_opportunity_request(checkout, phase)
+                    if workflow == 'validation-repair':
+                        request['work']['kind'] = scope['work_kind'] = 'RepairStep'
+                        scope['candidate'] = ''
+                        scope['opportunity_id'] = scope['session'] + ':ordered-validation:666:validation'
                     request['work']['purpose'] = 'private prompt specimen'
                     prepared = A.prepare(request, self.mapping, self.facts, ROOT, checkout)
                     log = logs / 'codex-ai-opportunities.jsonl'
                     tool_result = {'task_name': 'actual-worker'}
-                    self.assertEqual(A.launched(prepared, prepared['launch'], tool_result)['status'], 'STARTED')
-                    self.assertFalse(log.exists())
-
-                    # When the CLI sees a real start tool response and a return from that worker.
-                    started, launch_stderr = self._codex_transition_cli(directory, 'launched', state=prepared,
+                    # When the imported adapter sees the actual tool response and the worker return.
+                    started = A.launched(prepared, prepared['launch'], tool_result)
+                    outcome = 'accept' if workflow == 'review' else 'completed'
+                    result = {'outcome': outcome, 'summary': 'private return specimen'}
+                    returned = A.complete(started, 'actual-worker', result)
+                    observed = log.read_bytes()
+                    replayed_start, launch_stderr = self._codex_transition_cli(directory, 'launched', state=prepared,
                         arguments=prepared['launch'], result=tool_result)
-                    outcome = 'accept' if phase else 'completed'
-                    returned, return_stderr = self._codex_transition_cli(directory, 'complete', state=started,
-                        agent_id='actual-worker', semantic_result={'outcome': outcome, 'summary': 'private return specimen'})
+                    replayed_return, return_stderr = self._codex_transition_cli(directory, 'complete', state=started,
+                        agent_id='actual-worker', semantic_result=result)
 
-                    # Then stdout retains the transition and one bounded Codex attempt is recorded separately.
+                    # Then the CLI emits the same state and does not log a second launch or return.
                     self.assertEqual((started['status'], returned['status']), ('STARTED', 'RETURNED'))
+                    self.assertEqual((replayed_start, replayed_return), (started, returned))
+                    self.assertEqual(log.read_bytes(), observed)
                     self.assertEqual((launch_stderr, return_stderr), ('', ''))
                     self.assertEqual(native_log.read_bytes(), b'{"native":"original"}\n')
                     raw = log.read_text(encoding='utf-8')
@@ -261,9 +269,9 @@ class DispatchSpec(unittest.TestCase):
             raw = (logs / 'codex-ai-opportunities.jsonl').read_text(encoding='utf-8')
             rows = [json.loads(line) for line in raw.splitlines()]
             self.assertEqual([row['event'] for row in rows],
-                             ['skip', 'not-dispatched', 'launched', 'outcome-unknown', 'skip', 'outcome-unknown'])
+                             ['skip', 'not-dispatched', 'launched', 'outcome-unknown', 'outcome-unknown'])
             self.assertEqual([row['attempt'] for row in rows],
-                             [scope['continuation'] + f':codex:{index}' for index in (1, 2, 3, 3, 1, 2)])
+                             [scope['continuation'] + f':codex:{index}' for index in (1, 2, 3, 3, 2)])
             self.assertEqual(rows[-1]['disposition'], 'uncertain')
             self.assertNotIn('private ', raw)
             self.assertFalse((logs / 'ai-opportunities.jsonl').exists())

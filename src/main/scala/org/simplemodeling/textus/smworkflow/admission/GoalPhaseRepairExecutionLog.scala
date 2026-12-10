@@ -216,7 +216,7 @@ private[smworkflow] object GoalPhaseRepairExecutionLog {
     val (projected, details) = providerReason(reason, facts)
     val code = block.map(_.reason).getOrElse(projected)
     val preflight = details.copy(routePreflight = block,
-      inputSizeMeasured = Some(details.encodedBytes.nonEmpty || details.minimumBytes.nonEmpty))
+      inputSizeMeasured = Some(details.encodedBytes.nonEmpty))
     _record(core, opportunity, attempt, "included-ai", "not-dispatched", code, evidence, continuation,
       disposition = Some("not-dispatched"), details = preflight)
     Vector("local-ollama", "openai-daily", "openai-prepaid-credit", "claude-code").foreach { route =>

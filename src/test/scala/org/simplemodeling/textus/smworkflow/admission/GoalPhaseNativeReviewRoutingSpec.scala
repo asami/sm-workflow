@@ -94,6 +94,10 @@ final class GoalPhaseProfileDefaultsSpec extends GoalPhaseNativeReviewRoutingFix
 
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.PackagedRuntimeTestDeclaration])
+final class GoalPhaseReviewPackageLoggingSpec extends GoalPhaseNativeReviewRoutingFixture(false, reviewOversizeOnly = true)
+
+@org.goldenport.cncf.validation.annotation.ValidationSpecification(
+  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.PackagedRuntimeTestDeclaration])
 final class GoalPhaseProviderPreflightSpec extends GoalPhaseNativeReviewRoutingFixture(false, preflightOnly = true) {
   "Routing prerequisite attribution" should {
     "distinguish absent origin, missing issued scope and an excluded placement" in {
@@ -126,7 +130,7 @@ private[admission] abstract class GoalPhaseNativeReviewRoutingFixture(continuati
     checkpointOnly: Boolean = false, canonicalFallbackOnly: Boolean = false, retainedEmptyAcceptanceOnly: Boolean = false,
     claudeOnly: Boolean = false, assignedOnly: Boolean = false, prelaunchOnly: Boolean = false,
     groupedFreeOnly: Boolean = false, groupedClaudeOnly: Boolean = false, groupedClaudeRepairOnly: Boolean = false,
-    singleFreeOnly: Boolean = false, preflightOnly: Boolean = false, profileDefaultsOnly: Boolean = false)
+    singleFreeOnly: Boolean = false, preflightOnly: Boolean = false, profileDefaultsOnly: Boolean = false, reviewOversizeOnly: Boolean = false)
     extends AnyWordSpec with Matchers with GivenWhenThen with ThreeWorkflowManagedRepositoryFixture {
   private val _source_path = "src/main/scala/RepairExample.scala"
   private val _support_path = "src/main/scala/RepairSupport.scala"
@@ -142,6 +146,40 @@ private[admission] abstract class GoalPhaseNativeReviewRoutingFixture(continuati
       .asInstanceOf[java.util.function.Supplier[Consequence[String]]]
     val text = supplier.get().toOption.getOrElse(fail("Typed content could not be materialized"))
     _materialized.put(request, text)
+  }
+
+  private def _offline_caller_result_(root: Path, checkout: Path, offered: V.GoalPhaseAdvanceResult,
+    worker: String, result: GoalPhaseNativeWork.Result): Json = {
+    val bundle = Path.of(".").toRealPath()
+    val request = root.resolve("caller-request.json")
+    val returned = root.resolve("caller-result.json")
+    Files.writeString(request, take(offered.toRecord().toJsonStringC))
+    Files.writeString(returned, take(NativeWorkflowOperationInputFixture.goalWorkResult(result).toRecord().toJsonStringC))
+    val script =
+      """import json, runpy, sys
+        |from pathlib import Path
+        |bundle, checkout, request, worker, result = sys.argv[1:]
+        |root = Path(bundle)
+        |adapter = runpy.run_path(str(root / 'scripts/goal-phase-dispatch.py'))
+        |mapping = json.loads((root / 'skills/sm-goal-phase/dispatch-mappings.json').read_text())
+        |capabilities = [dict(entry, availability='available', source='offline-fixture') for entry in mapping['assignments'].values()]
+        |before = adapter['prepare'](json.loads(Path(request).read_text()), mapping, capabilities,
+        |    root=root, repository=checkout, request_artifact=request)
+        |started = adapter['launched'](before, before['launch'], {'task_name': worker})
+        |returned = adapter['complete'](started, worker, json.loads(Path(result).read_text()))
+        |print(json.dumps(adapter['caller_route_observation'](returned)))
+        |""".stripMargin
+    val output = root.resolve("caller-observation.json")
+    val stderr = root.resolve("caller-adapter.stderr")
+    val process = new ProcessBuilder("uv", "run", "--no-cache", "--managed-python", "--no-python-downloads",
+      "python", "-c", script, bundle.toString, checkout.toString, request.toString, worker, returned.toString)
+      .redirectOutput(output.toFile).redirectError(stderr.toFile).start()
+    if (!process.waitFor(30, java.util.concurrent.TimeUnit.SECONDS)) {
+      process.destroyForcibly()
+      fail("The offline caller adapter did not finish")
+    }
+    withClue(Files.readString(stderr)) { process.exitValue() shouldBe 0 }
+    parse(Files.readString(output)).fold(error => fail(error.message), identity)
   }
 
   private def _packet(request: AiRecordRequest): Json =
@@ -399,7 +437,8 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
     val partitionModes = Vector("many-independent-findings", "compiler-independent-daily")
     val checkpointmodes = Vector("interrupted-group-repair", "interrupted-daily-repair", "interrupted-first-followup", "generic-repair-uncertain", "generic-repair-timeout", "generic-review-timeout")
     val canonicalmodes = Vector("canonical-codex-fallback", "canonical-with-unresolved-route", "public-result-to-codex")
-    val modes = if (preflightOnly) Vector("default-policy-review", "compiler-preflight-no-policy", "required-missing-policy",
+    val modes = if (reviewOversizeOnly) Vector("review-package-oversize", "compiler-preflight-log-join")
+      else if (preflightOnly) Vector("default-policy-review", "compiler-preflight-no-policy", "required-missing-policy",
         "compiler-preflight-local", "compiler-preflight-daily", "compiler-preflight-excluded",
         "compiler-preflight-provider-config", "configuration-no-send")
       else if (singleFreeOnly) Vector("completed-http-identity", "local-repair")
@@ -422,7 +461,8 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
     episodes.foreach { (mode, profile) =>
       val scenario = profile.fold(mode)(name => s"$mode with $name")
       val explicitOrigin = mode == "caller-profile-override"
-      val callerOnly = mode == "caller-profile-default" || explicitOrigin
+      val auditRepair = mode == "compiler-preflight-log-join"
+      val callerOnly = mode == "caller-profile-default" || explicitOrigin || auditRepair
       s"exercise the $scenario route without replay" in {
         Given("an isolated logical-dispatch Phase with a real candidate and a synthetic bounded OpenAI runner")
         val parent = Files.createDirectories(Path.of("target/sm-workflow/work/native-review-attempt").toAbsolutePath)
@@ -444,7 +484,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
         val interruptedFirst = mode == "interrupted-first-followup"
         val interruptedDaily = mode == "interrupted-daily-repair" || interruptedFirst
         val interruptedGroup = mode == "interrupted-group-repair"
-        val compiler = shortcompile || compileconfig || excluded || mode == "compiler-preflight-no-policy" || Set("compiler-independent-daily", "claude-compiler", "claude-compiler-refused", "claude-compiler-prelaunch", "claude-compiler-launch-uncertain")(mode)
+        val compiler = shortcompile || compileconfig || excluded || auditRepair || mode == "compiler-preflight-no-policy" || Set("compiler-independent-daily", "claude-compiler", "claude-compiler-refused", "claude-compiler-prelaunch", "claude-compiler-launch-uncertain")(mode)
         val independent = mode == "independent-repair" || groupedClaudeRepairOnly || many
         val dependent = mode == "dependent-repair"
         val expanded = Set("expanded-daily-repair", "expanded-uncertain-repair", "interrupted-daily-repair", "interrupted-first-followup")(mode)
@@ -490,6 +530,15 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
             GoalPhaseNativeExecution.logicalOrigin.name -> "fixture-native-review-origin")) ++
           Option.when(explicitOrigin)(GoalPhaseNativeExecution.logicalOrigin.name -> "fixture-native-review-origin") ++
           (if (Set("required-generic-only", "required-missing-policy")(mode)) Map(ThreeWorkflowRuntimeParameters.aiRoutingPolicy.name -> "local-complimentary-priority") else Map.empty[String, String]) ++
+          Option.when(reviewOversizeOnly && !auditRepair)(GoalPhaseApiReview.maxBytes.name -> "256") ++
+          (if (reviewOversizeOnly && !auditRepair) {
+            val storage = ThreeWorkflowNormalHostFixture.storagePlan.mapObject(fields => fields.add("records",
+              Json.fromValues(fields("records").get.asArray.get :+ Json.obj(
+                "componentId" -> Json.fromString(SmWorkflowComponent.componentId.name),
+                "storeName" -> Json.fromString("workflow"),
+                "collection" -> Json.fromString(ThreeWorkflowNormalHostFixture.collection("common_evidence"))))))
+            Map("textus.subsystem.storage.plan" -> storage.noSpaces)
+          } else Map.empty[String, String]) ++
           (if (canonicalreissue) _evidence_parameters(root, host.goal) else Map.empty[String, String]) ++
           (if (claudeOnly) _claude_parameters(root, host.goal) else Map.empty[String, String])
         val provider = ComponentId("org.example.NativeReviewFixture")
@@ -932,6 +981,85 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
             take(NativeWorkflowOperationInputFixture.submissionC(implemented))).accepted shouldBe true
 
           When("ordinary Advance validates this Step and is then called again on the same Session")
+          if (reviewOversizeOnly) {
+            val response = _advance_()
+            val offered = read_value[V.GoalPhaseAdvanceResult](response)
+            val kind = if (auditRepair) "RepairStep" else "ReviewStep"
+            offered.work.map(_.kind) shouldBe Some(kind)
+            val logs = checkout.resolve("target/sm-workflow/logs")
+            def rows(file: String) = Files.readString(logs.resolve(file)).linesIterator
+              .map(line => parse(line).fold(error => fail(error.message), _.hcursor)).toVector
+            val events = rows("ai-opportunities.jsonl").filter(_.get[String]("workKind").contains(kind))
+            val blocked = events.filter(_.get[String]("reason").contains("complete-review-package-too-large"))
+            if (!auditRepair) {
+              read_control_value[V.GoalPhaseAdvanceResult](response).message should include ("at least")
+              blocked.flatMap(_.get[String]("tool").toOption).sorted shouldBe
+                Vector("claude-code", "included-ai", "local-ollama", "openai-daily", "openai-prepaid-credit")
+              blocked.foreach { event =>
+                val details = event.downField("details")
+                details.get[Long]("minimumBytes").toOption.exists(_ > 256) shouldBe true
+                details.get[Long]("maximumBytes").toOption shouldBe Some(256L)
+                details.get[Long]("encodedBytes").toOption shouldBe None
+                details.get[Boolean]("inputSizeMeasured").toOption shouldBe Some(false)
+              }
+            }
+            val selected = events.find(event => event.get[String]("tool").contains("codex") &&
+              event.get[String]("event").contains("selected")).getOrElse(fail(s"The Codex $kind was not issued"))
+            val opportunity = selected.get[String]("opportunityId").toOption.get
+            val issued = offered.issuedWorkContext.get
+            if (auditRepair) {
+              opportunity should include (":ordered-validation:")
+              opportunity should not be issued.continuationId
+              Files.writeString(checkout.resolve(_source_path), expected)
+            } else blocked.map(_.get[String]("opportunityId")).distinct shouldBe Vector(Right(opportunity))
+            val worker = "fixture-opportunity-worker"
+            var assigned = Vector.empty[GoalPhaseFixIssues.Issue]
+            prepare(call => call.goalWorkC(session).map { retained =>
+              val order = retained.current.asInstanceOf[WorkflowContinuation.WorkOrder[GoalPhaseNativeWork.Request]]
+              assigned = GoalPhaseFixIssues.assigned(order.request.input.get.value)
+            })
+            if (auditRepair) assigned should not be empty
+            val result = GoalPhaseNativeWork.Result(if (auditRepair) "completed" else "accept",
+              "The fixture completed the issued candidate inspection.", Vector.empty,
+              issueReport = Option.when(auditRepair)(GoalPhaseFixIssues.Report(assigned.map(issue =>
+                GoalPhaseFixIssues.Disposition(issue.identity, "FIXED", "Corrected the compiler type error.", None)))))
+            var resource = Option.empty[V.WorkflowRetainedWorkReference]
+            prepare(call => WorkflowRetainedWork.confirmedC(issued, call.core).map(value => { resource = Some(value); () }))
+            val detail = offered.copy(retainedWork = resource)
+            val route = _offline_caller_result_(root, checkout, detail, worker, result)
+            val role = route.hcursor.downField("state").downField("resolved").get[String]("candidate").toOption.get
+            val origin = route.hcursor.get[String]("source").toOption.get
+            val reference = ContextReference("fixture-opportunity-" + kind.toLowerCase(java.util.Locale.ROOT), "1")
+            var submission = List.empty[Property]
+            prepare(call => for {
+              retained <- call.goalWorkC(session)
+              order = retained.current.asInstanceOf[WorkflowContinuation.WorkOrder[GoalPhaseNativeWork.Request]]
+              submitted = ContinuationResult(retained.handle, order.request.runId, order.request.continuationId,
+                order.request.expectedRevision, order.request.context.snapshot,
+                TypedValue(GoalPhaseNativeWork.resultCodec.typeIdentity, result), reference, Vector.empty,
+                ExecutionEvidence(Vector(reference), Some(worker), execution = Some(ExecutionObservation(
+                  order.requirement.disposition.get.placement, origin, worker, role))))
+              _ <- if (auditRepair) Consequence.unit else ThreeWorkflowExternalEvidencePorts.goalReviewBindingC(
+                call.core, order.request.input.get.value, submitted).flatMap(binding => call.evidenceC(
+                  NativeExternalEvidence.Purpose.GoalReview, ThreeWorkflowExternalEvidencePorts.key(reference.identity, reference.revision),
+                  reference, worker, binding))
+              properties <- NativeWorkflowOperationInputFixture.submissionC(submitted)
+            } yield { submission = properties; () })
+            _invoke_[V.GoalPhaseWorkSubmissionResult]("submitGoalPhaseWorkResult",
+              submission :+ Property("callerRouteObservation", GoalPhaseNativeMetadata.record(route), None)).accepted shouldBe true
+            val native = rows("ai-opportunities.jsonl").filter(row => row.get[String]("opportunityId").contains(opportunity) &&
+              row.get[String]("tool").contains("codex"))
+            native.flatMap(_.get[String]("event").toOption) should contain allOf ("selected", "result-admitted")
+            val observed = rows("codex-ai-opportunities.jsonl")
+            observed.map(_.get[String]("event").toOption) shouldBe Vector(Some("launched"), Some("result"))
+            observed.foreach { event =>
+              event.get[String]("session").toOption shouldBe Some(session.value)
+              event.get[String]("opportunityId").toOption shouldBe Some(opportunity)
+              event.get[String]("continuation").toOption shouldBe Some(issued.continuationId)
+            }
+            calls shouldBe empty
+            scala.util.boundary.break(())
+          }
           if (callerOnly) {
             val offered = read_value[V.GoalPhaseAdvanceResult](_advance_())
             offered.work.map(_.kind) shouldBe Some("ReviewStep")
