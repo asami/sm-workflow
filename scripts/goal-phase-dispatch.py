@@ -985,12 +985,23 @@ def subscription_prepare(ack, pending, weekly, now, launch, evidence_directory):
     evidence directory must already exist; this does not spawn any process.
     """
     prepared = prepare_subscription_design(ack, pending, weekly, now, launch, [])
+    return _capture_native_claim(prepared, ack, evidence_directory, 'subscription-claim-',
+                                 'sm-workflow.subscription-claim-consumption.v1')
+
+
+def _capture_native_claim(prepared, ack, evidence_directory, prefix, schema):
+    """Exclusive, durable capture shared by distinct versioned native claims."""
     if not isinstance(evidence_directory, str) or not evidence_directory:
         raise ValueError('An existing task evidence directory is required')
     identity = {k: ack[k] for k in ('sessionId', 'strategyReference', 'attemptIdentity', 'claimRevision')}
     digest = hashlib.sha256(json.dumps(identity, ensure_ascii=False, sort_keys=True,
                                        separators=(',', ':')).encode('utf-8')).hexdigest()
-    filename = 'subscription-claim-' + digest + '.json'
+    filename = prefix + digest + '.json'
+    data = json.dumps({'schema': schema, 'claimIdentity': identity, 'state': prepared},
+                      ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False).encode('utf-8')
+    if not data or (schema.startswith('sm-workflow.phase-design-') and len(data) > 512 * 1024):
+        raise ValueError('Empty or oversized native claim/capture record')
+
     directory_flags = os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0) | getattr(os, 'O_NOFOLLOW', 0)
     directory_fd = os.open(evidence_directory, directory_flags)
     try:
@@ -1004,11 +1015,6 @@ def subscription_prepare(ack, pending, weekly, now, launch, evidence_directory):
             raise ValueError('Claim record already exists; launch cannot be repeated') from e
         try:
             os.fchmod(fd, 0o600)
-            data = json.dumps({'schema': 'sm-workflow.subscription-claim-consumption.v1',
-                'claimIdentity': identity, 'state': prepared}, ensure_ascii=False, sort_keys=True,
-                separators=(',', ':')).encode('utf-8')
-            if not data:
-                raise ValueError('Empty claim record')
             view = memoryview(data)
             while view:
                 count = os.write(fd, view)
@@ -1022,7 +1028,103 @@ def subscription_prepare(ack, pending, weekly, now, launch, evidence_directory):
     finally:
         os.close(directory_fd)
     return {'state': prepared, 'claimRecord': filename, 'claimDigest': digest,
-            'launch': copy.deepcopy(prepared['launch'])}
+            'launch': copy.deepcopy(prepared.get('launch'))}
+
+
+def _phase_native_fields(value, fields, exact=False):
+    if not isinstance(value, dict):
+        raise ValueError('Phase native fields require an object')
+    accepted = set()
+    result = {}
+    for name in fields:
+        snake = re.sub(r'(?<!^)(?=[A-Z])', '_', name).lower()
+        accepted.update((name, snake))
+        result[name] = alias(value, name, snake)
+    if exact and set(value) - accepted:
+        raise ValueError('Unexpected Phase native claim fields')
+    return result
+
+
+def phase_design_prepare(ack, current, launch, evidence_directory):
+    """Prepare one caller design; no tool/provider is called by this adapter."""
+    fields = {'schemaVersion', 'status', 'sessionId', 'strategyReference', 'attemptIdentity',
+              'sourceRevision', 'pendingRevision', 'claimRevision', 'callerIdentity', 'participantIdentity', 'designInput'}
+    ack = _phase_native_fields(ack, fields, exact=True)
+    current = _phase_native_fields(current, {'schema', 'disposition', 'sessionId', 'strategyReference',
+                                            'attemptIdentity', 'sourceRevision', 'callerIdentity', 'pendingRevision'})
+    if (not isinstance(ack, dict) or set(ack) != fields or
+            any(not isinstance(ack[k], str) or not ack[k].strip() for k in fields) or
+            ack['schemaVersion'] != 'sm-workflow.phase-design-claim-ack.v1' or ack['status'] != 'claimed'):
+        raise ValueError('A complete actual native Phase claim acknowledgement is required')
+    if (not isinstance(current, dict) or current.get('schema') != 'sm-workflow.phase-design-state.v1' or
+            current.get('disposition') != 'caller-claimed' or
+            any(current.get(k) != ack[k] for k in ('sessionId', 'strategyReference', 'attemptIdentity',
+                                                  'sourceRevision', 'callerIdentity')) or
+            current.get('pendingRevision') != ack['claimRevision'] or
+            any(not ack[k].isdigit() for k in ('sourceRevision', 'pendingRevision', 'claimRevision')) or
+            int(ack['claimRevision']) != int(ack['pendingRevision']) + 1 or
+            int(ack['pendingRevision']) != int(ack['sourceRevision']) + 2):
+        raise ValueError('Phase claim is stale or crosses the current native intent')
+    design = json.loads(ack['designInput'])
+    if (not isinstance(design, dict) or design.get('schema') != 'sm-workflow.phase-design-input.v1' or
+            not isinstance(launch, dict) or ack['designInput'] not in launch.get('message', '') or
+            launch.get('model') != design.get('model') or not design.get('model') or
+            launch.get('reasoning_effort') != design.get('reasoningEffort') or not design.get('reasoningEffort') or
+            design.get('binding', {}).get('session') != ack['sessionId']):
+        raise ValueError('Launch must contain the exact claimed Phase input and selected model')
+    prepared = {'schema': 'sm-workflow.phase-design-dispatch.v1', 'status': 'PREPARED',
+                'claim': copy.deepcopy(ack), 'launch': copy.deepcopy(launch)}
+    return _capture_native_claim(prepared, ack, evidence_directory, 'phase-design-claim-',
+                                 'sm-workflow.phase-design-claim-consumption.v1')
+
+
+def phase_design_launched(state, arguments, result):
+    if (state.get('schema') != 'sm-workflow.phase-design-dispatch.v1' or
+            state.get('status') != 'PREPARED' or arguments != state.get('launch')):
+        raise ValueError('Actual Phase launch must match its single prepared claim')
+    identity = launch_identity(result)
+    return dict(copy.deepcopy(state), status='STARTED', launchReturn=copy.deepcopy(result), executorIdentity=identity)
+
+
+def phase_design_capture(state, terminal, observed, evidence_directory):
+    """Retain exact caller-observed returns, without asserting provider signatures.
+
+    observed model/entitlement may be absent. They are never filled from launch
+    selection. A partial or existing artifact is never replaced or replayed.
+    """
+    if (state.get('schema') != 'sm-workflow.phase-design-dispatch.v1' or state.get('status') != 'STARTED' or
+            not isinstance(terminal, dict) or not isinstance(observed, dict)):
+        raise ValueError('Actual started Phase attempt and separate terminal/model observations are required')
+    execution = launch_identity(state.get('launchReturn'))
+    if (terminal.get('executorIdentity') != execution or observed.get('executorIdentity') != execution or
+            terminal.get('status') not in ('completed', 'unknown', 'failed') or
+            not isinstance(terminal.get('resultBytes'), str)):
+        raise ValueError('Phase terminal return crosses its launched execution or lacks exact bytes')
+    ack = state['claim']
+    observation = {'schema': 'sm-workflow.phase-design-observation.v1',
+        'callerIdentity': ack['callerIdentity'], 'participantIdentity': ack['participantIdentity'],
+        'request': ack['strategyReference'], 'work': ack['attemptIdentity'],
+        'outcome': 'completed' if terminal['status'] == 'completed' else 'unknown',
+        'rawObservation': {'launchReturn': copy.deepcopy(state['launchReturn']), 'terminalReturn': copy.deepcopy(terminal),
+                           'observed': copy.deepcopy(observed), 'designBytes': terminal['resultBytes']}}
+    evidence = dict({k: ack[k] for k in ('sessionId', 'strategyReference', 'attemptIdentity', 'sourceRevision',
+                                         'pendingRevision', 'claimRevision', 'callerIdentity', 'participantIdentity')},
+        schema='sm-workflow.phase-design-caller-evidence.v1', provenance='project-caller-observed',
+        adapter='goal-phase-dispatch.phase-design.v1', observation=observation)
+    data = json.dumps(evidence, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False).encode('utf-8')
+    if len(data) > 512 * 1024:
+        raise ValueError('Bounded Phase caller evidence exceeds 512 KiB')
+    # Same exclusive writer as native claim capture; bytes are retained inside
+    # its state envelope, so use the exact envelope digest for Resource admission.
+    captured = _capture_native_claim(evidence, ack, evidence_directory, 'phase-design-result-',
+                                    'sm-workflow.phase-design-caller-capture.v1')
+    path = (Path(evidence_directory) / captured['claimRecord']).absolute()
+    envelope = {'schema': 'sm-workflow.phase-design-caller-capture.v1',
+                'claimIdentity': {k: ack[k] for k in ('sessionId', 'strategyReference', 'attemptIdentity', 'claimRevision')},
+                'state': evidence}
+    exact = json.dumps(envelope, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode('utf-8')
+    return {'schema': 'sm-workflow.phase-design-caller-resource.v1', 'resource': path.as_uri(),
+            'sha256': hashlib.sha256(exact).hexdigest()}
 
 
 def subscription_design_launched(state, arguments, result):
@@ -1675,7 +1777,7 @@ def _record_codex_opportunity_transition(operation, previous, state):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=['prepare', 'review_package', 'assemble_review_package', 'launched', 'recover_delivery_launch', 'rejected', 'complete', 'clarify_delivery_result', 'uncertain', 'api_prepare', 'api_started', 'api_complete', 'api_uncertain', 'api_execution_evidence', 'inline_complete', 'execution_evidence', 'caller_route_observation', 'submission_with_caller_route', 'restore', 'subscription_prepare', 'subscription_design_launched', 'subscription_design_receipt', 'attach_subscription_capabilities'])
+    parser.add_argument('operation', choices=['prepare', 'review_package', 'assemble_review_package', 'launched', 'recover_delivery_launch', 'rejected', 'complete', 'clarify_delivery_result', 'uncertain', 'api_prepare', 'api_started', 'api_complete', 'api_uncertain', 'api_execution_evidence', 'inline_complete', 'execution_evidence', 'caller_route_observation', 'submission_with_caller_route', 'restore', 'phase_design_prepare', 'phase_design_launched', 'phase_design_capture', 'subscription_prepare', 'subscription_design_launched', 'subscription_design_receipt', 'attach_subscription_capabilities'])
     parser.add_argument('input', help='JSON object containing operation arguments; output is stdout only')
     args = parser.parse_args()
     values = json.loads(Path(args.input).read_text())

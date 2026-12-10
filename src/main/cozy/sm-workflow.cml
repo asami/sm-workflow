@@ -8350,7 +8350,7 @@ GoalPhaseAdvanceResult
 
 ##### DESCRIPTION
 
-Retain exactly one caller-attributed claim for the current subscription intent. Return the claim only after the atomic transition succeeds. This operation does not launch any worker; later reads do not issue another claim. The Session participant is checked by the owning native host.
+Retain exactly one caller-attributed claim for the current subscription intent or the disjoint versioned Phase-design intent. Phase design returns sm-workflow.phase-design-claim-ack.v1 with sm-workflow.phase-design-input.v1; its exact adopted Plan and base are separate from Step directive work. Return the claim only after the atomic transition succeeds. This operation does not launch any worker; later reads do not issue another claim. The Session participant is checked by the owning native host.
 
 ##### TYPE
 
@@ -8378,7 +8378,7 @@ GoalPhaseStrategicClaimResult
 
 ##### DESCRIPTION
 
-Retain one caller-attributed observation against the exact pending subscription intent and native source. This does not verify launch, model, entitlement or directive and does not authorize execution, replay or acceptance.
+Retain one caller-attributed observation against the exact pending subscription or Phase-design intent and native source. The disjoint Phase-design observation uses sm-workflow.phase-design-caller-resource.v1 with an exact SHA-256 and a configured file Resource. The ordinary host reads the bounded project adapter capture, checks the current authenticated caller/participant claim, actual launch and terminal identities, exact result bytes and separately observed model/entitlement before adoption. Provenance is project-caller-observed, not provider-signed. Missing model observations remain unavailable; unknown terminal results remain uncertain. No configured model is promoted to an execution observation. This does not verify launch, model, entitlement or directive and does not authorize execution, replay or acceptance.
 
 ##### TYPE
 

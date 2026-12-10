@@ -73,6 +73,8 @@ ACTION_OPTIONS = {
     },
     "start": {"input", "proposal", "profile"},
     "advance": {"profile"},
+    "claim-phase-design": {"input"},
+    "report-phase-design": {"input"},
     "submit": {"request", "submission"},
     "complete": {"request", "submission", "human-provenance"},
     "submit-repository-review": {"request", "submission"},
@@ -188,6 +190,7 @@ def native_field(value, name):
     """Read only consumed native fields, refusing contradictory spellings."""
     wire_name = {
         "sessionId": "session_id",
+        "schemaVersion": "schema_version",
         "submitOperation": "submit_operation",
         "submitSessionId": "submit_session_id",
         "resultType": "result_type",
@@ -706,6 +709,15 @@ def action_command(options, executable, runtime_root, task_fd):
     if options["action"] == "read-work":
         return retained_work_command(options, executable, runtime_root)
     action = options["action"]
+    if action in {"claim-phase-design", "report-phase-design"}:
+        route = route_record(task_fd)
+        require(route['family'] == 'GoalPhase', 'Phase design requires the existing GoalPhase task')
+        _text, value = read_object(explicit_path(options['input']))
+        require(native_field(value, 'sessionId') == route['sessionId'], 'Phase design input crosses the existing Session')
+        operation = ('claimGoalPhaseStrategicAttempt' if action == 'claim-phase-design'
+                     else 'reportGoalPhaseStrategicObservation')
+        return (command_prefix(executable, runtime_root) + [FQN + operation, '--input',
+                json.dumps(value, ensure_ascii=False, allow_nan=False), '--json'], route['sessionId'])
     if action in {"prepare-information", "record-information"}:
         return information_command(options, executable, task_fd)
     if action in {"prepare-execution", "record-execution"}:
@@ -2187,6 +2199,14 @@ def complete(options, executable, runtime_root, task_fd, output_fd):
 
 
 def acknowledge(action, response, session_id, task_fd, output_fd):
+    if action in {"claim-phase-design", "report-phase-design"}:
+        require(native_field(response, 'sessionId') == session_id, 'Phase design response crosses the selected Session')
+        if action == 'claim-phase-design':
+            require(native_field(response, 'schemaVersion') == 'sm-workflow.phase-design-claim-ack.v1'
+                    and response.get('status') == 'claimed', 'Phase design claim was not acknowledged')
+        else:
+            require(response.get('kind') == 'Wait', 'Phase design report did not return native control')
+        return
     if action == "read-work":
         require(response.get("availability") == "available" and isinstance(response.get("reference"), dict)
                 and isinstance(response.get("response"), dict), "native retained work detail is unavailable")

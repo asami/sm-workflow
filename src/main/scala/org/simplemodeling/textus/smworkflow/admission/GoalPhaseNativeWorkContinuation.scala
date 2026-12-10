@@ -454,6 +454,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     strategicSource: Option[InstanceRecord] = None,
     weeklyFact: Option[GoalPhaseStrategicTaskDesign.WeeklyFact] = None,
     strategicPriorAstra: Option[GoalPhaseStrategicTaskDesign.RouteOutcome] = None,
+    phaseStrategy: Option[GoalPhaseStrategy.Saved] = None,
     nativeReview: Option[GoalPhaseNativeReviewAttempt.Retained] = None,
     nativeProgramRepair: Option[ProgramRepair.Progress] = None,
     programRepairSource: Option[(GoalPhaseNativeCandidate.Saved, GoalPhaseNativeValidation.Saved)] = None)
@@ -956,8 +957,16 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       located <- _walk_c(source, initial, None, None, None, core, historyonly = true)
       cursor <- located match {
         case Paused(value, _, false) => Consequence.success(value)
+        case Frontier(value) if value.from == source.current && source.current.suspension.isEmpty &&
+            value.controller.stage == O.Stage.Implementation && value.phaseStrategy.exists(pending =>
+              pending.record == source.current && pending.value.request == input.strategyReference &&
+              pending.value.disposition == "caller-ready" && pending.value.binding == GoalPhaseStrategy.Binding(
+                source.current.identity.value, value.controller.plan, value.controller.base)) => Consequence.success(value)
         case _ => F.invalid("Strategic claim requires the pending intent")
       }
+      result <- cursor.phaseStrategy.filter(_.value.request == input.strategyReference) match {
+        case Some(pending) => GoalPhaseStrategy.claimC(source, d, core, pending, input)
+        case None => for {
       original <- cursor.strategicSource.map(Consequence.success).getOrElse(F.invalid("Strategic source is absent"))
       pending <- cursor.strategicAttempt.map(Consequence.success).getOrElse(F.invalid("Strategic intent is absent"))
       _ <- if (source.current == pending.record && input.sessionId == pending.value.intent.session &&
@@ -978,10 +987,12 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       claim = GoalPhaseStrategicTaskDesign.SubscriptionClaim(input.sessionId, input.strategyReference, input.attemptIdentity,
         input.sourceRevision, input.pendingRevision, source.participantIdentity, input.callerIdentity)
       saved <- StrategicAttemptSupport.claimC(source, d, core, original, pending, claim)
-    } yield org.simplemodeling.textus.smworkflow.value.GoalPhaseStrategicClaimResult(
+        } yield org.simplemodeling.textus.smworkflow.value.GoalPhaseStrategicClaimResult(
       "sm-workflow.strategic-claim-ack.v1", "claimed", input.sessionId, input.strategyReference,
       input.attemptIdentity, input.sourceRevision, input.pendingRevision, saved.revision.value.toString,
       input.callerIdentity, source.participantIdentity, designInput)
+      }
+    } yield result
 
     /** Record a caller-attributed observation only. This does not confirm a launch,
       * model, entitlement or directive and grants no further effect. */
@@ -993,8 +1004,16 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       located <- _walk_c(source, initial, None, None, None, core, historyonly = true)
       cursor <- located match {
         case Paused(value, _, false) => Consequence.success(value)
+        case Frontier(value) if value.from == source.current && source.current.suspension.isEmpty &&
+            value.controller.stage == O.Stage.Implementation && value.phaseStrategy.exists(pending =>
+              pending.record == source.current && pending.value.request == input.strategyReference &&
+              pending.value.disposition == "caller-claimed" && pending.value.binding == GoalPhaseStrategy.Binding(
+                source.current.identity.value, value.controller.plan, value.controller.base)) => Consequence.success(value)
         case _ => F.invalid("Strategic observation requires the current pending intent")
       }
+      result <- cursor.phaseStrategy.filter(_.value.request == input.strategyReference) match {
+        case Some(pending) => GoalPhaseStrategy.reportC(source, d, core, pending, input)
+        case None => for {
       original <- cursor.strategicSource.map(Consequence.success).getOrElse(F.invalid("Strategic source is absent"))
       pending <- cursor.strategicAttempt.map(Consequence.success).getOrElse(F.invalid("Strategic intent is absent"))
       intent = pending.value.intent
@@ -1032,7 +1051,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         else if (observed.result.exists(r => Set("invalid", "no-dispatch")(r.disposition)))
           "A host-attributed non-success outcome is retained; a separate ordinary Advance owns fallback."
         else "Caller-attributed evidence is unverified by the workflow; outcome remains unknown and no dispatch is authorized.")
-    } yield response
+        } yield response
+      }
+    } yield result
 
     def diagnosticInformationC(input: org.simplemodeling.textus.smworkflow.value.GoalPhaseDiagnosticInformationInput,
       core: ActionCall.Core): Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseDiagnosticInformationResult] = for {
@@ -2818,6 +2839,18 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         Consequence.unit else F.invalid("historical phase dependency binding was removed or changed")
       following <- GoalPhaseNativeHistory.nextC(source.current, cursor.from)
       located <- following match {
+        case Some(entry) if GoalPhaseStrategy.isCause(entry.causation.value) => for {
+          retained <- GoalPhaseStrategy.retainC(source.storage, source.current, cursor.from,
+            entry.causation.value == GoalPhaseStrategy.resultCause, core)
+          binding = GoalPhaseStrategy.Binding(source.current.identity.value, cursor.controller.plan, cursor.controller.base)
+          _ <- if (cursor.controller.stage == O.Stage.Implementation && retained.value.binding == binding &&
+              (if (entry.causation.value == GoalPhaseStrategy.intentCause)
+                retained.value == GoalPhaseStrategy.intent(binding, cursor.from.revision.value.toString) &&
+                  cursor.phaseStrategy.forall(prior => prior.value.binding != binding || GoalPhaseStrategy.conclusivelyUnsent(prior.value))
+              else cursor.phaseStrategy.exists(prior => GoalPhaseStrategy.follows(prior.value, retained.value))) &&
+              (retained.value.disposition != "adopted" || GoalPhaseStrategy.adopted(retained.value, binding)))
+            Consequence.unit else F.invalid("Retained Phase strategy crosses its adopted Plan or native intent")
+        } yield ResumeWalk(this, cursor.copy(from = retained.record, phaseStrategy = Some(retained)))
         case Some(entry) if entry.causation.value == WeeklyUsageSupport.cause => for {
           retained <- WeeklyUsageSupport.retainedC(source.storage, source.current, cursor.from, core)
           (next, fact) = retained
@@ -4898,6 +4931,11 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           _bounded_or_general_
         else if (compiler) _deterministic_(_local_tools_(_bounded_or_general_))
         else _local_tools_(_general_repair_c(source, cursor, core, reason => _deterministic_(_semantic_(reason))))
+      case O.Stage.Implementation if !cursor.phaseStrategy.exists(saved => GoalPhaseStrategy.adopted(saved.value,
+          GoalPhaseStrategy.Binding(source.current.identity.value, cursor.controller.plan, cursor.controller.base))) =>
+        GoalPhaseStrategy.advanceC(source, d, cursor.from,
+          GoalPhaseStrategy.Binding(source.current.identity.value, cursor.controller.plan, cursor.controller.base),
+          cursor.phaseStrategy, core)
       case O.Stage.Implementation | O.Stage.Triage | O.Stage.PhaseReview => _semantic_frontier_c(source, cursor, core)
       case O.Stage.InspectCandidate | O.Stage.PhaseInspection =>
         if (cursor.developmentReconstruction.exists(saved => saved.record == cursor.from && saved.payload.stagedPrimary.nonEmpty))
