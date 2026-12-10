@@ -5381,8 +5381,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     private def _admit_step_test_report_c(source: F.Session, cursor: Cursor, selected: U.Source, core: ActionCall.Core):
       Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] =
       _dependency_freshness_c(cursor, core).flatMap(_ => U.advanceC(source, d, core, selected)).flatMap(saved =>
-        val retained = "The old failed/unverified " + selected.validation.payload.receipts.last.sbt.flatMap(_.reason).get +
-          " remains retained. "
+        val retained = "The old failed/unverified " + selected.reportReason + " remains retained. "
         val (condition, message) = if (selected.exhausted)
           ("Step test report repair window exhausted", retained + "ContinueRepairs can open a new repair window.")
         else ("Terminated selected Step test report repair admitted", retained + "One ordinary repair batch is reserved. " +
