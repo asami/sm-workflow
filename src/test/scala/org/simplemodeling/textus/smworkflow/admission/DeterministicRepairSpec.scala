@@ -538,7 +538,8 @@ while True:
 
   "The fixed Metals production route" should {
     _local_metals_case in {
-      val fixtureCases = Vector((false, false, false), (true, false, false), (false, true, false), (true, false, true))
+      val fixtureCases = Vector((false, false, false), (true, false, false), (false, true, false),
+        (true, true, false), (true, false, true))
         .map { case (scala3, noAction, imports) => (scala3, noAction, imports, Option.empty[Path]) }
       val realCase = sys.env.get("SM_WORKFLOW_SPEC_METALS_E007_SERVER").map(path => (true, true, false, Some(Path.of(path))))
       (realCase.toVector ++ fixtureCases).foreach { case (scala3, noAction, imports, realServer) =>
@@ -582,12 +583,14 @@ while True:
         val invalidImport = if (scala3) "import MissingPackage.Member" else "import scala.DoesNotExist"
         val original = if (imports) "object RepairExample {\n  val path = Paths.get(\".\")\n  val uri = URI.create(\"urn:test\")\n}\n"
           else if (realServer.nonEmpty) "object RepairExample { val value: Int = \"broken\" }\n"
+          else if (scala3 && noAction) "import scala.language.strictEquality\nobject RepairExample {\n" +
+            "  final case class WorkspaceId(value: String) extends AnyVal\n" +
+            "  def defined(workspace: WorkspaceId): Boolean = workspace != null\n}\n"
           else invalidImport + "\nobject RepairExample {}\n"
         Files.writeString(source, original)
         Files.writeString(root.resolve("repository/project.yaml"),
           "validation:\n  metals:\n    enabled: true\n    serverIdentity: scala-metals-1-5-3\n    timeoutMillis: " +
-            (if (realServer.nonEmpty) ScalaMetalsRepair.Policy().timeoutMillis.toString + "\n" else "1000\n") +
-            (if (noAction) "  scalafix:\n    enabled: false\n" else ""))
+            (if (realServer.nonEmpty) ScalaMetalsRepair.Policy().timeoutMillis.toString + "\n" else "1000\n"))
         val result = V.GoalPhaseWorkResult("completed", "Fixture invalid import", Vector.empty,
           None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
         val reference = V.WorkflowArtifactReference("native-metals-implementation", "1")
@@ -608,12 +611,14 @@ while True:
             _event_("metals", "launched", "Exited(0)") should be >= 0
             Vector("no-action", "incompatible", "timed-out").map(_event_("metals", "result", _)).find(_ >= 0).getOrElse(-1)
           }
-          val scalafix = _event_("scalafix", "skip", "scalafix-disabled")
+          val scalafix = _event_("scalafix", "skip", "procedure-syntax-diagnostic-not-applicable")
           val ai = _event_("included-ai", "not-dispatched", "typed-dispatch-runner-unavailable")
           withClue(route.map(_repair_log_field(_, "reason"))) {
             metals should be >= 0
             scalafix should be > metals
             ai should be > scalafix
+            route.exists(event => _repair_log_field(event, "tool") == "scalafix" &&
+              _repair_log_field(event, "event") == "dispatch") shouldBe false
             val opportunity = _repair_log_field(route(metals), "opportunityId")
             Vector(route(scalafix), route(ai)).map(_repair_log_field(_, "opportunityId")) shouldBe Vector(opportunity, opportunity)
           }
