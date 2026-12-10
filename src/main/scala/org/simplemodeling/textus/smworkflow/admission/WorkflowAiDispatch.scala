@@ -17,7 +17,7 @@ import org.goldenport.cncf.context.ExecutionContext
 import org.goldenport.cncf.spi.{ComponentSelector, SpiContract}
 import org.goldenport.cncf.spi.ai.runner.{AiRecordRequest, AiRecordResponse, AiRunner, AiRunnerRequirement, AiRunnerSocketSet}
 import org.goldenport.datatype.{ExternalId, IdentifierBase, SpecialId}
-import org.goldenport.configuration.ConfigurationValue
+import org.goldenport.configuration.{ConfigurationValue, ResolvedConfiguration}
 import org.goldenport.protocol.Property
 import org.goldenport.record.Record
 import scala.concurrent.duration.{FiniteDuration, MILLISECONDS}
@@ -72,6 +72,13 @@ private[smworkflow] object WorkflowAiDispatch {
   private val _routing_profiles = Set("mini-full", "mini-local", "mini-api", "air-full")
   private val _routing_settings = Vector("textus.ai.bounded-task.provider-routing", "textus.ai.bounded-task.phase-25.4-routing")
 
+  private def _selected_runtime_profile(configuration: ResolvedConfiguration): Option[String] =
+    RuntimeConfig.getString(configuration, "textus.ai.profile")
+      .map(_.trim.toLowerCase(java.util.Locale.ROOT)).filter(_.nonEmpty)
+
+  private[admission] def selectedRuntimeProfile(core: ActionCall.Core): Option[String] =
+    core.component.flatMap(_.subsystem).flatMap(subsystem => _selected_runtime_profile(subsystem.configuration))
+
   private def _declared(values: Map[String, ConfigurationValue], path: String): Boolean =
     values.contains(path) || values.exists {
       case (prefix, ConfigurationValue.ObjectValue(children)) if path.startsWith(prefix + ".") =>
@@ -82,8 +89,7 @@ private[smworkflow] object WorkflowAiDispatch {
   private def _configured_routing(core: ActionCall.Core): Option[(String, String)] =
     core.component.flatMap(_.subsystem).flatMap { subsystem =>
       val configuration = subsystem.configuration
-      val profile = RuntimeConfig.getString(configuration, "textus.ai.profile")
-        .map(_.trim.toLowerCase(java.util.Locale.ROOT)).filter(_routing_profiles)
+      val profile = _selected_runtime_profile(configuration).filter(_routing_profiles)
         .orElse(_routing_settings.find(key => _declared(configuration.configuration.values, key) ||
           RuntimeConfig.getString(configuration, key).nonEmpty))
       profile.map { value =>

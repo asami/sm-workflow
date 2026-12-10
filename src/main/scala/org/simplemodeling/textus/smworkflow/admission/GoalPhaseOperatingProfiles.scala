@@ -97,6 +97,18 @@ private[smworkflow] object GoalPhaseOperatingProfiles {
   def context(d: GoalPhaseNativeRun.Declaration): Context = Context(d.operatingProfile, d.operatingMappings,
     d.executionProfiles, d.executionOrigin, d.invocationOperatingProfile, d.logicalOrigin, d.dispatchPolicy)
 
+  private[admission] def runtimeDefaults(value: Context,
+    core: org.goldenport.cncf.action.ActionCall.Core): Context =
+    if (WorkflowAiDispatch.selectedRuntimeProfile(core).isEmpty) value
+    else value.copy(dispatchPolicy = value.dispatchPolicy.orElse(
+      Option.when(value.executionProfiles.isEmpty)(GoalPhaseDispatchPolicy.defaultPolicy)),
+      logicalOrigin = value.logicalOrigin.orElse(
+        Option.when(value.executionOrigin.isEmpty)(
+          GoalPhaseNativeExecution.defaultOrigin(core.executionContext, sys.env.get("CODEX_THREAD_ID"))).flatten))
+
+  private[admission] def currentOrigin(value: Context): Option[String] =
+    value.logicalOrigin.orElse(value.executionOrigin.map(_.current.contextIdentity))
+
   private[admission] val providerPolicyMissing = "dispatch-policy-absent"
   private[admission] val providerOriginMissing = "caller-origin-unresolved"
   private[admission] val providerScopeMissing = "provider-work-scope-missing"

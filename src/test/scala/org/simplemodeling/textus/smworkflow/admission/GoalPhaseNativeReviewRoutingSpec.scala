@@ -90,6 +90,10 @@ final class GoalPhaseSingleVerifiedFreeRoutingSpec extends GoalPhaseNativeReview
 
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.PackagedRuntimeTestDeclaration])
+final class GoalPhaseProfileDefaultsSpec extends GoalPhaseNativeReviewRoutingFixture(false, profileDefaultsOnly = true)
+
+@org.goldenport.cncf.validation.annotation.ValidationSpecification(
+  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.PackagedRuntimeTestDeclaration])
 final class GoalPhaseProviderPreflightSpec extends GoalPhaseNativeReviewRoutingFixture(false, preflightOnly = true) {
   "Routing prerequisite attribution" should {
     "distinguish absent origin, missing issued scope and an excluded placement" in {
@@ -122,7 +126,7 @@ private[admission] abstract class GoalPhaseNativeReviewRoutingFixture(continuati
     checkpointOnly: Boolean = false, canonicalFallbackOnly: Boolean = false, retainedEmptyAcceptanceOnly: Boolean = false,
     claudeOnly: Boolean = false, assignedOnly: Boolean = false, prelaunchOnly: Boolean = false,
     groupedFreeOnly: Boolean = false, groupedClaudeOnly: Boolean = false, groupedClaudeRepairOnly: Boolean = false,
-    singleFreeOnly: Boolean = false, preflightOnly: Boolean = false)
+    singleFreeOnly: Boolean = false, preflightOnly: Boolean = false, profileDefaultsOnly: Boolean = false)
     extends AnyWordSpec with Matchers with GivenWhenThen with ThreeWorkflowManagedRepositoryFixture {
   private val _source_path = "src/main/scala/RepairExample.scala"
   private val _support_path = "src/main/scala/RepairSupport.scala"
@@ -395,7 +399,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
     val partitionModes = Vector("many-independent-findings", "compiler-independent-daily")
     val checkpointmodes = Vector("interrupted-group-repair", "interrupted-daily-repair", "interrupted-first-followup", "generic-repair-uncertain", "generic-repair-timeout", "generic-review-timeout")
     val canonicalmodes = Vector("canonical-codex-fallback", "canonical-with-unresolved-route", "public-result-to-codex")
-    (if (preflightOnly) Vector("default-policy-review", "compiler-preflight-no-policy", "required-missing-policy",
+    val modes = if (preflightOnly) Vector("default-policy-review", "compiler-preflight-no-policy", "required-missing-policy",
         "compiler-preflight-local", "compiler-preflight-daily", "compiler-preflight-excluded",
         "compiler-preflight-provider-config", "configuration-no-send")
       else if (singleFreeOnly) Vector("completed-http-identity", "local-repair")
@@ -405,8 +409,21 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
       else if (prelaunchOnly) Vector("claude-compiler-prelaunch", "claude-compiler-launch-uncertain")
       else if (assignedOnly) Vector("claude-assigned-bug", "claude-assigned-timeout", "claude-assigned-unconfirmed")
       else if (claudeOnly) Vector("claude-fake-review", "claude-compiler", "claude-compiler-refused") else if (retainedEmptyAcceptanceOnly) Vector("retained-empty-criteria-review") else if (canonicalFallbackOnly) canonicalmodes else if (checkpointOnly) checkpointmodes else if (partitionOnly) partitionModes
-      else if (continuationOnly) continuationModes else originalModes).foreach { mode =>
-      s"exercise the $mode route without replay" in {
+      else if (continuationOnly) continuationModes else originalModes
+    val episodes = if (profileDefaultsOnly) Vector(
+      "completed-http-identity" -> Some("mini-full"),
+      "compiler-preflight-local" -> Some("mini-full"),
+      "compiler-preflight-local" -> Some("mini-local"),
+      "compiler-preflight-daily" -> Some("mini-api"),
+      "completed-http-identity" -> Some("air-full"),
+      "caller-profile-default" -> Some("codex-cli"),
+      "caller-profile-override" -> Some("codex-cli")
+    ) else modes.map(_ -> Option.empty[String])
+    episodes.foreach { (mode, profile) =>
+      val scenario = profile.fold(mode)(name => s"$mode with $name")
+      val explicitOrigin = mode == "caller-profile-override"
+      val callerOnly = mode == "caller-profile-default" || explicitOrigin
+      s"exercise the $scenario route without replay" in {
         Given("an isolated logical-dispatch Phase with a real candidate and a synthetic bounded OpenAI runner")
         val parent = Files.createDirectories(Path.of("target/sm-workflow/work/native-review-attempt").toAbsolutePath)
         val root = Files.createTempDirectory(parent, mode + "-").toRealPath()
@@ -467,9 +484,11 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
           acceptance = Option.when(configuredacceptance)(GoalPhaseAcceptanceBoundary.Adoption("Verify the source change",
             Vector(GoalPhaseAcceptanceBoundary.Condition("source-ready", if (retainedempty) "phase" else "step",
               true, "Verify the changed source")))))
-        val parameters = (if (defaultprofile) Map.empty[String, String] else
+        val parameters = (if (profile.nonEmpty) profile.map("textus.ai.profile" -> _).toMap
+          else if (defaultprofile) Map.empty[String, String] else
           Map(GoalPhaseDispatchPolicy.declaration.name -> GoalPhaseDispatchPolicy.revision,
             GoalPhaseNativeExecution.logicalOrigin.name -> "fixture-native-review-origin")) ++
+          Option.when(explicitOrigin)(GoalPhaseNativeExecution.logicalOrigin.name -> "fixture-native-review-origin") ++
           (if (Set("required-generic-only", "required-missing-policy")(mode)) Map(ThreeWorkflowRuntimeParameters.aiRoutingPolicy.name -> "local-complimentary-priority") else Map.empty[String, String]) ++
           (if (canonicalreissue) _evidence_parameters(root, host.goal) else Map.empty[String, String]) ++
           (if (claudeOnly) _claude_parameters(root, host.goal) else Map.empty[String, String])
@@ -834,15 +853,18 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
               parent.observabilityContext, processexecutiondriveroption = Some(driver)))
             actor
           } else actor
-          val socket = component.port.entries.collectFirst { case value: AiRunnerSocketSet => value }.getOrElse {
+          val socket = if (profileDefaultsOnly && !callerOnly) component.port.get[WorkflowAiDispatch.ProviderRoutingSocket].getOrElse {
+            fail("The standard component did not expose its provider-routing socket")
+          } else component.port.entries.collectFirst { case value: AiRunnerSocketSet => value }.getOrElse {
             val created = new AiRunnerSocketSet {}
             component.withPort(Component.Port.input(created).orElse(component.port))
             created
           }
-          socket.installSpiMembers(Vector(ResolvedSpiMember[AiRunner](runner,
-            SpiMemberMetadata("ai-runner", provider.name, ComponentInstanceId.default(provider),
+          if (!callerOnly) socket.installSpiMembers(Vector(ResolvedSpiMember[AiRunner](runner,
+            SpiMemberMetadata(socket.spiContract.name, provider.name, ComponentInstanceId.default(provider),
               capabilities = Set(if (mode == "legacy-only") "textus-ai.bounded-included-task.v1"
                 else "textus-ai.generic-dispatch.v1") ++
+                Option.when(profileDefaultsOnly)(WorkflowAiDispatch.phaseRoutingCapability) ++
                 Option.when(Set("completed-http-identity", "generic-repair-timeout", "generic-review-timeout",
                   "grouped-completed")(mode) || preflightOnly || localrepair || canonicalreissue || retainedempty || claudeOnly)("textus-ai.phase-25.4-routing.v1") ++
                 Option.when(Set("configuration-no-send", "daily-uncertain")(mode) || localrepair)("textus-ai.bounded-included-task.v1"),
@@ -870,12 +892,18 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
           val work = pending.getOrElse(fail("Fixture has no actual implementation assignment"))
           val order = work.current.asInstanceOf[WorkflowContinuation.WorkOrder[GoalPhaseNativeWork.Request]]
           val reference = ContextReference("native-review-fixture-implementation", "1")
+          if (profileDefaultsOnly) {
+            val disposition = order.requirement.disposition.getOrElse(fail("The default policy did not bind the work"))
+            if (explicitOrigin) disposition.originContextIdentity shouldBe "fixture-native-review-origin"
+            else disposition.originContextIdentity.matches(
+              "(sm-workflow:principal:[0-9a-f]{64}|[0-9a-fA-F-]{36})") shouldBe true
+          }
           val execution = if (defaultprofile) ExecutionEvidence(Vector(reference), Some("fixture-editor"))
             else {
               val profile = order.request.input.flatMap(_.value.operatingProfile).flatMap(_.dispatch).getOrElse(
                 fail("Fixture has no captured logical profile"))
               val disposition = order.requirement.disposition.getOrElse(fail("Fixture has no implementation disposition"))
-              if (disposition.placement.value == "DELEGATED" && !Set("legacy-only", "required-generic-only")(mode))
+              if (disposition.placement.value == "DELEGATED" && !Set("legacy-only", "required-generic-only")(mode) && !callerOnly)
                 callerLocalWorks should contain (order.request.continuationId.value)
               val executor = if (disposition.placement.value == "DELEGATED") "fixture-editor" else disposition.originContextIdentity
               ExecutionEvidence(Vector(reference), Some(executor), execution = Some(ExecutionObservation(
@@ -904,7 +932,19 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
             take(NativeWorkflowOperationInputFixture.submissionC(implemented))).accepted shouldBe true
 
           When("ordinary Advance validates this Step and is then called again on the same Session")
-          if (preflightOnly && mode != "configuration-no-send" || mode == "required-generic-only") {
+          if (callerOnly) {
+            val offered = read_value[V.GoalPhaseAdvanceResult](_advance_())
+            offered.work.map(_.kind) shouldBe Some("ReviewStep")
+            prepare(call => call.goalWorkC(session).map { retained =>
+              val reviewOrder = retained.current.asInstanceOf[WorkflowContinuation.WorkOrder[GoalPhaseNativeWork.Request]]
+              reviewOrder.request.input.flatMap(_.value.operatingProfile).flatMap(_.workScope).nonEmpty shouldBe true
+              reviewOrder.requirement.disposition.map(_.independence.value) shouldBe Some("REQUIRED")
+            })
+            read_value[V.GoalPhaseAdvanceResult](_advance_()).issuedWorkContext shouldBe offered.issuedWorkContext
+            calls shouldBe empty
+            scala.util.boundary.break(())
+          }
+          if ((preflightOnly && mode != "configuration-no-send") || (profileDefaultsOnly && shortcompile) || mode == "required-generic-only") {
             val result = owner.executeOperationResponseInContext(Request.of(component = component.name,
               service = "GoalPhaseService", operation = "advanceGoalPhase",
               properties = NativeWorkflowOperationInputFixture.advance(session.value)), effectiveActor)

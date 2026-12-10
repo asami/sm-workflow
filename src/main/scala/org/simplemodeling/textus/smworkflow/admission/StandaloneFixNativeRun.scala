@@ -327,9 +327,11 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
     _ <- mapping.resolveC(review, current.current, current.preference)
   } yield ()
 
-  private[admission] def _operating_context_c(h: Host): Consequence[GoalPhaseOperatingProfiles.Context] = for {
+  private[admission] def _operating_context_c(h: Host, core: Option[ActionCall.Core] = None):
+    Consequence[GoalPhaseOperatingProfiles.Context] = for {
     _ <- if (h != null && h.operatingContext != null) Consequence.unit else invalid("Host operating context is absent")
-    context = h.operatingContext.getOrElse(GoalPhaseOperatingProfiles.Context(executionProfiles = h.profiles, executionOrigin = h.origin))
+    configured = h.operatingContext.getOrElse(GoalPhaseOperatingProfiles.Context(executionProfiles = h.profiles, executionOrigin = h.origin))
+    context = core.fold(configured)(GoalPhaseOperatingProfiles.runtimeDefaults(configured, _))
     _ <- GoalPhaseOperatingProfiles.validateContextC(context)
     _ <- if (context.executionProfiles == h.profiles && context.executionOrigin == h.origin) Consequence.unit
       else invalid("Host concrete and operating execution inputs differ")
@@ -344,11 +346,11 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
   } yield ()
 
   /** Requesters dispatch the admitted input; only destinations preflight semantic execution. */
-  private[admission] def _preflight_execution_c(input: S.Input, h: Host): Consequence[Unit] =
+  private[admission] def _preflight_execution_c(input: S.Input, h: Host, core: Option[ActionCall.Core] = None): Consequence[Unit] =
     if (!task || input.kind == "validation") preflightExecutionC(input, h.profiles, h.origin)
     else for {
       _ <- S.inputC(input)
-      context <- _operating_context_c(h)
+      context <- _operating_context_c(h, core)
       _ <- if (input.delegation.exists(_.role == "requester")) Consequence.unit else for {
         _ <- _execution_ready_c(context)
         _ <- Vector("Implement", "Repair", "Review", "DeliveryAcceptance").foldLeft(Consequence.unit) { (prior, stage) => prior.flatMap { _ => for {
@@ -360,7 +362,8 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
     } yield ()
 
   /** Called solely for a fresh Task row, retaining requirement and capture atomically. */
-  private[admission] def _bind_fresh_task_c(work: WorkflowInteraction[S.Work, Nothing], h: Host, payload: Payload):
+  private[admission] def _bind_fresh_task_c(work: WorkflowInteraction[S.Work, Nothing], h: Host, payload: Payload,
+    core: Option[ActionCall.Core] = None):
     Consequence[WorkflowInteraction[S.Work, Nothing]] = for {
     _ <- if (task) Consequence.unit else invalid("Standalone FIX retains its concrete issuance route")
     order <- work.current match {
@@ -371,7 +374,7 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
     _ <- if (input.operatingProfile != null && input.operatingProfile.isEmpty && input.state.input.task.nonEmpty &&
         !input.state.input.delegation.exists(_.role == "requester")) Consequence.unit else invalid("Already issued or dispatch-only work cannot be selected")
     _ <- S.inputC(input.state.input)
-    context <- _operating_context_c(h)
+    context <- _operating_context_c(h, core)
     _ <- _execution_ready_c(context)
     classification <- _classification_c(input.state.input, if (input.deliveryReevaluation.nonEmpty) "Review" else input.kind)
     selected <- GoalPhaseOperatingProfiles.captureFreshC(context, input.kind, Some(classification), order.requirement, None,
@@ -446,7 +449,7 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
     _ <- S.inputC(input)
     _ <- if (input.task.nonEmpty == task && input.delegation.nonEmpty == delegation) Consequence.unit else invalid("Entry completion policy differs from the adopted input")
     requester = delegation && DelegateTask.requester(input)
-    _ <- if (!delegation) _preflight_execution_c(input, h) else Consequence.unit
+    _ <- if (!delegation) _preflight_execution_c(input, h, Some(core)) else Consequence.unit
     identity <- core.executionContext.security.session.flatMap(_.sessionId).map(x => Consequence.success(InstanceIdentity(x)))
       .getOrElse(invalid("Standalone Start requires its canonical session"))
     store <- storageC(h, definition, core)
@@ -463,7 +466,7 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
       } yield Some(payload)
       case None => Consequence.success(Option.empty[Payload])
     }
-    _ <- if (delegation && prior.isEmpty) _preflight_execution_c(input, h) else Consequence.unit
+    _ <- if (delegation && prior.isEmpty) _preflight_execution_c(input, h, Some(core)) else Consequence.unit
     configuredpolicy = h.managedDevelopment.map(p => priorPayload.fold(p)(retained => p.copy(delivery = retained.dependencyDelivery.map(Vector(_)))))
     _ <- if (!requester && input.delegation.exists(_.providerPhase.nonEmpty)) invalid("Declared provider Phase uses its existing GoalPhase owner; no bounded destination Start or duplicate lifecycle is allowed") else Consequence.unit
     _ <- if (prior.isEmpty && requester && input.delegation.exists(_.providerPhase.nonEmpty) && h.managedDevelopment.exists(p =>
@@ -1751,7 +1754,7 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
         required.operation, Some(TypedValue(inputCodec.typeIdentity, work)), required.resultType, bundle,
         required.metadata.completionContract, required.metadata.evidenceContract, completionOperation),
       requirement, MinimalPresentation(entry + " " + work.kind, payload.state.input.objective, reason = nosend)))
-    selected <- if (task) _bind_fresh_task_c(interaction, h, payload)
+    selected <- if (task) _bind_fresh_task_c(interaction, h, payload, Some(core))
       else GoalPhaseNativeExecution.bindIssuedC(interaction, h.profiles, h.origin)
     issued <- store.bindIssuedC(completionOperation, inputCodec)
     _ <- issued.suspendC(WorkflowInstanceAtomicTransitionV1.SuspensionIntent(WorkflowInstanceAtomicTransitionV1.schemaVersion,

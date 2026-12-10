@@ -295,7 +295,7 @@ private[admission] object BoundedWorkIncludedAi {
   private def _origin_c(plan: Execution, state: S.State): Consequence[Option[String]] = {
     val input = state.input
     (for {
-      context <- plan.owner._operating_context_c(plan.host)
+      context <- plan.owner._operating_context_c(plan.host, Some(plan.core))
       classification <- plan.owner._classification_c(input, "Review")
       requirement <- plan.owner.executionRequirementC(input, "Review")
       selected <- GoalPhaseOperatingProfiles.captureFreshC(context, "Review", Some(classification),

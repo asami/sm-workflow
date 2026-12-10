@@ -924,7 +924,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         case Frontier(value) if value.from == source.current && source.current.suspension.isEmpty => Consequence.success(value)
         case _ => F.invalid("Weekly usage requires the current unsuspended ready frontier")
       }
-      origin <- d.logicalOrigin.orElse(d.executionOrigin.map(_.current.contextIdentity)).map(Consequence.success)
+      origin <- GoalPhaseOperatingProfiles.currentOrigin(_current_operating_context(core)).map(Consequence.success)
         .getOrElse(F.invalid("Weekly usage requires the actual caller origin"))
       _ <- if (input.callerIdentity == origin && input.sourceRevision == source.current.revision.value.toString)
         Consequence.unit else F.invalid("Weekly usage crosses the caller origin or current revision")
@@ -963,7 +963,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       _ <- if (source.current == pending.record && input.sessionId == pending.value.intent.session &&
         input.strategyReference == pending.value.intent.inputReference && input.attemptIdentity == pending.value.intent.attempt &&
         input.sourceRevision == original.revision.value.toString && input.pendingRevision == pending.record.revision.value.toString &&
-        d.logicalOrigin.orElse(d.executionOrigin.map(_.current.contextIdentity)).contains(input.callerIdentity) &&
+        GoalPhaseOperatingProfiles.currentOrigin(_current_operating_context(core)).contains(input.callerIdentity) &&
         cursor.weeklyFact.forall(_.caller == input.callerIdentity) && pending.value.result.isEmpty && pending.claim.isEmpty) Consequence.unit
         else F.invalid("Strategic claim crosses its pending intent or is already claimed")
       sources = _strategic_sources(core)
@@ -1171,7 +1171,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       _ <- d.reviewInstallation.map(_.validateC).getOrElse(F.invalid("Independent review installation is unavailable"))
       _ <- _preissue_c(plan, core)
       _ <- if (NativeReviewAttempt.returnedResultRejection(old)) for {
-        captured <- _capture_assigned_c(plan, Vector.empty)
+        captured <- _capture_assigned_c(plan, Vector.empty, core)
         order <- _work_order_c(captured)
         _ <- if (order.requirement.disposition.exists(value => value.placement == ExecutionPlacement.Delegated &&
             value.independence == ExecutionIndependence.Required && old.value.binding.origin.contains(value.originContextIdentity)))
@@ -2823,7 +2823,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           (next, fact) = retained
           request <- _weekly_request_c(source, cursor)
           _ <- if (fact.participant == source.participantIdentity &&
-            d.logicalOrigin.orElse(d.executionOrigin.map(_.current.contextIdentity)).contains(fact.caller) &&
+            GoalPhaseOperatingProfiles.currentOrigin(_current_operating_context(core)).contains(fact.caller) &&
             GoalPhaseStrategicTaskDesign.weeklyMatches(fact, request)) Consequence.unit
             else F.invalid("Retained weekly usage crosses its source or candidate")
           _ <- org.simplemodeling.textus.smworkflow.caller.NativeCallerInformation.weeklyUsageExchangeC(
@@ -5688,15 +5688,23 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       case _ => F.invalid("Ordinary RepairStep has no actual semantic assignment")
     }
 
+    private def _current_operating_context(core: ActionCall.Core): GoalPhaseOperatingProfiles.Context =
+      GoalPhaseOperatingProfiles.runtimeDefaults(GoalPhaseOperatingProfiles.context(d), core)
+
     private def _provider_configuration_c(source: F.Session, core: ActionCall.Core):
-      Consequence[Option[GoalPhaseOperatingProfiles.ProviderBlock]] =
-      GoalPhaseOperatingProfiles.forIssueC(d, source.started.receipt.payload.value.operatingProfile).map(execution =>
-        GoalPhaseOperatingProfiles.providerConfigurationBlock(GoalPhaseOperatingProfiles.context(d), execution.selection,
+      Consequence[Option[GoalPhaseOperatingProfiles.ProviderBlock]] = {
+      val context = _current_operating_context(core)
+      GoalPhaseOperatingProfiles.forIssueC(context, source.started.receipt.payload.value.operatingProfile).map(execution =>
+        GoalPhaseOperatingProfiles.providerConfigurationBlock(context, execution.selection,
           WorkflowAiDispatch.goalRoutingRequired(core)))
+    }
 
     private def _provider_policy_source(core: ActionCall.Core): Option[String] =
       core.component.flatMap(_.initializationParameters.resolve(GoalPhaseDispatchPolicy.declaration).toOption)
-        .map(_.provenance.token)
+        .map(_.provenance.token).map {
+          case "absent" if _current_operating_context(core).dispatchPolicy.nonEmpty => "packaged-default"
+          case source => source
+        }
 
     private def _provider_runner_stop(reason: String): Boolean =
       Set(WorkflowAiDispatch.RunnerRefusal.InvalidPolicy.wire,
@@ -5799,7 +5807,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                 anticipated <- ProgramRepair.anticipatedC(cursor.from, Some(version))
                 draft <- _semantic_draft_c(source, cursor.copy(from = anticipated), semantic)
                 _ <- _preissue_c(draft, core)
-                raw <- _capture_assigned_c(draft, _provider_failures(cursor, draft.input.kind))
+                raw <- _capture_assigned_c(draft, _provider_failures(cursor, draft.input.kind), core)
                 rawOrder <- _work_order_c(raw)
                 result <- raw.input.operatingProfile match {
                   case Some(profile) if GoalPhaseOperatingProfiles.providerAssignmentBlock(profile).isEmpty &&
@@ -5857,7 +5865,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             result <- selected match {
               case Left(reason) if Set(GoalPhaseOperatingProfiles.providerPolicyExcluded,
                   GoalPhaseOperatingProfiles.providerScopeMissing)(reason) =>
-                GoalPhaseOperatingProfiles.forIssueC(d, source.started.receipt.payload.value.operatingProfile)
+                GoalPhaseOperatingProfiles.forIssueC(_current_operating_context(core), source.started.receipt.payload.value.operatingProfile)
                   .flatMap(execution => _skip_(reason, Some(GoalPhaseOperatingProfiles.ProviderBlock(reason,
                     execution.selection, fatal = reason == GoalPhaseOperatingProfiles.providerScopeMissing,
                     resolvedSource = Option.when(reason == GoalPhaseOperatingProfiles.providerPolicyExcluded)(
@@ -6445,7 +6453,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       _ <- _preissue_c(draft, core)
       _ <- if (GoalPhaseQualification.satisfied(d, draft.controller, draft.validation, core)) Consequence.unit
         else F.invalid("grouped review cannot dispatch before required qualification")
-      captured <- _capture_assigned_c(draft, Vector.empty)
+      captured <- _capture_assigned_c(draft, Vector.empty, core)
       capturedOrder <- _work_order_c(captured)
       independent = capturedOrder.requirement.disposition.exists(d => d.placement == ExecutionPlacement.Delegated &&
         d.independence == ExecutionIndependence.Required)
@@ -6591,7 +6599,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           block.reason, None, Some(block))
         Consequence.configurationInvalid("GoalPhase review provider preflight: " + block.detail)
       }
-      captured <- _capture_assigned_c(draft, Vector.empty)
+      captured <- _capture_assigned_c(draft, Vector.empty, core)
       capturedOrder <- _work_order_c(captured)
       independent = capturedOrder.requirement.disposition.exists(d => d.placement == ExecutionPlacement.Delegated &&
         d.independence == ExecutionIndependence.Required)
@@ -7073,7 +7081,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         .getOrElse(F.invalid("Review release requires the existing same-store managed evidence collection"))
       scope <- _suspended_review_scope_c(plan, core)
       _ <- released.fold(Consequence.unit) { resource =>
-        val origin = d.logicalOrigin.orElse(d.executionOrigin.map(_.current.contextIdentity))
+        val origin = GoalPhaseOperatingProfiles.currentOrigin(_current_operating_context(core))
         if (resource == scope.resource && origin.nonEmpty && origin == scope.binding.origin) Consequence.unit
         else F.invalid("The unstarted review release does not belong to the current captured launch owner and WorkOrder")
       }
@@ -7654,7 +7662,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         existing <- issued.loadC(_assigned_id(source, plan.input))(using core.executionContext)
         _ <- if (existing.isEmpty) Consequence.unit else F.invalid("strategic attempt cannot replace an issued Work")
         _ <- _preissue_c(plan, core)
-        captured <- _capture_assigned_c(plan, _provider_failures(cursor, initial.kind))
+        captured <- _capture_assigned_c(plan, _provider_failures(cursor, initial.kind), core)
         order <- _work_order_c(captured)
         mode <- NativeWorkflowIssuedWorkContext.goalModeC(captured.input.kind)
         context <- NativeWorkflowIssuedWorkContext.fromIssuedC(captured.work, mode, S.inputCodec)
@@ -7883,7 +7891,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         } yield restored.copy(work = restored.work.copy(current = marked)) }
         case None => _owned_native_review(plan) match {
         case Some(retained) => _restore_native_review_c(plan, retained)
-        case None => _capture_assigned_c(plan, failureHistory).flatMap { captured =>
+        case None => _capture_assigned_c(plan, failureHistory, core).flatMap { captured =>
           plan.nativeReview.filter(_.route == NativeReviewAttempt.Route.Codex)
             .flatMap(_.value.binding.profile).flatMap(_.fallbackDecision) match {
             case None => Consequence.success(captured)
@@ -8023,13 +8031,18 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         else Consequence.unit
     } yield ()
 
-    private def _capture_assigned_c(plan: Prepared, history: Vector[GoalPhaseProviderTakeover.Failure]):
-      Consequence[Prepared] = for {
-      work <- GoalPhaseOperatingProfiles.bindFreshC(plan.work, d, plan.source.started.receipt.payload.value.operatingProfile,
-        isolateContext = plan.input.kind == "TriageStep", failureHistory = history,
-        optimizationProfile = plan.source.started.receipt.payload.value.optimizationProfile)
-      captured <- NativeWorkflowOperationOutput.workInputC(work)
-    } yield plan.copy(work = work, input = captured)
+    private def _capture_assigned_c(plan: Prepared, history: Vector[GoalPhaseProviderTakeover.Failure],
+      core: ActionCall.Core): Consequence[Prepared] = {
+      val context = _current_operating_context(core)
+      for {
+        work <- GoalPhaseOperatingProfiles.bindFreshC(plan.work,
+          d.copy(dispatchPolicy = context.dispatchPolicy, logicalOrigin = context.logicalOrigin),
+          plan.source.started.receipt.payload.value.operatingProfile,
+          isolateContext = plan.input.kind == "TriageStep", failureHistory = history,
+          optimizationProfile = plan.source.started.receipt.payload.value.optimizationProfile)
+        captured <- NativeWorkflowOperationOutput.workInputC(work)
+      } yield plan.copy(work = work, input = captured)
+    }
 
     private def _work_order_c(plan: Prepared): Consequence[WorkflowContinuation.WorkOrder[S.Request]] =
       plan.work.current match {

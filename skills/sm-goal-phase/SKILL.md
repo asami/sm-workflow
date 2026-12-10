@@ -1732,13 +1732,12 @@ harness sessions. Comparable work links that execution as
 is never filled from configured/launch arguments. These conversions are passive
 caller-library APIs and do not acquire or import usage themselves.
 
-For fresh logical dispatch, configure the genuine caller context identity with
-`sm-workflow.goal-phase.origin-context` alongside the dispatch-policy selection.
-This is a nonblank trimmed string of at most 1,024 characters without controls,
-not a model or provider declaration. No concrete profiles/origin pair is required
-for this logical-only route. If the legacy concrete origin is also supplied, its
-context must agree. An issued legacy Request remains unchanged; these properties
-apply only when the normal owner issues fresh work.
+With an effective `textus.ai.profile`, let the runtime select its packaged
+logical dispatch policy and bind the origin to the actual invocation. A host that
+explicitly supplies an origin uses `sm-workflow.goal-phase.origin-context` with
+a genuine nonblank trimmed caller identity of at most 1,024 characters without
+controls. If the legacy concrete origin is also supplied, its context must
+agree. Issued requests retain their original bindings.
 
 For large public Requests pass `request_artifact` to `prepare`/`dispatch`: the
 caller-supplied absolute path of the exact retained public Request JSON file.

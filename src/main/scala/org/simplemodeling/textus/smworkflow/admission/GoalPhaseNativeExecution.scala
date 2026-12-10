@@ -4,6 +4,8 @@ import io.circe.Json
 import org.goldenport.Consequence
 import org.goldenport.configuration.ConfigurationValue
 import org.goldenport.cncf.config.{ComponentInitializationParameters, ComponentParameterDecoder, ComponentParameterKey}
+import org.goldenport.cncf.context.ExecutionContext
+import org.goldenport.cncf.security.SecuritySubject
 import org.goldenport.cncf.workflow.*
 import org.goldenport.cncf.workflow.WorkflowProtocolV1.*
 
@@ -26,6 +28,20 @@ private[smworkflow] object GoalPhaseNativeExecution {
     })
   def contextValid(value: String): Boolean = value != null && value.trim == value && value.nonEmpty &&
     value.length <= 1024 && !value.exists(_.isControl)
+
+  /** Invocation attribution for the default profile. The participant port
+    * remains the authorization check for every native operation. */
+  private[admission] def defaultOrigin(context: ExecutionContext, localThread: Option[String]): Option[String] = {
+    val subject = SecuritySubject.from(context.security)
+    Option.when(GoalPhaseParticipantAdmission.admitC(subject.subjectId, context).isSuccess) {
+      localThread.filter(value => subject.isTrustedLocalAuthenticated &&
+        value.matches("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")).getOrElse {
+        val bytes = subject.subjectId.getBytes(java.nio.charset.StandardCharsets.UTF_8)
+        "sm-workflow:principal:" + java.util.HexFormat.of().formatHex(
+          java.security.MessageDigest.getInstance("SHA-256").digest(bytes))
+      }
+    }
+  }
   val declaration: ComponentParameterKey[Origin] = ComponentParameterKey.optional(
     "sm-workflow.execution.origin", ComponentParameterDecoder {
       case value: ConfigurationValue.ObjectValue => decodeC(_json(value))

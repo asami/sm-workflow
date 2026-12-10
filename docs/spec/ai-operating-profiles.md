@@ -532,17 +532,21 @@ runtime concrete-model table or provider discovery is added.
 
 ## Passive retained observations
 
-Fresh logical-only preparation selects the dispatch policy and registers
-`sm-workflow.goal-phase.origin-context` with the actual caller context identity
-(trimmed, nonblank, no controls, at most 1,024 characters). It needs no invented
-model/provider descriptor or duplicate runtime concrete assignment. When a
-legacy concrete origin is also present its context must agree. Pending work
-retains its original capture; later registration affects only fresh issuance.
+An effective `textus.ai.profile` supplies the packaged logical dispatch
+policy for fresh standard-profile work. The selected profile and existing
+provider admission still determine which routes are available. It binds the origin to the
+trusted local caller's Codex chat when present, or to the authenticated
+workflow participant. Explicit dispatch policy and origin settings take
+precedence. Without this packaged default, a logical-only host may configure
+`sm-workflow.goal-phase.origin-context` with its actual caller context identity
+(trimmed, nonblank, no controls, at most 1,024 characters). A configured
+logical and concrete origin must agree. Issued requests retain their bindings.
 
 Fresh GoalPhase review and repair distinguish an absent logical dispatch
 policy, unresolved caller origin, missing issued provider scope and explicit
-policy exclusion. The default operating profile alone supplies no logical
-dispatch policy. Without a configured provider-routing requirement the
+policy exclusion. Without a selected provider profile or explicit dispatch
+policy, the standard operating profile retains its caller route. Without a
+configured provider-routing requirement the
 ordinary caller path remains available when the policy is absent. A required
 policy, origin or work scope that cannot be resolved stops before caller
 assignment. Malformed component configuration is reported during CNCF
