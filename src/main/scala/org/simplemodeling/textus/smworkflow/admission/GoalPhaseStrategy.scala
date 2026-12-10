@@ -30,7 +30,8 @@ private[smworkflow] object GoalPhaseStrategy {
     work: String, requestedDesigner: String, disposition: String,
     design: Option[Design] = None, observedDesigner: Option[Observation] = None,
     reason: Option[String] = None, evidence: Map[String, String] = Map.empty,
-    callerChoice: Option[WorkflowAiDispatch.CallerChoice] = None, callerClaim: Option[Claim] = None)
+    callerChoice: Option[WorkflowAiDispatch.CallerChoice] = None, callerClaim: Option[Claim] = None,
+    stepBinding: Option[GoalPhaseStepStrategy.Binding] = None, stepDesign: Option[GoalPhaseStepStrategy.Design] = None)
   final case class Claim(caller: String, participant: String, pendingRevision: String)
   given Encoder[Claim] = deriveEncoder
   given Decoder[Claim] = deriveDecoder
@@ -166,9 +167,10 @@ private[smworkflow] object GoalPhaseStrategy {
       } && design.steps.flatMap(_.criteria).toSet == criteria(plan).toSet
     if (valid) Consequence.unit else F.invalid("Phase strategy does not cover the adopted scope, dependency order, criteria and checks")
   }
-  def adopted(value: Attempt, binding: Binding): Boolean = value.binding == binding &&
-    value.disposition == "adopted" && value.design.exists(validateC(binding, _).isSuccess) &&
-    value.observedDesigner.exists(observation => _text(observation.provider) && _text(observation.model) &&
+  def adopted(value: Attempt, binding: Binding): Boolean = value.stepBinding.isEmpty && value.stepDesign.isEmpty &&
+    value.binding == binding && value.disposition == "adopted" && value.design.exists(validateC(binding, _).isSuccess) && attributed(value)
+
+  def attributed(value: Attempt): Boolean = value.observedDesigner.exists(observation => _text(observation.provider) && _text(observation.model) &&
       observation.metadata.get("ai.execution.provider").contains(observation.provider) &&
       (WorkflowAiDispatch.phaseReceiptValid(observation.metadata, value.request, value.work, Some(observation.model)) ||
         callerAdopted(value, observation)))
@@ -188,6 +190,28 @@ private[smworkflow] object GoalPhaseStrategy {
     binding.session + ":phase-strategy:" + revision + ":request",
     binding.session + ":phase-strategy:" + revision, "gpt-6-astra", "pending")
 
+  def stepIntent(binding: Binding, step: GoalPhaseStepStrategy.Binding, revision: String): Attempt =
+    intent(binding, revision).copy(requestedDesigner = GoalPhaseStepStrategy.requestedDesigner(step), stepBinding = Some(step))
+
+  private def admitted(value: Attempt): Boolean = value.stepBinding.fold(adopted(value, value.binding))(
+    GoalPhaseStepStrategy.adopted(value, _))
+  private def schema(value: Attempt): Record = if (value.stepBinding.nonEmpty) GoalPhaseStepStrategy.schema else _schema
+  private def workKind(value: Attempt): WorkflowAiThinkingPolicy.WorkKind =
+    if (value.stepBinding.exists(GoalPhaseStepStrategy.requestedDesigner(_) == "gpt-6-sol"))
+      WorkflowAiThinkingPolicy.WorkKind.TaskInstructionGeneration else WorkflowAiThinkingPolicy.WorkKind.StrategicDesign
+  private def selectionFacts(value: Attempt): Map[String, String] = value.stepBinding.map(binding => Map(
+    "strategy.selection.reason" -> GoalPhaseStepStrategy.selectionReason(binding),
+    "strategy.requested.designer" -> value.requestedDesigner)).getOrElse(Map.empty)
+  private def subject(value: Attempt): String = if (value.stepBinding.nonEmpty)
+    "Design the immediate Step from its adopted Phase, current base and accepted predecessor outputs" else
+    "Design the complete adopted Phase before implementation"
+  private def designInputJson(value: Attempt): Json = value.stepBinding.fold(value.binding.asJson)(_.asJson)
+  private def acceptDesign(value: Attempt, raw: Json): Option[Attempt] = value.stepBinding match {
+    case Some(binding) => raw.as[GoalPhaseStepStrategy.Design].toOption.filter(GoalPhaseStepStrategy.validateC(binding, _).isSuccess)
+      .map(design => value.copy(stepDesign = Some(design), design = None))
+    case None => raw.as[Design].toOption.filter(validateC(value.binding, _).isSuccess).map(design => value.copy(design = Some(design)))
+  }
+
   /** Persisted intent precedes this inference-only dispatch. No retry or
     * alternate executor is manufactured when the shared dispatcher declines.
     */
@@ -198,18 +222,20 @@ private[smworkflow] object GoalPhaseStrategy {
       case Right((_, false)) => value.copy(disposition = "unavailable",
         reason = Some("phase-strategy-requires-attributable-phase-routing"), evidence = Map("send_state" -> "not-sent"))
       case Right((runner, true)) =>
-        val scope = WorkflowAiDispatch.Scope(value.request, WorkflowAiThinkingPolicy.WorkKind.StrategicDesign,
-          "Design the complete adopted Phase before implementation", Some(value.binding.base.tree),
-          criteria(value.binding.plan), Vector(value.binding.plan.identity + "@" + value.binding.plan.revision), "GoalPhaseStrategy")
-        val work = WorkflowAiDispatch.GenericWork(scope, value.work, _schema, None, "deep-thinking",
+        val scope = WorkflowAiDispatch.Scope(value.request, workKind(value),
+          subject(value), Some(value.stepBinding.map(_.base.tree).getOrElse(value.binding.base.tree)),
+          criteria(value.binding.plan), Vector(value.binding.plan.identity + "@" + value.binding.plan.revision),
+          if (value.stepBinding.nonEmpty) "GoalPhaseStepStrategy" else "GoalPhaseStrategy")
+        val work = WorkflowAiDispatch.GenericWork(scope, value.work, schema(value), None, "deep-thinking",
           86400000L, 0L, 65536, WorkflowAiDispatch.reviewMaximumBytes,
           requestedModel = Some(value.requestedDesigner),
           phaseRoutingCapability = Some(WorkflowAiDispatch.phaseRoutingCapability),
-          workKind = Some(WorkflowAiThinkingPolicy.WorkKind.StrategicDesign), verifiedFreeOnly = true)
-        val prompt = "Design one Phase strategy using only the supplied adopted plan and base. " +
+          workKind = Some(workKind(value)), verifiedFreeOnly = true)
+        val prompt = (if (value.stepBinding.nonEmpty) "Design the immediate Step using the supplied typed binding. Return sourceAnchors within ownedPaths, invariants, approach, expectedBehavior, evidenceNeeds, testTargets equal to Step checks, reviewQuestions and repairPolicy. Use accepted predecessor outputs; do not claim execution, change scope or use tools.\n" + designInputJson(value).noSpaces
+          else "Design one Phase strategy using only the supplied adopted plan and base. " +
           "Preserve ordered Step identities, exact ownedPaths, dependencies and checks (validation). " +
           "Cover every acceptance identity in criteria and at least one Step. Give concrete outputs, architecture, risks and integration. " +
-          "closureChecks must equal phaseChecks. Do not claim execution, change scope, or use tools.\n" + value.binding.asJson.noSpaces
+          "closureChecks must equal phaseChecks. Do not claim execution, change scope, or use tools.\n" + value.binding.asJson.noSpaces)
         WorkflowAiDispatch.dispatchRetainedC(runner, work, () => Consequence.success(prompt), core)(using core.executionContext) match {
           case Consequence.Success(outcome) =>
             val metadata = outcome.metadata
@@ -218,12 +244,18 @@ private[smworkflow] object GoalPhaseStrategy {
               provider <- metadata.get("ai.execution.provider")
               if WorkflowAiDispatch.phaseReceiptValid(metadata, value.request, value.work, Some(model))
             } yield Observation(provider, model, metadata)
-            val design = outcome.record.toJsonStringC.toOption.flatMap(io.circe.parser.parse(_).toOption)
-              .flatMap(_.as[Design].toOption).filter(validateC(value.binding, _).isSuccess)
-            if (outcome.disposition == WorkflowAiDispatch.Disposition.ApiCompleted && observation.nonEmpty && design.nonEmpty)
-              value.copy(disposition = "adopted", design = design, observedDesigner = observation, evidence = metadata)
-            else value.copy(disposition = outcome.disposition.wire, observedDesigner = observation,
-              reason = Some(outcome.reason.map(_.wire).getOrElse("phase-strategy-result-not-admitted")), evidence = metadata)
+            val designed = outcome.record.toJsonStringC.toOption.flatMap(io.circe.parser.parse(_).toOption)
+              .flatMap(acceptDesign(value, _))
+            if (outcome.disposition == WorkflowAiDispatch.Disposition.ApiCompleted && observation.nonEmpty && designed.nonEmpty)
+              designed.get.copy(disposition = "adopted", observedDesigner = observation, evidence = metadata ++ selectionFacts(value))
+            else {
+              val noSend = value.stepBinding.nonEmpty && outcome.disposition == WorkflowAiDispatch.Disposition.Unavailable &&
+                emptyBoundRoutes(metadata, value.request, value.work)
+              value.copy(disposition = outcome.disposition.wire, observedDesigner = observation,
+                reason = Some(outcome.reason.map(_.wire).getOrElse("phase-strategy-result-not-admitted")),
+                evidence = metadata ++ selectionFacts(value) ++ (if (noSend)
+                  Map("send_state" -> "not-sent", "no_send_provenance" -> "bound-empty-route-attempts") else Map.empty))
+            }
           case Consequence.Failure(conclusion) => value.copy(disposition = "uncertain", reason = Some(conclusion.toString))
         }
     }
@@ -247,9 +279,21 @@ private[smworkflow] object GoalPhaseStrategy {
       if (result) resultCause else intentCause)
   } yield Saved(next, saved.receipt.payload.value)
 
-  /** Only selection-time refusals prove that no inference was dispatched. */
+  private def emptyBoundRoutes(metadata: Map[String, String], request: String, work: String): Boolean =
+    metadata.get("ai.task.route_attempts").flatMap(io.circe.parser.parse(_).toOption).exists { raw =>
+      val cursor = raw.hcursor
+      cursor.get[String]("schema_version").contains("textus-ai.route-attempts.v1") &&
+        cursor.get[String]("request_id").contains(request) && cursor.get[String]("work_identity").contains(work) &&
+        cursor.downField("active_attempt_id").focus.contains(Json.Null) &&
+        cursor.get[Vector[Json]]("attempts").toOption.contains(Vector.empty)
+    }
+
+  /** Selection refusals and an explicitly empty, bound route envelope prove no send.
+    * An API refusal without that envelope never authorizes a replacement. */
   def conclusivelyUnsent(value: Attempt): Boolean = value.disposition == "unavailable" &&
     (value.evidence == Map("send_state" -> "not-sent") ||
+      value.stepBinding.nonEmpty && value.evidence.get("no_send_provenance").contains("bound-empty-route-attempts") &&
+        value.evidence.get("send_state").contains("not-sent") && emptyBoundRoutes(value.evidence, value.request, value.work) ||
       // The original selection-refusal branch persisted no metadata. These
       // exact native reasons originate before dispatch, unlike API decline.
       value.evidence.isEmpty && value.reason.exists(reason =>
@@ -270,12 +314,12 @@ private[smworkflow] object GoalPhaseStrategy {
     * replaces an API attempt or an unresolved previous caller claim. */
   def follows(prior: Attempt, next: Attempt): Boolean = {
     val same = next.copy(disposition = prior.disposition, design = prior.design,
-      observedDesigner = prior.observedDesigner, reason = prior.reason, evidence = prior.evidence,
+      observedDesigner = prior.observedDesigner, stepDesign = prior.stepDesign, reason = prior.reason, evidence = prior.evidence,
       callerChoice = prior.callerChoice, callerClaim = prior.callerClaim) == prior
     same && (prior.disposition match {
       case "pending" => next.callerClaim.isEmpty && (next.callerChoice.isEmpty || next.disposition == "caller-ready")
       case "caller-ready" => next.disposition == "caller-claimed" && next.callerChoice == prior.callerChoice &&
-        next.callerClaim.nonEmpty && next.design.isEmpty && next.observedDesigner.isEmpty
+        next.callerClaim.nonEmpty && next.design.isEmpty && next.stepDesign.isEmpty && next.observedDesigner.isEmpty
       case "caller-claimed" => next.callerChoice == prior.callerChoice && next.callerClaim == prior.callerClaim &&
         Set("adopted", "unavailable", "uncertain")(next.disposition)
       case _ => false
@@ -288,11 +332,12 @@ private[smworkflow] object GoalPhaseStrategy {
       val profile = origin.current.profile
       if (profile.provider != "codex") Consequence.success(None)
       else {
-        val scope = WorkflowAiDispatch.Scope(value.request, WorkflowAiThinkingPolicy.WorkKind.StrategicDesign,
-          "Design the adopted Phase before implementation", Some(value.binding.base.tree), criteria(value.binding.plan),
-          Vector(value.binding.plan.identity + "@" + value.binding.plan.revision), "GoalPhaseStrategy")
-        val work = WorkflowAiDispatch.GenericWork(scope, value.work, _schema, None, "deep-thinking", 60000L, 0L,
-          65536, WorkflowAiDispatch.reviewMaximumBytes, workKind = Some(WorkflowAiThinkingPolicy.WorkKind.StrategicDesign))
+        val scope = WorkflowAiDispatch.Scope(value.request, workKind(value),
+          subject(value), Some(value.stepBinding.map(_.base.tree).getOrElse(value.binding.base.tree)), criteria(value.binding.plan),
+          Vector(value.binding.plan.identity + "@" + value.binding.plan.revision),
+          if (value.stepBinding.nonEmpty) "GoalPhaseStepStrategy" else "GoalPhaseStrategy")
+        val work = WorkflowAiDispatch.GenericWork(scope, value.work, schema(value), None, "deep-thinking", 60000L, 0L,
+          65536, WorkflowAiDispatch.reviewMaximumBytes, workKind = Some(workKind(value)))
         val authorized = WorkflowAiDispatch.Decision("codex", "hardest", profile.model,
           profile.controls.getOrElse("effort", "xhigh"), "Configured Phase caller design", Some("deep-thinking"))
         WorkflowAiDispatch.resolveCallerLocalC(core, work, authorized)(decision =>
@@ -315,12 +360,12 @@ private[smworkflow] object GoalPhaseStrategy {
         pending.value.callerChoice.exists(_.decision.model == origin.current.profile.model)) &&
       declaration.logicalOrigin.forall(_ == input.callerIdentity)) Consequence.unit
       else F.invalid("Phase design claim crosses its exact unclaimed caller intent")
-    schemaJson <- _schema.toJsonStringC.flatMap(encoded => io.circe.parser.parse(encoded)
+    schemaJson <- schema(pending.value).toJsonStringC.flatMap(encoded => io.circe.parser.parse(encoded)
       .fold(error => F.invalid(error.message), Consequence.success))
     choice <- pending.value.callerChoice.map(Consequence.success).getOrElse(F.invalid("Phase design caller selection is absent"))
     designInput = Json.obj("schema" -> Json.fromString("sm-workflow.phase-design-input.v1"),
-      "binding" -> pending.value.binding.asJson, "result_schema" -> schemaJson,
-      "purpose" -> Json.fromString("Design the complete adopted Phase; preserve exact scope and checks. No tools or source edits."),
+      "binding" -> designInputJson(pending.value), "result_schema" -> schemaJson,
+      "purpose" -> Json.fromString(subject(pending.value) + "; preserve exact scope and checks. No tools or source edits."),
       "model" -> Json.fromString(choice.decision.model),
       "reasoningEffort" -> Json.fromString(choice.decision.effort)).noSpaces
     claim = Claim(input.callerIdentity, session.participantIdentity, input.pendingRevision)
@@ -362,15 +407,15 @@ private[smworkflow] object GoalPhaseStrategy {
         if c.get[String]("outcome").toOption.contains("completed")
         if terminal.hcursor.get[String]("status").toOption.contains("completed")
         if terminal.hcursor.get[String]("resultBytes").toOption.contains(bytes)
-        design <- io.circe.jawn.JawnParser(allowDuplicateKeys = false).parse(bytes).toOption.flatMap(_.as[Design].toOption)
-        if validateC(pending.binding, design).isSuccess
-      } yield design
+        raw <- io.circe.jawn.JawnParser(allowDuplicateKeys = false).parse(bytes).toOption
+        designed <- acceptDesign(pending, raw)
+      } yield designed
       val model = actual.hcursor.get[String]("model").toOption.filter(_text)
       val entitlement = actual.hcursor.get[String]("entitlement").toOption.filter(_text)
       val attribution = metadata ++ model.map("observed_model" -> _) ++ entitlement.map("observed_entitlement" -> _)
       val outcome = returned match {
-        case Some(design) if model.contains(choice.decision.model) && entitlement.contains("codex-subscription") =>
-          pending.copy(disposition = "adopted", design = Some(design),
+        case Some(designed) if model.contains(choice.decision.model) && entitlement.contains("codex-subscription") =>
+          designed.copy(disposition = "adopted",
             observedDesigner = model.map(name => Observation("codex", name, attribution)), evidence = attribution, reason = None)
         case Some(_) if model.isEmpty || entitlement.isEmpty =>
           pending.copy(disposition = "unavailable", evidence = attribution,
@@ -398,12 +443,12 @@ private[smworkflow] object GoalPhaseStrategy {
     _ <- if (sources.size <= 1) Consequence.unit else F.invalid("Phase design receipt sources are ambiguous")
     verified <- sources.headOption.fold(Consequence.success(Option.empty[Attempt]))(_.observeC(pending.value, raw, core))
     value = verified.filter(value => follows(pending.value, value) &&
-      (value.disposition != "adopted" || adopted(value, pending.value.binding))).getOrElse(
+      (value.disposition != "adopted" || admitted(value))).getOrElse(
       pending.value.copy(disposition = "uncertain", reason = Some("phase-design-caller-receipt-source-unavailable"),
         evidence = Map("caller_observation" -> raw.noSpaces)))
     saved <- _save_c(session, declaration, core, pending.record, value, true)
     response <- waitC(saved.record, value, "Phase design observation retained",
-      if (adopted(value, value.binding)) "Continue with ordinary Advance; implementation remains separately issued."
+      if (admitted(value)) "Continue with ordinary Advance; implementation remains separately issued."
       else value.reason.getOrElse("No implementation or replacement dispatch is authorized."))
   } yield response
 
@@ -414,17 +459,27 @@ private[smworkflow] object GoalPhaseStrategy {
       "strategyReference" -> value.request, "attemptIdentity" -> value.work,
       "sourceRevision" -> value.sourceRevision, "pendingRevision" -> record.revision.value.toString,
       "disposition" -> value.disposition, "requestedDesigner" -> value.requestedDesigner,
+      "strategyKind" -> (if (value.stepBinding.nonEmpty) "step" else "phase"),
+      "stepIdentity" -> value.stepBinding.map(_.step.identity).getOrElse(""),
+      "observedProvider" -> value.observedDesigner.map(_.provider).getOrElse("unknown"),
+      "observedModel" -> value.observedDesigner.map(_.model).getOrElse("unknown"),
+      "inputTokens" -> value.evidence.getOrElse("ai.usage.input_tokens", "unknown"),
+      "outputTokens" -> value.evidence.getOrElse("ai.usage.output_tokens", "unknown"),
       "callerIdentity" -> value.callerClaim.map(_.caller).getOrElse(""),
       "reason" -> value.reason.getOrElse("")))))
 
   def advanceC(session: F.Session, declaration: F.Declaration, source: InstanceRecord,
-      binding: Binding, prior: Option[Saved], core: ActionCall.Core): Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = {
-    val retained = prior.filter(_.value.binding == binding)
+      binding: Binding, prior: Option[Saved], core: ActionCall.Core,
+      step: Option[GoalPhaseStepStrategy.Binding] = None): Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = {
+    val retained = prior.filter(saved => step.fold(saved.value.binding == binding && saved.value.stepBinding.isEmpty)(
+      selected => saved.value.stepBinding.contains(selected)))
+    def fresh: Attempt = step.fold(intent(binding, source.revision.value.toString))(
+      selected => stepIntent(binding, selected, source.revision.value.toString))
     val correctedRoute = WorkflowAiDispatch.selectTypedRunner(core).toOption.exists(_._2)
     def startC(selectedCaller: Option[WorkflowAiDispatch.CallerChoice] = None):
         Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = for {
       _ <- validateBindingC(binding)
-      saved <- _save_c(session, declaration, core, source, intent(binding, source.revision.value.toString), false)
+      saved <- _save_c(session, declaration, core, source, fresh, false)
       outcome = _execute(saved.value, core)
       choice <- if (conclusivelyUnsent(outcome)) selectedCaller.fold(_caller_choice_c(saved.value, declaration, core))(
         selected => Consequence.success(Some(selected)))
@@ -432,15 +487,20 @@ private[smworkflow] object GoalPhaseStrategy {
       actual = choice.fold(outcome)(selected => outcome.copy(disposition = "caller-ready", callerChoice = Some(selected)))
       result <- _save_c(session, declaration, core, saved.record, actual, true)
       response <- waitC(result.record, actual, "Phase strategy attempt retained",
-        if (adopted(actual, binding)) "The adopted Phase strategy precedes implementation; continue with ordinary Advance."
+        if (admitted(actual)) "The adopted strategy precedes implementation; continue with ordinary Advance."
         else if (actual.disposition == "caller-ready") "Claim the Phase design through claimGoalPhaseStrategicAttempt: reference=" +
           actual.request + "; attempt=" + actual.work + "; source=" + actual.sourceRevision + "; pending=" + result.record.revision.value
         else actual.reason.getOrElse("Phase strategy was not admitted; implementation remains unissued."))
     } yield response
     retained match {
-      case Some(saved) if conclusivelyUnsent(saved.value) && correctedRoute => startC()
+      case None if step.nonEmpty && prior.exists(saved => !Set("adopted", "unavailable")(saved.value.disposition) ||
+          saved.value.disposition == "unavailable" && !conclusivelyUnsent(saved.value)) =>
+        waitC(source, prior.get.value, "Prior Step strategy requires reconciliation",
+          "Changed inputs cannot authorize a replacement for an unresolved inference or caller claim.")
+      case Some(saved) if conclusivelyUnsent(saved.value) && correctedRoute &&
+          !saved.value.evidence.contains("no_send_provenance") => startC()
       case Some(saved) if conclusivelyUnsent(saved.value) =>
-        _caller_choice_c(intent(binding, source.revision.value.toString), declaration, core).flatMap {
+        _caller_choice_c(fresh, declaration, core).flatMap {
           case Some(selected) => startC(Some(selected))
           case None => waitC(source, saved.value, "Phase strategy unavailable without dispatch", saved.value.reason.getOrElse("No authorized design route"))
         }

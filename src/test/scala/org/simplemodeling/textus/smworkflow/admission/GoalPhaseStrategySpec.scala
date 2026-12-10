@@ -154,17 +154,24 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with ThreeWo
   private def _nativeDesign: Design = _design.copy(steps = _design.steps.zip(_nativePlan.steps).map { (design, step) =>
     design.copy(validation = step.checks)
   }, closureChecks = _nativePlan.phaseChecks)
+  private def _nativeStepDesign: GoalPhaseStepStrategy.Design = GoalPhaseStepStrategy.Design(
+    _nativePlan.steps.head.ownedPaths, Vector("Preserve the boundary"), Vector("Distinctive Step guidance"),
+    Vector("Implement the declared output"), Vector("Use accepted predecessor receipts"),
+    _nativePlan.steps.head.checks, Vector("Check boundary interactions"), "Repair within the same owned paths")
   private final class Interrupted extends scala.util.control.ControlThrowable
 
   private def _nativeEpisode(mode: String)(task: (String, () => V.GoalPhaseAdvanceResult,
       () => InstanceRecord, Boolean => Unit, (String, Any) => org.goldenport.protocol.operation.OperationResponse,
       Path) => Unit): Unit = {
+    val selectedPlan = if (mode == "step-difficult") _nativePlan.copy(steps = _nativePlan.steps.updated(0,
+      _nativePlan.steps.head.copy(workClassification = Some(_native_classification.copy(
+        implementation = _native_classification.implementation.copy(complexity = W.Complexity.COMPLEX)))))) else _nativePlan
     val workroot = Files.createDirectories(Path.of("target/sm-workflow/work/phase-strategy").toAbsolutePath).toRealPath()
     val root = Files.createTempDirectory(workroot, "phase-strategy-native-").toRealPath()
     val original = ThreeWorkflowNormalHostFixture.definition(root)
     val host = original.copy(goal = original.goal.copy(input = _nativeInput,
-      candidatePaths = _nativePlan.steps.flatMap(_.ownedPaths).distinct,
-      closure = original.goal.closure.copy(programs = _nativePlan.steps.zipWithIndex.map { (step, index) =>
+      candidatePaths = selectedPlan.steps.flatMap(_.ownedPaths).distinct,
+      closure = original.goal.closure.copy(programs = selectedPlan.steps.zipWithIndex.map { (step, index) =>
         GoalPhaseNativeClosure.StepProgram(step.identity, index + 1)
       })))
     val profile = Json.obj("identity" -> Json.fromString("fixture-profile"), "provider" -> Json.fromString("codex"),
@@ -178,7 +185,7 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with ThreeWo
     val origin = Json.obj("schemaVersion" -> Json.fromString(GoalPhaseNativeExecution.schemaVersion),
       "current" -> Json.obj("contextIdentity" -> Json.fromString("fixture-caller"), "profile" -> profile),
       "preference" -> Json.obj("forceInline" -> Json.False, "isolateContext" -> Json.False))
-    val caller = mode.startsWith("caller") || mode == "legacy"
+    val caller = mode.startsWith("caller") || mode == "legacy" || mode == "step-no-route-caller"
     val parameters = Map("textus.resource.url.file.roots" -> root.resolve("repository").toString) ++
       (if (caller) Map(GoalPhaseNativeExecution.declaration.name -> origin.noSpaces,
         WorkflowExecutionProfileParameters.declaration.name -> profiles.noSpaces) else Map.empty[String, String])
@@ -186,7 +193,8 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with ThreeWo
       component.port.entries.count(_.isInstanceOf[NormalCallerReceiptSource]) shouldBe 1
       if (mode == "caller-nosource") component.withPort(Component.Port.input(
         component.port.entries.filterNot(_.isInstanceOf[CallerReceiptSource])*))
-      var calls = 0
+      val calls = new java.util.concurrent.atomic.AtomicInteger(0)
+      val release = new java.util.concurrent.CountDownLatch(1)
       var interrupted = false
       val socket = component.port.entries.collectFirst { case value: AiRunnerSocketSet => value }.get
       val runner = new AiRunner {
@@ -204,10 +212,36 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with ThreeWo
               "ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> id,
               "ai.task.disposition" -> "caller-execution", "ai.task.thinking_model" -> thinking,
               "ai.task.caller_model" -> "gpt-6.1-sol", "ai.task.caller_effort" -> "xhigh")))
-          calls += 1
+          val isStep = request.schema.toJsonStringC.toOption.exists(_.contains("sourceAnchors"))
+          val expectedThinking = if (isStep && mode != "step-difficult") "standard-thinking" else "strategic-design"
+          thinking shouldBe expectedThinking
+          // This declared fixture resolver maps the logical model to Sol/Astra.
+          // Ordinary installations retain their configured mappings, including
+          // the Codex-only standard default; legacy requestedModel is absent.
+          wire.get[String]("requestedModel").toOption shouldBe None
+          val actualModel = if (isStep && mode == "step-fallback") "gpt-6.1-terra"
+            else if (isStep && mode != "step-difficult") "gpt-6-sol" else "gpt-6-astra"
+          val supplier = request.properties.find(_.name == "textus-ai.generic-dispatch.encoder").get.value
+            .asInstanceOf[java.util.function.Supplier[Consequence[String]]]
+          val prompt = take(supplier.get())
+          if (isStep) prompt should include ("accepted predecessor outputs")
+          calls.incrementAndGet()
+          if (isStep && mode == "step-concurrent") release.await(10, java.util.concurrent.TimeUnit.SECONDS) shouldBe true
+          if (isStep && mode == "step-pending") throw new Interrupted
+          if (isStep && mode == "step-uncertain") return Consequence.operationInvalid("Step fixture transport uncertain")
+          if (isStep && Set("step-no-route", "step-no-route-caller")(mode)) {
+            val emptyRoutes = Json.obj("schema_version" -> Json.fromString("textus-ai.route-attempts.v1"),
+              "request_id" -> Json.fromString(id), "work_identity" -> Json.fromString(work),
+              "active_attempt_id" -> Json.Null, "attempts" -> Json.arr())
+            return Consequence.success(AiRecordResponse(Record.empty, None, Map(
+              "ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> id,
+              "ai.task.disposition" -> "unavailable", "ai.task.thinking_model" -> thinking,
+              "ai.task.reason" -> "no-eligible-route", "ai.task.route_attempts" -> emptyRoutes.noSpaces) ++
+              wire.get[String]("routingPolicy").toOption.map("ai.task.routing_policy" -> _)))
+          }
           if (mode == "pending" && !interrupted) { interrupted = true; throw new Interrupted }
           if (mode == "uncertain") return Consequence.operationInvalid("Fixture uncertain transport")
-          val metadata = Map("ai.execution.provider" -> "openai", "ai.execution.model" -> "gpt-6-astra",
+          val metadata = Map("ai.execution.provider" -> "openai", "ai.execution.model" -> actualModel,
             "ai.usage.reservation_basis" -> "verified-daily-reservation")
           val routes = Json.obj("schema_version" -> Json.fromString("textus-ai.route-attempts.v1"),
             "request_id" -> Json.fromString(id), "work_identity" -> Json.fromString(work),
@@ -217,15 +251,19 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with ThreeWo
           val facts = metadata ++ Map("ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> id,
             "ai.task.disposition" -> "api-completed", "ai.task.thinking_model" -> thinking,
             "ai.task.route_attempts" -> routes.noSpaces) ++ wire.get[String]("routingPolicy").toOption.map("ai.task.routing_policy" -> _)
-          Consequence.success(AiRecordResponse(GoalPhaseNativeMetadata.record(_nativeDesign.asJson), Some("gpt-6-astra"), facts))
+          Consequence.success(AiRecordResponse(GoalPhaseNativeMetadata.record(
+            if (isStep) _nativeStepDesign.asJson else _nativeDesign.asJson), Some(actualModel), facts))
         }
       }
-      def install(phase: Boolean): Unit = socket.installSpiMembers(Vector(ResolvedSpiMember[AiRunner](runner,
+      def install(phase: Boolean): Unit = {
+        if (mode == "step-concurrent" && calls.get() > 0) release.countDown()
+        socket.installSpiMembers(Vector(ResolvedSpiMember[AiRunner](runner,
         SpiMemberMetadata("ai-runner", "fixture-phase-designer", ComponentInstanceId.default(
           ComponentId("org.example.PhaseStrategyFixture")),
           capabilities = Set("textus-ai.generic-dispatch.v1") ++ Option.when(phase)("textus-ai.phase-25.4-routing.v1"),
           isDefault = true))))
-      if (!caller && mode != "corrected") install(true)
+      }
+      if ((!caller && mode != "corrected") || mode == "step-no-route-caller") install(true)
       if (mode == "legacy") install(false)
       prepare(call => for {
         _ <- call.setupC(_setup_commands_(root, "Goal").size)
@@ -234,7 +272,7 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with ThreeWo
           selection.participantIdentity), Record.data(ProfileSelectionJsonV1.storageField -> take(ProfileSelectionJsonV1.encodeStorageC(selection))))
         _ <- call.createC("goal_plans", selection.selectionId, Record.data(GoalPhaseSelectedPlanJsonV1.storageField ->
           take(GoalPhaseSelectedPlanJsonV1.encodeStorageC(GoalPhaseNativeRun.SelectedPlan(selection.selectionId,
-            selection.participantIdentity, _nativePlan)))))
+            selection.participantIdentity, selectedPlan)))))
       } yield ())
       def operation(name: String, properties: List[Property]) = take(owner.executeOperationResponseInContext(
         Request.of(component = component.name, service = "GoalPhaseService", operation = name, properties = properties), actor))
@@ -256,8 +294,9 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with ThreeWo
             org.goldenport.protocol.operation.OperationResponse.Scalar("Expected source rejection")
           } else operation(name, List(Property("input", input, None)))
         }, root.resolve("repository"))
-      if (Set("success", "corrected", "uncertain", "pending")(mode)) calls shouldBe 1
-      if (caller) calls shouldBe 0 // legacy has no Phase routing and must never receive a Phase inference
+      if (Set("success", "corrected", "step-corrected", "step-pending", "step-uncertain", "step-no-route", "step-concurrent", "step-difficult", "step-fallback", "step-no-route-caller")(mode)) calls.get() shouldBe 2
+      if (Set("uncertain", "pending")(mode)) calls.get() shouldBe 1
+      if (caller && mode != "step-no-route-caller") calls.get() shouldBe 0 // legacy has no Phase routing and must never receive a Phase inference
     } finally {
       import scala.jdk.CollectionConverters.*
       if (Files.exists(root)) { val paths = Files.walk(root); try paths.iterator().asScala.toVector.reverse.foreach(Files.delete) finally paths.close() }
@@ -270,7 +309,11 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with ThreeWo
         advance().kind shouldBe "Wait"
         val designed = current()
         designed.history.map(_.causation.value).takeRight(2) shouldBe Vector(intentCause, resultCause)
-        advance().work.map(_.kind) shouldBe Some("ImplementStep")
+        advance().kind shouldBe "Wait"
+        current().history.map(_.causation.value).takeRight(2) shouldBe Vector(intentCause, resultCause)
+        val issued = advance()
+        issued.work.map(_.kind) shouldBe Some("ImplementStep")
+        issued.message should include ("Distinctive Step guidance")
         current().history.take(designed.history.size) shouldBe designed.history
         advance().work.map(_.kind) shouldBe Some("ImplementStep")
       }
@@ -284,6 +327,7 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with ThreeWo
         advance().kind shouldBe "Wait"
         current().history.take(unavailable.history.size) shouldBe unavailable.history
         current().history.map(_.causation.value).count(_ == intentCause) shouldBe 2
+        advance().kind shouldBe "Wait" // real Step design is a separate native boundary
         advance().work.map(_.kind) shouldBe Some("ImplementStep")
       }
     }
@@ -304,9 +348,80 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with ThreeWo
         _same_instance(current(), pending)
       }
     }
+    "observe configured routine and difficult routes separately from the preferred designer and absent usage" in {
+      Vector("step-difficult", "step-fallback").foreach { mode =>
+        _nativeEpisode(mode) { (_, advance, _, _, _, _) =>
+          advance().kind shouldBe "Wait"
+          val retained = advance()
+          val state = retained.controlSummary.get
+          state.getString("requestedDesigner") shouldBe Some(if (mode == "step-difficult") "gpt-6-astra" else "gpt-6-sol")
+          state.getString("observedModel") shouldBe Some(if (mode == "step-difficult") "gpt-6-astra" else "gpt-6.1-terra")
+          state.getString("inputTokens") shouldBe Some("unknown")
+          state.getString("outputTokens") shouldBe Some("unknown")
+          advance().work.map(_.kind) shouldBe Some("ImplementStep")
+        }
+      }
+    }
+    "offer the authorized caller only after an explicit bound no-route observation" in {
+      _nativeEpisode("step-no-route-caller") { (_, advance, current, _, _, _) =>
+        advance().kind shouldBe "Wait"
+        val handoff = advance()
+        handoff.controlSummary.flatMap(_.getString("disposition")) shouldBe Some("caller-ready")
+        val held = current()
+        advance().work shouldBe None
+        _same_instance(current(), held)
+      }
+    }
+    "hold interrupted, unknown and no-route Step attempts without duplicate dispatch" in {
+      Vector("step-pending", "step-uncertain", "step-no-route").foreach { mode =>
+        _nativeEpisode(mode) { (_, advance, current, _, _, _) =>
+          advance().kind shouldBe "Wait" // adopted Phase
+          if (mode == "step-pending") intercept[Interrupted](advance()) else advance().work shouldBe None
+          val stopped = current()
+          advance().work shouldBe None
+          _same_instance(current(), stopped)
+        }
+      }
+    }
+    "recover only a conclusively unsent Step selection after restoring eligible routing" in {
+      _nativeEpisode("step-corrected") { (_, advance, current, install, _, _) =>
+        advance().kind shouldBe "Wait"
+        install(false)
+        advance().work shouldBe None
+        val unsent = current()
+        advance().work shouldBe None
+        _same_instance(current(), unsent)
+        install(true)
+        advance().kind shouldBe "Wait"
+        advance().work.map(_.kind) shouldBe Some("ImplementStep")
+        current().history.take(unsent.history.size) shouldBe unsent.history
+      }
+    }
+    "retain the intent before concurrent Advance and adopt only one Step result" in {
+      _nativeEpisode("step-concurrent") { (_, advance, current, install, _, _) =>
+        advance().kind shouldBe "Wait"
+        val executor = java.util.concurrent.Executors.newSingleThreadExecutor()
+        try {
+          val pending = executor.submit(new java.util.concurrent.Callable[V.GoalPhaseAdvanceResult] {
+            def call(): V.GoalPhaseAdvanceResult = advance()
+          })
+          val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5)
+          while (current().history.map(_.causation.value).count(_ == intentCause) < 2 && System.nanoTime() < deadline)
+            Thread.`yield`()
+          current().history.map(_.causation.value).count(_ == intentCause) shouldBe 2
+          advance().work shouldBe None
+          install(true) // release the one controlled in-flight inference
+          pending.get(10, java.util.concurrent.TimeUnit.SECONDS).kind shouldBe "Wait"
+          current().history.map(_.causation.value).count(_ == resultCause) shouldBe 2
+          advance().work.map(_.kind) shouldBe Some("ImplementStep")
+        } finally executor.shutdownNow()
+      }
+    }
     "use normal configured receipt wiring with actual controlled project-adapter captures" in {
       Vector("caller", "legacy", "caller-nosource", "caller-model-unavailable", "caller-unknown").foreach { mode =>
         _nativeEpisode(mode) { (session, advance, current, _, invoke, repository) =>
+          val rounds = if (Set("caller", "legacy")(mode)) Vector("phase", "step") else Vector("phase")
+          rounds.foreach { round =>
           val stopped = advance()
           stopped.work shouldBe None
           val status = stopped.controlSummary.get
@@ -326,7 +441,7 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with ThreeWo
           claimed.work shouldBe None
           claimed.controlSummary.flatMap(_.getString("disposition")) shouldBe Some("caller-claimed")
           _same_instance(current(), claimRecord)
-          val directory = Files.createDirectories(repository.resolve("target/phase-caller-evidence"))
+          val directory = Files.createDirectories(repository.resolve("target/phase-caller-evidence/" + round))
           var sequence = 0
           def adapter(operation: String, arguments: Json, success: Boolean = true): Option[Json] = {
             sequence += 1
@@ -362,7 +477,7 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with ThreeWo
           val started = adapter("phase_design_launched", Json.obj("state" -> prepared.hcursor.downField("state").focus.get,
             "arguments" -> launch, "result" -> Json.obj("agent_id" -> Json.fromString("fixture-worker")))).get
           val terminal = Json.obj("status" -> Json.fromString(if (mode == "caller-unknown") "unknown" else "completed"),
-            "executorIdentity" -> Json.fromString("fixture-worker"), "resultBytes" -> Json.fromString(_nativeDesign.asJson.noSpaces))
+            "executorIdentity" -> Json.fromString("fixture-worker"), "resultBytes" -> Json.fromString((if (round == "step") _nativeStepDesign.asJson else _nativeDesign.asJson).noSpaces))
           val observed = if (mode == "caller-model-unavailable") Json.obj("executorIdentity" -> Json.fromString("fixture-worker"))
             else Json.obj("executorIdentity" -> Json.fromString("fixture-worker"), "model" -> Json.fromString("gpt-6.1-sol"),
               "entitlement" -> Json.fromString("codex-subscription"), "source" -> Json.fromString("fixture-caller-tool-observation"))
@@ -403,12 +518,17 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with ThreeWo
           val outcome = retained.controlSummary.get.getString("disposition").get
           if (Set("caller", "legacy")(mode)) {
             outcome shouldBe "adopted"
-            advance().work.map(_.kind) shouldBe Some("ImplementStep")
+            if (round == "step") {
+              val issued = advance()
+              issued.work.map(_.kind) shouldBe Some("ImplementStep")
+              issued.message should include ("Distinctive Step guidance")
+            }
           } else {
             outcome shouldBe (if (mode == "caller-model-unavailable") "unavailable" else "uncertain")
             val held = current()
             advance().work shouldBe None
             _same_instance(current(), held)
+          }
           }
         }
       }

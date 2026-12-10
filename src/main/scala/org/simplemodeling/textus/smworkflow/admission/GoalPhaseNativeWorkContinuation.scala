@@ -455,6 +455,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     weeklyFact: Option[GoalPhaseStrategicTaskDesign.WeeklyFact] = None,
     strategicPriorAstra: Option[GoalPhaseStrategicTaskDesign.RouteOutcome] = None,
     phaseStrategy: Option[GoalPhaseStrategy.Saved] = None,
+    stepStrategy: Option[GoalPhaseStrategy.Saved] = None,
     nativeReview: Option[GoalPhaseNativeReviewAttempt.Retained] = None,
     nativeProgramRepair: Option[ProgramRepair.Progress] = None,
     programRepairSource: Option[(GoalPhaseNativeCandidate.Saved, GoalPhaseNativeValidation.Saved)] = None)
@@ -958,13 +959,13 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       cursor <- located match {
         case Paused(value, _, false) => Consequence.success(value)
         case Frontier(value) if value.from == source.current && source.current.suspension.isEmpty &&
-            value.controller.stage == O.Stage.Implementation && value.phaseStrategy.exists(pending =>
+            value.controller.stage == O.Stage.Implementation && Vector(value.phaseStrategy, value.stepStrategy).flatten.exists(pending =>
               pending.record == source.current && pending.value.request == input.strategyReference &&
               pending.value.disposition == "caller-ready" && pending.value.binding == GoalPhaseStrategy.Binding(
                 source.current.identity.value, value.controller.plan, value.controller.base)) => Consequence.success(value)
         case _ => F.invalid("Strategic claim requires the pending intent")
       }
-      result <- cursor.phaseStrategy.filter(_.value.request == input.strategyReference) match {
+      result <- Vector(cursor.phaseStrategy, cursor.stepStrategy).flatten.find(_.value.request == input.strategyReference) match {
         case Some(pending) => GoalPhaseStrategy.claimC(source, d, core, pending, input)
         case None => for {
       original <- cursor.strategicSource.map(Consequence.success).getOrElse(F.invalid("Strategic source is absent"))
@@ -1005,13 +1006,13 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       cursor <- located match {
         case Paused(value, _, false) => Consequence.success(value)
         case Frontier(value) if value.from == source.current && source.current.suspension.isEmpty &&
-            value.controller.stage == O.Stage.Implementation && value.phaseStrategy.exists(pending =>
+            value.controller.stage == O.Stage.Implementation && Vector(value.phaseStrategy, value.stepStrategy).flatten.exists(pending =>
               pending.record == source.current && pending.value.request == input.strategyReference &&
               pending.value.disposition == "caller-claimed" && pending.value.binding == GoalPhaseStrategy.Binding(
                 source.current.identity.value, value.controller.plan, value.controller.base)) => Consequence.success(value)
         case _ => F.invalid("Strategic observation requires the current pending intent")
       }
-      result <- cursor.phaseStrategy.filter(_.value.request == input.strategyReference) match {
+      result <- Vector(cursor.phaseStrategy, cursor.stepStrategy).flatten.find(_.value.request == input.strategyReference) match {
         case Some(pending) => GoalPhaseStrategy.reportC(source, d, core, pending, input)
         case None => for {
       original <- cursor.strategicSource.map(Consequence.success).getOrElse(F.invalid("Strategic source is absent"))
@@ -2843,14 +2844,24 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           retained <- GoalPhaseStrategy.retainC(source.storage, source.current, cursor.from,
             entry.causation.value == GoalPhaseStrategy.resultCause, core)
           binding = GoalPhaseStrategy.Binding(source.current.identity.value, cursor.controller.plan, cursor.controller.base)
+          step <- if (retained.value.stepBinding.isEmpty) Consequence.success(Option.empty[GoalPhaseStepStrategy.Binding])
+            else _step_binding_c(cursor).map(Some(_))
+          prior = if (step.nonEmpty) cursor.stepStrategy else cursor.phaseStrategy
+          expected = step.fold(GoalPhaseStrategy.intent(binding, cursor.from.revision.value.toString))(
+            selected => GoalPhaseStrategy.stepIntent(binding, selected, cursor.from.revision.value.toString))
           _ <- if (cursor.controller.stage == O.Stage.Implementation && retained.value.binding == binding &&
+              retained.value.stepBinding == step &&
               (if (entry.causation.value == GoalPhaseStrategy.intentCause)
-                retained.value == GoalPhaseStrategy.intent(binding, cursor.from.revision.value.toString) &&
-                  cursor.phaseStrategy.forall(prior => prior.value.binding != binding || GoalPhaseStrategy.conclusivelyUnsent(prior.value))
-              else cursor.phaseStrategy.exists(prior => GoalPhaseStrategy.follows(prior.value, retained.value))) &&
-              (retained.value.disposition != "adopted" || GoalPhaseStrategy.adopted(retained.value, binding)))
-            Consequence.unit else F.invalid("Retained Phase strategy crosses its adopted Plan or native intent")
-        } yield ResumeWalk(this, cursor.copy(from = retained.record, phaseStrategy = Some(retained)))
+                retained.value == expected && prior.forall(previous =>
+                  (if (step.nonEmpty) previous.value.stepBinding != step && previous.value.disposition == "adopted"
+                   else previous.value.binding != binding) ||
+                    GoalPhaseStrategy.conclusivelyUnsent(previous.value))
+              else prior.exists(previous => GoalPhaseStrategy.follows(previous.value, retained.value))) &&
+              (retained.value.disposition != "adopted" || step.fold(GoalPhaseStrategy.adopted(retained.value, binding))(
+                GoalPhaseStepStrategy.adopted(retained.value, _))))
+            Consequence.unit else F.invalid("Retained strategy crosses its adopted Plan, Step inputs or native intent")
+        } yield ResumeWalk(this, if (step.nonEmpty) cursor.copy(from = retained.record, stepStrategy = Some(retained))
+          else cursor.copy(from = retained.record, phaseStrategy = Some(retained)))
         case Some(entry) if entry.causation.value == WeeklyUsageSupport.cause => for {
           retained <- WeeklyUsageSupport.retainedC(source.storage, source.current, cursor.from, core)
           (next, fact) = retained
@@ -4373,7 +4384,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       _ <- if (java.util.Objects.equals(input.instanceIdentity, source.current.identity.value) && input.sourceRevision == cursor.from.revision.value.toString &&
           input.kind == semantic.key.kind.toString && input.stepIdentity == semantic.key.step && input.generation == semantic.key.generation &&
           input.originalBase == semantic.originalBase && input.completed == semantic.completed &&
-          java.util.Objects.equals(input.purpose, ScalaLintRepair.requestPurpose(_purpose(semantic, checkfailure, context),
+          java.util.Objects.equals(input.purpose, ScalaLintRepair.requestPurpose(_issued_purpose(cursor, semantic, checkfailure, context),
             semantic.key.kind == O.WorkKind.RepairStep && semantic.key.step.exists(cursor.deterministicRestored))) &&
           input.candidate == semantic.candidate && input.checksReceipt == semantic.checksReceipt &&
           input.repairDirective == semantic.repairDirective && GoalPhaseNativeReview.sameIssuedContext(input.review, context) && input.checkFailure == checkfailure &&
@@ -4936,7 +4947,15 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         GoalPhaseStrategy.advanceC(source, d, cursor.from,
           GoalPhaseStrategy.Binding(source.current.identity.value, cursor.controller.plan, cursor.controller.base),
           cursor.phaseStrategy, core)
-      case O.Stage.Implementation | O.Stage.Triage | O.Stage.PhaseReview => _semantic_frontier_c(source, cursor, core)
+      case O.Stage.Implementation => for {
+        binding <- _step_binding_c(cursor)
+        result <- if (cursor.stepStrategy.exists(saved => GoalPhaseStepStrategy.adopted(saved.value, binding)))
+          _semantic_frontier_c(source, cursor, core)
+        else GoalPhaseStrategy.advanceC(source, d, cursor.from,
+          GoalPhaseStrategy.Binding(source.current.identity.value, cursor.controller.plan, cursor.controller.base),
+          cursor.stepStrategy, core, Some(binding))
+      } yield result
+      case O.Stage.Triage | O.Stage.PhaseReview => _semantic_frontier_c(source, cursor, core)
       case O.Stage.InspectCandidate | O.Stage.PhaseInspection =>
         if (cursor.developmentReconstruction.exists(saved => saved.record == cursor.from && saved.payload.stagedPrimary.nonEmpty))
           _wait_cursor_c(cursor, "Use the existing canonical dependency source adoption before continuing validation from the staged index.")
@@ -7392,7 +7411,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       val request = S.Request(source.current.identity.value, cursor.from.revision.value.toString, semantic.key.kind.toString,
         semantic.key.step, semantic.key.generation,
         ScalaLintRepair.requestPurpose(
-          _purpose(semantic, checkfailure, context),
+          _issued_purpose(cursor, semantic, checkfailure, context),
           semantic.key.kind == O.WorkKind.RepairStep &&
             semantic.key.step.exists(cursor.deterministicRestored)), semantic.selectedPlan,
         semantic.originalBase, semantic.completed, semantic.candidate, semantic.checksReceipt,
@@ -7650,6 +7669,20 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             prior.generation == semantic.key.generation && prior.selectedPlan == semantic.selectedPlan)(prior)
           .flatMap(input => GoalPhaseProviderTakeover.declineC(input, returned).toOption.flatten)
       }
+
+    private def _step_binding_c(cursor: Cursor): Consequence[GoalPhaseStepStrategy.Binding] =
+      cursor.phaseStrategy.map(saved => GoalPhaseStepStrategy.bindingC(cursor.controller, saved.value))
+        .getOrElse(F.invalid("Step strategy requires its adopted Phase design"))
+
+    private def _issued_purpose(cursor: Cursor, semantic: O.Semantic, failure: Option[S.CheckFailureContext],
+      review: Option[GoalPhaseNativeReview.Context]): String = {
+      val guidance = if (semantic.key.kind != O.WorkKind.ImplementStep) None else for {
+        saved <- cursor.stepStrategy
+        binding <- _step_binding_c(cursor).toOption
+        text <- GoalPhaseStepStrategy.guidance(saved.value, binding)
+      } yield text
+      _purpose(semantic, failure, review) + guidance.getOrElse("")
+    }
 
     private def _purpose(semantic: O.Semantic, failure: Option[S.CheckFailureContext],
       review: Option[GoalPhaseNativeReview.Context]): String =
