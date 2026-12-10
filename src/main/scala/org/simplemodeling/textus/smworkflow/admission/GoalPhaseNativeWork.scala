@@ -205,6 +205,9 @@ private[smworkflow] object GoalPhaseNativeWork {
       else if (!GoalPhaseRepairProgress.validateOptionC(request.repairProgress).isSuccess) _invalid_("repairProgress")
       else if (!GoalPhasePurposeRepair.validateRequestC(request).isSuccess) _invalid_("purposeRepair")
       else if (!releaseRepairContractValid(request)) _invalid_("releaseRepairContract")
+      else if (Set("ReviewStep", "ReviewPhase")(request.kind))
+        GoalPhaseNativeReview.checkedCandidate(request.candidate, request.checksReceipt)
+          .left.map(DecodingFailure(_, cursor.history)).map(_ => request)
       else Right(request)
     }
   }

@@ -57,6 +57,22 @@ final class GoalPhasePriorReviewContextSpec extends AnyWordSpec with Matchers wi
   private def _json(record: Record): Json = io.circe.parser.parse(take(record.toJsonStringC)).toOption.get
 
   "Actual prior review business context" should {
+    "read back only complete checked review work from the original wire" in {
+      Given("retained Step and Phase review requests with their original checked targets")
+      val requests = Vector(_request("ReviewStep", Some("S1"), _first), _request("ReviewPhase", None, _current))
+      When("the ordinary work codec restores each request and a request missing one required field")
+      val restored = requests.map(request => S.inputCodec.decode(S.inputCodec.encode(request)))
+      val missing = requests.flatMap { request =>
+        Vector("candidate" -> request.copy(candidate = None), "checksReceipt" -> request.copy(checksReceipt = None))
+      }
+      Then("the valid requests keep their original targets and incomplete requests identify the missing field")
+      restored shouldBe requests.map(Right(_))
+      missing.foreach { (field, request) =>
+        val failure = S.inputCodec.decode(S.inputCodec.encode(request))
+        failure.left.toOption.getOrElse(fail("Malformed review work was restored")) should include ("[field=" + field + "]")
+      }
+    }
+
     "project the accepted Step sequence into Phase integration and keep the Phase report for corrective Step review" in {
       Given("Spec: docs/spec/native-goal-command-task.md; accepted actual-shaped Step1 and Step2 replies with their original independent-review material")
       val first = _request("ReviewStep", Some("S1"), _first)

@@ -379,6 +379,8 @@ final class GoalPhaseNativeReviewAttemptSpec extends AnyWordSpec with Matchers w
       rejected(Vector("one"), Vector("foreign"), "missing-and-unexpected-condition-ids")
       A.genericObservation(_binding, response(None), requireAcceptance = true,
         expectedCriteria = Some(Vector.empty)).status shouldBe "completed"
+      A.genericObservation(_binding, response(Some(Vector.empty)), requireAcceptance = true,
+        expectedCriteria = Some(Vector.empty)).status shouldBe "completed"
 
       val incoming = response(Some(Vector("foreign")))
       val capture = WorkflowRejectedProviderRecord.Binding(_binding.session, _binding.repository, _binding.phase,

@@ -6245,9 +6245,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     private def _semantic_frontier_c(source: F.Session, cursor: Cursor, core: ActionCall.Core,
       fallbackreason: Option[String] = None):
       Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] =
-      if (Set(O.Stage.Review, O.Stage.PhaseReview)(cursor.controller.stage) && d.reviewInstallation.isEmpty)
-        _wait_cursor_c(cursor, "Actual native checks are retained; independent review installation remains unavailable.")
-      else for {
+      for {
         _ <- cursor.dependencySourceDirection.filter(_.target.canonicalOrigin.nonEmpty)
           .fold(Consequence.unit) { direction =>
             cursor.hostPublicationDirections.reverse.find(saved =>
@@ -6264,7 +6262,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         _ <- if (cursor.controller.stage == O.Stage.Implementation) cursor.validationRepair.fold(Consequence.unit) {
           case (original, direction) => GoalPhaseValidationRepairAdoption.beforeFirstWorkC(original, direction, d, core)
         } else Consequence.unit
-        _ <- if (_is_review_kind(semantic.key.kind.toString)) d.reviewInstallation.get.validateC else Consequence.unit
+        _ <- if (_is_review_kind(semantic.key.kind.toString))
+          GoalPhaseNativeReview.requireInstallationC(d.reviewInstallation).map(_ => ()) else Consequence.unit
         wire <- if (_is_review_kind(semantic.key.kind.toString) && cursor.nativeReview.isEmpty)
           _start_native_review_c(source, cursor, semantic, core)
         else for {
@@ -7998,6 +7997,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       _ <- GoalPhaseAcceptanceBoundary.savedPlanC(input.selectedPlan)
       required <- S.requiredC(input.kind)
       independent = _is_review(input)
+      _ <- if (independent) GoalPhaseNativeReview.checkedCandidate(input.candidate, input.checksReceipt)
+        .fold(F.invalid, _ => Consequence.unit) else Consequence.unit
       requirement <- _requirement_c(input, required, independent)
       documents <- GoalPhaseDocumentSource.instructionsC(input.documents, input.stepIdentity)
       sources <- GoalPhaseNativeValidation.sourceInstructionsC(d, input.selectedPlan, input.stepIdentity, phasefixcheckdeferred,
@@ -8262,7 +8263,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                 else _retained_native_result_c(plan, submitted, call)
               _ <- ThreeWorkflowExternalEvidencePorts.goalReviewBindingC(call, plan.input, submitted)
             } yield ()
-              else if (_is_review(plan.input)) d.reviewInstallation.get.evidence.admitC(call, plan.input, submitted)
+              else if (_is_review(plan.input)) GoalPhaseNativeReview.requireInstallationC(d.reviewInstallation)
+                .flatMap(_.evidence.admitC(call, plan.input, submitted))
               else Consequence.unit
             _ <- if (_is_review(plan.input)) GoalPhaseDependencySourceRevision.chainFreshnessC(call, Some(plan.dependencyChain),
               plan.input.review.toVector.flatMap(_.dependencyValidations).flatMap(_.dependency),
