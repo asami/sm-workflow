@@ -1,7 +1,7 @@
 /**
  * @since   Nov. 21, 2026
  *  version Nov. 30, 2026
- * @version Dec. 10, 2026
+ * @version Dec. 11, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -142,23 +142,25 @@ private[smworkflow] object GoalPhaseApiReview {
     else Some(Json.fromValues(checks.map(c => Json.obj(Vector("identity", "termination", "exitCode", "sbt")
       .map(k => k -> field(c, k))*))))
   }
-  private[admission] def compactIssues(value: Json): Option[Json] = {
+  private[admission] def compactIssues(value: Json, legacyMarker: Boolean = false): Option[Json] = {
     if (value.isNull) Some(Json.Null)
     else value.hcursor.downField("issues").focus.flatMap(_.asArray).flatMap { issues =>
-      val projected = issues.map { issue =>
-        val summary = issue.hcursor.downField("summary").focus.flatMap(_.asString)
-        if (summary.exists(s => s.codePointCount(0, s.length) > 1024)) {
-          if (!issue.hcursor.downField("evidenceReference").focus.flatMap(_.asString).exists(_.nonEmpty)) None
-          else issue.asObject.map(o => Json.fromJsonObject(o.add("summary", Json.fromString("[Diagnostic retained at evidenceReference]"))))
-        } else Some(issue)
+      if (!legacyMarker) Some(value)
+      else {
+        val projected = issues.map { issue =>
+          if (field(issue, "summary").asString.exists(s => s.codePointCount(0, s.length) > 1024))
+            Option.when(field(issue, "evidenceReference").asString.exists(_.nonEmpty))(
+              issue.mapObject(_.add("summary", Json.fromString("[Diagnostic retained at evidenceReference]"))))
+          else Some(issue)
+        }
+        if (projected.exists(_.isEmpty)) None
+        else Some(value.mapObject(_.add("issues", Json.fromValues(projected.flatten))))
       }
-      if (projected.exists(_.isEmpty)) None
-      else value.asObject.map(o => Json.fromJsonObject(o.add("issues", Json.fromValues(projected.flatten))))
     }
   }
-  private def _contract_issues(value: Json, reviewissuescope: Option[Set[String]]): Option[Json] =
+  private def _contract_issues(value: Json, reviewissuescope: Option[Set[String]], legacymarker: Boolean): Option[Json] =
     reviewissuescope match {
-      case None => compactIssues(value)
+      case None => compactIssues(value, legacymarker)
       case Some(identities) if value.isNull => Option.when(identities.isEmpty)(Json.obj("issues" -> Json.arr()))
       case Some(identities) => for {
         rows <- field(value, "issues").asArray
@@ -166,18 +168,19 @@ private[smworkflow] object GoalPhaseApiReview {
         if names.forall(_.nonEmpty)
         selected = rows.zip(names.flatten).filter((_, identity) => identities(identity))
         if selected.size == identities.size && selected.map(_._2).toSet == identities
-        issues <- compactIssues(Json.obj("issues" -> Json.fromValues(selected.map(_._1))))
+        issues <- compactIssues(Json.obj("issues" -> Json.fromValues(selected.map(_._1))), legacymarker)
       } yield issues
     }
 
-  private def contract(work: Json, issued: Json, reviewissuescope: Option[Set[String]]): Option[Json] = {
+  private def _review_contract(work: Json, issued: Json, reviewissuescope: Option[Set[String]],
+    legacymarker: Boolean = false): Option[Json] = {
     val plan = field(work, "selectedPlan")
     val context = field(issued, "context")
     val instructions = field(context, "summary")
     val scopedInstructions = if (reviewissuescope.isEmpty) instructions else Json.fromString(
       instructions.asString.filter(_.nonEmpty).map(_ + "\n").getOrElse("") +
         "Use only issue identities listed in contract.issues.issues for dispositions. Earlier reviews are historical context.")
-    _contract_issues(field(work, "issues"), reviewissuescope).map(issues => Json.obj(
+    _contract_issues(field(work, "issues"), reviewissuescope, legacymarker).map(issues => Json.obj(
       "selectedPlan" -> field(work, "selectedPlan"), "stepIdentity" -> field(work, "stepIdentity"), "effectiveAcceptance" -> field(plan, "effectiveAcceptance"),
       "acceptance" -> field(plan, "acceptance"), "purposeRepair" -> field(work, "purposeRepair"),
       "issues" -> issues, "repairDirective" -> field(work, "repairDirective"),
@@ -502,6 +505,11 @@ private[smworkflow] object GoalPhaseApiReview {
     val review = p.downField("review")
     val actualreview = field(issued, "review")
     val disposition = ctx.hcursor.downField("executionRequirement").downField("disposition")
+    def _matches_review_contract_(legacymarker: Boolean): Boolean =
+      _review_contract(issued, ctx, reviewissuescope, legacymarker).exists { expected =>
+        val schema = p.downField("schema").focus.flatMap(_.asString)
+        field(packet, "contract") == (if (schema.contains(_compact_package_schema)) compactReviewContract(expected) else expected)
+      }
     exactKeys(packet, Vector("schema", "continuationId", "resultType", "kind", "purpose",
         "candidate", "review", "files", "completenessSource", "contract", "checksReceipt", "reviewContext", "workResource") ++
         Option.when(p.get[String]("schema").toOption.contains(_compact_package_schema))("coverage")) &&
@@ -519,10 +527,7 @@ private[smworkflow] object GoalPhaseApiReview {
         java.util.Objects.equals(p.downField("candidate").focus, w.downField("candidate").focus) &&
         Vector("diff", "changedPaths").forall(k => java.util.Objects.equals(field(field(packet, "review"), k), field(actualreview, k))) &&
         checkFacts(field(actualreview, "checks")).contains(field(field(packet, "review"), "checks")) &&
-        contract(issued, ctx, reviewissuescope).exists { expected =>
-          val schema = p.downField("schema").focus.flatMap(_.asString)
-          field(packet, "contract") == (if (schema.contains(_compact_package_schema)) compactReviewContract(expected) else expected)
-        } &&
+        (_matches_review_contract_(false) || _matches_review_contract_(true)) &&
         java.util.Objects.equals(field(packet, "reviewContext"), reviewContext(actualreview)) &&
         w.downField("checksReceipt").focus.flatMap(_.asString).exists(_.nonEmpty) &&
         java.util.Objects.equals(p.downField("checksReceipt").focus, w.downField("checksReceipt").focus) &&
@@ -637,7 +642,7 @@ private[smworkflow] object GoalPhaseApiReview {
     for {
       _ <- diff.asString.filter(_.nonEmpty)
       checks <- checkFacts(field(review, "checks"))
-      precision <- contract(work, context, reviewissuescope)
+      precision <- _review_contract(work, context, reviewissuescope)
       coverage <- nativeCoverage(work, workresource)
     } yield Json.obj(
       "schema" -> Json.fromString(_compact_package_schema), "workResource" -> Json.fromString(workresource),
@@ -1341,14 +1346,22 @@ private[smworkflow] object GoalPhaseApiReview {
       metadata = metadata, properties = Vector(Property("ai.record.retry-limit", "0", None),
         Property("ai.record.capture-provider-http", "true", None))))
 
+  private val _retained_review_context =
+    "Use applicable issued typed receipts, prior judgments, and retained issue summaries to reconstruct the review context before requesting evidence. " +
+    "When the typed receipts already answer the review question, reach the verdict using them even if original material is unavailable. " +
+    "Request missing original material only if it could materially change the review decision. "
+
   private[admission] def stepReviewPurpose(focused: Boolean): String =
     if (focused)
-      "Perform a focused Step re-review of the current candidate. Examine each prior finding and its disposition against the current diff and candidate-bound checks; also assess regressions and interactions caused by the repair. Retain applicable prior judgments only where the supplied evidence supports them. Do not infer that a finding is resolved or that missing evidence passed. "
+      "Perform a focused Step re-review of the current candidate. Examine each prior finding and its disposition against the current diff and candidate-bound checks; also assess regressions and interactions caused by the repair. Retain applicable prior judgments only where the supplied evidence supports them. Do not infer that a finding is resolved or that missing evidence passed. " +
+        _retained_review_context
     else
-      "Review the completed Step against its issued purpose and applicable conditions. Examine the candidate-bound diff, relevant source and check evidence, including correctness, integration and regressions within the issued scope. Identify missing evidence rather than assuming a check passed. "
+      "Review the completed Step against its issued purpose and applicable conditions. Examine the candidate-bound diff, relevant source and check evidence, including correctness, integration and regressions within the issued scope. Identify missing evidence rather than assuming a check passed. " +
+        _retained_review_context
 
   private[admission] val phaseReviewPurpose: String =
-    "Review the whole Phase against its issued purpose and applicable Phase conditions. Assess the integrated candidate across all completed Steps, including cross-Step interactions, regressions and the retained candidate-bound validation. Examine prior findings and dispositions where supplied; do not assume an earlier result applies to a changed candidate. Identify missing evidence rather than inferring success. "
+    "Review the whole Phase against its issued purpose and applicable Phase conditions. Assess the integrated candidate across all completed Steps, including cross-Step interactions, regressions and the retained candidate-bound validation. Examine prior findings and dispositions where supplied; do not assume an earlier result applies to a changed candidate. Identify missing evidence rather than inferring success. " +
+      _retained_review_context
 
   private def _review_prompt(packagejson: String, includedonly: Boolean): (String, Boolean) = {
     val packet = normalized(packagejson).toOption
@@ -1389,8 +1402,11 @@ private[smworkflow] object GoalPhaseApiReview {
         val full = field(field(value, "review"), "priorReviews")
         stepReviewPurpose(Vector(compact, full).exists(_.asArray.exists(_.nonEmpty)))
       }.getOrElse(if (packet.exists(value => field(value, "kind").asString.contains("ReviewPhase"))) phaseReviewPurpose else "")
+    val retainedcontextsupplied = packet.exists(value =>
+      field(field(value, "contract"), "instructions").asString.exists(_.contains(_retained_review_context)))
+    val purpose = if (retainedcontextsupplied) purposeinstructions.stripSuffix(_retained_review_context) else purposeinstructions
     val prompt = "Independently review only the supplied package. Do not use tools or external context. " +
-      purposeinstructions + contextinstructions + groupinstructions + "In supplied-review.v2, a selectedPlan field containing a $ref is the exact value at the indicated JSON pointer in this same packet.\n" + reviewResultInstructions + acceptanceinstructions + packagejson
+      purpose + contextinstructions + groupinstructions + "In supplied-review.v2, a selectedPlan field containing a $ref is the exact value at the indicated JSON pointer in this same packet.\n" + reviewResultInstructions + acceptanceinstructions + packagejson
     (prompt, requireacceptance)
   }
 

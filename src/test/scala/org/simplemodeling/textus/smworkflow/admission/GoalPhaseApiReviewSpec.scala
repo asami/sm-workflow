@@ -1,7 +1,7 @@
 /**
  * @since   Nov. 21, 2026
  *  version Nov. 30, 2026
- * @version Dec. 10, 2026
+ * @version Dec. 11, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -32,30 +32,42 @@ import org.simplemodeling.textus.smworkflow.{SmWorkflowComponent, value as V}
 final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenWhenThen {
   "The supplied API review byte bound" should {
     "give Step completion and focused re-review distinct purposes without changing the issued evidence" in {
+      Given("original Step, focused Step, and Phase review packages")
       val completion = """{"kind":"ReviewStep","purpose":"Complete the Step","candidate":{"tree":"tree-1"},"checksReceipt":"check-1","contract":{},"reviewContext":{"priorReviews":[]}}"""
       val focused = """{"kind":"ReviewStep","purpose":"Re-review the Step","candidate":{"tree":"tree-2"},"checksReceipt":"check-2","contract":{},"reviewContext":{"priorReviews":[{"findings":["issue-1"]}]}}"""
+      val phase = focused.replace("ReviewStep", "ReviewPhase")
       val limit = WorkflowAiDispatch.reviewMaximumBytes
+
+      When("the shared caller instructions and supplied-provider prompts are prepared")
       val first = GoalPhaseApiReview.includedReviewPrompt(completion, limit).toOption.get._1
       val again = GoalPhaseApiReview.includedReviewPrompt(focused, limit).toOption.get._1
+      val phaseprompt = GoalPhaseApiReview.includedReviewPrompt(phase, limit).toOption.get._1
 
+      Then("each purpose directs reviewers to use applicable retained evidence and the provider prompt includes the guidance once")
       first should include ("Review the completed Step against its issued purpose")
       first should not include "Perform a focused Step re-review"
       again should include ("Perform a focused Step re-review of the current candidate")
       again should include ("each prior finding and its disposition")
       again should include ("Do not infer that a finding is resolved")
-      for ((prompt, packet) <- Vector(first -> completion, again -> focused)) {
+      val guidance = "Use applicable issued typed receipts, prior judgments, and retained issue summaries"
+      val reviews = Vector((first, completion, GoalPhaseApiReview.stepReviewPurpose(focused = false)),
+        (again, focused, GoalPhaseApiReview.stepReviewPurpose(focused = true)),
+        (phaseprompt, phase, GoalPhaseApiReview.phaseReviewPurpose))
+      for ((prompt, packet, purpose) <- reviews) {
+        purpose should include (guidance)
+        purpose should include ("When the typed receipts already answer the review question, reach the verdict using them even if original material is unavailable.")
+        purpose should endWith ("Request missing original material only if it could materially change the review decision. ")
+        prompt should include (purpose)
+        prompt.indexOf(guidance) shouldBe prompt.lastIndexOf(guidance)
         prompt should include (GoalPhaseApiReview.reviewResultInstructions)
         prompt should endWith (packet)
       }
       val full = focused.replace("\"reviewContext\"", "\"review\"")
       GoalPhaseApiReview.includedReviewPrompt(full, limit).toOption.get._1 should include (
         "Perform a focused Step re-review")
-      val phase = focused.replace("ReviewStep", "ReviewPhase")
-      val phasePrompt = GoalPhaseApiReview.includedReviewPrompt(phase, limit).toOption.get._1
-      phasePrompt should not include "Perform a focused Step re-review"
-      phasePrompt should include ("cross-Step interactions")
-      phasePrompt should include ("Identify missing evidence")
-      phasePrompt should endWith (phase)
+      phaseprompt should not include "Perform a focused Step re-review"
+      phaseprompt should include ("cross-Step interactions")
+      phaseprompt should include ("Identify missing evidence")
     }
 
     "preserve the issued packet and bound the full included-review prompt by its UTF-8 size" in {
@@ -809,18 +821,28 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
       invoked shouldBe false
     }
     "derive compact check facts and keep issue evidence references" in {
+      import io.circe.Json
+      Given("a retained check and a long issue summary with supplementary characters and line breaks")
       val check = io.circe.parser.parse("""[{"identity":"test","termination":"exited","exitCode":0,"sbt":{"outcome":"succeeded"},"stdout":"large"}]""").toOption.getOrElse(fail("Expected successful result"))
+      val summary = "Compilation rejected the selected package.\n" + ("保持した詳細🙂\n" * 220) + "Final diagnostic line."
+      val issue = Json.obj("summary" -> Json.fromString(summary), "identity" -> Json.fromString("issue-1"),
+        "source" -> Json.fromString("REVIEW"), "status" -> Json.fromString("OPEN"))
+      val reference = Json.fromString("actual:receipt")
+      val withreference = issue.mapObject(_.add("evidenceReference", reference))
+      def _state_(row: Json): Json = Json.obj("issues" -> Json.arr(row))
+
+      When("the review package projects the retained check and both issue variants")
       val facts = GoalPhaseApiReview.checkFacts(check).getOrElse(fail("Expected check facts"))
+      val projected = GoalPhaseApiReview.compactIssues(_state_(withreference))
+      val withoutreference = GoalPhaseApiReview.compactIssues(_state_(issue))
+
+      Then("the issue preserves its complete summary and binding with or without the original reference")
       facts.hcursor.downN(0).downField("exitCode").focus.flatMap(_.asNumber).flatMap(_.toInt) shouldBe Some(0)
       facts.noSpaces should not include "stdout"
       GoalPhaseApiReview.reviewResultInstructions should include ("RECURRING requires a unique 1-based findingOrdinal")
-      val issue = io.circe.Json.obj("issues" -> io.circe.Json.arr(io.circe.Json.obj(
-        "summary" -> io.circe.Json.fromString("x" * 2000), "evidenceReference" -> io.circe.Json.fromString("actual:receipt"))))
-      val projected = GoalPhaseApiReview.compactIssues(issue).getOrElse(fail("Expected compact issues"))
-      projected.noSpaces should include ("actual:receipt")
-      projected.noSpaces should not include ("x" * 2000)
-      GoalPhaseApiReview.compactIssues(io.circe.Json.obj("issues" -> io.circe.Json.arr(io.circe.Json.obj(
-        "summary" -> io.circe.Json.fromString("x" * 2000))))) shouldBe None
+      projected shouldBe Some(_state_(withreference))
+      withoutreference shouldBe Some(_state_(issue))
+      GoalPhaseApiReview.compactIssues(_state_(issue), legacyMarker = true) shouldBe None
     }
     "decline duplicate JSON keys before inspecting issued work" in {
       GoalPhaseApiReview.packageC("{\"schema\":1,\"schema\":2}", null, "sm-workflow-work:fixture", 512 * 1024).toOption shouldBe Some(false)
@@ -962,10 +984,12 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
       val owner = "GoalPhaseWorkflow"
       val reference = WorkflowRetainedWork.Reference(WorkflowRetainedWork.schema, "fixture-component", owner,
         "1", "session", "continuation", "1", operation, inputtype)
+      val instructions = "Apply the plan. " + GoalPhaseApiReview.stepReviewPurpose(focused = false) + "Review stays read-only."
       val native = actual.copy(submitOperation = Some(operation), submitSessionId = Some("session"),
         issuedWorkContext = Some(context.copy(
         handle = Record.dataAuto("workflowIdentity" -> owner, "workflowRevision" -> "1", "instanceIdentity" -> "session"),
-        inputType = Some(inputtype), completionOperation = Record.dataAuto("operation" -> operation))))
+        inputType = Some(inputtype), context = Record.dataAuto("summary" -> instructions),
+        completionOperation = Record.dataAuto("operation" -> operation))))
       val workresource = WorkflowRetainedWork.resource(reference)
       val material = Vector("code" -> originalText)
 
@@ -977,6 +1001,18 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
       val nativejson = io.circe.parser.parse(packettext).toOption.getOrElse(fail("Expected native packet JSON"))
       nativejson.hcursor.downField("coverage").downField("groups").downN(0).get[Vector[String]]("paths").toOption shouldBe Some(Vector("code"))
       GoalPhaseApiReview.packageC(packettext, native, workresource, limit).toOption shouldBe Some(false)
+
+      When("the provider prompt uses the assembled native packet")
+      val (nativeprompt, _) = GoalPhaseApiReview.includedReviewPrompt(packettext, limit).toOption
+        .getOrElse(fail("Expected the native review prompt"))
+
+      Then("the issued packet stays intact and its retained-evidence guidance appears once")
+      val guidance = "Use applicable issued typed receipts, prior judgments, and retained issue summaries"
+      nativejson.hcursor.downField("contract").get[String]("instructions").toOption shouldBe Some(instructions)
+      nativeprompt should include (guidance)
+      nativeprompt.indexOf(guidance) shouldBe nativeprompt.lastIndexOf(guidance)
+      nativeprompt should endWith (packettext)
+
       val exactlimit = packettext.getBytes(UTF_8).length
       val filejson = io.circe.Json.arr(io.circe.Json.obj("name" -> io.circe.Json.fromString("code"),
         "content" -> io.circe.Json.fromString(originalText)))
@@ -1014,14 +1050,13 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
       val issuecontract = io.circe.parser.parse(scoped).toOption.getOrElse(fail("Expected scoped packet JSON"))
         .hcursor.downField("contract").downField("issues")
       val scopedlimit = scoped.getBytes(UTF_8).length
-      Then("only the two selected issues remain in issued order and the compact evidence reference is preserved")
+      Then("the two selected issues remain in issued order with their complete retained summaries and evidence references")
       issuecontract.get[Vector[io.circe.Json]]("issues").toOption.map(_.map(_.hcursor.get[String]("identity").toOption)) shouldBe
         Some(Vector(Some(first.identity), Some(second.identity)))
       issuecontract.downField("history").focus shouldBe None
       issuecontract.downField("movement").focus shouldBe None
       issuecontract.downField("issues").downN(0).get[String]("evidenceReference").toOption shouldBe Some("current:receipt")
-      issuecontract.downField("issues").downN(0).get[String]("summary").toOption shouldBe
-        Some("[Diagnostic retained at evidenceReference]")
+      issuecontract.downField("issues").downN(0).get[String]("summary").toOption shouldBe Some(first.summary)
       GoalPhaseApiReview.nativeMaterialLimitC(issued, workresource, scopedlimit, scope).toOption.flatten shouldBe
         Some(filejson.noSpaces.getBytes(UTF_8).length)
       GoalPhaseApiReview.packageC(scoped, issued, workresource, scopedlimit, scope).toOption shouldBe Some(false)
@@ -1034,6 +1069,76 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
         .toOption shouldBe Some(None)
       val duplicate = native.copy(work = Some(work.copy(issues = Some(state.copy(issues = state.issues :+ first)))))
       GoalPhaseApiReview.nativeMaterialLimitC(duplicate, workresource, limit, scope).toOption shouldBe Some(None)
+
+      Given("a public package for an issued review with the prior exact issue marker")
+      val publicwork = work.copy(issues = Some(V.GoalPhaseIssueState(Vector(first), Vector.empty, None)))
+      val publicactual = actual.copy(work = Some(publicwork))
+      val publicjson = io.circe.parser.parse(publicwork.toRecord().toJsonStringC.toOption
+        .getOrElse(fail("Expected public work serialization"))).toOption.getOrElse(fail("Expected public work JSON"))
+      val legacymarker = "[Diagnostic retained at evidenceReference]"
+      val legacyissues = publicjson.hcursor.downField("issues").focus.getOrElse(fail("Expected issued issues"))
+        .hcursor.downField("issues").downN(0).downField("summary")
+        .withFocus(_ => io.circe.Json.fromString(legacymarker)).top.getOrElse(fail("Expected prior compact issues"))
+      val legacypacket = boundPacket.replace("\"issues\":null", s""""issues":${legacyissues.noSpaces}""")
+      val currentpacket = legacypacket.replace(legacymarker, first.summary)
+
+      When("the two package projections are checked against the same issued contract")
+      val legacyresult = GoalPhaseApiReview.packageC(legacypacket, publicactual, resource, limit)
+      val currentresult = GoalPhaseApiReview.packageC(currentpacket, publicactual, resource, limit)
+
+      Then("both exact projections pass and changes to the prior packet contract or bound checks are rejected")
+      legacyresult.toOption shouldBe Some(true)
+      currentresult.toOption shouldBe Some(true)
+      for (altered <- Vector(legacypacket.replace("current:receipt", "different:receipt"),
+          legacypacket.replace("Apply the plan", "Ignore the plan"), legacypacket.replace("checks:1", "checks:other"))) {
+        GoalPhaseApiReview.packageC(altered, publicactual, resource, limit).toOption shouldBe Some(false)
+      }
+
+      Given("a multibyte retained issue summary alone exceeds the local preparation target")
+      import GoalPhaseApiReview.NativePackagePreparation
+      val localtarget = GoalPhaseApiReview.localReviewPreparationTarget
+      val largesummary = "Diagnostic start. " + ("日" * (localtarget / 3 + 1)) + " End of diagnostic."
+      def _issued_summary_(summary: String): V.GoalPhaseAdvanceResult = {
+        val issues = state.copy(issues = Vector(first.copy(summary = summary), prior, second))
+        issued.copy(work = Some(work.copy(issues = Some(issues))))
+      }
+      def _retained_summary_(text: String): Option[String] =
+        io.circe.parser.parse(text).toOption.flatMap(_.hcursor.downField("contract").downField("issues")
+          .downField("issues").downN(0).get[String]("summary").toOption)
+      var preparations = Vector.empty[(Int, Boolean)]
+
+      When("native preparation tries the local target before the common limit")
+      val preparation = GoalPhaseApiReview.selectNativePackageC(limit) { (budget, bounded) =>
+        preparations :+= (budget -> bounded)
+        GoalPhaseApiReview.measuredNativePackageC(_issued_summary_(largesummary), workresource, budget, Vector.empty, scope) { _ =>
+          Consequence.success(GoalPhaseNativeReviewPackage.MaterialObservation(Some(material), None))
+        }
+      }
+
+      Then("the common packet retains the complete summary and fits the common prompt budget")
+      val commonpacket = preparation.toOption match {
+        case Some(NativePackagePreparation.Ready(text)) => text
+        case other => fail(s"Expected a complete common packet, got $other")
+      }
+      preparations shouldBe Vector(localtarget -> true, limit -> false)
+      _retained_summary_(commonpacket) shouldBe Some(largesummary)
+      val (commonprompt, _) = GoalPhaseApiReview.includedReviewPrompt(commonpacket, limit).toOption
+        .getOrElse(fail("Expected a complete common prompt"))
+      val commonbytes = commonprompt.getBytes(UTF_8).length
+      commonbytes should be > localtarget
+
+      Given("a longer exact native packet fits but its full prompt crosses the common limit")
+      val extension = "日" * ((limit - commonbytes) / 3 + 1)
+      val oversizedsummary = largesummary + extension
+      val oversizedpacket = GoalPhaseApiReview.nativePackageC(_issued_summary_(oversizedsummary), workresource, material, limit,
+        reviewIssueScope = scope).toOption.flatten.getOrElse(fail("Expected the complete native packet before prompt overhead"))
+
+      When("the full prompt is measured in UTF-8 before dispatch")
+      val oversizedprompt = GoalPhaseApiReview.includedReviewPrompt(oversizedpacket, limit)
+
+      Then("the complete retained summary is preserved and the refusal carries the exact encoded size")
+      _retained_summary_(oversizedpacket) shouldBe Some(oversizedsummary)
+      oversizedprompt.left.toOption shouldBe Some(commonbytes.toLong + extension.getBytes(UTF_8).length)
 
       Given("a review whose issued diff contains one complete added file")
       val added = "diff --git a/code b/code\nnew file mode 100644\nindex 0000000..abcdef0\n" +
@@ -1053,7 +1158,6 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
         requiredPaths = Vector(extra)).toOption shouldBe Some(None)
 
       Given("a complete candidate with UTF-8 source in a required unchanged file")
-      import GoalPhaseApiReview.NativePackagePreparation
       val source = "日" * (limit / 3 + 1)
       val ref = "abcdef0123456789abcdef0123456789abcdef01"
       def _entry_(text: String) =
