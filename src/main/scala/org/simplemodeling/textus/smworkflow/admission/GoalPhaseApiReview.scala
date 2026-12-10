@@ -7,6 +7,7 @@ package org.simplemodeling.textus.smworkflow.admission
 
 import java.nio.charset.StandardCharsets.UTF_8
 import io.circe.Json
+import io.circe.syntax.*
 import org.goldenport.{Conclusion, Consequence}
 import org.goldenport.observation.{Cause, Descriptor, Taxonomy}
 import org.goldenport.configuration.ConfigurationValue
@@ -177,13 +178,17 @@ private[smworkflow] object GoalPhaseApiReview {
     val scopedInstructions = if (reviewissuescope.isEmpty) instructions else Json.fromString(
       instructions.asString.filter(_.nonEmpty).map(_ + "\n").getOrElse("") +
         "Use only issue identities listed in contract.issues.issues for dispositions. Earlier reviews are historical context.")
-    _contract_issues(field(work, "issues"), reviewissuescope).map(issues => Json.obj(
+    _contract_issues(field(work, "issues"), reviewissuescope).map(issues => {
+      val base = Json.obj(
       "selectedPlan" -> field(work, "selectedPlan"), "stepIdentity" -> field(work, "stepIdentity"), "effectiveAcceptance" -> field(plan, "effectiveAcceptance"),
       "acceptance" -> field(plan, "acceptance"), "purposeRepair" -> field(work, "purposeRepair"),
       "issues" -> issues, "repairDirective" -> field(work, "repairDirective"),
       "releaseRepairContract" -> field(work, "releaseRepairContract"),
       "instructions" -> scopedInstructions, "requiredFacts" -> field(context, "requiredFacts"),
-      "completion" -> field(issued, "completion"), "evidence" -> field(issued, "evidence")))
+      "completion" -> field(issued, "completion"), "evidence" -> field(issued, "evidence"))
+      val application = field(field(context, "strategyContext"), "application")
+      if (application.isNull) base else base.mapObject(_.add("strategyApplication", application))
+    })
   }
 
   /** The two acceptance fields are already represented verbatim in the
@@ -488,7 +493,8 @@ private[smworkflow] object GoalPhaseApiReview {
     val p = packet.hcursor
     val files = p.downField("files").focus.flatMap(_.asArray).getOrElse(Vector.empty)
     val names = files.flatMap(_.hcursor.downField("name").focus.flatMap(_.asString))
-    _package_inputs_match(packet, issued, ctx, workresource, reviewissuescope) && files.nonEmpty &&
+    GoalPhaseNativeReviewPackage.strategyApplicationMatches(packet) &&
+      _package_inputs_match(packet, issued, ctx, workresource, reviewissuescope) && files.nonEmpty &&
       sameSize(names.size, files.size) && sameSize(names.distinct.size, names.size) && names.forall(_.trim.nonEmpty) &&
       files.forall(f => exactKeys(f, Vector("name", "content")) && f.hcursor.downField("content").focus.flatMap(_.asString).isDefined) &&
       (p.get[String]("schema").toOption != Some(_compact_package_schema) ||
@@ -1158,7 +1164,8 @@ private[smworkflow] object GoalPhaseApiReview {
 
   /** Only material resolved from the native failure can supply this compiler input. */
   def compilerTask(material: DeterministicRepair.CompilerMaterial, attempt: String, continuation: String,
-    validationResource: String, limit: Int): Option[BoundedRecordTask] = {
+    validationResource: String, limit: Int,
+    application: Option[GoalPhaseStepStrategy.Application] = None): Option[BoundedRecordTask] = {
     val position = material.diagnostic.range.start
     val packet = Json.obj("candidate" -> Json.fromString(material.candidate),
       "validationReference" -> Json.fromString(material.validationReference), "path" -> Json.fromString(material.path),
@@ -1176,9 +1183,11 @@ private[smworkflow] object GoalPhaseApiReview {
           "The nonempty replacement range must be localized to the diagnostic."
         (instructions, packet, _compiler_schema)
     }
+    val captured = application.fold(supplied)(value => supplied.mapObject(_.add("strategyApplication", value.asJson)))
     val prompt = "Propose a single small Scala compiler correction using only the supplied diagnostic and source. " +
-      "Do not use tools or external context. " + instructions + "\n" + supplied.noSpaces
+      "Do not use tools or external context. " + instructions + " " + GoalPhaseStepStrategy.safeguards + "\n" + captured.noSpaces
     Option.when(Vector(attempt, continuation, validationResource).forall(exact) && limit > 0 && limit <= maximum &&
+      application.forall(value => GoalPhaseStepStrategy.applicationValid(value) && value.candidate.tree == material.candidate) &&
       prompt.getBytes(UTF_8).length <= limit)(
       BoundedRecordTask("compiler-repair", attempt, continuation, validationResource, prompt, schema))
   }
@@ -1390,7 +1399,9 @@ private[smworkflow] object GoalPhaseApiReview {
         stepReviewPurpose(Vector(compact, full).exists(_.asArray.exists(_.nonEmpty)))
       }.getOrElse(if (packet.exists(value => field(value, "kind").asString.contains("ReviewPhase"))) phaseReviewPurpose else "")
     val prompt = "Independently review only the supplied package. Do not use tools or external context. " +
-      purposeinstructions + contextinstructions + groupinstructions + "In supplied-review.v2, a selectedPlan field containing a $ref is the exact value at the indicated JSON pointer in this same packet.\n" + reviewResultInstructions + acceptanceinstructions + packagejson
+      purposeinstructions + contextinstructions + groupinstructions + GoalPhaseStepStrategy.safeguards +
+      "\nWhen contract.strategyApplication is present, apply every captured instruction within the issued scope. " +
+      "In supplied-review.v2, a selectedPlan field containing a $ref is the exact value at the indicated JSON pointer in this same packet.\n" + reviewResultInstructions + acceptanceinstructions + packagejson
     (prompt, requireacceptance)
   }
 

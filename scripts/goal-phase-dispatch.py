@@ -151,6 +151,9 @@ def review_package(request, files, complete, completeness_source, max_bytes=REVI
                     releaseRepairContract=alias(work, 'releaseRepairContract', 'release_repair_contract'),
                     instructions=context.get('summary'), requiredFacts=alias(context, 'requiredFacts', 'required_facts'),
                     completion=issued.get('completion'), evidence=issued.get('evidence'))
+    application = issued_strategy_application(request)
+    if application is not None:
+        contract['strategyApplication'] = application
     review_context = dict(metadata=review.get('metadata', []),
                           priorReviews=alias(review, 'priorReviews', 'prior_reviews') or [],
                           dependencyValidations=alias(review, 'dependencyValidations', 'dependency_validations') or [],
@@ -264,6 +267,69 @@ def selected_request(value):
             or alias(issued, 'expectedRevision', 'expected_revision') != reference.get('revision')):
         raise ValueError('Selected native detail crosses its issued identity, revision or Session')
     return request
+
+
+def issued_strategy_application(request):
+    """Consume the saved typed application, never infer a design from prose.
+
+    Legacy work has no application. New native v9 work is checked on issuance
+    and readback by the runtime; this adapter checks its public projection and
+    preserves the exact application in the actual bounded launch message.
+    """
+    request = selected_request(request)
+    issued = alias(request, 'issuedWorkContext', 'issued_work_context') or {}
+    context = issued.get('context') or {}
+    strategy = alias(context, 'strategyContext', 'strategy_context') or {}
+    if 'application' not in strategy:
+        return None
+    raw = strategy['application']
+    fields = {'schema': 'schema', 'session': 'session', 'planIdentity': 'plan_identity',
+              'planRevision': 'plan_revision', 'workKind': 'work_kind', 'step': 'step',
+              'generation': 'generation', 'candidate': 'candidate', 'phaseReference': 'phase_reference',
+              'stepReferences': 'step_references', 'mandatoryChecks': 'mandatory_checks',
+              'instructions': 'instructions', 'digest': 'digest'}
+    if not isinstance(raw, dict) or any(k not in set(fields) | set(fields.values()) for k in raw):
+        raise ValueError('Malformed adopted strategy application')
+    value = {key: alias(raw, key, snake) for key, snake in fields.items() if key in raw or snake in raw}
+    work = request.get('work') or {}
+    plan = alias(work, 'selectedPlan', 'selected_plan') or {}
+    step = alias(work, 'stepIdentity', 'step_identity')
+    selected = [s for s in plan.get('steps', []) if s.get('identity') == step] if step is not None else []
+    checks = selected[0].get('checks') if len(selected) == 1 else alias(plan, 'phaseChecks', 'phase_checks')
+    candidate = work.get('candidate')
+    if candidate is None:
+        failure = alias(work, 'checkFailure', 'check_failure') or {}
+        candidate = (failure.get('validation') or {}).get('candidate')
+    if candidate is None:
+        completed = work.get('completed') or []
+        commit = completed[-1].get('commit', {}) if completed else {}
+        candidate = ({'head': commit.get('identity'), 'tree': commit.get('tree')} if completed else
+                     alias(work, 'originalBase', 'original_base'))
+    instructions = value.get('instructions')
+    references = value.get('stepReferences')
+    def text(v):
+        return isinstance(v, str) and bool(v.strip())
+    if (set(value) != set(fields) - ({'step'} if step is None else set()) or
+            value.get('schema') != 'sm-workflow.strategy-application.v1' or
+            value.get('session') != alias(strategy, 'session', 'session') or
+            value.get('planIdentity') != plan.get('identity') or value.get('planRevision') != plan.get('revision') or
+            value.get('workKind') != work.get('kind') or value.get('step') != step or
+            value.get('generation') != strategy.get('generation') or value.get('candidate') != candidate or
+            value.get('mandatoryChecks') != checks or not checks or
+            not text(value.get('phaseReference')) or not isinstance(references, list) or
+            not all(text(r) for r in references) or len(set(references)) != len(references) or
+            not isinstance(instructions, list) or not instructions or
+            any(not isinstance(i, dict) or set(i) != {'identity', 'text'} or
+                not text(i['identity']) or not text(i['text']) for i in instructions) or
+            len({i['identity'] for i in instructions}) != len(instructions) or
+            instructions[-1]['identity'] != 'strategy-safeguards'):
+        raise ValueError('Adopted strategy application is missing or stale for the issued work')
+    unsigned = dict(value, digest='')
+    digest = hashlib.sha256(json.dumps(unsigned, ensure_ascii=False, sort_keys=True,
+                                      separators=(',', ':')).encode('utf-8')).hexdigest()
+    if value.get('digest') != digest:
+        raise ValueError('Adopted strategy instructions differ from their captured digest')
+    return value
 
 
 def issued_task_specification(request):
@@ -569,6 +635,7 @@ def prepare(request, mapping, capabilities, root=None, repository=None, request_
     runtime_decision = alias(capture, 'dispatchDecision', 'dispatch_decision')
     runtime_scope = alias(capture, 'workScope', 'work_scope')
     taskspec = issued_task_specification(request)
+    issued_strategy_application(request)
     requirement = alias(issued, 'executionRequirement', 'execution_requirement')
     disposition = requirement.get('disposition', {})
     if policy['revision'] != REVISION or mapping['revision'] != policy['revision']:
@@ -877,6 +944,10 @@ def resolve(state, capabilities):
                     'Review only the complete supplied package and the issued TaskSpecification below.')
             input_message += ('\n\nIssued bounded TaskSpecification (honor actual owned paths, root and mandatory checks):\n' +
                               json.dumps(state['taskSpecification'], ensure_ascii=False, sort_keys=True, separators=(',', ':')))
+        application = issued_strategy_application(state['request'])
+        if application is not None:
+            input_message += ('\n\nAdopted revision-bound strategy application (preserve every instruction):\n' +
+                              json.dumps(application, ensure_ascii=False, sort_keys=True, separators=(',', ':')))
         state['launch'] = dict(agent_type='default', fork_turns='none',
             task_name='sm_' + state['role'] + '_' + hashlib.sha256(continuation.encode('utf-8')).hexdigest()[:12],
             model=concrete['model'], reasoning_effort=concrete['effort'],
@@ -1563,6 +1634,7 @@ def restore(state, request):
                 state['repository']) != pinned):
             raise ValueError('Retained pinned work differs from its issued runtime capture')
     specification = issued_task_specification(request)
+    application = issued_strategy_application(request)
     if state.get('taskSpecification') != specification:
         raise ValueError('Retained task specification differs from issued work')
     candidates = task_candidates(state)
@@ -1582,6 +1654,10 @@ def restore(state, request):
         encoded = json.dumps(specification, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
         if encoded not in state['launch'].get('message', ''):
             raise ValueError('Retained launch lacks its exact issued task specification')
+    if application is not None and state.get('launch') is not None:
+        encoded = json.dumps(application, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+        if encoded not in state['launch'].get('message', ''):
+            raise ValueError('Retained launch lacks its exact adopted strategy application')
     if state.get('launchReturn') is not None:
         identity = launch_identity(state['launchReturn'])
         if state.get('executorIdentity', identity) != identity:

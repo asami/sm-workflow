@@ -21,7 +21,7 @@ import GoalPhasePhaseMetrics.given
   * @since   Oct.  6, 2026
   *  version Oct. 29, 2026
   *  version Nov. 29, 2026
-  * @version Dec.  1, 2026
+  * @version Dec. 10, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeWork {
@@ -546,7 +546,8 @@ private[smworkflow] object GoalPhaseNativeWork {
           val profile = if (value.operatingProfile.isEmpty) diagnosis.remove("operatingProfile") else diagnosis
           if (value.publicationFailure.isEmpty) profile.remove("publicationFailure") else profile
         }
-        Json.obj("schemaVersion" -> Json.fromString(if (value.strategyContext.nonEmpty)
+        Json.obj("schemaVersion" -> Json.fromString(if (value.strategyContext.exists(_.application.nonEmpty))
+          "sm-workflow.goal-phase-native-work-request.v9" else if (value.strategyContext.nonEmpty)
           "sm-workflow.goal-phase-native-work-request.v8" else if (value.finiteContextAcquisition.nonEmpty)
           "sm-workflow.goal-phase-native-work-request.v7" else if (value.publicationFailure.nonEmpty)
           "sm-workflow.goal-phase-native-work-request.v6" else if (value.operatingProfile.nonEmpty)
@@ -564,15 +565,21 @@ private[smworkflow] object GoalPhaseNativeWork {
         publication = wire.hcursor.downField("payload").downField("publicationFailure").focus.nonEmpty
         finite = wire.hcursor.downField("payload").downField("finiteContextAcquisition").focus.nonEmpty
         strategy = wire.hcursor.downField("payload").downField("strategyContext").focus.nonEmpty
-        _ <- Either.cond((!strategy && ((!finite && ((!publication && ((version == "sm-workflow.goal-phase-native-work-request.v2" && !marked && !diagnosis && !profile) ||
-          (version == "sm-workflow.goal-phase-native-work-request.v3" && marked && !diagnosis && !profile) ||
-          (version == "sm-workflow.goal-phase-native-work-request.v4" && diagnosis && !profile) ||
-          (version == "sm-workflow.goal-phase-native-work-request.v5" && profile))) ||
-          (version == "sm-workflow.goal-phase-native-work-request.v6" && publication))) ||
-          (version == "sm-workflow.goal-phase-native-work-request.v7" && finite))) ||
-          (version == "sm-workflow.goal-phase-native-work-request.v8" && strategy), (), "native ordered request version or purpose contract differs")
+        application = wire.hcursor.downField("payload").downField("strategyContext").downField("application").focus.nonEmpty
+        validVersion = version match {
+          case "sm-workflow.goal-phase-native-work-request.v9" => application && strategy
+          case "sm-workflow.goal-phase-native-work-request.v8" => !application && strategy
+          case "sm-workflow.goal-phase-native-work-request.v7" => !application && !strategy && finite
+          case "sm-workflow.goal-phase-native-work-request.v6" => !application && !strategy && !finite && publication
+          case "sm-workflow.goal-phase-native-work-request.v5" => !application && !strategy && !finite && !publication && profile
+          case "sm-workflow.goal-phase-native-work-request.v4" => !application && !strategy && !finite && !publication && !profile && diagnosis
+          case "sm-workflow.goal-phase-native-work-request.v3" => !application && !strategy && !finite && !publication && !profile && !diagnosis && marked
+          case "sm-workflow.goal-phase-native-work-request.v2" => !application && !strategy && !finite && !publication && !profile && !diagnosis && !marked
+          case _ => false
+        }
+        _ <- Either.cond(validVersion, (), "native ordered request version or purpose contract differs")
         parsed <- wire.hcursor.get[Request]("payload").left.map(_.message)
-        _ <- if (!Set("sm-workflow.goal-phase-native-work-request.v5", "sm-workflow.goal-phase-native-work-request.v6", "sm-workflow.goal-phase-native-work-request.v7", "sm-workflow.goal-phase-native-work-request.v8")(version) || encode(parsed) == wire)
+        _ <- if (!Set("sm-workflow.goal-phase-native-work-request.v5", "sm-workflow.goal-phase-native-work-request.v6", "sm-workflow.goal-phase-native-work-request.v7", "sm-workflow.goal-phase-native-work-request.v8", "sm-workflow.goal-phase-native-work-request.v9")(version) || encode(parsed) == wire)
           Right(()) else Left("retained v5 work must preserve its exact canonical payload" +
             _structural_mismatch(encode(parsed), wire).fold("") { case (path, category) =>
               " [path=" + path + "; category=" + category + "]"
