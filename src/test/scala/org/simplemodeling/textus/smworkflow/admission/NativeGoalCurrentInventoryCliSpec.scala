@@ -51,6 +51,7 @@ class NativeGoalCurrentInventoryCliSpec extends AnyWordSpec with Matchers with G
   }
   private def _fresh(name: String, normal: Boolean = true, configured: Boolean = false): F.Scenario = {
     val scenario = F.fresh(name, sbtRepair = Some(TypedSbtHostPlanFixture.normalExecutable), repairContinuation = true)
+    scenario.selectOfflineAiRuntime(isolateHome = true)
     // The actual packaged normal repository profile supports runtime selections;
     // initial setup adds only the selected ordinary Test effect and its grants.
     val path = scenario.root.resolve(".textus/config.json")
@@ -91,7 +92,12 @@ class NativeGoalCurrentInventoryCliSpec extends AnyWordSpec with Matchers with G
       .add("workspaceGrants", Json.fromValues((_array_(selected, "workspaceGrants") ++ _array_(sbt, "workspaceGrants") ++ evidencegrants).distinct))
       .add("grants", Json.fromValues(grants)))
     Files.writeString(path, config.mapObject(_.add("textus.subsystem.process-execution.plan",
-       Json.fromString(Phase69ConfiguredRepositoryFixture.withInitializationSources(process).noSpaces)).add("textus.assembly.descriptor",
+       Json.fromString(Phase69ConfiguredRepositoryFixture.withInitializationSources(process).noSpaces))
+      .add("textus.subsystem.process-execution.packaged-scala-tools", Json.fromString("[]"))
+      .add("textus.ai.profile", Json.fromString("codex-cli"))
+      .add("textus.ai.bounded-task.openai", Json.False)
+      .add("textus.ai.bounded-task.local-ollama", Json.False)
+      .add("textus.assembly.descriptor",
       Json.fromString(scenario.root.resolve(".textus/assembly.yaml").toString))).noSpaces, UTF_8)
     if (configured) Files.writeString(path, _read(path).mapObject(_.add(A.declaration.name,
       Json.fromString(Json.obj("schemaVersion" -> Json.fromString(A.schemaVersion), "conditions" -> Json.arr(
@@ -372,23 +378,31 @@ class NativeGoalCurrentInventoryCliSpec extends AnyWordSpec with Matchers with G
       _advance(concern, task) shouldBe question
       _stored(concern).exists(_.contains(C.decision)) shouldBe false
 
-      Given("an actual current implementation reporting both a concrete inventory proposal and an unresolved finding")
+      Given("an unconfigured current implementation reporting a concrete inventory proposal with descriptive findings")
       val mixed = _fresh("auto-file-gp-mixed-finding")
       val mixedtask = _start(mixed)
       val mixedwork = _advance(mixed, mixedtask)
       val mixedresult = _result("decision-needed", Some(_proposal(mixed))).copy(
-        findings = Vector("SPECIFICATION-OWNED unresolved requirement judgment alongside the needed files"))
-      When("ordinary semantic Submit retains the complete mixed result and Advance considers automatic inventory")
+        findings = Vector("SPECIFICATION-OWNED the source addition needs the existing build definition"))
+      val invalidproposal = mixedresult.planRevision.map(record =>
+        Record.createFull(record.fields.filterNot(_.key == "reason").map(field => field.key -> field.value.single)))
+      val rejected = _submit(mixed, mixedwork, mixedresult.copy(planRevision = invalidproposal), "missing-inventory-reason")
+      rejected.exitCode should not be 0
+      rejected.invocation.logs should include ("planRevision.reason")
+      _advance(mixed, mixedtask) shouldBe mixedwork
+      When("ordinary semantic Submit retains the complete result and Advance considers automatic inventory")
       _submit(mixed, mixedwork, mixedresult, "mixed-inventory-finding-source")
         .business[V.GoalPhaseWorkSubmissionResult].accepted shouldBe true
-      val mixedquestion = _advance(mixed, mixedtask)
-      Then("the genuine finding remains Human and reopening never supersedes it with an automatic inventory receipt")
-      mixedquestion.kind shouldBe "Human"
-      _advance(mixed, mixedtask) shouldBe mixedquestion
+      val continuedfinding = _advance(mixed, mixedtask)
+      Then("the same Step continues automatically and the original findings remain in history")
+      continuedfinding.work.map(_.kind) shouldBe Some("ImplementStep")
+      continuedfinding.human shouldBe None
+      continuedfinding.work.get.selectedPlan.steps.head.ownedPaths shouldBe mixed.plan.steps.head.ownedPaths ++ _added
+      _advance(mixed, mixedtask) shouldBe continuedfinding
       val mixedstored = _stored(mixed)
       mixedstored.exists(_.contains("mixed-inventory-finding-source")) shouldBe true
       mixedstored.exists(_.contains(mixedresult.findings.head)) shouldBe true
-      mixedstored.exists(_.contains(C.decision)) shouldBe false
+      mixedstored.exists(_.contains(C.decision)) shouldBe true
       mixedstored.exists(_.contains(C.humanCausation)) shouldBe false
 
       Given("an actual fixed host with a missing literal capability which has already issued a file-only question")

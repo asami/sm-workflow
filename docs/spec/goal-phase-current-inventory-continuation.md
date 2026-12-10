@@ -38,10 +38,10 @@ closed-Step selections, and authenticates every receipt during history restore.
 Malformed retained receipts fail; they never become absent-source fallback.
 The result must contain the inventory proposal and its reason with no separate
 typed adjunct judgment. Configured acceptance still requires its complete valid
-report. Its unsatisfied/not-evaluated observations, advisories and descriptive
-findings remain in the original native result; none are removed, resolved or
-changed to satisfied by inventory continuation. An unconfigured legacy result
-with nonempty findings remains Human. A real current-Step Repair may retain its
+report. Its unsatisfied/not-evaluated observations and advisories remain in the
+original result. Descriptive findings are retained with or without a configured
+acceptance boundary. Inventory continuation leaves all of those observations
+and findings unchanged and unresolved. A real current-Step Repair may retain its
 mandatory exact assigned issue report only with every disposition BLOCKED. Those
 issues stay unresolved; FIXED/DECLINED or an unassigned issue cannot qualify this
 inventory-only branch. A review-origin Repair retains its original input review;
@@ -89,8 +89,8 @@ count; subsequent candidate/check/review/Step closure includes the source file.
 E2. A proposal changing purpose, acceptance, another Component or future Step
 ownership remains a Human concern; executing/unknown semantic work cannot be
 selected by the inventory helper. An otherwise exact inventory proposal with
-an explicit typed adjunct judgment also remains Human. Configured descriptive
-findings and honest unmet observations alone do not require another file grant;
+an explicit typed adjunct judgment also remains Human. Descriptive findings
+and honest unmet observations alone do not require another file grant;
 the actual required-report admission remains effective.
 
 E3. A reserved current repair preserves its existing accounting; unsafe,
