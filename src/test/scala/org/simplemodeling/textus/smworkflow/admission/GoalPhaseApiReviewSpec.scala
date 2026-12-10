@@ -1,7 +1,7 @@
 /**
  * @since   Nov. 21, 2026
  *  version Nov. 30, 2026
- * @version Dec.  9, 2026
+ * @version Dec. 10, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -51,8 +51,11 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
       GoalPhaseApiReview.includedReviewPrompt(full, limit).toOption.get._1 should include (
         "Perform a focused Step re-review")
       val phase = focused.replace("ReviewStep", "ReviewPhase")
-      GoalPhaseApiReview.includedReviewPrompt(phase, limit).toOption.get._1 should not include (
-        "Perform a focused Step re-review")
+      val phasePrompt = GoalPhaseApiReview.includedReviewPrompt(phase, limit).toOption.get._1
+      phasePrompt should not include "Perform a focused Step re-review"
+      phasePrompt should include ("cross-Step interactions")
+      phasePrompt should include ("Identify missing evidence")
+      phasePrompt should endWith (phase)
     }
 
     "preserve the issued packet and bound the full included-review prompt by its UTF-8 size" in {

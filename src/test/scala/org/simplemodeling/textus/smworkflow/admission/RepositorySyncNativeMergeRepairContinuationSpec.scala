@@ -29,7 +29,8 @@ import RepositorySyncNativeProgressStore as N
   * is no genuine AI review, live task repair or Phase acceptance evidence.
   * @since   Oct. 15, 2026
   *  version Oct. 24, 2026
-  * @version Nov. 29, 2026
+  *  version Nov. 29, 2026
+  * @version Dec. 10, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -56,39 +57,70 @@ final class RepositorySyncNativeMergeRepairContinuationSpec extends AnyWordSpec 
     }
 
   private val _replacement = "repaired shared line\n"
+  private val _intermediate = "partially repaired shared line\n"
   private val _api_route_case = "resume a declined API review then admit the included repair and fresh review through the ordinary workflow"
   private val _api_uncertain_case = "keep an unbound API review pending across repeated ordinary Advance calls"
-  private val _included_contract = "textus-ai.bounded-included-task.v1"
+  private val _generic_contract = "textus-ai.generic-dispatch.v1"
+
+  private final case class ProviderCall(request: AiRecordRequest, materialized: String) {
+    val prompt: String = {
+      val envelope = io.circe.parser.parse(materialized).fold(error => fail(error.message), identity)
+      val content = envelope.hcursor.get[Vector[String]]("content").fold(error => fail(error.message), identity)
+      content.size shouldBe 1
+      content.head
+    }
+    val wire = io.circe.parser.parse(request.metadata("ai.task.generic")).fold(error => fail(error.message), identity).hcursor
+    val kind: String = wire.get[String]("resultIdentity").fold(error => fail(error.message), identity) match {
+      case "RepositorySyncReviewResult" => "independent-review"
+      case "RepositorySyncRepairResult" => "program-repair"
+      case other => fail(s"Unexpected fixture result identity: $other")
+    }
+    def id: String = wire.get[String]("id").fold(error => fail(error.message), identity)
+    def continuation: String = wire.get[String]("workIdentity").fold(error => fail(error.message), identity)
+  }
 
   private final class OfflineProvider(uncertain: Boolean = false) extends AiRunner {
-    private var _calls = Vector.empty[AiRecordRequest]
-    def calls: Vector[AiRecordRequest] = _calls
+    private var _calls = Vector.empty[ProviderCall]
+    def calls: Vector[ProviderCall] = _calls
     def generate(request: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] =
       Consequence.operationInvalid("Unexpected unstructured fixture generate")
     def chat(request: AiChatRequest)(using ExecutionContext): Consequence[AiChatResponse] =
       Consequence.operationInvalid("Unexpected unstructured fixture chat")
     def generateRecord(request: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] = {
-      _calls :+= request
-      if (!uncertain && _calls.size == 1) {
-        val refusal = Consequence.operationIllegal("ai.task.declined", "Fixture allowance exhausted").conclusion
-        Consequence.Failure(refusal.copy(observation = refusal.observation.copy(properties =
-          Map("ai.usage.allowance_refusal" -> "known-exhausted"))))
-      } else {
-        val record = if (request.metadata.get("ai.task.kind").contains("program-repair"))
+      val supplier = request.properties.find(_.name == "textus-ai.generic-dispatch.encoder").get.value
+        .asInstanceOf[java.util.function.Supplier[Consequence[String]]]
+      val prompt = supplier.get().toOption.getOrElse(fail("Typed content could not be materialized"))
+      val call = ProviderCall(request, prompt)
+      _calls :+= call
+      val base = Map("ai.task.contract" -> _generic_contract, "ai.task.id" -> call.id) ++
+        call.wire.get[String]("thinkingModel").toOption.map("ai.task.thinking_model" -> _)
+      if (!uncertain && _calls.size == 1)
+        Consequence.success(AiRecordResponse(Record.empty, None, base ++ Map(
+          "ai.task.disposition" -> "api-declined", "ai.task.reason" -> "known-exhausted")))
+      else {
+        val record = if (call.kind == "program-repair")
           Record.dataAuto("decision" -> "repaired", "rationale" -> "Correct the reported shared text",
             "replacements" -> Vector(Record.dataAuto("path" -> "shared.txt", "text" -> _replacement)))
+        else if (!uncertain && _calls.size == 2)
+          Record.dataAuto("decision" -> "repair", "rationale" -> "The first repair leaves a shared text defect",
+            "findings" -> Vector(Record.dataAuto("identity" -> "fixture-followup",
+              "affectedPaths" -> Vector("shared.txt"), "rationale" -> "Complete the shared explanation")))
         else Record.dataAuto("decision" -> "accept", "rationale" -> "The repaired text and selected checks support acceptance",
           "findings" -> Vector.empty[Record])
-        val metadata = request.metadata ++ Map("ai.execution.provider" -> "openai", "ai.execution.model" -> "gpt-5.6-terra",
+        // The non-phase fixture binding selects this model even when the generic
+        // request carries only the abstract thinking model.
+        val model = call.wire.get[String]("requestedModel").toOption.getOrElse("gpt-6-astra")
+        val metadata = base ++ Map("ai.task.disposition" -> "api-completed",
+          "ai.execution.provider" -> "openai", "ai.execution.model" -> model,
           "ai.usage.allowance_admission" -> "verified-included", "ai.usage.reservation_basis" -> "verified-daily-reservation",
           "ai.usage.input_tokens" -> "19", "ai.usage.output_tokens" -> "8")
         val bound = if (uncertain) metadata else metadata + ("openai.response_id" -> s"chatcmpl-SyncFixture${_calls.size}")
-        Consequence.success(AiRecordResponse(record, Some("gpt-5.6-terra"), bound))
+        Consequence.success(AiRecordResponse(record, Some(model), bound))
       }
     }
   }
 
-  private def _provider_packet(request: AiRecordRequest): Json =
+  private def _provider_packet(request: ProviderCall): Json =
     io.circe.parser.parse(request.prompt.linesIterator.drop(1).mkString("\n")).fold(error => fail(error.message), identity)
 
   private def _canonical_snapshot(value: InstanceRecord): String =
@@ -98,7 +130,18 @@ final class RepositorySyncNativeMergeRepairContinuationSpec extends AnyWordSpec 
     Vector("failed", "indeterminate", "intent-only").find(mode => root.getFileName.toString.startsWith(mode + "-"))
       .getOrElse("connected")
   override protected def _prepare_sbt_build_(root: Path, scenario: String): Unit =
-    if (!Files.exists(root.resolve("repository/build.sbt"))) TypedSbtHostPlanFixture.buildRepair(root, _repair_mode(root))
+    if (!Files.exists(root.resolve("repository/build.sbt"))) {
+      TypedSbtHostPlanFixture.buildRepair(root, _repair_mode(root))
+      if (root.getFileName.toString.matches("api-route-[0-9]+")) {
+        val check = root.resolve("repository/src/test/scala/ProductCheck.scala")
+        val source = Files.readString(check)
+        val expected = "assert(shared == \"resolved shared line\\n\" || shared == \"repaired shared line\\n\", \"actual shared input differs\")"
+        require(source.indexOf(expected) >= 0 && source.indexOf(expected) == source.lastIndexOf(expected),
+          "Expected exactly one original product check template")
+        val extended = "assert(shared == \"resolved shared line\\n\" || shared == \"repaired shared line\\n\" || shared == \"partially repaired shared line\\n\", \"actual shared input differs\")"
+        Files.writeString(check, source.replace(expected, extended))
+      }
+    }
   override protected def _sbt_execution_timeout_millis_(root: Path, scenario: String): Long =
     if (_repair_mode(root) == "indeterminate") 90000L else 180000L
 
@@ -246,7 +289,7 @@ final class RepositorySyncNativeMergeRepairContinuationSpec extends AnyWordSpec 
         }
         socket.installSpiMembers(Vector(ResolvedSpiMember[AiRunner](ai,
           SpiMemberMetadata("ai-runner", provider.name, ComponentInstanceId.default(provider),
-            capabilities = Set(_included_contract), isDefault = true))))
+            capabilities = Set(_generic_contract), isDefault = true))))
       }
       val call = (operation: String, fields: List[Property]) => owner.executeOperationResponseInContext(
         Request.of(component = component.name, service = "RepositorySyncService", operation = operation, properties = fields), actor)
@@ -273,12 +316,33 @@ final class RepositorySyncNativeMergeRepairContinuationSpec extends AnyWordSpec 
         Then("the same actual independent assignment retains the exhaustion reason before it can be executed")
         fallback.kind shouldBe "Request"
         fallback.submitOperation shouldBe Some("submitNativeMergeReview")
-        fallback.message should include("known-exhausted")
+        fallback.message should include("provider-declined")
         reread.message shouldBe fallback.message
         reread.issuedWorkContext shouldBe fallback.issuedWorkContext
         _canonical_snapshot(episode.current()) shouldBe _canonical_snapshot(pending)
-        runner.calls.map(_.metadata("ai.task.kind")) shouldBe Vector("independent-review")
-        runner.calls.head.metadata("ai.task.continuation") shouldBe fallback.issuedWorkContext.get.continuationId
+        runner.calls.map(_.kind) shouldBe Vector("independent-review")
+        runner.calls.head.continuation shouldBe fallback.issuedWorkContext.get.continuationId
+        val issuedReview = original.current.asInstanceOf[WorkflowContinuation.WorkOrder[R.Request]].request.input.get.value
+        val initialPrompt = runner.calls.head.prompt
+        val initialPacket = _provider_packet(runner.calls.head).hcursor.downField("payload")
+        initialPrompt should include ("Assess cross-parent interactions")
+        initialPrompt should include ("If evidence is insufficient")
+        initialPacket.get[String]("localTip").toOption shouldBe Some(issuedReview.localTip)
+        initialPacket.get[String]("remoteTip").toOption shouldBe Some(issuedReview.remoteTip)
+        initialPacket.get[String]("localDiff").toOption shouldBe Some(issuedReview.localDiff)
+        initialPacket.get[String]("remoteDiff").toOption shouldBe Some(issuedReview.remoteDiff)
+        initialPacket.get[String]("indexTree").toOption shouldBe Some(issuedReview.indexTree)
+        initialPacket.downField("checks").focus.flatMap(_.asArray).map(_.size) shouldBe Some(issuedReview.checks.size)
+        val gap = "Fixture evidence gap: unexamined binary content"
+        val triagePrompt = RepositorySyncNativeMergeReviewContinuation.reviewPrompt(
+          issuedReview.copy(judgmentMode = "triage", uncertainties = Vector(gap)))
+        triagePrompt should include ("triage only the recorded uncertainties")
+        triagePrompt should include (gap)
+        triagePrompt should include ("both parent diffs")
+        triagePrompt should include ("If evidence is insufficient")
+        val purposePrompt = RepositorySyncNativeMergeReviewContinuation.reviewPrompt(
+          issuedReview.copy(remoteTip = issuedReview.localTip))
+        purposePrompt should include ("single-parent purpose candidate")
         _assert_product_check_(episode.root, validated.payload.validation.get.receipts.last.stdout)
 
         When("the independently evidenced review returns a finding and ordinary Advance evaluates its exact repair")
@@ -287,10 +351,40 @@ final class RepositorySyncNativeMergeRepairContinuationSpec extends AnyWordSpec 
           R.resultCodec, RepositorySyncNativeMergeReviewContinuation.closingType).get.result
         val reviewed = episode.current()
         val namespace = "repair-" + reviewed.revision.value
+        val assignedResponse = episode.advance()
+        val assigned = episode.repairWork()
+        val order = assigned.current.asInstanceOf[WorkflowContinuation.WorkOrder[M.Request]]
+        assignedResponse.kind shouldBe "Request"
+        order.requirement.disposition.get.placement shouldBe ExecutionPlacement.Inline
+        order.request.input.get.value.review.priorReview shouldBe None
+        runner.calls.size shouldBe 1
+        episode.submitRepair(episode.result(assigned, M.Result("repaired", "First bounded correction",
+          Vector(M.File("shared.txt", _intermediate))), "specification-intermediate-repair")).accepted shouldBe true
+        episode.text shouldBe "resolved shared line\n"
+        val intermediateReview = episode.advance()
+        val intermediate = episode.stage(N.candidateKey(namespace, "merge-validated")).get
+        withClue(s"Intermediate review response: $intermediateReview; calls: ${runner.calls.map(_.kind)}") {
+          intermediateReview.kind shouldBe "Wait"
+          intermediateReview.condition shouldBe Some("repair")
+          runner.calls.size shouldBe 2
+        }
+        val intermediateCall = runner.calls(1)
+        val intermediateResult = episode.completion(WorkIdentity(intermediateCall.continuation),
+          RepositorySyncNativeMergeReviewContinuation.completionOperation, R.inputCodec, R.resultCodec,
+          RepositorySyncNativeMergeReviewContinuation.closingType).get
+        intermediateResult.result.result.value.decision shouldBe "repair"
+        episode.text shouldBe _intermediate
+        intermediate.payload.indexTree should not be validated.payload.indexTree
+        _assert_product_check_(episode.root, intermediate.payload.validation.get.receipts.last.stdout)
+        Files.readString(episode.root.resolve("sbt-executions.txt")).linesIterator.size shouldBe 2
+        val followupNamespace = "repair-" + episode.current().revision.value
         val proposed = episode.advance()
-        val repaircall = runner.calls(1)
+        withClue(s"Follow-up repair response: $proposed; calls: ${runner.calls.map(_.kind)}") {
+          runner.calls.size shouldBe 3
+        }
+        val repaircall = runner.calls(2)
         val captured = M.inputCodec.decode(_provider_packet(repaircall)).fold(fail(_), identity)
-        val repaired = episode.completion(WorkIdentity(repaircall.metadata("ai.task.continuation")),
+        val repaired = episode.completion(WorkIdentity(repaircall.continuation),
           RepositorySyncNativeMergeRepairContinuation.completionOperation, M.inputCodec, M.resultCodec,
           RepositorySyncNativeMergeRepairContinuation.closingType).get
         Then("the included proposal is admitted once against the exact assigned files without issuing an alternative or executing the repair")
@@ -300,21 +394,25 @@ final class RepositorySyncNativeMergeRepairContinuationSpec extends AnyWordSpec 
         proposed.submitOperation shouldBe None
         proposed.issuedWorkContext shouldBe None
         proposed.message should include("verified-daily-reservation")
-        captured.review.indexTree shouldBe validated.payload.indexTree.get
-        captured.findings shouldBe finding.result.value.findings
-        captured.files shouldBe Vector(M.File("shared.txt", "resolved shared line\n"))
+        captured.review.indexTree shouldBe intermediate.payload.indexTree.get
+        captured.review.priorReview should not be None
+        captured.findings shouldBe intermediateResult.result.result.value.findings
+        captured.files shouldBe Vector(M.File("shared.txt", _intermediate))
         repaired.result.result.value.replacements shouldBe Vector(M.File("shared.txt", _replacement))
-        repaired.result.evidence.workerIdentity shouldBe Some("openai:chatcmpl-SyncFixture2")
+        repaired.result.evidence.workerIdentity shouldBe Some("openai:chatcmpl-SyncFixture3")
         episode.current().currentProgression shouldBe Some(ProgressionReference("sync.RepairProposalAdmitted"))
-        episode.text shouldBe "resolved shared line\n"
-        Files.readString(episode.root.resolve("sbt-executions.txt")).linesIterator.size shouldBe 1
+        episode.text shouldBe _intermediate
+        Files.readString(episode.root.resolve("sbt-executions.txt")).linesIterator.size shouldBe 2
 
         When("the next ordinary Advance applies and stages the repair, verifies the changed candidate and requests a fresh independent review")
         val accepted = episode.advance()
-        val fresh = episode.stage(N.candidateKey(namespace, "merge-validated")).get
-        val reviewcall = runner.calls(2)
+        val fresh = episode.stage(N.candidateKey(followupNamespace, "merge-validated")).get
+        withClue(s"Final review response: $accepted; calls: ${runner.calls.map(_.kind)}") {
+          runner.calls.size shouldBe 4
+        }
+        val reviewcall = runner.calls(3)
         val reviewpacket = _provider_packet(reviewcall).hcursor.downField("payload")
-        val review = episode.completion(WorkIdentity(reviewcall.metadata("ai.task.continuation")),
+        val review = episode.completion(WorkIdentity(reviewcall.continuation),
           RepositorySyncNativeMergeReviewContinuation.completionOperation, R.inputCodec, R.resultCodec,
           RepositorySyncNativeMergeReviewContinuation.closingType).get
         Then("the repaired tree has its own actual checks and included independent acceptance, while the old candidate and finding remain attributable")
@@ -327,11 +425,14 @@ final class RepositorySyncNativeMergeRepairContinuationSpec extends AnyWordSpec 
         fresh.payload.indexTree should not be validated.payload.indexTree
         reviewpacket.get[String]("indexTree").toOption shouldBe fresh.payload.indexTree
         reviewpacket.downField("priorReview").get[String]("repairDelta").toOption.get should include(_replacement.trim)
+        reviewcall.prompt should include ("assess its original findings and complete repairDelta")
+        reviewcall.prompt should include ("cross-parent interactions")
+        reviewpacket.downField("priorReview").downField("context").downField("findings").focus.flatMap(_.asArray).map(_.size) shouldBe Some(1)
         fresh.payload.validation.get.receipts.map(_.identity) shouldBe Vector("index-local", "index-remote", "test")
         _assert_product_check_(episode.root, fresh.payload.validation.get.receipts.last.stdout)
-        Files.readString(episode.root.resolve("sbt-executions.txt")).linesIterator.size shouldBe 2
+        Files.readString(episode.root.resolve("sbt-executions.txt")).linesIterator.size shouldBe 3
         review.result.result.value.decision shouldBe "accept"
-        review.result.evidence.workerIdentity shouldBe Some("openai:chatcmpl-SyncFixture3")
+        review.result.evidence.workerIdentity shouldBe Some("openai:chatcmpl-SyncFixture4")
         review.result.evidence.execution.get.placement shouldBe ExecutionPlacement.Delegated
         review.result.evidence.execution.get.originContextIdentity shouldBe RepositoryExecutionFixture.origin.current.contextIdentity
         val retained = episode.stage("merge-validated").get
@@ -341,13 +442,12 @@ final class RepositorySyncNativeMergeRepairContinuationSpec extends AnyWordSpec 
           R.resultCodec, RepositorySyncNativeMergeReviewContinuation.closingType).get.result shouldBe savedfinding
         episode.stage("commit-intent") shouldBe None
         And("each bounded task has one exact request and the provider does not receive additional work")
-        runner.calls.map(_.metadata("ai.task.kind")) shouldBe Vector("independent-review", "program-repair", "independent-review")
-        runner.calls.map(_.metadata("ai.task.id")).distinct.size shouldBe 3
+        runner.calls.map(_.kind) shouldBe Vector("independent-review", "independent-review", "program-repair", "independent-review")
+        runner.calls.map(_.id).distinct.size shouldBe 4
         runner.calls.foreach { request =>
-          request.requirement.provider shouldBe Some("openai")
-          request.metadata("ai.task.contract") shouldBe _included_contract
-          request.metadata("ai.task.input-reference") shouldBe request.metadata("ai.task.id") + ":input"
-          request.metadata("ai.task.continuation") should startWith(episode.identity.value + ":")
+          request.request.metadata("ai.task.contract") shouldBe _generic_contract
+          request.id should not be empty
+          request.continuation should startWith(episode.identity.value + ":")
         }
       }
     }
@@ -373,7 +473,7 @@ final class RepositorySyncNativeMergeRepairContinuationSpec extends AnyWordSpec 
         }
         _canonical_snapshot(episode.current()) shouldBe _canonical_snapshot(pending)
         pending.suspension shouldBe None
-        runner.calls.map(_.metadata("ai.task.kind")) shouldBe Vector("independent-review")
+        runner.calls.map(_.kind) shouldBe Vector("independent-review")
         Files.readString(episode.root.resolve("sbt-executions.txt")).linesIterator.size shouldBe 1
       }
     }

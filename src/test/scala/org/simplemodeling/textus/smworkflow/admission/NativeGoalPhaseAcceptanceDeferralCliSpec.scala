@@ -19,7 +19,7 @@ import SplitPhaseExplicitPartitionFixture.take
   * SPECIFICATION-OWNED independent reviewers and Human answers.
   * No private Workflow state is seeded or edited.
   * @since   Oct. 28, 2026
-  * @version Dec.  2, 2026
+  * @version Dec. 10, 2026
   * @author  ASAMI, Tomoharu
   */
 abstract class GoalPhaseAcceptanceDeferralCliExamples extends AnyWordSpec with Matchers with GivenWhenThen {
@@ -39,25 +39,26 @@ abstract class GoalPhaseAcceptanceDeferralCliExamples extends AnyWordSpec with M
   }
   private final class Episode(val scenario: F.Scenario, var launcherHome: Option[Path]) {
     private var _sequence = 0
+    private val _testHome = Files.createDirectories(scenario.root.resolve("test-home"))
+    private val _homeArguments = Vector("--textus.test.home.path=" + _testHome.toString,
+      "--textus.test.home.inherit.runtime=false")
     var session = ""
     def call(service: String, operation: String, args: Vector[String]): F.Result =
       sys.props.get("smworkflow.spec.installedCommand") match {
         case Some(_) => scenario.callInstalled(_required("smworkflow.spec.installedCommand", executable = true),
-          service, operation, args ++ launcherHome.toVector.flatMap(path => Vector("--launcher-home", path.toString)),
+          service, operation, args ++ _homeArguments ++ launcherHome.toVector.flatMap(path => Vector("--launcher-home", path.toString)),
           assemblyDescriptor = Some(scenario.root.resolve(".textus/assembly.yaml")))
         case None =>
           require(launcherHome.isEmpty, "Installed qualification requires smworkflow.spec.installedCommand")
-          require(service == "GoalPhaseService", "Use the fixture preparation owner for source preparation")
-          scenario.call("command", operation, args)
+          if (service == "GoalPhaseService") scenario.call("command", operation, args ++ _homeArguments)
+          else scenario.callService(service, operation, args ++ _homeArguments)
       }
     def goal(operation: String, args: Vector[String]): F.Result = call("GoalPhaseService", operation, args)
     def advance(): F.Result = goal("advanceGoalPhase", Vector("--sessionId", session))
-    def view(result: F.Result): V.GoalPhaseAdvanceResult = launcherHome match {
-      case None => scenario.readGoalPhaseResult(result)
-      case Some(_) => scenario.readGoalPhaseResult(result,
+    def view(result: F.Result): V.GoalPhaseAdvanceResult =
+      scenario.readGoalPhaseResult(result,
         reference => call("WorkflowRetainedWorkService", "readWorkflowRetainedWork", Vector("--input", _json(reference))),
         reference => call("WorkflowRetainedWorkService", "readWorkflowRetainedSnapshot", Vector("--input", _json(reference))))
-    }
     def file(name: String, value: RecordPresentable): String = {
       _sequence += 1
       val path = scenario.root.resolve(name + "-" + _sequence + ".json")
@@ -65,9 +66,7 @@ abstract class GoalPhaseAcceptanceDeferralCliExamples extends AnyWordSpec with M
       path.toUri.toASCIIString
     }
     def prepare(operation: String, value: RecordPresentable): Unit = {
-      val result = if (sys.props.contains("smworkflow.spec.installedCommand"))
-        call("NativeWorkflowPreparationService", operation, Vector("--input", _json(value)))
-      else scenario.prepareHostInput(operation, value.toRecord())
+      val result = call("NativeWorkflowPreparationService", operation, Vector("--input", _json(value)))
       withClue(result.invocation.logs) { result.exitCode shouldBe 0 }
       scenario.selectPreparedImport(result)
     }
@@ -158,6 +157,13 @@ abstract class GoalPhaseAcceptanceDeferralCliExamples extends AnyWordSpec with M
         repairLimit = if (exhaustRepair) 1 else 2, additionalConditions = Option.when(exhaustRepair)(
           A.Condition(_prior_condition, "phase", true, "The earlier externally verified behavior matches the contract")).toVector,
         focusedSuite = Option.when(automatic)(_focused_suite))
+    if (!automatic && !sys.props.contains("smworkflow.spec.installedCommand")) {
+      // This development-classpath fixture has no selected CAR archive and does not use Scala tools.
+      val config = scenario.root.resolve(".textus/config.json")
+      val development = parse(Files.readString(config)).toOption.get.mapObject(_
+        .add("textus.subsystem.process-execution.packaged-scala-tools", Json.fromString("[]")))
+      Files.writeString(config, development.noSpaces)
+    }
     if (automatic && !sys.props.contains("smworkflow.spec.installedCommand")) {
       val car = Path.of(Files.readString(Path.of("target/sm-workflow/packaged-test-car.txt")).trim)
       val executable = sys.props.get("smworkflow.spec.cncfCommand").orElse(sys.env.get("SM_WORKFLOW_SPEC_CNCF_COMMAND"))
@@ -173,6 +179,8 @@ abstract class GoalPhaseAcceptanceDeferralCliExamples extends AnyWordSpec with M
         parse(text).toOption.get.hcursor.downField("runtime").downField("cncf").get[String]("minimum").toOption.get
       } finally archive.close()
       scenario.selectPackagedInstalled(F.PackagedInstalled(executable, car, Some(runtime)))
+    }
+    if (!sys.props.contains("smworkflow.spec.installedCommand")) {
       scenario.selectOfflineAiRuntime()
       val config = scenario.root.resolve(".textus/config.json")
       val offline = parse(Files.readString(config)).toOption.get.mapObject(_
@@ -184,7 +192,7 @@ abstract class GoalPhaseAcceptanceDeferralCliExamples extends AnyWordSpec with M
     if (interleaved) scenario.prepareCandidateBaseline()
     else scenario.enablePreparedImportRetention()
     F.allowAcceptanceDeferralPendingIndex(scenario)
-    sys.props.get("smworkflow.spec.aiRuntimeCar").foreach { value =>
+    sys.props.get("smworkflow.spec.aiRuntimeCar").filter(_ => sys.props.contains("smworkflow.spec.installedCommand")).foreach { value =>
       val car = Path.of(value)
       require(car.isAbsolute && Files.isRegularFile(car), "Select an existing absolute AiRuntime CAR")
       val assembly = scenario.root.resolve(".textus/assembly.yaml")
@@ -230,8 +238,28 @@ abstract class GoalPhaseAcceptanceDeferralCliExamples extends AnyWordSpec with M
       episode.review(secondreview, _result(secondview, "accept"), "deferral-second-review")
       episode.authority(episode.advance())
       val whole = episode.advance()
-      val work = episode.view(whole).work.get
+      val issued = episode.view(whole)
+      val work = issued.work.get
+      work.kind shouldBe "ReviewPhase"
       work.completed.size shouldBe 2
+      work.candidate should not be empty
+      work.checksReceipt should not be empty
+      val instructions = issued.issuedWorkContext.get.context.getString("summary").get
+      instructions should include (GoalPhaseApiReview.phaseReviewPurpose)
+      instructions should not include GoalPhaseApiReview.stepReviewPurpose(false)
+      // Exercise prompt selection with the actual issued Phase work and context;
+      // admission below still uses the ordinary independent evidence/Submit path.
+      val issuedWork = parse(_json(work)).toOption.get
+      val packet = Json.obj(
+        "kind" -> issuedWork.hcursor.downField("kind").focus.get,
+        "purpose" -> issuedWork.hcursor.downField("purpose").focus.get,
+        "candidate" -> issuedWork.hcursor.downField("candidate").focus.get,
+        "review" -> issuedWork.hcursor.downField("review").focus.get,
+        "contract" -> Json.obj("instructions" -> Json.fromString(instructions)))
+      val prompt = GoalPhaseApiReview.includedReviewPrompt(packet.noSpaces, Int.MaxValue).toOption.get._1
+      prompt should include (GoalPhaseApiReview.phaseReviewPurpose)
+      prompt should include ("Identify missing evidence")
+      prompt should include (work.candidate.get.tree)
       scenario.candidateParent shouldBe integrated
       work.review.get.diff should not include "Imported main contribution"
       whole
@@ -586,6 +614,9 @@ abstract class GoalPhaseAcceptanceDeferralCliExamples extends AnyWordSpec with M
         }
       }
     }
+  }
+
+  protected final def installedAcceptanceDeferralExample(): Unit = {
     "E3 installed old to new Phase acceptance deferral" should afterWord(
       "in spec:goal-phase-acceptance-deferral, example:E3, rules:R3,R4,R5,R6, phase:P68-PLAN-DEFERRAL-01") {
       "continue the same normally created old-image Session after explicitly selecting the new image" in {
@@ -634,6 +665,12 @@ abstract class GoalPhaseAcceptanceDeferralCliExamples extends AnyWordSpec with M
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
 final class NativeGoalPhaseAcceptanceDeferralCliSpec extends GoalPhaseAcceptanceDeferralCliExamples {
   acceptanceDeferralExamples()
+}
+
+@org.goldenport.cncf.validation.annotation.ValidationSpecification(
+  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.PackagedRuntimeTestDeclaration])
+final class NativeGoalPhaseInstalledAcceptanceDeferralCliSpec extends GoalPhaseAcceptanceDeferralCliExamples {
+  installedAcceptanceDeferralExample()
 }
 
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
