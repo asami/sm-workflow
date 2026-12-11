@@ -30,7 +30,7 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Executable specification for the actual GoalPhase Advance review route.
   * @since   Nov. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 10, 2026
+  * @version Dec. 11, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.PackagedRuntimeTestDeclaration])
@@ -114,7 +114,7 @@ final class GoalPhaseRetainedStrategicReadbackSpec extends AnyWordSpec with Matc
                   Vector("Check accepted interactions"), plan.phaseChecks)
                 val phasefacts = _receipt(pendingphase.request, pendingphase.work, "gpt-6-astra")
                 val phase = pendingphase.copy(disposition = "adopted", design = Some(phasedesign), evidence = phasefacts,
-                  observedDesigner = Some(GoalPhaseStrategy.Observation("openai", "gpt-6-astra", phasefacts)))
+                  observedDesigner = Some(GoalPhaseStrategy.Observation("openai", Some("gpt-6-astra"), phasefacts)))
                 val stepbinding = take(GoalPhaseStepStrategy.bindingC(take(O.startC(plan, base)), phase))
                 val pendingstep = GoalPhaseStrategy.stepIntent(phase.binding, stepbinding, "8")
                 val stepfacts = _receipt(pendingstep.request, pendingstep.work, "gpt-6-sol")
@@ -122,7 +122,7 @@ final class GoalPhaseRetainedStrategicReadbackSpec extends AnyWordSpec with Matc
                   stepDesign = Some(GoalPhaseStepStrategy.Design(stepbinding.step.ownedPaths, Vector("Keep the invariant"),
                     Vector("Preserve the boundary"), Vector("Retain the output"), Vector("Read saved checks"),
                     stepbinding.step.checks, Vector("Check cross-file effects"), "Repair only owned files")),
-                  observedDesigner = Some(GoalPhaseStrategy.Observation("openai", "gpt-6-sol", stepfacts)))
+                  observedDesigner = Some(GoalPhaseStrategy.Observation("openai", Some("gpt-6-sol"), stepfacts)))
                 val draft = GoalPhaseNativeWork.Request(session.value, (original.revision.value + 2).toString,
                   "ReviewStep", Some("step-1"), 1, "Independently review the original scope", plan, base, Vector.empty,
                   Some(O.Snapshot(base.head, "c" * 40)), Some("retained-check-receipt"), None)
@@ -698,8 +698,10 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
           acceptance = Option.when(configuredacceptance)(GoalPhaseAcceptanceBoundary.Adoption("Verify the source change",
             Vector(GoalPhaseAcceptanceBoundary.Condition("source-ready", if (retainedempty) "phase" else "step",
               true, "Verify the changed source")))))
+        val caller = "fixture-native-review-origin"
         val parameters = Map(GoalPhaseDispatchPolicy.declaration.name -> GoalPhaseDispatchPolicy.revision,
-          GoalPhaseNativeExecution.logicalOrigin.name -> "fixture-native-review-origin") ++
+          GoalPhaseNativeExecution.logicalOrigin.name -> caller,
+          "textus.resource.url.file.roots" -> root.resolve("repository").toString) ++
           (if (mode == "required-generic-only") Map(ThreeWorkflowRuntimeParameters.aiRoutingPolicy.name -> "local-complimentary-priority") else Map.empty[String, String]) ++
           (if (canonicalreissue) _evidence_parameters(root, host.goal) else Map.empty[String, String]) ++
           (if (claudeOnly) _claude_parameters(root, host.goal) else Map.empty[String, String])
@@ -1103,71 +1105,67 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
             Vector("Exercise the declared scenario without replacing its provider outcomes"),
             Vector("Read retained candidate and check receipts"), plan.steps.head.checks,
             Vector("Review interactions and repair regressions"), "Repair only the declared source paths")
-          var designcalls = Vector.empty[(String, String)]
-          val designer = new AiRunner {
-            def generate(request: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] =
-              Consequence.operationInvalid("Strategy fixture forbids generate")
-            def chat(request: AiChatRequest)(using ExecutionContext): Consequence[AiChatResponse] =
-              Consequence.operationInvalid("Strategy fixture forbids chat")
-            def generateRecord(request: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] = {
-              val wire = _generic(request)
-              val id = wire.get[String]("id").toOption.get
-              val work = wire.get[String]("workIdentity").toOption.get
-              val thinking = wire.get[String]("thinkingModel").toOption.get
-              val isstep = take(request.schema.toJsonStringC).contains("sourceAnchors")
-              thinking shouldBe "strategic-design" // this fixture's Steps are deliberately unclassified
-              wire.get[String]("requestedModel").toOption shouldBe None
-              val supplier = request.properties.find(_.name == "textus-ai.generic-dispatch.encoder").get.value
-                .asInstanceOf[java.util.function.Supplier[Consequence[String]]]
-              val prompt = take(supplier.get())
-              if (isstep) prompt should include ("accepted predecessor outputs")
-              val model = "gpt-6-astra"
-              designcalls :+= ((if (isstep) "step" else "phase") -> model)
-              val observed = Map("ai.execution.provider" -> "openai", "ai.execution.model" -> model,
-                "ai.usage.reservation_basis" -> "verified-daily-reservation")
-              val routes = Json.obj("schema_version" -> Json.fromString("textus-ai.route-attempts.v1"),
-                "request_id" -> Json.fromString(id), "work_identity" -> Json.fromString(work),
-                "active_attempt_id" -> Json.fromString("controlled-strategy-result"), "attempts" -> Json.arr(Json.obj(
-                  "attempt_id" -> Json.fromString("controlled-strategy-result"), "route" -> Json.fromString("openai-daily"),
-                  "disposition" -> Json.fromString("completed"), "receipt" -> observed.asJson)))
-              val facts = observed ++ Map("ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> id,
-                "ai.task.disposition" -> "api-completed", "ai.task.thinking_model" -> thinking,
-                "ai.task.route_attempts" -> routes.noSpaces) ++
-                wire.get[String]("routingPolicy").toOption.map("ai.task.routing_policy" -> _)
-              Consequence.success(AiRecordResponse(GoalPhaseNativeMetadata.record(
-                if (isstep) stepdesign.asJson else phasedesign.asJson), Some(model), facts))
-            }
-          }
-          socket.installSpiMembers(Vector(ResolvedSpiMember[AiRunner](designer,
-            SpiMemberMetadata("ai-runner", "controlled-routing-strategy", ComponentInstanceId.default(
-              ComponentId("org.example.NativeReviewStrategyFixture")),
-              capabilities = Set("textus-ai.generic-dispatch.v1", "textus-ai.phase-25.4-routing.v1"), isDefault = true))))
+          socket.installSpiMembers(Vector.empty)
           def _strategy_history_(): Vector[HistoryEntry] = {
             var history = Vector.empty[HistoryEntry]
             prepare(call => call.goalCurrentC(session).map(value => { history = value.history; () }))
             history
           }
-          val phaseboundary = read_value[V.GoalPhaseAdvanceResult](_advance_())
-          phaseboundary.kind shouldBe "Wait"
-          phaseboundary.work shouldBe None
-          designcalls shouldBe Vector("phase" -> "gpt-6-astra")
+          def admitDesign(kind: String, design: Json): Unit = {
+            val ready = read_value[V.GoalPhaseAdvanceResult](_advance_())
+            ready.kind shouldBe "Wait"
+            val summary = ready.controlSummary.get
+            summary.getString("disposition") shouldBe Some("caller-ready")
+            summary.getString("strategyKind") shouldBe Some(kind)
+            summary.getString("requestedDesigner") shouldBe Some("gpt-6-astra")
+            val input = V.GoalPhaseStrategicClaimInput(session.value, summary.getString("strategyReference").get,
+              summary.getString("sourceRevision").get, summary.getString("pendingRevision").get,
+              summary.getString("attemptIdentity").get, caller)
+            val ack = _invoke_[V.GoalPhaseStrategicClaimResult]("claimGoalPhaseStrategicAttempt",
+              List(Property("input", input, None)))
+            val execution = "controlled-strategy-designer"
+            val bytes = design.noSpaces
+            val observation = Json.obj("schema" -> "sm-workflow.phase-design-observation.v1".asJson,
+              "callerIdentity" -> ack.callerIdentity.asJson, "participantIdentity" -> ack.participantIdentity.asJson,
+              "request" -> ack.strategyReference.asJson, "work" -> ack.attemptIdentity.asJson, "outcome" -> "completed".asJson,
+              "rawObservation" -> Json.obj("launchReturn" -> Json.obj("task_name" -> execution.asJson),
+                "terminalReturn" -> Json.obj("executorIdentity" -> execution.asJson, "status" -> "completed".asJson,
+                  "resultBytes" -> bytes.asJson), "observed" -> Json.obj("executorIdentity" -> execution.asJson),
+                "designBytes" -> bytes.asJson))
+            val receipt = GoalPhaseStrategy.CallerEvidence("sm-workflow.phase-design-caller-evidence.v1",
+              "project-caller-observed", "goal-phase-dispatch.phase-design.v1", ack.sessionId, ack.strategyReference,
+              ack.attemptIdentity, ack.sourceRevision, ack.pendingRevision, ack.claimRevision, ack.callerIdentity,
+              ack.participantIdentity, observation)
+            val capture = Json.obj("schema" -> "sm-workflow.phase-design-caller-capture.v1".asJson,
+              "claimIdentity" -> Json.obj("sessionId" -> ack.sessionId.asJson, "strategyReference" -> ack.strategyReference.asJson,
+                "attemptIdentity" -> ack.attemptIdentity.asJson, "claimRevision" -> ack.claimRevision.asJson),
+              "state" -> receipt.asJson).noSpaces
+            val evidenceDir = Files.createDirectories(root.resolve("repository/target/strategy-fixture"))
+            val artifact = Files.writeString(evidenceDir.resolve(kind + ".json"), capture)
+            val pointer = GoalPhaseStrategy.CallerResource("sm-workflow.phase-design-caller-resource.v1",
+              artifact.toUri.toString, GoalPhaseStrategy.sha256(capture))
+            val report = V.GoalPhaseStrategicObservationInput(ack.sessionId, ack.strategyReference, ack.sourceRevision,
+              ack.claimRevision, ack.attemptIdentity, pointer.asJson.noSpaces)
+            val result = _invoke_[V.GoalPhaseAdvanceResult]("reportGoalPhaseStrategicObservation",
+              List(Property("input", report, None)))
+            result.controlSummary.flatMap(_.getString("disposition")) shouldBe Some("adopted")
+            result.controlSummary.flatMap(_.getString("observedModel")) shouldBe Some("unknown")
+          }
+          admitDesign("phase", phasedesign.asJson)
           val phasehistory = _strategy_history_()
-          phasehistory.map(_.causation.value).takeRight(2) shouldBe
-            Vector(GoalPhaseStrategy.intentCause, GoalPhaseStrategy.resultCause)
-          val stepboundary = read_value[V.GoalPhaseAdvanceResult](_advance_())
-          stepboundary.kind shouldBe "Wait"
-          stepboundary.work shouldBe None
-          designcalls shouldBe Vector("phase" -> "gpt-6-astra", "step" -> "gpt-6-astra")
+          phasehistory.map(_.causation.value).takeRight(4) shouldBe
+            Vector(GoalPhaseStrategy.intentCause, GoalPhaseStrategy.resultCause, GoalPhaseStrategy.resultCause, GoalPhaseStrategy.resultCause)
+          admitDesign("step", stepdesign.asJson)
           val stephistory = _strategy_history_()
           stephistory.take(phasehistory.size) shouldBe phasehistory
           stephistory.drop(phasehistory.size).map(_.causation.value) shouldBe
-            Vector(GoalPhaseStrategy.intentCause, GoalPhaseStrategy.resultCause)
+            Vector(GoalPhaseStrategy.intentCause, GoalPhaseStrategy.resultCause, GoalPhaseStrategy.resultCause, GoalPhaseStrategy.resultCause)
           // Restore the exact original scenario binding before implementation
           // dispatch; legacy-only and refusal modes retain their own semantics.
           socket.installSpiMembers(scenariomembers)
           val implementation = read_value[V.GoalPhaseAdvanceResult](_advance_())
           implementation.work.map(_.kind) shouldBe Some("ImplementStep")
-          designcalls shouldBe Vector("phase" -> "gpt-6-astra", "step" -> "gpt-6-astra")
+          _strategy_history_().take(stephistory.size) shouldBe stephistory
           var pending = Option.empty[WorkflowInteraction[GoalPhaseNativeWork.Request, Nothing]]
           prepare(call => call.goalWorkC(session).map(value => { pending = Some(value); () }))
           val work = pending.getOrElse(fail("Fixture has no actual implementation assignment"))
@@ -1188,22 +1186,26 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
           // readback before submission; no second design or implementation is issued.
           val implementationreadback = read_value[V.GoalPhaseAdvanceResult](_advance_())
           implementationreadback.issuedWorkContext shouldBe implementation.issuedWorkContext
-          designcalls shouldBe Vector("phase" -> "gpt-6-astra", "step" -> "gpt-6-astra")
+          _strategy_history_().take(stephistory.size) shouldBe stephistory
           val profile = order.request.input.flatMap(_.value.operatingProfile).flatMap(_.dispatch).getOrElse(
             fail("Fixture has no captured logical profile"))
           val disposition = order.requirement.disposition.getOrElse(fail("Fixture has no implementation disposition"))
-          if (disposition.placement.value == "DELEGATED" && !Set("legacy-only", "required-generic-only")(mode))
-            callerLocalWorks should contain (order.request.continuationId.value)
+          // No host defaults are configured, so the logical caller inherits
+          // both fields without manufacturing a concrete runner route.
+          callerLocalWorks should not contain order.request.continuationId.value
           val executor = if (disposition.placement.value == "DELEGATED") "fixture-editor" else disposition.originContextIdentity
           val reference = ContextReference("native-review-fixture-implementation", "1")
           val execution = ExecutionEvidence(Vector(reference), Some(executor), execution = Some(ExecutionObservation(
             disposition.placement, disposition.originContextIdentity, executor, profile.role)))
-          // The selected role is bound even when the caller cannot observe an actual model;
-          // a reported foreign model must still be rejected before submission.
+          // An inherited launch model allows an actual observation. A captured
+          // concrete request keeps the positive model binding.
           val capturedProfile = order.request.input.flatMap(_.value.operatingProfile)
           GoalPhaseOperatingProfiles.admitExecutionC(capturedProfile, execution).isSuccess shouldBe true
-          GoalPhaseOperatingProfiles.admitExecutionC(capturedProfile,
-            execution.copy(modelIdentity = Some("foreign-model"))).isSuccess shouldBe false
+          val observed = execution.copy(modelIdentity = Some("foreign-model"))
+          GoalPhaseOperatingProfiles.admitExecutionC(capturedProfile, observed).isSuccess shouldBe true
+          val boundProfile = capturedProfile.map(p => p.copy(dispatchDecision = p.dispatchDecision.map(d =>
+            d.copy(codexLaunch = Some(WorkflowCodexLaunch.resolve(Some("gpt-6.2-sol"), None, None, None))))))
+          GoalPhaseOperatingProfiles.admitExecutionC(boundProfile, observed).isSuccess shouldBe false
           val implemented = ContinuationResult(work.handle, order.request.runId, order.request.continuationId,
             order.request.expectedRevision, order.request.context.snapshot, TypedValue(GoalPhaseNativeWork.resultCodec.typeIdentity,
               GoalPhaseNativeWork.Result("completed", "Fixture implementation", Vector.empty,
@@ -1941,6 +1943,17 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
               causes.count(_ == completion) shouldBe 1
               control.message should include ("allowance=verified-daily-reservation")
               control.message should include ("input tokens=8")
+              val log = checkout.resolve("target/sm-workflow/logs/ai-opportunities.jsonl")
+              val events = Files.readAllLines(log).toArray.toVector.map(line => parse(line.toString).toOption.get.hcursor)
+                .filter(c => c.get[String]("tool").contains("included-ai") && c.get[String]("workKind").contains("ReviewStep"))
+              val providerResult = events.filter(_.get[String]("event").contains("result"))
+              val admitted = events.filter(_.get[String]("event").contains("result-admitted"))
+              providerResult.size shouldBe 1
+              admitted.size shouldBe 1
+              for (field <- Vector("session", "candidate", "continuation", "attempt"))
+                admitted.head.get[String](field) shouldBe providerResult.head.get[String](field)
+              admitted.head.get[String]("reason").toOption shouldBe Some("accept")
+              admitted.head.get[String]("evidence").toOption should not be empty
             case "declined" =>
               first.work.map(_.kind) shouldBe Some("ReviewStep")
               var issued = Option.empty[WorkflowInteraction[GoalPhaseNativeWork.Request, Nothing]]

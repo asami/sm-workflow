@@ -1,5 +1,82 @@
 # AI Operating Profiles and Lightweight Phase Metrics
 
+## Astra reasoning default
+
+New sm-workflow Codex launches that select `gpt-6-astra` use an explicitly
+assigned work effort first, then the host's `sm-workflow.default-reasoning-effort`.
+If both are absent, the issued work records `medium` as its effective effort.
+Phase and difficult Step design resolve this at issuance and reuse the
+recorded effort on readback.
+
+## Opt-in live review checks
+
+Use one small synthetic Scala change per test Session, with a normal
+`ReviewStep` and a known expected verdict. These checks run outside FULL and
+ADMISSION. The same source, acceptance and check selection apply to each
+profile. A profile changes the fixture host configuration; the workflow
+request and normal route selection stay the same.
+
+| Live test profile | Fixture host selection | Expected review route |
+| --- | --- | --- |
+| `mini-local` | Built-in `mini-local` | Ollama |
+| `mini-openai-api` | Built-in `mini-api`, with verified free allowance | OpenAI daily |
+| `mini-claude-cli` | Built-in `codex-cli` policy, local classification-only inventory, OpenAI disabled, fixed no-tools Claude recipe | Claude Code CLI |
+| `mini-full` | Built-in `mini-full`, with ordinary verified-free review routing | Ollama on the small eligible change |
+
+Generate the overlay with `python3 scripts/check-live-ai-profile.py
+configuration <profile> --origin-context <caller-context-id>` and apply it to the
+isolated test host before Start. Keep the dispatch policy and the caller's
+actual context identity active for each Advance so the workflow can issue an
+independent review.
+For Claude, provide `--host-config <fixture-config>` and
+`--claude-executable <absolute-path>`, and use a Pro session with usage credits
+disabled. Keep the host's normal credential ownership and daily allowance
+ledger. The OpenAI test requires verified daily admission. The Claude test's
+local inventory supports classification but has no eligible review model, so
+ordinary review can reach the registered Claude fallback without an Ollama
+send.
+
+For `mini-local`, first use the
+[known-good structured diagnostic request](../../examples/ai-profiles/live-review-diagnostic.json)
+on the same isolated host and installed build. It reviews the expected
+`Minutes.scala` candidate and requires the `hours-to-minutes` report in its
+output schema. Generate the input with `check-live-ai-profile.py
+diagnostic-request`, pass it to `AiRecordDiagnosticService.generateRecord`,
+and retain the JSON response. Run `check-live-ai-profile.py check-diagnostic
+<response.json>` to verify a completed Ollama attempt, verdict `accept` and
+condition `hours-to-minutes: satisfied`.
+
+Use ordinary `advanceGoalPhase --debug.calltree` for the test review. Check
+the route with `python3 scripts/check-live-ai-profile.py check <profile>
+--calltree <advance-response.json> --session <id> --candidate <tree>
+--continuation <review-id>`. For `mini-local`, also pass
+`--diagnostic-response <diagnostic-response.json>` from the structured
+diagnostic. The diagnostic and ReviewStep each return their own result.
+ReviewStep uses the runtime's candidate-bound prompt and evidence.
+Supply each response with the relevant CallTree
+if admission follows in another Advance. The check requires one observed
+provider launch, its associated result and accepted independent review for the
+same candidate and continuation. The CallTree records safe route facts and
+hashes of workflow references, while the checkout JSONL retains the original
+references. HTTP health checks and pinned diagnostic targets serve a separate
+connectivity purpose.
+
+For a comparison with an ordinary Ollama review, capture the request sent to
+`/api/chat` on the isolated synthetic fixture. Use `diagnostic-request
+--ollama-request <ordinary-request.json>` to generate the diagnostic input from
+that request's prompt and schema. Capture the diagnostic's Ollama request and
+run `compare-ollama-requests <ordinary-request.json> <diagnostic-request.json>`.
+This checks exact prompt text and equality of the full JSON body, including
+the schema, model and generation options. Inspect the two outcomes separately.
+
+Use the [example plan](../../examples/ai-profiles/live-review-plan.json) on a
+fixture whose only Scala source is `Minutes.scala`, with an initial
+`hoursToMinutes(hours: Int): Int = hours * 60` implementation. Its required
+criterion gives all review routes the same verdict to report. Stop after the
+`LIVE-01` review is admitted. If the command exits before emitting a CallTree,
+the profile check fails and the command's original error remains available
+on stderr.
+
 Status: accepted target specification; M1/M2 selection route authored in Phase 6.10, runtime qualification pending.
 Date: 2026-10-27
 Plan: [Phase 6.10](../phase/phase-6.10.md)

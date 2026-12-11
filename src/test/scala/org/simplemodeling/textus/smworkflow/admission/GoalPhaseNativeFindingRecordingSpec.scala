@@ -32,7 +32,8 @@ import SplitPhaseExplicitPartitionFixture.take
   * never genuine external reviewer or AI execution evidence.
   * @since   Oct. 18, 2026
   *  version Oct. 27, 2026
-  * @version Nov. 21, 2026
+  *  version Nov. 21, 2026
+  * @version Dec. 11, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -137,7 +138,8 @@ final class GoalPhaseNativeFindingRecordingSpec extends AnyWordSpec with GivenWh
     val acknowledge: String => Consequence[Unit] = point =>
       if (interrupt && point.startsWith("goal-recording-candidate-prepared:") || journalInterruption.contains(point))
         Consequence.stateConflict("SPECIFICATION-OWNED interruption before actual staging") else Consequence.unit
-    val configured = selectedPolicy.map(_configured).getOrElse(Map.empty) ++ journal.toVector.flatMap(_.values) ++ (if (!denygit) Map.empty else Map(
+    val configured = GoalPhaseStrategyCallerFixture.parameters(directory) ++
+      selectedPolicy.map(_configured).getOrElse(Map.empty) ++ journal.toVector.flatMap(_.values) ++ (if (!denygit) Map.empty else Map(
       "textus.subsystem.process-execution.plan" -> _process_plan(directory, _host(directory).goal, denygit = true).noSpaces)) ++
       (if (evidence) _evidence_values(directory) else Map.empty) ++ hygieneMode.map(CommitHygiene.declaration.name -> _) ++
       completionRecords.map(p => CompletionRecords.declaration.name -> summon[io.circe.Encoder[CompletionRecords.Policy]].apply(p).noSpaces) ++
@@ -1194,7 +1196,10 @@ final class GoalPhaseNativeFindingRecordingSpec extends AnyWordSpec with GivenWh
     observe: (WorkflowInteraction[S.Request, Nothing], String, String) => Unit = (_, _, _) => ()):
       (String, V.GoalPhaseAdvanceResult, WorkflowInteraction[S.Request, Nothing]) = {
     val id = e.start()
-    e.advance(id)
+    GoalPhaseStrategyCallerFixture.adopt(e.directory, "phase", e.advance(id))(e.call)
+    GoalPhaseStrategyCallerFixture.adopt(e.directory, "step", e.advance(id))(e.call)
+    val issued = e.advance(id)
+    withClue(issued.message + "\n") { issued.work.map(_.kind) shouldBe Some("ImplementStep") }
     Files.writeString(e.directory.resolve("repository/step-1.txt"), "Assigned required implementation.\n")
     val implementation = e.work(id)
     val implementationStart = e.now

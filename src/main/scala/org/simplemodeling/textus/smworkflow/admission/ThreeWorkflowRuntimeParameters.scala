@@ -21,7 +21,8 @@ import GoalPhaseDependencyValidation.given
   * Storage/process bootstrap has already been performed by the owning Subsystem.
   * @since   Oct.  7, 2026
   *  version Oct. 29, 2026
-  * @version Nov. 30, 2026
+  *  version Nov. 30, 2026
+  * @version Dec. 11, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object ThreeWorkflowRuntimeParameters extends ThreeWorkflowLauncherAssembly.RuntimeCompositionDecoder {
@@ -156,6 +157,7 @@ private[smworkflow] object ThreeWorkflowRuntimeParameters extends ThreeWorkflowL
       validationRepairCallerSource, strategicWeeklyCeiling,
       strategicWeeklyMaximumAge, developmentObservation, GoalPhaseQualification.declaration, LocalPublicationRuntime.declaration, ManagedDevelopmentRuntime.declaration,
       WorkflowFixCheckPolicy.global, WorkflowFixCheckPolicy.phase, WorkflowFixCheckPolicy.step, WorkflowConfigurationRecovery.key,
+      WorkflowCodexLaunch.defaultModel, WorkflowCodexLaunch.defaultEffort,
       ManagedDevelopmentRepositorySync.mainIntegration, RepositorySyncPolicies.uncommittedPolicy, RepositorySyncPolicies.fixCheck, RepositorySyncLocalMain.mappings,
       CommitHygiene.declaration, CompletionRecords.declaration)
   lazy val factory = new SmWorkflowConfiguredComponentFactory(declarations, Vector.empty,

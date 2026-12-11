@@ -1,6 +1,6 @@
 /**
  * @since   Dec. 10, 2026
- * @version Dec. 10, 2026
+ * @version Dec. 11, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -47,7 +47,7 @@ final class GoalPhaseStepStrategySpec extends AnyWordSpec with Matchers {
     val pending = GoalPhaseStrategy.intent(binding, "2")
     val facts = receipt(pending.request, pending.work, "gpt-6-astra")
     pending.copy(disposition = "adopted", design = Some(design),
-      observedDesigner = Some(GoalPhaseStrategy.Observation("openai", "gpt-6-astra", facts)), evidence = facts)
+      observedDesigner = Some(GoalPhaseStrategy.Observation("openai", Some("gpt-6-astra"), facts)), evidence = facts)
   }
   private def design(binding: Binding): Design = Design(binding.step.ownedPaths, Vector("Keep existing invariants"),
     Vector("Use predecessor outputs"), Vector("Implement declared behavior"), Vector("Read accepted review receipts"),
@@ -56,7 +56,7 @@ final class GoalPhaseStepStrategySpec extends AnyWordSpec with Matchers {
     val pending = GoalPhaseStrategy.stepIntent(phase().binding, binding, "8")
     val facts = receipt(pending.request, pending.work, "gpt-6-sol")
     pending.copy(disposition = "adopted", stepDesign = Some(design(binding)),
-      observedDesigner = Some(GoalPhaseStrategy.Observation("openai", "gpt-6-sol", facts)), evidence = facts)
+      observedDesigner = Some(GoalPhaseStrategy.Observation("openai", Some("gpt-6-sol"), facts)), evidence = facts)
   }
   private def closeFirst(selected: O.Plan = plan, review: String = "accepted-review"): O.State = {
     def work(s: O.State) = s.next.asInstanceOf[O.Semantic].key

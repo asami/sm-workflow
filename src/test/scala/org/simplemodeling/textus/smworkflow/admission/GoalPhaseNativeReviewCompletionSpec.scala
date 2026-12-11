@@ -24,7 +24,7 @@ import SplitPhaseExplicitPartitionFixture.take
   * no actual independence, command execution or installed acceptance.
   * @since   Oct. 19, 2026
   *  version Oct. 24, 2026
-  * @version Dec. 10, 2026
+  * @version Dec. 11, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
@@ -76,7 +76,7 @@ final class GoalPhaseNativeReviewCompletionSpec extends AnyWordSpec with Matcher
           "attempts" -> Json.arr(Json.obj("attempt_id" -> "controlled".asJson, "route" -> "openai-daily".asJson,
             "disposition" -> "completed".asJson, "receipt" -> facts.asJson))).noSpaces)
         attempt.copy(disposition = "adopted", evidence = receipt,
-          observedDesigner = Some(GoalPhaseStrategy.Observation("openai", "gpt-6-astra", receipt)))
+          observedDesigner = Some(GoalPhaseStrategy.Observation("openai", Some("gpt-6-astra"), receipt)))
       }
       val phase = adopted(GoalPhaseStrategy.intent(phaseBinding, "1").copy(design = Some(phaseDesign)))
       val binding = GoalPhaseStepStrategy.Binding(request.instanceIdentity, _plan.identity, _plan.steps.head,

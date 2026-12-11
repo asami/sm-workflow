@@ -438,9 +438,34 @@ def task_candidates(state):
 
 
 def concrete_assignment(mapping, decision, candidate):
-    if decision is not None and decision.get('source') == 'textus-ai' and candidate == decision['role']:
-        return {key: decision[key] for key in ('model', 'effort')}
+    if decision is not None and candidate == decision['role']:
+        preference = codex_launch_preference(decision)
+        if preference is not None:
+            return preference
+        if decision.get('source') == 'textus-ai':
+            return {key: decision[key] for key in ('model', 'effort')}
     return mapping['assignments'][candidate]
+
+
+def codex_launch_preference(decision):
+    preference = alias(decision, 'codexLaunch', 'codex_launch')
+    if preference is None:
+        return None
+    if not isinstance(preference, dict) or set(preference) != {'model', 'effort'}:
+        raise ValueError('Invalid retained Codex launch preference')
+    concrete = {}
+    for key, field in preference.items():
+        if not isinstance(field, dict) or set(field) - {'source', 'value'}:
+            raise ValueError('Invalid retained Codex launch field')
+        value, source = field.get('value'), field.get('source')
+        if source == 'inherited' and 'value' not in field:
+            concrete[key] = None
+        elif (source in ('work', 'host') and isinstance(value, str) and value != 'unknown'
+              and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:-]{0,127}', value)):
+            concrete[key] = value
+        else:
+            raise ValueError('Invalid retained Codex launch field value or source')
+    return concrete
 
 
 def pinned_review_references(original, repository, retained_resource=None):
@@ -684,7 +709,8 @@ def prepare(request, mapping, capabilities, root=None, repository=None, request_
     if runtime_decision is not None:
         if (not isinstance(runtime_decision, dict) or
                 not {'transport', 'role', 'model', 'effort', 'reason'} <= set(runtime_decision) or
-                set(runtime_decision) - {'transport', 'role', 'model', 'effort', 'reason', 'executionClass', 'execution_class', 'source'} or
+                set(runtime_decision) - {'transport', 'role', 'model', 'effort', 'reason', 'executionClass', 'execution_class',
+                                         'source', 'codexLaunch', 'codex_launch'} or
                 alias(runtime_decision, 'executionClass', 'execution_class') is not None or
                 runtime_decision['transport'] != 'codex' or runtime_decision['role'] not in candidates or
                 runtime_decision.get('source') not in (None, 'textus-ai') or
@@ -694,6 +720,7 @@ def prepare(request, mapping, capabilities, root=None, repository=None, request_
                  {'model': runtime_decision['model'], 'effort': runtime_decision['effort']}) or
                 not isinstance(runtime_decision['reason'], str) or not runtime_decision['reason'].strip()):
             raise ValueError('Runtime dispatch decision contradicts the retained logical mapping')
+        codex_launch_preference(runtime_decision)
     role = {'ImplementStep': 'implementation', 'RepairStep': 'repair',
             'ReviewStep': 'review', 'ReviewPhase': 'review', 'TriageStep': 'analysis',
             'Implement': 'implementation', 'Repair': 'repair', 'Review': 'review',
@@ -950,9 +977,12 @@ def resolve(state, capabilities):
                               json.dumps(application, ensure_ascii=False, sort_keys=True, separators=(',', ':')))
         state['launch'] = dict(agent_type='default', fork_turns='none',
             task_name='sm_' + state['role'] + '_' + hashlib.sha256(continuation.encode('utf-8')).hexdigest()[:12],
-            model=concrete['model'], reasoning_effort=concrete['effort'],
             message=instructions + ('\n\n' if state.get('suppliedReview') and not state.get('pinnedWork') else
                                    '\n\nAdmitted working repository: ' + state['repository'] + '\n\n') + input_message)
+        if concrete['model'] is not None:
+            state['launch']['model'] = concrete['model']
+        if concrete['effort'] is not None:
+            state['launch']['reasoning_effort'] = concrete['effort']
         if _delivery_acceptance(state):
             state['launch']['message'] += DELIVERY_READ_ONLY + DELIVERY_UNRESOLVED
         state['status'] = 'PREPARED'
@@ -1139,10 +1169,15 @@ def phase_design_prepare(ack, current, launch, evidence_directory):
     design = json.loads(ack['designInput'])
     if (not isinstance(design, dict) or design.get('schema') != 'sm-workflow.phase-design-input.v1' or
             not isinstance(launch, dict) or ack['designInput'] not in launch.get('message', '') or
-            launch.get('model') != design.get('model') or not design.get('model') or
-            launch.get('reasoning_effort') != design.get('reasoningEffort') or not design.get('reasoningEffort') or
+            not launch_field_matches(launch, 'model', design.get('model')) or
+            not launch_field_matches(launch, 'reasoning_effort', design.get('reasoningEffort')) or
             design.get('binding', {}).get('session') != ack['sessionId']):
         raise ValueError('Launch must contain the exact claimed Phase input and selected model')
+    captured = codex_launch_preference(design)
+    if captured is None and not (design.get('model') and design.get('reasoningEffort')):
+        raise ValueError('Legacy Phase claim requires both selected launch fields')
+    if captured is not None and captured != {'model': design.get('model'), 'effort': design.get('reasoningEffort')}:
+        raise ValueError('Phase claim preferences differ from its captured launch')
     prepared = {'schema': 'sm-workflow.phase-design-dispatch.v1', 'status': 'PREPARED',
                 'claim': copy.deepcopy(ack), 'launch': copy.deepcopy(launch)}
     return _capture_native_claim(prepared, ack, evidence_directory, 'phase-design-claim-',
@@ -1151,10 +1186,44 @@ def phase_design_prepare(ack, current, launch, evidence_directory):
 
 def phase_design_launched(state, arguments, result):
     if (state.get('schema') != 'sm-workflow.phase-design-dispatch.v1' or
-            state.get('status') != 'PREPARED' or arguments != state.get('launch')):
+            state.get('status') != 'PREPARED' or not phase_design_launch_matches(state, arguments)):
         raise ValueError('Actual Phase launch must match its single prepared claim')
     identity = launch_identity(result)
-    return dict(copy.deepcopy(state), status='STARTED', launchReturn=copy.deepcopy(result), executorIdentity=identity)
+    return dict(copy.deepcopy(state), status='STARTED', actualLaunch=copy.deepcopy(arguments),
+                launchReturn=copy.deepcopy(result), executorIdentity=identity)
+
+
+def phase_design_launch_matches(state, actual):
+    expected = state.get('launch')
+    if actual == expected:
+        return True
+    if not isinstance(actual, dict) or not isinstance(expected, dict):
+        return False
+    if {k: v for k, v in actual.items() if k != 'message'} != {k: v for k, v in expected.items() if k != 'message'}:
+        return False
+    claimed = state['claim']['designInput']
+    prepared_message = expected.get('message', '')
+    message = actual.get('message')
+    if not isinstance(message, str) or not prepared_message.endswith(claimed):
+        return False
+    prefix = prepared_message[:-len(claimed)]
+    if not message.startswith(prefix):
+        return False
+    # Subagent tool arguments can serialize the appended JSON with different
+    # whitespace. Keep the actual prompt and compare the complete design data.
+    try:
+        return canonical_phase_prompt(message[len(prefix):]) == canonical_phase_prompt(claimed)
+    except (TypeError, ValueError):
+        return False
+
+
+def canonical_phase_prompt(value):
+    def unique(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError('Duplicate Phase design prompt field')
+        return result
+    return json.dumps(json.loads(value, object_pairs_hook=unique), sort_keys=True, allow_nan=False, separators=(',', ':'))
 
 
 def phase_design_capture(state, terminal, observed, evidence_directory):
@@ -1178,6 +1247,8 @@ def phase_design_capture(state, terminal, observed, evidence_directory):
         'outcome': 'completed' if terminal['status'] == 'completed' else 'unknown',
         'rawObservation': {'launchReturn': copy.deepcopy(state['launchReturn']), 'terminalReturn': copy.deepcopy(terminal),
                            'observed': copy.deepcopy(observed), 'designBytes': terminal['resultBytes']}}
+    if state.get('actualLaunch') is not None:
+        observation['rawObservation']['actualLaunch'] = copy.deepcopy(state['actualLaunch'])
     evidence = dict({k: ack[k] for k in ('sessionId', 'strategyReference', 'attemptIdentity', 'sourceRevision',
                                          'pendingRevision', 'claimRevision', 'callerIdentity', 'participantIdentity')},
         schema='sm-workflow.phase-design-caller-evidence.v1', provenance='project-caller-observed',
@@ -1365,12 +1436,14 @@ def returned_result(request, value):
 def complete(state, agent_id, semantic_result, observed=None, resources=None):
     if state['status'] not in ('STARTED', 'UNCERTAIN') or launch_identity(state['launchReturn']) != agent_id:
         raise ValueError('Only the actual launched agent can supply its return')
+    if observed is not None and (not isinstance(observed, dict) or observed.get('executorIdentity', agent_id) != agent_id):
+        raise ValueError('Execution observation belongs to another agent')
     semantic_result = returned_result(state['request'], semantic_result)
     state = copy.deepcopy(state)
     state.update(status='RETURNED', semanticResult=copy.deepcopy(semantic_result), observed=observed, resources=resources)
     selected = state['resolved']['concrete']
-    state['selectionMismatch'] = bool(observed and any(observed.get(k) is not None and observed[k] != selected[k]
-                                                       for k in ('model', 'effort')))
+    state['selectionMismatch'] = bool(observed and any(
+        selected[k] is not None and observed.get(k) is not None and observed[k] != selected[k] for k in ('model', 'effort')))
     # A semantic decision-needed/DECLINED is a returned result, never availability.
     return state
 
@@ -1609,6 +1682,12 @@ def execution_evidence(state, references):
     return evidence
 
 
+def launch_field_matches(launch, key, expected):
+    if expected is None:
+        return key not in launch
+    return isinstance(expected, str) and bool(expected.strip()) and expected != 'unknown' and launch.get(key) == expected
+
+
 def restore(state, request):
     original = request
     request = selected_request(request)
@@ -1647,8 +1726,8 @@ def restore(state, request):
         resolved = state['resolved']
         if len(prefix) >= len(candidates) or resolved['candidate'] != candidates[len(prefix)] or \
                 resolved['concrete'] != concrete_assignment(state['mapping'], state.get('runtimeDecision'), resolved['candidate']) or \
-                state['launch']['model'] != resolved['concrete']['model'] or \
-                state['launch']['reasoning_effort'] != resolved['concrete']['effort']:
+                not launch_field_matches(state['launch'], 'model', resolved['concrete']['model']) or \
+                not launch_field_matches(state['launch'], 'reasoning_effort', resolved['concrete']['effort']):
             raise ValueError('Retained launch contradicts its concrete resolution')
     if specification is not None and state.get('launch') is not None:
         encoded = json.dumps(specification, ensure_ascii=False, sort_keys=True, separators=(',', ':'))

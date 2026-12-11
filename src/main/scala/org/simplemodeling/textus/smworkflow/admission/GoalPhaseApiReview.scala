@@ -1,7 +1,7 @@
 /**
  * @since   Nov. 21, 2026
  *  version Nov. 30, 2026
- * @version Dec. 10, 2026
+ * @version Dec. 11, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -110,19 +110,40 @@ private[smworkflow] object GoalPhaseApiReview {
     "properties" -> Record.dataAuto("candidate" -> string, "continuation" -> string, "criterion" -> string,
       "checksReceipt" -> string, "checkIdentity" -> string, "stream" -> string, "path" -> string, "blob" -> string,
       "firstLine" -> Record.dataAuto("type" -> "integer"), "lastLine" -> Record.dataAuto("type" -> "integer")))
-  private def reviewSchema(requireAcceptance: Boolean, includedOnly: Boolean = false): Record = Record.dataAuto("type" -> "object",
-    "required" -> (Vector("outcome", "summary", "findings") ++ Option.when(requireAcceptance && !includedOnly)("acceptance")),
+  private def reviewSchema(requireAcceptance: Boolean, includedOnly: Boolean = false,
+    criteria: Vector[String] = Vector.empty): Record = {
+    val strict = criteria.nonEmpty
+    val report = if (!strict) acceptance else {
+      def choices(values: Vector[String]): Record = Record.dataAuto("type" -> "string", "enum" -> values)
+      val condition = Record.dataAuto("type" -> "object", "additionalProperties" -> false,
+        "required" -> Vector("identity", "status", "detail"), "properties" -> Record.dataAuto(
+          "identity" -> choices(criteria), "status" -> choices(Vector("satisfied", "unsatisfied", "not-evaluated")),
+          "detail" -> string))
+      Record.dataAuto("type" -> "object", "additionalProperties" -> false,
+        "required" -> Vector("conditions", "advisories"), "properties" -> Record.dataAuto(
+          "conditions" -> Record.dataAuto("type" -> "array", "items" -> condition), "advisories" -> strings))
+    }
+    val fields = Vector[(String, Any)]("type" -> "object",
+    "required" -> (Vector("outcome", "summary", "findings") ++ Option.when(requireAcceptance)("acceptance")),
     "properties" -> Record.dataAuto("outcome" -> Record.dataAuto("type" -> "string", "enum" ->
       (Vector("accept", "repair", "decision-needed") ++ Option.when(includedOnly)("insufficient-context"))), "summary" -> string,
-      "findings" -> strings, "acceptance" -> acceptance, "repairFindingSources" -> sourceWrapper,
+      "findings" -> strings, "acceptance" -> report, "repairFindingSources" -> sourceWrapper,
       "reviewObservations" -> reviewObservations, "issueReport" -> issueReport, "dependencyProposal" -> dependencyProposal,
       "completionConditions" -> completionConditions, "planRevision" -> planRevision, "contextAssessment" -> contextAssessment,
       "reviewFollowup" -> Record.dataAuto("type" -> "object", "additionalProperties" -> false,
         "required" -> Vector("kind"), "properties" -> Record.dataAuto("kind" -> string, "suites" -> strings, "question" -> string)),
       "missingEvidence" -> missingEvidenceRequest))
+    Record.dataAuto((fields ++ Option.when(strict)("additionalProperties" -> false))*)
+  }
   private[admission] val schema = reviewSchema(requireAcceptance = false)
   private val acceptanceSchema = reviewSchema(requireAcceptance = true)
   private[admission] val includedReviewSchema = reviewSchema(requireAcceptance = false, includedOnly = true)
+
+  /** Use the supported object schema for both verdicts and context requests.
+    * A context request carries the empty acceptance envelope, never a verdict. */
+  private[admission] def nativeReviewSchema(criteria: Vector[String]): Record =
+    if (criteria.isEmpty) includedReviewSchema
+    else reviewSchema(requireAcceptance = true, includedOnly = true, criteria = criteria)
 
   private def normalized(s: String): Consequence[Json] =
     io.circe.jawn.JawnParser(allowDuplicateKeys = false).parse(s).left.map(_.message).flatMap(GoalPhaseNativeMetadata.normalizePublicJson)
@@ -138,6 +159,11 @@ private[smworkflow] object GoalPhaseApiReview {
       case _ => false
     })
   private def field(value: Json, name: String): Json = value.hcursor.downField(name).focus.getOrElse(Json.Null)
+
+  private def contextResultShape(result: Json, fields: Vector[String]): Boolean =
+    exactKeys(result, fields) || (exactKeys(result, fields :+ "acceptance") &&
+      exactKeys(field(result, "acceptance"), Vector("conditions", "advisories")) &&
+      Vector("conditions", "advisories").forall(key => field(field(result, "acceptance"), key).asArray.exists(_.isEmpty)))
   private[admission] def checkFacts(value: Json): Option[Json] = value.asArray.filter(_.nonEmpty).flatMap { checks =>
     if (!checks.forall(c => c.hcursor.downField("identity").focus.flatMap(_.asString).exists(_.nonEmpty))) None
     else Some(Json.fromValues(checks.map(c => Json.obj(Vector("identity", "termination", "exitCode", "sbt")
@@ -395,7 +421,7 @@ private[smworkflow] object GoalPhaseApiReview {
     if field(value, "continuationId").asString.contains(continuation)
     if field(field(value, "candidate"), "tree").asString.contains(candidate)
     if field(value, "checksReceipt").asString.contains(checks)
-    if exactKeys(result, Vector("outcome", "summary", "findings", "missingEvidence"))
+    if contextResultShape(result, Vector("outcome", "summary", "findings", "missingEvidence"))
     if field(result, "outcome").asString.contains("insufficient-context")
     if field(result, "summary").asString.exists(text => text.trim.nonEmpty && text.length <= 4096)
     if field(result, "findings").asArray.exists(_.isEmpty)
@@ -424,7 +450,7 @@ private[smworkflow] object GoalPhaseApiReview {
       field(value, "continuationId").asString.contains(continuation) &&
       field(field(value, "candidate"), "tree").asString.contains(candidate) &&
       field(value, "checksReceipt").asString.contains(checks)
-    if exactKeys(result, Vector("outcome", "summary", "findings", "missingEvidence")) &&
+    if contextResultShape(result, Vector("outcome", "summary", "findings", "missingEvidence")) &&
       field(result, "outcome").asString.contains("insufficient-context") &&
       field(result, "summary").asString.exists(s => s.trim.nonEmpty && s.length <= 4096) &&
       field(result, "findings").asArray.exists(_.isEmpty)
@@ -570,7 +596,7 @@ private[smworkflow] object GoalPhaseApiReview {
     val localLimit = math.min(commonLimit, localReviewPreparationTarget)
     if (localLimit <= 0) Consequence.success(Unavailable)
     else prepare(localLimit, true).flatMap {
-      case ready @ Ready(text) if includedReviewPrompt(text, localLimit).isRight &&
+      case ready @ Ready(text) if nativeReviewPrompt(text, localLimit).isRight &&
           (!GoalPhaseNativeReviewPackage.hasSourceGaps(text) ||
             GoalPhaseNativeReviewPackage.singleFollowupCompletable(text)) => Consequence.success(ready)
       case _ => prepare(commonLimit, false)
@@ -809,12 +835,14 @@ private[smworkflow] object GoalPhaseApiReview {
       case Some(encoded) => WorkflowAiDispatch.selectTypedRunner(core) match {
         case Left(reason) => Consequence.success(_result_("UNAVAILABLE", reason.wire))
         case Right((runner, phase)) =>
-          val (prompt, requireacceptance) = includedReviewPrompt(encoded.packet.noSpaces, limit) match {
+          val packet = encoded.packet.noSpaces
+          val (prompt, requireacceptance) = nativeReviewPrompt(packet, limit) match {
             case Left(bytes) => return Consequence.success(_result_("BLOCKED",
               s"Serialized review prompt of $bytes UTF-8 bytes exceeds the ${math.min(limit, maximum)}-byte limit before dispatch"))
             case Right(value) => value
           }
-          val work = WorkflowAiDispatch.GenericWork(encoded.scope, continuation, includedReviewSchema, None,
+          val work = WorkflowAiDispatch.GenericWork(encoded.scope, continuation,
+            nativeReviewSchema(coverageCriteria(packet).getOrElse(Vector.empty)), None,
             "standard-work", 86400000L, 0L, 65536, limit,
             phaseRoutingCapability = Option.when(phase)(WorkflowAiDispatch.phaseRoutingCapability),
             workKind = Option.when(phase)(WorkflowAiThinkingPolicy.WorkKind.IndependentReview))
@@ -1082,6 +1110,8 @@ private[smworkflow] object GoalPhaseApiReview {
       "Use exactly one of accept, repair or decision-needed as the outcome.")
     case MissingAcceptance extends PublicRejection("missing-acceptance-report",
       "Return the required acceptance report and use exactly the condition IDs listed for this review.")
+    case UnexpectedMissingEvidence extends PublicRejection("unexpected-missing-evidence",
+      "Omit missingEvidence from a verdict. Use it only with outcome insufficient-context and exact issued evidence references.")
   }
 
   private[admission] def providerResult(attempt: String, continuation: String, record: Record,
@@ -1105,6 +1135,7 @@ private[smworkflow] object GoalPhaseApiReview {
     val rejection = value match {
       case None => Some(PublicRejection.InvalidRecord)
       case Some(result) if !Set("accept", "repair", "decision-needed")(result.outcome) => Some(PublicRejection.InvalidOutcome)
+      case Some(_) if record.fields.exists(_.key == "missingEvidence") => Some(PublicRejection.UnexpectedMissingEvidence)
       case Some(result) if requireAcceptance && result.acceptance.isEmpty => Some(PublicRejection.MissingAcceptance)
       case _ => None
     }
@@ -1121,7 +1152,7 @@ private[smworkflow] object GoalPhaseApiReview {
 
   private def _insufficient_context(record: Record): Boolean =
     record.toJsonStringC.flatMap(normalized).toOption.exists { value =>
-      exactKeys(value, Vector("outcome", "summary", "findings")) &&
+      contextResultShape(value, Vector("outcome", "summary", "findings")) &&
         field(value, "outcome").asString.contains("insufficient-context") &&
         field(value, "summary").asString.exists(text => text.trim.nonEmpty && text.length <= 4096) &&
         field(value, "findings").asArray.exists(_.isEmpty)
@@ -1413,6 +1444,24 @@ private[smworkflow] object GoalPhaseApiReview {
     Either.cond(bytes <= math.min(limit, maximum), (prompt, requireacceptance), bytes)
   }
 
+  private[admission] def nativeReviewPrompt(packageJson: String, limit: Int,
+    priorCorrection: Option[String] = None): Either[Long, (String, Boolean)] = {
+    val (base, requireacceptance) = _review_prompt(packageJson, includedonly = true)
+    val criteria = coverageCriteria(packageJson).getOrElse(Vector.empty)
+    val prefix = if (criteria.isEmpty) "" else {
+      val ids = Json.fromValues(criteria.map(Json.fromString)).noSpaces
+      "Use exactly the output schema. For a verdict, acceptance contains conditions and advisories; " +
+        "for each issued ID " + ids + ", write a condition with only identity, status, and a concrete detail. " +
+        "Do not copy the condition definitions. Use [] for advisories when there are none. " +
+        "Omit missingEvidence from every verdict; use it only for insufficient-context. " +
+        "For insufficient-context use empty conditions and advisories arrays. " +
+        "Omit reviewFollowup unless outcome is decision-needed and a follow-up is actually required.\n"
+    }
+    val prompt = _corrected_prompt(prefix + base, priorCorrection)
+    val bytes = prompt.getBytes(UTF_8).length.toLong
+    Either.cond(bytes <= math.min(limit, maximum), (prompt, requireacceptance), bytes)
+  }
+
   private def _corrected_prompt(base: String, correction: Option[String]): String =
     correction.fold(base)("Result format correction from the prior completed attempt on this candidate: " + _ + "\n" + base)
 
@@ -1424,8 +1473,13 @@ private[smworkflow] object GoalPhaseApiReview {
     def _result_(status: String, message: String) = V.GoalPhaseApiReviewResult(status, input.attemptIdentity,
       continuation, None, None, None, None, message, None)
     val (base, requireacceptance) = _review_prompt(packageJson, includedOnly)
-    val prompt = _corrected_prompt(base, priorCorrection)
-    val selectedschema = if (includedOnly) includedReviewSchema else if (requireacceptance) acceptanceSchema else schema
+    val prompt = if (includedOnly) nativeReviewPrompt(packageJson, maximum, priorCorrection) match {
+      case Left(_) => return Consequence.success(_result_("BLOCKED",
+        "Serialized review prompt exceeds the 512 KiB hard limit before dispatch"))
+      case Right((text, _)) => text
+    } else _corrected_prompt(base, priorCorrection)
+    val selectedschema = if (includedOnly) nativeReviewSchema(coverageCriteria(packageJson).getOrElse(Vector.empty))
+      else if (requireacceptance) acceptanceSchema else schema
     if (verifiedDaily && !includedOnly) return Consequence.configurationInvalid("Daily review requires an included-only dispatch")
     if (prompt.getBytes(UTF_8).length > maximum)
       return Consequence.success(_result_("BLOCKED", "Serialized review prompt exceeds the 512 KiB hard limit before dispatch"))

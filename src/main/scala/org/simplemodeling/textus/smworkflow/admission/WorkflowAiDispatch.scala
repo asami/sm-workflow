@@ -1,7 +1,7 @@
 /**
  * @since   Nov. 29, 2026
  *  version Nov. 30, 2026
- * @version Dec. 10, 2026
+ * @version Dec. 11, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -663,12 +663,22 @@ private[smworkflow] object WorkflowAiDispatch {
       io.circe.Encoder.encodeString.contramap(_.wire))
   }
   final case class Decision(transport: String, role: String, model: String, effort: String, reason: String,
-    executionClass: Option[String] = None, source: Option[DecisionSource] = None)
+    executionClass: Option[String] = None, source: Option[DecisionSource] = None,
+    codexLaunch: Option[WorkflowCodexLaunch.Selection] = None) {
+    def requestedModel: Option[String] = codexLaunch.fold(Option(model))(_.model.value)
+    def requestedEffort: Option[String] = codexLaunch.fold(Option(effort))(_.effort.value)
+    def codexRoute: Option[Route] = for {
+      model <- requestedModel if transport == "codex"
+      effort <- requestedEffort
+    } yield Route("codex", model, effort)
+  }
   object Decision {
     given Codec.AsObject[Decision] = Codec.AsObject.from(
       io.circe.generic.semiauto.deriveDecoder[Decision],
       io.circe.generic.semiauto.deriveEncoder[Decision].mapJsonObject(fields =>
-        if (fields("source").contains(Json.Null)) fields.remove("source") else fields))
+        Vector("source", "codexLaunch").foldLeft(fields) { (current, key) =>
+          if (current(key).contains(Json.Null)) current.remove(key) else current
+        }))
   }
   private val _resolved_caller_reason = "Textus AI selected the caller from the abstract thinking model"
   private def _valid_execution_label(value: String): Boolean =
@@ -681,10 +691,11 @@ private[smworkflow] object WorkflowAiDispatch {
       effort <- fields.get[String]("ai.task.caller_effort").toOption.filter(_valid_execution_label)
       if template.transport == "codex"
       decision <- fields.get[String]("ai.task.thinking_model").toOption match {
-        case Some(thinking) if _valid_execution_label(thinking) =>
+        case Some(thinking) if _valid_execution_label(thinking) &&
+            template.codexLaunch.forall(_ => template.requestedModel.contains(model) && template.requestedEffort.contains(effort)) =>
           Some(template.copy(model = model, effort = effort, reason = _resolved_caller_reason,
             source = Some(DecisionSource.TextusAi)))
-        case None => Option.when(template.model == model && template.effort == effort)(template)
+        case None => Option.when(template.requestedModel.contains(model) && template.requestedEffort.contains(effort))(template)
         case _ => None
       }
     } yield decision
@@ -713,10 +724,13 @@ private[smworkflow] object WorkflowAiDispatch {
       case Consequence.Failure(conclusion) => return Consequence.Failure(conclusion)
       case Consequence.Success(_) => ()
     }
+    val preference = authorized.codexRoute
+    if (preference.isEmpty)
+      return _fallback_("Codex launch inherits at least one setting")
     selectTypedRunner(core) match {
       case Left(reason) => _fallback_("Common AI dispatch unavailable: " + reason.wire)
       case Right((runner, phase)) =>
-        val input = work.copy(caller = Some(Route("codex", authorized.model, authorized.effort)),
+        val input = work.copy(caller = preference,
           contextAccess = ContextAccess.CallerLocal.wire,
           phaseRoutingCapability = Option.when(phase)(phaseRoutingCapability),
           workKind = work.workKind.filter(_ => phase))
@@ -756,17 +770,20 @@ private[smworkflow] object WorkflowAiDispatch {
     "difficult" -> ("gpt-6.1-sol", "high"), "hardest" -> ("gpt-6.1-sol", "xhigh"))
   def standardDecision(dispatch: GoalPhaseDispatchPolicy.Capture): Option[Decision] = {
     if (!GoalPhaseDispatchPolicy.valid(dispatch) || dispatch.placement != "DELEGATED") None
-    else {
-      val candidates = dispatch.candidates.flatMap(role => standard.get(role).map { case (model, effort) =>
-        Candidate(role, Route("codex", model, effort), available = true, admittedByPolicy = true,
-          "Versioned standard policy selection; executor availability remains unverified")
-      })
-      select(dispatch, candidates).route.flatMap(route => candidates.find(_.route == route).map(c =>
-        Decision(route.provider, c.role, route.model, route.effort, c.reason)))
+    else dispatch.candidates.find(standard.contains).map { role =>
+      val (model, effort) = standard(role)
+      Decision("codex", role, model, effort, "Versioned standard policy selection; executor availability remains unverified")
     }
   }
+  def standardDecisionMatches(dispatch: GoalPhaseDispatchPolicy.Capture, decision: Decision): Boolean =
+    decision != null && decision.codexLaunch != null &&
+      decision.codexLaunch.forall(selection => decision.transport == "codex" && selection.valid) &&
+      standardDecision(dispatch).contains(decision.copy(codexLaunch = None))
+
   def decisionValid(dispatch: GoalPhaseDispatchPolicy.Capture, decision: Decision): Boolean =
-    decision != null && (standardDecision(dispatch).contains(decision) ||
+    decision != null && decision.codexLaunch != null &&
+      decision.codexLaunch.forall(selection => decision.transport == "codex" && selection.valid) &&
+      (standardDecisionMatches(dispatch, decision) ||
       (decision.source.contains(DecisionSource.TextusAi) && decision.transport == "codex" &&
         _valid_execution_label(decision.model) && _valid_execution_label(decision.effort) &&
         standardDecision(dispatch).exists(original => original.role == decision.role &&

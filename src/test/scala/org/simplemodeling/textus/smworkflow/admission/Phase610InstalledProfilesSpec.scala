@@ -13,7 +13,7 @@ import SplitPhaseExplicitPartitionFixture.take
   * Human and reviewer facts in this suite are specification-owned, never live
   * provider qualification or acceptance of the development Phase.
   * @since   Nov.  2, 2026
-  * @version Nov.  2, 2026
+  * @version Dec. 11, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
@@ -247,6 +247,8 @@ final class Phase610InstalledProfilesSpec extends AnyWordSpec with Matchers with
       val root = Complete.freshRoot("p610-installed-profile-close")
       var identity = ""
       var terminal = Option.empty[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult]
+      var closedhead = ""
+      var closedchecks = Vector.empty[Long]
       Complete.episode(root, initialize = true) { episode =>
         identity = episode.closeDevelopment()._1
         val checks = Complete.phaseExecutions(root)
@@ -258,6 +260,8 @@ final class Phase610InstalledProfilesSpec extends AnyWordSpec with Matchers with
         metrics.hcursor.downField("end").get[String]("status").toOption shouldBe Some("available")
         metrics.hcursor.downField("comparison").focus.flatMap(_.asArray).get should not be empty
         terminal = Some(closed)
+        closedhead = episode.observation().head
+        closedchecks = checks
         Complete.phaseExecutions(root) shouldBe checks
       }
       Files.createDirectories(root.resolve("src"))
@@ -265,6 +269,8 @@ final class Phase610InstalledProfilesSpec extends AnyWordSpec with Matchers with
       Complete.episode(root) { episode =>
         episode.advance(identity) shouldBe terminal.get
         episode.advance(identity) shouldBe terminal.get
+        Complete.phaseExecutions(root) shouldBe closedchecks
+        episode.observation().head shouldBe closedhead
       }
     }
   }

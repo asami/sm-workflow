@@ -1,7 +1,7 @@
 /**
  * @since   Nov. 29, 2026
  *  version Nov. 30, 2026
- * @version Dec. 10, 2026
+ * @version Dec. 11, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 

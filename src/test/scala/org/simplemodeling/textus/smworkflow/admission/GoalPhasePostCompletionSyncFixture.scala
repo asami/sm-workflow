@@ -22,7 +22,7 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Isolated normal Starts and retained transitions, real Compile/Test and Git.
   * All Human/reviewer evidence belongs to this test fixture only.
   * @since   Oct. 23, 2026
-  * @version Oct. 23, 2026
+  * @version Dec. 11, 2026
   * @author  ASAMI, Tomoharu
   */
 private[admission] trait GoalPhasePostCompletionSyncFixture extends GoalPhaseKnownFailedPhaseValidationFixture {
@@ -34,7 +34,7 @@ private[admission] trait GoalPhasePostCompletionSyncFixture extends GoalPhaseKno
     goalAcknowledgement: Option[String => Consequence[Unit]], componentInstance: String)(
     task: (org.goldenport.cncf.subsystem.Subsystem, org.goldenport.cncf.component.Component,
       ExecutionContext, (Setup => Consequence[Unit]) => Unit) => Unit): Unit =
-    super._with_runtime_(root, scenario, host, hostParameters ++ post_completion_parameters(root),
+    super._with_runtime_(root, scenario, host, GoalPhaseStrategyCallerFixture.parameters(root) ++ hostParameters ++ post_completion_parameters(root),
       nativeAcknowledgement, goalAcknowledgement, componentInstance)(task)
   override protected def recoveryHost(root: Path): ThreeWorkflowRuntimeParameters.Definition = {
     val original = super.recoveryHost(root)
@@ -115,7 +115,11 @@ private[admission] trait GoalPhasePostCompletionSyncFixture extends GoalPhaseKno
     def closeDevelopment(observations: Option[GoalPhaseFindingRecording.Observations] = None):
       (String, GoalPhaseNativeRepositoryClosure.Input) = {
       val identity = native.start().sessionId
-      native.submitImplementation(advance(identity)).accepted shouldBe true
+      GoalPhaseStrategyCallerFixture.adopt(root, "phase", advance(identity))(native.call)
+      GoalPhaseStrategyCallerFixture.adopt(root, "step", advance(identity))(native.call)
+      val implementation = advance(identity)
+      withClue(implementation.message + "\n") { implementation.work.map(_.kind) shouldBe Some("ImplementStep") }
+      native.submitImplementation(implementation).accepted shouldBe true
       val step = advance(identity)
       step.work.get.kind shouldBe "ReviewStep"
       native.acceptStep(step)

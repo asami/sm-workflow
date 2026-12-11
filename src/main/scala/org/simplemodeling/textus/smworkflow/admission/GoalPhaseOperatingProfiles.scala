@@ -14,7 +14,7 @@ import org.goldenport.protocol.Request
   * never a model table, observed availability or permission to execute.
   * @since   Oct. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec.  1, 2026
+  * @version Dec. 11, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseOperatingProfiles {
@@ -206,7 +206,8 @@ private[smworkflow] object GoalPhaseOperatingProfiles {
   def bindFreshC(work: WorkflowInteraction[GoalPhaseNativeWork.Request, Nothing], d: GoalPhaseNativeRun.Declaration,
     start: Option[Selection], isolateContext: Boolean = false,
     failureHistory: Vector[GoalPhaseProviderTakeover.Failure] = Vector.empty,
-    optimizationProfile: Option[Optimization] = None):
+    optimizationProfile: Option[Optimization] = None,
+    codexCore: Option[org.goldenport.cncf.action.ActionCall.Core] = None):
     Consequence[WorkflowInteraction[GoalPhaseNativeWork.Request, Nothing]] = for {
     order <- Option(work).map(_.current) match {
       case Some(value: WorkflowContinuation.WorkOrder[GoalPhaseNativeWork.Request]) => Consequence.success(value)
@@ -232,8 +233,17 @@ private[smworkflow] object GoalPhaseOperatingProfiles {
     selected = input.providerDecline.fold(afterValidation)(route =>
       afterValidation.copy(dispatch = Some(route.successor), providerTakeover = None,
         dispatchDecision = afterValidation.dispatchDecision.flatMap(_ => WorkflowAiDispatch.standardDecision(route.successor)), fallbackDecision = None))
+    decision <- (selected.dispatchDecision, codexCore) match {
+      case (Some(choice), Some(core)) if choice.transport == "codex" =>
+        // The named sol-medium role is a concrete request. Other standard
+        // roles describe Work difficulty and let the host fill launch fields.
+        val explicit = choice.role == "sol-medium"
+        WorkflowCodexLaunch.resolveC(core, Option.when(explicit)(choice.model), Option.when(explicit)(choice.effort))
+          .map(preference => Some(choice.copy(codexLaunch = Some(preference))))
+      case _ => Consequence.success(selected.dispatchDecision)
+    }
     scope <- workScopeC(order.request.continuationId, input)
-    captured = input.copy(operatingProfile = Some(selected.copy(workScope = Option.when(selected.dispatchDecision.nonEmpty)(scope))))
+    captured = input.copy(operatingProfile = Some(selected.copy(dispatchDecision = decision, workScope = Option.when(decision.nonEmpty)(scope))))
   } yield work.copy(current = order.copy(requirement = resolved._1,
     request = order.request.copy(input = order.request.input.map(_.copy(value = captured)))))
 
@@ -307,7 +317,7 @@ private[smworkflow] object GoalPhaseOperatingProfiles {
       value.dispatch.exists(WorkflowAiDispatch.decisionValid(_, decision))) &&
     value.workScope != null && value.fallbackDecision != null && value.fallbackDecision.forall(decision =>
       value.dispatchDecision.exists(_.transport == "api") && value.dispatch.exists(policy =>
-        WorkflowAiDispatch.standardDecision(policy).contains(decision))) &&
+        WorkflowAiDispatch.standardDecisionMatches(policy, decision))) &&
     value.providerTakeover.forall(evidence => value.dispatch.exists(GoalPhaseProviderTakeover.valid(evidence, _))) &&
     value.reasoningClass != null && value.reasoningClass.forall(_name) && value.mappingIdentity != null &&
     value.mappingRevision != null && value.configured != null && value.selected != null &&
@@ -324,7 +334,7 @@ private[smworkflow] object GoalPhaseOperatingProfiles {
       case None if capture.flatMap(_.dispatch).nonEmpty =>
         if (evidence != null && evidence.execution.exists(o => capture.get.dispatch.get.candidates.contains(o.profileIdentity) &&
             capture.get.dispatchDecision.forall(d => d.transport == "codex" && o.profileIdentity == d.role &&
-              evidence.modelIdentity.forall(_ == d.model)) &&
+              d.requestedModel.forall(model => evidence.modelIdentity.forall(_ == model))) &&
             capture.get.providerTakeover.forall(t => o.executorContextIdentity != t.departedExecutor &&
               !evidence.references.exists(r => r.identity == t.departedResult && r.revision == t.departedResultRevision))))
           Consequence.unit

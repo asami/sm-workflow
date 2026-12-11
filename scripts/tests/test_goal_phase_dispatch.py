@@ -26,6 +26,21 @@ spec.loader.exec_module(A)
 
 
 class DispatchSpec(unittest.TestCase):
+    def test_phase_launch_matches_only_the_same_issued_design_and_prompt_prefix(self):
+        claimed = '{"phase":"authorized","paths":["Minutes.scala"]}'
+        launch = {'model': 'gpt-6-astra', 'reasoning_effort': 'xhigh', 'message': 'Design:\n' + claimed}
+        prepared = {'schema': 'sm-workflow.phase-design-dispatch.v1', 'status': 'PREPARED',
+                    'claim': {'designInput': claimed}, 'launch': launch}
+        actual = dict(launch, message='Design:\n{"phase": "authorized", "paths": ["Minutes.scala" ]}')
+        started = A.phase_design_launched(prepared, actual, {'task_name': 'actual-designer'})
+        self.assertEqual(started['actualLaunch'], actual)
+        for changed in (dict(actual, model='different'),
+                        dict(actual, message=actual['message'].replace('Design:', 'Rewrite:')),
+                        dict(actual, message=actual['message'].replace('Minutes.scala', 'Other.scala')),
+                        dict(actual, message='Design:\n{"phase":"other","phase":"authorized","paths":["Minutes.scala"]}')):
+            with self.assertRaises(ValueError):
+                A.phase_design_launched(prepared, changed, {'task_name': 'actual-designer'})
+
     def test_explicit_native_detail_selects_original_request_and_refuses_crossed_revision(self):
         # Given a retained owner response and the unchanged original issued context.
         request = {'kind': 'Request', 'submit_session_id': 'session', 'work': {'kind': 'ImplementStep'},
@@ -330,6 +345,27 @@ class DispatchSpec(unittest.TestCase):
             self.assertEqual(rerouted['resolved']['candidate'], 'mechanical')
             self.assertEqual(self.mapping['assignments']['mechanical']['model'], 'gpt-6-luna')
             self.assertEqual(A.restore(rerouted, self.request)['launch'], rerouted['launch'])
+
+            # New issued Work captures both fields, including explicit inheritance.
+            decision = profile['dispatch_decision']
+            for model, effort in ((None, None), ('gpt-6.2-sol', None), (None, 'high'), ('gpt-6.2-sol', 'high')):
+                with self.subTest(model=model, effort=effort):
+                    decision['codex_launch'] = {
+                        key: {'source': 'host', 'value': value} if value is not None else {'source': 'inherited'}
+                        for key, value in (('model', model), ('effort', effort))}
+                    capability = dict(model=model, effort=effort, availability='available', source='host')
+                    captured = prepare([capability])
+                    launch = captured['launch']
+                    self.assertEqual('model' in launch, model is not None)
+                    self.assertEqual('reasoning_effort' in launch, effort is not None)
+                    self.assertEqual(launch.get('model'), model)
+                    self.assertEqual(launch.get('reasoning_effort'), effort)
+                    self.assertEqual(A.restore(captured, self.request)['launch'], launch)
+                    if model is None:
+                        tampered = copy.deepcopy(captured)
+                        tampered['launch']['model'] = 'unknown'
+                        with self.assertRaises(ValueError):
+                            A.restore(tampered, self.request)
 
     def test_release_caller_scope_binds_owned_paths_to_completed_steps(self):
         head = subprocess.check_output(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'], text=True).strip()
@@ -637,12 +673,13 @@ class DispatchSpec(unittest.TestCase):
             path = Path(directory) / 'package.json'
             path.write_text(json.dumps(package['packet'], ensure_ascii=False, sort_keys=True,
                                        separators=(',', ':')), encoding='utf-8')
-            selected = A.prepare(request, self.mapping, self.facts, ROOT, ROOT,
+            enabled = dict(self.mapping, suppliedReviewApi='bounded')
+            selected = A.prepare(request, enabled, self.facts, ROOT, ROOT,
                                  supplied_review=package, supplied_review_path=str(path))
             self.assertEqual(selected['status'], 'PREPARED')
             self.assertEqual(selected['operation'], 'GoalPhaseService.runGoalPhaseApiReview')
             self.assertTrue(selected['arguments']['input']['boundedTask'])
-            disabled = dict(self.mapping)
+            disabled = dict(enabled)
             disabled.pop('suppliedReviewApi')
             ordinary = A.prepare(request, disabled, self.facts, ROOT, ROOT,
                                  supplied_review=package, supplied_review_path=str(path))
@@ -652,7 +689,7 @@ class DispatchSpec(unittest.TestCase):
             self.assertIn('launch', unsuitable)
             path.write_text('{}', encoding='utf-8')
             with self.assertRaisesRegex(ValueError, 'canonical'):
-                A.prepare(request, self.mapping, self.facts, ROOT, ROOT,
+                A.prepare(request, enabled, self.facts, ROOT, ROOT,
                           supplied_review=package, supplied_review_path=str(path))
 
     def test_candidate_file_assembly_is_ordered_bounded_and_keeps_provenance_local(self):

@@ -24,7 +24,7 @@ import GoalPhaseStrategy.*
   * are specification-owned observations. Ordinary storage, configured receipt
   * reading and issued-work continuation run without contacting a provider.
   * @since   Dec. 11, 2026
-  * @version Dec. 10, 2026
+  * @version Dec. 11, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
@@ -105,13 +105,13 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with ThreeWo
     "keep the requested designer distinct from an attributable returned designer" in {
       val metadata = _receipt("fixture-observed-designer")
       val completed = _intent.copy(disposition = "adopted", design = Some(_design),
-        observedDesigner = Some(Observation("openai", "fixture-observed-designer", metadata)))
+        observedDesigner = Some(Observation("openai", Some("fixture-observed-designer"), metadata)))
       completed.requestedDesigner shouldBe "gpt-6-astra"
-      completed.observedDesigner.map(_.model) shouldBe Some("fixture-observed-designer")
+      completed.observedDesigner.flatMap(_.model) shouldBe Some("fixture-observed-designer")
       adopted(completed, _binding) shouldBe true
       adopted(completed.copy(observedDesigner = None), _binding) shouldBe false
-      adopted(completed.copy(observedDesigner = Some(Observation("openai", "fabricated", metadata))), _binding) shouldBe false
-      adopted(completed.copy(observedDesigner = Some(Observation("invented-provider", "fixture-observed-designer", metadata))), _binding) shouldBe false
+      adopted(completed.copy(observedDesigner = Some(Observation("openai", Some("fabricated"), metadata))), _binding) shouldBe false
+      adopted(completed.copy(observedDesigner = Some(Observation("invented-provider", Some("fixture-observed-designer"), metadata))), _binding) shouldBe false
       adopted(completed, _binding.copy(session = "other-session")) shouldBe false
       adopted(completed, _binding.copy(plan = _plan.copy(revision = "2"))) shouldBe false
       adopted(completed, _binding.copy(base = O.Snapshot("c" * 40, "b" * 40))) shouldBe false
@@ -136,6 +136,53 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with ThreeWo
       adopted(_intent.copy(disposition = "unavailable", reason = Some("No attributable runner")), _binding) shouldBe false
       adopted(_intent.copy(disposition = "uncertain"), _binding) shouldBe false
     }
+
+    "validate a captured caller route while retaining the historical intent contract" in {
+      val route = CallerRoute(Some("fixture-caller"), "/fixture/project")
+      val fresh = _intent.copy(callerRoute = Some(route))
+      matchesIntent(_intent, _intent) shouldBe true
+      _intent.asJson.hcursor.downField("callerRoute").focus shouldBe None
+      matchesIntent(fresh, _intent) shouldBe true
+      matchesIntent(fresh.copy(sourceRevision = "3"), _intent) shouldBe false
+      matchesIntent(fresh.copy(callerRoute = Some(route.copy(checkout = "../elsewhere"))), _intent) shouldBe false
+      matchesIntent(fresh.copy(callerRoute = Some(route.copy(context = Some("")))), _intent) shouldBe false
+      val selected = fresh.copy(disposition = "caller-ready")
+      follows(fresh, selected.copy(callerRoute = Some(route.copy(context = Some("different-caller"))))) shouldBe false
+    }
+
+    "replay historical caller adoption without interpreting previously unchecked effort" in {
+      Given("a caller-selected designer and a terminal receipt with nonmatching effort")
+      val caller = "fixture-caller"
+      val participant = "fixture-participant"
+      val executor = "fixture-agent"
+      val decision = WorkflowAiDispatch.Decision("codex", "hardest", _intent.requestedDesigner, "xhigh", "Fixture design")
+      val bytes = _design.asJson.noSpaces
+      val raw = Json.obj("schema" -> "sm-workflow.phase-design-observation.v1".asJson,
+        "callerIdentity" -> caller.asJson, "participantIdentity" -> participant.asJson,
+        "request" -> _intent.request.asJson, "work" -> _intent.work.asJson, "outcome" -> "completed".asJson,
+        "rawObservation" -> Json.obj(
+          "launchReturn" -> Json.obj("task_name" -> executor.asJson),
+          "terminalReturn" -> Json.obj("executorIdentity" -> executor.asJson,
+            "status" -> "completed".asJson, "resultBytes" -> bytes.asJson),
+          "observed" -> Json.obj("executorIdentity" -> executor.asJson, "model" -> decision.model.asJson,
+            "effort" -> "high".asJson, "entitlement" -> "codex-subscription".asJson),
+          "designBytes" -> bytes.asJson))
+      val metadata = Map("ai.execution.provider" -> "codex", "caller" -> caller, "participant" -> participant,
+        "phase_strategy_request" -> _intent.request, "phase_strategy_work" -> _intent.work,
+        "execution_id" -> executor, "receipt_source" -> "project-caller-observed", "caller_observation" -> raw.noSpaces)
+      val retained = _intent.copy(disposition = "adopted", design = Some(_design),
+        callerChoice = Some(WorkflowAiDispatch.CallerChoice(decision, "Fixture selection")),
+        callerClaim = Some(Claim(caller, participant, "3")),
+        observedDesigner = Some(Observation("codex", Some(decision.model), metadata)))
+
+      When("the runtime reads old and new strategy records")
+      val legacyAdopted = adopted(retained, _binding)
+      val capturedAdopted = adopted(retained.copy(callerRoute = Some(CallerRoute(Some(caller), "/fixture/project"))), _binding)
+
+      Then("only the historical record keeps its original admission")
+      legacyAdopted shouldBe true
+      capturedAdopted shouldBe false
+    }
   }
 
   // SQL storage and ordinary native operations; all runner outputs and caller
@@ -158,14 +205,18 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with ThreeWo
     _nativePlan.steps.head.ownedPaths, Vector("Preserve the boundary"), Vector("Distinctive Step guidance"),
     Vector("Implement the declared output"), Vector("Use accepted predecessor receipts"),
     _nativePlan.steps.head.checks, Vector("Check boundary interactions"), "Repair within the same owned paths")
-  private final class Interrupted extends scala.util.control.ControlThrowable
-
   private def _nativeEpisode(mode: String)(task: (String, () => V.GoalPhaseAdvanceResult,
-      () => InstanceRecord, Boolean => Unit, (String, Any) => org.goldenport.protocol.operation.OperationResponse,
+      () => InstanceRecord, (String, Any) => org.goldenport.protocol.operation.OperationResponse,
       Path) => Unit): Unit = {
-    val selectedPlan = if (mode == "step-difficult") _nativePlan.copy(steps = _nativePlan.steps.updated(0,
-      _nativePlan.steps.head.copy(workClassification = Some(_native_classification.copy(
-        implementation = _native_classification.implementation.copy(complexity = W.Complexity.COMPLEX)))))) else _nativePlan
+    val first = _nativePlan.steps.head
+    val classification = mode match {
+      case "caller-difficult" => Some(_native_classification.copy(
+        implementation = _native_classification.implementation.copy(complexity = W.Complexity.COMPLEX)))
+      case "caller-unclassified" => None
+      case _ => first.workClassification
+    }
+    val selectedPlan = _nativePlan.copy(steps = _nativePlan.steps.updated(0,
+      first.copy(workClassification = classification)))
     val workroot = Files.createDirectories(Path.of("target/sm-workflow/work/phase-strategy").toAbsolutePath).toRealPath()
     val root = Files.createTempDirectory(workroot, "phase-strategy-native-").toRealPath()
     val original = ThreeWorkflowNormalHostFixture.definition(root)
@@ -185,17 +236,20 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with ThreeWo
     val origin = Json.obj("schemaVersion" -> Json.fromString(GoalPhaseNativeExecution.schemaVersion),
       "current" -> Json.obj("contextIdentity" -> Json.fromString("fixture-caller"), "profile" -> profile),
       "preference" -> Json.obj("forceInline" -> Json.False, "isolateContext" -> Json.False))
-    val caller = mode.startsWith("caller") || mode == "legacy" || mode == "step-no-route-caller"
     val parameters = Map("textus.resource.url.file.roots" -> root.resolve("repository").toString) ++
-      (if (caller) Map(GoalPhaseNativeExecution.declaration.name -> origin.noSpaces,
-        WorkflowExecutionProfileParameters.declaration.name -> profiles.noSpaces) else Map.empty[String, String])
+      (mode match {
+        case "no-caller" => Map.empty[String, String]
+        case "caller-logical" | "caller-unclassified" =>
+          Map(GoalPhaseNativeExecution.logicalOrigin.name -> "fixture-caller")
+        case _ => Map(GoalPhaseNativeExecution.declaration.name -> origin.noSpaces,
+          WorkflowExecutionProfileParameters.declaration.name -> profiles.noSpaces)
+      }) ++ Option.when(mode == "caller-difficult")(WorkflowCodexLaunch.defaultEffort.name -> "xhigh")
     try _with_runtime_(root, "Goal", Some(host), parameters) { (owner, component, actor, prepare) =>
       component.port.entries.count(_.isInstanceOf[NormalCallerReceiptSource]) shouldBe 1
       if (mode == "caller-nosource") component.withPort(Component.Port.input(
         component.port.entries.filterNot(_.isInstanceOf[CallerReceiptSource])*))
-      val calls = new java.util.concurrent.atomic.AtomicInteger(0)
-      val release = new java.util.concurrent.CountDownLatch(1)
-      var interrupted = false
+      val externalCalls = new java.util.concurrent.atomic.AtomicInteger(0)
+      val selections = new java.util.concurrent.atomic.AtomicInteger(0)
       val socket = component.port.entries.collectFirst { case value: AiRunnerSocketSet => value }.get
       val runner = new AiRunner {
         def generate(request: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] =
@@ -204,67 +258,28 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with ThreeWo
           Consequence.operationInvalid("Fixture forbids chat")
         def generateRecord(request: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] = {
           val wire = io.circe.parser.parse(request.metadata("ai.task.generic")).toOption.get.hcursor
-          val id = wire.get[String]("id").toOption.get
-          val work = wire.get[String]("workIdentity").toOption.get
-          val thinking = wire.get[String]("thinkingModel").toOption.get
-          if (wire.get[String]("contextAccess").toOption.contains("caller-local"))
-            return Consequence.success(AiRecordResponse(Record.empty, None, Map(
-              "ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> id,
-              "ai.task.disposition" -> "caller-execution", "ai.task.thinking_model" -> thinking,
-              "ai.task.caller_model" -> "gpt-6.1-sol", "ai.task.caller_effort" -> "xhigh")))
-          val isStep = request.schema.toJsonStringC.toOption.exists(_.contains("sourceAnchors"))
-          val expectedThinking = if (isStep && mode != "step-difficult") "standard-thinking" else "strategic-design"
-          thinking shouldBe expectedThinking
-          // This declared fixture resolver maps the logical model to Sol/Astra.
-          // Ordinary installations retain their configured mappings, including
-          // the Codex-only standard default; legacy requestedModel is absent.
-          wire.get[String]("requestedModel").toOption shouldBe None
-          val actualModel = if (isStep && mode == "step-fallback") "gpt-6.1-terra"
-            else if (isStep && mode != "step-difficult") "gpt-6-sol" else "gpt-6-astra"
+          if (!wire.get[String]("contextAccess").toOption.contains("caller-local")) {
+            externalCalls.incrementAndGet()
+            return Consequence.operationInvalid("Design must not request an external route")
+          }
+          selections.incrementAndGet()
+          wire.get[String]("routingPolicy").toOption shouldBe None
           val supplier = request.properties.find(_.name == "textus-ai.generic-dispatch.encoder").get.value
             .asInstanceOf[java.util.function.Supplier[Consequence[String]]]
-          val prompt = take(supplier.get())
-          if (isStep) prompt should include ("accepted predecessor outputs")
-          calls.incrementAndGet()
-          if (isStep && mode == "step-concurrent") release.await(10, java.util.concurrent.TimeUnit.SECONDS) shouldBe true
-          if (isStep && mode == "step-pending") throw new Interrupted
-          if (isStep && mode == "step-uncertain") return Consequence.operationInvalid("Step fixture transport uncertain")
-          if (isStep && Set("step-no-route", "step-no-route-caller")(mode)) {
-            val emptyRoutes = Json.obj("schema_version" -> Json.fromString("textus-ai.route-attempts.v1"),
-              "request_id" -> Json.fromString(id), "work_identity" -> Json.fromString(work),
-              "active_attempt_id" -> Json.Null, "attempts" -> Json.arr())
-            return Consequence.success(AiRecordResponse(Record.empty, None, Map(
-              "ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> id,
-              "ai.task.disposition" -> "unavailable", "ai.task.thinking_model" -> thinking,
-              "ai.task.reason" -> "no-eligible-route", "ai.task.route_attempts" -> emptyRoutes.noSpaces) ++
-              wire.get[String]("routingPolicy").toOption.map("ai.task.routing_policy" -> _)))
-          }
-          if (mode == "pending" && !interrupted) { interrupted = true; throw new Interrupted }
-          if (mode == "uncertain") return Consequence.operationInvalid("Fixture uncertain transport")
-          val metadata = Map("ai.execution.provider" -> "openai", "ai.execution.model" -> actualModel,
-            "ai.usage.reservation_basis" -> "verified-daily-reservation")
-          val routes = Json.obj("schema_version" -> Json.fromString("textus-ai.route-attempts.v1"),
-            "request_id" -> Json.fromString(id), "work_identity" -> Json.fromString(work),
-            "active_attempt_id" -> Json.fromString("fixture-completed"), "attempts" -> Json.arr(Json.obj(
-              "attempt_id" -> Json.fromString("fixture-completed"), "route" -> Json.fromString("openai-daily"),
-              "disposition" -> Json.fromString("completed"), "receipt" -> metadata.asJson)))
-          val facts = metadata ++ Map("ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> id,
-            "ai.task.disposition" -> "api-completed", "ai.task.thinking_model" -> thinking,
-            "ai.task.route_attempts" -> routes.noSpaces) ++ wire.get[String]("routingPolicy").toOption.map("ai.task.routing_policy" -> _)
-          Consequence.success(AiRecordResponse(GoalPhaseNativeMetadata.record(
-            if (isStep) _nativeStepDesign.asJson else _nativeDesign.asJson), Some(actualModel), facts))
+          supplier.get().isSuccess shouldBe false
+          Consequence.success(AiRecordResponse(Record.empty, None, Map(
+            "ai.task.contract" -> "textus-ai.generic-dispatch.v1",
+            "ai.task.id" -> wire.get[String]("id").toOption.get,
+            "ai.task.disposition" -> "caller-execution",
+            "ai.task.thinking_model" -> wire.get[String]("thinkingModel").toOption.get,
+            "ai.task.caller_model" -> "gpt-6.1-sol", "ai.task.caller_effort" -> "xhigh")))
         }
       }
-      def install(phase: Boolean): Unit = {
-        if (mode == "step-concurrent" && calls.get() > 0) release.countDown()
-        socket.installSpiMembers(Vector(ResolvedSpiMember[AiRunner](runner,
-        SpiMemberMetadata("ai-runner", "fixture-phase-designer", ComponentInstanceId.default(
+      socket.installSpiMembers(Vector(ResolvedSpiMember[AiRunner](runner,
+        SpiMemberMetadata("ai-runner", "fixture-caller-designer", ComponentInstanceId.default(
           ComponentId("org.example.PhaseStrategyFixture")),
-          capabilities = Set("textus-ai.generic-dispatch.v1") ++ Option.when(phase)("textus-ai.phase-25.4-routing.v1"),
+          capabilities = Set("textus-ai.generic-dispatch.v1", "textus-ai.phase-25.4-routing.v1"),
           isDefault = true))))
-      }
-      if ((!caller && mode != "corrected") || mode == "step-no-route-caller") install(true)
-      if (mode == "legacy") install(false)
       prepare(call => for {
         _ <- call.setupC(_setup_commands_(root, "Goal").size)
         selection = _goal_selection_(_nativeInput, "phase-strategy-selection", "phase-strategy-start")
@@ -284,7 +299,7 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with ThreeWo
       }
       def advance(): V.GoalPhaseAdvanceResult = read_value[V.GoalPhaseAdvanceResult](operation("advanceGoalPhase",
         NativeWorkflowOperationInputFixture.advance(start.sessionId)))
-      task(start.sessionId, () => advance(), () => current(), phase => install(phase),
+      task(start.sessionId, () => advance(), () => current(),
         (name, input) => {
           if (name == "rejected-report") {
             val result = owner.executeOperationResponseInContext(Request.of(component = component.name,
@@ -294,9 +309,14 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with ThreeWo
             org.goldenport.protocol.operation.OperationResponse.Scalar("Expected source rejection")
           } else operation(name, List(Property("input", input, None)))
         }, root.resolve("repository"))
-      if (Set("success", "corrected", "step-corrected", "step-pending", "step-uncertain", "step-no-route", "step-concurrent", "step-difficult", "step-fallback", "step-no-route-caller")(mode)) calls.get() shouldBe 2
-      if (Set("uncertain", "pending")(mode)) calls.get() shouldBe 1
-      if (caller && mode != "step-no-route-caller") calls.get() shouldBe 0 // legacy has no Phase routing and must never receive a Phase inference
+      externalCalls.get() shouldBe 0
+      val expected = mode match {
+        case "no-caller" => 0
+        case "caller" | "caller-difficult" | "caller-unclassified" | "caller-logical" |
+            "caller-model-unavailable" | "caller-entitlement-unavailable" | "caller-unattributed" => 2
+        case _ => 1
+      }
+      selections.get() shouldBe expected
     } finally {
       import scala.jdk.CollectionConverters.*
       if (Files.exists(root)) { val paths = Files.walk(root); try paths.iterator().asScala.toVector.reverse.foreach(Files.delete) finally paths.close() }
@@ -304,123 +324,56 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with ThreeWo
   }
 
   "The ordinary native Phase strategy gate" should {
-    "persist intent and result, reload the adopted design and issue implementation without redispatch" in {
-      _nativeEpisode("success") { (session, advance, current, _, _, _) =>
-        advance().kind shouldBe "Wait"
-        val designed = current()
-        designed.history.map(_.causation.value).takeRight(2) shouldBe Vector(intentCause, resultCause)
-        advance().kind shouldBe "Wait"
-        current().history.map(_.causation.value).takeRight(2) shouldBe Vector(intentCause, resultCause)
-        val issued = advance()
-        issued.work.map(_.kind) shouldBe Some("ImplementStep")
-        issued.message should include ("Distinctive Step guidance")
-        current().history.take(designed.history.size) shouldBe designed.history
-        advance().work.map(_.kind) shouldBe Some("ImplementStep")
-      }
+    "resolve new Codex launch fields independently and retain their sources" in {
+      import WorkflowCodexLaunch.{Field, resolve}
+      val hostModel = Some("gpt-6.2-sol")
+      val hostEffort = Some("high")
+      val inherited = Field("inherited", None)
+      val model = Field("host", hostModel)
+      val effort = Field("host", hostEffort)
+      resolve(None, None, None, None).model shouldBe inherited
+      resolve(None, None, hostModel, None).model shouldBe model
+      resolve(None, None, hostModel, None).effort shouldBe inherited
+      resolve(None, None, None, hostEffort).model shouldBe inherited
+      resolve(None, None, None, hostEffort).effort shouldBe effort
+      val captured = resolve(None, None, hostModel, hostEffort)
+      captured.model shouldBe model
+      captured.effort shouldBe effort
+      val astra = Some("gpt-6-astra")
+      resolve(astra, None, hostModel, hostEffort).model shouldBe Field("work", astra)
+      resolve(astra, None, hostModel, hostEffort).effort shouldBe effort
+      resolve(astra, None, hostModel, None).effort shouldBe Field("work", Some("medium"))
+      resolve(astra, None, hostModel, Some("low")).effort shouldBe Field("host", Some("low"))
+      resolve(None, None, astra, Some("max")).effort shouldBe Field("host", Some("max"))
+      resolve(astra, None, hostModel, Some("xhigh")).effort shouldBe Field("host", Some("xhigh"))
+      resolve(astra, Some("low"), hostModel, Some("xhigh")).effort shouldBe Field("work", Some("low"))
+      resolve(None, Some("xhigh"), hostModel, hostEffort).effort shouldBe Field("work", Some("xhigh"))
+      val changed = resolve(None, None, astra, Some("medium"))
+      io.circe.parser.decode[WorkflowCodexLaunch.Selection](captured.asJson.noSpaces) shouldBe Right(captured)
+      changed should not be captured
+      resolve(None, None, Some("unknown"), None).valid shouldBe false
     }
-    "retain unavailable no-send history and continue the same Plan after corrected routing" in {
-      _nativeEpisode("corrected") { (_, advance, current, install, _, _) =>
-        val stopped = advance()
-        stopped.work shouldBe None
-        val unavailable = current()
-        install(true)
-        advance().kind shouldBe "Wait"
-        current().history.take(unavailable.history.size) shouldBe unavailable.history
-        current().history.map(_.causation.value).count(_ == intentCause) shouldBe 2
-        advance().kind shouldBe "Wait" // real Step design is a separate native boundary
-        advance().work.map(_.kind) shouldBe Some("ImplementStep")
-      }
-    }
-    "hold an uncertain result through native reload without another dispatch or implementation" in {
-      _nativeEpisode("uncertain") { (_, advance, current, _, _, _) =>
+
+    "retain a concrete no-caller refusal without sending or redispatching" in {
+      _nativeEpisode("no-caller") { (_, advance, current, _, _) =>
+        val first = advance()
+        first.work shouldBe None
+        first.controlSummary.flatMap(_.getString("disposition")) shouldBe Some("unavailable")
+        first.message should include ("No authorized Codex design caller context.")
+        val retained = current()
+        retained.history.map(_.causation.value).takeRight(2) shouldBe Vector(intentCause, resultCause)
         advance().work shouldBe None
-        val held = current()
-        advance().work shouldBe None
-        _same_instance(current(), held)
-      }
-    }
-    "hold a persisted intent if the dispatcher is interrupted before returning its result" in {
-      _nativeEpisode("pending") { (_, advance, current, _, _, _) =>
-        intercept[Interrupted](advance())
-        val pending = current()
-        pending.history.last.causation.value shouldBe intentCause
-        advance().work shouldBe None
-        _same_instance(current(), pending)
-      }
-    }
-    "observe configured routine and difficult routes separately from the preferred designer and absent usage" in {
-      Vector("step-difficult", "step-fallback").foreach { mode =>
-        _nativeEpisode(mode) { (_, advance, _, _, _, _) =>
-          advance().kind shouldBe "Wait"
-          val retained = advance()
-          val state = retained.controlSummary.get
-          state.getString("requestedDesigner") shouldBe Some(if (mode == "step-difficult") "gpt-6-astra" else "gpt-6-sol")
-          state.getString("observedModel") shouldBe Some(if (mode == "step-difficult") "gpt-6-astra" else "gpt-6.1-terra")
-          state.getString("inputTokens") shouldBe Some("unknown")
-          state.getString("outputTokens") shouldBe Some("unknown")
-          advance().work.map(_.kind) shouldBe Some("ImplementStep")
-        }
-      }
-    }
-    "offer the authorized caller only after an explicit bound no-route observation" in {
-      _nativeEpisode("step-no-route-caller") { (_, advance, current, _, _, _) =>
-        advance().kind shouldBe "Wait"
-        val handoff = advance()
-        handoff.controlSummary.flatMap(_.getString("disposition")) shouldBe Some("caller-ready")
-        val held = current()
-        advance().work shouldBe None
-        _same_instance(current(), held)
-      }
-    }
-    "hold interrupted, unknown and no-route Step attempts without duplicate dispatch" in {
-      Vector("step-pending", "step-uncertain", "step-no-route").foreach { mode =>
-        _nativeEpisode(mode) { (_, advance, current, _, _, _) =>
-          advance().kind shouldBe "Wait" // adopted Phase
-          if (mode == "step-pending") intercept[Interrupted](advance()) else advance().work shouldBe None
-          val stopped = current()
-          advance().work shouldBe None
-          _same_instance(current(), stopped)
-        }
-      }
-    }
-    "recover only a conclusively unsent Step selection after restoring eligible routing" in {
-      _nativeEpisode("step-corrected") { (_, advance, current, install, _, _) =>
-        advance().kind shouldBe "Wait"
-        install(false)
-        advance().work shouldBe None
-        val unsent = current()
-        advance().work shouldBe None
-        _same_instance(current(), unsent)
-        install(true)
-        advance().kind shouldBe "Wait"
-        advance().work.map(_.kind) shouldBe Some("ImplementStep")
-        current().history.take(unsent.history.size) shouldBe unsent.history
-      }
-    }
-    "retain the intent before concurrent Advance and adopt only one Step result" in {
-      _nativeEpisode("step-concurrent") { (_, advance, current, install, _, _) =>
-        advance().kind shouldBe "Wait"
-        val executor = java.util.concurrent.Executors.newSingleThreadExecutor()
-        try {
-          val pending = executor.submit(new java.util.concurrent.Callable[V.GoalPhaseAdvanceResult] {
-            def call(): V.GoalPhaseAdvanceResult = advance()
-          })
-          val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5)
-          while (current().history.map(_.causation.value).count(_ == intentCause) < 2 && System.nanoTime() < deadline)
-            Thread.`yield`()
-          current().history.map(_.causation.value).count(_ == intentCause) shouldBe 2
-          advance().work shouldBe None
-          install(true) // release the one controlled in-flight inference
-          pending.get(10, java.util.concurrent.TimeUnit.SECONDS).kind shouldBe "Wait"
-          current().history.map(_.causation.value).count(_ == resultCause) shouldBe 2
-          advance().work.map(_.kind) shouldBe Some("ImplementStep")
-        } finally executor.shutdownNow()
+        _same_instance(current(), retained)
       }
     }
     "use normal configured receipt wiring with actual controlled project-adapter captures" in {
-      Vector("caller", "legacy", "caller-nosource", "caller-model-unavailable", "caller-unknown").foreach { mode =>
-        _nativeEpisode(mode) { (session, advance, current, _, invoke, repository) =>
-          val rounds = if (Set("caller", "legacy")(mode)) Vector("phase", "step") else Vector("phase")
+      val completed = Set("caller", "caller-difficult", "caller-unclassified", "caller-logical",
+        "caller-model-unavailable", "caller-entitlement-unavailable", "caller-unattributed")
+      val rejectedResults = Vector("caller-nosource", "caller-unknown", "caller-wrong-model",
+        "caller-wrong-entitlement", "caller-wrong-effort", "caller-wrong-bytes")
+      (completed.toVector.sorted ++ rejectedResults).foreach { mode =>
+        _nativeEpisode(mode) { (session, advance, current, invoke, repository) =>
+          val rounds = if (completed(mode)) Vector("phase", "step") else Vector("phase")
           rounds.foreach { round =>
           val stopped = advance()
           stopped.work shouldBe None
@@ -463,31 +416,60 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with ThreeWo
             "pendingRevision" -> Json.fromString(ack.pendingRevision), "claimRevision" -> Json.fromString(ack.claimRevision),
             "callerIdentity" -> Json.fromString(ack.callerIdentity), "participantIdentity" -> Json.fromString(ack.participantIdentity),
             "designInput" -> Json.fromString(ack.designInput))
-          val launch = Json.obj("task_name" -> Json.fromString("fixture-worker"), "model" -> Json.fromString("gpt-6.1-sol"),
-            "reasoning_effort" -> Json.fromString("xhigh"), "message" -> Json.fromString(ack.designInput))
+          val designInput = io.circe.parser.parse(ack.designInput).toOption.get.hcursor
+          val model = if (round == "phase" || Set("caller-difficult", "caller-unclassified")(mode))
+            "gpt-6-astra" else "gpt-6-sol"
+          val effort = if (mode == "caller-difficult") "xhigh" else "medium"
+          text("requestedDesigner") shouldBe model
+          designInput.get[String]("model").toOption shouldBe Some(model)
+          designInput.get[String]("reasoningEffort").toOption shouldBe Some(effort)
+          designInput.get[String]("purpose").toOption.get should include ("Read only the listed paths")
+          if (round == "step")
+            designInput.get[String]("purpose").toOption.get should include ("exact strings from binding.step.ownedPaths")
+          val source = designInput.downField("readOnlySource")
+          source.get[String]("checkout").toOption shouldBe Some(repository.toString)
+          source.get[Vector[String]]("paths").toOption shouldBe Some(Vector("src/shared.scala"))
+          val launch = Json.obj("task_name" -> Json.fromString("fixture-worker"), "model" -> Json.fromString(model),
+            "reasoning_effort" -> Json.fromString(effort), "message" -> Json.fromString(ack.designInput))
           val preparation = Json.obj("ack" -> ackJson,
             "current" -> io.circe.parser.parse(claimed.controlSummary.get.toJsonStringC.toOption.get).toOption.get,
             "launch" -> launch, "evidence_directory" -> Json.fromString(directory.toString))
           // Wrong effort cannot consume the claim. The valid preparation then
           // consumes it exclusively, and a repeat cannot expose a second launch.
           adapter("phase_design_prepare", preparation.mapObject(_.add("launch",
-            launch.mapObject(_.add("reasoning_effort", Json.fromString("medium"))))), success = false)
+            launch.mapObject(_.add("reasoning_effort", Json.fromString("low"))))), success = false)
           val prepared = adapter("phase_design_prepare", preparation).get
           adapter("phase_design_prepare", preparation, success = false)
           val started = adapter("phase_design_launched", Json.obj("state" -> prepared.hcursor.downField("state").focus.get,
             "arguments" -> launch, "result" -> Json.obj("agent_id" -> Json.fromString("fixture-worker")))).get
           val terminal = Json.obj("status" -> Json.fromString(if (mode == "caller-unknown") "unknown" else "completed"),
             "executorIdentity" -> Json.fromString("fixture-worker"), "resultBytes" -> Json.fromString((if (round == "step") _nativeStepDesign.asJson else _nativeDesign.asJson).noSpaces))
-          val observed = if (mode == "caller-model-unavailable") Json.obj("executorIdentity" -> Json.fromString("fixture-worker"))
-            else Json.obj("executorIdentity" -> Json.fromString("fixture-worker"), "model" -> Json.fromString("gpt-6.1-sol"),
-              "entitlement" -> Json.fromString("codex-subscription"), "source" -> Json.fromString("fixture-caller-tool-observation"))
+          val observed = Json.obj("executorIdentity" -> Json.fromString("fixture-worker"),
+            "model" -> Json.fromString(if (mode == "caller-wrong-model") "gpt-6.1-sol" else model),
+            "effort" -> Json.fromString(if (mode == "caller-wrong-effort") "low" else effort),
+            "entitlement" -> Json.fromString(if (mode == "caller-wrong-entitlement") "api" else "codex-subscription"),
+            "source" -> Json.fromString("fixture-caller-tool-observation")).mapObject { fields =>
+              mode match {
+                case "caller-model-unavailable" => fields.remove("model")
+                case "caller-entitlement-unavailable" => fields.remove("entitlement")
+                case "caller-unattributed" => fields.remove("model").remove("effort").remove("entitlement")
+                case _ => fields
+              }
+            }
           val captureArgs = Json.obj("state" -> started, "terminal" -> terminal, "observed" -> observed,
             "evidence_directory" -> Json.fromString(directory.toString))
+          if (mode == "caller") {
+            val otherExecutor = terminal.mapObject(_.add("executorIdentity", Json.fromString("other-worker")))
+            adapter("phase_design_capture", captureArgs.mapObject(_.add("terminal", otherExecutor)), success = false)
+            _same_instance(current(), claimRecord)
+          }
           val pointer = adapter("phase_design_capture", captureArgs).get
           adapter("phase_design_capture", captureArgs, success = false)
           def report(value: Json) = V.GoalPhaseStrategicObservationInput(session, ack.strategyReference, ack.sourceRevision,
             ack.claimRevision, ack.attemptIdentity, value.noSpaces)
           if (mode == "caller") {
+            invoke("rejected-report", report(pointer).copy(pendingRevision = ack.pendingRevision))
+            _same_instance(current(), claimRecord)
             val artifact = Path.of(java.net.URI.create(pointer.hcursor.get[String]("resource").toOption.get))
             val originalBytes = Files.readString(artifact)
             invoke("rejected-report", report(pointer.mapObject(_.add("sha256", Json.fromString("0" * 64)))))
@@ -513,18 +495,45 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with ThreeWo
             rejectArtifact(document.mapObject(_.add("claimIdentity", document.hcursor.downField("claimIdentity").focus.get.mapObject(
               _.add("attemptIdentity", Json.fromString("crossed-attempt"))))))
           }
-          val retained = read_value[V.GoalPhaseAdvanceResult](invoke("reportGoalPhaseStrategicObservation", report(pointer)))
+          val reportPointer = if (mode == "caller-wrong-bytes") {
+            val artifact = Path.of(java.net.URI.create(pointer.hcursor.get[String]("resource").toOption.get))
+            val document = io.circe.parser.parse(Files.readString(artifact)).toOption.get
+            val changed = document.mapObject(_.add("state", document.hcursor.downField("state").focus.get.mapObject { state =>
+              state.add("observation", state("observation").get.mapObject { observation =>
+                observation.add("rawObservation", observation("rawObservation").get.mapObject { raw =>
+                  val bytes = raw("designBytes").get.asString.get
+                  raw.add("designBytes", Json.fromString(bytes + "\n"))
+                })
+              })
+            }))
+            Files.writeString(artifact, changed.noSpaces)
+            pointer.mapObject(_.add("sha256", Json.fromString(sha256(changed.noSpaces))))
+          } else pointer
+          val retained = read_value[V.GoalPhaseAdvanceResult](invoke("reportGoalPhaseStrategicObservation", report(reportPointer)))
           retained.work shouldBe None
           val outcome = retained.controlSummary.get.getString("disposition").get
-          if (Set("caller", "legacy")(mode)) {
+          if (completed(mode)) {
             outcome shouldBe "adopted"
+            if (mode == "caller-unattributed") {
+              retained.controlSummary.get.getString("observedModel") shouldBe Some("unknown")
+              retained.controlSummary.get.getString("observedEffort") shouldBe Some("unknown")
+              retained.controlSummary.get.getString("observedEntitlement") shouldBe Some("unknown")
+            }
+            val adopted = current()
+            invoke("rejected-report", report(reportPointer))
+            _same_instance(current(), adopted)
             if (round == "step") {
-              val issued = advance()
+              val issued = withClue(mode + " " + round + ": ") { advance() }
               issued.work.map(_.kind) shouldBe Some("ImplementStep")
-              issued.message should include ("Distinctive Step guidance")
+              val projected = io.circe.parser.parse(issued.issuedWorkContext.get.context.toJsonStringC.toOption.get)
+                .toOption.get.hcursor
+              val application = projected.downField("strategyContext").downField("application")
+              application.get[String]("workKind").toOption shouldBe Some("ImplementStep")
+              val instructions = application.get[Vector[Json]]("instructions").toOption.get
+              instructions.exists(_.hcursor.get[String]("text").toOption.exists(_.contains("Distinctive Step guidance"))) shouldBe true
             }
           } else {
-            outcome shouldBe (if (mode == "caller-model-unavailable") "unavailable" else "uncertain")
+            outcome shouldBe "uncertain"
             val held = current()
             advance().work shouldBe None
             _same_instance(current(), held)

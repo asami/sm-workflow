@@ -33,7 +33,8 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Specification-owned configurations and Operation construction only. No live
   * model, execution observation, workflow storage or accepted Phase is inferred.
   * @since   Oct. 29, 2026
-  * @version Nov. 30, 2026
+  *  version Nov. 30, 2026
+  * @version Dec. 11, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -371,8 +372,10 @@ final class Phase610OperatingProfilesSpec extends AnyWordSpec with Matchers with
       _service(Map("sm-workflow.goal-phase.optimization-profile" -> ConfigurationValue.StringValue("baseline"))).isSuccess shouldBe true
     }
     "capture the Start choice across a host reopen and issue the same public child work" in {
+      Given("explicit standard and omitted Start profiles on separate native Sessions")
       for (selected <- Vector(Some("standard"), None)) {
-        val root = Files.createTempDirectory("p254-optimization-start-").toRealPath()
+        val directory = Files.createDirectories(Path.of("target/sm-workflow/work/operating-profiles").toAbsolutePath)
+        val root = Files.createTempDirectory(directory, "optimization-start-").toRealPath()
         val input = GoalPhaseStartInput("p254-profile", "sm-workflow")
         val check = GoalPhaseNativeValidation.Check("compile", 1, WorkflowSbtValidation.Kind.Compile)
         val normal = ThreeWorkflowNormalHostFixture.definition(root)
@@ -383,8 +386,16 @@ final class Phase610OperatingProfilesSpec extends AnyWordSpec with Matchers with
           input.repositoryIdentity, Vector(GoalPhaseOrderedProgression.Step("step-1", "Fixture work",
             Vector("example.scala"), Vector.empty, Vector(check.identity))), Vector(check.identity), repairLimit = 4)
         val key = GoalPhaseOperatingProfiles.optimizationDeclaration.name
+        val parameters = GoalPhaseStrategyCallerFixture.parameters(root)
         var session = ""
-        _with_runtime_(root, "Goal", Some(host), selected.map(key -> _).toMap) { (owner, component, actor, prepare) =>
+        var started = Vector.empty[HistoryEntry]
+        var adopted = Vector.empty[HistoryEntry]
+        def _history_(prepare: (Setup => Consequence[Unit]) => Unit): Vector[HistoryEntry] = {
+          var history = Vector.empty[HistoryEntry]
+          prepare(call => call.goalCurrentC(InstanceIdentity(session)).map(value => { history = value.history; () }))
+          history
+        }
+        _with_runtime_(root, "Goal", Some(host), parameters ++ selected.map(key -> _)) { (owner, component, actor, prepare) =>
           prepare(call => for {
             _ <- call.setupC(_setup_commands_(root, "Goal").size)
             selection = _goal_selection_(input, "profile-selection", "profile-start")
@@ -398,25 +409,47 @@ final class Phase610OperatingProfilesSpec extends AnyWordSpec with Matchers with
           val request = Request.of(component = component.name, service = "GoalPhaseService", operation = "startGoalPhase",
             properties = NativeWorkflowOperationInputFixture.goal(input))
           session = read_value[V.GoalPhaseStartResult](take(owner.executeOperationResponseInContext(request, actor))).sessionId
+          started = _history_(prepare)
         }
-        _with_runtime_(root, "Goal", Some(host), Map(key -> "aggressive")) { (owner, component, actor, _) =>
-          def advance(): V.GoalPhaseAdvanceResult = {
-            val request = Request.of(component = component.name, service = "GoalPhaseService", operation = "advanceGoalPhase",
-              properties = NativeWorkflowOperationInputFixture.advance(session))
-            read_value[V.GoalPhaseAdvanceResult](take(owner.executeOperationResponseInContext(request, actor)))
-          }
-          val issued = advance()
-          val replay = advance()
-          issued.work.map(_.kind) shouldBe Some("ImplementStep")
+        When("the host reopens with aggressive configured and claims the ordinary Phase and Step design work")
+        val aggressive = parameters.updated(key, "aggressive")
+        _with_runtime_(root, "Goal", Some(host), aggressive) { (owner, component, actor, prepare) =>
+          def _call_(operation: String, properties: List[Property]) = owner.executeOperationResponseInContext(
+            Request.of(component = component.name, service = "GoalPhaseService", operation = operation, properties = properties), actor)
+          def _advance_() = read_value[V.GoalPhaseAdvanceResult](take(_call_("advanceGoalPhase",
+            NativeWorkflowOperationInputFixture.advance(session))))
+          _history_(prepare) shouldBe started
+          val phase = _advance_()
+          val pending = _history_(prepare)
+          pending.take(started.size) shouldBe started
+          pending.drop(started.size).map(_.causation.value) shouldBe Vector(GoalPhaseStrategy.intentCause, GoalPhaseStrategy.resultCause)
+          _advance_().controlSummary shouldBe phase.controlSummary
+          _history_(prepare) shouldBe pending
+          GoalPhaseStrategyCallerFixture.adopt(root, "phase", phase)(_call_)
+          GoalPhaseStrategyCallerFixture.adopt(root, "step", _advance_())(_call_)
+          adopted = _history_(prepare)
+          adopted.map(_.causation.value).count(_ == GoalPhaseStrategy.intentCause) shouldBe 2
+        }
+        Then("a second reopen retains both adopted designs and issues the original profile and checks once")
+        _with_runtime_(root, "Goal", Some(host), aggressive) { (owner, component, actor, prepare) =>
+          def _advance_() = read_value[V.GoalPhaseAdvanceResult](take(owner.executeOperationResponseInContext(
+            Request.of(component = component.name, service = "GoalPhaseService", operation = "advanceGoalPhase",
+              properties = NativeWorkflowOperationInputFixture.advance(session)), actor)))
+          _history_(prepare) shouldBe adopted
+          val issued = _advance_()
+          withClue(issued.message + "\n") { issued.work.map(_.kind) shouldBe Some("ImplementStep") }
+          val issuedhistory = _history_(prepare)
+          issuedhistory.take(adopted.size) shouldBe adopted
+          issuedhistory.drop(adopted.size).map(_.causation.value) should not contain GoalPhaseStrategy.intentCause
+          val replay = _advance_()
           issued.work.get.selectedPlan.steps.head.checks shouldBe Vector("compile")
           issued.work.get.selectedPlan.phaseChecks shouldBe Vector("compile")
           val profile = issued.work.get.operatingProfile.get.getRecord("optimizationProfile")
-          selected match {
-            case Some(name) => profile.get.getString("identity") shouldBe Some(name)
-            case None => profile.get.getString("identity") shouldBe Some("unspecified")
-          }
-          replay.work.get.operatingProfile shouldBe issued.work.get.operatingProfile
+          profile.get.getString("identity") shouldBe Some(selected.getOrElse("unspecified"))
+          replay.work shouldBe issued.work
+          replay.issuedWorkContext shouldBe issued.issuedWorkContext
           replay.sessionId shouldBe session
+          _history_(prepare) shouldBe issuedhistory
         }
       }
     }

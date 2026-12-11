@@ -1,6 +1,6 @@
 /**
  * @since   Dec. 10, 2026
- * @version Dec. 10, 2026
+ * @version Dec. 11, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -185,7 +185,7 @@ private[smworkflow] object GoalPhaseStepStrategy {
   def guidance(value: GoalPhaseStrategy.Attempt, binding: Binding): Option[String] =
     Option.when(adopted(value, binding))(value.stepDesign.get).map(design =>
       "\nStep strategy " + value.request + " (selected " + value.requestedDesigner +
-        "; observed " + value.observedDesigner.map(o => o.provider + "/" + o.model).getOrElse("unavailable") +
+        "; observed " + value.observedDesigner.map(o => o.provider + "/" + o.model.getOrElse("unknown")).getOrElse("unknown") +
         "; usage " + value.evidence.getOrElse("ai.usage.input_tokens", "unknown") + "):\n" + design.asJson.noSpaces +
         "\nAccepted predecessor evidence:\n" + binding.predecessors.asJson.noSpaces)
 }
