@@ -1,0 +1,28 @@
+{
+  "mini-local": {
+    "textus.ai.profile": "mini-local"
+  },
+  "mini-openai-api": {
+    "textus.ai.profile": "mini-api"
+  },
+  "mini-claude-cli": {
+    "textus.ai.profile": "codex-cli",
+    "textus.ai.bounded-task.openai": "false",
+    "textus.ai.bounded-task.provider-routing": {
+      "localModels": [
+        {
+          "model": "gpt-oss:20b",
+          "think": "low",
+          "workKinds": ["classification"],
+          "reasoning": ["simple-work"],
+          "capabilities": ["structured-record"],
+          "maxInputBytes": 100000
+        }
+      ],
+      "routeTimeoutMillis": {"local": 30000, "daily": 60000, "monthly": 60000}
+    }
+  },
+  "mini-full": {
+    "textus.ai.profile": "mini-full"
+  }
+}
