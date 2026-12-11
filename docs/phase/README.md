@@ -91,8 +91,11 @@ and spot work under a Codex parent. The eligible opportunity order is local
 LLM → verified free OpenAI API → Claude Code Pro → Codex.
 [Phase 33 acceptance](phase-33-checklist.md) covers Phase and Step design,
 prompt delivery and selection by difficulty and current allowance on those
-routes. Both Phases can close before shared-server operation or forecasting.
-Continue tuning with operational evidence.
+routes. Phase 33 was [manually closed](phase-33.md#manual-closure) on
+2026-12-11 with unverified items. Shared-server operation and forecasting
+remain subsequent work.
+Continue the matched guidance and route comparisons and same-Session Claude
+Code qualification in [Phase 25.6](phase-25.6.md#qualification-carried-forward-from-phase-33).
 
 Later, Phase 26 qualifies independent CLI clients taking turns on one Server
 and Phase 27 uses measured demand and surplus across providers. See the

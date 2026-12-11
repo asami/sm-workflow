@@ -1,7 +1,11 @@
 # Phase 33 acceptance checklist
 
-Status: planned, all items open
+Status: manually closed with unverified items on 2026-12-11 (Asia/Tokyo); `ForcedClosed / NotAccepted`
 Plan: [Phase 33](phase-33.md)
+
+The [manual closure record](phase-33.md#manual-closure) preserves accepted
+Step evidence and the pending P33-04 review. Unchecked items remain
+unverified at Phase scope.
 
 - [ ] P33-01 — Adopt one Phase strategy before the first implementation.
   Cover every Step and criterion. Detect conflicting scope, missing dependencies
@@ -20,13 +24,13 @@ Plan: [Phase 33](phase-33.md)
   independent judgment and mandatory validation and admission rules.
 - [ ] P33-04 — With a Codex parent and only Phase 32 routes, verify separate
   designer and executor choices by difficulty and current allowance.
-  Demonstrate an actual Claude Code spot result admitted in the same Session.
   Check the eligible order, exhausted and unknown allowances, independent
   review and paid-use boundaries with no shared Server or forecast service.
+- [x] P33-05 — Admit an Ollama review and a verified free OpenAI review through
+  ordinary Start and ReviewStep. Both isolated Minutes.scala Sessions
+  recorded an accepted verdict and passing criterion.
+  [Qualification receipts](../journal/2026/12/2026-12-11-phase-33-provider-routing.md#qualification-on-the-optional-attribution-build)
 
-- [ ] P33-05 — Reconcile every applicable new WorkOrder with adopted strategy
-  and actual dispatch evidence in an ordinary multi-Step run. Require complete
-  guidance coverage and report gaps separately from fixture results.
-- [ ] P33-05 — Compare all attempts through acceptance, missed defects, false
-  findings, time, allowance use and paid cost. Require demonstrated savings
-  at preserved quality before promoting a route. Obtain independent review.
+The same-Session Claude Code qualification from P33-04 and the multi-Step
+guidance, quality and cost evaluation from P33-05 continue under P256-14 and
+P256-15 in the [Phase 25.6 checklist](phase-25.6-checklist.md).

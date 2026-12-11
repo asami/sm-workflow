@@ -89,6 +89,20 @@ Collect live results during ordinary work. Reuse attributable receipts and
 qualify boundary and refusal cases with controlled inputs. Record an observation
 as unavailable when no suitable real case or comparable measurement exists.
 
+### Qualification carried forward from Phase 33
+
+[Phase 33](phase-33.md) qualified ordinary ReviewStep through Ollama and the
+verified OpenAI daily allowance with isolated Minutes.scala Sessions. It also
+retained a separate successful Claude Code CLI receipt, a completed two-Step
+baseline and a guided run ready for the next ordinary Advance. Reuse their
+receipts and accepted work where the comparison conditions match.
+[Qualification and resume evidence](../journal/2026/12/2026-12-11-phase-33-provider-routing.md#p33-05--compare-guidance-first-then-execution-routes)
+
+| Step | Phase 33 item | Verification |
+| --- | --- | --- |
+| P256-14 | P33-04 and P33-05 | In ordinary multi-Step work, reconcile every applicable WorkOrder with its adopted strategy and final API or CLI input. Measure guidance coverage and include review, repair and re-review when issued. Observe a real Claude Code spot result admitted through the Codex parent in the same ongoing Session. Record any coverage or attribution gaps alongside the relevant receipts. |
+| P256-15 | P33-05 | Hold the execution route fixed when comparing with and without guidance. Then hold guidance, work and acceptance conditions fixed when comparing routes. For each accepted Step and whole Phase, count all attempts, fallback, rework, elapsed time, allowance use and paid cost. Use independent review to assess missed defects and false findings. Report unfinished runs and unknown measurements. Require demonstrated savings at preserved quality before recommending a route. |
+
 ### Follow-up observations
 
 Record subsequent AI processing issues here and add an acceptance item when

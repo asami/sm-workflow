@@ -53,6 +53,16 @@ See [AI Processing Stabilization](phase-25.6.md).
   the ordinary local and OpenAI review and repair paths. Compare total actual
   tokens with an attributable, comparable up-front request. Carries forward
   P30-03-AC-04.
+- [ ] P256-14 — Reconcile adopted guidance with every applicable WorkOrder
+  and its actual API or CLI input in ordinary multi-Step work. Measure coverage
+  and verify a real Claude Code spot result through the Codex parent in the same
+  ongoing Session. Carries forward the operational checks from P33-04 and P33-05.
+- [ ] P256-15 — Compare matched work with and without guidance at a fixed route,
+  then compare routes under the same guidance and acceptance conditions.
+  Record all attempts, rework, elapsed time, allowance use and paid cost by
+  accepted Step and Phase. Have an independent reviewer assess missed defects
+  and false findings. Require savings at preserved quality before recommending
+  a route. Carries forward the comparison from P33-05.
 
 Add later acceptance items when an observed AI processing issue is selected
 for repair in [the Phase plan](phase-25.6.md#follow-up-observations).
