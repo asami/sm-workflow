@@ -7991,7 +7991,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           case "TriageStep" => WorkKind.ScopedAnalysis
           case _ => WorkKind.ProgramRepair
         }
-        work = Dispatch.GenericWork(scope, order.request.continuationId.value,
+        thinkingScope = if (plan.input.kind == "ImplementStep") Dispatch.implementationThinkingScope(scope, policy) else scope
+        work = Dispatch.GenericWork(thinkingScope, order.request.continuationId.value,
           org.goldenport.record.Record.dataAuto("type" -> "object"), None,
           "standard-work", 60000L, 0L, 4096, Dispatch.reviewMaximumBytes, workKind = Some(kind))
         selected <- Dispatch.resolveCallerLocalC(core, work, candidate)(Dispatch.decisionValid(policy, _))

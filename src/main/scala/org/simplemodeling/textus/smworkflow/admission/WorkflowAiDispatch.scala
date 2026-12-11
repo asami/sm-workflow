@@ -691,6 +691,16 @@ private[smworkflow] object WorkflowAiDispatch {
   }
   final case class CallerChoice(decision: Decision, detail: String) derives Codec.AsObject
 
+  /** Classify the executor independently of the earlier design attempt. The
+    * selected caller remains subject to the issued role and host policy; this
+    * supplies an abstract thinking class, not a provider or model grant. */
+  private[admission] def implementationThinkingScope(scope: Scope,
+      policy: GoalPhaseDispatchPolicy.Capture): Scope = {
+    val kind = if (Set("difficult", "hardest").contains(policy.role)) WorkKind.StrategicDesign
+      else WorkKind.Implementation
+    scope.copy(kind = kind)
+  }
+
   /** The active caller authority remains with the issuing workflow. The runner
     * can select only a caller for this input, which has no encodable API material. */
   def resolveCallerLocalC(core: org.goldenport.cncf.action.ActionCall.Core, work: GenericWork,
