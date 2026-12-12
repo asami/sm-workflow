@@ -711,11 +711,14 @@ final class P34CompilerEvidenceLiveSpec extends AnyWordSpec with Matchers {
       }
       roots.distinct.size shouldBe 2
       val base = Files.createTempDirectory(Files.createDirectories(target.resolve("p34-compiler-consumer")), "run-")
-      withFixtureCore(base, planText) { core =>
+      P34CompilerEvidenceFixture.withFixtureCore(base, planText) { core =>
       val context = core.executionContext
       def run[A](operation: UnitOfWorkOp[A]): A = {
         val uow = new UnitOfWork(context)
-        try new UnitOfWorkInterpreter(uow).interpret(operation).toOption.getOrElse(fail("Typed operation failed: " + operation))
+        try {
+            val interpreted = new UnitOfWorkInterpreter(uow).interpret(operation)
+            interpreted.toOption.getOrElse(fail("Typed operation failed: " + operation + "; result: " + interpreted))
+          }
         finally uow.dispose()
       }
       val rows = scala.collection.mutable.ArrayBuffer.empty[Json]
@@ -828,7 +831,10 @@ final class P34CompilerEvidenceLiveSpec extends AnyWordSpec with Matchers {
     }
   }
 
-  private def withFixtureCore[A](root: java.nio.file.Path, planText: String)(task: org.goldenport.cncf.action.ActionCall.Core => A): A = {
+}
+
+private[admission] object P34CompilerEvidenceFixture {
+  def withFixtureCore[A](root: java.nio.file.Path, planText: String)(task: org.goldenport.cncf.action.ActionCall.Core => A): A = {
     import cats.data.NonEmptyVector
     import java.nio.file.Files
     import org.goldenport.Consequence
@@ -888,7 +894,7 @@ final class P34CompilerEvidenceLiveSpec extends AnyWordSpec with Matchers {
       catch { case error: Throwable => runtime.closeEmbedding(); throw error }
     try {
       val owner = RuntimeBindingAdmissionFixture.admit(handle.subsystem)
-      var result = Option.empty[A]
+      var result = Option.empty[scala.util.Try[A]]
       val probe = new spec.OperationDefinition {
         val specification = spec.OperationDefinition.Specification(name = "p34Probe",
           request = spec.RequestDefinition.empty, response = spec.ResponseDefinition.void)
@@ -898,7 +904,7 @@ final class P34CompilerEvidenceLiveSpec extends AnyWordSpec with Matchers {
           def createCall(callCore: ActionCall.Core): ActionCall = new ProcedureActionCall {
             val core = callCore
             def execute(): Consequence[OperationResponse] = {
-              result = Some(task(core))
+              result = Some(scala.util.Try(task(core)))
               Consequence.success(OperationResponse.Scalar("p34-compiler-fixture"))
             }
           }
@@ -916,9 +922,158 @@ final class P34CompilerEvidenceLiveSpec extends AnyWordSpec with Matchers {
       val authenticated = IngressSecurityResolver.resolve(SubsystemExecutionProfile.Fixed,
         component.logic.executionContext(), Map.empty).toOption.get.executionContext
       val actor = ExecutionContext.withFrameworkCallTreeEnabled(authenticated, true)
-      owner.executeOperationResponseInContext(Request.of(component = component.name,
-        service = "P34Fixture", operation = "p34Probe"), actor).toOption.get
-      result.get
+      val response = owner.executeOperationResponseInContext(Request.of(component = component.name,
+        service = "P34Fixture", operation = "p34Probe"), actor)
+      result.foreach(_.get)
+      response.toOption.getOrElse(throw new IllegalStateException("P34 fixture operation failed: " + response))
+      result.getOrElse(throw new IllegalStateException("P34 fixture operation did not execute")).get
     } finally handle.close()
+  }
+}
+
+/** Explicit real-project consumer qualification; does not close a native Phase. */
+@org.scalatest.DoNotDiscover
+@org.scalatest.tags.Slow
+final class P34MetalsRepairLiveSpec extends AnyWordSpec with Matchers with GivenWhenThen {
+  "P34 project-aware Metals consumer" should {
+    "apply a verified cross-module missing import, observe it once and recompile the exact resulting bytes" in {
+      import java.nio.charset.StandardCharsets.UTF_8
+      import java.nio.file.{Files, Path, Paths, LinkOption}
+      import scala.jdk.CollectionConverters.*
+      import scala.util.Using
+      import org.goldenport.cncf.processexecution.*
+      import org.goldenport.cncf.unitofwork.{UnitOfWork, UnitOfWorkInterpreter, UnitOfWorkOp}
+      import org.goldenport.cncf.workspace.*
+      import DeterministicRepair.*
+
+      Given("an explicit disposable two-worktree fixture and the selected published CNCF artifact")
+      val manifestpath = Paths.get(sys.env.getOrElse("SM_P34_METALS_REPAIR_FIXTURE", fail("SM_P34_METALS_REPAIR_FIXTURE is required")))
+      manifestpath.isAbsolute shouldBe true
+      val manifest = io.circe.parser.parse(Files.readString(manifestpath)).toOption.get.hcursor
+      val artifactpath = Paths.get(classOf[SbtCompilerEvidence].getProtectionDomain.getCodeSource.getLocation.toURI).toRealPath()
+      Files.isRegularFile(artifactpath) shouldBe true
+      val artifacthash = _hash(Files.readAllBytes(artifactpath))
+      artifacthash shouldBe manifest.downField("cncfArtifact").get[String]("sha256").toOption.get
+      val plantext = Files.readString(Paths.get(manifest.get[String]("plan").toOption.get))
+      val plan = io.circe.parser.parse(plantext).toOption.get.hcursor
+      val ids = manifest.get[Vector[String]]("workspaceIds").toOption.get.map(WorkspaceId.parseC(_).toOption.get)
+      ids.size shouldBe 2
+      val aliases = manifest.get[Map[String, String]]("validationWorkspaceAliases").toOption.get
+      val workspaces = plan.get[Vector[Json]]("workspaces").toOption.get
+      val roots = ids.map(id => Paths.get(workspaces.find(_.hcursor.get[String]("identity").contains(id.value))
+        .get.hcursor.get[String]("root").toOption.get).toRealPath())
+      val target = Paths.get("target").toAbsolutePath.toRealPath()
+      roots.distinct.size shouldBe 2
+      roots.foreach { root =>
+        root.startsWith(target) shouldBe true
+        Files.isRegularFile(root.resolve(".git"), LinkOption.NOFOLLOW_LINKS) shouldBe true
+        Files.readString(root.resolve(".cncf-scala-tool-fixture")).trim shouldBe "CNCF-P34-HARMLESS"
+      }
+      val root = roots.head
+      val source = manifest.get[String]("source").toOption.get
+      val path = root.resolve(source).normalize
+      path.startsWith(root) shouldBe true
+      val original = Files.readAllBytes(path)
+      val controls = roots.map(_inventory)
+      val candidate = O.Snapshot(manifest.get[String]("candidateHead").toOption.get,
+        manifest.get[String]("candidateTree").toOption.get)
+      GitObjectId.parseC(candidate.head).isSuccess shouldBe true
+      GitObjectId.parseC(candidate.tree).isSuccess shouldBe true
+      val base = Files.createTempDirectory(Files.createDirectories(target.resolve("p34-metals-consumer")), "run-")
+      P34CompilerEvidenceFixture.withFixtureCore(base, plantext) { core =>
+        def _run_[A](operation: UnitOfWorkOp[A]): A = {
+          val uow = new UnitOfWork(core.executionContext)
+          try {
+            val interpreted = new UnitOfWorkInterpreter(uow).interpret(operation)
+            interpreted.toOption.getOrElse(fail("Typed operation failed: " + operation + "; result: " + interpreted))
+          }
+          finally uow.dispose()
+        }
+        var retained = Option.empty[ScalaMetalsProcess.Attempt]
+        var failedwire = Json.Null
+        var passedwire = Json.Null
+        try {
+          When("the real failed Compile receipt supplies the exact source diagnostic to the production discovery and apply path")
+          val validationid = WorkspaceId.parseC(aliases(ids.head.value)).toOption.get
+          val compiler = SbtTarget(validationid, compilerEvidenceRequested = true)
+          val check = N.Check("compile", 1, T.Kind.Compile, managedWorkspace = Some(validationid.value))
+          val initial = N.Payload("11", "S1", candidate, Vector(check), Vector.empty, None)
+          val failed = N.attemptPayloadC(initial, check, 0, _run_(UnitOfWorkOp.SbtExecAttempt(compiler, SbtOperation.Compile))).toOption.get
+          failed.outcome shouldBe None
+          failed.receipts.head.sbt.map(_.outcome) shouldBe Some(T.Outcome.Failed)
+          failed.receipts.head.processObservation.map(_.termination) shouldBe Some(ProcessExecutionTermination.Exited(1))
+          N.repairable(failed) shouldBe true
+          failedwire = N.codec.encode(failed)
+          N.codec.decode(failedwire) shouldBe Right(failed)
+          failed.compilerEvidence.size shouldBe 1
+          val locators = compilerEligibility(failed.copy(outcome = Some("repair-required")))
+            .fold(reason => fail("Compiler diagnostic extraction failed: " + reason), identity)
+          val locator = locators.find(_.path == path.toRealPath().toString)
+            .getOrElse(fail("Expected source-bound compiler error"))
+          val message = locator.message
+          val point = Position(locator.line - 1, locator.column - 1)
+          val document = Document(path.toUri.toString, candidate.tree, 0, new String(original, UTF_8))
+          val material = CompilerMaterial("p34-explicit-metals-fixture", "12", candidate.tree, "11:compile", source,
+            ids.head.value, document, Diagnostic("scala-compiler", document.uri, candidate.tree, 0, "compiler-error",
+              Range(point, point), message))
+          ScalaMetalsRepair.productionDiagnostic(material).nonEmpty shouldBe true
+          val intent = ScalaMetalsProcess.Attempt(material.session, material.sourceRevision, "S1", material.candidate,
+            material.validationReference, None, None, None, None, diagnosticOrdinal = Some(1))
+          Files.writeString(base.resolve("explicit-intent.json"), ScalaMetalsProcess.codec.encode(intent).spaces2)
+          val result = ScalaMetalsProcess.discoverAndApplyC(core, intent, material, ScalaMetalsRepair.Policy(),
+            "explicit-validation:11", "Compile", failed, "compile").toOption.getOrElse(fail("Verified production application failed"))
+          retained = Some(result)
+          Files.writeString(base.resolve("application.json"), ScalaMetalsProcess.codec.encode(result).spaces2)
+          Then("the typed result retains the applied import, diagnostic, original bytes and actual direct process evidence")
+          result.outcome shouldBe Some("completed")
+          ScalaMetalsProcess.codec.decode(ScalaMetalsProcess.codec.encode(result)) shouldBe Right(result)
+          val proposal = ScalaMetalsProcess.verifiedApplied(result).getOrElse(fail("Expected verified already-applied receipt"))
+          Files.readString(path) shouldBe proposal.patched
+          proposal.patched should include ("import " + manifest.get[String]("expectedImport").toOption.get)
+          result.application.get.changes.head.originalBase64 shouldBe Some(java.util.Base64.getEncoder.encodeToString(original))
+          result.application.get.changes.head.postSha256 shouldBe Some(_hash(Files.readAllBytes(path)))
+          result.application.get.processes should not be empty
+          result.discovery.get.receiptBinding shouldBe Some("verified")
+          ScalaMetalsProcess.renderRetainedProposal(material, result) shouldBe Some(proposal.patched)
+          val beforeobservation = Files.readAllBytes(path).toVector
+          DeterministicRepair.observeAppliedC(core, proposal).toOption shouldBe Some("updated")
+          DeterministicRepair.observeAppliedC(core, proposal).toOption shouldBe Some("updated")
+          Files.readAllBytes(path).toVector shouldBe beforeobservation
+          val passed = N.attemptPayloadC(initial, check, 0, _run_(UnitOfWorkOp.SbtExecAttempt(compiler, SbtOperation.Compile))).toOption.get
+          passedwire = N.codec.encode(passed)
+          passed.outcome shouldBe None
+          passed.receipts.head.sbt.map(_.outcome) shouldBe Some(T.Outcome.Succeeded)
+          passed.receipts.head.processObservation.map(_.termination) shouldBe Some(ProcessExecutionTermination.Exited(0))
+          Files.readString(path) shouldBe proposal.patched
+          _inventory(roots(1)) shouldBe controls(1)
+          _inventory(root).filterNot(_._1 == source) shouldBe controls.head.filterNot(_._1 == source)
+          Files.writeString(path, proposal.patched + "// concurrent fixture edit\n")
+          DeterministicRepair.observeAppliedC(core, proposal).toOption shouldBe Some("conflict")
+          Files.readString(path) should endWith ("// concurrent fixture edit\n")
+        } finally {
+          Files.writeString(base.resolve("evidence.json"), Json.obj("failedValidation" -> failedwire,
+            "application" -> retained.fold(Json.Null)(ScalaMetalsProcess.codec.encode), "recompile" -> passedwire,
+            "cncfCodeSource" -> Json.fromString(artifactpath.toString), "cncfSha256" -> Json.fromString(artifacthash)).spaces2)
+          Files.write(path, original)
+          _inventory(root) shouldBe controls.head
+          _inventory(roots(1)) shouldBe controls(1)
+        }
+      }
+    }
+  }
+
+  private def _hash(bytes: Array[Byte]): String = java.security.MessageDigest.getInstance("SHA-256")
+    .digest(bytes).map(byte => f"${byte & 0xff}%02x").mkString
+
+  private def _inventory(root: java.nio.file.Path): Vector[(String, String)] = {
+    import java.nio.file.Files
+    import scala.jdk.CollectionConverters.*
+    import scala.util.Using
+    Using.resource(Files.walk(root)) { paths => paths.iterator.asScala.filter { path =>
+      val relative = root.relativize(path)
+      Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS) &&
+        !relative.iterator.asScala.exists(name => Set("target", ".git", ".metals", ".bloop")(name.toString)) &&
+        (path.toString.endsWith(".scala") || path.toString.endsWith(".sbt") || path.toString.endsWith("build.properties"))
+    }.map(path => root.relativize(path).toString -> _hash(Files.readAllBytes(path))).toVector.sortBy(_._1) }
   }
 }

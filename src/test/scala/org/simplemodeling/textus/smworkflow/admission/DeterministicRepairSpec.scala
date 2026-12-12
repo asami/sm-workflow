@@ -86,6 +86,110 @@ final class DeterministicRepairSpec extends AnyWordSpec with Matchers with Given
       ScalaMetalsProcess.originatingCheckKind(payload, "later") shouldBe None
     }
   }
+
+  private def _direct_metals_fixture(): (ScalaMetalsProcess.Attempt, CompilerMaterial, ScalaMetalsProcess.ApplicationEvidence) = {
+    import ScalaMetalsProcess.*
+    val material = _metals_material()
+    val hash = GoalPhaseNativeScalaCleanup.hashText(material.document.text)
+    val target = DiscoveryTarget("file:///work/#root/Compile", "root", "Main", "2.13.14", Vector.empty, Vector.empty)
+    val discovery = DiscoveryEvidence(material.validationReference, "validation:11", "Compile", material.candidate,
+      material.workspace, "1" * 64, "Unique", "bsp-source-membership", material.path, material.document.uri,
+      hash, Vector(target), Vector("Exited(0)"), true, Some(true), Some("verified"))
+    val initial = Attempt(material.session, material.sourceRevision, "S1", material.candidate, material.validationReference,
+      None, None, None, None, diagnosticOrdinal = Some(1), discovery = Some(discovery))
+    val action = DirectAction("Remove invalid import of 'DoesNotExist'", Some("quickfix"), Vector(DirectEdit(
+      material.path, hash, Range(Position(0, 0), Position(1, 0)), "")))
+    val effect = FileEffect(material.path, Some(java.util.Base64.getEncoder.encodeToString(material.document.text.getBytes(UTF_8))),
+      Some(hash), Some(GoalPhaseNativeScalaCleanup.hashText("object A\n")),
+      "--- a/" + material.path + "\n+++ b/" + material.path + "\n@@ -1,2 +1,1 @@\n-import scala.DoesNotExist\n-object A\n+object A\n")
+    val input = DirectInput(material.workspace, material.candidate, "/work", "1" * 64, material.path,
+      material.document.uri, hash, target)
+    val evidence = ApplicationEvidence(material.diagnostic, ScalaMetalsRepair.Policy(), Vector(action), Vector(effect),
+      Vector.empty, true, "Proposed", "applied-code-action", Some(input),
+      Vector(Observation("Exited(0)", "fixed-metals", 10L, "actual-shaped protocol capture", "", false)), None, false)
+    (initial, material, evidence)
+  }
+
+  "Direct Metals application" should {
+    "bind an already-applied effect to its original diagnostic, action and exact byte images" in {
+      Given("an actual-shaped complete direct receipt and the original staged compiler material")
+      val (initial, material, evidence) = _direct_metals_fixture()
+      When("the production classifier retains and replays that receipt")
+      val result = ScalaMetalsProcess.completeDirect(initial, material, evidence)
+      val encoded = ScalaMetalsProcess.codec.encode(result)
+      Then("the observed patch is reusable as an observation and historical wire formats stay separate")
+      result.outcome shouldBe Some("completed")
+      result.application.map(_.alreadyApplied) shouldBe Some(true)
+      ScalaMetalsProcess.verifiedApplied(result) shouldBe result.proposal
+      ScalaMetalsProcess.renderRetainedProposal(material, result) shouldBe Some("object A\n")
+      encoded.hcursor.get[String]("schemaVersion") shouldBe Right("sm-workflow.scala-metals-attempt.v6")
+      ScalaMetalsProcess.codec.decode(encoded) shouldBe Right(result)
+      ScalaMetalsProcess.renderRetainedProposal(material.copy(diagnostic = material.diagnostic.copy(message = "other error")), result) shouldBe None
+      ScalaMetalsProcess.renderRetainedProposal(material.copy(workspace = "other-worktree"), result) shouldBe None
+    }
+
+    "preserve partial and interrupted changes without authorizing a second application" in {
+      Given("a direct effect whose completion, postimage, diagnostic or input binding cannot be verified")
+      val (initial, material, evidence) = _direct_metals_fixture()
+      val variants = Vector(evidence.copy(complete = false),
+        evidence.copy(protocolFailure = Some("shutdown unconfirmed")),
+        evidence.copy(changes = evidence.changes.map(_.copy(postSha256 = Some("f" * 64)))),
+        evidence.copy(input = evidence.input.map(_.copy(workspace = "other-worktree"))),
+        evidence.copy(actions = evidence.actions.map(a => a.copy(edits = a.edits.map(_.copy(sourceSha256 = "f" * 64))))),
+        evidence.copy(processes = evidence.processes.map(_.copy(termination = "TimedOut"))),
+        evidence.copy(changes = evidence.changes :+ evidence.changes.head.copy(path = "src/main/scala/Other.scala")))
+      When("each incomplete effect is classified")
+      variants.foreach { observed =>
+        val result = ScalaMetalsProcess.completeDirect(initial, material, observed)
+        Then("original bytes and observed differences survive while no proposal or redispatch becomes available")
+        result.outcome shouldBe Some("unknown")
+        result.proposal shouldBe None
+        result.application.map(_.changes) shouldBe Some(observed.changes)
+        ScalaMetalsProcess.verifiedApplied(result) shouldBe None
+        ScalaMetalsProcess.codec.decode(ScalaMetalsProcess.codec.encode(result)) shouldBe Right(result)
+      }
+    }
+
+    "distinguish empty, ambiguous, advisory, unavailable, timeout and failed observations" in {
+      Given("complete zero-effect observations with different tool and process outcomes")
+      val (initial, material, evidence) = _direct_metals_fixture()
+      val empty = evidence.copy(changes = Vector.empty, disposition = "Empty", actions = Vector.empty)
+      val cases = Vector(empty -> "no-action",
+        empty.copy(disposition = "Unavailable", actions = evidence.actions ++ evidence.actions) -> "ambiguous",
+        empty.copy(disposition = "Unavailable", actions = evidence.actions) -> "advisory",
+        empty.copy(disposition = "Unavailable") -> "unavailable",
+        empty.copy(disposition = "TimedOut", processes = evidence.processes.map(_.copy(termination = "TimedOut"))) -> "timed-out",
+        empty.copy(disposition = "Failed", protocolFailure = Some("protocol rejected")) -> "failed")
+      When("the same production classifier evaluates each observation")
+      cases.foreach { case (observation, expected) =>
+        val result = ScalaMetalsProcess.completeDirect(initial, material, observation)
+        Then("its distinct outcome and alternatives remain evidence without an applicable patch")
+        result.outcome shouldBe Some(expected)
+        result.proposal shouldBe None
+        result.application.map(_.alreadyApplied) shouldBe Some(false)
+        ScalaMetalsProcess.codec.decode(ScalaMetalsProcess.codec.encode(result)) shouldBe Right(result)
+      }
+    }
+
+    "reject altered completed receipts and retain the missing type message required by Metals" in {
+      Given("a completed direct result and a project-dependent missing-type compiler diagnostic")
+      val (initial, material, evidence) = _direct_metals_fixture()
+      val result = ScalaMetalsProcess.completeDirect(initial, material, evidence)
+      When("a retained completed effect is altered")
+      val altered = result.copy(application = result.application.map(a => a.copy(
+        changes = a.changes.map(_.copy(originalBase64 = Some("invalid base64"))))))
+      Then("the codec rejects its false preimage")
+      ScalaMetalsProcess.codec.decode(ScalaMetalsProcess.codec.encode(altered)).isLeft shouldBe true
+      val source = "object A { val value: ReceiptLabel = ??? }\n"
+      val start = source.indexOf("ReceiptLabel")
+      val message = s"[error] -- [E006] Not Found Error: /work/src/main/scala/A.scala:1:$start\n" +
+        "[error] 1 |" + source.trim + "\n[error]   |" + (" " * start) + ("^" * "ReceiptLabel".length) +
+        "\n[error]   |Not found: type ReceiptLabel"
+      val selected = material.copy(document = material.document.copy(text = source),
+        diagnostic = material.diagnostic.copy(range = Range(Position(0, start - 1), Position(0, start - 1)), message = message))
+      ScalaMetalsRepair.productionDiagnostic(selected).map(_.message) shouldBe Some("Not found: type ReceiptLabel")
+    }
+  }
   private val _compiler_path = "src/main/scala/RepairExample.scala"
   private val _bounded_compiler_readback_case =
     "log a bound attempt live, apply an eligible proposal once, and preserve refusals or uncertainty"
@@ -106,6 +210,10 @@ final class DeterministicRepairSpec extends AnyWordSpec with Matchers with Given
     sys.props.get("smworkflow.spec.deterministicRepairOnly")
       .orElse(sys.env.get("SM_WORKFLOW_SPEC_DETERMINISTIC_REPAIR_ONLY")).filter(_.nonEmpty) match {
       case None => super.run(testName, args)
+      case Some("direct-metals") =>
+        val selected = testNames.filter(_.startsWith("Direct Metals application should "))
+        require(selected.size == 4 && testName.forall(selected.contains), "Select the four direct Metals evidence cases")
+        new org.scalatest.CompositeStatus(selected.toVector.sorted.map(name => super.run(Some(name), args)).toSet)
       case Some("bounded-compiler-readback") =>
         val selected = testNames.filter(_.endsWith(_bounded_compiler_readback_case))
         require(selected.size == 1, "bounded-compiler-readback selection requires exactly one registered test")
@@ -754,6 +862,15 @@ while True:
       compilerEligibility(payload.copy(receipts = Vector(receipt.copy(processObservation = Some(process.copy(
         stdout = process.stdout.copy(truncated = true))))))) shouldBe Left("process-capture-truncated")
       compilerEligibility(payload.copy(outcome = Some("passed"))) shouldBe Left("validation-outcome-not-repair-required")
+      val prelude = Vector("[info] " + ("x" * 2400), "[info] " + ("y" * 2400)).mkString("\n") + "\n"
+      val withPrelude = prelude + output
+      val preludeBytes = withPrelude.getBytes(UTF_8).toVector
+      val preludeReceipt = receipt.copy(stdout = withPrelude, processObservation = Some(process.copy(
+        stdout = ProcessExecutionCapture(preludeBytes, preludeBytes.size.toLong, false))))
+      val preludeLocators = compilerEligibility(payload.copy(receipts = Vector(preludeReceipt))).toOption.get
+      preludeLocators shouldBe locators
+      preludeLocators.head.message should not include "xxxxxxxx"
+
       def _remaining_(message: String): GoalPhaseNativeValidation.Payload = {
         val stdout = message.getBytes(UTF_8).toVector
         payload.copy(receipts = Vector(receipt.copy(stdout = message, processObservation = Some(process.copy(

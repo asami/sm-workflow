@@ -106,13 +106,15 @@ private[smworkflow] object ScalaMetalsProcess {
           attempts.lastOption match {
             case Some(saved) if saved.value.outcome.contains("completed") && java.util.Objects.equals(saved.record, frontier) => for {
               proposal <- saved.value.proposal.map(Consequence.success).getOrElse(GoalPhaseNativeRun.invalid("Scala diagnostic proposal absent"))
-              materials <- _materials_c(source, declaration, core, frontier, selected, checked, step.ownedPaths.toSet, locators, log)
+              observed = verifiedApplied(saved.value)
+              materials <- _materials_c(source, declaration, core, frontier, selected, checked, step.ownedPaths.toSet, locators, log, observed)
               _ <- if (materials.exists { case (ordinal, current) => saved.value.diagnosticOrdinal.forall(_ == ordinal) &&
                   java.util.Objects.equals(current.document.text, proposal.expected) && java.util.Objects.equals(current.path, proposal.path) &&
                   java.util.Objects.equals(current.workspace, proposal.workspace) && renderRetainedProposal(current, saved.value).contains(proposal.patched) })
                 Consequence.unit else GoalPhaseNativeRun.invalid("Scala diagnostic proposal is no longer bound to its staged source")
               applied <- DeterministicRepair.applyC(source, declaration, core, frontier,
-                proposal.copy(sourceRevision = frontier.revision.value.toString), step.ownedPaths.toSet)
+                proposal.copy(sourceRevision = frontier.revision.value.toString), step.ownedPaths.toSet,
+                Option.when(observed.nonEmpty)(saved.value))
               _ = _log_adoption(log, saved, applied)
               title = if (saved.value.tool.isEmpty) "Metals correction observed" else "Scalafix diagnostic correction observed"
               result <- GoalPhaseNativeRun.waitC(applied.record, title, "Continue with normal candidate inspection and validation.").flatMap(after)
@@ -183,13 +185,15 @@ private[smworkflow] object ScalaMetalsProcess {
 
   private def _materials_c(source: GoalPhaseNativeRun.Session, declaration: GoalPhaseNativeRun.Declaration,
     core: ActionCall.Core, frontier: InstanceRecord, candidate: GoalPhaseNativeCandidate.Saved,
-    validation: GoalPhaseNativeValidation.Saved, owned: Set[String], locators: Vector[CompilerLocator], log: DiagnosticLog):
+    validation: GoalPhaseNativeValidation.Saved, owned: Set[String], locators: Vector[CompilerLocator], log: DiagnosticLog,
+    observed: Option[Transaction] = None):
       Consequence[Vector[(Int, CompilerMaterial)]] = {
     if (locators.size > _diagnostic_limit) log.record(_metals, "diagnostic-excluded", "bounded-diagnostic-limit", Some(log.request))
     locators.take(_diagnostic_limit).zipWithIndex.foldLeft(Consequence.success(Vector.empty[(Int, CompilerMaterial)])) {
       case (previous, (locator, index)) =>
       previous.flatMap(materials =>
-        DeterministicRepair.compilerMaterialEligibilityC(source, declaration, core, frontier, candidate, validation, owned, locator)
+        DeterministicRepair.compilerMaterialEligibilityC(source, declaration, core, frontier, candidate, validation, owned, locator,
+          observed.filter(t => declaration.target.root.resolve(t.path).toString == locator.path))
           .map {
             case Right(material) => materials :+ (index + 1 -> material)
             case Left(reason) =>
@@ -310,6 +314,13 @@ private[smworkflow] object ScalaMetalsProcess {
       Consequence.stateConflict("Scala BSP discovery is not a public Operation")
   }
 
+  private final class ApplicationExecution(val core: ActionCall.Core) extends ProcedureActionCall {
+    def runC(target: ScalaToolApplyTarget): Consequence[ScalaToolExecutionAttempt] =
+      executeProgram(metals_apply_attempt(target))
+    def execute(): Consequence[org.goldenport.protocol.operation.OperationResponse] =
+      Consequence.stateConflict("Scala Metals application is not a public Operation")
+  }
+
   val capability = "sm-workflow-metals"
   val serverIdentity = "scala-metals-1-5-3"
   val intentCause = "ordered-scala-metals:intent"
@@ -325,10 +336,23 @@ private[smworkflow] object ScalaMetalsProcess {
     workspace: String, inventorySha256: String, disposition: String, reason: String, source: String,
     sourceUri: String, sourceSha256: String, targets: Vector[DiscoveryTarget], terminations: Vector[String], bound: Boolean,
     sourceCandidateMembership: Option[Boolean] = None, receiptBinding: Option[String] = None)
+  final case class DirectEdit(path: String, sourceSha256: String, range: Range, replacement: String)
+  final case class DirectAction(title: String, kind: Option[String], edits: Vector[DirectEdit])
+  final case class FileEffect(path: String, originalBase64: Option[String], originalSha256: Option[String],
+    postSha256: Option[String], appliedDiff: String)
+  final case class UnobservedFile(path: String, originalBase64: String, originalSha256: String)
+  final case class DirectInput(workspace: String, candidate: String, root: String, inventorySha256: String,
+    source: String, sourceUri: String, sourceSha256: String, target: DiscoveryTarget)
+  /** Serializable observations never reconstruct CNCF's opaque receipt or grant. */
+  final case class ApplicationEvidence(diagnostic: DeterministicRepair.Diagnostic, policy: ScalaMetalsRepair.Policy, actions: Vector[DirectAction],
+    changes: Vector[FileEffect], unobserved: Vector[UnobservedFile], complete: Boolean,
+    disposition: String, reason: String, input: Option[DirectInput], processes: Vector[Observation],
+    protocolFailure: Option[String], alreadyApplied: Boolean)
   final case class Attempt(session: String, sourceRevision: String, step: String, candidate: String,
     validationReference: String, outcome: Option[String], diagnostic: Option[String],
     proposal: Option[Transaction], process: Option[Observation], tool: Option[DiagnosticTool] = None,
-    diagnosticOrdinal: Option[Int] = None, discovery: Option[DiscoveryEvidence] = None)
+    diagnosticOrdinal: Option[Int] = None, discovery: Option[DiscoveryEvidence] = None,
+    application: Option[ApplicationEvidence] = None)
   final case class Saved(record: InstanceRecord, value: Attempt)
   private given Encoder[Observation] = deriveEncoder
   private given Decoder[Observation] = deriveDecoder
@@ -339,14 +363,35 @@ private[smworkflow] object ScalaMetalsProcess {
   private given Encoder[DiscoveryEvidence] = deriveEncoder[DiscoveryEvidence].mapJsonObject(fields =>
     fields.filter { case (key, value) => !(Set("sourceCandidateMembership", "receiptBinding")(key) && value.isNull) })
   private given Decoder[DiscoveryEvidence] = deriveDecoder
+  private given Encoder[Position] = deriveEncoder
+  private given Decoder[Position] = deriveDecoder
+  private given Encoder[Range] = deriveEncoder
+  private given Decoder[Range] = deriveDecoder
+  private given Encoder[DeterministicRepair.Diagnostic] = deriveEncoder
+  private given Decoder[DeterministicRepair.Diagnostic] = deriveDecoder
+  private given Encoder[DirectEdit] = deriveEncoder
+  private given Decoder[DirectEdit] = deriveDecoder
+  private given Encoder[DirectAction] = deriveEncoder
+  private given Decoder[DirectAction] = deriveDecoder
+  private given Encoder[FileEffect] = deriveEncoder
+  private given Decoder[FileEffect] = deriveDecoder
+  private given Encoder[UnobservedFile] = deriveEncoder
+  private given Decoder[UnobservedFile] = deriveDecoder
+  private given Encoder[DirectInput] = deriveEncoder
+  private given Decoder[DirectInput] = deriveDecoder
+  private given Encoder[ScalaMetalsRepair.Policy] = deriveEncoder
+  private given Decoder[ScalaMetalsRepair.Policy] = deriveDecoder
+  private given Encoder[ApplicationEvidence] = deriveEncoder
+  private given Decoder[ApplicationEvidence] = deriveDecoder
   private given Encoder[Attempt] = deriveEncoder[Attempt].mapJson(_.mapObject(fields =>
-    fields.filter { case (key, value) => !(Set("tool", "diagnosticOrdinal", "discovery")(key) && value.isNull) }))
+    fields.filter { case (key, value) => !(Set("tool", "diagnosticOrdinal", "discovery", "application")(key) && value.isNull) }))
   private given Decoder[Attempt] = deriveDecoder
 
   val codec: WorkflowResultJsonV1.PayloadCodec[Attempt] = new WorkflowResultJsonV1.PayloadCodec[Attempt] {
     val typeIdentity = "ScalaMetalsAttempt"
     def encode(value: Attempt): Json = Json.obj("schemaVersion" -> Json.fromString(
-      if (value.discovery.exists(_.receiptBinding.nonEmpty)) "sm-workflow.scala-metals-attempt.v5"
+      if (value.application.nonEmpty) "sm-workflow.scala-metals-attempt.v6"
+      else if (value.discovery.exists(_.receiptBinding.nonEmpty)) "sm-workflow.scala-metals-attempt.v5"
       else if (value.discovery.nonEmpty) "sm-workflow.scala-metals-attempt.v4"
       else if (value.diagnosticOrdinal.nonEmpty) "sm-workflow.scala-metals-attempt.v3"
       else if (value.tool.isEmpty) "sm-workflow.scala-metals-attempt.v1" else "sm-workflow.scala-diagnostic-tool-attempt.v2"),
@@ -357,7 +402,7 @@ private[smworkflow] object ScalaMetalsProcess {
         .forall(text => text.nonEmpty && text.length <= 4096 && !text.exists(_.isControl)) &&
         result.sourceRevision.toLongOption.exists(_ > 0) && GitObjectId.parseC(result.candidate).isSuccess &&
         result.diagnosticOrdinal.forall(ordinal => result.tool.isEmpty && ordinal > 0 && ordinal <= _diagnostic_limit) &&
-        result.outcome.forall(Set("completed", "disabled", "unavailable", "timed-out", "incompatible", "no-action", "unknown")) &&
+        result.outcome.forall(Set("completed", "disabled", "unavailable", "timed-out", "incompatible", "no-action", "unknown", "ambiguous", "advisory", "failed")) &&
         result.outcome.contains("completed") == result.proposal.nonEmpty &&
         result.proposal.forall(p => validTransaction(p) && p.session == result.session && p.candidate == result.candidate &&
           p.sourceRevision == result.sourceRevision && p.validationReference == result.validationReference) &&
@@ -373,7 +418,20 @@ private[smworkflow] object ScalaMetalsProcess {
             (d.receiptBinding.contains("unavailable") && d.sourceCandidateMembership.nonEmpty && !d.bound &&
               !result.outcome.contains("no-action")) ||
             (d.receiptBinding.contains("verified") && d.sourceCandidateMembership.contains(true) && d.bound &&
-              result.outcome.contains("no-action")))) &&
+              (result.outcome.contains("no-action") || result.application.nonEmpty)))) &&
+        result.application.forall(a => result.tool.isEmpty && result.diagnosticOrdinal.nonEmpty &&
+          result.discovery.exists(d => d.bound && d.receiptBinding.contains("verified")) &&
+          a.processes.size <= 16 && a.processes.forall(p => p.elapsedMillis >= 0 &&
+            p.stdout.getBytes(UTF_8).length <= _max_bytes && p.stderr.getBytes(UTF_8).length <= 65536) &&
+          a.actions.size <= 256 && a.actions.forall(_.edits.size <= 256) &&
+          a.changes.map(_.path).distinct.size == a.changes.size &&
+          a.changes.forall(e => e.originalBase64.forall(text => scala.util.Try(java.util.Base64.getDecoder.decode(text)).toOption
+            .exists(bytes => e.originalSha256.contains(_hash(bytes.toVector)))) &&
+            e.originalSha256.forall(_.matches("[0-9a-f]{64}")) && e.postSha256.forall(_.matches("[0-9a-f]{64}"))) &&
+          a.unobserved.forall(e => scala.util.Try(java.util.Base64.getDecoder.decode(e.originalBase64)).toOption
+            .exists(bytes => e.originalSha256 == _hash(bytes.toVector))) &&
+          (result.outcome.contains("completed") == a.alreadyApplied) &&
+          (!a.alreadyApplied || result.proposal.exists(p => _direct_render(p, result).contains(p.patched)))) &&
         (result.outcome.nonEmpty || (result.proposal.isEmpty && result.diagnostic.isEmpty && result.process.isEmpty)) &&
         result.tool.forall(tool => tool.name == "scalafix-procedure-syntax" && result.process.isEmpty &&
           (result.outcome.isEmpty && tool.inputHash.isEmpty && tool.engine.isEmpty && tool.program.isEmpty ||
@@ -410,7 +468,7 @@ private[smworkflow] object ScalaMetalsProcess {
       case Some(found) => for {
         value <- codec.decode(codec.encode(found.receipt.payload.value)).fold(GoalPhaseNativeRun.invalid, Consequence.success)
         initialtool = value.tool.map(_.copy(inputHash = "", engine = "", program = None))
-        _ <- if (value.copy(outcome = None, diagnostic = None, proposal = None, process = None, tool = initialtool, discovery = None) == initial && value.outcome.nonEmpty)
+        _ <- if (value.copy(outcome = None, diagnostic = None, proposal = None, process = None, tool = initialtool, discovery = None, application = None) == initial && value.outcome.nonEmpty)
           Consequence.unit else GoalPhaseNativeRun.invalid("Metals result crosses its intent")
         next <- GoalPhaseSourceHistoryRecovery._adjacent_c(session.current, intended, found.receipt.next, _result_cause)
       } yield Saved(next, value)
@@ -418,7 +476,12 @@ private[smworkflow] object ScalaMetalsProcess {
   } yield saved
 
   def renderRetainedProposal(material: CompilerMaterial, attempt: Attempt): Option[String] =
-    if (attempt.tool.nonEmpty) ScalaLintRepair.procedureRendered(material)
+    if (attempt.application.nonEmpty) attempt.proposal.filter(p => p.expected == material.document.text &&
+      p.path == material.path && p.workspace == material.workspace && p.candidate == material.candidate &&
+      p.validationReference == material.validationReference).flatMap { proposal =>
+        _direct_render(proposal, attempt).filter(_ => attempt.application.exists(_.diagnostic == material.diagnostic))
+      }
+    else if (attempt.tool.nonEmpty) ScalaLintRepair.procedureRendered(material)
     else if (attempt.diagnosticOrdinal.isEmpty) ScalaMetalsRepair.productionRendered(material)
     else for {
       process <- attempt.process if !process.truncated && process.termination == "Exited(0)"
@@ -515,7 +578,106 @@ private[smworkflow] object ScalaMetalsProcess {
   } yield saved
 
   private def _other_metals_diagnostic(attempt: Attempt): Boolean = attempt.tool.isEmpty &&
-    attempt.outcome.exists(Set("no-action", "incompatible", "timed-out"))
+    attempt.outcome.exists(Set("no-action", "incompatible", "timed-out", "ambiguous", "advisory", "failed"))
+
+  private def _hash(bytes: Vector[Byte]): String = java.security.MessageDigest.getInstance("SHA-256")
+    .digest(bytes.toArray).map(byte => f"${byte & 0xff}%02x").mkString
+
+  private def _target_evidence(target: ScalaToolBspTargetEvidence): DiscoveryTarget =
+    DiscoveryTarget(target.buildTargetUri, target.displayName, target.sourceSet.toString,
+      target.scalaVersion, target.compilerOptions, target.classpath)
+
+  private def _process_evidence(result: ProcessExecutionResult): Observation = Observation(
+    result.termination.toString, result.safeProgramIdentity, result.elapsedMillis,
+    new String(result.stdout.content.toArray, UTF_8), new String(result.stderr.content.toArray, UTF_8),
+    result.stdout.truncated || result.stderr.truncated)
+
+  private def _effect_evidence(effect: ScalaToolFileEffect): FileEffect = FileEffect(effect.path.value,
+    effect.originalBytes.map(bytes => java.util.Base64.getEncoder.encodeToString(bytes.toArray)),
+    effect.originalSha256, effect.postSha256, effect.appliedDiff)
+
+  private def _direct_diff(transaction: Transaction): String = {
+    def _lines_(text: String, prefix: String): String = text.linesIterator.map(prefix + _ + "\n").mkString +
+      (if (text.nonEmpty && !text.endsWith("\n")) "\\ No newline at end of file\n" else "")
+    val before = transaction.expected.linesIterator.size
+    val after = transaction.patched.linesIterator.size
+    "--- a/" + transaction.path + "\n+++ b/" + transaction.path +
+      s"\n@@ -${if (before == 0) 0 else 1},$before +${if (after == 0) 0 else 1},$after @@\n" +
+      _lines_(transaction.expected, "-") + _lines_(transaction.patched, "+")
+  }
+
+  /** Authenticate the observed effect against the original compiler material.
+    * Neither serialized actions nor hashes supply a CNCF execution capability. */
+  private def _direct_render(transaction: Transaction, attempt: Attempt): Option[String] = for {
+    application <- attempt.application
+    discovery <- attempt.discovery if discovery.bound && discovery.receiptBinding.contains("verified") &&
+      discovery.sourceCandidateMembership.contains(true) && discovery.targets.size == 1
+    input <- application.input
+    if application.complete && application.unobserved.isEmpty && application.protocolFailure.isEmpty &&
+      application.disposition == "Proposed" && application.processes.nonEmpty &&
+      application.processes.forall(p => p.termination == "Exited(0)" && !p.truncated) &&
+      input.workspace == transaction.workspace && input.candidate == transaction.candidate &&
+      input.inventorySha256 == discovery.inventorySha256 && input.source == transaction.path &&
+      input.source == discovery.source && input.sourceUri == discovery.sourceUri &&
+      input.sourceSha256 == discovery.sourceSha256 && input.target == discovery.targets.head &&
+      scala.util.Try(java.nio.file.Path.of(java.net.URI.create(input.sourceUri)).normalize ==
+        java.nio.file.Path.of(input.root).resolve(transaction.path).normalize).getOrElse(false)
+    document = Document(input.sourceUri, transaction.candidate, 0, transaction.expected)
+    if application.diagnostic.uri == document.uri && application.diagnostic.revision == document.revision &&
+      application.diagnostic.version == document.version && discovery.workspace == transaction.workspace &&
+      discovery.candidate == transaction.candidate && discovery.validationReference == transaction.validationReference
+    material = CompilerMaterial(transaction.session, transaction.sourceRevision, transaction.candidate,
+      transaction.validationReference, transaction.path, transaction.workspace, document, application.diagnostic)
+    proposal <- ScalaMetalsRepair.directTransaction(material, application.policy, application.actions)
+    if proposal == transaction && input.sourceSha256 == _hash(transaction.expected.getBytes(UTF_8).toVector)
+    effect <- application.changes match { case Vector(value) => Some(value); case _ => None }
+    if effect.path == transaction.path && effect.originalBase64.contains(java.util.Base64.getEncoder
+      .encodeToString(transaction.expected.getBytes(UTF_8))) && effect.originalSha256.contains(input.sourceSha256) &&
+      effect.postSha256.contains(_hash(transaction.patched.getBytes(UTF_8).toVector)) &&
+      effect.appliedDiff == _direct_diff(transaction)
+  } yield transaction.patched
+
+  def verifiedApplied(attempt: Attempt): Option[Transaction] = for {
+    proposal <- attempt.proposal if attempt.outcome.contains("completed") && attempt.application.exists(_.alreadyApplied)
+    _ <- _direct_render(proposal, attempt)
+  } yield proposal
+
+  /** Classification also covers actual partial effects: any unqualified change
+    * stays UNKNOWN and cannot reach another tool or automatic reapplication. */
+  private[admission] def completeDirect(initial: Attempt, material: CompilerMaterial,
+    evidence: ApplicationEvidence): Attempt = {
+    val proposal = ScalaMetalsRepair.directTransaction(material, evidence.policy, evidence.actions)
+    val candidate = initial.copy(application = Some(evidence), proposal = proposal)
+    val applied = proposal.exists(p => _direct_render(p, candidate).contains(p.patched))
+    val outcome = if (applied) "completed"
+      else if (!evidence.complete || evidence.changes.nonEmpty || evidence.unobserved.nonEmpty) "unknown"
+      else if (evidence.processes.exists(_.termination == "TerminationUnconfirmed")) "unknown"
+      else if (evidence.processes.exists(_.termination == "TimedOut") || evidence.disposition == "TimedOut") "timed-out"
+      else if (evidence.protocolFailure.nonEmpty || evidence.processes.exists(p => p.termination != "Exited(0)") ||
+        Set("Failed", "Ineligible", "Unverified")(evidence.disposition)) "failed"
+      else if (evidence.actions.size > 1) "ambiguous"
+      else if (evidence.actions.nonEmpty) "advisory"
+      else if (evidence.disposition == "Empty") "no-action"
+      else "unavailable"
+    initial.copy(outcome = Some(outcome), proposal = Option.when(applied)(proposal.get),
+      diagnostic = Some(evidence.reason.take(4096)), application = Some(evidence.copy(alreadyApplied = applied)))
+  }
+
+  private def _application_result(initial: Attempt, material: CompilerMaterial, policy: ScalaMetalsRepair.Policy,
+    result: ScalaToolExecutionResult): Attempt = {
+    val observation = result.observation
+    val actions = observation.actions.map(a => DirectAction(a.title, a.kind, a.edits.map(e => DirectEdit(
+      e.path.value, e.sourceSha256, Range(Position(e.range.start.line, e.range.start.character),
+        Position(e.range.end.line, e.range.end.character)), e.newText))))
+    val input = result.directInputEvidence.map(e => DirectInput(e.workspace.workspaceId.value, e.workspace.candidate,
+      e.workspaceRoot, e.workspaceDigest, e.source.path.value, e.sourceUri, e.source.sha256, _target_evidence(e.buildTarget)))
+    val effects = result.effectReceipt
+    completeDirect(initial, material, ApplicationEvidence(material.diagnostic, policy, actions,
+      effects.toVector.flatMap(_.changes.map(_effect_evidence)), effects.toVector.flatMap(_.unobservedFiles.map(e =>
+        UnobservedFile(e.path.value, java.util.Base64.getEncoder.encodeToString(e.originalBytes.toArray), e.originalSha256))),
+      effects.exists(_.complete), observation.disposition.toString, observation.reason, input,
+      result.processReceipts.map(_process_evidence), result.protocolFailure.map(_.show), alreadyApplied = false))
+  }
 
   def permitsAttempt(previous: Vector[Saved], next: Attempt): Boolean = previous.lastOption match {
     case None => true
@@ -641,28 +803,68 @@ private[smworkflow] object ScalaMetalsProcess {
     result <- policy match {
       case Consequence.Failure(reason) => Consequence.success(initial.copy(outcome = Some("unavailable"), diagnostic = Some(reason.show.take(4096))))
       case Consequence.Success(value) if !value.enabled => Consequence.success(initial.copy(outcome = Some("disabled")))
-      case Consequence.Success(_) => for {
-        workspace <- WorkspaceId.parseC(material.workspace)
-        path <- WorkspaceRelativePath.parseC(material.path)
-        attempted = new DiscoveryExecution(core).runC(workspace, material.candidate, path)
-      } yield attempted match {
-        case Consequence.Failure(reason) => initial.copy(outcome = Some("unknown"), diagnostic = Some(reason.show.take(4096)))
-        case Consequence.Success(ScalaToolExecutionAttempt.Observed(result)) => result.targetDiscovery match {
-          case Some(observation) => _discovery_result(initial, material, workspace, validationRequest, checkKind, observation,
-            result.processReceipts.map(_.termination.toString), result.protocolFailure.nonEmpty, false,
-            compilerBspBinding(core, validation, checkIdentity, material, workspace, observation))
-          case None => initial.copy(outcome = Some("unknown"), diagnostic = Some("BSP discovery returned no observation"))
-        }
-        case Consequence.Success(ScalaToolExecutionAttempt.AdmissionRejected(_, _, reason)) =>
-          initial.copy(outcome = Some("unavailable"), diagnostic = Some(reason.show.take(4096)))
-        case Consequence.Success(ScalaToolExecutionAttempt.DiscoveryNotStarted(observation, reason)) =>
-          _discovery_result(initial, material, workspace, validationRequest, checkKind, observation, Vector.empty, false, true)
-            .copy(diagnostic = Some((observation.reason + ": " + reason.show).take(4096)))
-        case Consequence.Success(_) => initial.copy(outcome = Some("unknown"), diagnostic = Some("BSP discovery termination or effects uncertain"))
-      }
+      case Consequence.Success(value) => discoverAndApplyC(core, initial, material, value,
+        validationRequest, checkKind, validation, checkIdentity)
     }
     next <- _save_c(adapter, declaration, core, source, intended, result, "result")
   } yield Saved(next, result)
+
+  /** The native caller saves its intent before this finite operation. The
+    * explicit live consumer fixture calls this same production path. */
+  private[admission] def discoverAndApplyC(core: ActionCall.Core, initial: Attempt, material: CompilerMaterial,
+    policy: ScalaMetalsRepair.Policy, validationRequest: String, checkKind: String,
+    validation: GoalPhaseNativeValidation.Payload, checkIdentity: String): Consequence[Attempt] = for {
+    workspace <- WorkspaceId.parseC(material.workspace)
+    path <- WorkspaceRelativePath.parseC(material.path)
+    attempted = new DiscoveryExecution(core).runC(workspace, material.candidate, path)
+    recorded <- attempted match {
+      case Consequence.Failure(reason) => Consequence.success(initial.copy(outcome = Some("unknown"), diagnostic = Some(reason.show.take(4096))))
+      case Consequence.Success(ScalaToolExecutionAttempt.Observed(result)) => result.targetDiscovery match {
+        case Some(observation) =>
+          val qualified = _discovery_result(initial, material, workspace, validationRequest, checkKind, observation,
+            result.processReceipts.map(_.termination.toString), result.protocolFailure.nonEmpty, false,
+            compilerBspBinding(core, validation, checkIdentity, material, workspace, observation))
+          (qualified.discovery.filter(_.bound), ScalaMetalsRepair.productionDiagnostic(material), observation.selection) match {
+            case (Some(_), Some(diagnostic), Some(selection)) =>
+              val range = diagnostic.range
+              val selected = ScalaToolDiagnostic(ScalaToolRange(ScalaToolPosition(range.start.line, range.start.character),
+                ScalaToolPosition(range.end.line, range.end.character)), diagnostic.message)
+              selection.metalsTargetC(selected).flatMap { target =>
+                new ApplicationExecution(core).runC(ScalaToolApplyTarget(target, Vector(path))) match {
+                  case Consequence.Success(ScalaToolExecutionAttempt.Observed(applied)) =>
+                    Consequence.success(_application_result(qualified, material, policy, applied))
+                  case Consequence.Success(ScalaToolExecutionAttempt.AdmissionRejected(_, _, reason)) =>
+                    Consequence.success(completeDirect(qualified, material, ApplicationEvidence(material.diagnostic, policy,
+                      Vector.empty, Vector.empty, Vector.empty, true, "AdmissionRejected", reason.show, None,
+                      Vector.empty, None, alreadyApplied = false)))
+                  case Consequence.Success(ScalaToolExecutionAttempt.UncertainEffects(_, _, reason, receipt, processes)) =>
+                    Consequence.success(completeDirect(qualified, material, ApplicationEvidence(material.diagnostic, policy,
+                      Vector.empty, receipt.changes.map(_effect_evidence), receipt.unobservedFiles.map(e =>
+                        UnobservedFile(e.path.value, java.util.Base64.getEncoder.encodeToString(e.originalBytes.toArray), e.originalSha256)),
+                      false, "Unverified", reason.show, None, processes.map(_process_evidence), Some(reason.show), alreadyApplied = false)))
+                  case Consequence.Success(ScalaToolExecutionAttempt.Uncertain(_, _, reason)) =>
+                    Consequence.success(qualified.copy(outcome = Some("unknown"), diagnostic = Some(reason.show.take(4096)),
+                      application = Some(ApplicationEvidence(material.diagnostic, policy, Vector.empty, Vector.empty, Vector.empty,
+                        false, "Unverified", reason.show, None, Vector.empty, Some(reason.show), alreadyApplied = false))))
+                  case Consequence.Failure(reason) =>
+                    Consequence.success(qualified.copy(outcome = Some("unknown"), diagnostic = Some(reason.show.take(4096)),
+                      application = Some(ApplicationEvidence(material.diagnostic, policy, Vector.empty, Vector.empty, Vector.empty,
+                        false, "Unverified", reason.show, None, Vector.empty, Some(reason.show), alreadyApplied = false))))
+                  case _ => GoalPhaseNativeRun.invalid("Metals application returned a discovery-only attempt")
+                }
+              }
+            case _ => Consequence.success(qualified)
+          }
+        case None => Consequence.success(initial.copy(outcome = Some("unknown"), diagnostic = Some("BSP discovery returned no observation")))
+      }
+      case Consequence.Success(ScalaToolExecutionAttempt.AdmissionRejected(_, _, reason)) =>
+        Consequence.success(initial.copy(outcome = Some("unavailable"), diagnostic = Some(reason.show.take(4096))))
+      case Consequence.Success(ScalaToolExecutionAttempt.DiscoveryNotStarted(observation, reason)) =>
+        Consequence.success(_discovery_result(initial, material, workspace, validationRequest, checkKind, observation, Vector.empty, false, true)
+          .copy(diagnostic = Some((observation.reason + ": " + reason.show).take(4096))))
+      case Consequence.Success(_) => Consequence.success(initial.copy(outcome = Some("unknown"), diagnostic = Some("BSP discovery termination or effects uncertain")))
+    }
+  } yield recorded
 
   private def _execute_c(session: GoalPhaseNativeRun.Session, declaration: GoalPhaseNativeRun.Declaration, core: ActionCall.Core,
     source: InstanceRecord, step: String, material: CompilerMaterial, ordinal: Int,

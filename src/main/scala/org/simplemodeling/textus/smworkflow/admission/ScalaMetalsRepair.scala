@@ -5,7 +5,8 @@ import org.simplemodeling.textus.smworkflow.admission.DeterministicRepair.*
 
 /** Bounded LSP projection over a host-owned transport; never starts a process.
   * @since   Nov. 22, 2026
-  * @version Nov. 24, 2026
+  *  version Nov. 24, 2026
+  * @version Dec. 12, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object ScalaMetalsRepair {
@@ -110,12 +111,15 @@ private[smworkflow] object ScalaMetalsRepair {
     selected <- compilerDiagnosticSelection(material)
     (range, name) = selected
     lines = material.diagnostic.message.linesIterator.toVector
+    message <- lines.collectFirst {
+      case line if line.matches("\\[error\\] +\\| *Not found: (?:(?:type|value) )?" + name + "(?: - did you mean .+)? *") =>
+        line.replaceFirst("^\\[error\\] +\\| *", "").trim
+    }
     if name.matches("[A-Z][A-Za-z0-9_]*") && material.diagnostic.producer == "scala-compiler" &&
       material.diagnostic.code == "compiler-error" && material.document.revision == material.candidate &&
       lines.headOption.exists(_.startsWith("[error] -- [E006] Not Found Error:")) &&
-      lines.exists(_.matches("\\[error\\] +\\| *Not found: " + name + "(?: - did you mean .+)? *")) &&
       material.document.text.split("\n", -1).lift(range.start.line).exists(!_.trim.startsWith("import "))
-  } yield material.diagnostic.copy(producer = "metals", range = range, message = "Not found: " + name) -> name
+  } yield material.diagnostic.copy(producer = "metals", range = range, message = message) -> name
 
   def productionDiagnostic(material: CompilerMaterial): Option[Diagnostic] =
     _invalid_import(material).map(_._1).orElse(_missing_import(material).map(_._1))
@@ -182,6 +186,23 @@ private[smworkflow] object ScalaMetalsRepair {
       material.path, material.document.text, rendered, material.workspace)
     if validTransaction(transaction)
   } yield transaction
+
+  /** Project-aware tools retain native actions. Reuse the same diagnostic and
+    * edit-shape admission as the companion without trusting an action title. */
+  def directTransaction(material: CompilerMaterial, policy: Policy,
+    actions: Vector[ScalaMetalsProcess.DirectAction]): Option[Transaction] = {
+    val response = Json.fromValues(actions.map { action =>
+      Json.obj("title" -> Json.fromString(action.title), "kind" -> action.kind.fold(Json.Null)(Json.fromString),
+        "edit" -> Json.obj("documentChanges" -> Json.arr(Json.obj(
+          "textDocument" -> Json.obj("uri" -> Json.fromString(material.document.uri),
+            "version" -> Json.fromInt(material.document.version)),
+          "edits" -> Json.fromValues(action.edits.map(edit => Json.obj(
+            "range" -> _range_json(edit.range), "newText" -> Json.fromString(edit.replacement))))))))
+    })
+    if (!policy.enabled || !_valid_policy(policy) || actions.size != 1 || actions.exists(_.edits.exists(edit => edit.path != material.path ||
+        edit.sourceSha256 != GoalPhaseNativeScalaCleanup.hashText(material.document.text)))) None
+    else productionTransaction(material, policy, response)
+  }
 
   def actions(policy: Policy, transport: Option[Transport], rootUri: String, document: Document,
     diagnostic: Diagnostic, ownedUris: Set[String], rules: Vector[Rule]): Outcome = {

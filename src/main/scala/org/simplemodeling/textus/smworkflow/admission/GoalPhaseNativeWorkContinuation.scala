@@ -59,7 +59,7 @@ import RepositorySyncManagedGitObservation as G
   *  version Oct. 31, 2026
   *  version Oct. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 11, 2026
+  * @version Dec. 12, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeWorkContinuation {
@@ -3070,7 +3070,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             else F.invalid("Metals attempt crosses failed candidate or allowlisted source")
           diagnostic = Metrics.DiagnosticObservation(source.current.identity.value + ":scala-metals:" + value.sourceRevision,
             if (value.tool.nonEmpty) "scalafix" else "metals", value.outcome,
-            if (value.process.nonEmpty || value.outcome.exists(Set("completed", "no-action", "timed-out", "incompatible"))) Some(true)
+            if (value.process.nonEmpty || value.application.exists(_.processes.nonEmpty) ||
+                value.outcome.exists(Set("completed", "no-action", "timed-out", "incompatible", "ambiguous", "advisory", "failed"))) Some(true)
               else if (value.outcome.contains("disabled") || (value.tool.isEmpty && value.outcome.contains("unavailable"))) Some(false)
               else None,
             value.process.flatMap(p => if (p.termination.startsWith("Exited(") || Set("TimedOut", "Cancelled")(p.termination)) Some(true)
