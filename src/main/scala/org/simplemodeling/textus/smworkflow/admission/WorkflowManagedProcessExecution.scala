@@ -21,7 +21,7 @@ import org.goldenport.protocol.operation.OperationResponse
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
   *  version Nov. 30, 2026
-  * @version Dec.  5, 2026
+  * @version Dec. 12, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object WorkflowManagedProcessExecution {
@@ -185,9 +185,9 @@ private[smworkflow] object WorkflowManagedProcessExecution {
     lintBase: Option[String] = None,
     lintCandidateWorkspace: Option[String] = None,
     expectedWorkspaceRoot: Option[Path] = None,
-    testScope: SbtTestScope = SbtTestScope.Full): Consequence[SbtExecutionAttempt] =
+    testScope: SbtTestScope = SbtTestScope.Full, compilerEvidenceRequested: Boolean = false): Consequence[SbtExecutionAttempt] =
     repositoryValidationTargetedAttemptC(core, ordinal, kind, workspaceIdentity, estimate, lintBase,
-      lintCandidateWorkspace, expectedWorkspaceRoot, testScope)
+      lintCandidateWorkspace, expectedWorkspaceRoot, testScope, compilerEvidenceRequested = compilerEvidenceRequested)
       .map(_._2)
 
   private[admission] def repositoryValidationTargetedAttemptC(core: ActionCall.Core, ordinal: Int,
@@ -195,13 +195,15 @@ private[smworkflow] object WorkflowManagedProcessExecution {
     estimate: Option[SbtValidationEstimate] = None, lintBase: Option[String] = None,
     lintCandidateWorkspace: Option[String] = None,
     expectedWorkspaceRoot: Option[Path] = None,
-    testScope: SbtTestScope = SbtTestScope.Full, lintPaths: Option[Vector[String]] = None): Consequence[(SbtTarget, SbtExecutionAttempt)] = for {
+    testScope: SbtTestScope = SbtTestScope.Full, lintPaths: Option[Vector[String]] = None,
+    compilerEvidenceRequested: Boolean = false): Consequence[(SbtTarget, SbtExecutionAttempt)] = for {
     _ <- if (core != null && core.executionContext != null && kind != null && ordinal > 0) Consequence.unit
       else Consequence.stateConflict("Workflow repository validation selection is incomplete")
     _ <- if (testScope != null && (testScope == SbtTestScope.Full || kind == WorkflowSbtValidation.Kind.Test)) Consequence.unit
       else Consequence.stateConflict("Admission scope requires the typed Test operation")
     workspace <- WorkspaceId.parseC(workspaceIdentity.getOrElse("sm-workflow-repository-validation-" + ordinal))
-    basetarget <- RepositorySyncConsumedInputs.targetC(core, SbtTarget(workspace, validationEstimate = estimate, testScope = testScope))
+    basetarget <- RepositorySyncConsumedInputs.targetC(core, SbtTarget(workspace, validationEstimate = estimate, testScope = testScope,
+      compilerEvidenceRequested = compilerEvidenceRequested))
     lint = _fix_check_lint_c(core, kind, workspace, lintBase, lintCandidateWorkspace, lintPaths)
     operation = validationOperation(kind)
     result <- lint match {

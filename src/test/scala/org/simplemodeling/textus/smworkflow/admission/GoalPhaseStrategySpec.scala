@@ -14,6 +14,7 @@ import org.simplemodeling.textus.smworkflow.value as V
 import SplitPhaseExplicitPartitionFixture.take
 import io.circe.Json
 import io.circe.syntax.*
+import org.scalatest.GivenWhenThen
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 import GoalPhaseOrderedProgression as O
@@ -24,11 +25,11 @@ import GoalPhaseStrategy.*
   * are specification-owned observations. Ordinary storage, configured receipt
   * reading and issued-work continuation run without contacting a provider.
   * @since   Dec. 11, 2026
-  * @version Dec. 11, 2026
+  * @version Dec. 12, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
-final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with ThreeWorkflowManagedRepositoryFixture {
+final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with GivenWhenThen with ThreeWorkflowManagedRepositoryFixture {
   private val _plan = O.Plan("phase-plan", "1", "phase", "repository",
     Vector(O.Step("one", "Create a boundary", Vector("src/shared.scala"), Vector.empty, Vector("compile")),
       O.Step("two", "Integrate the boundary", Vector("src/shared.scala"), Vector("one"), Vector("compile", "test-admission"))),

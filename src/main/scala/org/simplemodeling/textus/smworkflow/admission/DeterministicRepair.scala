@@ -18,7 +18,7 @@ import scala.util.Try
 /** Producer-neutral, revision-bound proposals. Admission does not apply edits.
   * @since   Nov. 22, 2026
   *  version Nov. 27, 2026
-  * @version Dec.  5, 2026
+  * @version Dec. 12, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object DeterministicRepair {
@@ -409,8 +409,9 @@ private[smworkflow] object DeterministicRepair {
     _ <- Either.cond(reported.isAbsolute && reported.normalize == reported, (), "compiler-location-path-invalid")
     _ <- Either.cond(reported.startsWith(root), (), "compiler-location-outside-candidate-root")
     path = root.relativize(reported).toString
+    parts = path.split('/').toVector
     _ <- Either.cond(GoalPhasePurposeRepair.path(path) && path.endsWith(".scala") &&
-      (path.startsWith("src/main/scala/") || path.startsWith("src/test/scala/")) &&
+      parts.sliding(3).exists(p => p == Vector("src", "main", "scala") || p == Vector("src", "test", "scala")) &&
       !path.split('/').exists(Set("generated", "generated-sources", "src_managed", "source_managed", "target")),
       (), "compiler-source-not-handwritten")
     _ <- Either.cond(owned.contains(path), (), "compiler-source-not-owned")

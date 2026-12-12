@@ -429,3 +429,23 @@ response could not be preserved. The short diagnostic reports the failing LSP
 stage and JSON-RPC code when available. Timing, sanitized server stderr and
 negotiated capabilities are separate fields. Ordinary progress and route logs
 refer to the attempt and do not include its private response.
+
+BSP source discovery records the workspace, candidate and source membership separately
+from the compiler-check configuration. The current validation receipt does not retain
+the failed check's module, source set, Scala version, compiler options and classpath;
+therefore a unique discovered target does not establish their correspondence. New
+observations retain the membership evidence with receipt binding unavailable and do
+not authorize a source edit. Historical v4 observations retain their original
+encoding; their `bound` field establishes only the recorded source/candidate checks.
+
+The Goal Phase Compile and TestCompile route requests same-invocation compiler
+evidence. When present, the workflow retains its CNCF sidecar with the selected
+check and candidate and decodes it against the original full process receipt.
+Older receipts remain readable without a sidecar and cannot establish a binding.
+Before reporting a verified BSP target, the workflow verifies the original
+receipt workspace and current candidate, then compares the diagnostic source,
+physical build and module, project and source set, Scala version, options and
+ordered classpath. Distinct logical workspace registrations may refer to the
+same physical checkout. A classpath adjustment is limited to one own output
+that the original evidence recorded absent and the fresh workspace check still
+verifies. BSP discovery is read-only and does not apply a source correction.

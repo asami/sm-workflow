@@ -28,12 +28,64 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Executable specification for bounded diagnostic proposals.
   * @since   Nov. 22, 2026
   *  version Nov. 28, 2026
-  * @version Dec.  3, 2026
+  * @version Dec. 12, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.PackagedRuntimeTestDeclaration])
 final class DeterministicRepairSpec extends AnyWordSpec with Matchers with GivenWhenThen with ThreeWorkflowManagedRepositoryFixture {
+  "Compiler source ownership" should {
+    "admit owned module sources without admitting generated or crossed paths" in {
+      val root = Path.of("/work/project")
+      def locator(path: String) = CompilerLocator("compile", path, 1, 1, "error")
+      val main = "module/src/main/scala/Main.scala"
+      val test = "module/src/test/scala/Test.scala"
+      val generated = "module/target/src/main/scala/Generated.scala"
+      compilerOwnedPath(root, locator(root.resolve(main).toString), Set(main)) shouldBe Right(main)
+      compilerOwnedPath(root, locator(root.resolve(test).toString), Set(test)) shouldBe Right(test)
+      compilerOwnedPath(root, locator(root.resolve(main).toString), Set(test)).isLeft shouldBe true
+      compilerOwnedPath(root, locator(root.resolve(generated).toString), Set(generated)).isLeft shouldBe true
+      compilerOwnedPath(root, locator("/work/other/" + main), Set(main)).isLeft shouldBe true
+    }
+  }
+  "BSP discovery retention" should {
+    "retain an attributed target and preserve historical attempt encoding" in {
+      val candidate = "1" * 40
+      val hash = "2" * 64
+      val initial = ScalaMetalsProcess.Attempt("session", "1", "step", candidate, "17:compile",
+        Some("no-action"), None, None, None, diagnosticOrdinal = Some(1))
+      val target = ScalaMetalsProcess.DiscoveryTarget("bsp://target", "module", "Main", "3.3.8",
+        Vector("-deprecation"), Vector("file:///classpath.jar"))
+      val evidence = ScalaMetalsProcess.DiscoveryEvidence("17:compile", "validation:17", "Compile", candidate, "repository",
+        hash, "Unique", "bsp-source-membership", "module/src/main/scala/A.scala", "file:///work/A.scala",
+        hash, Vector(target), Vector("Exited(0)"), true)
+      val withDiscovery = initial.copy(discovery = Some(evidence))
+      ScalaMetalsProcess.codec.decode(ScalaMetalsProcess.codec.encode(withDiscovery)) shouldBe Right(withDiscovery)
+      val unbound = withDiscovery.copy(outcome = Some("unavailable"), discovery = Some(evidence.copy(
+        bound = false, sourceCandidateMembership = Some(true), receiptBinding = Some("unavailable"))))
+      val encodedUnbound = ScalaMetalsProcess.codec.encode(unbound)
+      encodedUnbound.hcursor.get[String]("schemaVersion") shouldBe Right("sm-workflow.scala-metals-attempt.v5")
+      ScalaMetalsProcess.codec.decode(encodedUnbound) shouldBe Right(unbound)
+      ScalaMetalsProcess.codec.decode(ScalaMetalsProcess.codec.encode(unbound.copy(
+        discovery = unbound.discovery.map(_.copy(bound = true))))).isLeft shouldBe true
+      ScalaMetalsProcess.codec.decode(ScalaMetalsProcess.codec.encode(unbound.copy(outcome = Some("no-action")))).isLeft shouldBe true
+      ScalaMetalsProcess.codec.encode(initial).hcursor.downField("payload").downField("discovery").focus shouldBe None
+      ScalaMetalsProcess.codec.decode(ScalaMetalsProcess.codec.encode(initial)) shouldBe Right(initial)
+      ScalaMetalsProcess.codec.decode(ScalaMetalsProcess.codec.encode(withDiscovery.copy(
+        discovery = Some(evidence.copy(validationReference = "other"))))).isLeft shouldBe true
+      ScalaMetalsProcess.codec.decode(ScalaMetalsProcess.codec.encode(withDiscovery.copy(
+        discovery = Some(evidence.copy(checkKind = "unknown"))))).isLeft shouldBe true
+    }
+    "associate discovery with the executed compiler check when a later check was not executed" in {
+      val compile = GoalPhaseNativeValidation.Check("compile", 1, WorkflowSbtValidation.Kind.Compile)
+      val later = GoalPhaseNativeValidation.Check("later", 2, WorkflowSbtValidation.Kind.TestCompile)
+      val receipt = RepositorySyncNativeMergeValidation.Receipt("compile", "exited", Some(1), "", "", None, None)
+      val payload = GoalPhaseNativeValidation.Payload("1", "step", GoalPhaseOrderedProgression.Snapshot("a" * 40, "b" * 40),
+        Vector(compile, later), Vector(receipt), Some("repair-required"))
+      ScalaMetalsProcess.originatingCheckKind(payload, "compile") shouldBe Some("Compile")
+      ScalaMetalsProcess.originatingCheckKind(payload, "later") shouldBe None
+    }
+  }
   private val _compiler_path = "src/main/scala/RepairExample.scala"
   private val _bounded_compiler_readback_case =
     "log a bound attempt live, apply an eligible proposal once, and preserve refusals or uncertainty"

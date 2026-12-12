@@ -10,7 +10,7 @@ import org.goldenport.{Conclusion, Consequence, ConsequenceT}
 import org.goldenport.cncf.action.ActionCall
 import org.goldenport.cncf.unitofwork.UnitOfWorkOp
 import org.goldenport.cncf.processexecution.{ProcessExecutionTermination, SbtExecutionAttempt,
-  SbtOperation, SbtTarget, SbtTestScope,
+  SbtOperation, SbtTarget, SbtTestScope, SbtCompilerEvidence,
   SbtTestReassessment, SbtTestSelectionFailure, SbtTestSelectionResult,
   ValidationCheckExecutionAttempt, ValidationCheckId, ValidationCheckOperation, ValidationCheckPurpose, ValidationCheckTarget}
 import org.goldenport.cncf.workspace.WorkspaceId
@@ -35,7 +35,7 @@ import GoalPhaseCanonicalCheckConsumption as Q
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
   *  version Nov. 30, 2026
-  * @version Dec.  5, 2026
+  * @version Dec. 12, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeValidation {
@@ -120,6 +120,7 @@ private[smworkflow] object GoalPhaseNativeValidation {
   }
   final case class FixCheckResumption(validationSourceRevision: String, failedRevision: String, omitted: String)
     derives io.circe.Codec.AsObject
+  final case class CompilerEvidence(check: String, candidate: O.Snapshot, sidecar: String) derives io.circe.Codec.AsObject
   final case class Payload(sourceRevision: String, step: String, candidate: O.Snapshot,
     selected: Vector[Check], receipts: Vector[V.Receipt], outcome: Option[String], metadata: Vector[N.Batch] = Vector.empty,
     stopped: Vector[V.Receipt] = Vector.empty, admissionFailures: Vector[AdmissionFailure] = Vector.empty,
@@ -133,16 +134,17 @@ private[smworkflow] object GoalPhaseNativeValidation {
     lintRepairs: Vector[ScalaLintRepair.Attestation] = Vector.empty,
     admissionReuse: Option[AdmissionReuse] = None,
     fixCheckResumption: Option[FixCheckResumption] = None,
-    reviewFollowupFailure: Option[GoalPhaseReviewFollowupFailure.Observation] = None)
+    reviewFollowupFailure: Option[GoalPhaseReviewFollowupFailure.Observation] = None,
+    compilerEvidence: Vector[CompilerEvidence] = Vector.empty)
   object Payload {
     given Encoder[Payload] = deriveEncoder[Payload].mapJson(value => value.mapObject(fields =>
-      Vector("metadata", "stopped", "admissionFailures", "uncertainties", "newAttempts", "dependencyExecutions", "lintRepairs").foldLeft(fields) { (prior, key) =>
+      Vector("metadata", "stopped", "admissionFailures", "uncertainties", "newAttempts", "dependencyExecutions", "lintRepairs", "compilerEvidence").foldLeft(fields) { (prior, key) =>
         if (prior(key).exists(_.asArray.exists(_.isEmpty))) prior.remove(key) else prior
       }.filter { case (key, value) => !Set("dependency", "assessment", "dependencySource", "sourceConsumption", "qualification",
         "admissionReuse", "fixCheckResumption", "reviewFollowupFailure")(key) || !value.isNull }))
     private val _decoder: Decoder[Payload] = deriveDecoder
     given Decoder[Payload] = Decoder.instance { cursor =>
-      val normalized = Vector("metadata", "stopped", "admissionFailures", "uncertainties", "newAttempts", "dependencyExecutions", "lintRepairs").foldLeft(cursor.value) { (prior, key) =>
+      val normalized = Vector("metadata", "stopped", "admissionFailures", "uncertainties", "newAttempts", "dependencyExecutions", "lintRepairs", "compilerEvidence").foldLeft(cursor.value) { (prior, key) =>
         if (cursor.downField(key).focus.isEmpty) prior.mapObject(_.add(key, Json.arr())) else prior
       }
       _decoder.decodeJson(normalized).flatMap(value => if (!Vector("dependency", "dependencySource", "sourceConsumption", "qualification",
@@ -1384,7 +1386,8 @@ private[smworkflow] object GoalPhaseNativeValidation {
           else if (selected.operation.isEmpty) _workspace_c(selected, store.initial)
             .flatMap(workspace => E.repositoryValidationAttemptC(store.core, selected.ordinal, selected.kind, workspace,
               lintBase = Some(if (store.whole) store.controller.base.head else store.base.head), expectedWorkspaceRoot = expected,
-              testScope = selected.effectiveTestScope))
+              testScope = selected.effectiveTestScope, compilerEvidenceRequested = selected.dependency.isEmpty &&
+                Set(WorkflowSbtValidation.Kind.Compile, WorkflowSbtValidation.Kind.TestCompile)(selected.kind)))
           else N.operationC(selected, store.initial.metadata).flatMap(E.validationOperationAttemptC(store.core, _, expected))
         },
         payload => store.evidenceC(payload).map(_ => ()))
@@ -1492,9 +1495,14 @@ private[smworkflow] object GoalPhaseNativeValidation {
       projected = receipt.copy(common = Some(common), executionWorkspace = Some(target.workspace), observedTarget = Some(target))
       execution = workspace.filter(_ => check.dependency.nonEmpty).map(w => GoalPhaseDependencyValidation.Execution(check.identity, attempt, w, check.kind.wire))
       executions = previous.dependencyExecutions ++ execution
+      evidence <- result.compilerEvidenceJson match {
+        case Some(sidecar) => SbtCompilerEvidence.decodeRetainedC(sidecar, result.processResult).map(_ =>
+          Vector(CompilerEvidence(check.identity, previous.candidate, sidecar)))
+        case None => Consequence.success(Vector.empty[CompilerEvidence])
+      }
     } yield if (_not_executed(projected)) previous.copy(stopped = previous.stopped :+ projected, dependencyExecutions = executions)
       else previous.copy(receipts = previous.receipts :+ projected, dependencyExecutions = executions,
-        lintRepairs = previous.lintRepairs ++ (if (check.kind == WorkflowSbtValidation.Kind.FixCheck && check.dependency.isEmpty)
+        compilerEvidence = previous.compilerEvidence ++ evidence, lintRepairs = previous.lintRepairs ++ (if (check.kind == WorkflowSbtValidation.Kind.FixCheck && check.dependency.isEmpty)
           result.target.lintInput.flatMap(input => ScalaLintRepair.attest(check.identity, input)).toVector else Vector.empty))
     case SbtExecutionAttempt.AdmissionRejected(target, operation, conclusion) => for {
       workspace <- _workspace_c(check, previous)
@@ -2069,10 +2077,14 @@ private[smworkflow] object GoalPhaseNativeValidation {
                   saved.payload.uncertainties == current.saved.payload.uncertainties &&
                   saved.payload.newAttempts == current.saved.payload.newAttempts &&
                   saved.payload.stopped.lastOption.exists(r => r.identity == initial.selected(index).identity && _not_executed(r)) &&
+                  saved.payload.compilerEvidence == current.saved.payload.compilerEvidence &&
                   saved.payload.lintRepairs == current.saved.payload.lintRepairs
                 completed = saved.payload.receipts.size == index + 1 &&
                   saved.payload.receipts.dropRight(1) == current.saved.payload.receipts &&
-                  _same_attempt_facts(saved.payload, current.saved.payload) &&
+                  _same_attempt_facts(saved.payload.copy(compilerEvidence = current.saved.payload.compilerEvidence), current.saved.payload) &&
+                  saved.payload.compilerEvidence.take(current.saved.payload.compilerEvidence.size) == current.saved.payload.compilerEvidence &&
+                  saved.payload.compilerEvidence.drop(current.saved.payload.compilerEvidence.size).forall(_.check == initial.selected(index).identity) &&
+                  saved.payload.compilerEvidence.size <= current.saved.payload.compilerEvidence.size + 1 &&
                   ScalaLintRepair.appendValid(current.saved.payload.lintRepairs, saved.payload.lintRepairs, initial.selected(index).identity)
                 rejected = saved.payload.admissionFailures.size == current.saved.payload.admissionFailures.size + 1 &&
                   saved.payload.admissionFailures.dropRight(1) == current.saved.payload.admissionFailures &&
@@ -2342,9 +2354,10 @@ private[smworkflow] object GoalPhaseNativeValidation {
   private def _same_attempt_facts(left: Payload, right: Payload): Boolean =
     left.stopped == right.stopped && left.admissionFailures == right.admissionFailures &&
       left.uncertainties == right.uncertainties && left.newAttempts == right.newAttempts &&
-      left.reviewFollowupFailure == right.reviewFollowupFailure
+      left.reviewFollowupFailure == right.reviewFollowupFailure && left.compilerEvidence == right.compilerEvidence
 
   private def _attempt_facts_prefix(prefix: Payload, value: Payload): Boolean =
+    value.compilerEvidence.take(prefix.compilerEvidence.size) == prefix.compilerEvidence &&
     value.dependencyExecutions.take(prefix.dependencyExecutions.size) == prefix.dependencyExecutions &&
     value.lintRepairs.take(prefix.lintRepairs.size) == prefix.lintRepairs &&
     value.stopped.take(prefix.stopped.size) == prefix.stopped &&
@@ -2495,7 +2508,17 @@ private[smworkflow] object GoalPhaseNativeValidation {
       .flatMap(b => b.checks.map(_.copy(dependency = Some(b.identity))))
   }
 
-  private def _valid_payload(payload: Payload): Boolean = payload != null && payload.receipts != null && GoalPhaseQualification.payloadValid(payload) && GoalPhaseReleaseFocusedTests.receiptsMatch(payload) && GoalPhaseReviewFollowup.receiptsMatch(payload) && _text(payload.sourceRevision) &&
+  private def _valid_payload(payload: Payload): Boolean = payload != null && payload.receipts != null &&
+    payload.compilerEvidence != null && payload.selected != null && payload.compilerEvidence.forall(_ != null) &&
+    payload.compilerEvidence.map(_.check).distinct.size == payload.compilerEvidence.size &&
+    payload.compilerEvidence.forall { entry =>
+      entry != null && entry.candidate == payload.candidate && payload.selected.exists(c => c.identity == entry.check &&
+        c.dependency.isEmpty && Set(WorkflowSbtValidation.Kind.Compile, WorkflowSbtValidation.Kind.TestCompile)(c.kind)) &&
+        payload.receipts.find(_.identity == entry.check).exists(receipt => receipt.processObservation.exists(process =>
+          SbtCompilerEvidence.decodeRetainedC(entry.sidecar, process).toOption.exists(e =>
+            receipt.executionWorkspace.contains(e.workspaceId) &&
+            e.operation == E.validationOperation(payload.selected.find(_.identity == entry.check).get.kind))))
+    } && GoalPhaseQualification.payloadValid(payload) && GoalPhaseReleaseFocusedTests.receiptsMatch(payload) && GoalPhaseReviewFollowup.receiptsMatch(payload) && _text(payload.sourceRevision) &&
     _text(payload.step) && payload.candidate != null &&
     Vector(payload.candidate.head, payload.candidate.tree).forall(value => value != null && value.matches("(?:[0-9a-f]{40}|[0-9a-f]{64})")) &&
     payload.selected != null && payload.selected.nonEmpty && payload.selected.forall(c => c != null && c.scopeValid) &&
