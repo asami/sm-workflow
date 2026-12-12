@@ -21,7 +21,7 @@ import GoalPhasePhaseMetrics.given
   * @since   Oct.  6, 2026
   *  version Oct. 29, 2026
   *  version Nov. 29, 2026
-  * @version Dec. 10, 2026
+  * @version Dec. 12, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeWork {
@@ -41,6 +41,31 @@ private[smworkflow] object GoalPhaseNativeWork {
       if (publicationFailureValid(value) && value.asJson == cursor.value) Right(value)
       else Left(DecodingFailure("Publication repair requires its actual retained failure; tests were not executed", cursor.history))))
   }
+  final case class RepairToolRevalidation(candidate: String, validationReference: String,
+    exitCode: Option[Int], diagnostic: Option[String], restored: Boolean)
+  object RepairToolRevalidation {
+    given Encoder[RepairToolRevalidation] = deriveEncoder
+    given Decoder[RepairToolRevalidation] = deriveDecoder
+  }
+  final case class RepairToolObservation(reference: String, tool: String, check: String, outcome: String,
+    diagnostic: Option[String], reason: Option[String], suggestions: Vector[String], file: Option[String],
+    revalidation: Option[RepairToolRevalidation])
+  object RepairToolObservation {
+    given Encoder[RepairToolObservation] = deriveEncoder
+    given Decoder[RepairToolObservation] = deriveDecoder
+  }
+  final case class RepairToolEvidence(candidate: String, validationSourceRevision: String,
+    observations: Vector[RepairToolObservation], omitted: Int = 0)
+  object RepairToolEvidence {
+    given Encoder[RepairToolEvidence] = deriveEncoder
+    given Decoder[RepairToolEvidence] = deriveDecoder
+
+    val guidance = "Treat repairToolEvidence as prior observations only. Derive any proposal from the supplied current source and diagnostic. "
+
+    def addTo(packet: Json, evidence: Option[RepairToolEvidence]): Json =
+      evidence.fold(packet)(value => packet.mapObject(_.add("repairToolEvidence", value.asJson)))
+  }
+
   final case class Request(instanceIdentity: String, sourceRevision: String, kind: String,
     stepIdentity: Option[String], generation: Long, purpose: String, selectedPlan: O.Plan,
     originalBase: O.Snapshot, completed: Vector[O.ClosedStep], candidate: Option[O.Snapshot],
@@ -59,7 +84,8 @@ private[smworkflow] object GoalPhaseNativeWork {
     publicationFailure: Option[PublicationFailureContext] = None,
     providerDecline: Option[GoalPhaseProviderTakeover.Decline] = None,
     finiteContextAcquisition: Option[Boolean] = None,
-    strategyContext: Option[GoalPhaseStrategicTaskDesign.IssuedContext] = None)
+    strategyContext: Option[GoalPhaseStrategicTaskDesign.IssuedContext] = None,
+    repairToolEvidence: Option[RepairToolEvidence] = None)
   // Findings and acceptance observations remain evidence, including during an
   // inventory-only Decision. They are not an additional Plan/effect instruction
   // and are not settled by appending files. Business changes use the complete
@@ -179,18 +205,19 @@ private[smworkflow] object GoalPhaseNativeWork {
   private given Encoder[GoalPhaseDocumentSource.Bound] = deriveEncoder
   private given Decoder[GoalPhaseDocumentSource.Bound] = deriveDecoder
   private given Encoder[Request] = deriveEncoder[Request].mapJson(_.mapObject(_.filter {
-    case ("operatingProfile" | "publicationFailure" | "providerDecline" | "finiteContextAcquisition" | "strategyContext", value) => !value.isNull
+    case ("operatingProfile" | "publicationFailure" | "providerDecline" | "finiteContextAcquisition" | "strategyContext" | "repairToolEvidence", value) => !value.isNull
     case _ => true
   }))
   private val _request_decoder: Decoder[Request] = deriveDecoder
   private given Decoder[Request] = Decoder.instance { cursor =>
     if (Vector("checkFailure", "issues", "repairProgress", "purposeRepair", "releaseRepairContract", "triage", "diagnosticHistory", "operatingProfile", "publicationFailure",
-        "providerDecline", "finiteContextAcquisition", "strategyContext").exists(key => cursor.downField(key).focus.exists(_.isNull)))
+        "providerDecline", "finiteContextAcquisition", "strategyContext", "repairToolEvidence").exists(key => cursor.downField(key).focus.exists(_.isNull)))
       Left(DecodingFailure("Check failure context must be absent or a valid object", cursor.history))
     else _request_decoder.tryDecode(cursor).flatMap { request =>
       def _invalid_(field: String): Decoder.Result[Request] =
         Left(DecodingFailure("Invalid retained check failure context [field=" + field + "]", cursor.history))
-      if (!GoalPhaseStrategicTaskDesign.issuedMatches(request)) _invalid_("strategyContext")
+      if (!repairToolEvidenceValid(request)) _invalid_("repairToolEvidence")
+      else if (!GoalPhaseStrategicTaskDesign.issuedMatches(request)) _invalid_("strategyContext")
       else if (request.finiteContextAcquisition == null || !request.finiteContextAcquisition.forall(identity)) _invalid_("finiteContextAcquisition")
       else if (!_publication_request_valid(request)) _invalid_("publicationFailure")
       else if (request.operatingProfile == null || !request.operatingProfile.forall(GoalPhaseOperatingProfiles.captureValid))
@@ -211,6 +238,36 @@ private[smworkflow] object GoalPhaseNativeWork {
       else Right(request)
     }
   }
+
+  private def _tool_text(value: String, max: Int, multiline: Boolean = false): Boolean =
+    value != null && value.nonEmpty && value.length <= max && value.trim.nonEmpty &&
+      !value.exists(c => Character.isISOControl(c) && !(multiline && (c == '\n' || c == '\t'))) &&
+      !value.exists(c => Character.isSurrogate(c))
+  private def _tool_path(value: String): Boolean = _tool_text(value, 1024) &&
+    !value.startsWith("/") && !value.contains('\\') && !value.contains(':') &&
+    value.split("/", -1).forall(part => part.nonEmpty && part != "." && part != "..")
+  def repairToolEvidenceValid(request: Request): Boolean = request != null && request.repairToolEvidence != null &&
+    request.repairToolEvidence.forall(e => e != null && request.kind == "RepairStep" &&
+      request.stepIdentity != null && request.stepIdentity.nonEmpty && request.checkFailure != null &&
+      request.checkFailure.exists { failure =>
+        val validation = failure.validation
+        validation != null && validation.candidate != null && validation.selected != null &&
+          validation.step == request.stepIdentity.get && e.candidate == validation.candidate.tree &&
+          e.validationSourceRevision == validation.sourceRevision &&
+          _tool_text(e.candidate, 1024) && _tool_text(e.validationSourceRevision, 1024) &&
+          e.omitted >= 0 && e.omitted <= 1000000 && e.observations != null && e.observations.size <= 32 &&
+          e.observations.forall { o => o != null && _tool_text(o.reference, 1024) &&
+            Set("metals", "scalafix")(o.tool) && _tool_text(o.check, 1024) &&
+            validation.selected.exists(c => c != null && c.identity == o.check) && _tool_text(o.outcome, 1024) &&
+            o.diagnostic != null && o.diagnostic.forall(_tool_text(_, 2048, true)) &&
+            o.reason != null && o.reason.forall(_tool_text(_, 1024, true)) &&
+            o.suggestions != null && o.suggestions.size <= 8 && o.suggestions.forall(_tool_text(_, 512, true)) &&
+            o.file != null && o.file.forall(_tool_path) && o.revalidation != null && o.revalidation.forall { r =>
+              r != null && _tool_text(r.candidate, 1024) && _tool_text(r.validationReference, 1024) &&
+                r.exitCode != null && r.diagnostic != null && r.diagnostic.forall(_tool_text(_, 2048, true))
+            }
+          } && e.observations.map(_.reference).distinct.size == e.observations.size
+      })
 
   val RELEASE_REPAIR_CONTRACT = "sm-workflow.phase-release-repair.v1"
   def publicationFailureValid(value: PublicationFailureContext): Boolean = value != null &&
@@ -390,7 +447,7 @@ private[smworkflow] object GoalPhaseNativeWork {
 
   private def _admit_semantic_result_c(request: Request, result: Result,
     sourcehistoryrepair: Boolean): Consequence[Unit] =
-    if (request == null || !_publication_request_valid(request) || !GoalPhasePurposeRepair.validateRequestC(request).isSuccess || !GoalPhaseRepairProgress.validateOptionC(request.repairProgress).isSuccess)
+    if (request == null || !repairToolEvidenceValid(request) || !_publication_request_valid(request) || !GoalPhasePurposeRepair.validateRequestC(request).isSuccess || !GoalPhaseRepairProgress.validateOptionC(request.repairProgress).isSuccess)
       F.invalid("assigned request or progress is invalid")
     else if (result != null && Set("declined", "blocked")(result.outcome))
       admitProviderStopC(request, result)
@@ -546,7 +603,8 @@ private[smworkflow] object GoalPhaseNativeWork {
           val profile = if (value.operatingProfile.isEmpty) diagnosis.remove("operatingProfile") else diagnosis
           if (value.publicationFailure.isEmpty) profile.remove("publicationFailure") else profile
         }
-        Json.obj("schemaVersion" -> Json.fromString(if (value.strategyContext.exists(_.application.nonEmpty))
+        Json.obj("schemaVersion" -> Json.fromString(if (value.repairToolEvidence.nonEmpty)
+          "sm-workflow.goal-phase-native-work-request.v10" else if (value.strategyContext.exists(_.application.nonEmpty))
           "sm-workflow.goal-phase-native-work-request.v9" else if (value.strategyContext.nonEmpty)
           "sm-workflow.goal-phase-native-work-request.v8" else if (value.finiteContextAcquisition.nonEmpty)
           "sm-workflow.goal-phase-native-work-request.v7" else if (value.publicationFailure.nonEmpty)
@@ -566,7 +624,8 @@ private[smworkflow] object GoalPhaseNativeWork {
         finite = wire.hcursor.downField("payload").downField("finiteContextAcquisition").focus.nonEmpty
         strategy = wire.hcursor.downField("payload").downField("strategyContext").focus.nonEmpty
         application = wire.hcursor.downField("payload").downField("strategyContext").downField("application").focus.nonEmpty
-        validVersion = version match {
+        toolEvidence = wire.hcursor.downField("payload").downField("repairToolEvidence").focus.nonEmpty
+        validVersion = !toolEvidence && version != "sm-workflow.goal-phase-native-work-request.v10" && (version match {
           case "sm-workflow.goal-phase-native-work-request.v9" => application && strategy
           case "sm-workflow.goal-phase-native-work-request.v8" => !application && strategy
           case "sm-workflow.goal-phase-native-work-request.v7" => !application && !strategy && finite
@@ -576,10 +635,10 @@ private[smworkflow] object GoalPhaseNativeWork {
           case "sm-workflow.goal-phase-native-work-request.v3" => !application && !strategy && !finite && !publication && !profile && !diagnosis && marked
           case "sm-workflow.goal-phase-native-work-request.v2" => !application && !strategy && !finite && !publication && !profile && !diagnosis && !marked
           case _ => false
-        }
+        }) || (toolEvidence && version == "sm-workflow.goal-phase-native-work-request.v10")
         _ <- Either.cond(validVersion, (), "native ordered request version or purpose contract differs")
         parsed <- wire.hcursor.get[Request]("payload").left.map(_.message)
-        _ <- if (!Set("sm-workflow.goal-phase-native-work-request.v5", "sm-workflow.goal-phase-native-work-request.v6", "sm-workflow.goal-phase-native-work-request.v7", "sm-workflow.goal-phase-native-work-request.v8", "sm-workflow.goal-phase-native-work-request.v9")(version) || encode(parsed) == wire)
+        _ <- if (!Set("sm-workflow.goal-phase-native-work-request.v5", "sm-workflow.goal-phase-native-work-request.v6", "sm-workflow.goal-phase-native-work-request.v7", "sm-workflow.goal-phase-native-work-request.v8", "sm-workflow.goal-phase-native-work-request.v9", "sm-workflow.goal-phase-native-work-request.v10")(version) || encode(parsed) == wire)
           Right(()) else Left("retained v5 work must preserve its exact canonical payload" +
             _structural_mismatch(encode(parsed), wire).fold("") { case (path, category) =>
               " [path=" + path + "; category=" + category + "]"

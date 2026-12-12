@@ -1,7 +1,7 @@
 /**
  * @since   Nov. 21, 2026
  *  version Nov. 30, 2026
- * @version Dec. 11, 2026
+ * @version Dec. 12, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -893,7 +893,7 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
         Vector(V.GoalPhaseOrderedStep("step", "review change", Vector("code"), Vector.empty, Vector.empty, None, None)), Vector.empty,
         10, None, None, Vector.empty, None, None, None, None, None)
       val work = V.GoalPhaseWorkView("ReviewStep", "review change", Some("step"), plan, candidate, Vector.empty,
-        Some(candidate), Some("checks:1"), None, Some(review), None, None, None, None, None, None, Vector.empty, None, None)
+        Some(candidate), Some("checks:1"), None, Some(review), None, None, None, None, None, None, Vector.empty, None, None, None)
       val disposition = Record.dataAuto("placement" -> "DELEGATED", "independence" -> "REQUIRED")
       val context = V.WorkflowIssuedWorkContext("review", "schema", Record.empty, "session", "continuation", "1",
         "submitGoalPhaseWorkResult", Record.empty, None, Some("GoalPhaseWorkResult"),

@@ -547,3 +547,25 @@ replay. The specification checks mixed diagnostics, missing and stale actual
 metadata, a real selected semantic correction, recompilation of the changed
 bytes and preservation of the second checkout. These are consumer qualification
 receipts; independent review and native Phase acceptance remain separate.
+
+## Diagnostic evidence in ordinary repair work
+
+When Metals or Scalafix cannot finish a repair, ordinary `RepairStep` work can
+include `repairToolEvidence`. The record identifies the failed candidate tree
+and validation source revision. Each observation identifies the retained
+result, selected check, tool and outcome. It can include the original
+diagnostic, an explanation or skipped rule, and observed suggestion titles.
+The action titles and reason distinguish an empty list from rejected suggestions.
+
+The workflow projects an earlier candidate's tool result only when the
+retained application produced the candidate that failed revalidation. That
+observation includes the new check reference, recorded exit code and whether
+the workflow restored the source. The projection checks the current validation
+revision, deduplicates by retained observation reference and caps the list.
+
+Local LLM, verified free OpenAI API and eligible Claude Code requests receive
+this record as context, and it is also available on the caller's typed work.
+The ordinary provider admission and source checks still decide what can run
+and which changes can apply. The next candidate goes through the usual Scala
+formatting and validation. The v10 work request encodes the optional record.
+Retained requests from prior wire versions keep their original payloads.

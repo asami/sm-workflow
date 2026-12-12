@@ -785,6 +785,54 @@ final class GoalPhaseNativeCheckRepairSpec extends AnyWordSpec with Matchers wit
   }
 }
 
+private[admission] object P34ControlledMetalsFixture extends Matchers {
+  def withProgram(plan: Json, root: Path): Json = {
+    val fixture = root.resolve("metals-fixture")
+    if (!Files.isRegularFile(fixture)) plan else plan.mapObject { fields =>
+      val capability = Json.fromString(ScalaMetalsProcess.capability)
+      val limits = Json.obj(Vector("launchTimeoutMillis" -> 5000L, "executionTimeoutMillis" -> 70000L,
+        "terminationGraceMillis" -> 1000L, "stdinBytes" -> 1048576L, "stdoutBytes" -> 1048576L,
+        "stderrBytes" -> 65536L, "argumentCount" -> 16L, "argumentBytes" -> 4096L, "artifactCount" -> 1L,
+        "artifactBytes" -> 1L, "workAreaBytes" -> 4194304L).map((key, value) => key -> Json.fromLong(value))*)
+      val program = Json.obj("capability" -> capability, "identity" -> Json.fromString("controlled-metals-evidence"),
+        "executable" -> Json.fromString(fixture.toString), "fixedArguments" -> Json.arr(),
+        "argumentTemplates" -> Json.arr(Json.arr()), "limits" -> limits, "environment" -> Json.obj(),
+        "allowedArtifacts" -> Json.arr(), "allowedInputFiles" -> Json.obj(), "allowsWorkingDirectory" -> Json.False)
+      val programs = fields("programs").getOrElse(Json.arr()).asArray.get
+      val grants = fields("grants").getOrElse(fail("Process grants absent")).asArray.get.map(_.mapObject { grant =>
+        grant.add("capabilities", Json.fromValues(grant("capabilities").flatMap(_.asArray).get :+ capability))
+      })
+      fields.add("programs", Json.fromValues(programs :+ program)).add("grants", Json.fromValues(grants))
+    }
+  }
+
+  def configure(root: Path, mode: String): Unit = {
+    val executable = root.resolve("metals-fixture")
+    Files.writeString(executable, """#!/usr/bin/python3
+      |import json, sys
+      |request = json.load(sys.stdin)
+      |mode = """.stripMargin + Json.fromString(mode).noSpaces + """
+      |document = request["document"]
+      |uri = document["uri"]
+      |point = {"line": 0, "character": 0}
+      |replacement = "import nonexistent.fixture.URI\n" if mode == "metals-regression" else "unadmitted replacement"
+      |empty = mode == "complete"
+      |if mode.startswith("repair-route-matrix-"):
+      |    diagnostic = request["diagnostic"]
+      |    if "Not found: URI" in diagnostic["message"]:
+      |        replacement = "import java.net.URI\n\n"
+      |    else:
+      |        empty = mode.endswith("-empty")
+      |edit = {"range": {"start": point, "end": point}, "newText": replacement}
+      |actions = [] if empty else [{"title": "Observed fixture suggestion", "kind": "quickfix",
+      |    "edit": {"changes": {uri: [edit]}}}]
+      |print(json.dumps({"schemaVersion": "sm-workflow.metals-output.v1",
+      |    "serverIdentity": request["serverIdentity"], "status": "completed", "actions": actions}))
+      |""".stripMargin)
+    executable.toFile.setExecutable(true) shouldBe true
+  }
+}
+
 /** Real native admission, managed File effects and compiler revalidation on
   * disposable repositories. The bounded provider is specification-owned;
   * these examples make no claim about an external AI or Metals service.
@@ -798,15 +846,26 @@ final class P34BoundedRepairNativeSpec extends AnyWordSpec with Matchers with Gi
 
   private val _source = "src/main/scala/RepairExample.scala"
   private val _original = "object RepairExample { val value: Int = \"bad\" }\n"
+  private val _missing_import = "object RepairExample { val uri = URI.create(\"urn:fixture\") }\n"
+
+  override protected def _prepare_sbt_build_(root: Path, scenario: String): Unit = {
+    super._prepare_sbt_build_(root, scenario)
+    if (root.getFileName.toString.startsWith("metals-regression-")) {
+      val build = root.resolve("repository/build.sbt")
+      Files.writeString(build, Files.readString(build).replace("2.12.18", "3.3.8"))
+    }
+  }
 
   override protected def process_plan(root: Path, scenario: String,
-    goal: ThreeWorkflowRuntimeParameters.Goal): Json =
-    super.process_plan(root, scenario, goal).mapObject(fields => fields.add("sbtPrograms",
+    goal: ThreeWorkflowRuntimeParameters.Goal): Json = {
+    val plan = super.process_plan(root, scenario, goal).mapObject(fields => fields.add("sbtPrograms",
       fields("sbtPrograms").getOrElse(fail("SBT program entries absent")).mapArray(_.map(_.mapObject(
         _.add("operation", Json.fromString("compile")))))))
+    P34ControlledMetalsFixture.withProgram(plan, root)
+  }
 
   "P34 bounded repair through ordinary Advance" should {
-    for (mode <- Vector("complete", "regression", "out-of-scope", "concurrent", "interrupted")) {
+    for (mode <- Vector("complete", "regression", "out-of-scope", "concurrent", "interrupted", "metals-regression")) {
       s"preserve exact bytes and single application for $mode" in {
         Given(s"an isolated native Phase with a real Compile and a bounded $mode proposal")
         _scenario(mode)
@@ -817,6 +876,7 @@ final class P34BoundedRepairNativeSpec extends AnyWordSpec with Matchers with Gi
   private def _scenario(mode: String): Unit = {
     val parent = Files.createDirectories(Path.of("target/sm-workflow/work/p34-bounded-repair").toAbsolutePath)
     val root = Files.createTempDirectory(parent, mode + "-").toRealPath()
+    if (Set("complete", "out-of-scope", "metals-regression")(mode)) P34ControlledMetalsFixture.configure(root, mode)
     val checkout = root.resolve("repository")
     val source = checkout.resolve(_source)
     val input = Public.GoalPhaseStartInput("p34-bounded-repair", "sm-workflow")
@@ -829,13 +889,16 @@ final class P34BoundedRepairNativeSpec extends AnyWordSpec with Matchers with Gi
       Vector(O.Step("step-1", "Correct only the selected Scala expression", Vector(_source), Vector.empty,
         Vector(check.identity))), Vector(check.identity), repairLimit = 4)
     val replacement = if (Set("regression", "concurrent")(mode)) "\"still-bad\"" else "42"
-    val patched = _original.replace("\"bad\"", replacement)
+    val initial = if (mode == "metals-regression") _missing_import else _original
+    val patched = initial.replace("\"bad\"", replacement)
     val concurrent = patched + "// concurrent user edit\n"
     var calls = 0
     var admittedchecks = 0
     var interrupted = false
     var conflict = false
     var oldtree = ""
+    var toolEvidence = Option.empty[Either[io.circe.DecodingFailure, GoalPhaseNativeWork.RepairToolEvidence]]
+    var callerEvidence = Option.empty[GoalPhaseNativeWork.RepairToolEvidence]
     val acknowledgement: String => Consequence[Unit] = point => {
       if (point == "goal-checks-admitted") {
         admittedchecks += 1
@@ -865,8 +928,9 @@ final class P34BoundedRepairNativeSpec extends AnyWordSpec with Matchers with Gi
         val prompt = take(supplier.get())
         val packet = io.circe.parser.parse(prompt.linesIterator.toVector.last).fold(error => fail(error.message), identity).hcursor
         oldtree = packet.get[String]("candidate").fold(error => fail(error.message), identity)
+        toolEvidence = Some(packet.downField("repairToolEvidence").as[GoalPhaseNativeWork.RepairToolEvidence])
         val selected = packet.get[String]("selectedSource").toOption
-        val response = selected match {
+        val response = if (mode == "metals-regression") Record.dataAuto("path" -> "notes/user.txt") else selected match {
           case Some(_) =>
             val fields = Vector("replacement" -> Json.fromString(replacement)) ++
               Option.when(mode == "out-of-scope")("path" -> Json.fromString("notes/user.txt")).toVector
@@ -885,10 +949,11 @@ final class P34BoundedRepairNativeSpec extends AnyWordSpec with Matchers with Gi
         }
         val metadata = Map("ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> id,
           "ai.task.disposition" -> "api-completed", "ai.execution.provider" -> "openai",
-          "ai.execution.model" -> "fixture-bounded-model", "ai.usage.reservation_basis" -> "verified-daily-reservation",
+          "ai.execution.model" -> "fixture-bounded-model",
           "ai.usage.input_tokens" -> "8", "ai.usage.output_tokens" -> "13", "ai.usage.total_tokens" -> "21",
           "ai.usage.input_tokens_source" -> "observed", "ai.usage.output_tokens_source" -> "observed",
-          "ai.usage.total_tokens_source" -> "observed", "ai.provider.http.request-id" -> "req_p34_fixture") ++
+          "ai.usage.total_tokens_source" -> "observed", "ai.provider.http.request-id" -> "req_p34_fixture",
+          "ai.usage.reservation_basis" -> "verified-daily-reservation") ++
           wire.get[String]("thinkingModel").toOption.map("ai.task.thinking_model" -> _)
         Consequence.success(AiRecordResponse(response, Some("fixture-bounded-model"), metadata))
       }
@@ -945,7 +1010,7 @@ final class P34BoundedRepairNativeSpec extends AnyWordSpec with Matchers with Gi
       calls = 0
       _advance_().work.map(_.kind) shouldBe Some("ImplementStep")
       Files.createDirectories(source.getParent)
-      Files.writeString(source, _original, UTF_8)
+      Files.writeString(source, initial, UTF_8)
       val result = Public.GoalPhaseWorkResult("completed", "Specification-owned failing source", Vector.empty,
         None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
       _invoke_[Public.GoalPhaseWorkSubmissionResult]("submitGoalPhaseWorkResult", List(
@@ -984,6 +1049,9 @@ final class P34BoundedRepairNativeSpec extends AnyWordSpec with Matchers with Gi
       } else {
         _advance_()
         val resumed = _advance_()
+        callerEvidence = resumed.work.flatMap(_.repairToolEvidence).map(record =>
+          NativeCallerExecutionFixture.json(record).as[GoalPhaseNativeWork.RepairToolEvidence]
+            .fold(error => fail(error.message), identity))
         val durable = _history_()
         val repeated = _advance_()
         Then("the actual outcome is retained and another Advance neither repeats the proposal nor overwrites unrelated bytes")
@@ -1006,9 +1074,17 @@ final class P34BoundedRepairNativeSpec extends AnyWordSpec with Matchers with Gi
           repeated.kind shouldBe "Wait"
           Files.readString(source, UTF_8) shouldBe concurrent
           durable.count(_ == DeterministicRepair.rollbackIntentCause) shouldBe 1
+        } else if (mode == "metals-regression") {
+          resumed.work.map(_.kind) shouldBe Some("RepairStep")
+          repeated.work shouldBe resumed.work
+          Files.readString(source, UTF_8) shouldBe initial
+          _index_tree_() shouldBe oldtree
+          durable.count(_ == DeterministicRepair.rollbackIntentCause) shouldBe 1
+          admittedchecks shouldBe 2
         } else {
           resumed.work.map(_.kind) shouldBe Some("RepairStep")
           repeated.work shouldBe resumed.work
+          resumed.work.flatMap(_.repairToolEvidence) should not be empty
           Files.readString(source, UTF_8) shouldBe _original
           _index_tree_() shouldBe oldtree
           durable should not contain DeterministicRepair.applyIntentCause
@@ -1017,9 +1093,40 @@ final class P34BoundedRepairNativeSpec extends AnyWordSpec with Matchers with Gi
         _history_().count(_ == DeterministicRepair.applyIntentCause) shouldBe
           (if (mode == "out-of-scope") 0 else 1)
         _history_().count(_ == DeterministicRepair.rollbackIntentCause) shouldBe
-          (if (Set("regression", "concurrent")(mode)) 1 else 0)
+          (if (Set("regression", "concurrent", "metals-regression")(mode)) 1 else 0)
       }
       calls shouldBe 1
+      val evidence = toolEvidence.getOrElse(fail("Bounded repair did not materialize its tool evidence"))
+        .fold(error => fail(s"Bounded repair lost the retained tool observations: ${error.message}"), identity)
+      evidence.observations.map(_.reference).distinct shouldBe evidence.observations.map(_.reference)
+      all(evidence.observations.map(_.check)) shouldBe check.identity
+      val metals = evidence.observations.find(o => o.tool == "metals" && o.diagnostic.exists(_.nonEmpty))
+        .getOrElse(fail("The original Metals diagnostic is missing"))
+      if (mode == "metals-regression") {
+        callerEvidence.exists(java.util.Objects.equals(_, evidence)) shouldBe true
+        evidence.candidate should not be oldtree
+        val failed = metals.revalidation.getOrElse(fail("Failed Metals revalidation was lost"))
+        failed.candidate shouldBe evidence.candidate
+        failed.validationReference should endWith (":" + check.identity)
+        failed.exitCode shouldBe Some(1)
+        failed.diagnostic.exists(_.contains("nonexistent")) shouldBe true
+        failed.restored shouldBe true
+        metals.diagnostic.exists(_.contains("URI")) shouldBe true
+        metals.suggestions shouldBe Vector("Observed fixture suggestion")
+      } else {
+        evidence.candidate shouldBe oldtree
+        evidence.observations.exists(o => o.tool == "scalafix" && o.outcome == "skipped" &&
+          o.reason.exists(_.contains("diagnostic-not-applicable"))) shouldBe true
+        if (Set("complete", "out-of-scope")(mode)) {
+          metals.outcome shouldBe "no-action"
+          metals.suggestions shouldBe (if (mode == "complete") Vector.empty else Vector("Observed fixture suggestion"))
+        }
+        if (mode == "out-of-scope") callerEvidence.exists(java.util.Objects.equals(_, evidence)) shouldBe true
+        if (mode == "regression") {
+          val superseded = evidence.observations.map(_.reference).toSet
+          callerEvidence.toVector.flatMap(_.observations).exists(o => superseded(o.reference)) shouldBe false
+        }
+      }
       Files.readAllBytes(unrelated).toVector shouldBe preserved
       Files.readString(sentinel, UTF_8) shouldBe "outside selected worktree remains untouched\n"
     }

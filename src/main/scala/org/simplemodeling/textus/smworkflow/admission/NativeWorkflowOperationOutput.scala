@@ -17,7 +17,8 @@ import org.simplemodeling.textus.smworkflow.value as V
   * outcome. No extra store read, result verifier or transport envelope.
   * @since   Oct. 12, 2026
   *  version Oct. 29, 2026
-  * @version Nov. 30, 2026
+  *  version Nov. 30, 2026
+  * @version Dec. 12, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object NativeWorkflowOperationOutput {
@@ -60,7 +61,8 @@ private[smworkflow] object NativeWorkflowOperationOutput {
       triage = value.triage.map(t => GoalPhaseNativeMetadata.record(t.asJson)),
       diagnosticHistory = value.diagnosticHistory.toVector.flatten.map(p => GoalPhaseNativeMetadata.record(p.asJson)),
       operatingProfile = value.operatingProfile.map(p => GoalPhaseNativeMetadata.record(p.asJson)),
-      publicationFailure = value.publicationFailure.map(p => GoalPhaseNativeMetadata.record(p.asJson)))
+      publicationFailure = value.publicationFailure.map(p => GoalPhaseNativeMetadata.record(p.asJson)),
+      repairToolEvidence = value.repairToolEvidence.map(e => GoalPhaseNativeMetadata.record(e.asJson)))
 
   def goalValidation(payload: GoalPhaseNativeValidation.Payload): V.GoalPhaseNativeValidationView = {
     val stopped = if (payload.outcome.isEmpty) payload.stopped.lastOption.filter(receipt =>
@@ -116,7 +118,9 @@ private[smworkflow] object NativeWorkflowOperationOutput {
         value.triage.toVector.flatMap(_.checks) ++ value.checkFailure.toVector.flatMap(_.validation.receipts)
       purpose = if (observed.exists(RepositorySyncNativeMergeValidation.emptyAdmission)) value.purpose + " ADMISSION対象0件"
         else value.purpose
-      message = if (Set("RepairStep", "ReviewStep", "ReviewPhase")(value.kind)) _work_message(work, purpose) else purpose
+      description = value.repairToolEvidence.fold(purpose)(evidence =>
+        purpose + s" Retained ${evidence.observations.size} Scala diagnostic tool observations.")
+      message = if (Set("RepairStep", "ReviewStep", "ReviewPhase")(value.kind)) _work_message(work, description) else description
     } yield V.GoalPhaseAdvanceResult(work.handle.instanceIdentity.value, "Request", message,
       Some(GoalPhaseNativeRun.completionOperation.operation), Some(work.handle.instanceIdentity.value), Some("GoalPhaseWorkResult"),
       None, None, Some(goalWork(value, reviewContext)), None, None, None, None, None, None, Some(issuedContext), None, None, progress, None, None, None, None, Vector.empty, None)

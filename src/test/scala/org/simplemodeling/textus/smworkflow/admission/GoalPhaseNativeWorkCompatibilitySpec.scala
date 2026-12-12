@@ -21,7 +21,8 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Synthetic retained work exercises read compatibility without a consumer
   * store, execution grant, new issue or native Human evidence.
   * @since   Nov.  1, 2026
-  * @version Nov.  8, 2026
+  *  version Nov.  8, 2026
+  * @version Dec. 12, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -86,6 +87,32 @@ final class GoalPhaseNativeWorkCompatibilitySpec extends AnyWordSpec with Matche
   }
 
   "Retained GoalPhase operating profile compatibility" should {
+    "retain bounded repair tool evidence only on the exact v10 failure context" in {
+      val check = GoalPhaseNativeValidation.Check("focused", 1, WorkflowSbtValidation.Kind.Test)
+      val receipt = RepositorySyncNativeMergeValidation.Receipt("focused", "exited", Some(1),
+        "failed", "", Some(WorkflowSbtValidation.Facts(
+          WorkflowSbtValidation.Kind.Test, WorkflowSbtValidation.Outcome.Failed, None, None)))
+      val validation = GoalPhaseNativeValidation.Payload("12", _repair.stepIdentity.get,
+        O.Snapshot("a" * 40, "b" * 40), Vector(check), Vector(receipt), Some("repair-required"))
+      val failure = take(W.checkFailureContextC(Vector("current.scala"), "source diff", validation))
+      val old = _repair.copy(checkFailure = Some(failure))
+      val observation = W.RepairToolObservation("observation-1", "metals", "focused", "empty",
+        Some("compiler diagnostic"), Some("no action"), Vector("try import"), Some("current.scala"), None)
+      val evidence = W.RepairToolEvidence(validation.candidate.tree, validation.sourceRevision, Vector(observation))
+      val request = old.copy(repairToolEvidence = Some(evidence))
+      val wire = W.inputCodec.encode(request)
+      wire.hcursor.get[String]("schemaVersion").toOption shouldBe Some(_prefix + "v10")
+      W.inputCodec.decode(wire) shouldBe Right(request)
+      val oldWire = W.inputCodec.encode(old)
+      W.inputCodec.decode(oldWire) shouldBe Right(old)
+      W.inputCodec.encode(W.inputCodec.decode(oldWire).toOption.get) shouldBe oldWire
+      W.inputCodec.decode(_version(wire, "v4")).isLeft shouldBe true
+      W.inputCodec.decode(_payload(oldWire)(_.mapObject(_.add("repairToolEvidence", Json.Null)))).isLeft shouldBe true
+      W.inputCodec.decode(W.inputCodec.encode(request.copy(repairToolEvidence = Some(evidence.copy(candidate = "stale"))))).isLeft shouldBe true
+      W.inputCodec.decode(W.inputCodec.encode(request.copy(repairToolEvidence = Some(evidence.copy(observations = Vector(observation, observation)))))).isLeft shouldBe true
+      W.inputCodec.decode(_payload(wire)(_.mapObject(_.add("unexpected", Json.True)))).isLeft shouldBe true
+    }
+
     "preserve historical estimate presence inside a retained check failure WorkOrder" in {
       Given("a specification-owned v5 RepairStep with a failed typed SBT receipt")
       val check = GoalPhaseNativeValidation.Check("focused", 1, WorkflowSbtValidation.Kind.Test)

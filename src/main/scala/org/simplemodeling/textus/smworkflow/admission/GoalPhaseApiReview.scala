@@ -1,7 +1,7 @@
 /**
  * @since   Nov. 21, 2026
  *  version Nov. 30, 2026
- * @version Dec. 11, 2026
+ * @version Dec. 12, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -1196,7 +1196,8 @@ private[smworkflow] object GoalPhaseApiReview {
   /** Only material resolved from the native failure can supply this compiler input. */
   def compilerTask(material: DeterministicRepair.CompilerMaterial, attempt: String, continuation: String,
     validationResource: String, limit: Int,
-    application: Option[GoalPhaseStepStrategy.Application] = None): Option[BoundedRecordTask] = {
+    application: Option[GoalPhaseStepStrategy.Application] = None,
+    repairToolEvidence: Option[GoalPhaseNativeWork.RepairToolEvidence] = None): Option[BoundedRecordTask] = {
     val position = material.diagnostic.range.start
     val packet = Json.obj("candidate" -> Json.fromString(material.candidate),
       "validationReference" -> Json.fromString(material.validationReference), "path" -> Json.fromString(material.path),
@@ -1216,7 +1217,10 @@ private[smworkflow] object GoalPhaseApiReview {
     }
     val captured = application.fold(supplied)(value => supplied.mapObject(_.add("strategyApplication", value.asJson)))
     val prompt = "Propose a single small Scala compiler correction using only the supplied diagnostic and source. " +
-      "Do not use tools or external context. " + instructions + " " + GoalPhaseStepStrategy.safeguards + "\n" + captured.noSpaces
+      "Do not use tools or external context. " + instructions + " " +
+      repairToolEvidence.fold("")(_ => GoalPhaseNativeWork.RepairToolEvidence.guidance) +
+      GoalPhaseStepStrategy.safeguards + "\n" +
+      GoalPhaseNativeWork.RepairToolEvidence.addTo(captured, repairToolEvidence).noSpaces
     Option.when(Vector(attempt, continuation, validationResource).forall(exact) && limit > 0 && limit <= maximum &&
       application.forall(value => GoalPhaseStepStrategy.applicationValid(value) && value.candidate.tree == material.candidate) &&
       prompt.getBytes(UTF_8).length <= limit)(
@@ -1252,10 +1256,11 @@ private[smworkflow] object GoalPhaseApiReview {
         limit <= 0 || limit > maximum) None
     else {
       val step = steps.head
-      val packet = Json.obj("context" -> assessment.context.asJson,
+      val packet = GoalPhaseNativeWork.RepairToolEvidence.addTo(Json.obj("context" -> assessment.context.asJson,
         "ownedPaths" -> step.ownedPaths.asJson, "mandatoryValidation" -> step.checks.asJson,
         "planIdentity" -> Json.fromString(request.selectedPlan.identity),
-        "planRevision" -> Json.fromString(request.selectedPlan.revision), "stepIdentity" -> Json.fromString(step.identity))
+        "planRevision" -> Json.fromString(request.selectedPlan.revision), "stepIdentity" -> Json.fromString(step.identity)),
+        request.repairToolEvidence)
       // The issued dispatch is shared with the caller-side route. Retained legacy
       // requests without a capture keep their original strategy encoding.
       val shared = request.operatingProfile.flatMap(_.dispatch).map { dispatch =>
@@ -1274,7 +1279,9 @@ private[smworkflow] object GoalPhaseApiReview {
       val encoded = shared.fold(Option(packet))(_.toOption)
       encoded.flatMap { body =>
         val prompt = "Design one bounded task directive from the supplied current strategy context. " +
-          "Do not use tools or external context. Preserve its scope, evidence and mandatory validation.\n" + body.noSpaces
+          "Do not use tools or external context. Preserve its scope, evidence and mandatory validation." +
+          request.repairToolEvidence.fold("")(_ => " " + GoalPhaseNativeWork.RepairToolEvidence.guidance.trim) +
+          "\n" + body.noSpaces
         Option.when(prompt.getBytes(UTF_8).length <= limit)(BoundedRecordTask("strategic-design", attempt, continuation,
           inputReference, prompt, _strategy_schema, Some("gpt-6-astra")))
       }

@@ -12140,6 +12140,7 @@ GoalPhaseWorkSubmissionResult
 | diagnosticHistory | org.goldenport.record.Record | * |
 | operatingProfile | org.goldenport.record.Record | ? |
 | publicationFailure | org.goldenport.record.Record | ? |
+| repairToolEvidence | org.goldenport.record.Record | ? |
 
 ## GoalPhaseHumanQuestion
 
