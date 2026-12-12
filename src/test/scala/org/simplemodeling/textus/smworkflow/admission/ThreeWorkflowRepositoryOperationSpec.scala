@@ -44,11 +44,26 @@ import SplitPhaseTypedStartFixture as StorageFixture
   * @since   Oct.  7, 2026
   *  version Oct. 28, 2026
   *  version Nov. 28, 2026
-  * @version Dec.  5, 2026
+  * @version Dec. 12, 2026
   * @author  ASAMI, Tomoharu
   */
 private[admission] trait ThreeWorkflowManagedRepositoryFixture extends Matchers {
   protected def goal_completion_policy: String = GoalPhasePostCompletionSync.strictPolicy
+  protected def advance_with_test_strategy(root: Path, next: () => V.GoalPhaseAdvanceResult,
+    caller: String = "strategy-fixture-caller")(
+    call: GoalPhaseStrategyCallerFixture.Operation): V.GoalPhaseAdvanceResult = {
+    var result = next()
+    var count = 0
+    while (result.kind == "Wait" && result.controlSummary.flatMap(_.getString("disposition")).contains("caller-ready")) {
+      val kind = result.controlSummary.flatMap(_.getString("strategyKind")).getOrElse(fail("Missing strategy kind"))
+      withClue("Unexpected fixture strategy kind: ") { Set("phase", "step") should contain (kind) }
+      count += 1
+      withClue("Repeated fixture strategy requests: ") { count should be <= 2 }
+      GoalPhaseStrategyCallerFixture.adopt(root, kind, result, caller)(call)
+      result = next()
+    }
+    result
+  }
   protected def _collection_(name: String): DataStore.CollectionId =
     DataStore.CollectionId.EntityStore(EntityCollectionId("smworkflow", "cli", name))
   protected val _configuration_ = StorageFixture.configuration

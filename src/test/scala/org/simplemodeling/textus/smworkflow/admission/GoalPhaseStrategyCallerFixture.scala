@@ -14,19 +14,19 @@ import GoalPhaseOrderedProgression as O
 import SplitPhaseExplicitPartitionFixture.take
 
 /** Test-owned design results use the same caller claim and resource report as ordinary work.
-  * @since Dec. 11, 2026
-  * @version Dec. 11, 2026
+  * @since   Dec. 11, 2026
+  * @version Dec. 12, 2026
   */
 private[admission] object GoalPhaseStrategyCallerFixture extends Matchers {
   private val _caller = "strategy-fixture-caller"
 
-  def parameters(root: Path): Map[String, String] = Map(
-    GoalPhaseNativeExecution.logicalOrigin.name -> _caller,
+  def parameters(root: Path, caller: String = _caller): Map[String, String] = Map(
+    GoalPhaseNativeExecution.logicalOrigin.name -> caller,
     "textus.resource.url.file.roots" -> root.toAbsolutePath.normalize.toString)
 
   type Operation = (String, List[Property]) => Consequence[OperationResponse]
 
-  def adopt(root: Path, kind: String, ready: V.GoalPhaseAdvanceResult)(run: Operation): V.GoalPhaseAdvanceResult = {
+  def adopt(root: Path, kind: String, ready: V.GoalPhaseAdvanceResult, caller: String = _caller)(run: Operation): V.GoalPhaseAdvanceResult = {
     val summary = ready.controlSummary.getOrElse(fail(s"Expected $kind design control data: ${ready.message}"))
     withClue(s"Expected a new $kind design: $summary\n") {
       ready.kind shouldBe "Wait"
@@ -35,7 +35,7 @@ private[admission] object GoalPhaseStrategyCallerFixture extends Matchers {
     }
     val claim = V.GoalPhaseStrategicClaimInput(ready.sessionId, summary.getString("strategyReference").get,
       summary.getString("sourceRevision").get, summary.getString("pendingRevision").get,
-      summary.getString("attemptIdentity").get, _caller)
+      summary.getString("attemptIdentity").get, caller)
     val ack = _result[V.GoalPhaseStrategicClaimResult](run("claimGoalPhaseStrategicAttempt", List(Property("input", claim, None))))
     val input = parse(ack.designInput).fold(error => fail(error.message), identity).hcursor.downField("binding")
     val bytes = (kind match {

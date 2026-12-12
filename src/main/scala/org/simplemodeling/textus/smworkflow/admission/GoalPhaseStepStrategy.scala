@@ -1,6 +1,6 @@
 /**
  * @since   Dec. 10, 2026
- * @version Dec. 11, 2026
+ * @version Dec. 12, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -79,10 +79,20 @@ private[smworkflow] object GoalPhaseStepStrategy {
       value.candidate == requestCandidate(request) && value.mandatoryChecks == request.stepIdentity
         .flatMap(id => request.selectedPlan.steps.find(_.identity == id).map(_.checks)).getOrElse(request.selectedPlan.phaseChecks)
 
+  private def _phase_adopted_for(request: GoalPhaseNativeWork.Request, phase: GoalPhaseStrategy.Attempt): Boolean = {
+    val currentBinding = GoalPhaseStrategy.Binding(request.instanceIdentity, request.selectedPlan, request.originalBase)
+    GoalPhaseStrategy.adopted(phase, currentBinding) ||
+      (request.stepIdentity.isEmpty && Set("RepairStep", "ReviewPhase")(request.kind) &&
+        request.completed.map(_.step) == request.selectedPlan.steps.map(_.identity) &&
+        request.completed.forall(O.validStepAcceptance) &&
+        phase.binding.session == request.instanceIdentity && phase.binding.base == request.originalBase &&
+        O.phaseRepairInventoryPathsC(phase.binding.plan, request.selectedPlan).isSuccess &&
+        GoalPhaseStrategy.adopted(phase, phase.binding))
+  }
+
   def applicationC(request: GoalPhaseNativeWork.Request, phase: GoalPhaseStrategy.Attempt,
     steps: Map[String, GoalPhaseStrategy.Attempt], legacySteps: Set[String] = Set.empty): Consequence[Application] = for {
-    _ <- if (GoalPhaseStrategy.adopted(phase,
-      GoalPhaseStrategy.Binding(request.instanceIdentity, request.selectedPlan, request.originalBase))) Consequence.unit
+    _ <- if (_phase_adopted_for(request, phase)) Consequence.unit
       else F.invalid("Applicable work requires its current adopted Phase strategy")
     design <- phase.design.map(Consequence.success).getOrElse(F.invalid("Adopted Phase strategy is absent"))
     selected = request.stepIdentity.toVector match {

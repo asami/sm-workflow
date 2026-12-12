@@ -1,3 +1,7 @@
+/**
+ * @since   Dec. 12, 2026
+ * @version Dec. 12, 2026
+ */
 package org.simplemodeling.textus.smworkflow.admission
 
 import io.circe.Json
@@ -17,6 +21,7 @@ import SplitPhaseExplicitPartitionFixture.take
 
 final class GoalPhaseFixCheckDeferralSpec extends AnyWordSpec with GivenWhenThen
     with GoalPhaseKnownFailedPhaseValidationFixture {
+  override protected def recoveryStrategyFixture = true
   override protected def known_phase_checks: Vector[String] = Vector("compile", "test", "fix-check")
 
   override protected def recoveryHost(root: Path): ThreeWorkflowRuntimeParameters.Definition = {

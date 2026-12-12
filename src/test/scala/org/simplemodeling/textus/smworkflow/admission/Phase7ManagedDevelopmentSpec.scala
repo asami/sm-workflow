@@ -32,7 +32,7 @@ import SplitPhaseExplicitPartitionFixture.take
   * compilation. Fixture setup creates inputs; SBT effects use CNCF's native UoW.
   * @since   Nov. 12, 2026
   *  version Nov. 30, 2026
-  * @version Dec.  5, 2026
+  * @version Dec. 12, 2026
   * @author ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -384,7 +384,7 @@ final class Phase7ManagedDevelopmentSpec extends AnyWordSpec with GivenWhenThen 
       val plan = GoalPhaseOrderedProgression.Plan("managed-capture-plan", "1", settings.goal.input.phaseIdentity,
         settings.goal.input.repositoryIdentity, Vector(GoalPhaseOrderedProgression.Step("step-1", "Retain A while B develops",
           settings.goal.candidatePaths, Vector.empty, Vector("test"))), Vector("test"), repairLimit = 10)
-      _with_runtime_(root, "Goal", Some(settings)) { (owner, component, actor, prepare) =>
+      _with_runtime_(root, "Goal", Some(settings), GoalPhaseStrategyCallerFixture.parameters(root)) { (owner, component, actor, prepare) =>
         prepare(call => call.setupC(_setup_commands_(root, "Goal").size, scenario = "Goal").flatMap(_ =>
           call.createC("goal_selection", NativeWorkflowStartBusinessKey(NativeWorkflowStartInput.Goal(settings.goal.input),
             selection.participantIdentity), Record.data(ProfileSelectionJsonV1.storageField ->
@@ -395,7 +395,10 @@ final class Phase7ManagedDevelopmentSpec extends AnyWordSpec with GivenWhenThen 
         def goal(operation: String, properties: List[Property]) = take(owner.executeOperationResponseInContext(
           Request.of(component = component.name, service = "GoalPhaseService", operation = operation, properties = properties), actor))
         val sessions = Vector.fill(2)(read_value[V.GoalPhaseStartResult](goal("startGoalPhase", NativeWorkflowOperationInputFixture.goal(settings.goal.input))).sessionId)
-        val requests = sessions.map(session => read_value[V.GoalPhaseAdvanceResult](goal("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(session))))
+        def goalCall(operation: String, properties: List[Property]) = owner.executeOperationResponseInContext(
+          Request.of(component = component.name, service = "GoalPhaseService", operation = operation, properties = properties), actor)
+        val requests = sessions.map(session => advance_with_test_strategy(root, () =>
+          read_value[V.GoalPhaseAdvanceResult](goal("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(session))))(goalCall))
         requests.foreach(_.kind shouldBe "Request")
         val selectedEdge = edge.copy(provider = edge.provider.copy(workspace = "managed-b"),
           consumer = edge.consumer.copy(repository = settings.goal.input.repositoryIdentity, workspace = "sm-workflow-repository"))
@@ -2863,12 +2866,31 @@ allowedKinds = ["text"]
       var reconnect = Option.empty[(V.DelegateTaskInput, String)]
       var unavailable = Option.empty[(String, V.GoalPhaseHumanQuestion, GoalPhaseDependencyScope.Proposal)]
       val resourceparameters = Map("textus.resource.url.file.roots" ->
-        (Vector(root.toRealPath().resolve("repository"), root.resolve("b/repository").toRealPath()) ++
+        (Vector(Files.createDirectories(root.resolve("target/strategy-fixture")).toRealPath(), root.toRealPath().resolve("repository"), root.resolve("b/repository").toRealPath()) ++
           Option.when(mode == "CanonicalAliases")(root.resolve("canonical/repository").toRealPath())).map(_.toString).mkString(","))
       val codexAdmission = managedIncludedAi.contains(BoundedWorkIncludedAiSpec.Scenario.CodexAdmission)
+      val codexStrategyModes = Set("Connected", "PhaseDelivery", "AssignedPhaseFirst", "AssignedPhaseBoundedFirst",
+        "Assigned", "RouteSubtree", "RouteAssignedChat", "RoutePlanWorktree", "RouteFixed", "RouteMissingEdge",
+        "RouteMissingRepository", "RouteMissingChat", "PhasePolicy", "PhasePolicyEnable", "CanonicalAliases", "FailB", "DirtyPostCommit")
       val executionParameters = if (codexAdmission) BoundedWorkExecutionAdmissionFixture.logicalParameters
-        else BoundedWorkExecutionAdmissionFixture.parameters
-      val hostparameters = executionParameters ++ Map(
+        else if (codexStrategyModes(mode)) {
+          // The test-owned caller claims and reports the design; this only attributes the
+          // existing concrete origin and mapping to Codex and launches no provider.
+          val fixture = BoundedWorkExecutionAdmissionFixture
+          val profile = Json.obj("identity" -> fixture.profile.identity.asJson, "provider" -> "codex".asJson,
+            "model" -> fixture.profile.model.asJson, "controls" -> Json.obj())
+          Map(
+            WorkflowExecutionProfileParameters.declaration.name -> Json.obj(
+              "schemaVersion" -> WorkflowExecutionProfileParameters.schemaVersion.asJson,
+              "identity" -> "bounded-spec-mapping".asJson, "revision" -> "1".asJson,
+              "profiles" -> Json.arr(profile), "classes" -> Json.fromValues(fixture.classes.map(name => Json.obj(
+                "reasoningClass" -> name.asJson, "profile" -> fixture.profile.identity.asJson)))).noSpaces,
+            GoalPhaseNativeExecution.declaration.name -> Json.obj(
+              "schemaVersion" -> GoalPhaseNativeExecution.schemaVersion.asJson,
+              "current" -> Json.obj("contextIdentity" -> fixture.origin.current.contextIdentity.asJson, "profile" -> profile),
+              "preference" -> Json.obj("forceInline" -> Json.False, "isolateContext" -> Json.False)).noSpaces)
+        } else BoundedWorkExecutionAdmissionFixture.parameters
+      val hostparameters = GoalPhaseStrategyCallerFixture.parameters(root, if (codexAdmission) "bounded-spec-caller" else "bounded-spec-origin") ++ executionParameters ++ Map(
         "sm-workflow.managed-development" -> selectedPolicy.asJson.noSpaces, "textus.subsystem.storage.plan" -> storage.noSpaces) ++
         resourceparameters ++ completionParameters ++ publicationparameters
       _with_runtime_(root, mode, Some(settings), hostparameters,
@@ -2886,7 +2908,9 @@ allowedKinds = ["text"]
         def delegate(operation: String, properties: List[Property]) = read_value[V.DelegateTaskView](take(invoke("DelegateTaskService", operation, properties)))
         def advance(session: String) = delegate("advanceDelegateTask", List(Property("sessionId", session, None)))
         val a = read_value[V.GoalPhaseStartResult](take(invoke("GoalPhaseService", "startGoalPhase", NativeWorkflowOperationInputFixture.goal(settings.goal.input))))
-        val original = read_value[V.GoalPhaseAdvanceResult](take(invoke("GoalPhaseService", "advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(a.sessionId))))
+        def goalCall(operation: String, properties: List[Property]) = invoke("GoalPhaseService", operation, properties)
+        val original = advance_with_test_strategy(root, () => read_value[V.GoalPhaseAdvanceResult](take(
+          goalCall("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(a.sessionId)))), if (codexAdmission) "bounded-spec-caller" else "bounded-spec-origin")(goalCall)
         var source = Option.empty[V.WorkflowArtifactReference]
         var actualGoal = Option.empty[GoalPhaseNativeWork.Request]
         prepare(call => call.goalWorkC(InstanceIdentity(a.sessionId)).map { work =>
@@ -3413,7 +3437,9 @@ allowedKinds = ["text"]
               } yield ()
             }
             read_value[V.GoalPhaseOrderedDecisionSubmissionResult](take(invoke("GoalPhaseService", "submitGoalPhaseOrderedDecision", properties))).accepted shouldBe true
-            activeWork = read_value[V.GoalPhaseAdvanceResult](take(invoke("GoalPhaseService", "advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(a.sessionId))))
+            activeWork = advance_with_test_strategy(root, () => read_value[V.GoalPhaseAdvanceResult](take(
+              goalCall("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(a.sessionId)))),
+              if (codexAdmission) "bounded-spec-caller" else "bounded-spec-origin")(goalCall)
             activeWork.kind shouldBe "Request"
             prepare(call => call.goalWorkC(InstanceIdentity(a.sessionId)).map { work =>
               val order = work.current.asInstanceOf[WorkflowContinuation.WorkOrder[GoalPhaseNativeWork.Request]]
@@ -3481,7 +3507,8 @@ allowedKinds = ["text"]
             providerSource = current.revision.value.toString
             originalProvider = take(WorkflowInstanceRecordJsonV1.encodeC(current)); ()
           })
-          val pending = read_value[V.GoalPhaseAdvanceResult](take(invoke("GoalPhaseService", "advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(provider.sessionId))))
+          val pending = advance_with_test_strategy(root, () => read_value[V.GoalPhaseAdvanceResult](take(
+            goalCall("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(provider.sessionId)))), "bounded-spec-origin")(goalCall)
           pending.kind shouldBe (if (boundedFirst.nonEmpty) "Wait" else "Request")
           if (boundedFirst.nonEmpty) prepare(call => call.goalCurrentC(InstanceIdentity(provider.sessionId)).map { current =>
             take(WorkflowInstanceRecordJsonV1.encodeC(current)) shouldBe originalProvider
@@ -3524,7 +3551,8 @@ allowedKinds = ["text"]
               val hold = V.DelegateTaskObservationInput(first.sessionId, "queue-hold", input("destination", "phase-bounded-first").delegation.authorizationReferences.head,
                 Some(first.sessionId), None, None, "SPECIFICATION-OWNED release by explicit original bounded control grant", Some("phase-fifo-hold"))
               take(invoke("DelegateTaskDeliveryService", "observeDelegateTaskDelivery", List(Property("input", hold, None))))
-              read_value[V.GoalPhaseAdvanceResult](take(invoke("GoalPhaseService", "advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(provider.sessionId)))).kind shouldBe "Request"
+              advance_with_test_strategy(root, () => read_value[V.GoalPhaseAdvanceResult](take(
+                goalCall("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(provider.sessionId)))), "bounded-spec-origin")(goalCall).kind shouldBe "Request"
               read_value[V.GoalPhaseAdvanceResult](take(invoke("GoalPhaseService", "advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(second.sessionId)))).kind shouldBe "Wait"
             }
           }
@@ -3870,7 +3898,7 @@ allowedKinds = ["text"]
         val registered = connectedPolicy.copy(delivery = Some(Vector(DependencyDevelopmentDelivery.Binding(
           connectedEdge.identity, DependencyDevelopmentDelivery.assignedChat,
           Some(DelegateTaskRequesterRoutingFixture.input("owner").delegation.destinationIdentity)))))
-        _with_runtime_(root, mode, Some(settings), BoundedWorkExecutionAdmissionFixture.parameters ++ resourceparameters ++ Map(
+        _with_runtime_(root, mode, Some(settings), GoalPhaseStrategyCallerFixture.parameters(root, "bounded-spec-origin") ++ executionParameters ++ resourceparameters ++ Map(
           "sm-workflow.managed-development" -> registered.asJson.noSpaces, "textus.subsystem.storage.plan" -> storage.noSpaces)) {
           (owner, component, actor, prepare) =>
             def _goal_(operation: String, properties: List[Property]) = take(owner.executeOperationResponseInContext(
@@ -3922,7 +3950,7 @@ allowedKinds = ["text"]
         Vector(DependencyDevelopmentDelivery.Binding(connectedEdge.identity, DependencyDevelopmentDelivery.fixed),
           DependencyDevelopmentDelivery.Binding(connectedEdge.identity, DependencyDevelopmentDelivery.assignedChat, Some("new-development-chat"))).foreach { binding =>
           val changedPolicy = connectedPolicy.copy(delivery = Some(Vector(binding)))
-          _with_runtime_(root, mode, Some(settings), BoundedWorkExecutionAdmissionFixture.parameters ++ resourceparameters ++ Map(
+          _with_runtime_(root, mode, Some(settings), GoalPhaseStrategyCallerFixture.parameters(root, "bounded-spec-origin") ++ executionParameters ++ resourceparameters ++ Map(
             "sm-workflow.managed-development" -> changedPolicy.asJson.noSpaces, "textus.subsystem.storage.plan" -> storage.noSpaces)) { (owner, component, actor, prepare) =>
             def invoke(operation: String, properties: List[Property]) = owner.executeOperationResponseInContext(
               Request.of(component = component.name, service = "DelegateTaskService", operation = operation, properties = properties), actor)

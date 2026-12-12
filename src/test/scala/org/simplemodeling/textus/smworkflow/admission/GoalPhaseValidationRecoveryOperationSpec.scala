@@ -35,7 +35,7 @@ import SplitPhaseExplicitPartitionFixture.take
   *  version Oct. 22, 2026
   *  version Oct. 25, 2026
   *  version Nov. 29, 2026
-  * @version Dec.  5, 2026
+  * @version Dec. 12, 2026
   * @author  ASAMI, Tomoharu
   */
 private[admission] trait GoalPhaseValidationRecoveryOperationFixture extends ThreeWorkflowManagedRepositoryFixture {
@@ -95,6 +95,7 @@ private[admission] trait GoalPhaseValidationRecoveryOperationFixture extends Thr
     val marker = root.resolve("compile-generations.txt")
     if (Files.exists(marker)) Files.readString(marker).linesIterator.map(_.toLong).toVector else Vector.empty
   }
+  protected def recoveryStrategyFixture: Boolean = false
   protected def withRecoveryEpisode(root: Path, initialize: Boolean = false, interrupt: Boolean = false,
     admission: String = "allowed", sequential: Boolean = false,
     acknowledgement: Option[String => Consequence[Unit]] = None,
@@ -110,7 +111,8 @@ private[admission] trait GoalPhaseValidationRecoveryOperationFixture extends Thr
         Consequence.stateConflict("Test-owned acknowledgement failure immediately after actual check intent commit, before effect")
       else Consequence.unit
     try _with_runtime_(root, "Goal", Some(recoveryHost(root)),
-      hostParameters = Map("textus.resource.url.file.roots" -> root.toAbsolutePath.normalize.toString) ++
+      hostParameters = (if (recoveryStrategyFixture) GoalPhaseStrategyCallerFixture.parameters(root) else
+        Map("textus.resource.url.file.roots" -> root.toAbsolutePath.normalize.toString)) ++
         importData.map(value => "textus.import.data.file" -> value) ++
         qualificationPolicy.map(value => GoalPhaseQualification.parameter -> value.asJson.noSpaces) ++ additionalParameters,
       goalAcknowledgement = Some(acknowledgement.getOrElse(defaultack)), componentInstance = componentInstance) {
@@ -124,7 +126,7 @@ private[admission] trait GoalPhaseValidationRecoveryOperationFixture extends Thr
               take(GoalPhaseSelectedPlanJsonV1.encodeStorageC(GoalPhaseNativeRun.SelectedPlan(selection.selectionId,
                 selection.participantIdentity, _recovery_plan))))))
         })
-        task(new RecoveryEpisode(root, owner, component, actor, prepare))
+        task(new RecoveryEpisode(root, owner, component, actor, prepare, recoveryStrategyFixture))
     } finally {
       _admission = previous
       _sequential = previoussequence
@@ -132,14 +134,20 @@ private[admission] trait GoalPhaseValidationRecoveryOperationFixture extends Thr
   }
 
   protected final class RecoveryEpisode(val root: Path, val owner: Subsystem, val component: Component,
-    val actor: ExecutionContext, val prepare: (Setup => Consequence[Unit]) => Unit) {
+    val actor: ExecutionContext, val prepare: (Setup => Consequence[Unit]) => Unit, strategyFixture: Boolean = false) {
     def call(operation: String, properties: List[Property]) = owner.executeOperationResponseInContext(Request.of(
       component = component.name, service = "GoalPhaseService", operation = operation, properties = properties), actor)
     def invoke[A: org.goldenport.convert.ValueReader](operation: String, properties: List[Property]): A = read_value[A](take(call(operation, properties)))
     def start(): V.GoalPhaseStartResult = invoke[V.GoalPhaseStartResult]("startGoalPhase",
       NativeWorkflowOperationInputFixture.goal(recoveryHost(root).goal.input))
-    def advance(identity: String): V.GoalPhaseAdvanceResult = invoke[V.GoalPhaseAdvanceResult]("advanceGoalPhase",
-      NativeWorkflowOperationInputFixture.advance(identity))
+    def advance(identity: String): V.GoalPhaseAdvanceResult = {
+      def next() = {
+        val response = take(call("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(identity)))
+        val control = read_control_value[V.GoalPhaseAdvanceResult](response)
+        read_value[V.GoalPhaseAdvanceResult](response).copy(invocationMetrics = control.invocationMetrics)
+      }
+      if (strategyFixture) advance_with_test_strategy(root, () => next())(call) else next()
+    }
     def submitImplementation(request: V.GoalPhaseAdvanceResult): V.GoalPhaseWorkSubmissionResult = {
       Files.writeString(root.resolve("repository/value.txt"), "selected semantic change\n")
       val result = V.GoalPhaseWorkResult("completed", "Test-owned selected semantic implementation", Vector.empty,
@@ -217,11 +225,13 @@ private[admission] trait GoalPhaseValidationRecoveryOperationFixture extends Thr
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
 final class GoalPhaseValidationRecoveryOperationSpec extends AnyWordSpec with GivenWhenThen
     with GoalPhaseValidationRecoveryOperationFixture {
+  override protected def recoveryStrategyFixture: Boolean = true
   "Public validation recovery Operations" should {
     "E12 preserve a formal Phase failure and admit only one independently bound fresh trial" should afterWord(
       "in spec:goal-phase-validation-recovery, example:E12, rules:R8,R9, phase:6.4") {
       "reconstruct the same history and reject stale crossed missing and multi-check direction" in {
         object Fixture extends GoalPhaseKnownFailedPhaseValidationFixture {
+          override protected def recoveryStrategyFixture: Boolean = true
           // Select the known-failed Decision contract at this NEW Session's
           // Start; a positive allowance instead selects automatic Release FIX.
           override protected def known_repair_limit: Int = 0
@@ -309,14 +319,17 @@ final class GoalPhaseValidationRecoveryOperationSpec extends AnyWordSpec with Gi
           episode.retained(identity, target.get.sourceRevision, "check-recovery-0") shouldBe None
           Fixture.phaseExecutions(root).size shouldBe 2
           When("ordinary Advance repeats after the fresh whole-Phase check succeeds")
+          val reviewHistory = episode.current(identity).history
           val repeated = episode.advance(identity)
+          episode.current(identity).history shouldBe reviewHistory
           val repeatedexecutions = Fixture.phaseExecutions(root).size
           Then("the existing PhaseReview returns without another Test")
-          repeated shouldBe review
+          repeated.copy(invocationMetrics = None) shouldBe review.copy(invocationMetrics = None)
           repeatedexecutions shouldBe 2
         }
         Given("a separate fresh fixture with two selected whole-Phase checks")
         object Multi extends GoalPhaseKnownFailedPhaseValidationFixture {
+          override protected def recoveryStrategyFixture: Boolean = true
           override protected def known_repair_limit: Int = 0
           override protected def known_phase_checks = Vector("phase-test", "phase-sibling")
         }
@@ -341,6 +354,7 @@ final class GoalPhaseValidationRecoveryOperationSpec extends AnyWordSpec with Gi
       "in spec:goal-phase-validation-recovery, example:E14, rules:R3,R4,R8,R9, phase:6.4") {
       "bind the latest real failure and require its own independent direction after reopening" in {
         object Fixture extends GoalPhaseKnownFailedPhaseValidationFixture {
+          override protected def recoveryStrategyFixture: Boolean = true
           override protected def known_repair_limit: Int = 0
         }
         Given("docs/spec/goal-phase-validation-recovery.md R3,R4,R8,R9 E14: a NEW isolated normal Operation fixture")
@@ -458,8 +472,10 @@ final class GoalPhaseValidationRecoveryOperationSpec extends AnyWordSpec with Gi
         Files.writeString(root.resolve("phase-ready"), "ready\n")
         Fixture.inKnownEpisode(root) { episode =>
           val review = episode.advance(identity)
+          val reviewHistory = episode.current(identity).history
           val repeated = episode.advance(identity)
           val current = episode.current(identity)
+          current.history shouldBe reviewHistory
           val retained = preserved.map { (key, _) => key -> episode.retained(identity, source, key).get }
           Then("one real fresh Test reaches PhaseReview with all bindings, counters, commits and old records retained")
           review.sessionId shouldBe identity
@@ -472,7 +488,7 @@ final class GoalPhaseValidationRecoveryOperationSpec extends AnyWordSpec with Gi
           review.work.get.completed.head.commit.identity shouldBe closedtip.trim
           review.repairProgress shouldBe Some(V.GoalPhaseRepairProgress(0, 0, 0, Some("sm-workflow.repair-trend.v1"), Some(0), Some(0)))
           review.work.get.review.get.checks.head.exitCode shouldBe Some(0)
-          repeated shouldBe review
+          repeated.copy(invocationMetrics = None) shouldBe review.copy(invocationMetrics = None)
           Fixture.phaseExecutions(root).size shouldBe 2
           current.history.take(before.get.history.size) shouldBe before.get.history
           current.history.count(_.causation.value.startsWith("ordered-known-failed-phase-validation-recovery:")) shouldBe 1

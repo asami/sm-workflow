@@ -7463,7 +7463,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             Some(GoalPhaseRepairProgress.publicSnapshot(GoalPhaseRepairProgress.snapshot(cursor.controller)))), cursor.findings)
           // Metrics are passive: an unavailable read must not change this early control result.
           val projected = try {
-            F.sessionC(source.current.identity.value, d, definition, core).toOption
+            F.retainedSessionC(source.current.identity.value, d, definition, core).toOption
               .map(current => _project_validation_delta(source, current, fallback, result)).getOrElse(fallback)
           } catch { case NonFatal(_) => fallback }
           Consequence.success(projected)

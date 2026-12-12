@@ -216,17 +216,40 @@ Totals are 11,904 versus 16,557 tokens, an increase of 4,653 with advisory
 evidence. This small sample shows no measured quality improvement or call
 reduction. See `comparison-results.json` and `case-provenance.json`.
 
-The four identical replacements were checked using one shared ordinary
-post-repair fixture replay, not four independent executions: common Scalafmt,
-then typed Compile of staged candidate
-`285426fa28f38c2629dc66d3fe5e21b5b951cd39`, then independent-review dispatch
-readiness. This establishes one technically accepted correction on the
-identical replay, not end-to-end independent-review latency for each arm.
-The replay took 11,976 ms from fixture proposal generation to review-ready.
-The explicitly selected standalone typed test exited 0 in 72,478 ms including
-sbt startup. The fixture requires `SM_WORKFLOW_P34_ADVISORY_REPLAY` pointing
-to `replay-input.json` and explicit `GoalPhaseRepairProviderFormattingSpec`
-selection. See `replay-result.json` and `advance-stderr.log`.
+The four identical `42` replacements were checked using one shared ordinary
+post-repair fixture replay with common Scalafmt, typed Compile of staged candidate
+`285426fa28f38c2629dc66d3fe5e21b5b951cd39`, and one independent review
+admitted by the native workflow. The accepted replay ran from proposal
+materialization through admission in 78.172 s, including 11.556 s to review
+readiness and 66.616 s for independent review and native admission. The independent
+reviewer was `/root/p34_fixture_acceptance`; the native submission reported
+`accept` and `accepted=true` for continuation
+`68b84a042d43ee53acc3dc32b67b01a6:ordered-review:70`.
+
+Adding that one measured common interval to each arm's separately measured
+command wall time gives the following composed times through acceptance.
+
+| Case | Advisory | Composed time |
+| --- | --- | ---: |
+| Empty | Without | 103.902 s |
+| Empty | With | 106.572 s |
+| Rejected | Without | 99.602 s |
+| Rejected | With | 107.502 s |
+
+The diagnostic commands and shared replay ran separately. These sums combine
+the four command measurements with one observed independent admission; each
+total is a composed estimate, and independent end-to-end latency distributions
+remain unmeasured. See
+`timed-acceptance/timed-acceptance-summary.json`,
+`timed-acceptance/review-ready.json`, `timed-acceptance/review-work.json`,
+`timed-acceptance/review-signed.json`, and
+`timed-acceptance/replay-result.json` for the measured stages and actual
+review and acceptance receipts. The original `replay-result.json` and
+`advance-stderr.log` remain historical review-ready evidence. That earlier
+replay took 11,976 ms to review readiness, and its explicitly selected typed
+test exited 0 in 72,478 ms including sbt startup. The fixture requires
+`SM_WORKFLOW_P34_ADVISORY_REPLAY` pointing to `replay-input.json` and explicit
+`GoalPhaseRepairProviderFormattingSpec` selection.
 
 ### Real work and installed positive cases
 
