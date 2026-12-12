@@ -26,6 +26,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
   val followupIntentCause = "ordered-native-review-api:followup-intent:v2"
   val followupResultCause = "ordered-native-review-api:followup-result:v2"
   private val _reissue_cause = "ordered-native-review-api:reissue-unknown"
+  private val _automatic_reissue_cause = "ordered-native-review-api:reissue-returned-daily"
 
   private val _result_not_admitted = "typed-result-not-admitted"
   private val _rejection_stage = "review.result.rejection-stage"
@@ -190,6 +191,28 @@ private[admission] object GoalPhaseNativeReviewAttempt {
         returnedResultRejection(value)) &&
       _reissue_boundary(value, returnedResultRejection(value))
 
+  def automaticReturnedDailyReissue(value: Retained): Boolean = {
+    val effective = _effective_result_attempt(value)
+    effective.binding.verifiedFree && reissuable(value) && returnedResultRejection(effective) &&
+      effective.outcome.flatMap(_.receipt).exists { receipt =>
+        val facts = receipt.facts.hcursor
+        receipt.provider.contains("openai") &&
+          facts.get[String]("ai.task.disposition").contains("api-completed") &&
+          facts.get[String]("ai.task.routing_policy").contains("verified-free-v1") &&
+          facts.get[String]("ai.usage.reservation_basis").contains(_daily_reservation) &&
+          _phase_receipt(effective.binding, receipt) && _single_terminal_route(receipt, verifiedfreeonly = true)
+      }
+  }
+
+  def automaticReissue(record: InstanceRecord): Boolean = record.causation.value == _automatic_reissue_cause
+
+  def automaticReissueBinding(binding: Binding): Boolean =
+    binding.verifiedFreePolicy.contains(true) && !binding.dailyOnly.contains(true) &&
+      binding.profile.flatMap(_.dispatchDecision).exists(_.transport == "api")
+
+  private def _is_reissue_cause(cause: String): Boolean =
+    cause == _reissue_cause || cause == _automatic_reissue_cause
+
   private def _reissue_boundary(value: Retained, allowFollowupRejection: Boolean): Boolean =
     if (value.value.binding.followupSlotsVersion.contains(2))
       value.followup.exists(round => round.value.phase == "result" &&
@@ -252,14 +275,18 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       next.binding.profile.flatMap(_.fallbackDecision) == fallback)(original.binding.attempt)
   }
 
-  private def _single_terminal_route(receipt: Receipt): Boolean = {
-      val routes = for {
-        raw <- receipt.facts.hcursor.get[String]("ai.task.route_attempts").toOption
-        json <- io.circe.parser.parse(raw).toOption
-        attempts <- json.hcursor.get[Vector[Json]]("attempts").toOption
-      } yield attempts.map(_.hcursor.get[String]("disposition").toOption)
-      routes.exists(attempts => attempts.count(_.contains("completed")) == 1 &&
-        attempts.forall(_.exists(Set("completed", "failed", "declined"))))
+  private def _single_terminal_route(receipt: Receipt, verifiedfreeonly: Boolean = false): Boolean = {
+    val routes = for {
+      raw <- receipt.facts.hcursor.get[String]("ai.task.route_attempts").toOption
+      json <- io.circe.parser.parse(raw).toOption
+      attempts <- json.hcursor.get[Vector[Json]]("attempts").toOption
+    } yield attempts.map(_.hcursor)
+    routes.exists { attempts =>
+      val dispositions = attempts.map(_.get[String]("disposition").toOption)
+      dispositions.count(_.contains("completed")) == 1 &&
+        dispositions.forall(_.exists(Set("completed", "failed", "declined"))) &&
+        (!verifiedfreeonly || !attempts.exists(_.get[String]("route").contains("openai-prepaid-credit")))
+    }
   }
 
   def rejectedResultFallbackWorkMatches(retained: Retained, input: S.Request,
@@ -273,11 +300,14 @@ private[admission] object GoalPhaseNativeReviewAttempt {
         input.operatingProfile.flatMap(_.dispatchDecision).contains(decision))
   }
 
-  def reissueC(session: F.Session, configuration: Configuration, core: ActionCall.Core, original: Retained):
+  def reissueC(session: F.Session, configuration: Configuration, core: ActionCall.Core, original: Retained,
+    automatic: Boolean = false):
     Consequence[InstanceRecord] = for {
-    _ <- if (reissuable(original) && original.record == session.current) Consequence.unit
+    _ <- if (original.record == session.current && (if (automatic) automaticReturnedDailyReissue(original) else reissuable(original)))
+      Consequence.unit
       else F.invalid("review reissue requires the current returned UNKNOWN attempt")
-    entry <- _entry_c(original.record, _reissue_cause)
+    cause = if (automatic) _automatic_reissue_cause else _reissue_cause
+    entry <- _entry_c(original.record, cause)
     adapter <- session.storage.bindMechanicalC(F.advanceOperation, _reissue_codec)
     binding = original.value.binding
     value = Reissue(binding.attempt, session.participantIdentity)
@@ -295,9 +325,12 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     participant: String, core: ActionCall.Core, original: Retained):
     Consequence[Option[InstanceRecord]] = for {
     next <- GoalPhaseNativeHistory.nextC(current, original.record)
-    result <- if (!next.exists(_.causation.value == _reissue_cause)) Consequence.success(None)
-      else for {
-        _ <- if (retainedReissuable(original)) Consequence.unit else F.invalid("reissue crosses an ineligible review attempt")
+    result <- next.filter(entry => _is_reissue_cause(entry.causation.value)) match {
+      case None => Consequence.success(None)
+      case Some(entry) => for {
+        _ <- if (if (entry.causation.value == _automatic_reissue_cause)
+            automaticReturnedDailyReissue(original) else retainedReissuable(original)) Consequence.unit
+          else F.invalid("reissue crosses an ineligible review attempt")
         adapter <- storage.bindMechanicalC(F.advanceOperation, _reissue_codec)
         binding = original.value.binding
         saved <- adapter.loadRetainedC(_reference(binding.session, binding.sourceRevision, "reissue-unknown"))(using core.executionContext)
@@ -305,8 +338,9 @@ private[admission] object GoalPhaseNativeReviewAttempt {
         _ <- if (saved.receipt.current == original.record &&
             saved.receipt.payload.value == Reissue(binding.attempt, participant)) Consequence.unit
           else F.invalid("review reissue crosses the retained attempt or participant")
-        record <- GoalPhaseSourceHistoryRecovery._adjacent_c(current, original.record, saved.receipt.next, _reissue_cause)
+        record <- GoalPhaseSourceHistoryRecovery._adjacent_c(current, original.record, saved.receipt.next, entry.causation.value)
       } yield Some(record)
+    }
   } yield result
 
   /** Versioned representation for the two additional fixed slots. This type
@@ -1346,7 +1380,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       original <- GoalPhaseNativeHistory.prefixC(current, InstanceRevision(revision))
       attempt <- retainedC(storage, current, original, core)
       _ <- if (attempt.value.binding.matches(input) && route(attempt.value) == Route.Codex) Consequence.unit
-        else if (original.causation.value == _reissue_cause && returnedResultRejection(attempt))
+        else if (_is_reissue_cause(original.causation.value) && returnedResultRejection(attempt))
           _rejected_result_caller_readable_c(storage, current, original, attempt, input, work, core)
         else F.invalid("issued review belongs to the native provider route")
     } yield () else Consequence.unit
@@ -1355,6 +1389,8 @@ private[admission] object GoalPhaseNativeReviewAttempt {
   private def _rejected_result_caller_readable_c(storage: WorkflowComponentStorage, current: InstanceRecord,
     reissue: InstanceRecord, successor: Retained, input: S.Request,
     work: WorkflowInteraction[S.Request, Nothing], core: ActionCall.Core): Consequence[Unit] = for {
+    _ <- if (!automaticReissue(reissue) || automaticReissueBinding(successor.value.binding)) Consequence.unit
+      else F.invalid("automatic review reissue crosses its verified-free phase routing binding")
     previous <- GoalPhaseNativeHistory.prefixC(current, InstanceRevision(reissue.revision.value - 1))
     offset <- previous.causation.value match {
       case `resultCause` => Consequence.success(2)

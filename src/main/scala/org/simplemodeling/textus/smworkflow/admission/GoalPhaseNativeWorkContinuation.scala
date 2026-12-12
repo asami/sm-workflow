@@ -1163,6 +1163,12 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       old <- cursor.nativeReview.filter(value => value.value.binding.attempt == attempt &&
           value.record == source.current && NativeReviewAttempt.reissuable(value))
         .map(Consequence.success).getOrElse(F.invalid("The selected review is not the current returned UNKNOWN attempt"))
+      result <- _reissue_review_c(source, cursor, old, core, automatic = false)
+    } yield result
+
+    private def _reissue_review_c(source: F.Session, cursor: Cursor, old: NativeReviewAttempt.Retained,
+      core: ActionCall.Core, automatic: Boolean):
+      Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = for {
       semantic <- cursor.controller.next match {
         case value: O.Semantic if _is_review_kind(value.key.kind.toString) => Consequence.success(value)
         case _ => F.invalid("The selected UNKNOWN attempt has no current independent review")
@@ -1179,7 +1185,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       } yield () else Consequence.unit
       _ <- if (GoalPhaseQualification.satisfied(d, plan.controller, plan.validation, core)) Consequence.unit
         else F.invalid("The current candidate does not meet the retained review qualification")
-      saved <- NativeReviewAttempt.reissueC(source, d.configuration, core, old)
+      saved <- NativeReviewAttempt.reissueC(source, d.configuration, core, old, automatic)
       wait <- F.waitC(saved, "Review reissue authorized", "Original provider outcome remains UNKNOWN")
       result <- _after_native_c(source, cursor.copy(from = old.record), wait, core)
     } yield result
@@ -2937,6 +2943,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           expected = _request(source, bound, semantic, context, None, None)
           _ <- if (cursor.nativeReview.isEmpty && retained.value.binding.matches(expected) &&
               cursor.reissuedUnknownReview.forall(prior => NativeReviewAttempt.reissueSuccessorMatches(prior, retained.value.binding)) &&
+              (!NativeReviewAttempt.automaticReissue(cursor.from) ||
+                NativeReviewAttempt.automaticReissueBinding(retained.value.binding)) &&
               cursor.dailyReviewRetry.forall(prior => retained.value.binding.dailyOnly == _review_retry_daily(prior) &&
                 prior.value.binding.sameReview(retained.value.binding)) &&
               retained.value.binding.intervening.forall(e => context.exists(_.priorReviews.exists(prior =>
@@ -2962,7 +2970,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             case None if rejectedfallback.nonEmpty =>
               _next_cursor_c(cursor.copy(from = retained.record,
                 nativeReview = Some(retained.copy(rejectedResultFallbackFrom = rejectedfallback)), dailyReviewRetry = None))
-            case None if GoalPhaseNativeReviewAttempt.dailyRetryable(retained) => for {
+            case None if !NativeReviewAttempt.automaticReissue(cursor.from) && NativeReviewAttempt.dailyRetryable(retained) => for {
               successor <- GoalPhaseNativeHistory.nextC(source.current, retained.record)
               next <- successor match {
                 case Some(entry) if entry.causation.value == GoalPhaseNativeReviewAttempt.intentCause =>
@@ -2978,7 +2986,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             case None => NativeReviewAttempt.configurationDiagnostic(errorBinding, retained.value.outcome).fold {
               if (GoalPhaseNativeReviewAttempt.route(retained.value) == GoalPhaseNativeReviewAttempt.Route.Wait) {
                 val summary = GoalPhaseNativeReviewAttempt.retainedSummary(retained)
-                val selection = if (GoalPhaseNativeReviewAttempt.reissuable(retained) && cursor.reissuedUnknownReview.isEmpty)
+                val selection = if (NativeReviewAttempt.reissuable(retained) && cursor.reissuedUnknownReview.isEmpty &&
+                    !NativeReviewAttempt.automaticReturnedDailyReissue(retained))
                   s" The current attempt for an explicit review reissue is ${binding.attempt}." else ""
                 _paused_c(source, cursor.copy(nativeReview = Some(retained)), summary + selection)
               } else _next_cursor_c(cursor.copy(from = retained.record, nativeReview = Some(retained), dailyReviewRetry = None))
@@ -4556,7 +4565,13 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
               source.current.causation.value.startsWith("ordered-release-closure:") =>
             GoalPhaseNativeReleaseClosure.advanceC(source, d, core, cursor.repositoryFrontier.get, cursor.controller, acknowledgement)
               .flatMap(_after_native_c(source, cursor, _, core))
-          case Paused(cursor, reason, false) => _wait_cursor_c(cursor, reason)
+          case Paused(cursor, reason, false) =>
+            cursor.nativeReview.filter(review => cursor.reissuedUnknownReview.isEmpty &&
+              review.record == source.current && NativeReviewAttempt.automaticReturnedDailyReissue(review)).fold(
+              _wait_cursor_c(cursor, reason)) { review =>
+              GoalPhaseParticipantAdmission.admitC(source.participantIdentity, core.executionContext)
+                .flatMap(_ => _reissue_review_c(source, cursor, review, core, automatic = true))
+            }
           case Frontier(cursor) if cursor.nativeReview.exists(review => review.record == source.current &&
               review.grouped.isEmpty && review.followup.isEmpty && review.value.binding.followupSlotsVersion.contains(2) &&
               review.value.outcome.exists(_.status == "timed-out")) =>
@@ -6668,6 +6683,10 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       } yield program
       binding = unselectedBinding.copy(claudeProgram = claude.toOption,
         verifiedFreePolicy = Option.when(selection.toOption.exists(_._2))(true))
+      _ <- if (NativeReviewAttempt.automaticReissue(cursor.from) &&
+          (choice.isEmpty || !NativeReviewAttempt.automaticReissueBinding(binding)))
+        Consequence.configurationInvalid("Automatic daily review reissue requires the typed phase provider runner and an eligible API review selection")
+      else Consequence.unit
       _ <- if (binding.dailyOnly.contains(true)) input match {
         case Left(skipped) => Consequence.configurationInvalid(
           "Cannot resume the daily native review: " + NativeReviewAttempt.noSendDetail(skipped))

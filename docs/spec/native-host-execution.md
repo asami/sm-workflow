@@ -2435,6 +2435,16 @@ completion metrics and reused by recollection. They do not authorize an effect,
 change native outcomes or replace independent evidence preparation. Missing or
 crossed attribution stays unavailable; metrics never trigger workflow repair.
 
+An ordinary GoalPhase Advance can recover one conclusively returned verified
+daily review whose result failed public decoding, typed conversion or canonical
+validation. The runtime records the retry against the original attempt and
+rechecks the participant, independent review scope, current candidate, retained
+validation and verified-free routing before dispatch. It preserves both
+attempts and their actual outcomes. A second unusable response may lead to the
+retained independent Codex assignment when its route remains authorized.
+The caller handles only an issued Request. Exceptional eligible reissues may
+still use the separately authorized `reissueUnknownReview` operation option.
+
 New GoalTask and destination DelegateTask Starts preflight their prospective
 semantic stages through the same pure operating-profile capture used by GoalPhase.
 A destination requires a valid actual logical origin with the

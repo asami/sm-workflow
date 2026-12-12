@@ -850,15 +850,18 @@ allowance, candidate and independence before a fresh attempt. A pending intent
 without a result or UNKNOWN without daily attribution follows its existing
 recovery boundary.
 
-For a retained unusable provider response at public decoding, typed conversion
-or canonical validation, use `reissueUnknownReview` only when the authenticated
-Phase participant authorizes it for the exact eligible current attempt. The
-runtime can issue one fresh independent review with the same candidate and
-checks. If both responses conclusively returned unusable and the retained Codex
-assignment is authorized, ordinary Advance may issue that assignment. A
-provider timeout reported as a decline follows the runtime's returned route.
-Dispatch only an actual issued Request and keep the original attempts, accepted
-checks and repair counts.
+Use ordinary `advanceGoalPhase` when a verified daily provider response
+conclusively returned and failed public decoding, typed conversion or canonical
+validation. The runtime binds at most one fresh independent review to the
+same candidate, retained checks and authorized verified-free routing policy.
+The runtime selects the attempt from its own retained history. If a second
+response conclusively returns unusable, an authorized retained Codex
+assignment can follow. Dispatch only an actual issued Request.
+
+For other eligible retained attempts, use `reissueUnknownReview` only when
+the authenticated Phase participant authorizes the exact current attempt.
+A provider timeout reported as a decline follows the runtime's returned
+route. Keep the original attempts, accepted checks and repair counts.
 
 Use `releaseUnstartedReview` only for the current issued review whose retained
 API package preparation stopped before send. The owning caller must be able

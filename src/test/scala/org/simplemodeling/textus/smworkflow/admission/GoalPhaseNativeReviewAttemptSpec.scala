@@ -67,6 +67,34 @@ final class GoalPhaseNativeReviewAttemptSpec extends AnyWordSpec with Matchers w
       A.reissueSuccessorMatches(receiptHistory, successor.copy(checksReceipt = "other-checks")) shouldBe false
       A.reissueSuccessorMatches(receiptHistory, successor.copy(candidate = _binding.candidate.copy(tree = "other-tree"))) shouldBe false
 
+      When("the ordinary continuation checks the producer's verified daily receipt and the retained follow-up slot")
+      val bound = _binding.copy(followupSlotsVersion = Some(2), verifiedFreePolicy = Some(true))
+      val daily = outcome.copy(receipt = Some(receipt.copy(facts = facts.mapObject(
+        _.add("ai.task.routing_policy", "verified-free-v1".asJson)))))
+      val request = A.followupRequestId(bound)
+      def _retained_(result: A.Outcome): A.Retained = {
+        val closed = A.FollowupCheckpoint(bound, result, request, "result", Some(A.skippedFollowup(result)))
+        A.Retained(null, A.Attempt(bound, Some(result)), Some(A.RetainedFollowup(null, closed)))
+      }
+      val retained = _retained_(daily)
+      Then("a completed active daily route qualifies and an unresolved or unverified result does not")
+      A.automaticReturnedDailyReissue(retained) shouldBe true
+      A.automaticReturnedDailyReissue(retained.copy(value = retained.value.copy(outcome = None))) shouldBe false
+      A.automaticReturnedDailyReissue(_retained_(outcome)) shouldBe false
+      val wrongbasis = daily.copy(receipt = daily.receipt.map(value => value.copy(facts =
+        value.facts.mapObject(_.add("ai.usage.reservation_basis", "provider-prepaid-balance".asJson)))))
+      A.automaticReturnedDailyReissue(_retained_(wrongbasis)) shouldBe false
+      A.automaticReturnedDailyReissue(retained.copy(followup = None)) shouldBe false
+      val first = daily.copy(status = "context-request", reason = "review-evidence-requested")
+      val secondroutes = routes.mapObject(_.add("request_id", request.asJson))
+      val second = daily.copy(receipt = daily.receipt.map(value => value.copy(facts = value.facts.mapObject(
+        _.add("ai.task.id", request.asJson).add("ai.task.route_attempts", secondroutes.noSpaces.asJson)))))
+      def _after_followup_(result: A.Outcome): A.Retained =
+        A.Retained(null, A.Attempt(bound, Some(result)), Some(A.RetainedFollowup(null,
+          A.FollowupCheckpoint(bound, first, request, "result", Some(result)))))
+      A.automaticReturnedDailyReissue(_after_followup_(second)) shouldBe true
+      A.automaticReturnedDailyReissue(_after_followup_(daily)) shouldBe false
+
       When("the prior runtime saved a reissue after an active completion and a separate unresolved route")
       val earlier = Json.obj("route" -> "local-ollama".asJson, "attempt_id" -> "local-uncertain".asJson,
         "disposition" -> "uncertain".asJson)

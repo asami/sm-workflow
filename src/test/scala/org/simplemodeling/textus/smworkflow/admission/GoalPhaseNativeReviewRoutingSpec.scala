@@ -441,6 +441,8 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
       "legacy-only", "required-generic-only", "local-repair", "daily-repair-successor")
     val partitionModes = Vector("many-independent-findings", "compiler-independent-daily")
     val checkpointmodes = Vector("interrupted-group-repair", "interrupted-daily-repair", "interrupted-first-followup", "generic-repair-uncertain", "generic-repair-timeout", "generic-review-timeout")
+    val automaticmodes = Vector("automatic-daily-corrected", "automatic-daily-codex", "automatic-daily-uncertain",
+      "automatic-daily-exhausted")
     val canonicalmodes = Vector("canonical-codex-fallback", "canonical-with-unresolved-route", "public-result-to-codex")
     val auditCaller = reviewOversizeOnly || codexObservationOnly
     val modes = if (auditCaller) Vector("review-package-oversize", "compiler-preflight-log-join")
@@ -453,8 +455,8 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
       else if (groupedFreeOnly) Vector("grouped-completed", "independent-repair")
       else if (prelaunchOnly) Vector("claude-compiler-prelaunch", "claude-compiler-launch-uncertain")
       else if (assignedOnly) Vector("claude-assigned-bug", "claude-assigned-timeout", "claude-assigned-unconfirmed")
-      else if (claudeOnly) Vector("claude-fake-review", "claude-compiler", "claude-compiler-refused") else if (retainedEmptyAcceptanceOnly) Vector("retained-empty-criteria-review") else if (canonicalFallbackOnly) canonicalmodes else if (checkpointOnly) checkpointmodes else if (partitionOnly) partitionModes
-      else if (continuationOnly) continuationModes else originalModes
+      else if (claudeOnly) Vector("claude-fake-review", "claude-compiler", "claude-compiler-refused") else if (retainedEmptyAcceptanceOnly) Vector("retained-empty-criteria-review") else if (canonicalFallbackOnly) canonicalmodes ++ automaticmodes else if (checkpointOnly) checkpointmodes else if (partitionOnly) partitionModes
+      else if (continuationOnly) continuationModes else originalModes ++ automaticmodes
     val episodes = if (profileDefaultsOnly) Vector(
       "completed-http-identity" -> Some("mini-full"),
       "compiler-preflight-local" -> Some("mini-full"),
@@ -485,9 +487,9 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
         val normal = ThreeWorkflowNormalHostFixture.definition(root)
         val retainedempty = mode == "retained-empty-criteria-review"
         val configuredacceptance = mode == "missing-acceptance" || retainedempty
-        val repeatcanonical = canonicalmodes.contains(mode)
+        val automatic = automaticmodes.contains(mode)
         val publicrejection = mode == "public-result-to-codex"
-        val canonicalreissue = mode == "reissue-canonical-rejection" || repeatcanonical
+        val canonicalreissue = mode == "reissue-canonical-rejection" || canonicalmodes.contains(mode) || automatic
         val many = mode == "many-independent-findings" || mode == "interrupted-group-repair"
         val interruptedFirst = mode == "interrupted-first-followup"
         val interruptedDaily = mode == "interrupted-daily-repair" || interruptedFirst
@@ -794,7 +796,20 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
                 "ai.task.disposition" -> (if (uncertain) "api-uncertain" else "unavailable"), "ai.task.reason" -> reason,
                 "ai.task.route_attempts" -> attempts.noSpaces)))
             }
+            else if (mode == "automatic-daily-uncertain" && calls.size == 2) {
+              val attempts = Json.obj("schema_version" -> Json.fromString("textus-ai.route-attempts.v1"),
+                "request_id" -> Json.fromString(typedId),
+                "work_identity" -> Json.fromString(wire.get[String]("workIdentity").toOption.get),
+                "attempts" -> Json.arr(Json.obj("attempt_id" -> Json.fromString("unsolved-daily"),
+                  "route" -> Json.fromString("openai-daily"), "disposition" -> Json.fromString("uncertain"))))
+              Consequence.success(AiRecordResponse(Record.empty, None, Map(
+                "ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> typedId,
+                "ai.task.routing_policy" -> "verified-free-v1", "ai.task.thinking_model" -> thinking,
+                "ai.task.disposition" -> "api-uncertain", "ai.task.reason" -> "provider-result-unconfirmed",
+                "ai.task.route_attempts" -> attempts.noSpaces)))
+            }
             else if ((mode == "claude-fake-review" || mode == "reissue-canonical-rejection" && calls.size > 1 ||
+                mode == "automatic-daily-exhausted" && calls.size == 2 ||
                 (mode.startsWith("claude-compiler") || assignedOnly) && program ||
                 groupedClaudeRepairOnly && program && typedId.endsWith(":repair-unit-2") ||
                 groupedClaudeOnly && _packet(req).hcursor.get[String]("kind").contains("ReviewStep") &&
@@ -840,10 +855,11 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
                 "findings" -> findings)
               else if (mode == "context-incomplete") Record.dataAuto("outcome" -> "insufficient-context",
                 "summary" -> "Fixture needs an external interface", "findings" -> Vector.empty[String])
-              else if (publicrejection && calls.size == 1) GoalPhaseNativeMetadata.record(Json.obj(
-                "outcome" -> Json.fromString("accepted"), "summary" -> Json.fromString("Fixture invalid verdict"),
-                "findings" -> Json.arr(), "newProviderField" -> Json.fromString("future-value"), "omittedNull" -> Json.Null))
-              else if (canonicalreissue) Record.dataAuto("outcome" -> "accept",
+              else if (publicrejection && calls.size == 1 || mode == "automatic-daily-codex" && calls.size == 2)
+                GoalPhaseNativeMetadata.record(Json.obj(
+                  "outcome" -> Json.fromString("accepted"), "summary" -> Json.fromString("Fixture invalid verdict"),
+                  "findings" -> Json.arr(), "newProviderField" -> Json.fromString("future-value"), "omittedNull" -> Json.Null))
+              else if (canonicalreissue && (mode != "automatic-daily-corrected" || calls.size == 1)) Record.dataAuto("outcome" -> "accept",
                 "summary" -> "Fixture report includes an unrelated acceptance criterion", "findings" -> Vector.empty[String],
                 "acceptance" -> Record.dataAuto("conditions" -> Vector(Record.dataAuto("identity" -> "foreign-criterion",
                   "status" -> "satisfied", "detail" -> "Fixture only")), "advisories" -> Vector.empty[String]))
@@ -890,10 +906,13 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
                   !groupedReview && !canonicalreissue && !retainedempty) metadata else {
                 val key = "ai.provider.http.request-id"
                 val responseId = if (groupedReview) s"req_grouped_review_${calls.size}" else "req_original_review"
+                val monthly = canonicalreissue && !automatic
+                val basis = if (monthly) "verified-promotional-credit-reservation" else "verified-daily-reservation"
+                val route = if (monthly) "openai-complimentary-monthly" else "openai-daily"
                 val observed = Map("ai.execution.provider" -> "openai", "ai.execution.model" -> "gpt-6-astra",
-                  "ai.usage.reservation_basis" -> "verified-daily-reservation", key -> responseId)
+                  "ai.usage.reservation_basis" -> basis, key -> responseId)
                 val receipt = Json.obj(observed.toVector.map((name, value) => name -> Json.fromString(value))*)
-                val attempt = Json.obj("attempt_id" -> Json.fromString("completed-route"), "route" -> Json.fromString("openai-daily"),
+                val attempt = Json.obj("attempt_id" -> Json.fromString("completed-route"), "route" -> Json.fromString(route),
                   "disposition" -> Json.fromString("completed"), "receipt" -> receipt)
                 val unresolved = Option.when(mode == "canonical-with-unresolved-route" && calls.size == 2)(Json.obj(
                   "attempt_id" -> Json.fromString("unresolved-local-route"), "route" -> Json.fromString("local-ollama"),
@@ -1699,9 +1718,10 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
           val stepcalls = calls.filter(req => !_isRepair(req) &&
             _packet(req).hcursor.get[String]("kind").toOption.contains("ReviewStep"))
           stepcalls.size shouldBe (if (compiler) 1 else if (independent) 3
+            else if (automatic) 2
             else if (mode == "expanded-uncertain-repair") 1
             else if (repairing || groupedReview) 2 else 1)
-          if (mode != "completed" && !groupedReview && !repairing) calls.size shouldBe 1
+          if (mode != "completed" && !automatic && !groupedReview && !repairing) calls.size shouldBe 1
           if (singleFreeOnly) {
             val scoped = calls.filter(req => _isRepair(req) ||
               _packet(req).hcursor.get[String]("kind").toOption.contains("ReviewStep"))
@@ -1991,6 +2011,64 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
                 properties = NativeWorkflowOperationInputFixture.advance(session.value) :+
                   Property("reissueUnknownReview", _id(calls.head), None)), actor).isSuccess shouldBe false
               calls.size shouldBe 1
+            case "automatic-daily-corrected" | "automatic-daily-codex" | "automatic-daily-uncertain" |
+                "automatic-daily-exhausted" =>
+              val successor = stepcalls.last
+              val attempt = _id(request)
+              val reissue = "ordered-native-review-api:reissue-returned-daily"
+              val retried = causes.indexOf(reissue)
+              causes.count(_ == reissue) shouldBe 1
+              causes should not contain "ordered-native-review-api:reissue-unknown"
+              causes.take(retried).lastOption shouldBe Some(GoalPhaseNativeReviewAttempt.followupResultCause)
+              causes.slice(retried + 1, retried + 3) shouldBe
+                Vector(GoalPhaseNativeReviewAttempt.intentCause, GoalPhaseNativeReviewAttempt.resultCause)
+              _id(successor) should not be attempt
+              _materialized.get(successor) should include ("Use only IDs listed for this issued review")
+              stepcalls.map(_generic(_).get[String]("routingPolicy").toOption) shouldBe Vector.fill(2)(Some("verified-free-v1"))
+              _packet(successor).hcursor.downField("candidate").focus shouldBe _packet(request).hcursor.downField("candidate").focus
+              _packet(successor).hcursor.get[String]("checksReceipt").toOption shouldBe _packet(request).hcursor.get[String]("checksReceipt").toOption
+              second.repairProgress shouldBe first.repairProgress
+              causes should not contain completion
+              if (mode == "automatic-daily-corrected") {
+                causes.count(_ == (_id(successor) + ":result")) shouldBe 1
+                second.work.map(_.kind) should not contain "ReviewStep"
+              } else {
+                calls.size shouldBe 2
+                causes.drop(retried).count(_ == GoalPhaseNativeReviewAttempt.intentCause) shouldBe 1
+                causes.drop(causes.indexOf(GoalPhaseNativeReviewAttempt.intentCause)).exists(
+                  _.startsWith("ordered-validation")) shouldBe false
+                second.issuedWorkContext shouldBe first.issuedWorkContext
+                if (mode == "automatic-daily-uncertain") {
+                  first.kind shouldBe "Wait"
+                  second.kind shouldBe "Wait"
+                  second.work shouldBe None
+                  second.message should include ("UNKNOWN")
+                } else {
+                  first.work.map(_.kind) shouldBe Some("ReviewStep")
+                  if (mode == "automatic-daily-exhausted") {
+                    sentReviews.map(_id) shouldBe Vector(attempt)
+                    second.message should include ("known-exhausted")
+                  } else {
+                    sentReviews.map(_id) shouldBe stepcalls.map(_id)
+                    second.message should include ("retained independent Codex assignment")
+                    second.message should include (attempt)
+                    second.message should include (_id(successor))
+                    second.message should include ("rejection stage=public-result")
+                    second.message should include ("rejection reason=invalid-public-outcome")
+                  }
+                  causes.drop(retried).count(_.startsWith("ordered-review-issued:")) shouldBe 1
+                  prepare(call => call.goalWorkC(session).map { value =>
+                    val order = value.current.asInstanceOf[WorkflowContinuation.WorkOrder[GoalPhaseNativeWork.Request]]
+                    val assigned = order.request.input.getOrElse(fail("Expected the retained Codex review input")).value
+                    assigned.candidate.map(_.tree) shouldBe _packet(successor).hcursor.downField("candidate").get[String]("tree").toOption
+                    assigned.checksReceipt shouldBe _packet(successor).hcursor.get[String]("checksReceipt").toOption
+                    assigned.operatingProfile.flatMap(_.dispatchDecision).map(_.transport) shouldBe Some("codex")
+                    order.requirement.disposition.map(_.placement.value) shouldBe Some("DELEGATED")
+                    order.requirement.disposition.map(_.independence.value) shouldBe Some("REQUIRED")
+                    ()
+                  })
+                }
+              }
             case "reissue-unknown" | "reissue-canonical-rejection" | "canonical-codex-fallback" |
                 "canonical-with-unresolved-route" | "public-result-to-codex" =>
               first.kind shouldBe "Wait"
