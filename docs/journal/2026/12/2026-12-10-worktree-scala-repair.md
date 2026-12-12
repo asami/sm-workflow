@@ -179,3 +179,104 @@ baseline runs. For remaining cases vary only the advisory section and count
 repeated mistakes, accepted repairs, all-round tokens and elapsed time.
 For formatting compare review time, style findings, unrelated churn and
 missed behavioral defects. Report real work separately from fixture runs.
+
+## P34-07 qualification results
+
+The evidence filenames below are relative to
+`~/backup/work.d/2026/12/p34-07-qualification-d01cc004` unless another
+path is given.
+
+### Matched local-model comparison
+
+Two controlled E007 cases, empty Metals actions and a rejected suggestion,
+were each run with and without advisory evidence. Within each case and round
+only that evidence and its introductory sentence varied; the candidate tree
+was `48eeac1dc378a8beae42d26e89edaa7b01dd5c48`, with the same schema per
+pair. All calls used installed Ollama `gpt-oss:20b`, the pinned local target
+and mini-full profile with effective think=low. The raw diagnostic does not
+report reasoning effort; the fixed profile supplies that setting.
+
+Round 1 replayed the ordinary-route materialized program-repair prompt through
+the actual model diagnostic. All four responses were insufficient-context;
+three included file entries that their outcome did not authorize as edits.
+None were applied, so there were zero repeated failed applied edits. Round 2
+used the same narrower compiler-repair request within each pair, with the
+owned source and E007; all four returned exactly `42`, one correct candidate
+correction per arm. Each arm made two local calls; two setup rejections before
+model dispatch are excluded. No model charges were incurred.
+
+| Case | Advisory | Tokens, two calls | Provider time | Command wall time |
+| --- | --- | ---: | ---: | ---: |
+| Empty | Without | 5,971 | 10,503 ms | 25.73 s |
+| Empty | With | 8,265 | 13,224 ms | 28.40 s |
+| Rejected | Without | 5,933 | 6,065 ms | 21.43 s |
+| Rejected | With | 8,292 | 14,083 ms | 29.33 s |
+
+Totals are 11,904 versus 16,557 tokens, an increase of 4,653 with advisory
+evidence. This small sample shows no measured quality improvement or call
+reduction. See `comparison-results.json` and `case-provenance.json`.
+
+The four identical replacements were checked using one shared ordinary
+post-repair fixture replay, not four independent executions: common Scalafmt,
+then typed Compile of staged candidate
+`285426fa28f38c2629dc66d3fe5e21b5b951cd39`, then independent-review dispatch
+readiness. This establishes one technically accepted correction on the
+identical replay, not end-to-end independent-review latency for each arm.
+The replay took 11,976 ms from fixture proposal generation to review-ready.
+The explicitly selected standalone typed test exited 0 in 72,478 ms including
+sbt startup. The fixture requires `SM_WORKFLOW_P34_ADVISORY_REPLAY` pointing
+to `replay-input.json` and explicit `GoalPhaseRepairProviderFormattingSpec`
+selection. See `replay-result.json` and `advance-stderr.log`.
+
+### Real work and installed positive cases
+
+The `ai-opportunities.jsonl` snapshot contained 653 records from canonical
+development Session `54ed68a73c952c76ae2b103afbf09289` through P34-06. Seven
+concrete Metals/Scalafix compiler candidate event records represented three
+distinct `(step, candidate, opportunityId)` opportunities: one P34-02 and
+two P34-03. No confirmed automatic application, successful automatic repair,
+or avoided provider call was observed for these opportunities. This is not a
+denominator for all defects or launches with incomplete telemetry, nor a
+general success rate. Installed positive examples below are seeded
+qualification and are separate from those unseeded development data.
+
+* Metals applied the E006 ReceiptLabel QuickFix to
+  `app/src/main/scala/Subject.scala` and recompiled successfully; see
+  `~/backup/work.d/2026/12/p34-02-metals-9a9adb893d0a/qualified/application-evidence.json`.
+* Scalafix applied RemoveUnused to the E198 Future import and recompiled
+  successfully, with missing and stale metadata controls; see
+  `~/backup/work.d/2026/12/p34-03-scalafix-46136a1b6095/qualified/evidence.json`.
+  P34-01 BSP evidence is under `p34-01-compiler-evidence-7d74d10637a1`.
+* P34-06's ordinary handoff at commit
+  `d01cc00403800889915d4a9475e7e2291a728d75` includes a controlled four-route
+  by two-tool-history matrix, real fixture formatting and compilation, and
+  escalation stopping on success. Its latest focused eight checks passed,
+  final Compile/ADMISSION and independent re-review were recorded in
+  `repair-final-validation-evidence.json`,
+  `qualified-repair-advance-response.json` and `rereview-submit-response.json`
+  under the retained `p34-06-initial/inventory-adopted/producer-inventory-adopted`
+  host input. These controlled providers are not the Ollama comparison.
+
+### Actual CNCF formatting and review comparison
+
+Installed qualification used CNCF canonical commit
+`010cb169ee1784b8797f2c05a53f2bd55406ecc0` and producer JAR SHA-256
+`0a56ded2048b5f9a869205db8e37fdd8fe93851438b90dc7db7df8833a72b3a3`.
+The effective qualification configuration used Scalafmt 3.8.6 and targeted
+filters; the checked-in 3.8.3 configuration remained unchanged. The original
+configuration control returned three unavailable; the filter control excluded
+three. The positive run applied two files and excluded one; a second run
+reported two unchanged and one excluded. Preview, applied and staged evidence
+uses tree `901264a8bc83e71585d0131f1626f90d2134f22b`, with typed Compile and
+TestCompile both exit 0 and the same tree presented to review. Structural and
+grouping readback and the individual effects are retained with
+`p34-cncf-qualification-evidence.json`.
+
+One synthetic matched review using the same model and effort reported three
+versus one style findings and 3 versus 5 seconds; both detected the same
+deliberately planted behavior change. The marker was neither applied nor
+executed. After subtracting the one-line behavior marker from each patch, the
+review diffs grew from 3 added and 3 deleted style lines to 97 added and 55
+deleted style lines, including the identical excluded-file whitespace change.
+This single sequential comparison does not establish faster review or a
+population effect. See `run-a.patch` and `run-b.patch`.

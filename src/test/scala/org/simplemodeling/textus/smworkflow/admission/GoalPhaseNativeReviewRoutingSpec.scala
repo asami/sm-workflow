@@ -322,6 +322,18 @@ private[admission] abstract class GoalPhaseNativeReviewRoutingFixture(continuati
     packet
   }
 
+  private lazy val _advisory_replay = Option.when(formattingOnly)(sys.env.get("SM_WORKFLOW_P34_ADVISORY_REPLAY"))
+    .flatten.map { name =>
+      val data = parse(Files.readString(Path.of(name))).fold(error => fail(error.message), identity).hcursor
+      val replies = data.get[Vector[Json]]("replies").fold(error => fail(error.message), identity)
+      val replacements = replies.map(_.hcursor.get[String]("replacement").fold(error => fail(error.message), identity)).distinct
+      replies.size shouldBe 4
+      replacements shouldBe Vector("42")
+      val candidate = data.get[String]("candidate").fold(error => fail(error.message), identity)
+      val output = data.get[String]("resultOutput").fold(error => fail(error.message), identity)
+      (candidate, replacements.head, Path.of(output))
+    }
+
   override protected def process_plan(root: Path, scenario: String, goal: ThreeWorkflowRuntimeParameters.Goal): Json = {
     val compile = super.process_plan(root, scenario, goal).mapObject(fields => fields.add("sbtPrograms",
       fields("sbtPrograms").getOrElse(fail("sbtPrograms absent")).mapArray(_.map(_.mapObject(
@@ -697,7 +709,8 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
     val partitionModes = Vector("many-independent-findings", "compiler-independent-daily")
     val checkpointmodes = Vector("interrupted-group-repair", "interrupted-daily-repair", "interrupted-first-followup", "generic-repair-uncertain", "generic-repair-timeout", "generic-review-timeout")
     val canonicalmodes = Vector("canonical-codex-fallback", "canonical-with-unresolved-route", "public-result-to-codex")
-    (if (formattingOnly) Vector("claude-compiler-local-success", "claude-compiler-openai-success",
+    (if (_advisory_replay.nonEmpty) Vector("claude-compiler-local-success-evidence-empty")
+      else if (formattingOnly) Vector("claude-compiler-local-success", "claude-compiler-openai-success",
         "claude-compiler", "claude-compiler-refused").flatMap(mode =>
           Vector(mode + "-evidence-empty", mode + "-evidence-rejected"))
       else if (singleFreeOnly) Vector("completed-http-identity", "local-repair")
@@ -786,7 +799,13 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
         var callerLocalWorks = Vector.empty[String]
         var liverepairintents = Map.empty[String, String]
         var fixtureErrors = Vector.empty[String]
+        var replayStarted = Option.empty[Long]
         def _repaired_(packet: Json): Record = {
+          val literal = _advisory_replay.fold("42") { case (candidate, replacement, _) =>
+            packet.hcursor.get[String]("candidate").toOption shouldBe Some(candidate)
+            replayStarted = Some(System.nanoTime())
+            replacement
+          }
           val issues = packet.hcursor.get[Vector[Json]]("assignedIssues").toOption.get
           val dispositions = issues.map { issue =>
             val identity = issue.hcursor.get[String]("identity").toOption.get
@@ -797,7 +816,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
             val range = row.hcursor
             val path = range.get[String]("path").toOption.get
             val original = range.get[String]("text").toOption.get
-            val replacement = original.replace("17", "42").replace("= false", "= true").replace("\"broken\"", "42")
+            val replacement = original.replace("17", "42").replace("= false", "= true").replace("\"broken\"", literal)
             Record.dataAuto("path" -> path, "blob" -> range.get[String]("blob").toOption.get,
               "firstLine" -> range.get[Int]("firstLine").toOption.get, "lastLine" -> range.get[Int]("lastLine").toOption.get,
               "expected" -> original, "replacement" -> (if (formattingOnly) replacement.replace("= 42", "=42") else replacement))
@@ -1377,6 +1396,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
               formattedSource should not include "=42"
             }
             val first = read_value[V.GoalPhaseAdvanceResult](_advance_())
+            val replayReady = System.nanoTime()
             val after = Files.readString(checkout.resolve(_source_path))
             if (mode == "claude-compiler-launch-uncertain") {
               first.kind shouldBe "Wait"
@@ -1485,6 +1505,13 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
             else Files.readAllLines(trace).size shouldBe 1
             if (apiFormatRoute.nonEmpty) dailyAttempts shouldBe empty
             calls.count(_isRepair) shouldBe 1
+            _advisory_replay.foreach { case (before, replacement, output) =>
+              val candidate = first.work.flatMap(_.candidate).getOrElse(fail("Replay has no validated candidate"))
+              val elapsed = (replayReady - replayStarted.getOrElse(fail("Replay did not apply the measured proposal"))) / 1000000
+              Files.writeString(output, Json.obj("sourceCandidate" -> Json.fromString(before),
+                "validatedCandidate" -> Json.fromString(candidate.tree), "replacement" -> Json.fromString(replacement),
+                "elapsedMillis" -> Json.fromLong(elapsed), "reviewReady" -> Json.True).noSpaces + "\n")
+            }
             scala.util.boundary.break(())
           }
           if (mode == "claude-fake-review") {

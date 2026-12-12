@@ -96,3 +96,8 @@ Replay known failures and exercise positive cases through ordinary Advance
 with installed tools. Compare matched failures with the earlier path.
 Measure verified automatic resolution, AI requests avoided, residual repair
 quality, total tokens and elapsed time. Obtain independent review.
+
+The P34-07 qualification results and limits are recorded in the
+[worktree repair journal](../journal/2026/12/2026-12-10-worktree-scala-repair.md#p34-07-qualification-results).
+The controlled comparison found no reduction in calls or improvement in
+measured repair quality.

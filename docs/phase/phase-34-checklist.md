@@ -70,3 +70,8 @@ Plan: [Phase 34](phase-34.md)
   controlled fixtures. Require successful installed Metals and Scalafix
   examples, actual CNCF Scalafmt application, ordinary repair handoff and
   independent review before closure.
+
+Qualification evidence and measured limitations are recorded in the
+[P34-07 journal report](../journal/2026/12/2026-12-10-worktree-scala-repair.md#p34-07-qualification-results).
+The four matching corrections reached review readiness through one shared
+replay.
