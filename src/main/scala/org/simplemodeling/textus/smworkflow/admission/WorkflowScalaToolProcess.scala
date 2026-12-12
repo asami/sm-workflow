@@ -1,7 +1,7 @@
 /**
  * @since   Nov. 24, 2026
  *  version Nov. 28, 2026
- * @version Dec.  3, 2026
+ * @version Dec. 12, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -222,6 +222,11 @@ private[smworkflow] object WorkflowScalaToolProcess {
       }
   }
 
+  /** Actual worktree mutation uses the independent CNCF per-tool grant.
+    * Its receipt is retained and admitted by the compiler-repair owner. */
+  def scalafixApplyC(core: ActionCall.Core, target: ScalaToolApplyTarget): Consequence[ScalaToolExecutionAttempt] =
+    new Execution(core).scalafixC(target)
+
   /** Strictly associate the single returned source with its literal requested path. */
   def replacement(input: Input, result: ProcessExecutionResult): Option[String] = {
     if (Option(input).isEmpty || Option(result).forall(value => value.termination != ProcessExecutionTermination.Exited(0) ||
@@ -238,6 +243,8 @@ private[smworkflow] object WorkflowScalaToolProcess {
 
   private final class Execution(val core: ActionCall.Core) extends ProcedureActionCall {
     def runC(execution: ResolvedProcessExecution): Consequence[ProcessExecutionResult] = executeProgram(process_exec(execution))
+    def scalafixC(target: ScalaToolApplyTarget): Consequence[ScalaToolExecutionAttempt] =
+      executeProgram(scalafix_apply_attempt(target))
     def execute(): Consequence[org.goldenport.protocol.operation.OperationResponse] =
       Consequence.stateConflict("Scala tool preview is not a public Operation")
   }

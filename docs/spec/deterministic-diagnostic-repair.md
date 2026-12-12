@@ -48,12 +48,36 @@ and gives preference to the production repair recipe when applicable. The
 recipe decides which returned edits are safe to apply. A concrete diagnostic
 outside that recipe can still receive a Metals request.
 
-Once Metals returns a conclusive result without an edit, the runtime checks
-Scalafix eligibility. The compiler-repair `ProcedureSyntax` preview requires
-an admitted diagnostic and source span matching that recipe. If none match,
-the ordinary repair continues with `procedure-syntax-diagnostic-not-applicable`
-and no Scalafix process starts. A matching, applied tool edit requires normal candidate
-inspection and revalidation before the next effect. If Metals reduces the
+Once Metals returns a conclusive result without an edit, the runtime evaluates
+supported Scalafix rules separately against each remaining diagnostic. It
+records the rule, diagnostic ordinal and reason for every excluded selection;
+there is no first-diagnostic fallback. `ProcedureSyntax` requires its exact
+procedure-syntax diagnostic and source span. A type error such as CNCF
+P117-C2 E172 skips that rule.
+
+An explicitly configured `RemoveUnused` can repair a compiler unused-import
+diagnostic on one complete ordinary import line. Selectors, wildcards and
+comments remain outside this bounded recipe. The rule must survive effective
+project rule selection and removal; tool disablement also excludes it. Its
+project dialect must match the uniquely discovered BSP target, which must
+match the failed compiler receipt. The source set selects
+`validation.scalaLint.semanticdbRoots.compile` or `.test`. Missing roots or
+metadata produce a recorded unavailable outcome. CNCF verifies the selected
+metadata bytes, SemanticDB document URI and source content before launching
+the semantic rule; stale data produces no automatic source edit.
+
+The independent typed `scalafix-apply` grant applies to the actual worktree.
+The retained version-7 tool attempt distinguishes Scalafix from Metals and
+records the compiler diagnostic, BSP binding, actual rule, dialect inputs,
+classpath, verified SemanticDB, engine and process termination. An admitted
+changed result also retains original bytes, exact diff and post-edit hash for
+the selected source. No-op, failure, missing data and uncertain partial effects
+remain distinct. A proposed change must equal the exact diagnostic recipe;
+observed changes outside that recipe stay unknown and block another tool.
+The existing consumer path observes the already-applied bytes once, then owns
+candidate inspection, formatting, revalidation and adoption or guarded
+restoration. A matching, applied tool edit requires normal candidate inspection
+and revalidation before the next effect. If Metals reduces the
 complete diagnostic set to a strict subset with the same selected checks, the
 runtime may keep that edit and let Scalafix examine the remaining diagnostics.
 The runtime restores the last automatic edit through the existing rollback
@@ -505,3 +529,18 @@ recompiles those bytes and checks an untouched second checkout. It retains its
 actual receipts under `target/p34-metals-consumer/` when executed. This helper
 qualification does not establish an ordinary installed Session's acceptance or
 Phase closure.
+
+
+### Explicit project-aware Scalafix qualification
+
+`P34ScalafixRepairLiveSpec` is an explicitly selected executable specification.
+`SM_P34_SCALAFIX_REPAIR_FIXTURE` supplies its disposable two-worktree manifest
+(plan, workspace IDs, validation aliases, source, candidate, published CNCF
+artifact SHA-256 and SemanticDB path). An optional
+`warmValidationWorkspaceAlias` records a separate successful same-source
+Compile that produces SemanticDB; it does not replace the strict failed Compile.
+`SM_P34_E172_RECEIPT` supplies the retained P117-C2 response for the archived
+replay. The specification checks mixed diagnostics, missing and stale actual
+metadata, a real selected semantic correction, recompilation of the changed
+bytes and preservation of the second checkout. These are consumer qualification
+receipts; independent review and native Phase acceptance remain separate.

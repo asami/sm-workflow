@@ -18,7 +18,7 @@ import GoalPhaseNativeWork as W
 /** Candidate-bound use of an already executed, read-only Scalafix check.
   * @since   Nov. 24, 2026
   *  version Nov. 27, 2026
-  * @version Dec.  3, 2026
+  * @version Dec. 12, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object ScalaLintRepair {
@@ -35,6 +35,43 @@ private[smworkflow] object ScalaLintRepair {
 
   private val _recipe = "scalafix-redundant-final-object-v1"
   private val _membership_recipe = "scalafix-vector-string-membership-v1"
+
+  /** Keep each diagnostic's selection separate; a rule is eligible only when
+    * its exact source-bound recipe can be reconstructed. */
+  def procedureSelections(materials: Vector[(Int, CompilerMaterial)]): Vector[(Int, CompilerMaterial, Boolean)] =
+    materials.map { case (ordinal, material) => (ordinal, material, procedureRendered(material).nonEmpty) }
+
+  final case class DiagnosticSelection(ordinal: Int, material: CompilerMaterial, rule: String,
+    replacement: Option[String], reason: String)
+
+  /** Evaluate every supported rule against every source-bound diagnostic. */
+  def diagnosticSelections(materials: Vector[(Int, CompilerMaterial)]): Vector[DiagnosticSelection] =
+    materials.flatMap { case (ordinal, material) =>
+      Vector("ProcedureSyntax" -> procedureRendered(material), "RemoveUnused" -> unusedImportRendered(material))
+        .map { case (rule, replacement) => DiagnosticSelection(ordinal, material, rule, replacement,
+          if (replacement.nonEmpty) "applicable" else "diagnostic-not-applicable") }
+    }
+
+  /** A complete ordinary import can be removed only for its own compiler
+    * unused-import diagnostic. Selectors, comments and wildcard imports stay
+    * outside this automatic repair recipe. */
+  def unusedImportRendered(material: CompilerMaterial): Option[String] = {
+    val document = material.document
+    val diagnostic = material.diagnostic
+    val lines = document.text.split("\n", -1).toVector
+    val point = diagnostic.range.start
+    for {
+      line <- lines.lift(point.line)
+      if diagnostic.uri == document.uri && diagnostic.revision == document.revision &&
+        diagnostic.version == document.version && diagnostic.range.start == diagnostic.range.end &&
+        diagnostic.producer == "scala-compiler" && diagnostic.message.linesIterator.exists(
+          _.trim.toLowerCase(java.util.Locale.ROOT).endsWith("unused import")) &&
+        !document.text.contains('\r') && document.text.endsWith("\n") &&
+        point.character >= 0 && point.character < line.length &&
+        line.matches(" *import [A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)+ *") &&
+        DeterministicRepair.codeAtLine(lines, point.line)
+    } yield lines.patch(point.line, Vector.empty[String], 1).mkString("\n")
+  }
 
   /** Narrow Scala 3 migration diagnostic whose fix is consumable by the
     * pinned Scala 2 parser. The provider must propose these exact bytes. */

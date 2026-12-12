@@ -13,7 +13,7 @@ import org.scalatest.wordspec.AnyWordSpec
 
 /** Resolved source/profile and history-inheritance specifications.
   * @since   Nov. 19, 2026
-  * @version Dec.  2, 2026
+  * @version Dec. 12, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -165,6 +165,21 @@ final class WorkflowScalaLintParametersSpec extends AnyWordSpec with Matchers wi
       effective.rules.distinct shouldBe effective.rules
       effective.rules should not contain "GoldenportHistoryCommentPlacement"
       effective.config.getBoolean("DisableSyntax.noFinalize") shouldBe true
+    }
+
+    "select RemoveUnused only from effective project rules and honor explicit rule removal" in {
+      Given("the baseline, an explicit semantic rule and a removal of that same rule")
+      val configured = ConfigFactory.parseString("rules = [RemoveUnused]")
+      val removed = ConfigFactory.parseString("rules = [RemoveUnused]\nsm-workflow.scala-lint.remove-rules = [RemoveUnused]")
+      When("the shared resolver builds the effective project settings")
+      val baseline = _take(WorkflowScalaLintParameters.resolveC(_parameters(), None))
+      val selected = _take(WorkflowScalaLintParameters.resolveC(_parameters(), Some(configured)))
+      val excluded = _take(WorkflowScalaLintParameters.resolveC(_parameters(), Some(removed)))
+      Then("a diagnostic cannot activate an unconfigured or removed semantic rule")
+      baseline.rules should not contain "RemoveUnused"
+      selected.rules should contain ("RemoveUnused")
+      excluded.rules should not contain "RemoveUnused"
+      excluded.removedRules should contain ("RemoveUnused")
     }
 
     "reject malformed present styles without treating them as absence" in {
