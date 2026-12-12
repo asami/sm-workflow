@@ -91,23 +91,32 @@ private[smworkflow] object WorkflowScalaToolProcess {
     request <- requestC(input)
     outcome <- attemptC(core, request)
     digest = _hash(_input_json(input).noSpaces.getBytes(UTF_8))
-    base = Preview(PreviewStatus.FormalFailure, input.path, digest, "3.8.6", None, None, None)
+    base = Preview(PreviewStatus.FormalFailure, input.path, digest, "unreported", None, None, None)
   } yield outcome match {
     case Attempt.AdmissionRejected(reason) => base.copy(status = PreviewStatus.Unavailable,
       diagnostic = Some(reason.show.take(4096)))
     case Attempt.Uncertain(reason) => base.copy(status = PreviewStatus.Uncertain,
       diagnostic = Some(reason.show.take(4096)))
     case Attempt.Observed(result) =>
-      val observed = base.copy(programIdentity = Some(result.safeProgramIdentity))
+      val reported = scala.util.Try(UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(result.stdout.content.toArray)).toString)
+        .toOption.flatMap(io.circe.parser.parse(_).toOption).flatMap(_.hcursor.get[String]("engineVersion").toOption)
+        .filter(_ == "3.8.6").getOrElse("unreported")
+      val observed = base.copy(programIdentity = Some(result.safeProgramIdentity), engineVersion = reported)
       result.termination match {
         case ProcessExecutionTermination.TerminationUnconfirmed => observed.copy(status = PreviewStatus.Uncertain)
         case ProcessExecutionTermination.NotStarted | ProcessExecutionTermination.LaunchFailed =>
           observed.copy(status = PreviewStatus.Unavailable)
-        case ProcessExecutionTermination.Exited(0) => replacement(input, result) match {
-          case Some(text) if text == input.source => observed.copy(status = PreviewStatus.Unchanged)
-          case Some(text) => observed.copy(status = PreviewStatus.Applied, replacement = Some(text))
-          case None => observed.copy(diagnostic = Some("Malformed or unbound formatter response"))
-        }
+        case ProcessExecutionTermination.Exited(0) =>
+          val response = _formatter_response(input, result)
+          _completed_formatter_source(response) match {
+            case Some(text) if text == input.source => observed.copy(status = PreviewStatus.Unchanged)
+            case Some(text) => observed.copy(status = PreviewStatus.Applied, replacement = Some(text))
+            case None =>
+              val failure = response.filter(json => json.hcursor.get[String]("status").contains("failed") &&
+                json.hcursor.downField("source").focus.contains(Json.Null))
+                .flatMap(_.hcursor.get[String]("diagnostic").toOption).filter(_.trim.nonEmpty)
+              observed.copy(diagnostic = Some(failure.fold("Malformed or unbound formatter response")(_.take(4096))))
+          }
         case _ => observed.copy(diagnostic = Some(new String(result.stderr.content.toArray, UTF_8).take(4096)))
       }
   }
@@ -227,24 +236,43 @@ private[smworkflow] object WorkflowScalaToolProcess {
   def scalafixApplyC(core: ActionCall.Core, target: ScalaToolApplyTarget): Consequence[ScalaToolExecutionAttempt] =
     new Execution(core).scalafixC(target)
 
+  private[admission] def scalafmtApplyC(core: ActionCall.Core,
+    target: ScalaToolApplyTarget): Consequence[ScalaToolExecutionAttempt] =
+    new Execution(core).scalafmtC(target)
+
+  private[admission] def restoreScalaToolC(core: ActionCall.Core,
+    receipt: ScalaToolEffectReceipt): Consequence[ScalaToolRestorationResult] =
+    new Execution(core).restoreC(receipt)
+
   /** Strictly associate the single returned source with its literal requested path. */
-  def replacement(input: Input, result: ProcessExecutionResult): Option[String] = {
+  def replacement(input: Input, result: ProcessExecutionResult): Option[String] =
+    _completed_formatter_source(_formatter_response(input, result))
+
+  private def _formatter_response(input: Input, result: ProcessExecutionResult): Option[Json] = {
     if (Option(input).isEmpty || Option(result).forall(value => value.termination != ProcessExecutionTermination.Exited(0) ||
         value.stdout.truncated || value.stderr.truncated || value.stdout.content.size > _limit)) None
     else scala.util.Try(UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(result.stdout.content.toArray)).toString).toOption
       .flatMap(text => io.circe.jawn.JawnParser(allowDuplicateKeys = false).parse(text).toOption)
-      .filter(json => json.asObject.exists(o => o.keys.toSet == Set[String]("schemaVersion", "status", "path", "source", "diagnostic")) &&
+      .filter(json => json.asObject.exists(o => Set(Set[String]("schemaVersion", "status", "path", "source", "diagnostic"),
+        Set[String]("schemaVersion", "status", "path", "source", "diagnostic", "engineVersion"))(o.keys.toSet)) &&
         json.hcursor.get[String]("schemaVersion").contains("sm-workflow.scalafmt-preview-output.v1") &&
-        json.hcursor.get[String]("status").contains("completed") && json.hcursor.get[String]("path").contains(input.path) &&
+        json.hcursor.get[String]("path").contains(input.path) &&
         json.hcursor.get[String]("diagnostic").isRight)
+  }
+
+  private def _completed_formatter_source(response: Option[Json]): Option[String] =
+    response.filter(_.hcursor.get[String]("status").contains("completed"))
       .flatMap(_.hcursor.get[String]("source").toOption)
       .filter(_.getBytes(UTF_8).length <= _limit)
-  }
 
   private final class Execution(val core: ActionCall.Core) extends ProcedureActionCall {
     def runC(execution: ResolvedProcessExecution): Consequence[ProcessExecutionResult] = executeProgram(process_exec(execution))
     def scalafixC(target: ScalaToolApplyTarget): Consequence[ScalaToolExecutionAttempt] =
       executeProgram(scalafix_apply_attempt(target))
+    def scalafmtC(target: ScalaToolApplyTarget): Consequence[ScalaToolExecutionAttempt] =
+      executeProgram(scalafmt_apply_attempt(target))
+    def restoreC(receipt: ScalaToolEffectReceipt): Consequence[ScalaToolRestorationResult] =
+      executeProgram(scala_tool_restore(receipt))
     def execute(): Consequence[org.goldenport.protocol.operation.OperationResponse] =
       Consequence.stateConflict("Scala tool preview is not a public Operation")
   }

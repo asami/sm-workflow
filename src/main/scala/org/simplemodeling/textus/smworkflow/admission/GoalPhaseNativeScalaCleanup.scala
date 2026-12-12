@@ -1,20 +1,21 @@
 package org.simplemodeling.textus.smworkflow.admission
 
+import cats.syntax.all.*
 import io.circe.{Decoder, Encoder, Json}
 import io.circe.generic.semiauto.{deriveDecoder, deriveEncoder}
 import io.circe.syntax.*
 import java.nio.charset.StandardCharsets.UTF_8
 import java.security.MessageDigest
 import org.goldenport.{Consequence, ConsequenceT}
-import org.goldenport.cncf.action.ActionCall
-import org.goldenport.cncf.processexecution.{GitObjectId, ProcessCapabilityId, ProcessExecutionAdmission,
-  ProcessExecutionRequest, ProcessExecutionTermination, SbtExecutionAttempt, SbtExecutionOutcome}
+import org.goldenport.cncf.action.{ActionCall, ProcedureActionCall}
+import org.goldenport.cncf.processexecution.*
 import org.goldenport.cncf.resource.ResourceReadLimits
 import org.goldenport.cncf.unitofwork.UnitOfWorkOp
 import org.goldenport.cncf.workflow.*
 import org.goldenport.cncf.workflow.WorkflowInstancePersistence.{HistoryEntry, InstanceRecord, InstanceRevision, ProgressionReference}
 import org.goldenport.cncf.workflow.WorkflowProtocolV1.TypedValue
 import org.goldenport.cncf.workspace.*
+import org.goldenport.configuration.ConfigurationValue
 import GoalPhaseNativeRun as F
 import RepositorySyncManagedGitObservation as Git
 import WorkflowScalaToolProcess as Tool
@@ -22,7 +23,7 @@ import WorkflowScalaToolProcess as Tool
 /** Ordered formatter effects in the candidate inspection that owns the selected sources.
   * @since   Nov. 24, 2026
   *  version Nov. 27, 2026
-  * @version Dec.  2, 2026
+  * @version Dec. 12, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeScalaCleanup {
@@ -50,7 +51,41 @@ private[smworkflow] object GoalPhaseNativeScalaCleanup {
   def recordedAfter(original: InstanceRecord, current: InstanceRecord): Boolean =
     current.history.drop(original.history.size).exists(_.causation.value.startsWith("ordered-candidate:scala-cleanup:"))
 
-  def configured(core: ActionCall.Core): Boolean = _registered(core, _format_provider) || _registered(core, _lint_provider)
+  def configured(core: ActionCall.Core): Boolean = _registered(core, _format_provider) || _registered(core, _lint_provider) ||
+    _managed_formatter_c(core, "sm-workflow-repository").toOption.contains(true)
+
+  /** Routing hint only; CNCF still admits each operation independently. */
+  private def _managed_formatter_c(core: ActionCall.Core, workspace: String): Consequence[Boolean] =
+    core.executionContext.resolvedParameters.get("textus.subsystem.process-execution.plan") match {
+      case None => Consequence.success(false)
+      case Some(parameter) => parameter.value match {
+        case ConfigurationValue.StringValue(text) if text.length <= 4194304 =>
+          io.circe.jawn.JawnParser(allowDuplicateKeys = false).parse(text).toOption match {
+            case Some(json) if json.hcursor.get[String]("schema").contains("cncf.runtime-process-execution.v10") =>
+              json.hcursor.get[Vector[Json]]("scalaToolPrograms").toOption match {
+                case Some(rows) if rows.size <= 1024 =>
+                  val triples = rows.map(row => for {
+                    target <- row.hcursor.get[String]("target").toOption
+                    profile <- row.hcursor.get[String]("profile").toOption
+                    operation <- row.hcursor.get[String]("operation").toOption
+                  } yield (target, profile, operation))
+                  if (triples.exists(_.isEmpty)) F.invalid("Malformed Scala tool routing declarations")
+                  else {
+                    val values = triples.flatten
+                    val preview = values.count(_ == ((workspace, "local", "scalafmt-effective-preview")))
+                    val apply = values.count(_ == ((workspace, "local", "scalafmt-apply")))
+                    if (preview > 1 || apply > 1) F.invalid("Ambiguous managed formatter routing declarations")
+                    else if ((preview == 1) != (apply == 1)) F.invalid("Managed formatter requires preview and apply declarations")
+                    else Consequence.success(preview == 1)
+                  }
+                case _ => F.invalid("Malformed Scala tool routing array")
+              }
+            case Some(_) => Consequence.success(false)
+            case None => F.invalid("Malformed process plan routing JSON")
+          }
+        case _ => F.invalid("Invalid process plan routing value")
+      }
+    }
 
   /** Only adjacent, actual managed-write results can extend the rollback proof.
     * Preview bytes, repository observations and historical receipts without
@@ -70,7 +105,7 @@ private[smworkflow] object GoalPhaseNativeScalaCleanup {
             (intent, result) = pair
             digest <- result.outputHash.map(Consequence.success).getOrElse(F.invalid("Scala cleanup write lost its output digest"))
             change = ByteChange(result.path, result.inputHash, digest)
-            _ <- if (result.copy(outcome = None) == intent && intent.outcome.isEmpty &&
+            _ <- if (result.copy(outcome = None, application = None) == intent && intent.outcome.isEmpty &&
                 result.outcome.contains("updated") && result.stage == "apply" && result.step == step &&
                 result.sourceRevision == original.revision.value.toString && result.index == index && change.valid)
               Consequence.unit else F.invalid("Scala cleanup write does not prove its candidate bytes")
@@ -107,7 +142,7 @@ private[smworkflow] object GoalPhaseNativeScalaCleanup {
         case _tool_result(prefix) => for {
           pair <- _result_pair_c(tools, session, core, original, entry, prefix + "-intent", prefix + "-result")
           (intent, result) = pair
-          _ <- if (result.copy(outcome = None) == intent && intent.outcome.isEmpty &&
+          _ <- if (result.copy(outcome = None, application = None) == intent && intent.outcome.isEmpty &&
               result.stage == "apply" && prefix.startsWith("scala-cleanup:" + result.tool + ":") && result.step == step &&
               result.sourceRevision == original.revision.value.toString)
             Consequence.unit else F.invalid("Scala cleanup metric write crosses its intent or candidate")
@@ -219,10 +254,37 @@ private[smworkflow] object GoalPhaseNativeScalaCleanup {
     } yield (intent.receipt.payload.value, observed.receipt.payload.value)
   }
 
+  private final case class FormatterFileEffect(path: String, originalBase64: Option[String], originalSha256: Option[String],
+    postSha256: Option[String], appliedDiff: Option[String])
+  private object FormatterFileEffect {
+    given Encoder[FormatterFileEffect] = deriveEncoder
+    given Decoder[FormatterFileEffect] = deriveDecoder
+  }
+
+  private final case class FormatterProcess(identity: String, termination: String, elapsedMillis: Long)
+  private object FormatterProcess {
+    given Encoder[FormatterProcess] = deriveEncoder
+    given Decoder[FormatterProcess] = deriveDecoder
+  }
+
+  private final case class FormatterApplication(complete: Boolean, disposition: String, engine: Option[String],
+    configurationSha256: Option[String], changes: Vector[FormatterFileEffect], unobserved: Vector[FormatterFileEffect],
+    processes: Vector[FormatterProcess], diagnostic: Option[String])
+  private object FormatterApplication {
+    given Encoder[FormatterApplication] = deriveEncoder
+    given Decoder[FormatterApplication] = deriveDecoder
+  }
+
   private final case class Receipt(sourceRevision: String, step: String, index: String, path: String,
     tool: String, stage: String, inputHash: String, outputHash: Option[String], outcome: Option[String],
-    engine: Option[String], program: Option[String], diagnostic: Option[String])
-  private given Encoder[Receipt] = deriveEncoder
+    engine: Option[String], program: Option[String], diagnostic: Option[String],
+    effectiveConfiguration: Option[String] = None, sourceHash: Option[String] = None,
+    targetScalaVersion: Option[String] = None, application: Option[FormatterApplication] = None)
+  private given Encoder[Receipt] = deriveEncoder[Receipt].mapJsonObject { fields =>
+    Vector("effectiveConfiguration", "sourceHash", "targetScalaVersion", "application").foldLeft(fields) { (current, key) =>
+      if (current(key).contains(Json.Null)) current.remove(key) else current
+    }
+  }
   private given Decoder[Receipt] = deriveDecoder
 
   private val _codec = new WorkflowResultJsonV1.PayloadCodec[Receipt] {
@@ -239,12 +301,15 @@ private[smworkflow] object GoalPhaseNativeScalaCleanup {
     receipt.sourceRevision.toLongOption.exists(_ > 0) && _text(receipt.step, 256) &&
       GitObjectId.parseC(receipt.index).isSuccess && _handwritten(receipt.path) &&
       Set("scalafmt", "scalafix", "scalafix-imports")(receipt.tool) &&
-      Set("preview", "recheck", "apply")(receipt.stage) &&
+      Set("preview", "recheck", "apply", "restore")(receipt.stage) &&
       _digest(receipt.inputHash) && receipt.outputHash.forall(_digest) &&
       receipt.engine.forall(_text(_, 128)) && receipt.program.forall(_text(_, 256)) &&
       receipt.diagnostic.forall(_.length <= 4096) &&
-      receipt.outcome.forall(Set("applied", "unchanged", "unavailable", "metadata-required",
-        "failed", "uncertain", "updated", "conflict"))
+      receipt.effectiveConfiguration.forall(_.getBytes(UTF_8).length <= 65536) &&
+      receipt.sourceHash.forall(_digest) && receipt.targetScalaVersion.forall(_text(_, 128)) &&
+      receipt.application.forall(_ => receipt.tool == "scalafmt" && receipt.stage == "apply" && receipt.outcome.nonEmpty) &&
+      receipt.outcome.forall(Set("applied", "unchanged", "excluded", "unavailable", "metadata-required",
+        "failed", "uncertain", "updated", "conflict", "restored"))
 
   private def _text(value: String, limit: Int): Boolean =
     value.nonEmpty && value.length <= limit && !value.exists(_.isControl)
@@ -266,17 +331,128 @@ private[smworkflow] object GoalPhaseNativeScalaCleanup {
   def formatC(session: F.Session, declaration: F.Declaration, core: ActionCall.Core,
     source: InstanceRecord, current: InstanceRecord, step: String, paths: Vector[String],
     inspect: () => Consequence[Unit], history: Option[GoalPhaseNativeSourceHistory.Prepared]): Consequence[InstanceRecord] =
-    _run_c(session, declaration, core, source, current, step, paths, inspect, _format_provider, workspace => {
-      def _configuration_() = WorkflowScalaLintAction.formatterConfigurationC(core, declaration.target.root, workspace.value)
-      _configuration_().map(_.map(config => Selection("scalafmt", _config_path, config,
-        input => Tool.previewC(core, input), () => _configuration_().map(_.contains(config)),
-        (path, original, replacement) => GoalPhaseNativeSourceHistory.formattedC(history, path, original, replacement))))
-    })
+    _managed_formatter_c(core, "sm-workflow-repository").flatMap { managed =>
+      _run_c(session, declaration, core, source, current, step, paths, inspect, _format_provider, "scalafmt", (workspace, path) => {
+        val root = declaration.target.root
+        val candidate = source.identity.value + ":ordered-candidate:" + source.revision.value
+        def explicitC = WorkflowScalaLintAction.explicitFormatterConfigurationC(core, root, workspace.value)
+        def effectiveC(version: String) =
+          WorkflowScalaLintAction.formatterConfigurationC(core, root, workspace.value, version, verifyVersionByEngine = managed)
+        val preservesHistory = (path: String, original: String, replacement: String) =>
+          GoalPhaseNativeSourceHistory.formattedC(history, path, original, replacement)
+        WorkflowScalaLintAction.formatterEnabledC(core, root, workspace.value).flatMap {
+          case false => Consequence.success(None)
+          case true if !managed => explicitC.flatMap {
+            case Some(config) => Consequence.success(Some(Selection("scalafmt", _config_path, config,
+              input => Tool.previewC(core, input), () => explicitC.map(_.contains(config)), preservesHistory)))
+            case None => Consequence.success(Some(Selection("scalafmt", _config_path, "",
+              input => Consequence.success(Tool.Preview(Tool.PreviewStatus.Unavailable, input.path,
+                hashText(input.source), "unreported", None, None,
+                Some("formatter requires an explicit project runner.dialect when managed target discovery is unavailable"))),
+              () => explicitC.map(_.isEmpty), preservesHistory, configurationAvailable = false)))
+          }
+          case true => for {
+            selected <- _formatter_target_c(core, workspace, candidate, path)
+            config <- effectiveC(selected.evidence.scalaVersion)
+            files = Vector(selected.source.path)
+            resolved <- ScalafmtResolvedConfiguration.createC(selected.target.workspace, files, config.getBytes(UTF_8).toVector)
+            target = ScalafmtEffectivePreviewTarget(selected.target.workspace, "local", files, resolved)
+          } yield Some(Selection("scalafmt", _config_path, config, input => _managed_preview_c(core, target, input),
+            () => effectiveC(selected.evidence.scalaVersion).map(_ == config), preservesHistory,
+            Some(selected.source.sha256), Some(selected.evidence.scalaVersion), effectiveTarget = Some(target)))
+        }
+      }, managed)
+    }
+
+  private def _formatter_target_c(core: ActionCall.Core, workspace: WorkspaceId, candidate: String,
+    path: String): Consequence[ScalaToolBspTargetSelection] = for {
+    relative <- WorkspaceRelativePath.parseC(path)
+    attempt <- new FormatterDiscovery(core).runC(workspace, candidate, relative)
+    target <- attempt match {
+      case ScalaToolExecutionAttempt.Observed(result) if result.protocolFailure.isEmpty &&
+          result.processReceipts.nonEmpty && result.processReceipts.forall(_.termination == ProcessExecutionTermination.Exited(0)) =>
+        result.targetDiscovery match {
+          case Some(observation) if observation.disposition == ScalaToolBspDiscoveryDisposition.Unique &&
+              observation.target.workspace.target.workspaceId == workspace &&
+              observation.target.workspace.target.candidate == candidate && observation.source.path == relative =>
+            observation.selection.map(Consequence.success).getOrElse(F.invalid("Unique formatter target has no selection"))
+          case Some(observation) => F.invalid("Formatter build target discovery: " + observation.reason.take(1000))
+          case None => F.invalid("Formatter build target discovery returned no observation")
+        }
+      case ScalaToolExecutionAttempt.Observed(result) =>
+        val reason = result.protocolFailure.map(_.show).orElse(result.targetDiscovery.map(_.reason)).getOrElse("no terminal receipt")
+        val terminations = result.processReceipts.map(_.termination.toString).mkString(", ")
+        F.invalid("Formatter build target discovery did not finish successfully (" + terminations + "): " + reason.take(1000))
+      case ScalaToolExecutionAttempt.DiscoveryNotStarted(observation, _) =>
+        F.invalid("Formatter build target discovery did not start: " + observation.reason.take(1000))
+      case ScalaToolExecutionAttempt.AdmissionRejected(_, _, reason) =>
+        F.invalid("Formatter build target discovery admission rejected: " + reason.show.take(1000))
+      case ScalaToolExecutionAttempt.Uncertain(_, _, reason) =>
+        F.invalid("Formatter build target discovery termination uncertain: " + reason.show.take(1000))
+      case _ => F.invalid("Formatter build target discovery returned an unrelated attempt")
+    }
+  } yield target
+
+  private final class FormatterDiscovery(val core: ActionCall.Core) extends ProcedureActionCall {
+    def runC(workspace: WorkspaceId, candidate: String, path: WorkspaceRelativePath): Consequence[ScalaToolExecutionAttempt] =
+      executeProgram(for {
+        binding <- scala_tool_bind(ScalaToolWorkspaceTarget(workspace, candidate))
+        result <- scala_bsp_target_discovery_attempt(ScalaToolBspDiscoveryTarget(binding, "local", path))
+      } yield result)
+    def execute(): Consequence[org.goldenport.protocol.operation.OperationResponse] =
+      Consequence.stateConflict("Formatter discovery is not a public Operation")
+  }
+
+  private final class EffectiveFormatterPreview(val core: ActionCall.Core) extends ProcedureActionCall {
+    def runC(target: ScalafmtEffectivePreviewTarget): Consequence[ScalaToolExecutionAttempt] =
+      executeProgram(scalafmt_preview_attempt(target))
+    def execute(): Consequence[org.goldenport.protocol.operation.OperationResponse] =
+      Consequence.stateConflict("Effective formatter preview is not a public Operation")
+  }
+
+  private def _managed_preview_c(core: ActionCall.Core, target: ScalafmtEffectivePreviewTarget,
+    input: Tool.Input): Consequence[Tool.Preview] = {
+    val base = Tool.Preview(Tool.PreviewStatus.FormalFailure, input.path, hashText(input.source),
+      "unreported", None, None, None)
+    if (target.files.size != 1 || target.files.head.value != input.path ||
+        !target.configuration.sources.exists(source => source.path.value == input.path && source.sha256 == hashText(input.source)))
+      F.invalid("Managed formatter input crosses its bound source")
+    else new EffectiveFormatterPreview(core).runC(target).map {
+      case ScalaToolExecutionAttempt.Observed(result) =>
+        val observation = result.observation
+        val observed = base.copy(engineVersion = observation.engineVersion.getOrElse("unreported"),
+          programIdentity = Some(result.processResult.safeProgramIdentity), diagnostic = Some(observation.reason.take(4096)),
+          termination = Some(result.processResult.termination.toString))
+        val valid = result.protocolFailure.isEmpty && observation.configurationSha256.contains(target.configuration.sha256) &&
+          observation.files.size == 1 && observation.files.head.path.value == input.path &&
+          observation.files.head.sourceSha256 == hashText(input.source)
+        if (result.processReceipts.exists(_.termination == ProcessExecutionTermination.TerminationUnconfirmed))
+          observed.copy(status = Tool.PreviewStatus.Uncertain)
+        else if (observation.disposition == ScalaToolDisposition.Unavailable)
+          observed.copy(status = Tool.PreviewStatus.Unavailable)
+        else if (!valid) observed
+        else observation.files.head.disposition match {
+          case "changed" if observation.disposition == ScalaToolDisposition.Proposed &&
+              observation.files.head.proposedText.nonEmpty =>
+            observed.copy(status = Tool.PreviewStatus.Applied, replacement = observation.files.head.proposedText)
+          case "unchanged" if observation.disposition == ScalaToolDisposition.Empty =>
+            observed.copy(status = Tool.PreviewStatus.Unchanged)
+          case "excluded" if observation.disposition == ScalaToolDisposition.Empty =>
+            observed.copy(status = Tool.PreviewStatus.Unavailable, diagnostic = Some("formatter-excluded"))
+          case _ => observed
+        }
+      case ScalaToolExecutionAttempt.AdmissionRejected(_, _, reason) =>
+        base.copy(status = Tool.PreviewStatus.Unavailable, diagnostic = Some(reason.show.take(4096)))
+      case ScalaToolExecutionAttempt.Uncertain(_, _, reason) =>
+        base.copy(status = Tool.PreviewStatus.Uncertain, diagnostic = Some(reason.show.take(4096)))
+      case _ => base.copy(status = Tool.PreviewStatus.Uncertain, diagnostic = Some("Unexpected formatter attempt"))
+    }
+  }
 
   def cleanupC(session: F.Session, declaration: F.Declaration, core: ActionCall.Core,
     source: InstanceRecord, current: InstanceRecord, step: String, paths: Vector[String],
     inspect: () => Consequence[Unit]): Consequence[InstanceRecord] =
-    _run_c(session, declaration, core, source, current, step, paths, inspect, _lint_provider, workspace => {
+    _run_c(session, declaration, core, source, current, step, paths, inspect, _lint_provider, "scalafix", (workspace, _) => {
       def _configuration_() = WorkflowScalaLintAction.rewriteC(core, declaration.target.root, workspace.value, _cleanup_rule)
       _configuration_().map(_.map(config => Selection("scalafix", _lint_path, config.configuration,
         input => Tool.scalafixC(core, input,
@@ -352,7 +528,9 @@ private[smworkflow] object GoalPhaseNativeScalaCleanup {
 
   private final case class Selection(tool: String, configPath: String, configuration: String,
     preview: Tool.Input => Consequence[Tool.Preview], sameConfiguration: () => Consequence[Boolean],
-    admits: (String, String, String) => Consequence[Boolean])
+    admits: (String, String, String) => Consequence[Boolean], sourceHash: Option[String] = None,
+    targetScalaVersion: Option[String] = None,
+    effectiveTarget: Option[ScalafmtEffectivePreviewTarget] = None, configurationAvailable: Boolean = true)
 
   private final case class CompileRecord(sourceRevision: String, step: String, scope: String,
     check: String, fingerprint: String, outcome: Option[String], program: Option[String],
@@ -562,28 +740,32 @@ private[smworkflow] object GoalPhaseNativeScalaCleanup {
 
   private def _run_c(session: F.Session, declaration: F.Declaration, core: ActionCall.Core,
     source: InstanceRecord, current: InstanceRecord, step: String, paths: Vector[String],
-    inspect: () => Consequence[Unit], capability: String,
-    select: WorkspaceId => Consequence[Option[Selection]]): Consequence[InstanceRecord] = {
+    inspect: () => Consequence[Unit], capability: String, tool: String,
+    select: (WorkspaceId, String) => Consequence[Option[Selection]], managed: Boolean = false): Consequence[InstanceRecord] = {
     val pathsselected = paths.filter(_handwritten).distinct
-    if (pathsselected.isEmpty || !_registered(core, capability)) Consequence.success(current)
+    if (pathsselected.isEmpty || (!managed && !_registered(core, capability))) Consequence.success(current)
     else for {
       _ <- inspect()
       workspace <- WorkspaceId.parseC("sm-workflow-repository")
-      configuration <- select(workspace)
-      formatted <- configuration.fold(Consequence.success(current)) { selection => for {
+      formatted <- {
+        for {
         adapter <- session.storage.bindMechanicalC(F.advanceOperation, _codec)
         index <- RepositorySyncManagedGitObservation.indexTreeC(core)
-        call = new Formatter(declaration, core, source, step, FileTarget(workspace), index, selection, inspect, adapter)
         evaluated <- pathsselected.zipWithIndex.foldLeft(Consequence.success(current -> true)) { case (previous, (path, ordinal)) =>
-          previous.flatMap { case (prior, unchanged) => call.formatC(prior, path, ordinal).map {
-            case (next, observed) => next -> (unchanged && observed)
-          }}
+          previous.flatMap { case (prior, unchanged) => for {
+            _ <- inspect()
+            selected <- select(workspace, path)
+            result <- selected.fold(Consequence.success(prior -> false)) { selection =>
+              new Formatter(declaration, core, source, step, FileTarget(workspace), index, selection, inspect, adapter)
+                .formatC(prior, path, ordinal)
+            }
+          } yield result._1 -> (unchanged && result._2) }
         }
         (result, unchanged) = evaluated
         observed <- if (!unchanged || pathsselected.size > 4096) Consequence.success(result) else for {
           batches <- session.storage.bindMechanicalC(F.advanceOperation, _zero_batch_codec)
-          batch = ZeroBatch(source.revision.value.toString, step, selection.tool, index, pathsselected, false)
-          key = "scala-cleanup:" + selection.tool + ":zero-batch"
+          batch = ZeroBatch(source.revision.value.toString, step, tool, index, pathsselected, false)
+          key = "scala-cleanup:" + tool + ":zero-batch"
           intent <- _save_effect_c(batches, declaration, core, source, result, _zero_batch_codec.typeIdentity, key + "-intent", batch)
           done <- _save_effect_c(batches, declaration, core, source, intent, _zero_batch_codec.typeIdentity,
             key + "-result", batch.copy(completed = true))
@@ -621,19 +803,28 @@ private[smworkflow] object GoalPhaseNativeScalaCleanup {
       file <- WorkspaceFilePath.parseC(path)
       read <- WorkflowFileExecution.readTextC(core, target, file, FileReadPolicy(ResourceReadLimits(_source_limit)))
       result <- read.text.fold(Consequence.success(current -> false)) { original => for {
-        input <- Consequence.success(Tool.Input(path, original, Map(selection.configPath -> selection.configuration)))
+        _ <- if (selection.sourceHash.forall(_ == hashText(original))) Consequence.unit
+          else F.invalid("Formatter source changed after build target discovery")
+        input <- Consequence.success(Tool.Input(path, original,
+          if (selection.configurationAvailable) Map(selection.configPath -> selection.configuration) else Map.empty))
         first <- previewC(current, ordinal, "preview", input)
-        formatted <- first._2.replacement.fold(Consequence.success(first._1)) { replacement => for {
-          second <- previewC(first._1, ordinal, "recheck", input.copy(source = replacement))
-          verified = second._2.status match {
-            case Tool.PreviewStatus.Unchanged => first._2.engineVersion == second._2.engineVersion &&
-              first._2.programIdentity == second._2.programIdentity
-            case _ => false
+        formatted <- first._2.replacement.fold(Consequence.success(first._1)) { replacement =>
+          selection.effectiveTarget match {
+            case Some(effective) =>
+              selection.admits(path, original, replacement).flatMap {
+                case true => applyEffectiveC(first._1, ordinal, file, original, replacement, first._2, effective)
+                case false => Consequence.success(first._1)
+              }
+            case None => for {
+              second <- previewC(first._1, ordinal, "recheck", input.copy(source = replacement))
+              verified = second._2.status == Tool.PreviewStatus.Unchanged &&
+                first._2.engineVersion == second._2.engineVersion && first._2.programIdentity == second._2.programIdentity
+              preserves <- if (verified) selection.admits(path, original, replacement) else Consequence.success(false)
+              result <- if (preserves) applyProposalC(second._1, ordinal, file, original, replacement, first._2)
+                else Consequence.success(second._1)
+            } yield result
           }
-          preserves <- if (verified) selection.admits(path, original, replacement) else Consequence.success(false)
-          result <- if (preserves) applyProposalC(second._1, ordinal, file, original, replacement, first._2)
-            else Consequence.success(second._1)
-        } yield result }
+        }
       } yield formatted -> (first._2.status == Tool.PreviewStatus.Unchanged && first._2.replacement.isEmpty &&
         first._2.programIdentity.nonEmpty) }
     } yield result
@@ -641,7 +832,9 @@ private[smworkflow] object GoalPhaseNativeScalaCleanup {
     def previewC(current: InstanceRecord, ordinal: Int, stage: String,
       input: Tool.Input): Consequence[(InstanceRecord, Tool.Preview)] = for {
       initial <- Consequence.success(Receipt(source.revision.value.toString, step, index, input.path, selection.tool, stage,
-        hashText(input.source), None, None, None, None, None))
+        hashText(input.source), None, None, None, None, None,
+        Option.when(selection.tool == "scalafmt" && selection.configurationAvailable)(selection.configuration),
+        Option.when(selection.tool == "scalafmt")(hashText(input.source)), selection.targetScalaVersion))
       intended <- _save_c(current, ordinal, stage + "-intent", initial)
       actual <- selection.preview(input)
       _ <- if (actual.path == input.path) Consequence.unit
@@ -649,6 +842,7 @@ private[smworkflow] object GoalPhaseNativeScalaCleanup {
       outcome = actual.status match {
         case Tool.PreviewStatus.Applied => "applied"
         case Tool.PreviewStatus.Unchanged => "unchanged"
+        case Tool.PreviewStatus.Unavailable if actual.diagnostic.contains("formatter-excluded") => "excluded"
         case Tool.PreviewStatus.Unavailable => "unavailable"
         case Tool.PreviewStatus.MetadataRequired => "metadata-required"
         case Tool.PreviewStatus.FormalFailure => "failed"
@@ -664,6 +858,99 @@ private[smworkflow] object GoalPhaseNativeScalaCleanup {
         case _ => Consequence.unit
       }
     } yield (observed, actual)
+
+    private def applyEffectiveC(current: InstanceRecord, ordinal: Int, file: WorkspaceFilePath, original: String,
+      replacement: String, opinion: Tool.Preview, effective: ScalafmtEffectivePreviewTarget): Consequence[InstanceRecord] = for {
+      _ <- _pinned_c
+      same <- selection.sameConfiguration()
+      _ <- if (same) Consequence.unit else F.invalid("Scala tool configuration changed during preview")
+      application = ScalaToolApplyTarget(effective, effective.files)
+      initial = Receipt(source.revision.value.toString, step, index, file.value, selection.tool, "apply", hashText(original),
+        Some(hashText(replacement)), None, Some(opinion.engineVersion), opinion.programIdentity, None,
+        Some(selection.configuration), selection.sourceHash, selection.targetScalaVersion)
+      prepared <- _save_c(current, ordinal, "apply-intent", initial)
+      attempt <- Tool.scalafmtApplyC(core, application)
+      effect = _effect_(attempt)
+      matched = _matches_(attempt, application, initial, original, replacement)
+      outcome = if (matched) "updated" else if (effect.complete) "failed" else "uncertain"
+      retained <- _save_c(prepared, ordinal, "apply-result", initial.copy(outcome = Some(outcome), application = Some(effect)))
+      next <- if (matched) _pinned_c.map(_ => retained)
+        else _restore_unexpected_c(retained, ordinal, initial, attempt, application)
+    } yield next
+
+    private def _effect_(attempt: ScalaToolExecutionAttempt): FormatterApplication = {
+      def encoded(bytes: Vector[Byte]): String = java.util.Base64.getEncoder.encodeToString(bytes.toArray)
+      def observed(receipt: Option[ScalaToolEffectReceipt], processes: Vector[ProcessExecutionResult],
+        disposition: String, engine: Option[String], digest: Option[String], diagnostic: Option[String]): FormatterApplication =
+        FormatterApplication(receipt.exists(_.complete), disposition, engine, digest,
+          receipt.toVector.flatMap(_.changes.map(change => FormatterFileEffect(change.path.value,
+            change.originalBytes.map(encoded), change.originalSha256, change.postSha256, Some(change.appliedDiff)))),
+          receipt.toVector.flatMap(_.unobservedFiles.map(file => FormatterFileEffect(file.path.value,
+            Some(encoded(file.originalBytes)), Some(file.originalSha256), None, None))),
+          processes.map(value => FormatterProcess(value.safeProgramIdentity, value.termination.toString, value.elapsedMillis)),
+          diagnostic.map(_.take(4096)))
+      attempt match {
+        case ScalaToolExecutionAttempt.Observed(result) =>
+          observed(result.effectReceipt, result.processReceipts, result.observation.disposition.toString,
+            result.observation.engineVersion, result.observation.configurationSha256,
+            result.protocolFailure.map(_.show).orElse(Some(result.observation.reason)))
+        case ScalaToolExecutionAttempt.UncertainEffects(_, _, reason, receipt, processes) =>
+          observed(Some(receipt), processes, "uncertain", None, None, Some(reason.show))
+        case ScalaToolExecutionAttempt.Uncertain(_, _, reason) =>
+          observed(None, Vector.empty, "uncertain", None, None, Some(reason.show))
+        case ScalaToolExecutionAttempt.AdmissionRejected(_, _, reason) =>
+          observed(None, Vector.empty, "admission-rejected", None, None, Some(reason.show)).copy(complete = true)
+        case _ => observed(None, Vector.empty, "unverified", None, None, None)
+      }
+    }
+
+    private def _matches_(attempt: ScalaToolExecutionAttempt, application: ScalaToolApplyTarget,
+      expected: Receipt, original: String, replacement: String): Boolean = attempt match {
+      case ScalaToolExecutionAttempt.Observed(result) =>
+        val observation = result.observation
+        result.target == application && result.operation == ScalaToolOperation.ScalafmtApply &&
+          result.protocolFailure.isEmpty && result.processReceipts.nonEmpty &&
+          result.processReceipts.forall(_.termination == ProcessExecutionTermination.Exited(0)) &&
+          observation.disposition == ScalaToolDisposition.Proposed && observation.engineVersion == expected.engine &&
+          observation.configurationSha256 == expected.effectiveConfiguration.map(hashText) &&
+          observation.files == Vector(ScalaToolFilePreview(application.authorizedPaths.head, "changed",
+            expected.inputHash, Some(replacement))) &&
+          result.effectReceipt.exists(receipt => receipt.target == application &&
+            receipt.operation == ScalaToolOperation.ScalafmtApply && receipt.complete && receipt.unobservedFiles.isEmpty &&
+            receipt.changes.size == 1 && receipt.changes.headOption.exists(change =>
+              change.path.value == expected.path && change.originalBytes.contains(original.getBytes(UTF_8).toVector) &&
+              change.originalSha256.contains(expected.inputHash) && change.postSha256 == expected.outputHash &&
+              change.appliedDiff.nonEmpty))
+      case _ => false
+    }
+
+    private def _restore_unexpected_c(current: InstanceRecord, ordinal: Int, initial: Receipt,
+      attempt: ScalaToolExecutionAttempt, application: ScalaToolApplyTarget): Consequence[InstanceRecord] = {
+      val attributable = attempt match {
+        case ScalaToolExecutionAttempt.Observed(result) if result.target == application &&
+            result.operation == ScalaToolOperation.ScalafmtApply =>
+          result.effectReceipt.filter(receipt => receipt.target == application && receipt.complete &&
+            receipt.unobservedFiles.isEmpty && receipt.changes.nonEmpty && receipt.changes.forall(change =>
+              change.path.value == initial.path && change.originalSha256.contains(initial.inputHash) &&
+              change.postSha256.nonEmpty))
+        case _ => None
+      }
+      attributable match {
+        case None => F.invalid("CNCF formatter application did not match its preview; effect observation retained")
+        case Some(effect) => for {
+          _ <- _pinned_c
+          restore = initial.copy(stage = "restore")
+          intended <- _save_c(current, ordinal, "restore-intent", restore)
+          returned <- Tool.restoreScalaToolC(core, effect)
+          restored = returned.disposition == ScalaToolRestorationDisposition.Restored &&
+            returned.restoredPaths.map(_.value) == Vector(initial.path) && returned.conflictPaths.isEmpty
+          _ <- _save_c(intended, ordinal, "restore-result", restore.copy(outcome = Some(
+            if (restored) "restored" else if (returned.conflictPaths.nonEmpty) "conflict" else "uncertain")))
+          stopped <- F.invalid[InstanceRecord](if (restored) "CNCF formatter output disagreed with its preview and was restored"
+            else "CNCF formatter restoration did not confirm the original source")
+        } yield stopped
+      }
+    }
 
     def applyProposalC(current: InstanceRecord, ordinal: Int, file: WorkspaceFilePath,
       original: String, replacement: String, opinion: Tool.Preview): Consequence[InstanceRecord] = for {

@@ -19,6 +19,44 @@ import org.scalatest.wordspec.AnyWordSpec
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
 final class WorkflowScalaLintParametersSpec extends AnyWordSpec with Matchers with GivenWhenThen {
+  "Formatter defaults" should {
+    "merge project leaves with a target-specific dialect without changing the project" in {
+      val project = com.typesafe.config.ConfigFactory.parseString("""maxColumn = 100
+        |project.excludeFilters = ["src/test/.*"]
+        |""".stripMargin)
+      val before = project.root().render()
+      val three = WorkflowScalaLintParameters.formatterC("3.3.8", Some(project)).toOption.get
+      three.getString("runner.dialect") shouldBe "scala3"
+      three.getInt("maxColumn") shouldBe 100
+      three.getString("version") shouldBe "3.8.6"
+      three.getStringList("project.excludeFilters").size() shouldBe 1
+      project.root().render() shouldBe before
+      WorkflowScalaLintParameters.formatterC("2.13.14", None).toOption.get.getString("runner.dialect") shouldBe "scala213"
+      WorkflowScalaLintParameters.formatterC("2.12.20", None).toOption.get.getString("runner.dialect") shouldBe "scala212"
+      WorkflowScalaLintParameters.formatterC("unknown", None).isSuccess shouldBe false
+      WorkflowScalaLintParameters.formatterC("3.3.8", Some(com.typesafe.config.ConfigFactory.parseString("version = 3.7.0"))).isSuccess shouldBe false
+      val projectEngine = com.typesafe.config.ConfigFactory.parseString("version = 3.8.3")
+      WorkflowScalaLintParameters.formatterC("3.3.8", Some(projectEngine), verifyVersionByEngine = true)
+        .toOption.get.getString("version") shouldBe "3.8.3"
+      val explicit = com.typesafe.config.ConfigFactory.parseString("runner.dialect = scala213")
+      WorkflowScalaLintParameters.formatterExplicitC(Some(explicit)).toOption.get.get.getString("runner.dialect") shouldBe "scala213"
+      val substitution = com.typesafe.config.ConfigFactory.parseString("selected = scala3\nrunner.dialect = ${selected}")
+      WorkflowScalaLintParameters.formatterExplicitC(Some(substitution)).toOption.get.get.getString("runner.dialect") shouldBe "scala3"
+      val unresolved = com.typesafe.config.ConfigFactory.parseString("runner.dialect = ${missing}")
+      WorkflowScalaLintParameters.formatterExplicitC(Some(unresolved)).isSuccess shouldBe false
+      WorkflowScalaLintParameters.formatterExplicitC(None).toOption.get shouldBe None
+      WorkflowScalaLintParameters.formatterExplicitC(Some(com.typesafe.config.ConfigFactory.parseString("runner.dialect = null"))).isSuccess shouldBe false
+      val overrideDialect = com.typesafe.config.ConfigFactory.parseString("runner.dialect = scala213")
+      WorkflowScalaLintParameters.formatterC("3.3.8", Some(overrideDialect)).toOption.get.getString("runner.dialect") shouldBe "scala213"
+      val pathOverride = com.typesafe.config.ConfigFactory.parseString("""fileOverride."glob:**/legacy/**".runner.dialect = scala213
+        |fileOverride."glob:**/legacy/**".maxColumn = 88
+        |""".stripMargin)
+      val scoped = WorkflowScalaLintParameters.formatterC("3.3.8", Some(pathOverride)).toOption.get
+      scoped.getString("runner.dialect") shouldBe "scala3"
+      scoped.getConfig("fileOverride").getConfig("\"glob:**/legacy/**\"").getString("runner.dialect") shouldBe "scala213"
+      scoped.getConfig("fileOverride").getConfig("\"glob:**/legacy/**\"").getInt("maxColumn") shouldBe 88
+    }
+  }
   import ConfigurationValue.*
   private def _parameters(entries: (String, ConfigurationValue)*): ResolvedParameters = {
     val values = entries.toMap
@@ -47,6 +85,13 @@ final class WorkflowScalaLintParametersSpec extends AnyWordSpec with Matchers wi
       _take(WorkflowProjectDeclaration.scalafixEnabledTextC(None)) shouldBe true
       _take(WorkflowProjectDeclaration.scalafixEnabledTextC(disabled)) shouldBe false
       WorkflowProjectDeclaration.scalafixEnabledTextC(Some("validation: {scalafix: {enabled: invalid}}")).isSuccess shouldBe false
+      _take(WorkflowProjectDeclaration.scalafmtEnabledTextC(None)) shouldBe true
+      _take(WorkflowProjectDeclaration.scalafmtEnabledTextC(Some("validation: {scalafmt: {}}"))) shouldBe true
+      _take(WorkflowProjectDeclaration.scalafmtEnabledTextC(Some("validation: {scalafmt: {enabled: true}}"))) shouldBe true
+      _take(WorkflowProjectDeclaration.scalafmtEnabledTextC(Some("validation: {scalafmt: {enabled: false}}"))) shouldBe false
+      WorkflowProjectDeclaration.scalafmtEnabledTextC(Some("validation: {scalafmt: {enabled: invalid}}" )).isSuccess shouldBe false
+      WorkflowProjectDeclaration.scalafmtEnabledTextC(Some("validation: {scalafmt: {enabled: false, extra: true}}" )).isSuccess shouldBe false
+      _take(WorkflowProjectDeclaration.scalafmtEnabledTextC(Some("validation: {scalafmt: null}"))) shouldBe true
     }
 
     "retain nonempty generic defaults and noFinalize without project configuration" in {

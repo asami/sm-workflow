@@ -28,12 +28,27 @@ private[smworkflow] object WorkflowScalaLintAction {
   final case class Rewrite(scalaVersion: String, configuration: String,
     semanticdbRoots: Map[String, String] = Map.empty, syntaxRewrites: Set[String] = Set.empty)
 
-  private[admission] def formatterConfigurationC(core: ActionCall.Core, root: Path, workspace: String):
+  private[admission] def formatterEnabledC(core: ActionCall.Core, root: Path, workspace: String): Consequence[Boolean] =
+    new Reader(core, root, workspace).textC(root.resolve("project.yaml"))
+      .flatMap(WorkflowProjectDeclaration.scalafmtEnabledTextC)
+
+  private[admission] def formatterConfigurationC(core: ActionCall.Core, root: Path, workspace: String,
+    scalaVersion: String, verifyVersionByEngine: Boolean = false): Consequence[String] = for {
+    supplied <- new Reader(core, root, workspace).projectC(root.resolve(".scalafmt.conf"))
+    effective <- WorkflowScalaLintParameters.formatterC(scalaVersion, supplied, verifyVersionByEngine)
+    rendered <- scala.util.Try(effective.root.render(ConfigRenderOptions.concise().setJson(true)))
+      .fold(e => invalid(e.getMessage), Consequence.success)
+    _ <- if (rendered.getBytes(UTF_8).length <= 65536) Consequence.unit
+      else invalid("effective formatter configuration exceeds the input bounds")
+  } yield rendered
+
+  private[admission] def explicitFormatterConfigurationC(core: ActionCall.Core, root: Path, workspace: String):
     Consequence[Option[String]] = for {
     supplied <- new Reader(core, root, workspace).projectC(root.resolve(".scalafmt.conf"))
-    rendered <- scala.util.Try(supplied.map(config =>
-      config.resolve(ConfigResolveOptions.defaults().setUseSystemEnvironment(false)).root
-        .render(ConfigRenderOptions.concise().setJson(true)))).fold(e => invalid(e.getMessage), Consequence.success)
+    effective <- WorkflowScalaLintParameters.formatterExplicitC(supplied)
+    rendered <- scala.util.Try(effective.map(_
+      .root.render(ConfigRenderOptions.concise().setJson(true))))
+      .fold(e => invalid(e.getMessage), Consequence.success)
     _ <- if (rendered.forall(_.getBytes(UTF_8).length <= 65536)) Consequence.unit
       else invalid("effective formatter configuration exceeds the input bounds")
   } yield rendered
