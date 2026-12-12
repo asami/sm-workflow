@@ -63,6 +63,10 @@ import RepositorySyncManagedGitObservation as G
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeWorkContinuation {
+  private[admission] def diagnosticToolProgress(tool: Option[String], before: GoalPhaseNativeValidation.Payload,
+    after: GoalPhaseNativeValidation.Payload): Boolean =
+    tool.exists(Set("metals", "scalafix")) && ScalaMetalsProcess.fewerCompilerErrors(before, after)
+
   /** Reconstruct the captured strategic input at its own wire-version boundary.
     * This is read-only; a match neither resolves an attempt nor issues work. */
   private[admission] def retainedStrategicRequestC(raw: io.circe.Json,
@@ -3064,7 +3068,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                 value.validationReference == validation.record.revision.value.toString + ":" + finding.checkIdentity &&
                 value.proposal.forall(proposal => ScalaLintRepair.handwrittenPath(d.target.root, finding.path).contains(proposal.path)))) &&
               ScalaMetalsProcess.permitsAttempt(previous, value) &&
-              (!cursor.deterministicRepairs.contains(step.identity) || _remaining_after_metals(cursor)) &&
+              (!cursor.deterministicRepairs.contains(step.identity) || _remaining_compiler_diagnostic_progress(cursor)) &&
               saved.value.proposal.forall(proposal => DeterministicRepair.matchesCompilerSource(source, cursor.from,
                 candidate, validation, proposal, step.ownedPaths.toSet, Some(value)))) Consequence.unit
             else F.invalid("Metals attempt crosses failed candidate or allowlisted source")
@@ -3140,7 +3144,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
               cursor.lastresult, cursor.issues)
           _ <- if (java.util.Objects.equals(cursor.controller.stage, O.Stage.Repair) &&
               ((!cursor.deterministicRepairs.contains(step.identity) && (compilerMatch || builtIn)) ||
-                diagnosticTool.nonEmpty && compilerMatch && _remaining_after_metals(cursor) ||
+                diagnosticTool.nonEmpty && compilerMatch && _remaining_compiler_diagnostic_progress(cursor) ||
                 validprovider)) Consequence.unit
             else F.invalid("deterministic repair differs from its original validated Step and ownership")
           transaction = retained.value.transaction
@@ -4680,15 +4684,15 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       result.map(NativeWorkflowOperationOutput.withFindingRecording(_, findings))
     }
 
-    private def _remaining_after_metals(cursor: Cursor): Boolean = {
+    private def _remaining_compiler_diagnostic_progress(cursor: Cursor): Boolean = {
       val eligible = for {
         (step, candidate, validation) <- DeterministicRepair.stepContext(cursor.controller, cursor.candidate, cursor.validation)
         if cursor.controller.stage == O.Stage.Repair && !cursor.deterministicRestored.contains(step.identity)
         applied <- cursor.deterministicRepairs.get(step.identity)
-        if cursor.diagnosticApplications.get(_repair_apply_reference(applied.value.transaction)).contains("metals")
+        tool = cursor.diagnosticApplications.get(_repair_apply_reference(applied.value.transaction))
         (_, previous) <- cursor.compilerOriginals.get(step.identity)
         _ <- DeterministicRepair.failedRevalidation(applied, cursor.from, candidate, validation)
-        if ScalaMetalsProcess.fewerCompilerErrors(previous.payload, validation.payload)
+        if diagnosticToolProgress(tool, previous.payload, validation.payload)
       } yield ()
       eligible.nonEmpty
     }
@@ -4720,7 +4724,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         return _wait_cursor_c(cursor, O.repairWindowHeldMessage)
       val recording = _recording_source(source, cursor)
       DeterministicRepair.rollbackContext(cursor.controller, cursor.from, cursor.candidate, cursor.validation,
-            cursor.deterministicRepairs, cursor.deterministicRestored).filterNot(_ => _remaining_after_metals(cursor)) match {
+            cursor.deterministicRepairs, cursor.deterministicRestored).filterNot(_ => _remaining_compiler_diagnostic_progress(cursor)) match {
       case Some((_, applied, candidate, validation)) =>
         DeterministicRepair.rollbackC(source, d, core, cursor.from, applied, candidate, validation).flatMap { saved =>
           F.waitC(saved.record, "Deterministic rollback recorded", "The revalidation outcome remains in history.")
@@ -4921,7 +4925,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         def _local_tools_(fallback: => Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult]) =
           ScalaMetalsProcess.repairC(source, cursor.from, cursor.controller, cursor.candidate, cursor.validation,
             cursor.deterministicRepairs.keySet, core, d, fallback, _after_native_c(source, cursor, _, core),
-            remainingAfterMetals = _remaining_after_metals(cursor))
+            remainingAfterMetals = _remaining_compiler_diagnostic_progress(cursor))
         def _deterministic_(fallback: => Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult]) =
           _prepared_compiler_rule_c(source, cursor, core).flatMap {
           case Some((step, transaction)) => for {
@@ -4961,7 +4965,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           else _general_(None)
         val compiler = cursor.validation.exists(saved => DeterministicRepair.compilerLocators(saved.payload).nonEmpty)
         val retaineddiagnostic = cursor.diagnosticTool.exists(saved => java.util.Objects.equals(saved.record, cursor.from))
-        if (retaineddiagnostic || _remaining_after_metals(cursor)) _local_tools_(_bounded_or_general_)
+        if (retaineddiagnostic || _remaining_compiler_diagnostic_progress(cursor)) _local_tools_(_bounded_or_general_)
         else if (BoundedCompilerSupport.hasRetainedAttempt(cursor))
           _bounded_or_general_
         else if (compiler) _deterministic_(_local_tools_(_bounded_or_general_))

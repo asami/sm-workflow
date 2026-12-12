@@ -517,9 +517,12 @@ patch writer. Replay rechecks the original native validation, candidate and
 diagnostic/action proof; a concurrent source edit is preserved as a conflict or
 an admission stop. The existing candidate, formatting, validation and conditional
 rollback chain then owns adoption. CNCF's application is not evidence that
-Compile or TestCompile succeeded. Failed revalidation restores only matching
-postimages, including attributable subsequent cleanup, and preserves conflicting
-edits. The original diagnostic and tool evidence remain available.
+Compile or TestCompile succeeded. A failed revalidation with a strict subset of
+the original compiler diagnostics retains verified Metals or Scalafix progress
+and selects from the fresh residual diagnostics. Unchanged or regressed failures
+enter conditional rollback, which restores only matching postimages, including
+attributable subsequent cleanup, and preserves conflicting edits. The original
+diagnostic and tool evidence remain available.
 
 `DeterministicRepairSpec` specifies the direct evidence classifier and historical
 codec compatibility. The explicit-only `P34MetalsRepairLiveSpec` consumes

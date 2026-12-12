@@ -11,6 +11,18 @@ import GoalPhaseNativeWork as W
 import WorkflowSbtValidation as T
 import RepositorySyncNativeMergeValidation as V
 import GoalPhaseAcceptanceBoundary as A
+import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.file.{Files, Path}
+import org.goldenport.cncf.component.{Component, ComponentId, ComponentInstanceId}
+import org.goldenport.cncf.context.ExecutionContext
+import org.goldenport.cncf.spi.{ResolvedSpiMember, SpiMemberMetadata}
+import org.goldenport.cncf.spi.ai.runner.{AiChatRequest, AiChatResponse, AiGenerateRequest, AiGenerateResponse,
+  AiRecordRequest, AiRecordResponse, AiRunner, AiRunnerSocketSet}
+import org.goldenport.cncf.workflow.WorkflowInstancePersistence.InstanceIdentity
+import org.goldenport.convert.ValueReader
+import org.goldenport.protocol.{Property, Request}
+import org.goldenport.record.Record
+import org.simplemodeling.textus.smworkflow.value as Public
 
 /** Pure actual-shaped typed receipt and codec examples only. These are not
   * external command, installed task or real AI/provider execution evidence.
@@ -60,6 +72,37 @@ final class GoalPhaseNativeCheckRepairSpec extends AnyWordSpec with Matchers wit
   private def _replace_payload(wire: Json, payload: Json): Json = wire.mapObject(_.add("payload", payload))
 
   "Scalafix retained diagnostic routing" should {
+    "retain only strict diagnostic progress for either applied project tool" in {
+      import org.goldenport.cncf.processexecution.{ProcessExecutionCapture, ProcessExecutionResult, ProcessExecutionTermination}
+      val check = N.Check("compile", 1, T.Kind.Compile)
+      val first = "[error] /work/src/main/scala/A.scala:1:1: value first is not a member of String\n"
+      val second = "[error] /work/src/main/scala/B.scala:2:1: value second is not a member of String\n"
+      def _payload_(output: String): N.Payload = {
+        val bytes = output.getBytes(java.nio.charset.StandardCharsets.UTF_8).toVector
+        val process = ProcessExecutionResult(ProcessExecutionTermination.Exited(1),
+          ProcessExecutionCapture(bytes, bytes.size.toLong, false), ProcessExecutionCapture(Vector.empty, 0L, false),
+          Vector.empty, 1L, "fixture-compiler-diagnostics")
+        val receipt = V.Receipt(check.identity, "exited", Some(1), output, "",
+          Some(T.Facts(check.kind, T.Outcome.Failed, None, None)), Some(process))
+        N.Payload("1", "S1", _candidate, Vector(check), Vector(receipt), Some("repair-required"))
+      }
+      Given("two complete compiler diagnostics and one unchanged residual or a new regression")
+      val before = _payload_(first + second + "[error] two errors found\n[error] (Compile / compileIncremental) Compilation failed\n")
+      val remaining = _payload_(second + "[error] one error found\n[error] (Compile / compileIncremental) Compilation failed\n")
+      val regression = _payload_(second.replace("String", "Int") + "[error] one error found\n[error] (Compile / compileIncremental) Compilation failed\n")
+      When("the continuation considers an applied diagnostic tool for another bounded repair")
+      Then("only a strict residual from either verified project tool is eligible")
+      for (tool <- Vector("metals", "scalafix")) {
+        GoalPhaseNativeWorkContinuation.diagnosticToolProgress(Some(tool), before, remaining) shouldBe true
+        GoalPhaseNativeWorkContinuation.diagnosticToolProgress(Some(tool), before, regression) shouldBe false
+        GoalPhaseNativeWorkContinuation.diagnosticToolProgress(Some(tool), before, before) shouldBe false
+        GoalPhaseNativeWorkContinuation.diagnosticToolProgress(Some(tool), before,
+          remaining.copy(selected = Vector(N.Check("other-compile", 1, T.Kind.Compile)))) shouldBe false
+      }
+      GoalPhaseNativeWorkContinuation.diagnosticToolProgress(None, before, remaining) shouldBe false
+      GoalPhaseNativeWorkContinuation.diagnosticToolProgress(Some("built-in"), before, remaining) shouldBe false
+    }
+
     "continue after conclusive unchanged results but stop after uncertain or partial effects" in {
       import ScalaMetalsProcess.*
       val initial = Attempt("session", "12", "S1", _oid('c'), "11:compile", None, None, None, None,
@@ -738,6 +781,247 @@ final class GoalPhaseNativeCheckRepairSpec extends AnyWordSpec with Matchers wit
         failed.isSuccess shouldBe false
         accepted.isSuccess shouldBe true
       }
+    }
+  }
+}
+
+/** Real native admission, managed File effects and compiler revalidation on
+  * disposable repositories. The bounded provider is specification-owned;
+  * these examples make no claim about an external AI or Metals service.
+  */
+@org.goldenport.cncf.validation.annotation.ValidationSpecification(
+  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.PackagedRuntimeTestDeclaration])
+final class P34BoundedRepairNativeSpec extends AnyWordSpec with Matchers with GivenWhenThen
+    with ThreeWorkflowManagedRepositoryFixture {
+  import scala.language.strictEquality
+  import NativeCallerExecutionFixture.take
+
+  private val _source = "src/main/scala/RepairExample.scala"
+  private val _original = "object RepairExample { val value: Int = \"bad\" }\n"
+
+  override protected def process_plan(root: Path, scenario: String,
+    goal: ThreeWorkflowRuntimeParameters.Goal): Json =
+    super.process_plan(root, scenario, goal).mapObject(fields => fields.add("sbtPrograms",
+      fields("sbtPrograms").getOrElse(fail("SBT program entries absent")).mapArray(_.map(_.mapObject(
+        _.add("operation", Json.fromString("compile")))))))
+
+  "P34 bounded repair through ordinary Advance" should {
+    for (mode <- Vector("complete", "regression", "out-of-scope", "concurrent", "interrupted")) {
+      s"preserve exact bytes and single application for $mode" in {
+        Given(s"an isolated native Phase with a real Compile and a bounded $mode proposal")
+        _scenario(mode)
+      }
+    }
+  }
+
+  private def _scenario(mode: String): Unit = {
+    val parent = Files.createDirectories(Path.of("target/sm-workflow/work/p34-bounded-repair").toAbsolutePath)
+    val root = Files.createTempDirectory(parent, mode + "-").toRealPath()
+    val checkout = root.resolve("repository")
+    val source = checkout.resolve(_source)
+    val input = Public.GoalPhaseStartInput("p34-bounded-repair", "sm-workflow")
+    val check = N.Check("compile", 1, T.Kind.Compile)
+    val normal = ThreeWorkflowNormalHostFixture.definition(root)
+    val host = normal.copy(goal = normal.goal.copy(input = input, candidatePaths = Vector(_source),
+      stepValidation = normal.goal.stepValidation.copy(checks = Vector(check)),
+      phaseValidation = normal.goal.phaseValidation.copy(checks = Vector(check))))
+    val plan = O.Plan("p34-bounded-repair", "1", input.phaseIdentity, input.repositoryIdentity,
+      Vector(O.Step("step-1", "Correct only the selected Scala expression", Vector(_source), Vector.empty,
+        Vector(check.identity))), Vector(check.identity), repairLimit = 4)
+    val replacement = if (Set("regression", "concurrent")(mode)) "\"still-bad\"" else "42"
+    val patched = _original.replace("\"bad\"", replacement)
+    val concurrent = patched + "// concurrent user edit\n"
+    var calls = 0
+    var admittedchecks = 0
+    var interrupted = false
+    var conflict = false
+    var oldtree = ""
+    val acknowledgement: String => Consequence[Unit] = point => {
+      if (point == "goal-checks-admitted") {
+        admittedchecks += 1
+        if (mode == "concurrent" && admittedchecks == 2) {
+          Files.writeString(source, concurrent, UTF_8)
+          conflict = true
+        }
+      }
+      if (mode == "interrupted" && calls == 1 && !interrupted && point == "goal-candidate-prepared:" + _source) {
+        interrupted = true
+        Consequence.stateConflict("Specification interruption after durable repaired-candidate staging intent")
+      } else Consequence.unit
+    }
+    val providerid = ComponentId("org.example.P34BoundedRepairFixture")
+    val runner = new AiRunner {
+      def generate(req: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] =
+        Consequence.operationInvalid("Unexpected fixture generate")
+      def chat(req: AiChatRequest)(using ExecutionContext): Consequence[AiChatResponse] =
+        Consequence.operationInvalid("Unexpected fixture chat")
+      def generateRecord(req: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] = {
+        calls += 1
+        val wire = io.circe.parser.parse(req.metadata("ai.task.generic")).fold(error => fail(error.message), identity).hcursor
+        val id = wire.get[String]("id").fold(error => fail(error.message), identity)
+        val supplier = req.properties.find(_.name == "textus-ai.generic-dispatch.encoder")
+          .getOrElse(fail("Missing typed bounded compiler supplier")).value
+          .asInstanceOf[java.util.function.Supplier[Consequence[String]]]
+        val prompt = take(supplier.get())
+        val packet = io.circe.parser.parse(prompt.linesIterator.toVector.last).fold(error => fail(error.message), identity).hcursor
+        oldtree = packet.get[String]("candidate").fold(error => fail(error.message), identity)
+        val selected = packet.get[String]("selectedSource").toOption
+        val response = selected match {
+          case Some(_) =>
+            val fields = Vector("replacement" -> Json.fromString(replacement)) ++
+              Option.when(mode == "out-of-scope")("path" -> Json.fromString("notes/user.txt")).toVector
+            NativeCallerExecutionFixture.record(Json.obj(fields*))
+          case None =>
+            val text = packet.get[String]("source").fold(error => fail(error.message), identity)
+            val (line, row) = text.linesIterator.zipWithIndex.find((value, _) => value.contains("\"bad\""))
+              .getOrElse(fail("Compiler packet lost the original failing expression"))
+            val start = line.indexOf("\"bad\"")
+            def _position_(column: Int): Record = Record.dataAuto("line" -> row, "character" -> column)
+            Record.dataAuto("candidate" -> oldtree,
+              "validationReference" -> packet.get[String]("validationReference").fold(error => fail(error.message), identity),
+              "path" -> (if (mode == "out-of-scope") "notes/user.txt" else _source),
+              "range" -> Record.dataAuto("start" -> _position_(start), "end" -> _position_(start + 5)),
+              "expectedSource" -> "\"bad\"", "replacement" -> replacement)
+        }
+        val metadata = Map("ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> id,
+          "ai.task.disposition" -> "api-completed", "ai.execution.provider" -> "openai",
+          "ai.execution.model" -> "fixture-bounded-model", "ai.usage.reservation_basis" -> "verified-daily-reservation",
+          "ai.usage.input_tokens" -> "8", "ai.usage.output_tokens" -> "13", "ai.usage.total_tokens" -> "21",
+          "ai.usage.input_tokens_source" -> "observed", "ai.usage.output_tokens_source" -> "observed",
+          "ai.usage.total_tokens_source" -> "observed", "ai.provider.http.request-id" -> "req_p34_fixture") ++
+          wire.get[String]("thinkingModel").toOption.map("ai.task.thinking_model" -> _)
+        Consequence.success(AiRecordResponse(response, Some("fixture-bounded-model"), metadata))
+      }
+    }
+    _with_runtime_(root, "Goal", Some(host), GoalPhaseStrategyCallerFixture.parameters(root),
+      goalAcknowledgement = Some(acknowledgement)) {
+      (owner, component, actor, prepare) =>
+      val socket = component.port.entries.collectFirst { case value: AiRunnerSocketSet => value }.getOrElse {
+        val created = new AiRunnerSocketSet {}
+        component.withPort(Component.Port.input(created).orElse(component.port))
+        created
+      }
+      socket.installSpiMembers(Vector(ResolvedSpiMember[AiRunner](runner,
+        SpiMemberMetadata("ai-runner", providerid.name, ComponentInstanceId.default(providerid),
+          capabilities = Set("textus-ai.generic-dispatch.v1"), isDefault = true))))
+      prepare(call => for {
+        _ <- call.setupC(_setup_commands_(root, "Goal").size)
+        selection = _goal_selection_(input, "p34-bounded-selection", "p34-bounded-start")
+        _ <- call.createC("goal_selection", NativeWorkflowStartBusinessKey(NativeWorkflowStartInput.Goal(input),
+          selection.participantIdentity), Record.data(ProfileSelectionJsonV1.storageField ->
+          take(ProfileSelectionJsonV1.encodeStorageC(selection))))
+        _ <- call.createC("goal_plans", selection.selectionId, Record.data(GoalPhaseSelectedPlanJsonV1.storageField ->
+          take(GoalPhaseSelectedPlanJsonV1.encodeStorageC(GoalPhaseNativeRun.SelectedPlan(selection.selectionId,
+            selection.participantIdentity, plan)))))
+      } yield ())
+      def _invoke_[A: ValueReader](operation: String, properties: List[Property]): A = {
+        read_value[A](take(owner.executeOperationResponseInContext(Request.of(component = component.name,
+          service = "GoalPhaseService", operation = operation, properties = properties), actor)))
+      }
+      val started = _invoke_[Public.GoalPhaseStartResult]("startGoalPhase", NativeWorkflowOperationInputFixture.goal(input))
+      def _advance_(): Public.GoalPhaseAdvanceResult = _invoke_[Public.GoalPhaseAdvanceResult]("advanceGoalPhase",
+        NativeWorkflowOperationInputFixture.advance(started.sessionId))
+      def _history_(): Vector[String] = {
+        var causes = Vector.empty[String]
+        prepare(call => call.goalCurrentC(InstanceIdentity(started.sessionId)).map { current =>
+          causes = current.history.map(_.causation.value)
+          ()
+        })
+        causes
+      }
+      def _index_tree_(): String = {
+        var observed = ""
+        prepare(call => WorkflowManagedProcessExecution.executeGitC(call.core,
+          org.goldenport.cncf.processexecution.GitOperation.IndexTree).flatMap(_.valueC).map { tree =>
+          observed = tree.value
+          ()
+        })
+        observed
+      }
+      def _call_(operation: String, properties: List[Property]) = owner.executeOperationResponseInContext(
+        Request.of(component = component.name, service = "GoalPhaseService", operation = operation, properties = properties), actor)
+      GoalPhaseStrategyCallerFixture.adopt(root, "phase", _advance_())(_call_)
+      GoalPhaseStrategyCallerFixture.adopt(root, "step", _advance_())(_call_)
+      calls = 0
+      _advance_().work.map(_.kind) shouldBe Some("ImplementStep")
+      Files.createDirectories(source.getParent)
+      Files.writeString(source, _original, UTF_8)
+      val result = Public.GoalPhaseWorkResult("completed", "Specification-owned failing source", Vector.empty,
+        None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
+      _invoke_[Public.GoalPhaseWorkSubmissionResult]("submitGoalPhaseWorkResult", List(
+        Property("sessionId", started.sessionId, None), Property("result", result.toRecord(), None),
+        Property("resultReference", Public.WorkflowArtifactReference("p34-fixture-implementation", "1").toRecord(), None))).accepted shouldBe true
+      val unrelated = checkout.resolve("notes/user.txt")
+      Files.createDirectories(unrelated.getParent)
+      val preserved = Vector[Byte](0, 13, 10, 65, -1)
+      Files.write(unrelated, preserved.toArray)
+      val sentinel = root.resolve("outside-worktree-sentinel.txt")
+      Files.writeString(sentinel, "outside selected worktree remains untouched\n", UTF_8)
+
+      When("ordinary Advance applies the inspected proposal and rechecks its resulting candidate")
+      if (mode == "interrupted") {
+        val stopped = owner.executeOperationResponseInContext(Request.of(component = component.name,
+          service = "GoalPhaseService", operation = "advanceGoalPhase",
+          properties = NativeWorkflowOperationInputFixture.advance(started.sessionId)), actor)
+        stopped.isSuccess shouldBe false
+        interrupted shouldBe true
+        val durable = _history_()
+        durable.last shouldBe "ordered-candidate:stage-intent-0"
+        durable.count(_ == DeterministicRepair.applyIntentCause) shouldBe 1
+        durable.count(_ == "ordered-deterministic-repair:apply:result") shouldBe 1
+        val staged = _index_tree_()
+        Then("the retained unknown staging intent and mixed index block replay of the recorded File application")
+        for (_ <- 1 to 2) {
+          _call_("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(started.sessionId)) match {
+            case Consequence.Failure(reason) =>
+              reason.toString should include ("Current staging requires the selected paths, indexed prefix, and an unmixed worktree and index")
+            case other => fail(s"Expected mixed-index refusal before any replay: $other")
+          }
+        }
+        _history_() shouldBe durable
+        _index_tree_() shouldBe staged
+        Files.readString(source, UTF_8) shouldBe patched
+      } else {
+        _advance_()
+        val resumed = _advance_()
+        val durable = _history_()
+        val repeated = _advance_()
+        Then("the actual outcome is retained and another Advance neither repeats the proposal nor overwrites unrelated bytes")
+        repeated.sessionId shouldBe started.sessionId
+        if (mode == "complete") {
+          resumed.work.map(_.kind) shouldBe Some("ReviewStep")
+          repeated.work.map(_.kind) shouldBe Some("ReviewStep")
+          Files.readString(source, UTF_8) shouldBe patched
+          admittedchecks shouldBe 2
+        } else if (mode == "regression") {
+          resumed.work.map(_.kind) shouldBe Some("RepairStep")
+          repeated.work shouldBe resumed.work
+          Files.readString(source, UTF_8) shouldBe _original
+          _index_tree_() shouldBe oldtree
+          durable.count(_ == DeterministicRepair.rollbackIntentCause) shouldBe 1
+          admittedchecks shouldBe 2
+        } else if (mode == "concurrent") {
+          conflict shouldBe true
+          resumed.kind shouldBe "Wait"
+          repeated.kind shouldBe "Wait"
+          Files.readString(source, UTF_8) shouldBe concurrent
+          durable.count(_ == DeterministicRepair.rollbackIntentCause) shouldBe 1
+        } else {
+          resumed.work.map(_.kind) shouldBe Some("RepairStep")
+          repeated.work shouldBe resumed.work
+          Files.readString(source, UTF_8) shouldBe _original
+          _index_tree_() shouldBe oldtree
+          durable should not contain DeterministicRepair.applyIntentCause
+          durable should not contain DeterministicRepair.rollbackIntentCause
+        }
+        _history_().count(_ == DeterministicRepair.applyIntentCause) shouldBe
+          (if (mode == "out-of-scope") 0 else 1)
+        _history_().count(_ == DeterministicRepair.rollbackIntentCause) shouldBe
+          (if (Set("regression", "concurrent")(mode)) 1 else 0)
+      }
+      calls shouldBe 1
+      Files.readAllBytes(unrelated).toVector shouldBe preserved
+      Files.readString(sentinel, UTF_8) shouldBe "outside selected worktree remains untouched\n"
     }
   }
 }
