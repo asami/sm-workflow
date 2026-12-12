@@ -6,6 +6,12 @@ The earlier journal retains its original findings and qualification status.
 
 ## GoalPhase routing prerequisites — Mac mini Phase 33 recurrence (2026-12-11)
 
+**Status** Implemented in `b0fb34e3` and `6fb596bc`. The retained
+`GoalPhaseProviderPreflightSpec` result covers 11 passing cases, including
+missing policy, missing origin, missing issued scope, policy exclusion and
+actual local and daily route evaluation. `GoalPhaseProfileDefaultsSpec`
+covers nine passing profile-default cases.
+
 Phase 33 again issued review and repair work with the default `standard`
 profile and no dispatch decision or provider work scope. The dispatch policy
 was absent from the inspected home, checkout, and retained phase host
@@ -36,7 +42,10 @@ Verify that preflight failures record the precise cause before caller handoff.
 
 ## DelegateTask rejects the first destination Start after accepting the request
 
-**Status** Open. Added 2026-12-11.
+**Status** Implemented and verified in the local working tree. The packaged
+`NativeDelegateTaskStartReadinessCliSpec` passed. It covered three separate
+binding refusals and confirmed that Start and redelivery retain one Session
+after the host setup is corrected.
 
 The P34 request `P34-CNCF-SCALA-TOOL-DSL` names the canonical
 `goldenport-cncf` repository, 17 owned paths, and three checks. The
@@ -66,7 +75,12 @@ that an unauthorized path or missing execution capability is reported before
 Start. Verify that fixing a reported setup gap preserves the original
 requester history and creates at most one destination Session.
 
-## Open bug — redundant Human approval for a returned daily review (2026-12-13)
+## Redundant Human approval for a returned daily review (2026-12-13)
+
+**Status** Implemented and verified in the local working tree. The focused
+receipt and routing suites passed 24 cases. They covered retry success,
+authorized fallback, uncertainty, exhausted allowance, and repeated Advance.
+Concurrent Advance and installed-process restart remain unqualified.
 
 In sm-workflow-dev Phase 34, P34-07, the caller asked the user to name
 `native-review-api:1220` explicitly to reissue an independent review.
