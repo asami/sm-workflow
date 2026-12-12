@@ -15,9 +15,14 @@ Plan: [Phase 34](phase-34.md)
 - [ ] P34-04 — Exercise a complete fix, partial progress, regression,
   out-of-scope edit, conflicting user change and interrupted Advance.
   Check exact rollback, preservation of unrelated edits and single application.
-- [ ] P34-05 — Exercise initial compile success and early automatic repair
-  success. Verify remaining repair routes are skipped, Scalafmt still runs
-  and the formatted candidate compiles before tests and review.
+- [ ] P34-05 — Trace initial implementation and deterministic, Metals,
+  Scalafix and AI edits through the same post-edit step. Verify only eligible
+  changed Scala files are formatted before the first Compile or TestCompile
+  of each candidate. Run required tests and review on those same bytes.
+  Include a change prompted by a test failure or review finding.
+- [ ] P34-05 — Verify diagnosis, zero-edit attempts and unchanged validation
+  retries produce no formatter invocation. Confirm Scalafmt is absent from
+  repair-route selection and automatic-repair resolution counts.
 - [ ] P34-05 — Start with a parse failure that prevents formatting. After
   AI syntax repair, verify Scalafmt runs again and Compile or TestCompile
   succeeds on the resulting candidate. A remaining compiler error must

@@ -33,21 +33,29 @@ An E172 comparison must never select ProcedureSyntax merely because it is
 first. Keep compiler repair separate from optional FixCheck selection.
 
 Preview changes, check the owned paths and ranges, then apply through
-sm-workflow. Repeat the failed compiler check with the same target.
+sm-workflow. Format the changed Scala files and repeat the failed compiler
+check with the same target.
 Keep partial progress only for a strict reduction of comparable diagnostics
 with no new errors. Recompute actions against the new candidate. Undo only
 the automatic change on regression or no progress. If a concurrent edit
 overlaps, reconcile it before rollback. Resume from recorded attempts to
 avoid duplicate edits. Preserve the existing repair budget.
 
-## One return path for automatic and AI fixes
+## December 12 decision — one post-edit path for implementation and repairs
 
-The first compile supplies diagnostic locations. Try deterministic repair,
-Metals QuickFix and applicable Scalafix rules against the residual errors.
-Stop requesting repairs on success. Both a clean first compile and successful
-local repair still enter managed Scalafmt. Compile the formatted candidate
-before tests and independent review. A pre-format result cannot cover a
-changed source.
+A source change triggers formatting. Initial implementation and every
+applied fix, including fixes prompted by tests or review, enter the same
+step: run Scalafmt on eligible changed Scala files, then Compile or
+TestCompile on the resulting bytes. Successful compilation leads to the
+required tests and independent review on that candidate. This gives repairs
+current line numbers and avoids compiling the initial edit twice solely
+for formatting. Diagnosis alone, zero-edit attempts and retries against
+unchanged source skip the formatter.
+
+Select deterministic repair, Metals QuickFix and applicable Scalafix rules
+from compiler diagnostics. Keep Scalafmt out of the repair routes and their
+success counts. Each applied edit returns to common formatting before the
+next compile. Stop requesting repairs once the errors clear.
 
 If compilation still fails, pass current evidence through the Phase 32
 opportunity order of local LLM, verified free OpenAI API, Claude Code CLI
