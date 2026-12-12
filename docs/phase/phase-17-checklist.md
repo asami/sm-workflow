@@ -3,10 +3,10 @@
 Status: pending. Owner: [Phase 17](phase-17.md).
 Use the existing GTASK/SFIX requirements and applicable Phase 6.7 evidence.
 
-These are candidate acceptance obligations for the remaining features. On a
-need-driven transfer, annotate the source ID with its destination and let that
-Phase own acceptance; transfer alone never checks the item as complete.
-Unselected obligations remain pending, without blocking the receiving Phase.
+All items are required. Run X6 (07), X7 (08), X9 (11–13), X8 (09–10),
+X1/X2 (01–02), X3/X4 (03–05), then X5 (06). Use controlled installed
+scenarios and retain evidence for each ID. Phase 35 owns matched efficiency
+comparisons.
 
 - [ ] P17-01 (GTASK-A02 remainder): Specification/Issue/review and combined
   inputs retain attributable adopted requirements without silent scope growth.
@@ -14,20 +14,24 @@ Unselected obligations remain pending, without blocking the receiving Phase.
   focused/full requests keep their actual selected validation obligations.
 - [ ] P17-03 (GTASK-3): A multi-unit Task honors dependencies and shared
   counters/history and reaches one integrated review/closure without nested resets.
-- [ ] P17-04 (SFIX-3 / GTASK-3): A Phase 14 proposal enters repair/development
-  only with applicable authorization; investigation-only use remains read-only.
+- [ ] P17-04 (X4): Use a recorded investigation proposal or controlled
+  equivalent. Preserve read-only scope until authorized, then verify Task/FIX
+  consumes the approved scope. Leave live producer confirmation to Phase 14.
 - [ ] P17-05: Related-repository delivery reuses available Phase 7 operations,
   reports partial outcomes and does not claim atomic multi-repository commits.
 - [ ] P17-06 (GTASK-4 / SFIX-4 remainder): Extended installed contracts and skills
   agree, preserve active work and applicable evidence, and are proven through
-  real requested work without redoing unchanged Phase 6.7 acceptance.
+  representative installed work. Reconcile X1–X9 evidence, resolve known
+  blockers and check caller-specific closure without repeating Phase 6.7.
 
 - [ ] P17-07 (X6): Qualify representative cases through `sm-goal-task`,
   `sm-test-fix`, `sm-review-fix` and `sm-delegate-task` using shared AI
   settings, routing and reservation/settlement. Across the cases prove
   deterministic no-call, eligible local inference, verified complimentary
-  allowance and refusal when unavailable; no implicit paid API or Codex.
-  Record route, observed usage (or unavailable), selected checks and outcomes.
+  daily OpenAI, Claude Code CLI, authorized Codex and no-route refusal.
+  Verify no implicit paid dispatch, no extra prompt for existing authority,
+  and no duplicate settlement. Record actual executor, exclusions, usage
+  (or unavailable), selected checks and outcomes.
 - [ ] P17-08 (X7): In a controlled installed environment, verify delegate
   dispatch through checks, local commit, required `publishLocal`, return and
   requester adoption/re-entry. Preserve evidence and fence out duplicate
@@ -36,6 +40,17 @@ Unselected obligations remain pending, without blocking the receiving Phase.
   and finish any missing functionality required for intended operation in
   Phase 17. Transfer only outstanding real-project confirmation, not known
   functional gaps, to P22-14.
+  **First message.** Use two controlled chats and different
+  repository/component IDs. Detect mismatched paths, checks or publication
+  grants before sending. Start from one complete handoff. Recover missing
+  input through the existing request after an overbroad reply is denied.
+  **Continuation.** Omit the Start notice, expire a wait and
+  simulate a failed qualification after publication. The requester learns
+  the blocker and next owner without user polling. Exercise an authorized
+  scope addition and a bounded retry without repeat consent, plus an actual
+  grant gap that needs a decision. Resume after interruption at ReturnReady,
+  send the return and adopt once without user relay, duplicate Start, commit
+  or publication. Also verify explicit notification-only mode.
 
 - [ ] P17-09 (X8, `sm-review-commit`): Review the exact selected uncommitted
   diff through the shared route and commit it locally only with eligible
@@ -86,6 +101,11 @@ Unselected obligations remain pending, without blocking the receiving Phase.
   closure: standalone FIX returns uncommitted changes, while GoalPhase
   and GoalTask keep their existing acceptance and commit contracts.
   Reuse P17-11/12 evidence rather than repeating full provider trials.
+  **Phase 34 integration.** Verify initial Scala changes and
+  deterministic, Metals, Scalafix and AI edits enter common formatting
+  before Compile/TestCompile. Check syntax recovery, unchanged retries and
+  identical validated and reviewed bytes. Count no Scalafmt repair attempt.
+  Verify unresolved QuickFix choices reach AI with current diagnostics.
 
 Phase 6.7 completion does not require these items. No model comparison or new
 chat service is required here.
