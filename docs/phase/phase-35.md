@@ -1,0 +1,51 @@
+# Phase 35: Improve review and repair routing through acceptance
+
+Status: planned, execution not started
+Planned: 2026-12-13 (Asia/Tokyo)
+Scheduled: immediately after [Phase 17](phase-17.md) and before [Phase 28.3](phase-28.3.md) in the [roadmap](README.md#adopted-development-priority--2026-11-24)
+Checklist: [Phase 35 acceptance](phase-35-checklist.md)
+Rationale: [Phase 34 cases and implementation choices](../journal/2026/12/2026-12-13-review-repair-routing.md)
+
+## Goal
+
+Increase the number of ordinary reviews and repairs completed by local
+models and verified daily OpenAI capacity. Keep Claude Code available when
+an earlier route cannot carry the evidence. Measure accepted work, quality
+and total cost through completion. Reuse [Phase 30](phase-30.md) packaging
+and [Phase 32](phase-32.md) routing in the existing dispatcher.
+
+## Delivery
+
+### P35-01 — Reconstruct the Phase 34 baseline
+
+Join preparation, route decisions, launches, follow-ups, validation and
+admission by request, candidate and attempt. Trace the 13 unclassified
+repair dispatch failures to their underlying decisions. Preserve explicit
+gaps where original evidence is unavailable.
+
+### P35-02 — Separate route eligibility from payload construction
+
+Build a shared description of the work and its required evidence. Evaluate
+local, verified daily, Claude and Codex in order under their own constraints.
+Replay the 15 oversized reviews. Allow Claude evaluation even when a complete
+OpenAI payload cannot be built. Preserve independence and scope checks.
+
+### P35-03 — Fit more work into the local context
+
+Select evidence by acceptance condition or diagnostic. Deduplicate, split
+independent questions and reconcile coverage. Recover missing context from
+the same candidate within each route's byte, token and attempt budgets.
+
+### P35-04 — Diagnose and recover unusable responses
+
+Distinguish provider completion, conversion, native admission and verified
+repair. Reproduce the two rejected daily reviews where evidence permits.
+Correct the failing boundary and retain actionable rejection reasons.
+
+### P35-05 — Qualify ordinary operation
+
+Compare matched runs through ordinary Advance. Require an improvement in
+accepted local or verified daily work at preserved quality and demonstrate
+the oversized-review path to Claude. Report total cost, time and limitations
+before independent review. Carry broader provider qualification to
+[Phase 25.6](phase-25.6.md).

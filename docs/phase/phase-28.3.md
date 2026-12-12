@@ -2,7 +2,7 @@
 
 Status: planned; execution not started
 Planned: 2026-11-29 (Asia/Tokyo)
-Scheduled: after [Phase 17](phase-17.md) and the NICT work handoff, before [Phase 23](phase-23.md) in the [current roadmap](README.md#adopted-development-priority--2026-11-24).
+Scheduled: after [Phase 35](phase-35.md), before [Phase 23](phase-23.md) in the [current roadmap](README.md#adopted-development-priority--2026-11-24).
 Predecessor: [Phase 28.2](phase-28.2.md)
 Checklist: [Phase 28.3 acceptance](phase-28.3-checklist.md)
 Original decision: [Equality diagnostics in ordinary Scala builds](../journal/2026/11/2026-11-29-equality-diagnostics-in-ordinary-scala-builds.md). The comparison API and adoption policy below supersede the original helper proposal.
