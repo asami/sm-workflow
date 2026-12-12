@@ -26,7 +26,13 @@ private[smworkflow] object NativeWorkflowPreparationServiceAssembly {
   private val _declared = SmWorkflowComponent.NativeWorkflowPreparationServiceService
   private type Reader = String => Consequence[String]
 
-  def bind: spec.ServiceDefinition = NativeWorkflowDescriptionMetadata.service(_declared,
+  def bind: spec.ServiceDefinition = _bind(None)
+
+  def bindWithDelegatePreparation(prepare: (V.DelegateTaskInput, ActionCall.Core) => Consequence[Unit]): spec.ServiceDefinition =
+    _bind(Some(prepare))
+
+  private def _bind(delegateprepare: Option[(V.DelegateTaskInput, ActionCall.Core) => Consequence[Unit]]): spec.ServiceDefinition =
+    NativeWorkflowDescriptionMetadata.service(_declared,
     spec.OperationDefinitionGroup(NonEmptyVector.of(
       SemanticResultProjectionOperation,
       ReadPreparedOperation,
@@ -54,7 +60,10 @@ private[smworkflow] object NativeWorkflowPreparationServiceAssembly {
         (input, reader) => NativeDelegateTaskStartInput.prepareC(Map(
           "input" -> input.input, "selection-id" -> input.selectionId, "participant" -> input.participant,
           "origin" -> input.origin, "idempotency-key" -> input.idempotencyKey,
-          "selection-collection" -> input.selectionCollection), reader)),
+          "selection-collection" -> input.selectionCollection), reader),
+        ready = (input, reader, core) => delegateprepare.fold(Consequence.unit) { prepare =>
+          NativeDelegateTaskStartInput.inputC(input.input, reader).flatMap(prepare(_, core))
+        }),
       new BoundOperation[V.WorkflowGoalTaskScopeCorrectionPreparationInput](_declared.PrepareGoalTaskScopeCorrectionOperation,
         (input, reader) => NativeGoalTaskScopeCorrectionInput.prepareC(Map(
           "input" -> input.input, "selection-id" -> input.selectionId, "participant" -> input.participant,
@@ -154,7 +163,8 @@ private[smworkflow] object NativeWorkflowPreparationServiceAssembly {
 
   private final class BoundOperation[A: ValueReader](original: spec.OperationDefinition,
     prepare: (A, Reader) => Consequence[Record],
-    admit: (A, ActionCall.Core) => Consequence[Unit] = (_: A, _: ActionCall.Core) => Consequence.unit)
+    admit: (A, ActionCall.Core) => Consequence[Unit] = (_: A, _: ActionCall.Core) => Consequence.unit,
+    ready: (A, Reader, ActionCall.Core) => Consequence[Unit] = (_: A, _: Reader, _: ActionCall.Core) => Consequence.unit)
       extends spec.OperationDefinition {
     val specification = NativeWorkflowDescriptionMetadata.operation(original)
     def createOperationRequest(request: Request): Consequence[OperationRequest] =
@@ -166,7 +176,7 @@ private[smworkflow] object NativeWorkflowPreparationServiceAssembly {
         format <- NativeWorkflowOperationInput.optionalTextC(request, "preparationFormat")
         _ <- if (format.forall(Set("compact", "legacy-full"))) Consequence.unit
           else Consequence.stateConflict("Preparation preparationFormat requires compact or explicit legacy-full")
-      } yield BoundAction(request, input, record, original.name, format.contains("legacy-full"), prepare, admit)
+      } yield BoundAction(request, input, record, original.name, format.contains("legacy-full"), prepare, admit, ready)
   }
 
   private object SemanticResultProjectionOperation extends spec.OperationDefinition {
@@ -217,18 +227,21 @@ private[smworkflow] object NativeWorkflowPreparationServiceAssembly {
 
   private final case class BoundAction[A](request: Request, input: A, inputRecord: Record,
     operation: String, legacyFull: Boolean, prepare: (A, Reader) => Consequence[Record],
-    admit: (A, ActionCall.Core) => Consequence[Unit]) extends CommandAction {
+    admit: (A, ActionCall.Core) => Consequence[Unit],
+    ready: (A, Reader, ActionCall.Core) => Consequence[Unit]) extends CommandAction {
     override def commandExecutionMode = CommandExecutionMode.Sync
-    def createCall(core: ActionCall.Core): ActionCall = BoundCall(core, input, inputRecord, operation, legacyFull, prepare, admit)
+    def createCall(core: ActionCall.Core): ActionCall = BoundCall(core, input, inputRecord, operation, legacyFull, prepare, admit, ready)
   }
 
   private final case class BoundCall[A](core: ActionCall.Core, input: A, inputRecord: Record,
     operation: String, legacyFull: Boolean, prepare: (A, Reader) => Consequence[Record],
-    admit: (A, ActionCall.Core) => Consequence[Unit]) extends ProcedureActionCall {
+    admit: (A, ActionCall.Core) => Consequence[Unit],
+    ready: (A, Reader, ActionCall.Core) => Consequence[Unit]) extends ProcedureActionCall {
     private var reads = Map.empty[String, String]
     def execute(): Consequence[OperationResponse] = for {
       _ <- admit(input, core)
       prepared <- prepare(input, _read_c)
+      _ <- ready(input, _read_c, core)
       selected <- if (!legacyFull && prepared.getAny("datastore").nonEmpty)
         WorkflowPreparedImport.retainC(core, operation, inputRecord, prepared, reads)
         else Consequence.success(prepared)

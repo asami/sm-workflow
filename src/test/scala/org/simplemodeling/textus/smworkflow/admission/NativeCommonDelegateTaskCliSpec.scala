@@ -687,6 +687,121 @@ final class NativeCommonDelegateTaskCliSpec extends AnyWordSpec with NativeCommo
 
 @DoNotDiscover
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
+  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.PackagedRuntimeTestDeclaration])
+final class NativeDelegateTaskStartReadinessCliSpec extends AnyWordSpec with Matchers with GivenWhenThen {
+  "Public DelegateTask destination preparation" should {
+    "check the exact adopted scope and selected programs before retaining an importer or starting one Session" in {
+      Given("a standard destination host and one adopted request with seventeen ordered paths and three selected checks")
+      val car = Path.of(Files.readString(Path.of("target/sm-workflow/packaged-test-car.txt")).trim)
+      val command = F.candidateCommand(car)
+      val scenario = NativeCommonDelegateTaskFixture.fresh(None)
+      scenario.selectPackagedInstalled(F.PackagedInstalled(Path.of(command.head), car, Some(command(2))))
+      scenario.selectOfflineAiRuntime(isolateHome = true)
+      val root = scenario.root
+      val configfile = root.resolve(".textus/config.json")
+      val config = parser.parse(Files.readString(configfile)).toOption.get.mapObject(_
+        .add("textus.ai.profile", "codex-cli".asJson)
+        .add("textus.ai.bounded-task.openai", Json.False)
+        .add("textus.ai.bounded-task.local-ollama", Json.False))
+      val plankey = "textus.subsystem.process-execution.plan"
+      val plan = parser.parse(config.hcursor.get[String](plankey).toOption.get).toOption.get
+      val paths = Vector.tabulate(16)(index => s"docs/owned-$index.md") :+ NativeCommonDelegateTaskFixture.testPath
+      val checks = NonEmptyVector.of("compile", "test-only", "test")
+      val input = V.DelegateTaskInput(scenario.host.goal.input.repositoryIdentity, "destination-readiness",
+        "SPECIFICATION-OWNED scoped DelegateTask readiness", NonEmptyVector.fromVectorUnsafe(paths), checks,
+        NonEmptyVector.one("behavior"), NonEmptyVector.one(V.WorkflowArtifactReference("SPECIFICATION-OWNED-original", "1")),
+        false, "code", "off", 5, "direct-instruction", Vector.empty,
+        V.DelegateTaskContract("SPEC-requester", "SPEC-destination", "SPEC-requester", NativeCommonDelegateTaskFixture.component,
+          "destination", "localized", NonEmptyVector.of("dispatch", "implement", "validate", "review", "commit", "return", "adopt"),
+          Vector.empty, NonEmptyVector.one(V.WorkflowArtifactReference("SPECIFICATION-OWNED-approval", "1")),
+          None, Vector.empty, "SPECIFICATION-OWNED return directions", None, None, None), Vector("behavior"), None)
+      val wire = take(input.toRecord().toJsonStringC)
+      val inputfile = root.resolve("start-readiness-input.json")
+      Files.writeString(inputfile, wire)
+      val preparation = V.WorkflowDelegateTaskStartPreparationInput(inputfile.toUri.toASCIIString,
+        "start-readiness-selection", "participant", "ExplicitHuman", "start-readiness-key", "entity:smworkflow.cli.goal_selection")
+      val preparedargs = Vector("--input", take(preparation.toRecord().toJsonStringC))
+      val startargs = Vector("--input", wire, "--selectionId", "start-readiness-selection", "--participant", "participant",
+        "--idempotencyKey", "start-readiness-key")
+      val session = DelegateTask.sessionIdentity(take(DelegateTask.inputC(input)))
+      val head = scenario.candidateHead
+      def _prepare_(): F.Result = scenario.callService("NativeWorkflowPreparationService", "prepareDelegateTaskStart", preparedargs)
+      def _configure_(current: Json): Unit = {
+        Files.writeString(configfile, config.mapObject(_.add(plankey, current.noSpaces.asJson)).noSpaces)
+        ()
+      }
+      def _without_grant_(current: Json, capability: String): Json = current.mapObject { fields =>
+        fields.add("grants", fields("grants").get.mapArray(_.map(_.mapObject { grant =>
+          grant.add("capabilities", grant("capabilities").get.mapArray(_.filterNot(_.asString.contains(capability))))
+        })))
+      }
+      def _import_files_(): Set[Path] = {
+        val stream = Files.walk(root.resolve("prepared-import-files"))
+        try stream.iterator().asScala.filter(path => Files.isRegularFile(path)).toSet finally stream.close()
+      }
+      def _refused_(result: F.Result, diagnostic: String): Unit = withClue(result.boundedDiagnostic) {
+        result.exitCode should not be 0
+        (Files.readString(result.invocation.stdout) + Files.readString(result.invocation.stderr)) should include(diagnostic)
+      }
+      val originalimports = _import_files_()
+
+      When("the configured typed staging capability is missing")
+      _configure_(_without_grant_(plan, "sm-workflow-git"))
+      Then("preparation names the first path and retains no importer")
+      _refused_(_prepare_(), "cannot stage 'docs/owned-0.md'")
+      _import_files_() shouldBe originalimports
+
+      When("a fixed staging grant for the seventeenth path is scoped to a different file")
+      val target = scenario.host.target
+      val repository = org.simplemodeling.textus.smworkflow.runtime.RepositoryGitRuntimePrograms.Target(
+        Path.of(target.root), target.localBranch, target.remote, target.remoteBranch, target.endpoint)
+      val generated = TypedGitHostPlanFixture.plan(repository,
+        kinds = Vector.empty, goalPaths = paths.updated(16, "docs/other.md"))
+      val row = generated.hcursor.get[Vector[Json]]("gitPrograms").toOption.get.find(program =>
+        program.hcursor.get[String]("operation").contains("stage-selected-all") &&
+          program.hcursor.get[String]("selectionId").contains("goal-path-17")).get
+      val capability = row.hcursor.get[String]("capability").toOption.get
+      val crossed = plan.mapObject { fields =>
+        fields.add("gitPrograms", fields("gitPrograms").get.mapArray(_ :+ row))
+          .add("grants", fields("grants").get.mapArray(_.map(_.mapObject { grant =>
+            grant.add("capabilities", grant("capabilities").get.mapArray(_ :+ capability.asJson))
+          })))
+      }
+      _configure_(crossed)
+      Then("the exact ungranted path is refused without substituting repository-wide staging")
+      _refused_(_prepare_(), "cannot stage '" + paths.last + "'")
+      _import_files_() shouldBe originalimports
+
+      When("the fixed TestOnly program is missing")
+      val programs = plan.hcursor.get[Vector[Json]]("sbtPrograms").toOption.get
+      val testonly = programs.find(_.hcursor.get[String]("operation").contains("test-only")).get
+      _configure_(_without_grant_(plan.mapObject(_.add("sbtPrograms", programs.filterNot(_ == testonly).asJson)),
+        testonly.hcursor.get[String]("capability").toOption.get))
+      Then("preparation names the missing check and no importer or Session was created")
+      _refused_(_prepare_(), "check 'test-only' (test-only, sm-workflow-repository-validation-2)")
+      _import_files_() shouldBe originalimports
+      _configure_(plan)
+      _refused_(scenario.callService("DelegateTaskService", "advanceDelegateTask", Vector("--sessionId", session)),
+        "Session has no retained bounded source")
+
+      When("the original host bindings are restored and the unchanged input is prepared and started")
+      scenario.selectPreparedImport(_prepare_())
+      val started = scenario.callService("DelegateTaskService", "startDelegateTask", startargs).business[V.DelegateTaskView]
+      val replayed = scenario.callService("DelegateTaskService", "startDelegateTask", startargs).business[V.DelegateTaskView]
+      Then("both deliveries retain the one stable Session and no validation or commit was launched")
+      started.sessionId shouldBe session
+      started.kind shouldBe "Started"
+      replayed.sessionId shouldBe session
+      replayed.kind shouldBe "Retained"
+      Files.exists(root.resolve("sbt-executions.txt")) shouldBe false
+      scenario.candidateHead shouldBe head
+      scenario.candidateStatus shouldBe ""
+    }
+  }
+}
+
+@DoNotDiscover
+@org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
 final class NativePrivateSbtPluginDeliveryCliSpec extends AnyWordSpec with NativeCommonDelegateTaskQualification {
   override protected lazy val commonDelegateExecutable: Path =

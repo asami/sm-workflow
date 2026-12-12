@@ -14017,6 +14017,8 @@ Default compact format retains only the derived importer through configured Comm
 
 Prepare only the explicitly selected ad hoc Task business request and its normal selection import, without a Phase or Plan. The returned import grants no execution authority.
 
+For an ordinary DelegateTask destination, report missing path or validation bindings during preparation. The standard runtime checks the destination's existing grants for the exact adopted paths and checks. Preparation creates no destination Session.
+
 ##### TYPE
 
 COMMAND

@@ -4,11 +4,9 @@ import org.simplemodeling.textus.smworkflow.admission.StandaloneFixExecution.giv
 
 import io.circe.syntax.*
 import org.goldenport.Consequence
-import org.goldenport.cncf.workflow.ContextReference
 import org.goldenport.cncf.workflow.WorkflowProtocolV1.TypedValue
 import org.goldenport.convert.ValueReader
 import org.goldenport.record.Record
-import org.goldenport.record.io.RecordDecoder
 import org.simplemodeling.textus.smworkflow.admission.*
 import org.simplemodeling.textus.smworkflow.value as V
 
@@ -21,9 +19,7 @@ private[smworkflow] object NativeDelegateTaskStartInput {
     options <- NativePreparationInput.optionsC(supplied, Set("input", "selection-id", "participant", "origin", "idempotency-key", "selection-collection"), read)
     _ <- if (options("origin") == "ExplicitHuman") Consequence.unit else Consequence.stateConflict("Task Start requires ExplicitHuman selection")
     _ <- NativePreparationInput.collectionC(options("selection-collection"))
-    text <- read(options("input"))
-    record <- new RecordDecoder().json(text)
-    value <- summon[ValueReader[V.DelegateTaskInput]].readC(record)
+    value <- inputC(options("input"), read)
     input <- DelegateTask.inputC(value)
     definition <- DelegateTaskRuntimeCatalog.loadC()
     selection = ProfileStartAdmission.Selection(options("selection-id"), DelegateTaskNativeRun.startOperation,
@@ -32,4 +28,7 @@ private[smworkflow] object NativeDelegateTaskStartInput {
     payload <- ProfileSelectionJsonV1.encodeStorageC(selection)
   } yield Record.data("datastore" -> Vector(Record.data("collection" -> options("selection-collection"), "records" ->
     Vector(Record.data("id" -> options("selection-id"), ProfileSelectionJsonV1.storageField -> payload)))))
+
+  def inputC(reference: String, read: String => Consequence[String]): Consequence[V.DelegateTaskInput] =
+    NativePreparationInput.readC(reference, read).flatMap(summon[ValueReader[V.DelegateTaskInput]].readC)
 }

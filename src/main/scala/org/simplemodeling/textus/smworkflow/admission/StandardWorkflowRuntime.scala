@@ -5,7 +5,7 @@ import io.circe.Json
 import io.circe.syntax.*
 import java.nio.file.Paths
 import org.goldenport.Consequence
-import org.goldenport.cncf.action.ActionCall
+import org.goldenport.cncf.action.{ActionCall, CommandAction}
 import org.goldenport.cncf.component.ComponentCreate
 import org.goldenport.cncf.config.{ComponentInitializationParameters, CncfConfigurationParameterCatalog}
 import org.goldenport.cncf.context.ExecutionContext
@@ -13,11 +13,11 @@ import org.goldenport.cncf.security.SecuritySubject
 import org.goldenport.cncf.workflow.*
 import org.goldenport.cncf.workflow.WorkflowInstancePersistence.*
 import org.goldenport.configuration.ConfigurationValue
-import org.goldenport.protocol.Request
+import org.goldenport.protocol.{Property, Request}
 import org.goldenport.protocol.spec as spec
 import org.simplemodeling.textus.smworkflow.SmWorkflowComponent
 import org.simplemodeling.textus.smworkflow.runtime.RepositoryGitRuntimePrograms
-import org.simplemodeling.textus.smworkflow.value.{GoalPhaseDevelopmentReconstructionInput, GoalPhaseStartInput,
+import org.simplemodeling.textus.smworkflow.value.{DelegateTaskInput, GoalPhaseDevelopmentReconstructionInput, GoalPhaseStartInput,
   RepositorySyncStartInput, RepositorySyncValidationContinuationAdoptionInput}
 
 /** Standard composition contains policies and logical destinations, never a
@@ -537,8 +537,19 @@ private[smworkflow] object StandardWorkflowRuntime {
       RepositorySyncPushContinuation.sessionC(request, core)
     else NativeWorkflowOperationInput.textC(request, "sessionId")
 
+  def prepareDelegateDestinationC(creation: ComponentCreate, parameters: ComponentInitializationParameters,
+    input: DelegateTaskInput, core: ActionCall.Core): Consequence[Unit] =
+    if (input.delegation.role != "destination" || input.delegation.providerPhase.nonEmpty) Consequence.unit
+    else for {
+      shared <- sharedC(creation, parameters, core.executionContext)
+      adopted <- DelegateTask.inputC(input)
+      request = Request(Some(SmWorkflowComponent.componentId.name), Some("DelegateTaskService"),
+        DelegateTaskNativeRun.startOperation.operation, Nil, Nil, List(Property("input", input.toRecord(), None)))
+      _ <- boundedC(creation, parameters, shared, request, core, Some(adopted))
+    } yield ()
+
   private def boundedC(creation: ComponentCreate, parameters: ComponentInitializationParameters, shared: Shared, request: Request,
-    core: ActionCall.Core): Consequence[spec.ServiceDefinition] = for {
+    core: ActionCall.Core, preparation: Option[StandaloneFixExecution.Input] = None): Consequence[spec.ServiceDefinition] = for {
     delegation <- Consequence.success(request.service.exists(Set("DelegateTaskService", "DelegateTaskDeliveryService")))
     task = delegation || request.service.contains("GoalTaskService")
     native = if (delegation) DelegateTaskNativeRun else if (task) GoalTaskNativeRun else StandaloneFixNativeRun
@@ -643,7 +654,39 @@ private[smworkflow] object StandardWorkflowRuntime {
       else if (task) GoalTaskService.bindC(creation, host, selections) else StandaloneFixService.bindC(creation, host, selections)
     selected <- if (delegation) RuntimeGitSelections.boundedC(service, paths, requestIdentity, objective, "delegate-task")
       else RuntimeGitSelections.boundedC(service, paths, requestIdentity, objective)
+    _ <- preparation.filter(_ => managed.isEmpty).fold(Consequence.unit)(adopted =>
+      _prepare_delegate_bindings_c(adopted, host, plan, enabled, request, selected, core))
   } yield managed.fold(selected)(m => RepositorySyncDirectoryList.bindWorkspace(selected, m.workspace))
+
+  private def _prepare_delegate_bindings_c(adopted: StandaloneFixExecution.Input, host: BoundedWorkRuntime.Host,
+    plan: Json, enabled: Boolean, request: Request, service: spec.ServiceDefinition, core: ActionCall.Core): Consequence[Unit] = for {
+    definition <- service.operations.operations.find(_.name == request.operation).map(Consequence.success)
+      .getOrElse(invalid("DelegateTask destination has no configured Start binding"))
+    operation <- definition.createOperationRequest(request)
+    selected <- operation match {
+      case command: CommandAction => Consequence.success(core.copy(action = command))
+      case _ => invalid("DelegateTask destination Start binding has no typed Git selection context")
+    }
+    _ <- host.paths.zipWithIndex.foldLeft(Consequence.unit) { case (prior, (path, index)) =>
+      prior.flatMap { _ =>
+        WorkflowManagedProcessExecution.preflightGoalCandidateStageC(selected, index + 1, path) match {
+          case Consequence.Failure(cause) => Consequence.Failure(Consequence.configurationInvalid[Unit](
+            s"DelegateTask destination cannot stage '$path' (stage-selected-all, goal-path-${index + 1})").conclusion.copy(previous = Some(cause)))
+          case result => result
+        }
+      }
+    }
+    _ <- WorkflowManagedProcessExecution.preflightDelegateCommitC(selected)
+    omitted = adopted.checks.filter(_ == "fix-check")
+    suppression = Option.when(!enabled && (omitted.nonEmpty || adopted.scalaLint == "required"))(omitted)
+    effective = StandaloneFixExecution.effectiveValidationInput(adopted, suppression)
+    checks <- DelegateTask.selectChecksC(effective, host.checks)
+    _ <- DelegateTask.checksC(effective, checks)
+    _ <- checks.foldLeft(Consequence.unit)((prior, check) => prior.flatMap { _ =>
+      DelegateTask.focusedTestProgramC(plan, host.root, check).flatMap(_ =>
+        WorkflowManagedProcessExecution.preflightBoundedSbtC(plan, host.root, check))
+    })
+  } yield ()
 
   private def _bounded_session_c(request: Request, core: ActionCall.Core): Consequence[String] =
     if (request.service.contains("DelegateTaskDeliveryService") && request.operation == "observeDelegateTaskDelivery")

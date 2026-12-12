@@ -189,7 +189,8 @@ private[smworkflow] object ThreeWorkflowLauncherAssembly {
         creation, host.split, host.splitCatalog.definition),
       NativeWorkflowSessionInput.repository(NativeWorkflowResultInput.repository(sync, creation, repository.declaration, repositoryDefinition),
         creation, repository.declaration, repositoryDefinition),
-      NativeWorkflowPreparationServiceAssembly.bind,
+      NativeWorkflowPreparationServiceAssembly.bindWithDelegatePreparation((input, _) =>
+        _prepare_delegate_destination_c(host.goal, input)),
       DevelopmentJournalService.bind(host.goal.journalPolicy),
       CommonEvidenceService.bind(host.goal.evidencePolicy, host.goal.journalPolicy),
       DevelopmentObservationService.bind(host.goal, goalCatalog.definition),
@@ -197,4 +198,18 @@ private[smworkflow] object ThreeWorkflowLauncherAssembly {
       ManagedDevelopmentService.bind(host.managedDevelopment, Some(ProviderPhaseDelivery.Storage(
         host.goal.configuration, host.goal.instances, host.goal.continuations)))).map(NativeWorkflowCompactResponse.bind) :+
       WorkflowRetainedWork.bind
+
+  private def _prepare_delegate_destination_c(goal: GoalPhaseNativeRun.Declaration,
+    input: org.simplemodeling.textus.smworkflow.value.DelegateTaskInput): Consequence[Unit] =
+    if (input.delegation.role != "destination" || input.delegation.providerPhase.nonEmpty ||
+        goal.managedDevelopment.exists(policy => policy.definition.edges.exists(edge =>
+          policy.dependencyWorkEdge.contains(edge.identity) && edge.provider.repository == input.repositoryIdentity))) Consequence.unit
+    else if (input.repositoryIdentity != goal.input.repositoryIdentity)
+      Consequence.configurationInvalid("DelegateTask destination repository " + input.repositoryIdentity +
+        " does not match the configured repository " + goal.input.repositoryIdentity)
+    else {
+      val missing = input.ownedPaths.toVector.filterNot(goal.candidatePaths.contains)
+      if (missing.isEmpty) Consequence.unit
+      else Consequence.configurationInvalid("DelegateTask destination setup is missing explicit candidate paths: " + missing.mkString(", "))
+    }
 }

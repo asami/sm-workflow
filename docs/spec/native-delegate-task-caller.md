@@ -37,6 +37,14 @@ with `WorkflowDelegateTaskStartPreparationInput` fields `input` (the file URI),
 normal import through the existing host. Independently admitted selection/authority
 is required; the import is not proof of consent.
 
+For an ordinary destination, preparation checks the exact adopted path and
+validation scope against the destination's existing execution bindings.
+The standard host uses the request's literal paths as its candidate scope and
+checks the corresponding Git selections against the actual grants. A configured
+fixed host still requires its declared path bindings. If preparation reports a
+missing binding, correct the host setup and repeat preparation with the same
+Dispatch and selection identity. Preparation creates no destination Session.
+
 Call `DelegateTaskService.startDelegateTask` with `--input <DelegateTaskInput>`,
 `--selectionId`, `--participant`, `--idempotencyKey`; optional `--sessionId` is only
 a checked proposal. Retain the returned canonical Session. Exact redelivery uses
