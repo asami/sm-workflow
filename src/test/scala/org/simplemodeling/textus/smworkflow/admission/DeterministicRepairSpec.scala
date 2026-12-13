@@ -313,6 +313,8 @@ final class DeterministicRepairSpec extends AnyWordSpec with Matchers with Given
     "separate multiple retained compiler errors from unavailable diagnostic evidence"
   private val _legacy_metals_resume_case =
     "continue the same RepairStep after a historical Metals snapshot non-start"
+  private val _legacy_metals_planning_case =
+    "preserve a staged repair through later planning commits and validate the repaired candidate"
   private val _local_metals_case =
     "apply the exact subprocess proposal through ordinary Step admission and real Scala 2 and 3 revalidation without AI"
   private val _metals_capture_case =
@@ -354,6 +356,10 @@ final class DeterministicRepairSpec extends AnyWordSpec with Matchers with Given
       case Some("legacy-metals-resume") =>
         val selected = testNames.filter(_.endsWith(_legacy_metals_resume_case))
         require(selected.size == 1 && testName.forall(selected.contains), "Select the retained Metals continuation case")
+        super.run(selected.headOption, args)
+      case Some("legacy-metals-planning") =>
+        val selected = testNames.filter(_.endsWith(_legacy_metals_planning_case))
+        require(selected.size == 1 && testName.forall(selected.contains), "Select the planning continuation case")
         super.run(selected.headOption, args)
       case Some(mode @ ("compiler-tool-routing" | "local-tool-expansion" | "metals-observation")) =>
         val routing = Vector(_compiler_eligibility_case, _local_metals_case)
@@ -916,7 +922,7 @@ while True:
   }
 
   "The fixed Metals production route" should {
-    _legacy_metals_resume_case in {
+    def _legacy_metals_resume_(planning: Boolean): Unit = {
       import org.goldenport.ConsequenceT
       import org.goldenport.cncf.workflow.WorkflowMechanicalTransition
       import org.goldenport.cncf.workflow.WorkflowProtocolV1.TypedValue
@@ -986,6 +992,7 @@ while True:
           ComponentCreate(owner, ComponentOrigin.Builtin), component.initializationParameters, actor))
         var readBack: () => Unit = () => fail("historical result was not captured")
         var originalChecks = Vector.empty[Long]
+        var retainedCandidate = Option.empty[O.Snapshot]
         val identity = InstanceIdentity(started.sessionId)
         prepare(call => for {
           current <- call.goalCurrentC(identity)
@@ -1018,6 +1025,7 @@ while True:
             TypedValue(ScalaMetalsProcess.codec.typeIdentity, historical)), pure)(using call.core.executionContext)
         } yield {
           validation.receipt.payload.value.outcome shouldBe Some("repair-required")
+          retainedCandidate = Some(validation.receipt.payload.value.candidate)
           originalChecks = current.history.filter(_.causation.value.startsWith("ordered-validation:")).map(_.revision.value)
           readBack = () => prepare(reopened => storage.bindMechanicalC(G.advanceOperation, ScalaMetalsProcess.codec).flatMap { reader =>
             reader.loadRetainedC(resultKey)(using reopened.core.executionContext).map { saved =>
@@ -1027,8 +1035,43 @@ while True:
           })
         })
 
+        val checkout = root.resolve("repository")
+        def _git_(args: String*): String =
+          scala.sys.process.Process(Vector("git", "-C", checkout.toString) ++ args).!!.trim
+        val selected = retainedCandidate.getOrElse(fail("Missing retained candidate"))
+        val expectedLive = if (!planning) selected else {
+          _git_("write-tree") shouldBe selected.tree
+          val roadmap = checkout.resolve("docs/phase/README.md")
+          val next = checkout.resolve("docs/phase/phase-next.md")
+          Files.createDirectories(roadmap.getParent)
+          def _plan_commit_(path: Path, text: String): Unit = {
+            val relative = checkout.relativize(path).toString
+            Files.writeString(path, text)
+            _git_("add", "--", relative)
+            _git_("-c", "user.name=Phase fixture", "-c", "user.email=phase-fixture@example.invalid",
+              "commit", "--only", "-m", "Record later planning", "--", relative)
+          }
+          _plan_commit_(roadmap, "# Roadmap\n")
+          _plan_commit_(next, "# A future Phase\n")
+          val live = O.Snapshot(_git_("rev-parse", "HEAD"), _git_("write-tree"))
+          val other = checkout.resolve("docs/spec/unrelated.md")
+          Files.createDirectories(other.getParent)
+          _plan_commit_(other, "# Outside Phase planning\n")
+          _call_("advanceGoalPhase", advance).isSuccess shouldBe false
+          _git_("reset", "--soft", live.head)
+          _git_("restore", "--staged", "--source=" + live.tree, "--", "docs/spec/unrelated.md")
+          Files.delete(other)
+          Files.writeString(file, original + "// Unverified change\n")
+          _git_("add", "--", _compiler_path)
+          _call_("advanceGoalPhase", advance).isSuccess shouldBe false
+          Files.writeString(file, original)
+          _git_("add", "--", _compiler_path)
+          _git_("write-tree") shouldBe live.tree
+          live
+        }
         val repair = _advance_()
         repair.work.map(_.kind) shouldBe Some("RepairStep")
+        repair.work.flatMap(_.candidate).map(s => O.Snapshot(s.head, s.tree)) shouldBe Some(expectedLive)
         val repeated = _advance_()
         repeated.work shouldBe repair.work
         readBack()
@@ -1040,8 +1083,36 @@ while True:
           ()
         })
         Files.readString(file) shouldBe original
+        if (planning) {
+          _git_("rev-parse", "HEAD") shouldBe expectedLive.head
+          _git_("write-tree") shouldBe expectedLive.tree
+          val open = repair.work.toVector.flatMap(_.issues.toVector).flatMap(_.issues).filter(_.status != "RESOLVED")
+          open should not be empty
+          val dispositions = open.map(issue => V.GoalPhaseIssueDisposition(issue.identity, "FIXED",
+            "Removed the unresolved import in the issued file", None))
+          val result = completed.copy(summary = "Removed the unresolved import",
+            issueReport = Some(V.GoalPhaseIssueReport(dispositions, Vector.empty)))
+          val resultref = V.WorkflowArtifactReference("legacy-metals-planning-repair", "1")
+          val submission = List(Property("sessionId", started.sessionId, None), Property("result", result.toRecord(), None),
+            Property("resultReference", resultref.toRecord(), None))
+          Files.writeString(file, "object RepairExample {}\n")
+          _git_("add", "--", _compiler_path)
+          _call_("submitGoalPhaseWorkResult", submission).isSuccess shouldBe false
+          _git_("restore", "--staged", "--source=" + expectedLive.tree, "--", _compiler_path)
+          _invoke_[V.GoalPhaseWorkSubmissionResult]("submitGoalPhaseWorkResult", submission).accepted shouldBe true
+          val first = _advance_()
+          val review = if (first.work.exists(_.kind == "ReviewStep")) first else _advance_()
+          review.work.map(_.kind) shouldBe Some("ReviewStep")
+          review.work.flatMap(_.candidate).map(_.head) shouldBe Some(expectedLive.head)
+          _git_("rev-parse", "HEAD") shouldBe expectedLive.head
+          Files.readString(checkout.resolve("docs/phase/phase-next.md")) shouldBe "# A future Phase\n"
+          readBack()
+        }
       }
     }
+
+    _legacy_metals_resume_case in { _legacy_metals_resume_(planning = false) }
+    _legacy_metals_planning_case in { _legacy_metals_resume_(planning = true) }
 
     _local_metals_case in {
       val fixtureCases = Vector((false, false, false), (true, false, false), (false, true, false),

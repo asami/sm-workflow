@@ -96,6 +96,15 @@ the retained check, current candidate and staged source scope. It skips Metals
 for that retained failure. Missing receipts and unconfirmed process termination
 or file effects still pause the attempt.
 
+If linear Phase-planning commits move HEAD after that specific prelaunch
+refusal, Advance can bind a new RepairStep to the current HEAD and index.
+Each intervening commit must stay outside the selected Step and its bound
+documents, and the staged Step changes must retain the same paths, modes
+and bytes. The original failed check and tool receipt keep their original
+candidate. The new assignment uses that diagnostic with the proven current
+workspace. It proceeds to normal candidate inspection and validation after
+repair.
+
 The checkout's `target/sm-workflow/logs/ai-opportunities.jsonl` records the
 routing evidence for diagnostic repair, semantic repair and review. Each event
 carries a Session, an opportunity ID derived from the originating validation or

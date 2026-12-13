@@ -32,14 +32,16 @@ private[smworkflow] object ScalaMetalsProcess {
 
   final case class ToolSkip(tool: String, reason: String) derives io.circe.Codec.AsObject
   final case class Fallback(step: String, candidate: String, validationRevision: String, check: String,
-    summary: String, skips: Vector[ToolSkip], omitted: Int) derives io.circe.Codec.AsObject
+    summary: String, skips: Vector[ToolSkip], omitted: Int,
+    planning: Option[GoalPhaseRepairPlanningContinuation.Proof] = None) derives io.circe.Codec.AsObject
   final case class SavedFallback(record: InstanceRecord, value: Fallback)
 
   val fallbackCause = "ordered-scala-diagnostic:fallback"
   private val _skip_limit = 32
   private val _fallback_codec = new WorkflowResultJsonV1.PayloadCodec[Fallback] {
     val typeIdentity = "ScalaDiagnosticFallback"
-    def encode(value: Fallback): Json = value.asJson
+    def encode(value: Fallback): Json =
+      if (value.planning.nonEmpty) value.asJson else value.asJson.mapObject(_.remove("planning"))
     def decode(raw: Json): Either[String, Fallback] = for {
       value <- raw.as[Fallback].left.map(_.message)
       _ <- Either.cond(encode(value) == raw && value.step.nonEmpty && value.check.nonEmpty &&
@@ -115,7 +117,7 @@ private[smworkflow] object ScalaMetalsProcess {
     declaration: GoalPhaseNativeRun.Declaration,
     fallback: => Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult],
     after: org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult => Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult],
-    remainingAfterMetals: Boolean = false):
+    remainingAfterMetals: Boolean = false, protectedPlanningPaths: Vector[String] = Vector.empty):
     Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = {
     def _fallback_(reason: String): Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] =
       fallback.map(value => value.copy(message = "Scala diagnostic repair (" + reason + "). " + value.message))
@@ -126,12 +128,13 @@ private[smworkflow] object ScalaMetalsProcess {
         val tree = checked.payload.candidate.tree
         val log = DiagnosticLog(core, declaration, frontier, step.identity, tree, request,
           frontier.revision.value.toString)
-        def _retain_fallback_(reason: String): Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] =
+        def _retain_fallback_(reason: String, planning: Option[GoalPhaseRepairPlanningContinuation.Proof] = None):
+            Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] =
           (fallbackCheck(checked.payload), boundedObservation(reason, 1024), log.priorSkips) match {
             case (Some(check), Some(summary), Some(skips)) => for {
               adapter <- source.storage.bindMechanicalC(GoalPhaseNativeRun.advanceOperation, _fallback_codec)
               payload = Fallback(step.identity, tree, checked.record.revision.value.toString, check, summary,
-                skips, log.skips.size - skips.size)
+                skips, log.skips.size - skips.size, planning)
               pure = ConsequenceT.pure[[X] =>> org.goldenport.cncf.Program[UnitOfWorkOp, X], Unit](())
               retained <- adapter.executeC(WorkflowMechanicalTransition.Intent(declaration.configuration,
                 _fallback_reference(frontier), frontier, frontier.revision,
@@ -225,8 +228,10 @@ private[smworkflow] object ScalaMetalsProcess {
             case Some(saved) if legacySnapshotNonStart(saved.value) && java.util.Objects.equals(saved.record, frontier) => for {
               ordinal <- saved.value.diagnosticOrdinal.filter(value => locators.lift(value - 1).nonEmpty)
                 .map(Consequence.success).getOrElse(GoalPhaseNativeRun.invalid("Retained Metals non-start has no matching compiler diagnostic"))
+              planning <- GoalPhaseRepairPlanningContinuation.captureC(declaration, core, selected, checked,
+                step, protectedPlanningPaths)
               materials <- _materials_c(source, declaration, core, frontier, selected, checked, step.ownedPaths.toSet,
-                locators, log, requiredordinal = Some(ordinal))
+                locators, log, requiredordinal = Some(ordinal), planning = planning)
               status <- WorkflowManagedProcessExecution.executeGitC(core, GitOperation.Status).flatMap(_.valueC)
               dirty = status.map(value => RepositorySyncManagedGitObservation.DirtyPath(
                 value.indexCode, value.worktreeCode, value.path.value, value.renamedFrom.map(_.value)))
@@ -234,7 +239,13 @@ private[smworkflow] object ScalaMetalsProcess {
                 else GoalPhaseNativeRun.invalid("Retained Metals non-start cannot continue: staged worktree scope changed")
               evidence = _reference(frontier.identity.value, saved.value.sourceRevision, "result").identity
               _ = log.record(_metals, "skip", "bsp-workspace-bind-not-started: " + evidence + " " + _legacy_snapshot_non_start, Some(evidence))
-              result <- _scalafix_(materials, attempts)
+              result <- planning match {
+                case Some(proof) =>
+                  val reason = "planning commits preserved the staged Step; the failed check remains bound to its original tree"
+                  log.record(_scalafix, "skip", reason, Some(evidence))
+                  _retain_fallback_(reason, Some(proof))
+                case None => _scalafix_(materials, attempts)
+              }
             } yield result
             case Some(saved) if saved.value.outcome.forall(_ == "unknown") =>
               GoalPhaseNativeRun.waitC(saved.record, "Scala diagnostic attempt pending",
@@ -307,14 +318,15 @@ private[smworkflow] object ScalaMetalsProcess {
   private def _materials_c(source: GoalPhaseNativeRun.Session, declaration: GoalPhaseNativeRun.Declaration,
     core: ActionCall.Core, frontier: InstanceRecord, candidate: GoalPhaseNativeCandidate.Saved,
     validation: GoalPhaseNativeValidation.Saved, owned: Set[String], locators: Vector[CompilerLocator], log: DiagnosticLog,
-    observed: Option[Transaction] = None, requiredordinal: Option[Int] = None):
+    observed: Option[Transaction] = None, requiredordinal: Option[Int] = None,
+    planning: Option[GoalPhaseRepairPlanningContinuation.Proof] = None):
       Consequence[Vector[(Int, CompilerMaterial)]] = {
     if (locators.size > _diagnostic_limit) log.record(_metals, "diagnostic-excluded", "bounded-diagnostic-limit", Some(log.request))
     locators.take(_diagnostic_limit).zipWithIndex.foldLeft(Consequence.success(Vector.empty[(Int, CompilerMaterial)])) {
       case (previous, (locator, index)) =>
       previous.flatMap(materials =>
         DeterministicRepair.compilerMaterialEligibilityC(source, declaration, core, frontier, candidate, validation, owned, locator,
-          observed.filter(t => declaration.target.root.resolve(t.path).toString == locator.path))
+          observed.filter(t => declaration.target.root.resolve(t.path).toString == locator.path), planning)
           .flatMap {
             case Right(material) => Consequence.success(materials :+ (index + 1 -> material))
             case Left(reason) if requiredordinal.contains(index + 1) =>

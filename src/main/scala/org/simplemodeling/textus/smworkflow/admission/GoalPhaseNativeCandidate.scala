@@ -331,7 +331,7 @@ private[smworkflow] object GoalPhaseNativeCandidate {
     observed <- store.inspectPinnedC(parent)
     indexed <- _current_indexed_c(observed.dirty, paths, prefix)
     tree <- G.indexTreeC(store.core)
-    _ <- _verify_indexed_bytes_c(store.core, parent, tree, indexed)
+    _ <- verifyIndexedBytesC(store.core, parent, tree, indexed)
     _ <- _preflight_staging_c(store, paths.filterNot(indexed.contains))
     after <- store.inspectPinnedC(parent)
     aftertree <- G.indexTreeC(store.core)
@@ -361,7 +361,7 @@ private[smworkflow] object GoalPhaseNativeCandidate {
     paths.foldLeft(Consequence.unit)((prior, path) => prior.flatMap(_ =>
       E.preflightGoalCandidateStageC(store.core, store.d.candidatePaths.indexOf(path) + 1, path)))
 
-  private def _verify_indexed_bytes_c(core: ActionCall.Core, parent: O.Snapshot, tree: String,
+  private[admission] def verifyIndexedBytesC(core: ActionCall.Core, parent: O.Snapshot, tree: String,
     paths: Vector[String]): Consequence[Unit] = if (paths.isEmpty) Consequence.unit else for {
     base <- GitObjectId.parseC(parent.head)
     index <- GitObjectId.parseC(tree)

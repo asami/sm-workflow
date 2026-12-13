@@ -1,0 +1,117 @@
+package org.simplemodeling.textus.smworkflow.admission
+
+import org.goldenport.Consequence
+import org.goldenport.cncf.action.ActionCall
+import org.goldenport.cncf.processexecution.{GitObjectId, GitOperation, GitTreeChange}
+import GoalPhaseNativeCandidateBoundary as B
+import GoalPhaseNativeRun as F
+import GoalPhaseOrderedProgression as O
+import RepositorySyncManagedGitObservation as G
+import WorkflowManagedProcessExecution as E
+
+/** A live workspace binding for a retained diagnostic after disjoint planning commits. */
+private[smworkflow] object GoalPhaseRepairPlanningContinuation {
+  final case class Proof(candidate: O.Snapshot, parent: O.CandidateContinuation, paths: Vector[String])
+    derives io.circe.Codec.AsObject
+
+  def captureC(d: F.Declaration, core: ActionCall.Core, candidate: GoalPhaseNativeCandidate.Saved,
+    validation: GoalPhaseNativeValidation.Saved, step: O.Step,
+    protectedPaths: Vector[String]): Consequence[Option[Proof]] = for {
+    head <- E.executeGitC(core, GitOperation.Head).flatMap(_.valueC)
+    original = validation.payload.candidate
+    proof <- if (head.value == original.head) Consequence.success(Option.empty[Proof]) else for {
+      _ <- if (candidate.payload.candidate.contains(original) &&
+          candidate.payload.continuation.isEmpty && candidate.payload.committedWork.isEmpty &&
+          candidate.payload.selectedPaths == candidate.payload.stagedPaths &&
+          B.pathsOwned(candidate.payload.changedPaths, step.ownedPaths) &&
+          validation.payload.selected.forall(c => c.native.isEmpty && !c.carLint &&
+            c.dependency.isEmpty && c.metadata.forall(_.source.isEmpty)) &&
+          validation.payload.dependency.isEmpty && validation.payload.dependencySource.isEmpty &&
+          validation.payload.sourceConsumption.isEmpty) Consequence.unit
+        else F.invalid("Planning continuation requires its retained ordinary Step candidate and checks")
+      root <- G.rootC(core)
+      observed <- G.observeC(core)
+      index <- G.indexTreeC(core)
+      _ <- if (root == d.target.root.toString && observed.branch == d.target.localBranch &&
+          observed.head == head.value && _clean_staged(observed.dirty, candidate.payload.changedPaths))
+        Consequence.unit else F.invalid("Planning continuation crosses the repository, branch or staged Step")
+      base <- G.commitC(core, original.head)
+      lineage <- B.continuationC(core, O.Snapshot(base.identity, base.tree), observed).flatMap(
+        _.map(Consequence.success).getOrElse(F.invalid("Planning continuation has no descendant HEAD")))
+      _ <- if (_linear(lineage)) Consequence.unit else F.invalid("Planning continuation requires linear commits")
+      protectedInputs = (step.ownedPaths ++ protectedPaths ++ candidate.payload.changedPaths).distinct
+      paths <- lineage.lineage.zip(lineage.lineage.drop(1)).foldLeft(Consequence.success(Vector.empty[String])) {
+        case (previous, (next, parent)) => for {
+          retained <- previous
+          files <- _changes_c(core, parent.tree, next.tree)
+          _ <- if (files.nonEmpty && files.forall(_planning_change(_, protectedInputs))) Consequence.unit
+            else F.invalid("Intervening commit changes protected inputs or files outside Phase planning documents")
+        } yield (retained ++ files.map(_.path.value)).distinct.sorted
+      }
+      committed <- _changes_c(core, base.tree, observed.tree)
+      indexed <- _changes_c(core, original.tree, index)
+      _ <- if (committed.sortBy(_.path.value) == indexed.sortBy(_.path.value)) Consequence.unit
+        else F.invalid("The current index does not preserve the retained staged Step bytes")
+      value = Proof(O.Snapshot(observed.head, index), lineage, paths)
+      _ <- currentC(d, core, value, candidate.payload.changedPaths, step.ownedPaths, beforeIssue = true)
+    } yield Some(value)
+  } yield proof
+
+  def valid(proof: Proof, original: O.Snapshot): Boolean =
+    proof != null && proof.candidate != null && proof.parent != null && _linear(proof.parent) &&
+      proof.parent.lineage.size > 1 && proof.parent.lineage.last.identity == original.head &&
+      O.continuationValid(O.Snapshot(original.head, proof.parent.lineage.last.tree), proof.parent) &&
+      proof.candidate.head == proof.parent.parent.head && GitObjectId.parseC(proof.candidate.tree).isSuccess &&
+      proof.paths != null && proof.paths.nonEmpty && proof.paths == proof.paths.distinct.sorted &&
+      proof.paths.forall(_planning_path)
+
+  def currentC(d: F.Declaration, core: ActionCall.Core, proof: Proof, staged: Vector[String],
+    owned: Vector[String], beforeIssue: Boolean): Consequence[Unit] = for {
+    root <- G.rootC(core)
+    current <- G.observeC(core)
+    index <- G.indexTreeC(core)
+    _ <- if (root == d.target.root.toString && current.branch == d.target.localBranch &&
+        current.head == proof.candidate.head && current.tree == proof.parent.parent.tree &&
+        index == proof.candidate.tree && (if (beforeIssue) _clean_staged(current.dirty, staged)
+          else _repair_worktree(current.dirty, staged, owned)))
+      Consequence.unit else F.invalid("The workspace no longer matches the issued planning continuation")
+    _ <- if (beforeIssue)
+      GoalPhaseNativeCandidate.verifyIndexedBytesC(core, proof.parent.parent, index, staged)
+      else Consequence.unit
+    _ <- if (!beforeIssue) Consequence.unit else for {
+      same <- G.observeC(core)
+      sameIndex <- G.indexTreeC(core)
+      sameRoot <- G.rootC(core)
+      _ <- if (same == current && sameIndex == index && sameRoot == root) Consequence.unit
+        else F.invalid("The workspace changed while confirming the staged repair files")
+    } yield ()
+  } yield ()
+
+  private def _linear(value: O.CandidateContinuation): Boolean =
+    value.lineage.zip(value.lineage.drop(1)).forall((next, previous) => next.parents == Vector(previous.identity))
+
+  private def _planning_path(path: String): Boolean =
+    path == "docs/phase/README.md" || path.matches("docs/phase/phase-[A-Za-z0-9][A-Za-z0-9.-]*\\.md")
+
+  private def _planning_change(change: GitTreeChange, protectedPaths: Vector[String]): Boolean =
+    _planning_path(change.path.value) && !protectedPaths.exists(path =>
+      B.covers(path, change.path.value) || B.covers(change.path.value, path)) &&
+      change.newMode == "100644" && change.newBlob.nonEmpty &&
+      ((change.status == "A" && change.oldMode == "000000" && change.oldBlob.isEmpty) ||
+        (change.status == "M" && change.oldMode == "100644" && change.oldBlob.nonEmpty))
+
+  private def _clean_staged(dirty: Vector[G.DirtyPath], staged: Vector[String]): Boolean =
+    dirty.filterNot(_.index == '!').map(_.path).sorted == staged.sorted &&
+      B.scopedDirty(dirty, staged, true)
+
+  private def _repair_worktree(dirty: Vector[G.DirtyPath], staged: Vector[String], owned: Vector[String]): Boolean =
+    dirty.filter(row => "MADT".contains(row.index)).map(_.path).sorted == staged.sorted &&
+      B.scopedDirty(dirty, owned, false) &&
+      dirty.forall(row => row.index == '!' || owned.exists(B.covers(_, row.path)) && row.renamedFrom.isEmpty)
+
+  private def _changes_c(core: ActionCall.Core, before: String, after: String): Consequence[Vector[GitTreeChange]] = for {
+    left <- GitObjectId.parseC(before)
+    right <- GitObjectId.parseC(after)
+    result <- E.executeGitC(core, GitOperation.TreeChanges(left, right)).flatMap(_.valueC)
+  } yield result
+}
