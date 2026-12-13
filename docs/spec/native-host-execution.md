@@ -2452,6 +2452,34 @@ once, preserving the model, reasoning effort, scope, continuation and
 completion contract. Workers that might still be running, unclear or crossed
 observations, and changed source or WorkOrders cannot qualify.
 
+### Phase and Step design caller
+
+For a GoalPhase `Wait` with control schema
+`sm-workflow.phase-design-state.v1` and `disposition=caller-ready`, use the
+retained `callerIdentity` and current Session, strategy reference, attempt,
+source revision and pending revision in `GoalPhaseService.claimGoalPhaseStrategicAttempt`.
+Claim does not start the designer. Prepare the exact claimed design input
+with `goal-phase-dispatch.py phase_design_prepare`, using the current
+`caller-claimed` state, then pass its exact launch arguments to the tool once.
+Retain the actual return through `phase_design_launched` and
+`phase_design_capture`. Send the resulting managed Resource reference through
+`GoalPhaseService.reportGoalPhaseStrategicObservation`, then follow ordinary
+Advance. A pending claim or unresolved effect requires its original outcome
+before any replacement. Preserve accepted predecessor Steps and their evidence.
+
+The selection, claim and report use the same effective origin as ordinary
+GoalPhase work, with explicit origins and participant authorization still
+effective. Ordinary Advance can replace a conclusively unsent historical
+missing-origin attempt after the origin becomes available.
+
+New Phase and difficult or unclassified Step designs use the Astra family.
+New routine Step designs use Sol. Until the Textus AI caller interface exposes
+the family directly for designs, the strategy resolver reads the existing
+effective `textus.ai.model-families.astra` and `.sol` settings, with packaged
+defaults `gpt-6.3-astra` and `gpt-6.2-sol`. New launch choices require a
+versioned model from the requested family. An issued claim keeps the
+concrete model and reasoning effort captured at selection.
+
 Passive caller observations use the existing normal Phase completion-recording
 owner, with the closed property contract in ai-operating-profiles.md. They are
 bound to actual retained native work and accepted commits, persisted once in the

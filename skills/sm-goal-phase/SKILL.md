@@ -1685,6 +1685,13 @@ Use only the returned `launch` with `launched` and continue with the original
 WorkOrder. If a worker may still be running or a launch or Submit outcome is
 unknown, collect its existing state before taking further action.
 
+For `sm-workflow.phase-design-state.v1` with `disposition=caller-ready`,
+follow the [Phase and Step design caller](../../docs/spec/native-host-execution.md#phase-and-step-design-caller)
+using the runtime's captured caller identity, versioned model and reasoning
+effort. Claim that exact attempt, use the adapter's `phase_design_prepare`
+launch once, then report the actual returned evidence. Use ordinary Advance
+after the report. Retain existing pending or claimed design attempts.
+
 The adapter's `rejected` operation permits another captured candidate only for
 `kind=model-effort-unavailable`, `executionStarted=false` and a genuine typed
 rejection `source`. Policy/permission/config refusal, transport uncertainty,
