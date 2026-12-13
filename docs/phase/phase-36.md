@@ -2,12 +2,12 @@
 
 Status: planned, execution not started
 Planned: 2026-12-14 (Asia/Tokyo)
-Schedule: provisional, after Phase 35; exact priority to be decided without displacing the March 10 demo.
+Schedule: immediately after [Phase 17](phase-17.md) and before [Phase 35](phase-35.md) and [Phase 28.3](phase-28.3.md); the March 10 demo retains priority.
 Checklist: [Phase 36 acceptance](phase-36-checklist.md)
 
 ## Goal
 
-Increase verified compiler-repair success through single-request OpenAI API and local LLM inference by supplying compiler-grounded semantic evidence rather than requiring repository exploration. Reduce unnecessary escalation to CLI agents. Reuse Phase 30 packaging, Phase 35 routing, Phase 25.5 repair strategies and Phase 28 deterministic repair.
+Increase verified compiler-repair success through single-request OpenAI API and local LLM inference by supplying compiler-grounded semantic evidence rather than requiring repository exploration. Reduce unnecessary escalation to CLI agents. Reuse existing Phase 30 packaging, existing routing, Phase 25.5 repair strategies and Phase 28 deterministic repair where available. Phase 35 is downstream, not a prerequisite. Establish and measure semantic evidence acquisition before subsequent routing, repair and context optimization; provide evidence to Phase 35, Phase 28.3 and remaining Phase 25.5/25.6 work.
 
 Scala is the first production implementation. Keep the Repair Context and language support interfaces language-neutral so the same repair workflow can be reused by Takumi (匠) for TypeScript, Python and Java.
 
