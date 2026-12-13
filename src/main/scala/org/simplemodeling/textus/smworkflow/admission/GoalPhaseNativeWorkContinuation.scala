@@ -785,7 +785,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         saved.payload.documents.captured.documents else cursor.documents)
       policy <- if (!selectedplan) Consequence.success(cursor.documentpolicy)
         else documents.fold(Consequence.success(Option.empty[P.Policy]))(value =>
-          P.policyC(saved.controller.plan, value, saved.payload.candidatePaths).map(Some(_)))
+          P.selectedPolicyC(saved.controller.plan, value, saved.payload.candidatePaths,
+            saved.payload.documents.checklistText, cursor.progress.nonEmpty))
     } yield {
       val fresh = saved.controller.generation > cursor.controller.generation && saved.controller.candidate.isEmpty &&
         Set(O.Stage.InspectCandidate, O.Stage.PhaseInspection)(saved.controller.stage)

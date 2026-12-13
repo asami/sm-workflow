@@ -30,6 +30,9 @@ import NativeIncludedWorkAttempt as Attempt
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
 final class GoalPhaseToolchainValidationRecoverySpec extends AnyWordSpec with GivenWhenThen
     with GoalPhaseValidationRecoveryOperationFixture {
+  private val _phase_selection = "phase-selection.md"
+  private val _checklist_selection = "phase-checklist.md"
+
   override protected def recoveryStrategyFixture: Boolean = true
 
   override protected def recoveryHost(root: Path): ThreeWorkflowRuntimeParameters.Definition = {
@@ -58,7 +61,7 @@ final class GoalPhaseToolchainValidationRecoverySpec extends AnyWordSpec with Gi
     val commands = super._setup_commands_(root, scenario)
     if (Files.isRegularFile(root.resolve("admission-case"))) commands.patch(commands.indexWhere(_.contains("commit")),
       Vector(Vector("-C", root.resolve("repository").toString, "--literal-pathspecs", "add", "--",
-        "project/LabelledTests.scala", "src/test/scala/ProductCheck.scala")), 0)
+        "project/LabelledTests.scala", "src/test/scala/ProductCheck.scala", _phase_selection, _checklist_selection)), 0)
     else commands
   }
 
@@ -69,6 +72,12 @@ final class GoalPhaseToolchainValidationRecoverySpec extends AnyWordSpec with Gi
       if (Files.isRegularFile(root.resolve("admission-case"))) {
         val compile = Files.readString(build).linesIterator.drop(1).mkString("\n")
         _prepare_admission_build(root, build, compile)
+        val plan = _expanded_plan(_recovery_plan)
+        val document = Json.obj("schemaVersion" -> Json.fromString("sm-workflow.phase-plan.v1"), "plan" -> plan.asJson,
+          "bindings" -> Json.arr(Json.obj("step" -> Json.fromString(plan.steps.head.identity),
+            "items" -> Json.arr(Json.fromString("fixture-admission")))))
+        Files.writeString(build.getParent.resolve(_phase_selection), "```sm-workflow-plan\n" + document.noSpaces + "\n```\n")
+        Files.writeString(build.getParent.resolve(_checklist_selection), "- [ ] fixture-admission: Run the registered checks.\n")
       }
       Files.writeString(build, """
         |Compile / sourceGenerators += Def.task {
@@ -84,6 +93,9 @@ final class GoalPhaseToolchainValidationRecoverySpec extends AnyWordSpec with Gi
         |""".stripMargin, StandardOpenOption.APPEND)
     }
   }
+
+  private def _expanded_plan(plan: GoalPhaseOrderedProgression.Plan): GoalPhaseOrderedProgression.Plan =
+    plan.copy(revision = "2", steps = plan.steps.map(step => step.copy(ownedPaths = step.ownedPaths :+ "build-settings.sbt")))
 
   private def _prepare_admission_build(root: Path, build: Path, compile: String): Unit = {
     val fixture = classOf[GoalPhaseToolchainValidationRecoverySpec]
@@ -352,19 +364,20 @@ final class GoalPhaseToolchainValidationRecoverySpec extends AnyWordSpec with Gi
         episode.advance(session).kind shouldBe "Wait"
         _invocations(root) shouldBe 1
       }
-      Then("development reconstruction admits the exact needed path and ordinary Advance checks the new candidate")
-      val original = initialplan.get
-      val expanded = original.copy(revision = "2", steps = original.steps.map(step =>
-        step.copy(ownedPaths = step.ownedPaths :+ "build-settings.sbt")))
+      Then("reconstruction reads the selected Phase and checklist outside the candidate scope")
+      val expanded = _expanded_plan(initialplan.get)
       val proposal = GoalPhasePlanRevision.Proposal("spec-toolchain-inventory", "1", "Select the missing build setting", expanded)
-      val input = Public.GoalPhaseDevelopmentReconstructionInput(session, "value.txt", "project/build.properties",
+      val input = Public.GoalPhaseDevelopmentReconstructionInput(session, _phase_selection, _checklist_selection,
         GoalPhaseNativeMetadata.record(proposal.asJson), "Select the file necessary to restore the existing required build check")
       Files.createFile(root.resolve("expanded-scope"))
+      val checklist = root.resolve("repository").resolve(_checklist_selection)
+      val text = Files.readString(checklist)
       withRecoveryEpisode(root, sequential = true) { episode =>
         val before = episode.current(session).history
         val unrelated = proposal.copy(plan = expanded.copy(steps = expanded.steps.map(step =>
           step.copy(ownedPaths = step.ownedPaths :+ "unrelated.txt"))))
-        val crossed = input.copy(proposal = GoalPhaseNativeMetadata.record(unrelated.asJson))
+        val crossed = input.copy(phasePath = "value.txt", checklistPath = "project/build.properties",
+          proposal = GoalPhaseNativeMetadata.record(unrelated.asJson))
         episode.call(GoalPhaseDevelopmentReconstruction.operation,
           List(Property("input", crossed.toRecord(), None))).isSuccess shouldBe false
         episode.current(session).history shouldBe before
@@ -373,6 +386,14 @@ final class GoalPhaseToolchainValidationRecoverySpec extends AnyWordSpec with Gi
         reconstructed.sessionId shouldBe session
         reconstructed.kind shouldBe "Wait"
         reconstructed.repairProgress shouldBe repairprogress
+      }
+
+      When("a new runtime call recollects the retained selection before applying the build fix")
+      withRecoveryEpisode(root, sequential = true) { episode =>
+        val selected = episode.current(session).history
+        episode.invoke[Public.GoalPhaseAdvanceResult](GoalPhaseDevelopmentReconstruction.operation,
+          List(Property("input", input.toRecord(), None))).kind shouldBe "Wait"
+        episode.current(session).history shouldBe selected
         Files.writeString(root.resolve("repository/build-settings.sbt"), "addCommandAlias(\"testAdmission\", \"fixtureAdmission\")\n")
         val review = episode.advance(session)
         Then("Compile and Admission run on the new candidate and ordinary review is issued")
@@ -383,7 +404,9 @@ final class GoalPhaseToolchainValidationRecoverySpec extends AnyWordSpec with Gi
         provider.calls shouldBe 1
         val history = episode.current(session).history
         history.take(previous.get.history.size) shouldBe previous.get.history
-        history.exists(_.causation.value == GoalPhaseDevelopmentReconstruction.causation) shouldBe true
+        history.count(_.causation.value == GoalPhaseDevelopmentReconstruction.causation) shouldBe 1
+        history.exists(_.causation.value.startsWith("ordered-document-progress-")) shouldBe false
+        Files.readString(checklist) shouldBe text
         history.count(_.causation.value == "ordered-validation:validation") shouldBe 2
         val source = history.filter(_.causation.value == "ordered-candidate:candidate").last.revision.value.toString
         val validation = episode.retained(session, source, "validation").get.payload
