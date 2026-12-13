@@ -93,43 +93,49 @@ private[smworkflow] object GoalPhaseStepStrategy {
   }
 
   def applicationC(request: GoalPhaseNativeWork.Request, phase: GoalPhaseStrategy.Attempt,
-    steps: Map[String, GoalPhaseStrategy.Attempt], legacySteps: Set[String] = Set.empty): Consequence[Application] = for {
-    _ <- if (_phase_adopted_for(request, phase)) Consequence.unit
-      else F.invalid("Applicable work requires its current adopted Phase strategy")
-    design <- phase.design.map(Consequence.success).getOrElse(F.invalid("Adopted Phase strategy is absent"))
-    selected = request.stepIdentity.toVector match {
-      case Vector() => request.selectedPlan.steps.map(_.identity)
-      case ids => ids
-    }
-    attempts = selected.flatMap(steps.get)
-    legacy = selected.filter(id => !steps.contains(id) && legacySteps(id) && request.completed.exists(_.step == id))
-    _ <- if (attempts.size + legacy.size == selected.size && attempts.zip(selected.filterNot(legacy.contains)).forall { (attempt, id) =>
-      attempt.stepBinding.exists { binding =>
-        val index = request.selectedPlan.steps.indexWhere(_.identity == id)
-        val accepted = request.completed.exists(_.step == id)
-        binding.step.identity == id && binding.session == request.instanceIdentity && binding.planIdentity == request.selectedPlan.identity &&
-          request.selectedPlan.steps.lift(index).contains(binding.step) &&
-          binding.predecessors == request.completed.take(index) &&
-          (accepted || (binding.phaseSteps == design.steps.filter(s => (binding.predecessors.map(_.step) :+ id).contains(s.identity)) &&
-          binding.criteria == request.selectedPlan.effectiveAcceptance.map(_.asJson)
-            .orElse(request.selectedPlan.acceptance.map(_.asJson)).getOrElse(Json.Null) &&
-          binding.integration == design.integration)) && adopted(attempt, binding)
+    steps: Map[String, GoalPhaseStrategy.Attempt], legacySteps: Set[String] = Set.empty,
+    toolchainInventoryExtension: Boolean = false): Consequence[Application] = {
+    val inventory = toolchainInventoryExtension && Set("ReviewStep", "RepairStep")(request.kind) &&
+      request.stepIdentity.exists(id => O.currentInventoryPathsC(phase.binding.plan, request.selectedPlan, id).isSuccess)
+    val strategyrequest = if (inventory) request.copy(selectedPlan = phase.binding.plan) else request
+    for {
+      _ <- if (_phase_adopted_for(strategyrequest, phase)) Consequence.unit
+        else F.invalid("Applicable work requires its current adopted Phase strategy")
+      design <- phase.design.map(Consequence.success).getOrElse(F.invalid("Adopted Phase strategy is absent"))
+      selected = request.stepIdentity.toVector match {
+        case Vector() => request.selectedPlan.steps.map(_.identity)
+        case ids => ids
       }
-    }) Consequence.unit else F.invalid("Applicable work has missing or stale adopted Step strategy instructions")
-    instructions = Vector(Instruction("phase:" + phase.request, design.asJson.noSpaces)) ++
-      attempts.map(a => Instruction("step:" + a.request, a.stepDesign.get.asJson.noSpaces)) ++
-      legacy.map(id => Instruction("legacy:" + id,
-        "Accepted before the first durable Phase strategy boundary; no Step design is claimed. Receipt: " +
-          request.completed.find(_.step == id).get.asJson.noSpaces)) :+
-      Instruction("strategy-safeguards", safeguards)
-    draft = Application(applicationSchema, request.instanceIdentity, request.selectedPlan.identity,
-      request.selectedPlan.revision, request.kind, request.stepIdentity, request.generation,
-      requestCandidate(request), phase.request, attempts.map(_.request),
-      request.stepIdentity.flatMap(id => request.selectedPlan.steps.find(_.identity == id).map(_.checks))
-        .getOrElse(request.selectedPlan.phaseChecks), instructions, "")
-    value = draft.copy(digest = applicationDigest(draft))
-    _ <- if (applicationMatches(value, request)) Consequence.unit else F.invalid("Invalid strategy application binding")
-  } yield value
+      attempts = selected.flatMap(steps.get)
+      legacy = selected.filter(id => !steps.contains(id) && legacySteps(id) && request.completed.exists(_.step == id))
+      _ <- if (attempts.size + legacy.size == selected.size && attempts.zip(selected.filterNot(legacy.contains)).forall { (attempt, id) =>
+        attempt.stepBinding.exists { binding =>
+          val index = request.selectedPlan.steps.indexWhere(_.identity == id)
+          val accepted = request.completed.exists(_.step == id)
+          binding.step.identity == id && binding.session == request.instanceIdentity && binding.planIdentity == request.selectedPlan.identity &&
+            strategyrequest.selectedPlan.steps.lift(index).contains(binding.step) &&
+            binding.predecessors == request.completed.take(index) &&
+            (accepted || (binding.phaseSteps == design.steps.filter(s => (binding.predecessors.map(_.step) :+ id).contains(s.identity)) &&
+            binding.criteria == request.selectedPlan.effectiveAcceptance.map(_.asJson)
+              .orElse(request.selectedPlan.acceptance.map(_.asJson)).getOrElse(Json.Null) &&
+            binding.integration == design.integration)) && adopted(attempt, binding)
+        }
+      }) Consequence.unit else F.invalid("Applicable work has missing or stale adopted Step strategy instructions")
+      instructions = Vector(Instruction("phase:" + phase.request, design.asJson.noSpaces)) ++
+        attempts.map(a => Instruction("step:" + a.request, a.stepDesign.get.asJson.noSpaces)) ++
+        legacy.map(id => Instruction("legacy:" + id,
+          "Accepted before the first durable Phase strategy boundary; no Step design is claimed. Receipt: " +
+            request.completed.find(_.step == id).get.asJson.noSpaces)) :+
+        Instruction("strategy-safeguards", safeguards)
+      draft = Application(applicationSchema, request.instanceIdentity, request.selectedPlan.identity,
+        request.selectedPlan.revision, request.kind, request.stepIdentity, request.generation,
+        requestCandidate(request), phase.request, attempts.map(_.request),
+        request.stepIdentity.flatMap(id => request.selectedPlan.steps.find(_.identity == id).map(_.checks))
+          .getOrElse(request.selectedPlan.phaseChecks), instructions, "")
+      value = draft.copy(digest = applicationDigest(draft))
+      _ <- if (applicationMatches(value, request)) Consequence.unit else F.invalid("Invalid strategy application binding")
+    } yield value
+  }
 
   def render(value: Application): String =
     "Adopted revision-bound strategy application (preserve every instruction):\n" + value.asJson.noSpaces

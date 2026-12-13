@@ -3923,6 +3923,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         result <- _next_cursor_c(cursor.copy(from = record, controller = saved.controller,
           candidate = Some(saved.candidate), validation = Some(saved.validation), issues = Some(issues), decisioncontext = None))
       } yield result
+      case O.Stage.Repair | O.Stage.Decision if entry.causation.value.startsWith(GoalPhaseToolchainValidationRecovery.causePrefix) =>
+        _retained_toolchain_retry_c(source, cursor, core)
       case O.Stage.Decision if entry.causation.value.startsWith(GoalPhaseNativeValidation.admissionReassessmentCause) => for {
         next <- GoalPhaseNativeHistory.prefixC(source.current, entry.revision)
         retained <- _continue_admission_reassessment_c(source, cursor, core, Some(next))
@@ -4666,6 +4668,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
               source.current.causation.value.startsWith("ordered-release-closure:") =>
             GoalPhaseNativeReleaseClosure.advanceC(source, d, core, cursor.repositoryFrontier.get, cursor.controller, acknowledgement)
               .flatMap(_after_native_c(source, cursor, _, core))
+          case Paused(cursor, reason, false) if _toolchain_failure(cursor).nonEmpty =>
+            _toolchain_retry_c(source, cursor.copy(from = source.current), core)
           case Paused(cursor, reason, false) =>
             cursor.nativeReview.filter(review => cursor.reissuedUnknownReview.isEmpty &&
               review.record == source.current && NativeReviewAttempt.automaticReturnedDailyReissue(review)).fold(
@@ -4686,6 +4690,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
               wait <- F.waitC(complete, "Review provider declined after timeout", NativeReviewAttempt.summary(review.value))
               advanced <- _after_native_c(source, cursor, wait, core)
             } yield advanced
+          case Frontier(cursor) if _toolchain_failure(cursor).nonEmpty =>
+            _toolchain_retry_c(source, cursor, core)
           case Frontier(cursor) if cursor.nativeProgramRepair.exists(progress =>
               progress.attempt.outcome.exists(IncludedAttempt.interrupted)) =>
             val progress = cursor.nativeProgramRepair.get
@@ -4950,6 +4956,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             .map(result => result.copy(message = Q.message(value.payload) + " " + result.message))
         }
       } yield wire
+      case O.Stage.Repair | O.Stage.Decision if _toolchain_failure(cursor).nonEmpty =>
+        _toolchain_retry_c(source, cursor, core)
       case O.Stage.Repair | O.Stage.Decision if GoalPhaseStepFixCheckSuppression.configuration(d).nonEmpty &&
           _fix_check_resumption(cursor).nonEmpty =>
         _resume_suppressed_fix_check_c(source, cursor, core)
@@ -5559,6 +5567,46 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     private def _program_repair_source(cursor: Cursor): Option[(GoalPhaseNativeCandidate.Saved, GoalPhaseNativeValidation.Saved)] =
       cursor.candidate.zip(cursor.validation).orElse(cursor.programRepairSource)
 
+    private def _toolchain_failure(cursor: Cursor): Option[(GoalPhaseNativeCandidate.Saved, GoalPhaseNativeValidation.Saved)] =
+      _program_repair_source(cursor).filter { case (_, failed) =>
+        (cursor.controller.stage == O.Stage.Repair ||
+          cursor.controller.stage == O.Stage.Decision && cursor.controller.decisionSource.contains(O.Stage.Validation)) &&
+          !cursor.nativeProgramRepair.exists(_.attempt.outcome.exists(value => value.status == "returned" && value.result.nonEmpty)) &&
+          GoalPhaseToolchainValidationRecovery.failed(failed.payload)
+      }
+
+    private def _toolchain_retry_c(source: F.Session, cursor: Cursor, core: ActionCall.Core):
+        Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = for {
+      pair <- _toolchain_failure(cursor).map(Consequence.success)
+        .getOrElse(F.invalid("Toolchain retry has no retained generation failure"))
+      (candidate, failed) = pair
+      recovery = GoalPhaseToolchainValidationRecovery
+      diagnosis <- recovery.failure(failed.payload).map(Consequence.success)
+        .getOrElse(F.invalid("The actual failed check has no retained toolchain diagnostic"))
+      eligible = cursor.nativeProgramRepair.fold(cursor.from == failed.record)(
+        progress => recovery.boundedProposalOnly(progress) && cursor.from == progress.attempt.record)
+      result <- if (!eligible)
+        _wait_cursor_c(cursor, diagnosis.message + " Reconcile the retained execution before retrying validation.")
+      else if (!recovery.selected(core, failed))
+        _wait_cursor_c(cursor, diagnosis.message + " Correct the registered build environment, then select " +
+          recovery.setting + "=" + recovery.authorization(failed) + " on Advance to admit fresh validation.")
+      else recovery.appendC(source, d, core, cursor.from, cursor.controller, candidate, failed, cursor.nativeProgramRepair,
+        cursor.documentpolicy, N.managementPaths(cursor.findings), cursor.dependencyChain).flatMap(record =>
+        F.waitC(record, "Toolchain validation retry selected",
+          "Original failure and provider evidence are retained. Select a changed candidate through ordinary development reconstruction, or Advance to retry this candidate."))
+    } yield result
+
+    private def _retained_toolchain_retry_c(source: F.Session, cursor: Cursor, core: ActionCall.Core): Consequence[WalkStep] = for {
+      pair <- _toolchain_failure(cursor).map(Consequence.success)
+        .getOrElse(F.invalid("Toolchain retry history has no original validation failure"))
+      (candidate, failed) = pair
+      next <- GoalPhaseToolchainValidationRecovery.retainedC(source, core, cursor.from,
+        cursor.controller, candidate, failed, cursor.nativeProgramRepair)
+      result <- _next_cursor_c(cursor.copy(from = next._1, controller = next._2, candidate = Some(candidate),
+        validation = None, nativeProgramRepair = None, programRepairSource = None, decisioncontext = None,
+        diagnosticTool = None, strategicAttempt = None))
+    } yield result
+
     private def _failed_validation_log_request(session: String, validation: GoalPhaseNativeValidation.Payload): Option[String] =
       Option.when(validation.outcome.exists(Set("repair-required", "repair-limit-reached")))(
         GoalPhaseCompilePackage.validationSource(session, validation).identity)
@@ -5607,6 +5655,24 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       material <- ProgramRepair.materialC(firstAttempt)
       _ <- if (firstAttempt.binding.continuation == ProgramRepair.continuation(cursor.from, material.followupSlotsVersion))
         Consequence.unit else F.invalid("Retained repair slot version crosses its continuation")
+      _ <- if (material.candidateRevision == candidate.record.revision.value && material.validationRevision == validation.record.revision.value &&
+          validation.payload.candidate == O.Snapshot(material.head, material.tree) && candidate.payload.candidate.contains(validation.payload.candidate) &&
+          material.files.map(_.path) == GoalPhaseNativeCandidate.workPaths(candidate.payload)) Consequence.unit
+        else F.invalid("Retained program repair crosses the original candidate, check or owned files")
+      progress = ProgramRepair.Progress(firstAttempt, material, providerBindings = Vector(firstAttempt.binding))
+      retry = cursor.copy(from = firstAttempt.record, nativeProgramRepair = Some(progress))
+      result <- if (GoalPhaseToolchainValidationRecovery.boundedProposalOnly(progress) && _toolchain_failure(retry).nonEmpty) {
+        GoalPhaseNativeHistory.nextC(source.current, firstAttempt.record).flatMap {
+          case None => Consequence.success(Frontier(retry))
+          case Some(entry) if entry.causation.value.startsWith(GoalPhaseToolchainValidationRecovery.causePrefix) =>
+            _retained_toolchain_retry_c(source, retry, core)
+          case Some(_) => _program_repair_after_first_c(source, cursor, core, semantic, firstAttempt, material)
+        }
+      } else _program_repair_after_first_c(source, cursor, core, semantic, firstAttempt, material)
+    } yield result
+
+    private def _program_repair_after_first_c(source: F.Session, cursor: Cursor, core: ActionCall.Core,
+      semantic: O.Semantic, firstAttempt: IncludedAttempt.Retained, material: ProgramRepair.Material): Consequence[WalkStep] = for {
       legacyRetry <- if (material.followupSlotsVersion.exists(Set(3, 7)) && firstAttempt.outcome.exists(_.status == "timed-out"))
         GoalPhaseNativeHistory.nextC(source.current, firstAttempt.record).map(_.exists(entry => ProgramRepair.isIntent(entry.causation.value)))
         else Consequence.success(false)
@@ -5642,11 +5708,6 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           _repair_slot_outcome(initial, additional)
         case None => initial
       }
-      _ <- if (firstAttempt.binding.sourceRevision == cursor.from.revision.value &&
-          material.candidateRevision == candidate.record.revision.value && material.validationRevision == validation.record.revision.value &&
-          validation.payload.candidate == O.Snapshot(material.head, material.tree) && candidate.payload.candidate.contains(validation.payload.candidate) &&
-          material.files.map(_.path) == GoalPhaseNativeCandidate.workPaths(candidate.payload)) Consequence.unit
-        else F.invalid("Retained program repair crosses the original candidate, check or owned files")
       anticipated <- ProgramRepair.anticipatedC(cursor.from, material.followupSlotsVersion)
       draft <- _semantic_draft_c(source, cursor.copy(from = anticipated), semantic)
       _ <- _program_repair_work_matches_c(draft, captured)
@@ -7705,8 +7766,15 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         // Historical Sessions which have never entered a strategy gate keep
         // their issued work and checks. Implementation itself has the gate.
         case None => Consequence.success(None)
-        case Some(phase) => GoalPhaseStepStrategy.applicationC(request, phase.value, cursor.adoptedStepStrategies,
-          cursor.strategyLegacySteps.getOrElse(Set.empty)).map(Some(_))
+        case Some(phase) =>
+          val inventory = cursor.developmentReconstruction.exists { saved =>
+            saved.controller.plan == request.selectedPlan &&
+              saved.controller.plan.steps.lift(saved.controller.cursor).exists(step => request.stepIdentity.contains(step.identity)) &&
+              saved.record.history.exists(entry => entry.revision.value.toString == saved.payload.fromRevision &&
+                entry.causation.value.startsWith(GoalPhaseToolchainValidationRecovery.causePrefix))
+          }
+          GoalPhaseStepStrategy.applicationC(request, phase.value, cursor.adoptedStepStrategies,
+            cursor.strategyLegacySteps.getOrElse(Set.empty), toolchainInventoryExtension = inventory).map(Some(_))
       }
 
     private def _strategic_sources(core: ActionCall.Core): Vector[GoalPhaseStrategicTaskDesign.IssuedAssessmentSource] =

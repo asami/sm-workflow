@@ -4591,6 +4591,11 @@ on = review-followup-validation
 ##### TRANSITION
 
 to = Validation
+on = toolchain-validation-retry
+
+##### TRANSITION
+
+to = Validation
 on = step-fix-check-resumed
 
 ##### TRANSITION
@@ -4934,6 +4939,11 @@ to = Closed
 on = phase-repository-closed
 
 #### Decision
+
+##### TRANSITION
+
+to = Validation
+on = toolchain-validation-retry
 
 ##### TRANSITION
 
