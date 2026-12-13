@@ -6,8 +6,8 @@ Use the existing GTASK/SFIX requirements and applicable Phase 6.7 evidence.
 All items are required. Run X10 (14–15), X6 (07), X11 (16), X12 (17–18),
 X7 (08), X9 (11–13), X8 (09–10),
 X1/X2 (01–02), X3/X4 (03–05), then X5 (06). Use controlled installed
-scenarios and retain evidence for each ID. Phase 35 owns matched efficiency
-comparisons.
+scenarios and retain evidence for each ID. [Phase 36](phase-36.md) follows
+Phase 17 and measures diagnostic enrichment before Phase 35 optimizes routing.
 
 - [ ] P17-01 (GTASK-A02 remainder): Specification/Issue/review and combined
   inputs retain attributable adopted requirements without silent scope growth.
@@ -29,6 +29,8 @@ comparisons.
   GoalPhase, GoalTask, DelegateTask, RepositorySync and Standalone Fix
   enter the same implementation and test controller. Exercise initial
   implementation, an existing merge candidate and a retained failure.
+  Verify one optional compiler evidence input with a controlled provider
+  and with no provider. Phase 17 must close without Phase 36 adapters.
   Vary one property at a time and verify the selected entry, checks and
   review obligations, including each owner's commit and return boundaries.
   **Edit and validation cycle.** Verify formatting before compilation after
@@ -141,6 +143,10 @@ comparisons.
   before Compile/TestCompile. Check syntax recovery, unchanged retries and
   identical validated and reviewed bytes. Count no Scalafmt repair attempt.
   Verify unresolved QuickFix choices reach AI with current diagnostics.
+  **Phase 36 handoff.** For each entry point retain the candidate, target,
+  diagnostic and available source references for the same cause. Verify
+  ordinary repair continues with missing evidence and preserve a baseline
+  case for [P36-04 and P36-05](phase-36-checklist.md).
 
 - [ ] P17-14 (X10): Verify the four packaged family IDs, absent and partial
   Home overrides, conf/JSON conflicts and invalid values across projects.
