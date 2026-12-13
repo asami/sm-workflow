@@ -441,6 +441,9 @@ def task_candidates(state):
 def concrete_assignment(mapping, decision, candidate):
     if decision is not None and candidate == decision['role']:
         preference = codex_launch_preference(decision)
+        if (decision.get('source') == 'textus-ai' and
+                decision.get('reason') == 'Textus AI resolved the issued Codex role'):
+            return {key: decision[key] for key in ('model', 'effort')}
         if preference is not None:
             return preference
         if decision.get('source') == 'textus-ai':

@@ -378,6 +378,17 @@ class DispatchSpec(unittest.TestCase):
             self.assertEqual(self.mapping['assignments']['mechanical']['model'], 'gpt-6-luna')
             self.assertEqual(A.restore(rerouted, self.request)['launch'], rerouted['launch'])
 
+            # A concrete Textus role resolution also carries inherited launch fields.
+            decision = profile['dispatch_decision']
+            original_reason = decision['reason']
+            decision['reason'] = 'Textus AI resolved the issued Codex role'
+            decision['codex_launch'] = {'model': {'source': 'inherited'}, 'effort': {'source': 'inherited'}}
+            resolved = prepare([configured])
+            self.assertEqual(resolved['launch']['model'], 'configured-executor')
+            self.assertEqual(resolved['launch']['reasoning_effort'], 'high')
+            self.assertEqual(A.restore(resolved, self.request)['launch'], resolved['launch'])
+            decision['reason'] = original_reason
+
             # New issued Work captures both fields, including explicit inheritance.
             decision = profile['dispatch_decision']
             for model, effort in ((None, None), ('gpt-6.2-sol', None), (None, 'high'), ('gpt-6.2-sol', 'high')):
