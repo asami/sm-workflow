@@ -217,7 +217,8 @@ final class NativeGoalPhaseCarDefaultsCliSpec extends AnyWordSpec with Matchers 
     episode.git(primary, "config", "user.email", "goal-phase-spec@example.invalid")
     episode.git(primary, "remote", "add", "origin", upstream.toString)
     Files.writeString(primary.resolve(_source), "object Fixture { val value = 1 }\n")
-    Files.writeString(primary.resolve(".gitignore"), "/.codex-workflow/\n")
+    Files.writeString(primary.resolve(".gitignore"),
+      "/.codex-workflow/\n/target/sm-workflow/logs/ai-opportunities.jsonl\n")
     episode.git(primary, "add", "--", _source, ".gitignore")
     episode.git(primary, "commit", "--no-verify", "--no-gpg-sign", "-m", "Initialize primary checkout")
     episode.git(primary, "push", "--no-verify", "--set-upstream", "origin", "main")

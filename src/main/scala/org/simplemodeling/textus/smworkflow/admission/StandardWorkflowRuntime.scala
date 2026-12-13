@@ -148,7 +148,7 @@ private[smworkflow] object StandardWorkflowRuntime {
     managed = selection.map(_.member)
     target <- managed.map(m => Consequence.success(RepositoryGitRuntimePrograms.Target(Paths.get(m.root), m.localBranch,
       m.remote, m.remoteBranch, m.endpoint))).getOrElse(targetC(creation))
-    settings <- goalSettingsC(loaded._1, target)
+    settings <- _goal_settings_c(loaded._1, target, creation, core)
     initial <- ThreeWorkflowRuntimeParameters.decodeSettingsC(creation, parameters, core.executionContext, settings)
     _ <- selection.fold(Consequence.unit)(s => ManagedDevelopmentBoundedWork.validationBindingsC(s.executionPlan, s.member,
       (initial.goal.validationPolicy.toVector.flatMap(_.checks) ++ initial.goal.phaseValidationPolicy.toVector.flatMap(_.checks)).distinct))
@@ -163,7 +163,8 @@ private[smworkflow] object StandardWorkflowRuntime {
         selected <- port.runtimeBindingC(identity, core.copy(executionContext = context), proposal)
       } yield selected
     }
-    current <- goalSettingsC(binding._1, target)
+    current <- if (binding._1 == loaded._1) Consequence.success(settings)
+      else _goal_settings_c(binding._1, target, creation, core)
     composition <- ThreeWorkflowRuntimeParameters.decodeSettingsC(creation, parameters, core.executionContext,
       current.copy(goal = current.goal.copy(candidatePaths = binding._2)))
     plans = new GoalPhaseNativeRun.PlanPort {
@@ -769,19 +770,7 @@ private[smworkflow] object StandardWorkflowRuntime {
   private[admission] def boundedChecksC(ids: Vector[String], lintRequired: Boolean, plan: Json,
     root: String, scopedTestOnly: Boolean = false, managedWorkspace: Option[String] = None,
     nativeChecks: Vector[RepositorySyncNativeMergeValidation.Check] = Vector.empty): Consequence[Vector[GoalPhaseNativeValidation.Check]] = for {
-    explicit <- ids.distinct.zipWithIndex.foldLeft(Consequence.success(Vector.empty[GoalPhaseNativeValidation.Check])) {
-      case (prior, (id, index)) => for {
-        values <- prior
-        matches = nativeChecks.filter(_.identity == id)
-        chosen <- if (matches.size > 1) invalid("Ambiguous native validation check " + id)
-          else matches.headOption match {
-            case Some(check) if check.native.nonEmpty && managedWorkspace.forall(_ == check.workspaceIdentity) =>
-              Consequence.success(GoalPhaseNativeValidation.Check(id, index + 1, managedWorkspace = Some(check.workspaceIdentity), native = check.native))
-            case Some(_) => invalid("Native validation check workspace differs from its managed owner")
-            case None => standardChecksC(Vector(id), scopedTestOnly).map(_.head.copy(ordinal = index + 1))
-          }
-      } yield values :+ chosen
-    }
+    explicit <- _resolve_checks_c(ids, scopedTestOnly, managedWorkspace, nativeChecks)
     // An explicit FixCheck still selects the Session's admitted workspace when
     // lint is not automatically required. Its list position is not a binding.
     checks <- if (!lintRequired && !explicit.exists(check =>
@@ -814,32 +803,68 @@ private[smworkflow] object StandardWorkflowRuntime {
       else explicit :+ lint
   } yield checks.map(check => check.copy(managedWorkspace = managedWorkspace))
 
+  private def _resolve_checks_c(ids: Vector[String], scopedtestonly: Boolean,
+    managedworkspace: Option[String], nativechecks: Vector[RepositorySyncNativeMergeValidation.Check]
+  ): Consequence[Vector[GoalPhaseNativeValidation.Check]] =
+    ids.distinct.zipWithIndex.foldLeft(Consequence.success(Vector.empty[GoalPhaseNativeValidation.Check])) {
+      case (prior, (id, index)) => for {
+        values <- prior
+        matches = nativechecks.filter(_.identity == id)
+        chosen <- if (matches.size > 1) invalid("Ambiguous native validation check " + id)
+          else matches.headOption match {
+            case Some(check) if check.native.nonEmpty && managedworkspace.forall(_ == check.workspaceIdentity) =>
+              Consequence.success(GoalPhaseNativeValidation.Check(id, index + 1, managedWorkspace = Some(check.workspaceIdentity), native = check.native))
+            case Some(_) => invalid("Native validation check workspace differs from its managed owner")
+            case None => standardChecksC(Vector(id), scopedtestonly).map(_.head.copy(ordinal = index + 1))
+          }
+      } yield values :+ chosen
+    }
+
   private[admission] def standardChecksC(ids: Vector[String],
     scopedTestOnly: Boolean = false): Consequence[Vector[GoalPhaseNativeValidation.Check]] =
     ids.distinct.zipWithIndex.foldLeft(Consequence.success(Vector.empty[GoalPhaseNativeValidation.Check])) {
       case (prior, (id, index)) => for {
         accumulated <- prior
-        kind <- id match {
-          case "test" => Consequence.success(WorkflowSbtValidation.Kind.Test)
-          case "test-admission" => Consequence.success(WorkflowSbtValidation.Kind.Test)
-          case "test-only" => Consequence.success(WorkflowSbtValidation.Kind.TestOnly)
-          case value if scopedTestOnly && DelegateTask.focusedTestSuite(value).nonEmpty =>
-            Consequence.success(WorkflowSbtValidation.Kind.TestOnly)
-          case "compile" => Consequence.success(WorkflowSbtValidation.Kind.Compile)
-          case "fix-check" => Consequence.success(WorkflowSbtValidation.Kind.FixCheck)
-          case _ => invalid("Check " + id + " needs an explicit runtime check binding")
-        }
+        kind <- _standard_check_kind(id, scopedTestOnly).map(Consequence.success)
+          .getOrElse(invalid("Check " + id + " needs an explicit runtime check binding"))
       } yield accumulated :+ GoalPhaseNativeValidation.Check(id, index + 1, kind,
         testScope = Option.when(id == "test-admission")("admission"))
     }
 
+  private def _standard_check_kind(id: String, scopedtestonly: Boolean = false): Option[WorkflowSbtValidation.Kind] =
+    id match {
+      case "test" | "test-admission" => Some(WorkflowSbtValidation.Kind.Test)
+      case "test-only" => Some(WorkflowSbtValidation.Kind.TestOnly)
+      case value if scopedtestonly && DelegateTask.focusedTestSuite(value).nonEmpty => Some(WorkflowSbtValidation.Kind.TestOnly)
+      case "compile" => Some(WorkflowSbtValidation.Kind.Compile)
+      case "fix-check" => Some(WorkflowSbtValidation.Kind.FixCheck)
+      case _ => None
+    }
+
+  private def _goal_settings_c(plan: GoalPhaseOrderedProgression.Plan, target: RepositoryGitRuntimePrograms.Target,
+    creation: ComponentCreate, core: ActionCall.Core): Consequence[ThreeWorkflowRuntimeParameters.Definition] = {
+    val required = (plan.steps.flatMap(_.checks) ++ plan.phaseChecks).filter(_standard_check_kind(_).isEmpty).toSet
+    if (required.isEmpty) goalSettingsC(plan, target)
+    else for {
+      execution <- _execution_plan_c(creation)
+      discovery <- WorkflowProjectDeclaration.readC(target.root, core)
+      project <- discovery.fold(failure => invalid(failure.diagnostic), Consequence.success)
+      selected = project.map(p => p.copy(checks = p.checks.filter(c => required(c.check)), pythonProject = false))
+      validation <- WorkflowValidationInitialization.assembleC(target.root, execution, selected, None, None)
+      native = validation.program.toVector.flatMap(_.checks).filter(_.native.nonEmpty)
+      settings <- goalSettingsC(plan, target, native)
+    } yield settings
+  }
+
   private[admission] def goalSettingsC(plan: GoalPhaseOrderedProgression.Plan,
-    target: RepositoryGitRuntimePrograms.Target): Consequence[ThreeWorkflowRuntimeParameters.Definition] = for {
+    target: RepositoryGitRuntimePrograms.Target,
+    nativeChecks: Vector[RepositorySyncNativeMergeValidation.Check] = Vector.empty): Consequence[ThreeWorkflowRuntimeParameters.Definition] = for {
     _ <- GoalPhaseOrderedProgression.validatePlanC(plan)
     _ <- if (!plan.phaseChecks.contains("test-admission")) Consequence.unit
       else invalid("Phase closure requires Full rather than Admission")
-    steps <- standardChecksC(plan.steps.flatMap(_.checks).distinct)
-    phase <- standardChecksC(plan.phaseChecks)
+    custom = nativeChecks.filter(c => _standard_check_kind(c.identity).isEmpty)
+    steps <- _resolve_checks_c(plan.steps.flatMap(_.checks), false, None, custom)
+    phase <- _resolve_checks_c(plan.phaseChecks, false, None, custom)
   } yield {
     val input = GoalPhaseStartInput(plan.phase, plan.repository)
     val goal = ThreeWorkflowRuntimeParameters.Goal(input, plan.phaseOwnedPaths,
