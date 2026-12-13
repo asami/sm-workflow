@@ -86,6 +86,8 @@ Current scheduling update — 2026-12-10: following the formal completion of
 NICT work is complete. Immediately after Phase 17, continue with
 [Phase 35](phase-35.md) → [Phase 28.3](phase-28.3.md) → [Phase 23](phase-23.md).
 
+Planning update — 2026-12-14: [Phase 36](phase-36.md) adds semantic diagnostic enrichment using BSP and Metals to improve single-request API and local compiler repair. See [acceptance checklist](phase-36-checklist.md). Provisionally after Phase 35; exact priority remains open and the March 10 demo retains priority.
+
 Planning update — 2026-12-13: Phase 35 uses Phase 34 cases to improve local
 and verified daily completion and to qualify Claude independently of the API
 input ceiling. See the [checklist](phase-35-checklist.md) and
