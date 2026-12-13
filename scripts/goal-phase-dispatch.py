@@ -472,6 +472,23 @@ def codex_launch_preference(decision):
     return concrete
 
 
+def validate_family_selection(decision):
+    if 'familySelection' not in decision and 'family_selection' not in decision:
+        return
+    selection = alias(decision, 'familySelection', 'family_selection')
+    families = {'mechanical': 'luna', 'small': 'terra', 'ordinary': 'terra',
+                'sol-medium': 'sol', 'difficult': 'sol', 'hardest': 'sol'}
+    if (not isinstance(selection, dict) or
+            set(selection) != {'capability', 'family', 'source', 'revision', 'availability'} or
+            selection['capability'] != 'textus-ai.codex-model-family-resolution.v1' or
+            selection['family'] != families.get(decision['role']) or
+            selection['source'] not in ('home-conf', 'home-json', 'packaged') or
+            not isinstance(selection['revision'], str) or
+            not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:-]{0,127}', selection['revision']) or
+            selection['availability'] not in ('available', 'unknown')):
+        raise ValueError('Invalid retained model-family evidence')
+
+
 def pinned_review_references(original, repository, retained_resource=None):
     """Verify locally accessible Git objects before a reference-only handoff."""
     request = selected_request(original)
@@ -714,7 +731,7 @@ def prepare(request, mapping, capabilities, root=None, repository=None, request_
         if (not isinstance(runtime_decision, dict) or
                 not {'transport', 'role', 'model', 'effort', 'reason'} <= set(runtime_decision) or
                 set(runtime_decision) - {'transport', 'role', 'model', 'effort', 'reason', 'executionClass', 'execution_class',
-                                         'source', 'codexLaunch', 'codex_launch'} or
+                                         'source', 'codexLaunch', 'codex_launch', 'familySelection', 'family_selection'} or
                 alias(runtime_decision, 'executionClass', 'execution_class') is not None or
                 runtime_decision['transport'] != 'codex' or runtime_decision['role'] not in candidates or
                 runtime_decision.get('source') not in (None, 'textus-ai') or
@@ -725,6 +742,7 @@ def prepare(request, mapping, capabilities, root=None, repository=None, request_
                 not isinstance(runtime_decision['reason'], str) or not runtime_decision['reason'].strip()):
             raise ValueError('Runtime dispatch decision contradicts the retained logical mapping')
         codex_launch_preference(runtime_decision)
+        validate_family_selection(runtime_decision)
     role = {'ImplementStep': 'implementation', 'RepairStep': 'repair',
             'ReviewStep': 'review', 'ReviewPhase': 'review', 'TriageStep': 'analysis',
             'Implement': 'implementation', 'Repair': 'repair', 'Review': 'review',

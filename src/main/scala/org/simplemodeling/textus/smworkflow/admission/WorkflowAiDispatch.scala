@@ -1,7 +1,7 @@
 /**
  * @since   Nov. 29, 2026
  *  version Nov. 30, 2026
- * @version Dec. 11, 2026
+ * @version Dec. 13, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -703,9 +703,21 @@ private[smworkflow] object WorkflowAiDispatch {
       io.circe.Decoder.decodeString.emap(text => values.find(_.wire == text).toRight("Unknown AI decision source")),
       io.circe.Encoder.encodeString.contramap(_.wire))
   }
+  final case class FamilySelection(capability: String, family: String, source: String, revision: String,
+    availability: String) derives Codec.AsObject
+  private[admission] def familySelection(metadata: Map[String, String], role: String): Option[FamilySelection] = for {
+    capability <- metadata.get("ai.task.caller_family_capability") if capability == "textus-ai.codex-model-family-resolution.v1"
+    family <- metadata.get("ai.task.caller_family")
+    if Map("mechanical" -> "luna", "small" -> "terra", "ordinary" -> "terra",
+      "sol-medium" -> "sol", "difficult" -> "sol", "hardest" -> "sol").get(role).contains(family)
+    source <- metadata.get("ai.task.caller_family_source") if Set("home-conf", "home-json", "packaged")(source)
+    revision <- metadata.get("ai.task.caller_family_revision") if _valid_execution_label(revision)
+    availability <- metadata.get("ai.task.caller_model_availability") if Set("available", "unknown")(availability)
+  } yield FamilySelection(capability, family, source, revision, availability)
+
   final case class Decision(transport: String, role: String, model: String, effort: String, reason: String,
     executionClass: Option[String] = None, source: Option[DecisionSource] = None,
-    codexLaunch: Option[WorkflowCodexLaunch.Selection] = None) {
+    codexLaunch: Option[WorkflowCodexLaunch.Selection] = None, familySelection: Option[FamilySelection] = None) {
     def requestedModel: Option[String] =
       if (roleResolved(this)) Option(model) else codexLaunch.fold(Option(model))(_.model.value)
     def requestedEffort: Option[String] =
@@ -719,7 +731,7 @@ private[smworkflow] object WorkflowAiDispatch {
     given Codec.AsObject[Decision] = Codec.AsObject.from(
       io.circe.generic.semiauto.deriveDecoder[Decision],
       io.circe.generic.semiauto.deriveEncoder[Decision].mapJsonObject(fields =>
-        Vector("source", "codexLaunch").foldLeft(fields) { (current, key) =>
+        Vector("source", "codexLaunch", "familySelection").foldLeft(fields) { (current, key) =>
           if (current(key).contains(Json.Null)) current.remove(key) else current
         }))
   }
@@ -752,8 +764,11 @@ private[smworkflow] object WorkflowAiDispatch {
         .flatMap {
           case value if value.disposition == Disposition.CallerExecution && value.caller.nonEmpty =>
             val caller = value.caller.get
-            Consequence.success(fallback.copy(model = caller.model.wire, effort = caller.effort.wire,
-              reason = _resolved_role_reason, source = Some(DecisionSource.TextusAi)))
+            familySelection(value.metadata, fallback.role).fold[Consequence[Decision]](
+              Consequence.configurationInvalid("Textus AI model-family evidence is absent, invalid or unavailable")) { family =>
+              Consequence.success(fallback.copy(model = caller.model.wire, effort = caller.effort.wire,
+                reason = _resolved_role_reason, source = Some(DecisionSource.TextusAi), familySelection = Some(family)))
+            }
           case _ => Consequence.configurationInvalid("Textus AI did not resolve the issued Codex role")
         }
   }
@@ -869,7 +884,11 @@ private[smworkflow] object WorkflowAiDispatch {
     standardDecisionMatches(dispatch, decision) || (roleResolved(decision) && decisionValid(dispatch, decision))
 
   def decisionValid(dispatch: GoalPhaseDispatchPolicy.Capture, decision: Decision): Boolean =
-    decision != null && decision.codexLaunch != null &&
+    decision != null && decision.codexLaunch != null && decision.familySelection != null &&
+      decision.familySelection.forall(f => familySelection(Map(
+        "ai.task.caller_family_capability" -> f.capability, "ai.task.caller_family" -> f.family,
+        "ai.task.caller_family_source" -> f.source, "ai.task.caller_family_revision" -> f.revision,
+        "ai.task.caller_model_availability" -> f.availability), decision.role).contains(f)) &&
       decision.codexLaunch.forall(selection => decision.transport == "codex" && selection.valid) &&
       (standardDecisionMatches(dispatch, decision) ||
       (decision.source.contains(DecisionSource.TextusAi) && decision.transport == "codex" &&

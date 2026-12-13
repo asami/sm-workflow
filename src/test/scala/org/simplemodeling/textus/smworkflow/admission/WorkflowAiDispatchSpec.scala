@@ -1,7 +1,7 @@
 /**
  * @since   Nov. 29, 2026
  *  version Nov. 30, 2026
- * @version Dec. 11, 2026
+ * @version Dec. 13, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -318,6 +318,26 @@ final class WorkflowAiDispatchSpec extends AnyWordSpec with Matchers with GivenW
         noRunner.detail should include ("unavailable")
         resolveCallerLocalC(standardCore, request, caller)(_ => false).isSuccess shouldBe false
       }
+    }
+
+    "retain and validate model-family evidence without re-resolving historical choices" in {
+      val facts = Map(
+        "ai.task.caller_family_capability" -> "textus-ai.codex-model-family-resolution.v1",
+        "ai.task.caller_family" -> "sol", "ai.task.caller_family_source" -> "home-conf",
+        "ai.task.caller_family_revision" -> "textus-ai.model-families.v1",
+        "ai.task.caller_model_availability" -> "available")
+      val selected = familySelection(facts, "difficult").get
+      familySelection(facts, "sol-medium") shouldBe Some(selected)
+      familySelection(facts, "hardest") shouldBe Some(selected)
+      familySelection(facts, "ordinary") shouldBe None
+      familySelection(facts.updated("ai.task.caller_model_availability", "unavailable"), "difficult") shouldBe None
+      familySelection(facts - "ai.task.caller_family_source", "difficult") shouldBe None
+      val original = Decision("codex", "difficult", "operator-sol", "high", "retained",
+        familySelection = Some(selected))
+      val saved = io.circe.Encoder[Decision].apply(original)
+      saved.as[Decision].toOption shouldBe Some(original)
+      val legacy = original.copy(familySelection = None)
+      io.circe.Encoder[Decision].apply(legacy).as[Decision].toOption shouldBe Some(legacy)
     }
 
     "send the abstract model and retain the caller resolved by Textus AI" in {

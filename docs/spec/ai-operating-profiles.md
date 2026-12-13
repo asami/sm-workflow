@@ -796,3 +796,10 @@ is currently qualified as effective by this record. In particular, Phase 25.5
 optional template and cache behavior is not available merely because a profile is
 selected. The profile changes no required check, capability, Admission, retry,
 authorization, spending constraint, or model choice.
+
+Fresh explicit Codex role assignments retain the Textus AI family capability,
+family, configuration source, packaged profile revision, and availability
+with the chosen model and effort. Missing or invalid family evidence and an
+unavailable selection refuse the fresh assignment. Existing recorded decisions
+remain readable without resolving the current operator configuration again.
+Provider eligibility remains independent of Codex availability.
