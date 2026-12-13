@@ -25,7 +25,24 @@ comparisons.
   representative installed work. Reconcile X1–X12 evidence, resolve known
   blockers and check caller-specific closure without repeating Phase 6.7.
 
-- [ ] P17-07 (X6): Qualify representative cases through `sm-goal-task`,
+- [ ] P17-07 (X6): After P17-15, prove from installed execution records that
+  GoalPhase, GoalTask, DelegateTask, RepositorySync and Standalone Fix
+  enter the same implementation and test controller. Exercise initial
+  implementation, an existing merge candidate and a retained failure.
+  Vary one property at a time and verify the selected entry, checks and
+  review obligations, including each owner's commit and return boundaries.
+  **Edit and validation cycle.** Verify formatting before compilation after
+  initial and repair edits, focused Step checks and full Phase closure.
+  Show that a local fix reruns the failed check, a cross-cutting fix expands
+  coverage and a blocking review returns through validation to independent
+  re-review. Reject stale successes and preserve applicable ones.
+  **Continuation.** Replay the P17-15 CNCF generation 13 case with passing
+  checks, exhausted allowance and a blocking independent review. Verify
+  that an authorized renewal opens the next ten repairs in the same Session,
+  retains all twelve prior batches and issues the pending repair once.
+  Verify restart, duplicate decision, Defer and a smaller configured limit.
+  Compare equivalent stops across all five callers.
+  **AI routing.** Qualify representative cases through `sm-goal-task`,
   `sm-test-fix`, `sm-review-fix` and `sm-delegate-task` using shared AI
   settings, routing and reservation/settlement. Across the cases prove
   deterministic no-call, eligible local inference, verified complimentary
@@ -38,6 +55,9 @@ comparisons.
   Check an explicit Textus AI role against conflicting inherited preferences,
   genuine inheritance, changed reason text and resume. Compare saved decisions
   with launch arguments and observed execution, marking unknowns explicitly.
+  Verify the installed adapter delivers the complete generated instructions
+  on first launch. Exercise a missing read-only line and preserve the actual
+  mismatch without recording a successful dispatch.
 - [ ] P17-08 (X7): In a controlled installed environment, verify delegate
   dispatch through checks, local commit, required `publishLocal`, return and
   requester adoption/re-entry. Preserve evidence and fence out duplicate
@@ -57,6 +77,14 @@ comparisons.
   grant gap that needs a decision. Resume after interruption at ReturnReady,
   send the return and adopt once without user relay, duplicate Start, commit
   or publication. Also verify explicit notification-only mode.
+  **P17-14 launch recovery.** Replay a legacy prepared assignment with an
+  interrupted worker and occupied name. After confirming a clean stop,
+  retry in the same chat with a distinct attempt and name. Verify unchanged
+  WorkOrder, assignment, repair counts and prior checks, one accepted result
+  and no duplicate execution on resume. Exercise concurrent retry, unknown
+  worker status, changed files and a late result. Require reconciliation
+  before retry in each ambiguous case. Verify consumer integration against
+  the selected artifact without claiming an unrelated private JAR Return.
 
 - [ ] P17-09 (X8, `sm-review-commit`): Review the exact selected uncommitted
   diff through the shared route and commit it locally only with eligible
@@ -95,7 +123,8 @@ comparisons.
   observed usage and timing; full comparative measurement stays in P256-10–13.
 
 - [ ] P17-13 (X9, shared path): Exercise the ordinary compiler-failure entry
-  points of `sm-test-fix`, `sm-review-fix`, `sm-goal-phase` and `sm-goal-task`
+  points of `sm-test-fix`, `sm-review-fix`, `sm-goal-phase`, `sm-goal-task`,
+  `sm-delegate-task` and `sm-repository-sync`
   and record that each reaches the same cause-scoped repair implementation.
   In `sm-review-fix`, begin with a retained review finding and trigger the
   common path when compilation of the review-driven repair fails; preserve

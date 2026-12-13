@@ -67,7 +67,8 @@ and immediately before Phase 18. See the [implementation decision](../journal/20
 and [Phase 30 checklist](phase-30-checklist.md).
 
 [Phase 17](phase-17.md) starts with X10 (shared model defaults and updates),
-X6 (AI routing including RepositorySync), X11 (bounded evidence and external
+X6 (P17-07, shared implementation, testing, repair, review and AI routing
+across five workflows), X11 (bounded evidence and external
 tool output) and X12 (initial and supplemental Python checks and reconciliation
 after manual sync). Continue with X7 → X9 → X8 → X1/X2 → X3/X4 → X5 for Task,
 Standalone Fix, delegation and combined [acceptance](phase-17-checklist.md).

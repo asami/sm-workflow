@@ -62,6 +62,35 @@ formal reselection for pending launches requiring a version change.
 
 ### X6 — Shared routing
 
+P17-07 follows P17-15. Deliver one runtime path for implementation, testing,
+repair and independent review across GoalPhase, GoalTask, DelegateTask,
+RepositorySync and Standalone Fix. Start with a connected case and migrate
+all five normal entry points before X11. Reuse this path for later units
+and Phase 35.
+
+Resolve typed properties from each caller's existing plan and settings.
+Capture the entry stage, allowed files, formatting policy, required checks,
+test scope, review obligations and repair limit with the candidate.
+GoalPhase and Task can start with implementation. RepositorySync can enter
+with a merge candidate and Standalone Fix with an existing failure or
+finding. Keep authorization, final acceptance, commit, publication and
+return with the owning workflow. Properties cannot widen its authority.
+
+Run the Phase 34 formatting step on changed Scala files after initial
+implementation and every edit. Compile and run the selected checks before
+review. Use focused tests for a Step and full testing at Phase closure.
+After failure, repair and rerun the failed check first. Expand the rerun
+when impact warrants it, preserving applicable successes and completing
+outstanding required checks. Route blocking review findings through the
+same edit, validation and independent re-review cycle.
+
+Share progress detection, repair accounting and same-Session recovery.
+At exhaustion, support an explicit Human decision to open a new window
+of the configured size (normally ten), including after a blocking review.
+Keep cumulative counts, prior decisions, failures and candidate evidence.
+Resume the pending repair once. Preserve existing recorded allowances
+and distinguish validation setup from changes to source or tests.
+
 Use the [Phase 32 dispatcher](phase-32.md#p32-03--include-claude-code-in-the-ai-opportunity-route-order)
 and the existing Textus AI settings and ledger at the execution owner,
 including the delegate destination. After applicable deterministic work,
@@ -77,6 +106,12 @@ P17-07. Distinguish missing runner, classification, eligibility and independence
 at preflight. Carry a typed resolved role through the installed adapter, ahead
 of inherited launch preferences. Preserve genuine inheritance. Avoid matching
 diagnostic prose or falling back to a hard-coded reviewer.
+
+Treat a WorkOrder and its launch attempts as distinct identities. Deliver
+the entire generated instruction through a lossless handoff, including the
+read-only inspection directive. Bind each actual launch to its own attempt
+and preserve the issued role, model, effort and work scope across retries.
+Keep the first launch and its observed outcome even when arguments differ.
 
 ### X11 — Bounded validation evidence (P17-16)
 
@@ -151,6 +186,14 @@ covered repairs and returns. Use supported scope and retry operations for
 routine additions and retries. Escalate only a real unresolved choice or
 missing authority, with its impact and options.
 
+Use the P17-14 interrupted implementation as a regression case. Resume in
+the owning chat under the same Session and WorkOrder once the previous
+worker is confirmed stopped with no outstanding effects or result. Allocate
+a fresh worker name without consuming a source repair or asking again for
+existing authority. Reconcile live, uncertain or partially applied work
+before another launch. Keep supplier delivery and consumer verification
+independent when a continuation explicitly authorizes a local artifact.
+
 ## Commit existing changes (X8)
 
 Expose two explicit standalone intents for existing uncommitted changes.
@@ -191,8 +234,9 @@ delegation or standalone FIX completion rules.
 
 ## Shared cause-scoped compiler repair (X9)
 
-Use one shared compiler-repair policy and runtime path for `sm-test-fix`,
-`sm-review-fix`, `sm-goal-phase` and `sm-goal-task`, not skill-local copies.
+P17-11 through P17-13 extend the X6 runtime path with cause grouping and
+targeted compiler repair for all five workflows, including DelegateTask
+and RepositorySync when their selected checks report a compiler failure.
 For `sm-review-fix`, enter this path when compiling the review-driven repair
 fails; the original review finding and its acceptance contract stay with that
 workflow. Share
@@ -246,7 +290,8 @@ downstream locations that may disappear on recompilation.
 Qualify one real or representative independent single-file compiler error
 and one shared-definition failure with multiple downstream diagnostics
 through `sm-test-fix` as the first complete trials. Also prove that
-`sm-review-fix`, `sm-goal-phase` and `sm-goal-task` reach the same shared
+`sm-review-fix`, `sm-goal-phase`, `sm-goal-task`, `sm-delegate-task` and
+`sm-repository-sync` reach the same shared
 policy without changing their caller-specific completion rules. Use controlled route responses to verify dispatch and
 fallback behavior without requiring free quota or live paid inference.
 Retain per-attempt route, final serialized bytes, available input/output
@@ -266,7 +311,7 @@ original IDs, Sessions, accepted results, history and counters.
 | Unit | Scope | Outcome |
 | --- | --- | --- |
 | X10 | Model defaults | Versioned Textus AI profile, Home overrides and reproducible distribution |
-| X6 | Shared AI including RepositorySync | Phase 32 routes, attributable usage and safe refusal across callers |
+| X6 | Shared implementation, testing and AI routing | One configurable repair and review cycle across five workflows, with Phase 32 routes, attributable usage and safe refusal |
 | X11 | Bounded evidence | Managed output, range reads and recoverable transition saves |
 | X12 | RepositorySync continuity | Initial and supplemental validation, reconciliation after manual sync |
 | X7 | Delegation readiness | Controlled installed end-to-end delivery and requester re-entry under the Phase 6.8 contract |
