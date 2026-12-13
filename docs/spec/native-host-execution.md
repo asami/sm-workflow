@@ -2428,6 +2428,30 @@ against the raw launch return and never re-resolves current configuration.
 Captured fallback subsets are validated against versioned edges, then followed
 exactly; full mapping edges cannot extend the captured chain.
 
+For artifact-backed agent work that permits reading the retained files,
+`claim_launch` takes the prepared state and the currently issued Request.
+It writes the full prepared instructions under the admitted checkout's
+`target/sm-workflow/tasks` and returns short launch arguments pointing to
+that file. Pass them to the tool unchanged and retain the observed tool
+return through `launched`. Preparation and the handoff establish no observed
+launch or worker result. The handoff is exclusive for the same issued
+WorkOrder and selected candidate. A confirmed model/effort nonstart may
+still proceed along the existing typed fallback. A package-only review
+continues to use its inline package with no file reads.
+
+`retry_interrupted_launch` takes the original state, a current reread of the
+same issued Request, and the original stop observation. A claimed STARTED
+state must have an exact launch and an observed interruption of that same
+worker with no return or native submission. This case needs no name
+collision. For the historical PREPARED implementation missing the read-only
+inspection instruction, supply the actual mismatched launch, its confirmed
+interruption, and the subsequent name collision before a second launch.
+Both forms require a clean admitted checkout at the issued source.
+The adapter retains the old evidence and selects a distinct launch name
+once, preserving the model, reasoning effort, scope, continuation and
+completion contract. Workers that might still be running, unclear or crossed
+observations, and changed source or WorkOrders cannot qualify.
+
 Passive caller observations use the existing normal Phase completion-recording
 owner, with the closed property contract in ai-operating-profiles.md. They are
 bound to actual retained native work and accepted commits, persisted once in the

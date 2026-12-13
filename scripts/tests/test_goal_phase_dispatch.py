@@ -426,6 +426,337 @@ class DispatchSpec(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'crosses the issued assignment'):
             A.pinned_scope_references(self.request, scope, ROOT, retained_resource='sm-workflow-work:actual')
 
+    def _launch_handoff_fixture(self, directory, pinned=True, work_kind='ImplementStep'):
+        checkout = directory / 'admitted worktree'
+        checkout.mkdir()
+        git = ['git', '-C', str(checkout)]
+        subprocess.run([*git, 'init', '-q'], check=True)
+        (checkout / '.gitignore').write_text('target/\n', encoding='utf-8')
+        (checkout / 'Owned.scala').write_text('object Owned\n', encoding='utf-8')
+        subprocess.run([*git, 'add', '.gitignore', 'Owned.scala'], check=True)
+        self._commit_launch_fixture(checkout, 'pinned work')
+        head = subprocess.check_output([*git, 'rev-parse', 'HEAD'], text=True).strip()
+        request, scope = self._codex_opportunity_request(checkout, phase=True)
+        issued = request['issued_work_context']
+        request['submit_session_id'] = issued['run_id']
+        if pinned:
+            work = request['work']
+            work.update(kind=work_kind, purpose='Perform the issued work', original_base={'head': head},
+                step_identity='fixture-step',
+                selected_plan={'steps': [{'identity': 'fixture-step', 'owned_paths': ['Owned.scala']}]})
+            tree = None
+            if work_kind == 'ReviewStep':
+                tree = subprocess.check_output([*git, 'rev-parse', 'HEAD^{tree}'], text=True).strip()
+                work['candidate'] = {'head': head, 'tree': tree}
+            scope['work_kind'] = work_kind
+            scope['candidate'] = tree or ''
+            profile = work['operating_profile']
+            profile['dispatch_decision'] = dict(transport='codex', role='mechanical',
+                model='gpt-6-luna', effort='medium', reason='runtime choice')
+            profile['work_scope'] = dict(identity=issued['continuation_id'], kind=work_kind,
+                purpose=work['purpose'], base=head, candidate=tree, acceptance=['fixture acceptance'],
+                evidence=['fixture evidence'], resultType='GoalPhaseWorkResult', requiredPaths=['Owned.scala'])
+        artifact = directory / 'request.json'
+        artifact.write_text(json.dumps(request), encoding='utf-8')
+        state = A.prepare(request, self.mapping, self.facts, ROOT, checkout, request_artifact=str(artifact))
+        return checkout, request, state
+
+    def _commit_launch_fixture(self, checkout, message):
+        subprocess.run(['git', '-C', str(checkout), '-c', 'user.name=Fixture', '-c',
+                        'user.email=fixture@example.test', 'commit', '--allow-empty', '-qm', message], check=True)
+
+    def _historical_launch_stop(self, prepared):
+        launch = prepared['launch']
+        canonical = '/root/' + launch['task_name']
+        omitted = 'Read-only search/file/Git inspection needed for the assignment is permitted.\n'
+        self.assertIn(omitted, launch['message'])
+        return {
+            'continuationId': prepared['request']['issued_work_context']['continuation_id'],
+            'firstLaunch': {'actualArguments': dict(launch, message=launch['message'].replace(omitted, '', 1)),
+                            'toolResult': {'task_name': canonical},
+                            'outcome': 'interrupted after the actual argument mismatch',
+                            'confirmedAgentStatus': 'interrupted'},
+            'secondLaunch': {'actualArguments': copy.deepcopy(launch),
+                             'toolResult': f'agent path `{canonical}` already exists', 'outcome': 'rejected'},
+            'worktreeStatus': '', 'nativeSubmission': 'none',
+        }
+
+    def _confirmed_launch_stop(self, state, worker):
+        return {
+            'schemaVersion': 'sm-workflow.interrupted-caller-launch.v1',
+            'continuationId': state['request']['issued_work_context']['continuation_id'],
+            'executorIdentity': worker,
+            'confirmedAgentStatus': 'interrupted',
+            'worktreeStatus': '',
+            'nativeSubmission': 'none',
+        }
+
+    def test_claim_should_retain_complete_instructions_and_accept_one_exact_launch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            # Given one issued request retained through two independently prepared artifact paths.
+            directory = Path(directory).resolve()
+            checkout, request, prepared = self._launch_handoff_fixture(directory)
+            alternate = directory / 'alternate-request.json'
+            alternate.write_text(json.dumps(request), encoding='utf-8')
+            other = A.prepare(request, self.mapping, self.facts, ROOT, checkout, request_artifact=str(alternate))
+
+            def claim(state):
+                try:
+                    return A.claim_launch(state, request)
+                except ValueError as error:
+                    self.assertIn('already exists', str(error))
+                    return None
+
+            # When both callers try to consume the same captured fallback slot.
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                possible = list(pool.map(claim, (prepared, other)))
+            claims = [result for result in possible if result is not None]
+            # Then one launch can be emitted, and the original message is byte-exact on disk.
+            self.assertEqual(len(claims), 1)
+            claimed = claims[0]
+            launch = claimed['launch']
+            full = claimed['launchHandoff']['fullLaunch']
+            path = Path(claimed['launchHandoff']['path'])
+            self.assertIn(str(path), launch['message'])
+            self.assertLess(len(launch['message']), len(full['message']))
+            self.assertEqual(full, (prepared if possible[0] is not None else other)['launch'])
+            self.assertEqual(path.read_bytes(), full['message'].encode('utf-8'))
+            self.assertIn(A.LEGACY_READ_ONLY_INSPECTION.encode(), path.read_bytes())
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            with self.assertRaises(ValueError):
+                A.claim_launch(claimed, request)
+
+            # When the recorded launch arguments, returned identity or on-disk instructions cross the claim.
+            worker = '/root/' + launch['task_name']
+            for key in ('task_name', 'model', 'reasoning_effort', 'message'):
+                with self.assertRaises(ValueError):
+                    A.launched(claimed, dict(launch, **{key: 'different'}), {'task_name': worker})
+            with self.assertRaisesRegex(ValueError, 'canonical task'):
+                A.launched(claimed, launch, {'task_name': '/root/different'})
+            path.write_bytes(b'edited handoff')
+            with self.assertRaisesRegex(ValueError, 'exact private instructions'):
+                A.launched(claimed, launch, {'task_name': worker})
+            path.write_bytes(full['message'].encode('utf-8'))
+
+            # Then the exact observation starts work, and collection survives ordinary task-file cleanup.
+            started = A.launched(claimed, launch, {'task_name': worker})
+            path.unlink()
+            returned = A.complete(A.restore(started, request), worker, {'outcome': 'completed', 'summary': 'Fixture edit'})
+            self.assertEqual(A.restore(returned, request), returned)
+            self.assertEqual(returned['semanticResult']['outcome'], 'completed')
+
+    def test_claim_should_preserve_confirmed_unstarted_fallback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            # Given an artifact-backed review without a fixed runtime assignment.
+            _, request, prepared = self._launch_handoff_fixture(Path(directory).resolve(), pinned=False)
+            claimed = A.claim_launch(prepared, request)
+            self.assertIn('This is read-only work. Do not edit files.', claimed['launch']['message'])
+
+            # When the actual selected model is conclusively unavailable before execution.
+            next_prepared = A.rejected(claimed, claimed['launch'],
+                {'kind': 'model-effort-unavailable', 'executionStarted': False, 'source': 'fixture'}, self.facts)
+            # Then the normal next candidate keeps its own claim slot and the first prompt remains retained.
+            self.assertNotIn('launchHandoff', next_prepared)
+            next_claim = A.claim_launch(next_prepared, request)
+            self.assertNotEqual(next_claim['launchHandoff']['path'], claimed['launchHandoff']['path'])
+            self.assertTrue(Path(claimed['launchHandoff']['path']).is_file())
+            self.assertEqual(len(next_claim['attempts']), 1)
+
+    def test_retry_should_retain_interruption_and_reuse_work_under_a_distinct_task_name(self):
+        with tempfile.TemporaryDirectory() as directory:
+            # Given the legacy prepared prompt, exact omission, confirmed interruption and observed name collision.
+            directory = Path(directory).resolve()
+            checkout, request, prepared = self._launch_handoff_fixture(directory)
+            stop = self._historical_launch_stop(prepared)
+            with self.assertRaises(ValueError):
+                A.launched(prepared, stop['firstLaunch']['actualArguments'], stop['firstLaunch']['toolResult'])
+
+            # When the exact retained stop is used against that still-clean candidate.
+            claimed, stderr = self._codex_transition_cli(directory, 'retry_interrupted_launch',
+                state=prepared, request=request, stop=stop)
+            # Then the same selected work gets one distinct name and the actual prior stop is retained.
+            self.assertEqual(stderr, '')
+            launch = claimed['launch']
+            self.assertNotEqual(launch['task_name'], prepared['launch']['task_name'])
+            self.assertEqual(claimed['launchHandoff']['interruption'], stop)
+            self.assertEqual(claimed['launchHandoff']['fullLaunch'], prepared['launch'])
+            for key in ('request', 'pinnedWork', 'resolved', 'attempts', 'role'):
+                self.assertEqual(claimed[key], prepared[key])
+            with self.assertRaisesRegex(ValueError, 'already exists'):
+                A.retry_interrupted_launch(prepared, request, stop)
+            with self.assertRaisesRegex(ValueError, 'already exists'):
+                A.claim_launch(prepared, request)
+            with self.assertRaisesRegex(ValueError, 'canonical task'):
+                A.launched(claimed, launch, stop['firstLaunch']['toolResult'])
+            worker = '/root/' + launch['task_name']
+            started = A.launched(claimed, launch, {'task_name': worker})
+            returned = A.complete(started, worker, {'outcome': 'completed', 'summary': 'Fixture edit'})
+            self.assertEqual(A.restore(returned, request), returned)
+            outcome_log = checkout / 'target/sm-workflow/logs/codex-ai-opportunities.jsonl'
+            rows = [json.loads(line) for line in outcome_log.read_text(encoding='utf-8').splitlines()]
+            self.assertEqual([row['event'] for row in rows], ['launched', 'result'])
+            self.assertEqual({row['attempt'] for row in rows}, {stop['continuationId'] + ':codex:1:retry:2'})
+            self.assertEqual({row['continuation'] for row in rows}, {stop['continuationId']})
+
+    def test_recovered_retry_should_retain_the_predecessor_on_confirmed_nonstart(self):
+        with tempfile.TemporaryDirectory() as directory:
+            # Given a recovered legacy launch pinned to one runtime-selected role.
+            _, request, prepared = self._launch_handoff_fixture(Path(directory).resolve())
+            stop = self._historical_launch_stop(prepared)
+            claimed = A.retry_interrupted_launch(prepared, request, stop)
+            # When the new launch has a typed confirmed nonstart.
+            refused = A.rejected(claimed, claimed['launch'],
+                {'kind': 'model-effort-unavailable', 'executionStarted': False, 'source': 'fixture'}, self.facts)
+            # Then the finite selection is exhausted and the observed predecessor remains in the attempt.
+            self.assertEqual(refused['status'], 'UNAVAILABLE')
+            self.assertIsNone(refused['launch'])
+            self.assertNotIn('launchHandoff', refused)
+            attempt = refused['attempts'][0]
+            self.assertEqual(attempt['interruptedLaunch'],
+                {'interruption': stop, 'fullLaunch': prepared['launch']})
+            self.assertEqual(A.restore(refused, request), refused)
+
+    def test_started_claim_should_recover_only_once_with_the_exact_prior_worker_receipt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            # Given a correctly claimed launch and a separately confirmed interrupted worker.
+            directory = Path(directory).resolve()
+            checkout, request, prepared = self._launch_handoff_fixture(directory)
+            initial = A.claim_launch(prepared, request)
+            worker = '/root/' + initial['launch']['task_name']
+            tool_return = {'task_name': worker}
+            started = A.launched(initial, initial['launch'], tool_return)
+            stop = self._confirmed_launch_stop(started, worker)
+
+            # When the caller claims a retry under the same still-clean issued work.
+            retry, stderr = self._codex_transition_cli(directory, 'retry_interrupted_launch',
+                state=started, request=request, stop=stop)
+            # Then the prior observation is retained and one distinct launch can be observed.
+            self.assertEqual(stderr, '')
+            self.assertEqual(retry['launchHandoff']['interruption'],
+                {'stop': stop, 'actualArguments': initial['launch'], 'toolResult': tool_return})
+            self.assertNotEqual(retry['launchHandoff']['path'], initial['launchHandoff']['path'])
+            self.assertEqual(retry['launchHandoff']['fullLaunch'], initial['launchHandoff']['fullLaunch'])
+            self.assertEqual(retry['launch']['task_name'], initial['launch']['task_name'] + '_retry_2')
+            for key in ('request', 'pinnedWork', 'resolved', 'attempts', 'role'):
+                self.assertEqual(retry[key], started[key])
+            self.assertEqual(A.restore(retry, request), retry)
+            with self.assertRaisesRegex(ValueError, 'already exists'):
+                A.retry_interrupted_launch(copy.deepcopy(started), request, stop)
+            with self.assertRaisesRegex(ValueError, 'already claimed successor'):
+                A.complete(started, worker, {'outcome': 'completed', 'summary': 'Stale original return'})
+            next_worker = '/root/' + retry['launch']['task_name']
+            next_started = A.launched(retry, retry['launch'], {'task_name': next_worker})
+            with self.assertRaisesRegex(ValueError, 'without a prior recovery'):
+                A.retry_interrupted_launch(next_started, request, self._confirmed_launch_stop(next_started, next_worker))
+            returned = A.complete(next_started, next_worker, {'outcome': 'completed', 'summary': 'Fixture edit'})
+            self.assertEqual(A.restore(returned, request), returned)
+            outcome_log = checkout / 'target/sm-workflow/logs/codex-ai-opportunities.jsonl'
+            rows = [json.loads(line) for line in outcome_log.read_text(encoding='utf-8').splitlines()]
+            identity = stop['continuationId'] + ':codex:1'
+            self.assertEqual([(row['attempt'], row['event']) for row in rows],
+                [(identity, 'launched'), (identity + ':retry:2', 'launched'), (identity + ':retry:2', 'result')])
+
+    def test_started_claim_should_refuse_live_unknown_returned_crossed_and_dirty_attempts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            # Given the exact claimed launch and its genuine tool configuration.
+            checkout, request, prepared = self._launch_handoff_fixture(Path(directory).resolve())
+            initial = A.claim_launch(prepared, request)
+            worker = '/root/' + initial['launch']['task_name']
+            started = A.launched(initial, initial['launch'], {'task_name': worker})
+            stop = self._confirmed_launch_stop(started, worker)
+
+            # When the stop, issued work, prior outcome, or actual workspace contradicts clean interruption.
+            refused = (dict(stop, confirmedAgentStatus='running'), dict(stop, confirmedAgentStatus='unknown'),
+                       dict(stop, executorIdentity='/root/different'), dict(stop, nativeSubmission='submitted'),
+                       dict(stop, continuationId='different'))
+            for crossed in refused:
+                with self.assertRaises(ValueError):
+                    A.retry_interrupted_launch(started, request, crossed)
+            with self.assertRaises(ValueError):
+                A.retry_interrupted_launch(initial, request, stop)
+            with self.assertRaises(ValueError):
+                A.retry_interrupted_launch(A.uncertain(started, worker, 'failed to observe'), request, stop)
+            with self.assertRaises(ValueError):
+                A.retry_interrupted_launch(A.complete(started, worker, {'outcome': 'completed'}), request, stop)
+            changed = copy.deepcopy(request)
+            changed['issued_work_context']['expected_revision'] = '3'
+            with self.assertRaises(ValueError):
+                A.retry_interrupted_launch(started, changed, stop)
+            (checkout / 'Owned.scala').write_text('object Changed\n', encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'clean pinned'):
+                A.retry_interrupted_launch(started, request, stop)
+            # Then only the original launch handoff exists.
+            self.assertEqual(list((checkout / 'target/sm-workflow/tasks').glob('codex-launch-*.txt')),
+                [Path(initial['launchHandoff']['path'])])
+
+    def test_started_claim_should_recover_a_pinned_independent_review_with_a_clean_candidate(self):
+        with tempfile.TemporaryDirectory() as directory:
+            # Given a correctly launched independent review pinned to the clean Git tree.
+            _, request, prepared = self._launch_handoff_fixture(Path(directory).resolve(), work_kind='ReviewStep')
+            initial = A.claim_launch(prepared, request)
+            worker = '/root/' + initial['launch']['task_name']
+            started = A.launched(initial, initial['launch'], {'task_name': worker})
+            stop = self._confirmed_launch_stop(started, worker)
+            # When the caller claims the confirmed interrupted review's successor.
+            retry = A.retry_interrupted_launch(started, request, stop)
+            # Then the retry retains the same candidate and independent read-only role.
+            self.assertEqual(retry['pinnedWork'], initial['pinnedWork'])
+            self.assertIn('This is read-only work. Do not edit files.', retry['launch']['message'])
+            with self.assertRaisesRegex(ValueError, 'already claimed successor'):
+                A.complete(started, worker, {'outcome': 'accept'})
+            next_worker = '/root/' + retry['launch']['task_name']
+            next_started = A.launched(retry, retry['launch'], {'task_name': next_worker})
+            returned = A.complete(next_started, next_worker, {'outcome': 'accept'})
+            self.assertEqual(A.restore(returned, request)['semanticResult']['outcome'], 'accept')
+
+    def test_retry_should_refuse_uncertain_crossed_submitted_dirty_or_moved_work(self):
+        with tempfile.TemporaryDirectory() as directory:
+            # Given the saved stopped attempt and its exact issued work.
+            checkout, request, prepared = self._launch_handoff_fixture(Path(directory).resolve())
+            stop = self._historical_launch_stop(prepared)
+
+            # When evidence is incomplete, crossed, or identifies a native submission.
+            invalid = [dict(stop, worktreeStatus=' M Owned.scala'), dict(stop, nativeSubmission='submitted'),
+                       dict(stop, continuationId='different-work'),
+                       dict(stop, firstLaunch=dict(stop['firstLaunch'], confirmedAgentStatus='unknown')),
+                       dict(stop, firstLaunch=dict(stop['firstLaunch'], toolResult={'task_name': '/root/different'})),
+                       dict(stop, secondLaunch=dict(stop['secondLaunch'], toolResult='launch uncertain'))]
+            for key in ('task_name', 'model', 'reasoning_effort', 'message'):
+                first = stop['firstLaunch']
+                invalid.append(dict(stop, firstLaunch=dict(first,
+                    actualArguments=dict(first['actualArguments'], **{key: 'different'}))))
+            for crossed in invalid:
+                with self.assertRaises(ValueError):
+                    A.retry_interrupted_launch(prepared, request, crossed)
+            with self.assertRaises(ValueError):
+                A.retry_interrupted_launch(dict(prepared, semanticResult={'outcome': 'completed'}), request, stop)
+            crossed_request = copy.deepcopy(request)
+            crossed_request['issued_work_context']['expected_revision'] = '3'
+            with self.assertRaises(ValueError):
+                A.retry_interrupted_launch(prepared, crossed_request, stop)
+
+            # When the original artifact, clean tracked/untracked state or pinned HEAD no longer matches.
+            artifact = Path(prepared['requestArtifact'])
+            artifact.write_text(json.dumps(crossed_request), encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'retained public Request'):
+                A.retry_interrupted_launch(prepared, request, stop)
+            artifact.write_text(json.dumps(request), encoding='utf-8')
+            owned = checkout / 'Owned.scala'
+            owned.write_text('object Changed\n', encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'clean pinned'):
+                A.retry_interrupted_launch(prepared, request, stop)
+            owned.write_text('object Owned\n', encoding='utf-8')
+            untracked = checkout / 'untracked'
+            untracked.touch()
+            with self.assertRaisesRegex(ValueError, 'clean pinned'):
+                A.retry_interrupted_launch(prepared, request, stop)
+            untracked.unlink()
+            self._commit_launch_fixture(checkout, 'new HEAD on same tree')
+            with self.assertRaisesRegex(ValueError, 'clean pinned'):
+                A.retry_interrupted_launch(prepared, request, stop)
+            # Then no launch handoff was created for any of the rejected causes.
+            self.assertFalse((checkout / 'target').exists())
+
     def test_bounded_native_dispatch_pins_fresh_and_retained_work(self):
         with tempfile.TemporaryDirectory() as directory:
             checkout = Path(directory).resolve()
