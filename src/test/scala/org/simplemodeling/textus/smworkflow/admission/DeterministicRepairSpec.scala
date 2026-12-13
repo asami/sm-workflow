@@ -90,8 +90,8 @@ final class P17MetalsSnapshotRecoverySpec extends AnyWordSpec with Matchers with
       }
     }
 
-    "retain a typed non-start when CNCF refuses the workspace snapshot before BSP" in {
-      Given("a registered workspace with a nested symbolic link outside the admitted source set")
+    "retain a typed non-start when CNCF refuses to bind the workspace before BSP" in {
+      Given("a registered workspace for which the component has no workspace grant")
       val parent = Files.createDirectories(Path.of("target/sm-workflow/work/metals-snapshot-recovery").toAbsolutePath)
       val root = Files.createTempDirectory(parent, "bind-refusal-").toRealPath()
       val workspace = Files.createDirectory(root.resolve("workspace"))
@@ -100,15 +100,12 @@ final class P17MetalsSnapshotRecoverySpec extends AnyWordSpec with Matchers with
       val source = "object A { val path = Paths.get(\".\") }\n"
       Files.createDirectories(file.getParent)
       Files.writeString(file, source)
-      val outside = Files.writeString(root.resolve("unowned.txt"), "unowned fixture bytes\n")
-      val link = Files.createSymbolicLink(workspace.resolve("src/unowned.txt"), outside)
       val workspaceid = "metals-snapshot-fixture"
       val plan = Json.obj("schema" -> Json.fromString("cncf.runtime-process-execution.v2"),
         "programs" -> Json.arr(), "grants" -> Json.arr(), "sbtPrograms" -> Json.arr(),
         "workspaces" -> Json.arr(Json.obj("identity" -> Json.fromString(workspaceid),
           "root" -> Json.fromString(workspace.toString))),
-        "workspaceGrants" -> Json.arr(Json.obj("componentId" -> Json.fromString(SmWorkflowComponent.componentId.name),
-          "workspaceId" -> Json.fromString(workspaceid), "access" -> Json.fromString("manage"))))
+        "workspaceGrants" -> Json.arr())
       val candidate = GoalPhaseOrderedProgression.Snapshot("a" * 40, "b" * 40)
       val document = Document(file.toUri.toString, candidate.tree, 0, source)
       val point = Position(0, 22)
@@ -128,19 +125,17 @@ final class P17MetalsSnapshotRecoverySpec extends AnyWordSpec with Matchers with
           "snapshot-fixture:validation", "Compile", validation, check.identity))
       }
 
-      Then("the current bind error identifies the stage and snapshot policy without process or edit evidence")
+      Then("the bind error identifies the missing permission without process or edit evidence")
       val reason = result.diagnostic.getOrElse(fail("Missing workspace bind refusal"))
       result.outcome shouldBe Some("unavailable")
       reason should startWith ("bsp-workspace-bind-not-started:")
-      reason should include ("scala-tool.execution.snapshot")
+      reason should include ("workspace.execution.component-grant")
       result.process shouldBe None
       result.discovery shouldBe None
       result.application shouldBe None
       result.proposal shouldBe None
       ScalaMetalsProcess.codec.decode(ScalaMetalsProcess.codec.encode(result)) shouldBe Right(result)
-      Files.isSymbolicLink(link) shouldBe true
       Files.readString(file) shouldBe source
-      Files.readString(outside) shouldBe "unowned fixture bytes\n"
     }
   }
 }
