@@ -1,7 +1,7 @@
 /**
  * @since   Nov. 29, 2026
  *  version Nov. 30, 2026
- * @version Dec.  1, 2026
+ * @version Dec. 10, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -21,15 +21,16 @@ private[smworkflow] object GoalPhaseStrategicTaskDesign {
     workKind: String, step: Option[String], planIdentity: String, planRevision: String,
     goal: String, candidate: Option[Candidate], evidenceReferences: Vector[String],
     checks: Vector[String], capabilities: Option[Vector[String]],
-    taskSpecification: Option[TaskSpecification] = None, takeOverReason: Option[String] = None)
+    taskSpecification: Option[TaskSpecification] = None, takeOverReason: Option[String] = None,
+    application: Option[GoalPhaseStepStrategy.Application] = None)
   object IssuedContext {
     given Encoder[IssuedContext] = deriveEncoder[IssuedContext].mapJson(_.mapObject(_.filter {
-      case ("step" | "candidate" | "capabilities" | "taskSpecification" | "takeOverReason", value) => !value.isNull
+      case ("step" | "candidate" | "capabilities" | "taskSpecification" | "takeOverReason" | "application", value) => !value.isNull
       case _ => true
     }))
     private val decoder: Decoder[IssuedContext] = deriveDecoder
     given Decoder[IssuedContext] = Decoder.instance { cursor =>
-      if (Vector("step", "candidate", "capabilities", "taskSpecification", "takeOverReason").exists(k => cursor.downField(k).focus.exists(_.isNull)))
+      if (Vector("step", "candidate", "capabilities", "taskSpecification", "takeOverReason", "application").exists(k => cursor.downField(k).focus.exists(_.isNull)))
         Left(DecodingFailure("Optional issued strategy facts must be absent or valid", cursor.history))
       else decoder.tryDecode(cursor).flatMap(value =>
         if (issuedValid(value)) Right(value)
@@ -50,7 +51,8 @@ private[smworkflow] object GoalPhaseStrategicTaskDesign {
         val candidate = _issued_candidate(request)
         val result = IssuedContext(request.instanceIdentity, request.sourceRevision, request.generation,
           request.kind, request.stepIdentity, request.selectedPlan.identity, request.selectedPlan.revision,
-          request.purpose, candidate, request.checksReceipt.toVector, selected, None)
+          request.purpose, candidate, request.checksReceipt.toVector, selected, None,
+          application = request.strategyContext.flatMap(_.application))
         Option.when(issuedValid(result))(result)
       }
     }
@@ -64,7 +66,8 @@ private[smworkflow] object GoalPhaseStrategicTaskDesign {
     _texts(value.evidenceReferences) && _texts(value.checks) && value.capabilities != null &&
     value.capabilities.forall(_texts) && value.taskSpecification != null &&
     value.taskSpecification.forall(_task_valid) && value.takeOverReason != null &&
-    value.takeOverReason.forall(_text) && !(value.taskSpecification.nonEmpty && value.takeOverReason.nonEmpty)
+    value.takeOverReason.forall(_text) && !(value.taskSpecification.nonEmpty && value.takeOverReason.nonEmpty) &&
+    value.application != null && value.application.forall(GoalPhaseStepStrategy.applicationValid)
 
   /** A retained check failure supplies a candidate only for its own unique RepairStep. */
   private def _issued_candidate(request: GoalPhaseNativeWork.Request): Option[Candidate] = {
@@ -86,7 +89,7 @@ private[smworkflow] object GoalPhaseStrategicTaskDesign {
   def issuedMatches(request: GoalPhaseNativeWork.Request): Boolean =
     request != null && request.strategyContext != null &&
       request.strategyContext.forall { value =>
-        if (!issuedValid(value)) false
+        if (!issuedValid(value) || !value.application.forall(GoalPhaseStepStrategy.applicationMatches(_, request))) false
         else value.taskSpecification match {
           case None => captureIssued(request).contains(value.copy(takeOverReason = None))
           case Some(spec) =>

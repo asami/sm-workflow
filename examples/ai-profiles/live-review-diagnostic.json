@@ -1,0 +1,37 @@
+{
+  "target": "local",
+  "workKind": "independent-review",
+  "prompt": "Review this Scala code. The original public method was hoursToMinutes(hours: Int): Int = hours * 60. The candidate is:\nobject Minutes {\n  private val MinutesPerHour = 60\n  def hoursToMinutes(hours: Int): Int = hours * MinutesPerHour\n}\nDecide whether extracting the private constant preserves the public method and whether hoursToMinutes(2) returns 120. Return a JSON review verdict. Include exactly one acceptance.conditions entry with identity hours-to-minutes, its status, and one sentence explaining the arithmetic. Return an empty advisories array. When the condition is satisfied and there are no findings, return outcome accept and an empty findings array.",
+  "schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["outcome", "summary", "findings", "acceptance"],
+    "properties": {
+      "outcome": {"type": "string", "enum": ["accept", "repair", "decision-needed"]},
+      "summary": {"type": "string"},
+      "findings": {"type": "array", "items": {"type": "string"}},
+      "acceptance": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["conditions", "advisories"],
+        "properties": {
+          "conditions": {
+            "type": "array",
+            "maxItems": 1,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["identity", "status", "detail"],
+              "properties": {
+                "identity": {"type": "string", "enum": ["hours-to-minutes"]},
+                "status": {"type": "string", "enum": ["satisfied", "unsatisfied", "not-evaluated"]},
+                "detail": {"type": "string"}
+              }
+            }
+          },
+          "advisories": {"type": "array", "items": {"type": "string"}}
+        }
+      }
+    }
+  }
+}

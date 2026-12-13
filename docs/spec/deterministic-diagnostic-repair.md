@@ -48,12 +48,36 @@ and gives preference to the production repair recipe when applicable. The
 recipe decides which returned edits are safe to apply. A concrete diagnostic
 outside that recipe can still receive a Metals request.
 
-Once Metals returns a conclusive result without an edit, the runtime checks
-Scalafix eligibility. The compiler-repair `ProcedureSyntax` preview requires
-an admitted diagnostic and source span matching that recipe. If none match,
-the ordinary repair continues with `procedure-syntax-diagnostic-not-applicable`
-and no Scalafix process starts. A matching, applied tool edit requires normal candidate
-inspection and revalidation before the next effect. If Metals reduces the
+Once Metals returns a conclusive result without an edit, the runtime evaluates
+supported Scalafix rules separately against each remaining diagnostic. It
+records the rule, diagnostic ordinal and reason for every excluded selection;
+there is no first-diagnostic fallback. `ProcedureSyntax` requires its exact
+procedure-syntax diagnostic and source span. A type error such as CNCF
+P117-C2 E172 skips that rule.
+
+An explicitly configured `RemoveUnused` can repair a compiler unused-import
+diagnostic on one complete ordinary import line. Selectors, wildcards and
+comments remain outside this bounded recipe. The rule must survive effective
+project rule selection and removal; tool disablement also excludes it. Its
+project dialect must match the uniquely discovered BSP target, which must
+match the failed compiler receipt. The source set selects
+`validation.scalaLint.semanticdbRoots.compile` or `.test`. Missing roots or
+metadata produce a recorded unavailable outcome. CNCF verifies the selected
+metadata bytes, SemanticDB document URI and source content before launching
+the semantic rule; stale data produces no automatic source edit.
+
+The independent typed `scalafix-apply` grant applies to the actual worktree.
+The retained version-7 tool attempt distinguishes Scalafix from Metals and
+records the compiler diagnostic, BSP binding, actual rule, dialect inputs,
+classpath, verified SemanticDB, engine and process termination. An admitted
+changed result also retains original bytes, exact diff and post-edit hash for
+the selected source. No-op, failure, missing data and uncertain partial effects
+remain distinct. A proposed change must equal the exact diagnostic recipe;
+observed changes outside that recipe stay unknown and block another tool.
+The existing consumer path observes the already-applied bytes once, then owns
+candidate inspection, formatting, revalidation and adoption or guarded
+restoration. A matching, applied tool edit requires normal candidate inspection
+and revalidation before the next effect. If Metals reduces the
 complete diagnostic set to a strict subset with the same selected checks, the
 runtime may keep that edit and let Scalafix examine the remaining diagnostics.
 The runtime restores the last automatic edit through the existing rollback
@@ -429,3 +453,119 @@ response could not be preserved. The short diagnostic reports the failing LSP
 stage and JSON-RPC code when available. Timing, sanitized server stderr and
 negotiated capabilities are separate fields. Ordinary progress and route logs
 refer to the attempt and do not include its private response.
+
+BSP source discovery records workspace, candidate and source membership separately
+from compiler-check configuration. A receipt without same-invocation compiler
+evidence cannot establish correspondence to the failed check's module, source set,
+Scala version, compiler options and classpath. Such observations retain membership
+with receipt binding unavailable and do not authorize an edit. Historical v4
+observations retain their original encoding; their `bound` field establishes only
+the recorded source/candidate checks.
+
+The Goal Phase Compile and TestCompile route requests same-invocation compiler
+evidence. When present, the workflow retains its CNCF sidecar with the selected
+check and candidate and decodes it against the original full process receipt.
+Older receipts remain readable without a sidecar and cannot establish a binding.
+Before reporting a verified BSP target, the workflow verifies the original
+receipt workspace and current candidate, then compares the diagnostic source,
+physical build and module, project and source set, Scala version, options and
+ordered classpath. Distinct logical workspace registrations may refer to the
+same physical checkout. A classpath adjustment is limited to one own output
+that the original evidence recorded absent and the fresh workspace check still
+verifies. BSP discovery is read-only and does not apply a source correction.
+
+### Direct project-aware Metals application
+
+An admitted V10 BSP discovery registration selects the project-aware repair route.
+After deterministic recipes, the runtime saves the existing native Metals intent
+and discovers the target for the actual owned staged source. A unique target is
+eligible only after the failed compiler receipt and current workspace pass the
+comparison above. Missing or ambiguous targets, unsupported diagnostics and an
+unavailable compiler binding leave explicit evidence without an application.
+The legacy companion and preview routes retain their original registrations and
+wire formats.
+
+The runtime passes the verified opaque discovery selection and its matching
+diagnostic to CNCF `metals_apply_attempt`, authorizing only that source path.
+The host must separately register and grant `metals-apply`; discovery grants no
+write authority. CNCF uses the actual worktree and fixed provisioned tools,
+waits for a current matching Metals diagnostic and applies only a unique text
+QuickFix. The consumer does not guess an import or resolve competing actions
+by selecting the first item. Missing-type and missing-value messages retain
+their compiler wording so that the selected diagnostic matches Metals.
+
+The v6 native result retains the original compiler diagnostic, project policy,
+available action titles and edits, exact pre-edit workspace/source/BSP evidence,
+each actual process termination and capture, protocol failure and the observed
+filesystem effect. Each changed file retains its original bytes as Base64,
+original and post-application SHA-256 and the full applied diff. Unreadable
+post-states retain the known original bytes separately. These serialized
+observations cannot reconstruct a CNCF capability or opaque restoration receipt.
+
+A completed application requires agreement between the supported diagnostic
+recipe, single QuickFix, original staged bytes, observed preimage, full diff
+and postimage hash. Project-dependent missing imports use the existing bounded
+import-insertion rule. An empty action result, competing suggestions, a single
+advisory alternative, unavailable context, timeout and execution failure remain
+distinct outcomes. A failed, interrupted, out-of-scope or otherwise unqualified
+changed result remains `unknown`, preserving its effects and preventing automatic
+redispatch. An intent without a result also remains unknown.
+
+For a verified application, the following deterministic transaction observes the
+already-applied postimage through the managed File reader. It never invokes the
+patch writer. Replay rechecks the original native validation, candidate and
+diagnostic/action proof; a concurrent source edit is preserved as a conflict or
+an admission stop. The existing candidate, formatting, validation and conditional
+rollback chain then owns adoption. CNCF's application is not evidence that
+Compile or TestCompile succeeded. A failed revalidation with a strict subset of
+the original compiler diagnostics retains verified Metals or Scalafix progress
+and selects from the fresh residual diagnostics. Unchanged or regressed failures
+enter conditional rollback, which restores only matching postimages, including
+attributable subsequent cleanup, and preserves conflicting edits. The original
+diagnostic and tool evidence remain available.
+
+`DeterministicRepairSpec` specifies the direct evidence classifier and historical
+codec compatibility. The explicit-only `P34MetalsRepairLiveSpec` consumes
+`SM_P34_METALS_REPAIR_FIXTURE`, runs a real failed Compile and the production
+discovery/application helper, observes the postimage twice without reapplication,
+recompiles those bytes and checks an untouched second checkout. It retains its
+actual receipts under `target/p34-metals-consumer/` when executed. This helper
+qualification does not establish an ordinary installed Session's acceptance or
+Phase closure.
+
+
+### Explicit project-aware Scalafix qualification
+
+`P34ScalafixRepairLiveSpec` is an explicitly selected executable specification.
+`SM_P34_SCALAFIX_REPAIR_FIXTURE` supplies its disposable two-worktree manifest
+(plan, workspace IDs, validation aliases, source, candidate, published CNCF
+artifact SHA-256 and SemanticDB path). An optional
+`warmValidationWorkspaceAlias` records a separate successful same-source
+Compile that produces SemanticDB; it does not replace the strict failed Compile.
+`SM_P34_E172_RECEIPT` supplies the retained P117-C2 response for the archived
+replay. The specification checks mixed diagnostics, missing and stale actual
+metadata, a real selected semantic correction, recompilation of the changed
+bytes and preservation of the second checkout. These are consumer qualification
+receipts; independent review and native Phase acceptance remain separate.
+
+## Diagnostic evidence in ordinary repair work
+
+When Metals or Scalafix cannot finish a repair, ordinary `RepairStep` work can
+include `repairToolEvidence`. The record identifies the failed candidate tree
+and validation source revision. Each observation identifies the retained
+result, selected check, tool and outcome. It can include the original
+diagnostic, an explanation or skipped rule, and observed suggestion titles.
+The action titles and reason distinguish an empty list from rejected suggestions.
+
+The workflow projects an earlier candidate's tool result only when the
+retained application produced the candidate that failed revalidation. That
+observation includes the new check reference, recorded exit code and whether
+the workflow restored the source. The projection checks the current validation
+revision, deduplicates by retained observation reference and caps the list.
+
+Local LLM, verified free OpenAI API and eligible Claude Code requests receive
+this record as context, and it is also available on the caller's typed work.
+The ordinary provider admission and source checks still decide what can run
+and which changes can apply. The next candidate goes through the usual Scala
+formatting and validation. The v10 work request encodes the optional record.
+Retained requests from prior wire versions keep their original payloads.

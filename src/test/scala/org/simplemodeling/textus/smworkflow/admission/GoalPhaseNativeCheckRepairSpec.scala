@@ -11,11 +11,24 @@ import GoalPhaseNativeWork as W
 import WorkflowSbtValidation as T
 import RepositorySyncNativeMergeValidation as V
 import GoalPhaseAcceptanceBoundary as A
+import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.file.{Files, Path}
+import org.goldenport.cncf.component.{Component, ComponentId, ComponentInstanceId}
+import org.goldenport.cncf.context.ExecutionContext
+import org.goldenport.cncf.spi.{ResolvedSpiMember, SpiMemberMetadata}
+import org.goldenport.cncf.spi.ai.runner.{AiChatRequest, AiChatResponse, AiGenerateRequest, AiGenerateResponse,
+  AiRecordRequest, AiRecordResponse, AiRunner, AiRunnerSocketSet}
+import org.goldenport.cncf.workflow.WorkflowInstancePersistence.InstanceIdentity
+import org.goldenport.convert.ValueReader
+import org.goldenport.protocol.{Property, Request}
+import org.goldenport.record.Record
+import org.simplemodeling.textus.smworkflow.value as Public
 
 /** Pure actual-shaped typed receipt and codec examples only. These are not
   * external command, installed task or real AI/provider execution evidence.
   * @since   Oct. 17, 2026
-  * @version Oct. 25, 2026
+  *  version Oct. 25, 2026
+  * @version Dec. 12, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -57,6 +70,123 @@ final class GoalPhaseNativeCheckRepairSpec extends AnyWordSpec with Matchers wit
   private val _result = W.Result("completed", "Selected source correction completed", Vector.empty)
   private val _review = GoalPhaseNativeReview.Context(Vector("src/one.scala"), "Actual reviewed diff", Vector.empty)
   private def _replace_payload(wire: Json, payload: Json): Json = wire.mapObject(_.add("payload", payload))
+
+  "Scalafix retained diagnostic routing" should {
+    "retain only strict diagnostic progress for either applied project tool" in {
+      import org.goldenport.cncf.processexecution.{ProcessExecutionCapture, ProcessExecutionResult, ProcessExecutionTermination}
+      val check = N.Check("compile", 1, T.Kind.Compile)
+      val first = "[error] /work/src/main/scala/A.scala:1:1: value first is not a member of String\n"
+      val second = "[error] /work/src/main/scala/B.scala:2:1: value second is not a member of String\n"
+      def _payload_(output: String): N.Payload = {
+        val bytes = output.getBytes(java.nio.charset.StandardCharsets.UTF_8).toVector
+        val process = ProcessExecutionResult(ProcessExecutionTermination.Exited(1),
+          ProcessExecutionCapture(bytes, bytes.size.toLong, false), ProcessExecutionCapture(Vector.empty, 0L, false),
+          Vector.empty, 1L, "fixture-compiler-diagnostics")
+        val receipt = V.Receipt(check.identity, "exited", Some(1), output, "",
+          Some(T.Facts(check.kind, T.Outcome.Failed, None, None)), Some(process))
+        N.Payload("1", "S1", _candidate, Vector(check), Vector(receipt), Some("repair-required"))
+      }
+      Given("two complete compiler diagnostics and one unchanged residual or a new regression")
+      val before = _payload_(first + second + "[error] two errors found\n[error] (Compile / compileIncremental) Compilation failed\n")
+      val remaining = _payload_(second + "[error] one error found\n[error] (Compile / compileIncremental) Compilation failed\n")
+      val regression = _payload_(second.replace("String", "Int") + "[error] one error found\n[error] (Compile / compileIncremental) Compilation failed\n")
+      When("the continuation considers an applied diagnostic tool for another bounded repair")
+      Then("only a strict residual from either verified project tool is eligible")
+      for (tool <- Vector("metals", "scalafix")) {
+        GoalPhaseNativeWorkContinuation.diagnosticToolProgress(Some(tool), before, remaining) shouldBe true
+        GoalPhaseNativeWorkContinuation.diagnosticToolProgress(Some(tool), before, regression) shouldBe false
+        GoalPhaseNativeWorkContinuation.diagnosticToolProgress(Some(tool), before, before) shouldBe false
+        GoalPhaseNativeWorkContinuation.diagnosticToolProgress(Some(tool), before,
+          remaining.copy(selected = Vector(N.Check("other-compile", 1, T.Kind.Compile)))) shouldBe false
+      }
+      GoalPhaseNativeWorkContinuation.diagnosticToolProgress(None, before, remaining) shouldBe false
+      GoalPhaseNativeWorkContinuation.diagnosticToolProgress(Some("built-in"), before, remaining) shouldBe false
+    }
+
+    "continue after conclusive unchanged results but stop after uncertain or partial effects" in {
+      import ScalaMetalsProcess.*
+      val initial = Attempt("session", "12", "S1", _oid('c'), "11:compile", None, None, None, None,
+        Some(DiagnosticTool("scalafix-project-aware", "", "", None)), diagnosticOrdinal = Some(1))
+      val next = initial.copy(diagnosticOrdinal = Some(2))
+      val missing = initial.copy(outcome = Some("unavailable"), diagnostic = Some("semanticdb-unavailable"))
+      permitsAttemptAfter(Some(missing), next) shouldBe true
+      permitsAttemptAfter(Some(missing), initial) shouldBe false
+      permitsAttemptAfter(Some(initial.copy(outcome = Some("unknown"))), next) shouldBe false
+      val refused = procedureDiscoveryRejected(initial.copy(tool = Some(DiagnosticTool("scalafix-procedure-syntax", "", "", None))), "admission rejected")
+      codec.decode(codec.encode(refused)) shouldBe Right(refused)
+      permitsAttemptAfter(Some(refused), next) shouldBe true
+      val point = DeterministicRepair.Position(0, 0)
+      val diagnostic = DeterministicRepair.Diagnostic("scala-compiler", "file:///work/A.scala", _oid('c'), 0,
+        "compiler-error", DeterministicRepair.Range(point, point), "unused import")
+      val partial = ScalafixApplication(diagnostic, "RemoveUnused", Vector.empty,
+        Vector(UnobservedFile("A.scala", "", "0" * 64)), false, "Unverified", "partial", None, None,
+        Vector.empty, Vector.empty, None, false)
+      permitsAttemptAfter(Some(initial.copy(outcome = Some("unavailable"), scalafix = Some(partial))), next) shouldBe false
+    }
+
+    "require a verified compiler binding for ProcedureSyntax and retain legacy wire shape" in {
+      import ScalaMetalsProcess.*
+      val legacy = Attempt("session", "12", "S1", _oid('c'), "11:compile", Some("no-action"), None, None, None,
+        Some(DiagnosticTool("scalafix-procedure-syntax", "a" * 64, "0.12.1", Some("scalafix"))))
+      val legacyWire = codec.encode(legacy)
+      legacyWire.hcursor.get[String]("schemaVersion").toOption shouldBe Some("sm-workflow.scala-diagnostic-tool-attempt.v2")
+      codec.decode(legacyWire) shouldBe Right(legacy)
+      val intent = legacy.copy(outcome = None, tool = Some(DiagnosticTool("scalafix-procedure-syntax", "", "", None)),
+        diagnosticOrdinal = Some(1))
+      val target = DiscoveryTarget("target", "main", "Main", "2.13.14", Vector.empty, Vector.empty)
+      val evidence = DiscoveryEvidence("11:compile", "validation", "Compile", _oid('c'), "workspace", "a" * 64,
+        "Unique", "found", "A.scala", "file:///work/A.scala", "b" * 64, Vector(target), Vector("Exited(0)"),
+        bound = false, sourceCandidateMembership = Some(true), receiptBinding = Some("unavailable"))
+      val missing = intent.copy(outcome = Some("unavailable"), discovery = Some(evidence))
+      procedurePreviewEligible(missing, "2.13.14") shouldBe false
+      missing.proposal shouldBe None
+      codec.decode(codec.encode(missing)) shouldBe Right(missing)
+      val crossed = missing.copy(discovery = Some(evidence.copy(sourceCandidateMembership = Some(false))))
+      procedurePreviewEligible(crossed, "2.13.14") shouldBe false
+      crossed.proposal shouldBe None
+      val verified = missing.copy(discovery = Some(evidence.copy(bound = true, receiptBinding = Some("verified"))))
+      procedurePreviewEligible(verified, "2.13.14") shouldBe true
+      procedurePreviewEligible(verified, "3.3.8") shouldBe false
+    }
+  }
+
+  "Compiler and BSP classpath comparison" should {
+    "compare ordered local invocation and BSP identities without changing their wire values" in {
+      val paths = Vector("/work/classes", "/work/lib/a b.jar", "/work/lib/a b.jar")
+      val uris = Vector("file:///work/classes", "file:///work/lib/a%20b.jar", "file:///work/lib/a%20b.jar")
+      ScalaMetalsProcess.sameOrderedLocalClasspath(paths, uris) shouldBe true
+      ScalaMetalsProcess.sameOrderedLocalClasspath(paths, uris.reverse) shouldBe false
+      ScalaMetalsProcess.sameOrderedLocalClasspath(paths, uris.dropRight(1)) shouldBe false
+      ScalaMetalsProcess.sameOrderedLocalClasspath(paths, uris.updated(0, "file://remote/work/classes")) shouldBe false
+      ScalaMetalsProcess.sameOrderedLocalClasspath(paths, uris.updated(0, "relative/classes")) shouldBe false
+      ScalaMetalsProcess.sameOrderedLocalClasspath(paths, uris.updated(0, "file:///work/other")) shouldBe false
+      ScalaMetalsProcess.sameOrderedLocalClasspath(paths, uris.updated(0, "file:///work/classes#fragment")) shouldBe false
+    }
+    "skip ProcedureSyntax for the retained P117-C2 E172 diagnostic" in {
+      import DeterministicRepair.*
+      val line = "      target.profile.matches(\"[a-z][a-z0-9-]{0,63}\") && target.workspaceId != null"
+      val document = Document("file:///work/src/main/scala/FlutterExecution.scala", "b" * 40, 0, line + "\n")
+      val point = Position(0, 55)
+      val message = "[error] -- [E172] Type Error: /work/src/main/scala/FlutterExecution.scala:65:56\n" +
+        "[error] Values of types org.goldenport.cncf.workspace.WorkspaceId and Null cannot be compared with == or !="
+      val diagnostic = Diagnostic("scala-compiler", document.uri, document.revision, 0, "compiler-error",
+        Range(point, point), message)
+      val material = CompilerMaterial("session", "12", document.revision, "11:compile",
+        "src/main/scala/FlutterExecution.scala", "sm-workflow-repository", document, diagnostic)
+      val selections = ScalaLintRepair.procedureSelections(Vector(1 -> material, 2 -> material))
+      selections.map { case (ordinal, _, applicable) => ordinal -> applicable } shouldBe Vector(1 -> false, 2 -> false)
+    }
+
+    "allow only a verified cold own output adjustment while preserving dependency order" in {
+      val compiler = Vector("own", "main", "library")
+      ScalaMetalsProcess.compareClasspaths(compiler, compiler, Vector(0), Vector(0), false) shouldBe Some("exact-ordered-classpath")
+      ScalaMetalsProcess.compareClasspaths(compiler, Vector("main", "own", "library"), Vector(0), Vector(1), true) shouldBe Some("cold-physical-own-output-repositioned")
+      ScalaMetalsProcess.compareClasspaths(compiler, Vector("main", "library"), Vector(0), Vector.empty, true) shouldBe Some("compiler-only-cold-physical-own-output")
+      ScalaMetalsProcess.compareClasspaths(compiler, Vector("main", "library"), Vector(0), Vector.empty, false) shouldBe None
+      ScalaMetalsProcess.compareClasspaths(compiler, Vector("library", "main"), Vector(0), Vector.empty, true) shouldBe None
+      ScalaMetalsProcess.compareClasspaths(compiler, Vector("own", "main", "own", "library"), Vector(0), Vector(0, 2), true) shouldBe None
+    }
+  }
 
   "Structured issues on the selected native work path" should {
     "account for TEST and independent REVIEW issues together while FIXED waits for their actual evidence" in {
@@ -652,5 +782,990 @@ final class GoalPhaseNativeCheckRepairSpec extends AnyWordSpec with Matchers wit
         accepted.isSuccess shouldBe true
       }
     }
+  }
+}
+
+private[admission] object P34ControlledMetalsFixture extends Matchers {
+  def withProgram(plan: Json, root: Path): Json = {
+    val fixture = root.resolve("metals-fixture")
+    if (!Files.isRegularFile(fixture)) plan else plan.mapObject { fields =>
+      val capability = Json.fromString(ScalaMetalsProcess.capability)
+      val limits = Json.obj(Vector("launchTimeoutMillis" -> 5000L, "executionTimeoutMillis" -> 70000L,
+        "terminationGraceMillis" -> 1000L, "stdinBytes" -> 1048576L, "stdoutBytes" -> 1048576L,
+        "stderrBytes" -> 65536L, "argumentCount" -> 16L, "argumentBytes" -> 4096L, "artifactCount" -> 1L,
+        "artifactBytes" -> 1L, "workAreaBytes" -> 4194304L).map((key, value) => key -> Json.fromLong(value))*)
+      val program = Json.obj("capability" -> capability, "identity" -> Json.fromString("controlled-metals-evidence"),
+        "executable" -> Json.fromString(fixture.toString), "fixedArguments" -> Json.arr(),
+        "argumentTemplates" -> Json.arr(Json.arr()), "limits" -> limits, "environment" -> Json.obj(),
+        "allowedArtifacts" -> Json.arr(), "allowedInputFiles" -> Json.obj(), "allowsWorkingDirectory" -> Json.False)
+      val programs = fields("programs").getOrElse(Json.arr()).asArray.get
+      val grants = fields("grants").getOrElse(fail("Process grants absent")).asArray.get.map(_.mapObject { grant =>
+        grant.add("capabilities", Json.fromValues(grant("capabilities").flatMap(_.asArray).get :+ capability))
+      })
+      fields.add("programs", Json.fromValues(programs :+ program)).add("grants", Json.fromValues(grants))
+    }
+  }
+
+  def configure(root: Path, mode: String): Unit = {
+    val executable = root.resolve("metals-fixture")
+    Files.writeString(executable, """#!/usr/bin/python3
+      |import json, sys
+      |request = json.load(sys.stdin)
+      |mode = """.stripMargin + Json.fromString(mode).noSpaces + """
+      |document = request["document"]
+      |uri = document["uri"]
+      |point = {"line": 0, "character": 0}
+      |replacement = "import nonexistent.fixture.URI\n" if mode == "metals-regression" else "unadmitted replacement"
+      |empty = mode == "complete"
+      |if mode.startswith("repair-route-matrix-"):
+      |    diagnostic = request["diagnostic"]
+      |    if "Not found: URI" in diagnostic["message"]:
+      |        replacement = "import java.net.URI\n\n"
+      |    else:
+      |        empty = mode.endswith("-empty")
+      |edit = {"range": {"start": point, "end": point}, "newText": replacement}
+      |actions = [] if empty else [{"title": "Observed fixture suggestion", "kind": "quickfix",
+      |    "edit": {"changes": {uri: [edit]}}}]
+      |print(json.dumps({"schemaVersion": "sm-workflow.metals-output.v1",
+      |    "serverIdentity": request["serverIdentity"], "status": "completed", "actions": actions}))
+      |""".stripMargin)
+    executable.toFile.setExecutable(true) shouldBe true
+  }
+}
+
+/** Real native admission, managed File effects and compiler revalidation on
+  * disposable repositories. The bounded provider is specification-owned;
+  * these examples make no claim about an external AI or Metals service.
+  */
+@org.goldenport.cncf.validation.annotation.ValidationSpecification(
+  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.PackagedRuntimeTestDeclaration])
+final class P34BoundedRepairNativeSpec extends AnyWordSpec with Matchers with GivenWhenThen
+    with ThreeWorkflowManagedRepositoryFixture {
+  import scala.language.strictEquality
+  import NativeCallerExecutionFixture.take
+
+  private val _source = "src/main/scala/RepairExample.scala"
+  private val _original = "object RepairExample { val value: Int = \"bad\" }\n"
+  private val _missing_import = "object RepairExample { val uri = URI.create(\"urn:fixture\") }\n"
+
+  override protected def _prepare_sbt_build_(root: Path, scenario: String): Unit = {
+    super._prepare_sbt_build_(root, scenario)
+    if (root.getFileName.toString.startsWith("metals-regression-")) {
+      val build = root.resolve("repository/build.sbt")
+      Files.writeString(build, Files.readString(build).replace("2.12.18", "3.3.8"))
+    }
+  }
+
+  override protected def process_plan(root: Path, scenario: String,
+    goal: ThreeWorkflowRuntimeParameters.Goal): Json = {
+    val plan = super.process_plan(root, scenario, goal).mapObject(fields => fields.add("sbtPrograms",
+      fields("sbtPrograms").getOrElse(fail("SBT program entries absent")).mapArray(_.map(_.mapObject(
+        _.add("operation", Json.fromString("compile")))))))
+    P34ControlledMetalsFixture.withProgram(plan, root)
+  }
+
+  "P34 bounded repair through ordinary Advance" should {
+    for (mode <- Vector("complete", "regression", "out-of-scope", "concurrent", "interrupted", "metals-regression")) {
+      s"preserve exact bytes and single application for $mode" in {
+        Given(s"an isolated native Phase with a real Compile and a bounded $mode proposal")
+        _scenario(mode)
+      }
+    }
+  }
+
+  private def _scenario(mode: String): Unit = {
+    val parent = Files.createDirectories(Path.of("target/sm-workflow/work/p34-bounded-repair").toAbsolutePath)
+    val root = Files.createTempDirectory(parent, mode + "-").toRealPath()
+    if (Set("complete", "out-of-scope", "metals-regression")(mode)) P34ControlledMetalsFixture.configure(root, mode)
+    val checkout = root.resolve("repository")
+    val source = checkout.resolve(_source)
+    val input = Public.GoalPhaseStartInput("p34-bounded-repair", "sm-workflow")
+    val check = N.Check("compile", 1, T.Kind.Compile)
+    val normal = ThreeWorkflowNormalHostFixture.definition(root)
+    val host = normal.copy(goal = normal.goal.copy(input = input, candidatePaths = Vector(_source),
+      stepValidation = normal.goal.stepValidation.copy(checks = Vector(check)),
+      phaseValidation = normal.goal.phaseValidation.copy(checks = Vector(check))))
+    val plan = O.Plan("p34-bounded-repair", "1", input.phaseIdentity, input.repositoryIdentity,
+      Vector(O.Step("step-1", "Correct only the selected Scala expression", Vector(_source), Vector.empty,
+        Vector(check.identity))), Vector(check.identity), repairLimit = 4)
+    val replacement = if (Set("regression", "concurrent")(mode)) "\"still-bad\"" else "42"
+    val initial = if (mode == "metals-regression") _missing_import else _original
+    val patched = initial.replace("\"bad\"", replacement)
+    val concurrent = patched + "// concurrent user edit\n"
+    var calls = 0
+    var admittedchecks = 0
+    var interrupted = false
+    var conflict = false
+    var oldtree = ""
+    var toolEvidence = Option.empty[Either[io.circe.DecodingFailure, GoalPhaseNativeWork.RepairToolEvidence]]
+    var callerEvidence = Option.empty[GoalPhaseNativeWork.RepairToolEvidence]
+    val acknowledgement: String => Consequence[Unit] = point => {
+      if (point == "goal-checks-admitted") {
+        admittedchecks += 1
+        if (mode == "concurrent" && admittedchecks == 2) {
+          Files.writeString(source, concurrent, UTF_8)
+          conflict = true
+        }
+      }
+      if (mode == "interrupted" && calls == 1 && !interrupted && point == "goal-candidate-prepared:" + _source) {
+        interrupted = true
+        Consequence.stateConflict("Specification interruption after durable repaired-candidate staging intent")
+      } else Consequence.unit
+    }
+    val providerid = ComponentId("org.example.P34BoundedRepairFixture")
+    val runner = new AiRunner {
+      def generate(req: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] =
+        Consequence.operationInvalid("Unexpected fixture generate")
+      def chat(req: AiChatRequest)(using ExecutionContext): Consequence[AiChatResponse] =
+        Consequence.operationInvalid("Unexpected fixture chat")
+      def generateRecord(req: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] = {
+        calls += 1
+        val wire = io.circe.parser.parse(req.metadata("ai.task.generic")).fold(error => fail(error.message), identity).hcursor
+        val id = wire.get[String]("id").fold(error => fail(error.message), identity)
+        val supplier = req.properties.find(_.name == "textus-ai.generic-dispatch.encoder")
+          .getOrElse(fail("Missing typed bounded compiler supplier")).value
+          .asInstanceOf[java.util.function.Supplier[Consequence[String]]]
+        val prompt = take(supplier.get())
+        val packet = io.circe.parser.parse(prompt.linesIterator.toVector.last).fold(error => fail(error.message), identity).hcursor
+        oldtree = packet.get[String]("candidate").fold(error => fail(error.message), identity)
+        toolEvidence = Some(packet.downField("repairToolEvidence").as[GoalPhaseNativeWork.RepairToolEvidence])
+        val selected = packet.get[String]("selectedSource").toOption
+        val response = if (mode == "metals-regression") Record.dataAuto("path" -> "notes/user.txt") else selected match {
+          case Some(_) =>
+            val fields = Vector("replacement" -> Json.fromString(replacement)) ++
+              Option.when(mode == "out-of-scope")("path" -> Json.fromString("notes/user.txt")).toVector
+            NativeCallerExecutionFixture.record(Json.obj(fields*))
+          case None =>
+            val text = packet.get[String]("source").fold(error => fail(error.message), identity)
+            val (line, row) = text.linesIterator.zipWithIndex.find((value, _) => value.contains("\"bad\""))
+              .getOrElse(fail("Compiler packet lost the original failing expression"))
+            val start = line.indexOf("\"bad\"")
+            def _position_(column: Int): Record = Record.dataAuto("line" -> row, "character" -> column)
+            Record.dataAuto("candidate" -> oldtree,
+              "validationReference" -> packet.get[String]("validationReference").fold(error => fail(error.message), identity),
+              "path" -> (if (mode == "out-of-scope") "notes/user.txt" else _source),
+              "range" -> Record.dataAuto("start" -> _position_(start), "end" -> _position_(start + 5)),
+              "expectedSource" -> "\"bad\"", "replacement" -> replacement)
+        }
+        val metadata = Map("ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> id,
+          "ai.task.disposition" -> "api-completed", "ai.execution.provider" -> "openai",
+          "ai.execution.model" -> "fixture-bounded-model",
+          "ai.usage.input_tokens" -> "8", "ai.usage.output_tokens" -> "13", "ai.usage.total_tokens" -> "21",
+          "ai.usage.input_tokens_source" -> "observed", "ai.usage.output_tokens_source" -> "observed",
+          "ai.usage.total_tokens_source" -> "observed", "ai.provider.http.request-id" -> "req_p34_fixture",
+          "ai.usage.reservation_basis" -> "verified-daily-reservation") ++
+          wire.get[String]("thinkingModel").toOption.map("ai.task.thinking_model" -> _)
+        Consequence.success(AiRecordResponse(response, Some("fixture-bounded-model"), metadata))
+      }
+    }
+    _with_runtime_(root, "Goal", Some(host), GoalPhaseStrategyCallerFixture.parameters(root),
+      goalAcknowledgement = Some(acknowledgement)) {
+      (owner, component, actor, prepare) =>
+      val socket = component.port.entries.collectFirst { case value: AiRunnerSocketSet => value }.getOrElse {
+        val created = new AiRunnerSocketSet {}
+        component.withPort(Component.Port.input(created).orElse(component.port))
+        created
+      }
+      socket.installSpiMembers(Vector(ResolvedSpiMember[AiRunner](runner,
+        SpiMemberMetadata("ai-runner", providerid.name, ComponentInstanceId.default(providerid),
+          capabilities = Set("textus-ai.generic-dispatch.v1"), isDefault = true))))
+      prepare(call => for {
+        _ <- call.setupC(_setup_commands_(root, "Goal").size)
+        selection = _goal_selection_(input, "p34-bounded-selection", "p34-bounded-start")
+        _ <- call.createC("goal_selection", NativeWorkflowStartBusinessKey(NativeWorkflowStartInput.Goal(input),
+          selection.participantIdentity), Record.data(ProfileSelectionJsonV1.storageField ->
+          take(ProfileSelectionJsonV1.encodeStorageC(selection))))
+        _ <- call.createC("goal_plans", selection.selectionId, Record.data(GoalPhaseSelectedPlanJsonV1.storageField ->
+          take(GoalPhaseSelectedPlanJsonV1.encodeStorageC(GoalPhaseNativeRun.SelectedPlan(selection.selectionId,
+            selection.participantIdentity, plan)))))
+      } yield ())
+      def _invoke_[A: ValueReader](operation: String, properties: List[Property]): A = {
+        read_value[A](take(owner.executeOperationResponseInContext(Request.of(component = component.name,
+          service = "GoalPhaseService", operation = operation, properties = properties), actor)))
+      }
+      val started = _invoke_[Public.GoalPhaseStartResult]("startGoalPhase", NativeWorkflowOperationInputFixture.goal(input))
+      def _advance_(): Public.GoalPhaseAdvanceResult = _invoke_[Public.GoalPhaseAdvanceResult]("advanceGoalPhase",
+        NativeWorkflowOperationInputFixture.advance(started.sessionId))
+      def _history_(): Vector[String] = {
+        var causes = Vector.empty[String]
+        prepare(call => call.goalCurrentC(InstanceIdentity(started.sessionId)).map { current =>
+          causes = current.history.map(_.causation.value)
+          ()
+        })
+        causes
+      }
+      def _index_tree_(): String = {
+        var observed = ""
+        prepare(call => WorkflowManagedProcessExecution.executeGitC(call.core,
+          org.goldenport.cncf.processexecution.GitOperation.IndexTree).flatMap(_.valueC).map { tree =>
+          observed = tree.value
+          ()
+        })
+        observed
+      }
+      def _call_(operation: String, properties: List[Property]) = owner.executeOperationResponseInContext(
+        Request.of(component = component.name, service = "GoalPhaseService", operation = operation, properties = properties), actor)
+      GoalPhaseStrategyCallerFixture.adopt(root, "phase", _advance_())(_call_)
+      GoalPhaseStrategyCallerFixture.adopt(root, "step", _advance_())(_call_)
+      calls = 0
+      _advance_().work.map(_.kind) shouldBe Some("ImplementStep")
+      Files.createDirectories(source.getParent)
+      Files.writeString(source, initial, UTF_8)
+      val result = Public.GoalPhaseWorkResult("completed", "Specification-owned failing source", Vector.empty,
+        None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
+      _invoke_[Public.GoalPhaseWorkSubmissionResult]("submitGoalPhaseWorkResult", List(
+        Property("sessionId", started.sessionId, None), Property("result", result.toRecord(), None),
+        Property("resultReference", Public.WorkflowArtifactReference("p34-fixture-implementation", "1").toRecord(), None))).accepted shouldBe true
+      val unrelated = checkout.resolve("notes/user.txt")
+      Files.createDirectories(unrelated.getParent)
+      val preserved = Vector[Byte](0, 13, 10, 65, -1)
+      Files.write(unrelated, preserved.toArray)
+      val sentinel = root.resolve("outside-worktree-sentinel.txt")
+      Files.writeString(sentinel, "outside selected worktree remains untouched\n", UTF_8)
+
+      When("ordinary Advance applies the inspected proposal and rechecks its resulting candidate")
+      if (mode == "interrupted") {
+        val stopped = owner.executeOperationResponseInContext(Request.of(component = component.name,
+          service = "GoalPhaseService", operation = "advanceGoalPhase",
+          properties = NativeWorkflowOperationInputFixture.advance(started.sessionId)), actor)
+        stopped.isSuccess shouldBe false
+        interrupted shouldBe true
+        val durable = _history_()
+        durable.last shouldBe "ordered-candidate:stage-intent-0"
+        durable.count(_ == DeterministicRepair.applyIntentCause) shouldBe 1
+        durable.count(_ == "ordered-deterministic-repair:apply:result") shouldBe 1
+        val staged = _index_tree_()
+        Then("the retained unknown staging intent and mixed index block replay of the recorded File application")
+        for (_ <- 1 to 2) {
+          _call_("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(started.sessionId)) match {
+            case Consequence.Failure(reason) =>
+              reason.toString should include ("Current staging requires the selected paths, indexed prefix, and an unmixed worktree and index")
+            case other => fail(s"Expected mixed-index refusal before any replay: $other")
+          }
+        }
+        _history_() shouldBe durable
+        _index_tree_() shouldBe staged
+        Files.readString(source, UTF_8) shouldBe patched
+      } else {
+        _advance_()
+        val resumed = _advance_()
+        callerEvidence = resumed.work.flatMap(_.repairToolEvidence).map(record =>
+          NativeCallerExecutionFixture.json(record).as[GoalPhaseNativeWork.RepairToolEvidence]
+            .fold(error => fail(error.message), identity))
+        val durable = _history_()
+        val repeated = _advance_()
+        Then("the actual outcome is retained and another Advance neither repeats the proposal nor overwrites unrelated bytes")
+        repeated.sessionId shouldBe started.sessionId
+        if (mode == "complete") {
+          resumed.work.map(_.kind) shouldBe Some("ReviewStep")
+          repeated.work.map(_.kind) shouldBe Some("ReviewStep")
+          Files.readString(source, UTF_8) shouldBe patched
+          admittedchecks shouldBe 2
+        } else if (mode == "regression") {
+          resumed.work.map(_.kind) shouldBe Some("RepairStep")
+          repeated.work shouldBe resumed.work
+          Files.readString(source, UTF_8) shouldBe _original
+          _index_tree_() shouldBe oldtree
+          durable.count(_ == DeterministicRepair.rollbackIntentCause) shouldBe 1
+          admittedchecks shouldBe 2
+        } else if (mode == "concurrent") {
+          conflict shouldBe true
+          resumed.kind shouldBe "Wait"
+          repeated.kind shouldBe "Wait"
+          Files.readString(source, UTF_8) shouldBe concurrent
+          durable.count(_ == DeterministicRepair.rollbackIntentCause) shouldBe 1
+        } else if (mode == "metals-regression") {
+          resumed.work.map(_.kind) shouldBe Some("RepairStep")
+          repeated.work shouldBe resumed.work
+          Files.readString(source, UTF_8) shouldBe initial
+          _index_tree_() shouldBe oldtree
+          durable.count(_ == DeterministicRepair.rollbackIntentCause) shouldBe 1
+          admittedchecks shouldBe 2
+        } else {
+          resumed.work.map(_.kind) shouldBe Some("RepairStep")
+          repeated.work shouldBe resumed.work
+          resumed.work.flatMap(_.repairToolEvidence) should not be empty
+          Files.readString(source, UTF_8) shouldBe _original
+          _index_tree_() shouldBe oldtree
+          durable should not contain DeterministicRepair.applyIntentCause
+          durable should not contain DeterministicRepair.rollbackIntentCause
+        }
+        _history_().count(_ == DeterministicRepair.applyIntentCause) shouldBe
+          (if (mode == "out-of-scope") 0 else 1)
+        _history_().count(_ == DeterministicRepair.rollbackIntentCause) shouldBe
+          (if (Set("regression", "concurrent", "metals-regression")(mode)) 1 else 0)
+      }
+      calls shouldBe 1
+      val evidence = toolEvidence.getOrElse(fail("Bounded repair did not materialize its tool evidence"))
+        .fold(error => fail(s"Bounded repair lost the retained tool observations: ${error.message}"), identity)
+      evidence.observations.map(_.reference).distinct shouldBe evidence.observations.map(_.reference)
+      all(evidence.observations.map(_.check)) shouldBe check.identity
+      val metals = evidence.observations.find(o => o.tool == "metals" && o.diagnostic.exists(_.nonEmpty))
+        .getOrElse(fail("The original Metals diagnostic is missing"))
+      if (mode == "metals-regression") {
+        callerEvidence.exists(java.util.Objects.equals(_, evidence)) shouldBe true
+        evidence.candidate should not be oldtree
+        val failed = metals.revalidation.getOrElse(fail("Failed Metals revalidation was lost"))
+        failed.candidate shouldBe evidence.candidate
+        failed.validationReference should endWith (":" + check.identity)
+        failed.exitCode shouldBe Some(1)
+        failed.diagnostic.exists(_.contains("nonexistent")) shouldBe true
+        failed.restored shouldBe true
+        metals.diagnostic.exists(_.contains("URI")) shouldBe true
+        metals.suggestions shouldBe Vector("Observed fixture suggestion")
+      } else {
+        evidence.candidate shouldBe oldtree
+        evidence.observations.exists(o => o.tool == "scalafix" && o.outcome == "skipped" &&
+          o.reason.exists(_.contains("diagnostic-not-applicable"))) shouldBe true
+        if (Set("complete", "out-of-scope")(mode)) {
+          metals.outcome shouldBe "no-action"
+          metals.suggestions shouldBe (if (mode == "complete") Vector.empty else Vector("Observed fixture suggestion"))
+        }
+        if (mode == "out-of-scope") callerEvidence.exists(java.util.Objects.equals(_, evidence)) shouldBe true
+        if (mode == "regression") {
+          val superseded = evidence.observations.map(_.reference).toSet
+          callerEvidence.toVector.flatMap(_.observations).exists(o => superseded(o.reference)) shouldBe false
+        }
+      }
+      Files.readAllBytes(unrelated).toVector shouldBe preserved
+      Files.readString(sentinel, UTF_8) shouldBe "outside selected worktree remains untouched\n"
+    }
+  }
+}
+
+/** Explicit disposable-worktree qualification. Run only with the fixture manifest. */
+@org.scalatest.DoNotDiscover
+@org.scalatest.tags.Slow
+final class P34CompilerEvidenceLiveSpec extends AnyWordSpec with Matchers {
+  "P34 compiler evidence consumer" should {
+    "retain the original failed process and compare it with real BSP for both Scala versions and source sets" in {
+      import java.nio.charset.StandardCharsets.UTF_8
+      import java.nio.file.{Files, Paths, LinkOption}
+      import scala.jdk.CollectionConverters.*
+      import scala.util.Using
+      import org.goldenport.cncf.processexecution.*
+      import org.goldenport.cncf.unitofwork.{UnitOfWork, UnitOfWorkInterpreter, UnitOfWorkOp}
+      import org.goldenport.cncf.workspace.*
+
+      val manifestPath = Paths.get(sys.env.getOrElse("SM_P34_COMPILER_EVIDENCE_FIXTURE", fail("SM_P34_COMPILER_EVIDENCE_FIXTURE is required")))
+      manifestPath.isAbsolute shouldBe true
+      val manifest = io.circe.parser.parse(Files.readString(manifestPath)).toOption.get.hcursor
+      val artifact = manifest.downField("cncfArtifact")
+      val artifactPath = Paths.get(classOf[SbtCompilerEvidence].getProtectionDomain.getCodeSource.getLocation.toURI).toRealPath()
+      Files.isRegularFile(artifactPath) shouldBe true
+      val artifactHash = java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(artifactPath)).map(b => f"${b & 0xff}%02x").mkString
+      artifactHash shouldBe artifact.get[String]("sha256").toOption.get
+      val planText = Files.readString(Paths.get(manifest.get[String]("plan").toOption.get))
+      val plan = io.circe.parser.parse(planText).toOption.get.hcursor
+      val workspaceRows = plan.get[Vector[Json]]("workspaces").toOption.get
+      def rootFor(id: WorkspaceId) = Paths.get(workspaceRows.find(_.hcursor.get[String]("identity").contains(id.value)).get.hcursor.get[String]("root").toOption.get).toRealPath()
+      val ids = manifest.get[Vector[String]]("workspaceIds").toOption.get.map(WorkspaceId.parseC(_).toOption.get)
+      ids.size shouldBe 2
+      val aliases = manifest.get[Map[String, String]]("validationWorkspaceAliases").toOption.get
+      val roots = ids.map(rootFor)
+      aliases.foreach { case (source, alias) =>
+        val original = WorkspaceId.parseC(source).toOption.get
+        val other = WorkspaceId.parseC(alias).toOption.get
+        rootFor(original) shouldBe rootFor(other)
+      }
+      val target = Paths.get("target").toAbsolutePath.toRealPath()
+      roots.foreach { root =>
+        root.startsWith(target) shouldBe true
+        Files.readString(root.resolve(".cncf-scala-tool-fixture")).trim shouldBe "CNCF-P34-HARMLESS"
+        Files.isRegularFile(root.resolve(".git")) shouldBe true
+      }
+      roots.distinct.size shouldBe 2
+      val base = Files.createTempDirectory(Files.createDirectories(target.resolve("p34-compiler-consumer")), "run-")
+      P34CompilerEvidenceFixture.withFixtureCore(base, planText) { core =>
+      val context = core.executionContext
+      def run[A](operation: UnitOfWorkOp[A]): A = {
+        val uow = new UnitOfWork(context)
+        try {
+            val interpreted = new UnitOfWorkInterpreter(uow).interpret(operation)
+            interpreted.toOption.getOrElse(fail("Typed operation failed: " + operation + "; result: " + interpreted))
+          }
+        finally uow.dispose()
+      }
+      val rows = scala.collection.mutable.ArrayBuffer.empty[Json]
+      try {
+        val cases = manifest.get[Vector[Json]]("cases").toOption.get.filterNot(_.hcursor.get[Boolean]("buildFailure").toOption.contains(true))
+        cases.size should be >= 4
+        cases.zipWithIndex.foreach { case (entry, index) =>
+          val row = entry.hcursor
+          val wi = row.get[Int]("workspaceIndex").toOption.getOrElse(0)
+          val root = roots(wi)
+          val id = ids(wi)
+          val path = root.resolve(row.get[String]("source").toOption.get).normalize
+          path.startsWith(root) shouldBe true
+          val operation = SbtOperation.valueOf(row.get[String]("operation").toOption.get)
+          val kind = if (operation == SbtOperation.Compile) T.Kind.Compile else T.Kind.TestCompile
+          val output = row.get[String]("coldClassesDirectory").toOption.map { relative =>
+            val path = root.resolve(relative).normalize
+            path.startsWith(root) shouldBe true
+            path.getFileName.toString shouldBe "test-classes"
+            root.relativize(path).iterator.asScala.exists(_.toString == "target") shouldBe true
+            var current = root
+            root.relativize(path).iterator.asScala.foreach { name => current = current.resolve(name); Files.isSymbolicLink(current) shouldBe false }
+            path
+          }
+          val original = Files.readAllBytes(path)
+          val backup = base.resolve("output-" + index)
+          var parked = false
+          var cold = false
+          try {
+            output.foreach { p =>
+              if (Files.exists(p, LinkOption.NOFOLLOW_LINKS)) { Files.move(p, backup); parked = true }
+              Files.notExists(p, LinkOption.NOFOLLOW_LINKS) shouldBe true
+              cold = true
+            }
+            Files.write(path, original ++ "\nobject P34CompilerEvidenceFailure { val value: Int = \"not-an-int\" }\n".getBytes(UTF_8))
+            val validationId = WorkspaceId.parseC(aliases.getOrElse(id.value, id.value)).toOption.get
+            val target = SbtTarget(validationId, compilerEvidenceRequested = true)
+            val attempt = run(UnitOfWorkOp.SbtExecAttempt(target, operation))
+            val check = N.Check("compile", 1, kind, managedWorkspace = Some(validationId.value))
+            val candidate = O.Snapshot("a" * 40, "b" * 40)
+            val initial = N.Payload("12", "S1", candidate, Vector(check), Vector.empty, None)
+            val retained = N.attemptPayloadC(initial, check, 0, attempt).toOption.get
+            val decoded = N.codec.decode(N.codec.encode(retained)).toOption.get
+            decoded.compilerEvidence.size shouldBe 1
+            val evidence = SbtCompilerEvidence.decodeRetainedC(decoded.compilerEvidence.head.sidecar,
+              decoded.receipts.head.processObservation.get).toOption.get
+            evidence.disposition shouldBe SbtCompilerEvidenceDisposition.Authoritative
+            val ref = run(UnitOfWorkOp.ScalaToolBind(ScalaToolWorkspaceTarget(id, candidate.tree)))
+            val relative = WorkspaceRelativePath.parseC(root.relativize(path).toString).toOption.get
+            val discovery = run(UnitOfWorkOp.ScalaToolExecAttempt(ScalaToolBspDiscoveryTarget(ref,
+              manifest.get[String]("profile").toOption.get, relative), ScalaToolOperation.BspTargetDiscovery)) match {
+              case ScalaToolExecutionAttempt.Observed(value) => value.targetDiscovery.get
+              case other => fail("BSP discovery did not return: " + other)
+            }
+            val uri = path.toUri.toString
+            val doc = DeterministicRepair.Document(uri, "1", 1, Files.readString(path))
+            val diagnostic = evidence.diagnostics.find(_.source.path == path.toRealPath().toString).get
+            val point = DeterministicRepair.Position(diagnostic.line.get - 1, 0)
+            val selected = DeterministicRepair.Diagnostic("scala-compiler", uri, "1", 1, "compiler-error",
+              DeterministicRepair.Range(point, point), diagnostic.message)
+            val material = DeterministicRepair.CompilerMaterial("fixture", "1", candidate.tree, "12:compile",
+              relative.value, id.value, doc, selected)
+            val comparison = ScalaMetalsProcess.compilerBspBinding(core, decoded, "compile", material, id, discovery)
+            comparison.nonEmpty shouldBe true
+            ScalaMetalsProcess.compilerBspBinding(core, decoded, "compile", material, ids(1 - wi), discovery) shouldBe None
+            val build = root.resolve("build.sbt")
+            val priorBuild = Files.readAllBytes(build)
+            try {
+              Files.write(build, priorBuild ++ "\n// changed input control\n".getBytes(UTF_8))
+              ScalaMetalsProcess.compilerBspBinding(core, decoded, "compile", material, id, discovery) shouldBe None
+            } finally Files.write(build, priorBuild)
+            Files.write(path, original)
+            ScalaMetalsProcess.compilerBspBinding(core, decoded, "compile", material, id, discovery) shouldBe None
+            N.codec.decode(N.codec.encode(decoded)) shouldBe Right(decoded)
+            rows += Json.obj("case" -> entry, "comparison" -> Json.fromString(comparison.get),
+              "compilerEvidence" -> io.circe.parser.parse(decoded.compilerEvidence.head.sidecar).toOption.get,
+              "nativeProcess" -> WorkflowSbtCapture.encode(decoded.receipts.head.processObservation.get),
+              "bspTarget" -> Json.fromString(discovery.candidates.head.buildTargetUri),
+              "bspOptions" -> Json.arr(discovery.candidates.head.compilerOptions.map(Json.fromString)*),
+              "bspClasspath" -> Json.arr(discovery.candidates.head.classpath.map(Json.fromString)*))
+          } finally {
+            try Files.write(path, original)
+            finally if (cold || parked) output.foreach { p =>
+              if (Files.exists(p, LinkOption.NOFOLLOW_LINKS)) Using.resource(Files.walk(p)) { stream =>
+                stream.iterator.asScala.toVector.sortBy(_.getNameCount).reverse.foreach(Files.delete(_))
+              }
+              if (parked) Files.move(backup, p)
+            }
+          }
+        }
+        Vector("unbound/Detached.scala" -> ScalaToolBspDiscoveryDisposition.Absent,
+          "shared/Shared.scala" -> ScalaToolBspDiscoveryDisposition.Ambiguous).foreach { case (path, expected) =>
+          val ref = run(UnitOfWorkOp.ScalaToolBind(ScalaToolWorkspaceTarget(ids.head, "c" * 40)))
+          val source = WorkspaceRelativePath.parseC(path).toOption.get
+          val result = run(UnitOfWorkOp.ScalaToolExecAttempt(ScalaToolBspDiscoveryTarget(ref,
+            manifest.get[String]("profile").toOption.get, source), ScalaToolOperation.BspTargetDiscovery)) match {
+            case ScalaToolExecutionAttempt.Observed(value) => value.targetDiscovery.get
+            case other => fail("Unselected BSP case did not return: " + other)
+          }
+          result.disposition shouldBe expected
+          result.selection shouldBe None
+          rows += Json.obj("source" -> Json.fromString(path), "disposition" -> Json.fromString(result.disposition.toString),
+            "targets" -> Json.arr(result.candidates.map(c => Json.fromString(c.buildTargetUri))*) )
+        }
+      } finally {
+        Files.writeString(base.resolve("evidence.json"), Json.obj("cases" -> Json.arr(rows.toVector*),
+          "cncfCodeSource" -> Json.fromString(artifactPath.toString), "cncfSha256" -> Json.fromString(artifactHash)).spaces2)
+      }
+      }
+    }
+  }
+
+}
+
+private[admission] object P34CompilerEvidenceFixture {
+  def withFixtureCore[A](root: java.nio.file.Path, planText: String)(task: org.goldenport.cncf.action.ActionCall.Core => A): A = {
+    import cats.data.NonEmptyVector
+    import java.nio.file.Files
+    import org.goldenport.Consequence
+    import org.goldenport.cncf.action.{ActionCall, CommandAction, CommandExecutionMode, ProcedureActionCall}
+    import org.goldenport.cncf.bootstrap.BootstrapConfig
+    import org.goldenport.cncf.cli.CncfRuntime
+    import org.goldenport.cncf.component.{ComponentCreate, ComponentDescriptor, ComponentInstanceMetadata, ComponentOrigin}
+    import org.goldenport.cncf.context.ExecutionContext
+    import org.goldenport.cncf.security.IngressSecurityResolver
+    import org.goldenport.cncf.subsystem.SubsystemExecutionProfile
+    import org.goldenport.cncf.testutil.RuntimeBindingAdmissionFixture
+    import org.goldenport.protocol.Request
+    import org.goldenport.protocol.operation.{OperationRequest, OperationResponse}
+    import org.goldenport.protocol.spec as spec
+    import org.simplemodeling.textus.smworkflow.SmWorkflowComponent
+    val directory = Files.createDirectories(root.resolve(".textus"))
+    Files.writeString(directory.resolve("config.json"), Json.obj(
+      "textus.subsystem.process-execution.plan" -> Json.fromString(planText),
+      "textus.subsystem.user-mode" -> Json.fromString("standalone")).noSpaces)
+    Files.writeString(directory.resolve("assembly.yaml"), """subsystem: p34-compiler-fixture
+      |components: []
+      |security:
+      |  authentication:
+      |    convention: enabled
+      |    fallback_privilege: disabled
+      |    local_subject:
+      |      id: participant
+      |      roles: [user]
+      |      capabilities: [user]
+      |      security_level: user
+      |config:
+      |  textus.subsystem.user-mode: standalone
+      |""".stripMargin)
+    Files.writeString(directory.resolve("test.yaml"), """kind: test-descriptor
+      |execution:
+      |  profile: controlled
+      |  key: p34-compiler-fixture
+      |  time:
+      |    mode: manual
+      |    start-at: '2026-10-15T00:00:00Z'
+      |  random:
+      |    mode: seeded
+      |    seed: p34-compiler-fixture
+      |  ids:
+      |    mode: deterministic
+      |  scheduler:
+      |    mode: manual
+      |  ordering:
+      |    mode: deterministic
+      |""".stripMargin)
+    val home = Files.createTempDirectory(root, "home-")
+    val runtime = new CncfRuntime()
+    val handle = try runtime.initializeHandle(BootstrapConfig(cwd = root, args = Array(
+      s"--textus.assembly.descriptor=${directory.resolve("assembly.yaml")}",
+      s"--textus.test.descriptor=${directory.resolve("test.yaml")}",
+      s"--textus.test.home.path=$home", "--textus.test.home.inherit.runtime=false"))).toOption.get
+      catch { case error: Throwable => runtime.closeEmbedding(); throw error }
+    try {
+      val owner = RuntimeBindingAdmissionFixture.admit(handle.subsystem)
+      var result = Option.empty[scala.util.Try[A]]
+      val probe = new spec.OperationDefinition {
+        val specification = spec.OperationDefinition.Specification(name = "p34Probe",
+          request = spec.RequestDefinition.empty, response = spec.ResponseDefinition.void)
+        def createOperationRequest(requestInput: Request): Consequence[OperationRequest] = Consequence.success(new CommandAction {
+          val request = requestInput
+          override def commandExecutionMode = CommandExecutionMode.Sync
+          def createCall(callCore: ActionCall.Core): ActionCall = new ProcedureActionCall {
+            val core = callCore
+            def execute(): Consequence[OperationResponse] = {
+              result = Some(scala.util.Try(task(core)))
+              Consequence.success(OperationResponse.Scalar("p34-compiler-fixture"))
+            }
+          }
+        })
+      }
+      val factory = new SmWorkflowConfiguredComponentFactory(Vector(WorkflowArtifactBudget.maxBytes), Vector.empty,
+        (_, _, _) => Consequence.success(Vector(spec.ServiceDefinition("P34Fixture",
+          spec.OperationDefinitionGroup(NonEmptyVector.of(probe)))))).primaryFactory
+      val id = SmWorkflowComponent.componentId
+      val component = factory.createPrimaryC(ComponentCreate(owner, ComponentOrigin.Builtin,
+        Vector(ComponentDescriptor(name = Some(id.name), componentName = Some(id.name),
+          version = Some("0.1.0-SNAPSHOT"), schemaVersion = Some(3), componentId = Some(id))))
+        .withInstanceMetadata(ComponentInstanceMetadata(id.name, "p34-compiler-fixture", componentId = Some(id)))).toOption.get
+      owner.add(component)
+      val authenticated = IngressSecurityResolver.resolve(SubsystemExecutionProfile.Fixed,
+        component.logic.executionContext(), Map.empty).toOption.get.executionContext
+      val actor = ExecutionContext.withFrameworkCallTreeEnabled(authenticated, true)
+      val response = owner.executeOperationResponseInContext(Request.of(component = component.name,
+        service = "P34Fixture", operation = "p34Probe"), actor)
+      result.foreach(_.get)
+      response.toOption.getOrElse(throw new IllegalStateException("P34 fixture operation failed: " + response))
+      result.getOrElse(throw new IllegalStateException("P34 fixture operation did not execute")).get
+    } finally handle.close()
+  }
+}
+
+/** Explicit real-project consumer qualification; does not close a native Phase. */
+@org.scalatest.DoNotDiscover
+@org.scalatest.tags.Slow
+final class P34MetalsRepairLiveSpec extends AnyWordSpec with Matchers with GivenWhenThen {
+  "P34 project-aware Metals consumer" should {
+    "apply a verified cross-module missing import, observe it once and recompile the exact resulting bytes" in {
+      import java.nio.charset.StandardCharsets.UTF_8
+      import java.nio.file.{Files, Path, Paths, LinkOption}
+      import scala.jdk.CollectionConverters.*
+      import scala.util.Using
+      import org.goldenport.cncf.processexecution.*
+      import org.goldenport.cncf.unitofwork.{UnitOfWork, UnitOfWorkInterpreter, UnitOfWorkOp}
+      import org.goldenport.cncf.workspace.*
+      import DeterministicRepair.*
+
+      Given("an explicit disposable two-worktree fixture and the selected published CNCF artifact")
+      val manifestpath = Paths.get(sys.env.getOrElse("SM_P34_METALS_REPAIR_FIXTURE", fail("SM_P34_METALS_REPAIR_FIXTURE is required")))
+      manifestpath.isAbsolute shouldBe true
+      val manifest = io.circe.parser.parse(Files.readString(manifestpath)).toOption.get.hcursor
+      val artifactpath = Paths.get(classOf[SbtCompilerEvidence].getProtectionDomain.getCodeSource.getLocation.toURI).toRealPath()
+      Files.isRegularFile(artifactpath) shouldBe true
+      val artifacthash = _hash(Files.readAllBytes(artifactpath))
+      artifacthash shouldBe manifest.downField("cncfArtifact").get[String]("sha256").toOption.get
+      val plantext = Files.readString(Paths.get(manifest.get[String]("plan").toOption.get))
+      val plan = io.circe.parser.parse(plantext).toOption.get.hcursor
+      val ids = manifest.get[Vector[String]]("workspaceIds").toOption.get.map(WorkspaceId.parseC(_).toOption.get)
+      ids.size shouldBe 2
+      val aliases = manifest.get[Map[String, String]]("validationWorkspaceAliases").toOption.get
+      val workspaces = plan.get[Vector[Json]]("workspaces").toOption.get
+      val roots = ids.map(id => Paths.get(workspaces.find(_.hcursor.get[String]("identity").contains(id.value))
+        .get.hcursor.get[String]("root").toOption.get).toRealPath())
+      val target = Paths.get("target").toAbsolutePath.toRealPath()
+      roots.distinct.size shouldBe 2
+      roots.foreach { root =>
+        root.startsWith(target) shouldBe true
+        Files.isRegularFile(root.resolve(".git"), LinkOption.NOFOLLOW_LINKS) shouldBe true
+        Files.readString(root.resolve(".cncf-scala-tool-fixture")).trim shouldBe "CNCF-P34-HARMLESS"
+      }
+      val root = roots.head
+      val source = manifest.get[String]("source").toOption.get
+      val path = root.resolve(source).normalize
+      path.startsWith(root) shouldBe true
+      val original = Files.readAllBytes(path)
+      val controls = roots.map(_inventory)
+      val candidate = O.Snapshot(manifest.get[String]("candidateHead").toOption.get,
+        manifest.get[String]("candidateTree").toOption.get)
+      GitObjectId.parseC(candidate.head).isSuccess shouldBe true
+      GitObjectId.parseC(candidate.tree).isSuccess shouldBe true
+      val base = Files.createTempDirectory(Files.createDirectories(target.resolve("p34-metals-consumer")), "run-")
+      P34CompilerEvidenceFixture.withFixtureCore(base, plantext) { core =>
+        def _run_[A](operation: UnitOfWorkOp[A]): A = {
+          val uow = new UnitOfWork(core.executionContext)
+          try {
+            val interpreted = new UnitOfWorkInterpreter(uow).interpret(operation)
+            interpreted.toOption.getOrElse(fail("Typed operation failed: " + operation + "; result: " + interpreted))
+          }
+          finally uow.dispose()
+        }
+        var retained = Option.empty[ScalaMetalsProcess.Attempt]
+        var failedwire = Json.Null
+        var passedwire = Json.Null
+        try {
+          When("the real failed Compile receipt supplies the exact source diagnostic to the production discovery and apply path")
+          val validationid = WorkspaceId.parseC(aliases(ids.head.value)).toOption.get
+          val compiler = SbtTarget(validationid, compilerEvidenceRequested = true)
+          val check = N.Check("compile", 1, T.Kind.Compile, managedWorkspace = Some(validationid.value))
+          val initial = N.Payload("11", "S1", candidate, Vector(check), Vector.empty, None)
+          val failed = N.attemptPayloadC(initial, check, 0, _run_(UnitOfWorkOp.SbtExecAttempt(compiler, SbtOperation.Compile))).toOption.get
+          failed.outcome shouldBe None
+          failed.receipts.head.sbt.map(_.outcome) shouldBe Some(T.Outcome.Failed)
+          failed.receipts.head.processObservation.map(_.termination) shouldBe Some(ProcessExecutionTermination.Exited(1))
+          N.repairable(failed) shouldBe true
+          failedwire = N.codec.encode(failed)
+          N.codec.decode(failedwire) shouldBe Right(failed)
+          failed.compilerEvidence.size shouldBe 1
+          val locators = compilerEligibility(failed.copy(outcome = Some("repair-required")))
+            .fold(reason => fail("Compiler diagnostic extraction failed: " + reason), identity)
+          val locator = locators.find(_.path == path.toRealPath().toString)
+            .getOrElse(fail("Expected source-bound compiler error"))
+          val message = locator.message
+          val point = Position(locator.line - 1, locator.column - 1)
+          val document = Document(path.toUri.toString, candidate.tree, 0, new String(original, UTF_8))
+          val material = CompilerMaterial("p34-explicit-metals-fixture", "12", candidate.tree, "11:compile", source,
+            ids.head.value, document, Diagnostic("scala-compiler", document.uri, candidate.tree, 0, "compiler-error",
+              Range(point, point), message))
+          ScalaMetalsRepair.productionDiagnostic(material).nonEmpty shouldBe true
+          val intent = ScalaMetalsProcess.Attempt(material.session, material.sourceRevision, "S1", material.candidate,
+            material.validationReference, None, None, None, None, diagnosticOrdinal = Some(1))
+          Files.writeString(base.resolve("explicit-intent.json"), ScalaMetalsProcess.codec.encode(intent).spaces2)
+          val result = ScalaMetalsProcess.discoverAndApplyC(core, intent, material, ScalaMetalsRepair.Policy(),
+            "explicit-validation:11", "Compile", failed, "compile").toOption.getOrElse(fail("Verified production application failed"))
+          retained = Some(result)
+          Files.writeString(base.resolve("application.json"), ScalaMetalsProcess.codec.encode(result).spaces2)
+          Then("the typed result retains the applied import, diagnostic, original bytes and actual direct process evidence")
+          result.outcome shouldBe Some("completed")
+          ScalaMetalsProcess.codec.decode(ScalaMetalsProcess.codec.encode(result)) shouldBe Right(result)
+          val proposal = ScalaMetalsProcess.verifiedApplied(result).getOrElse(fail("Expected verified already-applied receipt"))
+          Files.readString(path) shouldBe proposal.patched
+          proposal.patched should include ("import " + manifest.get[String]("expectedImport").toOption.get)
+          result.application.get.changes.head.originalBase64 shouldBe Some(java.util.Base64.getEncoder.encodeToString(original))
+          result.application.get.changes.head.postSha256 shouldBe Some(_hash(Files.readAllBytes(path)))
+          result.application.get.processes should not be empty
+          result.discovery.get.receiptBinding shouldBe Some("verified")
+          ScalaMetalsProcess.renderRetainedProposal(material, result) shouldBe Some(proposal.patched)
+          val beforeobservation = Files.readAllBytes(path).toVector
+          DeterministicRepair.observeAppliedC(core, proposal).toOption shouldBe Some("updated")
+          DeterministicRepair.observeAppliedC(core, proposal).toOption shouldBe Some("updated")
+          Files.readAllBytes(path).toVector shouldBe beforeobservation
+          val passed = N.attemptPayloadC(initial, check, 0, _run_(UnitOfWorkOp.SbtExecAttempt(compiler, SbtOperation.Compile))).toOption.get
+          passedwire = N.codec.encode(passed)
+          passed.outcome shouldBe None
+          passed.receipts.head.sbt.map(_.outcome) shouldBe Some(T.Outcome.Succeeded)
+          passed.receipts.head.processObservation.map(_.termination) shouldBe Some(ProcessExecutionTermination.Exited(0))
+          Files.readString(path) shouldBe proposal.patched
+          _inventory(roots(1)) shouldBe controls(1)
+          _inventory(root).filterNot(_._1 == source) shouldBe controls.head.filterNot(_._1 == source)
+          Files.writeString(path, proposal.patched + "// concurrent fixture edit\n")
+          DeterministicRepair.observeAppliedC(core, proposal).toOption shouldBe Some("conflict")
+          Files.readString(path) should endWith ("// concurrent fixture edit\n")
+        } finally {
+          Files.writeString(base.resolve("evidence.json"), Json.obj("failedValidation" -> failedwire,
+            "application" -> retained.fold(Json.Null)(ScalaMetalsProcess.codec.encode), "recompile" -> passedwire,
+            "cncfCodeSource" -> Json.fromString(artifactpath.toString), "cncfSha256" -> Json.fromString(artifacthash)).spaces2)
+          Files.write(path, original)
+          _inventory(root) shouldBe controls.head
+          _inventory(roots(1)) shouldBe controls(1)
+        }
+      }
+    }
+  }
+
+  private def _hash(bytes: Array[Byte]): String = java.security.MessageDigest.getInstance("SHA-256")
+    .digest(bytes).map(byte => f"${byte & 0xff}%02x").mkString
+
+  private def _inventory(root: java.nio.file.Path): Vector[(String, String)] = {
+    import java.nio.file.Files
+    import scala.jdk.CollectionConverters.*
+    import scala.util.Using
+    Using.resource(Files.walk(root)) { paths => paths.iterator.asScala.filter { path =>
+      val relative = root.relativize(path)
+      Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS) &&
+        !relative.iterator.asScala.exists(name => Set("target", ".git", ".metals", ".bloop")(name.toString)) &&
+        (path.toString.endsWith(".scala") || path.toString.endsWith(".sbt") || path.toString.endsWith("build.properties"))
+    }.map(path => root.relativize(path).toString -> _hash(Files.readAllBytes(path))).toVector.sortBy(_._1) }
+  }
+}
+
+/** Explicit real-project consumer qualification; does not close a native Phase. */
+@org.scalatest.DoNotDiscover
+@org.scalatest.tags.Slow
+final class P34ScalafixRepairLiveSpec extends AnyWordSpec with Matchers with GivenWhenThen {
+  "P34 project-aware Scalafix consumer" should {
+    "replay the archived P117-C2 E172 capture and select only the matching rule in mixed diagnostics" in {
+      import DeterministicRepair.*
+      Given("the retained actual CNCF compiler failure and an unrelated current unused import")
+      val reference = java.nio.file.Path.of(sys.env.getOrElse("SM_P34_E172_RECEIPT", fail("SM_P34_E172_RECEIPT is required")))
+      val json = io.circe.parser.parse(java.nio.file.Files.readString(reference)).toOption.get
+      val capture = json.hcursor.downField("response").downField("work").downField("check_failure")
+        .downField("validation").downField("checks").downArray.get[String]("stdout").toOption.get
+      capture should include ("[E172]")
+      val row = capture.linesIterator.find(_.startsWith("[error] 65 |")).get.stripPrefix("[error] 65 |")
+      val source = "\n" * 64 + row + "\n"
+      val document = Document("file:///archived/src/main/scala/FlutterExecution.scala", "b" * 40, 0, source)
+      val point = Position(64, 55)
+      val material = CompilerMaterial("archive", "12", document.revision, "11:compile", "src/main/scala/FlutterExecution.scala",
+        "fixture", document, Diagnostic("scala-compiler", document.uri, document.revision, 0, "compiler-error", Range(point, point), capture))
+      val imports = Document("file:///fixture/src/main/scala/Unused.scala", document.revision, 0,
+        "import scala.collection.mutable.ArrayBuffer\nobject Unused {}\n")
+      val unusedpoint = Position(0, 7)
+      val unused = material.copy(path = "src/main/scala/Unused.scala", document = imports,
+        diagnostic = Diagnostic("scala-compiler", imports.uri, imports.revision, 0, "compiler-error", Range(unusedpoint, unusedpoint),
+          "[error] -- [E198] Unused Symbol Error\n[error] unused import"))
+      When("each supported rule evaluates each diagnostic independently")
+      val selected = ScalaLintRepair.diagnosticSelections(Vector(1 -> material, 2 -> unused))
+      Then("the archived type error skips ProcedureSyntax and cannot become a first-diagnostic fallback")
+      selected.filter(_.ordinal == 1).forall(_.replacement.isEmpty) shouldBe true
+      selected.find(s => s.ordinal == 1 && s.rule == "ProcedureSyntax").get.reason shouldBe "diagnostic-not-applicable"
+      selected.filter(_.replacement.nonEmpty).map(s => s.ordinal -> s.rule) shouldBe Vector(2 -> "RemoveUnused")
+      ScalaLintRepair.unusedImportRendered(unused.copy(diagnostic = unused.diagnostic.copy(uri = document.uri))) shouldBe None
+      ScalaLintRepair.unusedImportRendered(unused.copy(diagnostic = unused.diagnostic.copy(message = "type mismatch"))) shouldBe None
+    }
+
+    "apply configured RemoveUnused with current SemanticDB and recompile while rejecting missing and stale metadata" in {
+      import java.nio.charset.StandardCharsets.UTF_8
+      import java.nio.file.{Files, Path, Paths, LinkOption}
+      import scala.jdk.CollectionConverters.*
+      import scala.util.Using
+      import org.goldenport.cncf.processexecution.*
+      import org.goldenport.cncf.unitofwork.{UnitOfWork, UnitOfWorkInterpreter, UnitOfWorkOp}
+      import org.goldenport.cncf.workspace.*
+      import DeterministicRepair.*
+
+      Given("an explicit disposable two-worktree fixture and the selected published CNCF artifact")
+      val manifestpath = Paths.get(sys.env.getOrElse("SM_P34_SCALAFIX_REPAIR_FIXTURE", fail("SM_P34_SCALAFIX_REPAIR_FIXTURE is required")))
+      manifestpath.isAbsolute shouldBe true
+      val manifest = io.circe.parser.parse(Files.readString(manifestpath)).toOption.get.hcursor
+      val artifactpath = Paths.get(classOf[SbtCompilerEvidence].getProtectionDomain.getCodeSource.getLocation.toURI).toRealPath()
+      Files.isRegularFile(artifactpath) shouldBe true
+      val artifacthash = _hash(Files.readAllBytes(artifactpath))
+      artifacthash shouldBe manifest.downField("cncfArtifact").get[String]("sha256").toOption.get
+      val plantext = Files.readString(Paths.get(manifest.get[String]("plan").toOption.get))
+      val plan = io.circe.parser.parse(plantext).toOption.get.hcursor
+      val ids = manifest.get[Vector[String]]("workspaceIds").toOption.get.map(WorkspaceId.parseC(_).toOption.get)
+      ids.size shouldBe 2
+      val aliases = manifest.get[Map[String, String]]("validationWorkspaceAliases").toOption.get
+      val workspaces = plan.get[Vector[Json]]("workspaces").toOption.get
+      val roots = ids.map(id => Paths.get(workspaces.find(_.hcursor.get[String]("identity").contains(id.value))
+        .get.hcursor.get[String]("root").toOption.get).toRealPath())
+      val target = Paths.get("target").toAbsolutePath.toRealPath()
+      roots.distinct.size shouldBe 2
+      roots.foreach { root =>
+        root.startsWith(target) shouldBe true
+        Files.isRegularFile(root.resolve(".git"), LinkOption.NOFOLLOW_LINKS) shouldBe true
+        Files.readString(root.resolve(".cncf-scala-tool-fixture")).trim shouldBe "CNCF-P34-HARMLESS"
+      }
+      val root = roots.head
+      val source = manifest.get[String]("source").toOption.get
+      val path = root.resolve(source).normalize
+      path.startsWith(root) shouldBe true
+      val original = Files.readAllBytes(path)
+      val controls = roots.map(_inventory)
+      val candidate = O.Snapshot(manifest.get[String]("candidateHead").toOption.get,
+        manifest.get[String]("candidateTree").toOption.get)
+      GitObjectId.parseC(candidate.head).isSuccess shouldBe true
+      GitObjectId.parseC(candidate.tree).isSuccess shouldBe true
+      val base = Files.createTempDirectory(Files.createDirectories(target.resolve("p34-scalafix-consumer")), "run-")
+      P34CompilerEvidenceFixture.withFixtureCore(base, plantext) { core =>
+        def _run_[A](operation: UnitOfWorkOp[A]): A = {
+          val uow = new UnitOfWork(core.executionContext)
+          try {
+            val interpreted = new UnitOfWorkInterpreter(uow).interpret(operation)
+            interpreted.toOption.getOrElse(fail("Typed operation failed: " + operation + "; result: " + interpreted))
+          }
+          finally uow.dispose()
+        }
+        var retained = Option.empty[ScalaMetalsProcess.Attempt]
+        var failedwire = Json.Null
+        var passedwire = Json.Null
+        var warmwire = Json.Null
+        var missingwire = Json.Null
+        var stalewire = Json.Null
+        try {
+          When("the real failed Compile receipt supplies the exact source diagnostic to the production discovery and apply path")
+          val validationid = WorkspaceId.parseC(aliases(ids.head.value)).toOption.get
+          val compiler = SbtTarget(validationid, compilerEvidenceRequested = true)
+          val check = N.Check("compile", 1, T.Kind.Compile, managedWorkspace = Some(validationid.value))
+          val initial = N.Payload("11", "S1", candidate, Vector(check), Vector.empty, None)
+          manifest.get[String]("warmValidationWorkspaceAlias").toOption.foreach { alias =>
+            val warmtarget = SbtTarget(WorkspaceId.parseC(alias).toOption.get, compilerEvidenceRequested = true)
+            val warmcheck = check.copy(managedWorkspace = Some(alias))
+            val warm = N.attemptPayloadC(initial.copy(selected = Vector(warmcheck)), warmcheck, 0,
+              _run_(UnitOfWorkOp.SbtExecAttempt(warmtarget, SbtOperation.Compile))).toOption.get
+            warmwire = N.codec.encode(warm)
+            warm.receipts.head.sbt.map(_.outcome) shouldBe Some(T.Outcome.Succeeded)
+            Files.readAllBytes(path).toVector shouldBe original.toVector
+          }
+          val failed = N.attemptPayloadC(initial, check, 0, _run_(UnitOfWorkOp.SbtExecAttempt(compiler, SbtOperation.Compile))).toOption.get
+          failed.outcome shouldBe None
+          failed.receipts.head.sbt.map(_.outcome) shouldBe Some(T.Outcome.Failed)
+          failed.receipts.head.processObservation.map(_.termination) shouldBe Some(ProcessExecutionTermination.Exited(1))
+          N.repairable(failed) shouldBe true
+          failedwire = N.codec.encode(failed)
+          N.codec.decode(failedwire) shouldBe Right(failed)
+          failed.compilerEvidence.size shouldBe 1
+          val locators = compilerEligibility(failed.copy(outcome = Some("repair-required")))
+            .fold(reason => fail("Compiler diagnostic extraction failed: " + reason), identity)
+          val locator = locators.find(_.path == path.toRealPath().toString)
+            .getOrElse(fail("Expected source-bound compiler error"))
+          val message = locator.message
+          val point = Position(locator.line - 1, locator.column - 1)
+          val document = Document(path.toUri.toString, candidate.tree, 0, new String(original, UTF_8))
+          val material = CompilerMaterial("p34-explicit-scalafix-fixture", "12", candidate.tree, "11:compile", source,
+            ids.head.value, document, Diagnostic("scala-compiler", document.uri, candidate.tree, 0, "compiler-error",
+              Range(point, point), message))
+          message should include ("[E198]")
+          message.toLowerCase(java.util.Locale.ROOT) should include ("unused import")
+          ScalaLintRepair.unusedImportRendered(material).nonEmpty shouldBe true
+          val intent = ScalaMetalsProcess.Attempt(material.session, material.sourceRevision, "S1", material.candidate,
+            material.validationReference, None, None, None, None, Some(ScalaMetalsProcess.DiagnosticTool("scalafix-project-aware", "", "", None)), diagnosticOrdinal = Some(1))
+          Files.writeString(base.resolve("explicit-intent.json"), ScalaMetalsProcess.codec.encode(intent).spaces2)
+          val config = WorkflowScalaLintAction.rewriteEligibilityC(core, root, ids.head.value, "RemoveUnused")
+            .fold(reason => fail("Configured RemoveUnused unavailable: " + reason), identity)
+          val metadatapath = root.resolve(manifest.get[String]("semanticdbPath").toOption.get)
+          config.semanticdbRoots("compile") + "/META-INF/semanticdb/" + source + ".semanticdb" shouldBe
+            manifest.get[String]("semanticdbPath").toOption.get
+          val metadata = Files.readAllBytes(metadatapath)
+          metadata should not be empty
+          def _apply_(): ScalaMetalsProcess.Attempt = ScalaMetalsProcess.discoverAndApplyScalafixC(core, intent, material,
+            "explicit-validation:11", "Compile", failed, "compile", config).toOption.getOrElse(fail("Production Scalafix attempt failed"))
+          Given("missing and stale actual SemanticDB for the same compiler-bound source")
+          try {
+            Files.delete(metadatapath)
+            val missing = _apply_()
+            missingwire = ScalaMetalsProcess.codec.encode(missing)
+            missing.outcome shouldBe Some("unavailable")
+            missing.diagnostic shouldBe Some("semanticdb-unavailable")
+            ScalaMetalsProcess.codec.decode(missingwire) shouldBe Right(missing)
+            Files.readAllBytes(path).toVector shouldBe original.toVector
+            val md5 = java.security.MessageDigest.getInstance("MD5").digest(original).map(b => f"${b & 255}%02x").mkString
+            val encoded = new String(metadata, java.nio.charset.StandardCharsets.ISO_8859_1)
+            val token = if (encoded.contains(md5)) md5 else md5.toUpperCase(java.util.Locale.ROOT)
+            encoded should include (token)
+            Files.write(metadatapath, encoded.replace(token, "0" * 32).getBytes(java.nio.charset.StandardCharsets.ISO_8859_1))
+            val stale = _apply_()
+            stalewire = ScalaMetalsProcess.codec.encode(stale)
+            stale.outcome shouldBe Some("failed")
+            stale.diagnostic.get should include ("stale-semanticdb-source")
+            stale.scalafix.get.changes shouldBe empty
+            ScalaMetalsProcess.codec.decode(stalewire) shouldBe Right(stale)
+            Files.readAllBytes(path).toVector shouldBe original.toVector
+          } finally Files.write(metadatapath, metadata)
+          When("the same production route receives the current metadata")
+          val result = _apply_()
+          retained = Some(result)
+          Files.writeString(base.resolve("application.json"), ScalaMetalsProcess.codec.encode(result).spaces2)
+          Then("the typed Scalafix result retains the rule, dialect, semantic input, byte effects and actual termination")
+          result.outcome shouldBe Some("completed")
+          ScalaMetalsProcess.codec.decode(ScalaMetalsProcess.codec.encode(result)) shouldBe Right(result)
+          val proposal = ScalaMetalsProcess.verifiedApplied(result).getOrElse(fail("Expected verified already-applied receipt"))
+          Files.readString(path) shouldBe proposal.patched
+          proposal.patched shouldBe ScalaLintRepair.unusedImportRendered(material).get
+          result.application shouldBe None
+          result.scalafix.get.invocation.get.rule shouldBe "RemoveUnused"
+          result.scalafix.get.invocation.get.termination shouldBe "Exited(0)"
+          result.scalafix.get.invocation.get.scalaVersion shouldBe "3.3.8"
+          result.scalafix.get.invocation.get.semanticdb.get.path shouldBe manifest.get[String]("semanticdbPath").toOption.get
+          result.scalafix.get.changes.head.originalBase64 shouldBe Some(java.util.Base64.getEncoder.encodeToString(original))
+          result.scalafix.get.changes.head.postSha256 shouldBe Some(_hash(Files.readAllBytes(path)))
+          result.scalafix.get.processes should not be empty
+          result.discovery.get.receiptBinding shouldBe Some("verified")
+          ScalaMetalsProcess.renderRetainedProposal(material, result) shouldBe Some(proposal.patched)
+          val beforeobservation = Files.readAllBytes(path).toVector
+          DeterministicRepair.observeAppliedC(core, proposal).toOption shouldBe Some("updated")
+          DeterministicRepair.observeAppliedC(core, proposal).toOption shouldBe Some("updated")
+          Files.readAllBytes(path).toVector shouldBe beforeobservation
+          val passed = N.attemptPayloadC(initial, check, 0, _run_(UnitOfWorkOp.SbtExecAttempt(compiler, SbtOperation.Compile))).toOption.get
+          passedwire = N.codec.encode(passed)
+          passed.outcome shouldBe None
+          passed.receipts.head.sbt.map(_.outcome) shouldBe Some(T.Outcome.Succeeded)
+          passed.receipts.head.processObservation.map(_.termination) shouldBe Some(ProcessExecutionTermination.Exited(0))
+          Files.readString(path) shouldBe proposal.patched
+          _inventory(roots(1)) shouldBe controls(1)
+          _inventory(root).filterNot(_._1 == source) shouldBe controls.head.filterNot(_._1 == source)
+          Files.writeString(path, proposal.patched + "// concurrent fixture edit\n")
+          DeterministicRepair.observeAppliedC(core, proposal).toOption shouldBe Some("conflict")
+          Files.readString(path) should endWith ("// concurrent fixture edit\n")
+        } finally {
+          Files.writeString(base.resolve("evidence.json"), Json.obj("warmValidation" -> warmwire, "missingMetadata" -> missingwire, "staleMetadata" -> stalewire, "failedValidation" -> failedwire,
+            "application" -> retained.fold(Json.Null)(ScalaMetalsProcess.codec.encode), "recompile" -> passedwire,
+            "cncfCodeSource" -> Json.fromString(artifactpath.toString), "cncfSha256" -> Json.fromString(artifacthash)).spaces2)
+          Files.write(path, original)
+          _inventory(root) shouldBe controls.head
+          _inventory(roots(1)) shouldBe controls(1)
+        }
+      }
+    }
+  }
+
+  private def _hash(bytes: Array[Byte]): String = java.security.MessageDigest.getInstance("SHA-256")
+    .digest(bytes).map(byte => f"${byte & 0xff}%02x").mkString
+
+  private def _inventory(root: java.nio.file.Path): Vector[(String, String)] = {
+    import java.nio.file.Files
+    import scala.jdk.CollectionConverters.*
+    import scala.util.Using
+    Using.resource(Files.walk(root)) { paths => paths.iterator.asScala.filter { path =>
+      val relative = root.relativize(path)
+      Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS) &&
+        !relative.iterator.asScala.exists(name => Set("target", ".git", ".metals", ".bloop")(name.toString)) &&
+        (path.toString.endsWith(".scala") || path.toString.endsWith(".sbt") || path.toString.endsWith("build.properties"))
+    }.map(path => root.relativize(path).toString -> _hash(Files.readAllBytes(path))).toVector.sortBy(_._1) }
   }
 }

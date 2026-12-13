@@ -8,7 +8,7 @@ import org.scalatest.wordspec.AnyWordSpec
 
 /** Executable specification for the finite projection of provider route evidence.
   * @since   Dec.  3, 2026
-  * @version Dec.  3, 2026
+  * @version Dec. 11, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -25,6 +25,32 @@ final class GoalPhaseRepairExecutionLogSpec extends AnyWordSpec with Matchers wi
       "disposition" -> Json.fromString(disposition), "elapsed_millis" -> Json.fromLong(7)) ++ fields)*)
 
   "The AI opportunity projection" should {
+    "project route evidence into CallTree without publishing private references" in {
+      val observation = Json.obj(
+        "workflow" -> Json.fromString("goal-phase"),
+        "session" -> Json.fromString("private-fixture-run"),
+        "continuation" -> Json.fromString("private-fixture-work"),
+        "attempt" -> Json.fromString("private-fixture-attempt"),
+        "evidence" -> Json.fromString("file:///private/fixture.json"),
+        "tool" -> Json.fromString("local-ollama"),
+        "event" -> Json.fromString("route-result"),
+        "reason" -> Json.fromString("provider response contains private content"),
+        "disposition" -> Json.fromString("completed"),
+        "details" -> Json.obj("httpStatus" -> Json.fromInt(200), "elapsedMillis" -> Json.fromInt(7)))
+      val attributes = _calltree_attributes(observation)
+
+      attributes("ai.route.tool") shouldBe "local-ollama"
+      attributes("ai.route.event") shouldBe "route-result"
+      attributes("ai.route.disposition") shouldBe "completed"
+      attributes("ai.route.httpStatus") shouldBe "200"
+      attributes("ai.route.elapsedMillis") shouldBe "7"
+      attributes("ai.route.run.sha256") should fullyMatch regex "[a-f0-9]{64}"
+      attributes("ai.route.work.sha256") should not equal (attributes("ai.route.run.sha256"))
+      attributes should not contain key("ai.route.reason")
+      attributes.values.mkString should not include "private"
+      attributes.values.mkString should not include "file:///"
+    }
+
     "identify tool launches from each bounded process termination" in {
       Given("the fixed tool's retained termination values and malformed observations")
       import ProcessExecutionTermination.*

@@ -15,19 +15,21 @@ repair even when a tool cannot produce an applicable edit. Extend the
 
 ## Runtime order
 
-1. Compile the implementation. On failure, try deterministic repair,
-   Metals QuickFix and matching Scalafix rules in that order. Recheck each
-   edit and skip remaining repair routes as soon as the errors clear.
-2. Run Scalafmt on eligible changed Scala files even when the first compile
-   succeeds. Compile the formatted candidate. If syntax prevents formatting,
-   retain the parse error and retry formatting after syntax repair.
-3. For remaining compiler errors, carry diagnostics and attempted fixes into
-   the [Phase 32](phase-32.md) route order. Try eligible local LLM, verified
-   free OpenAI API, Claude Code CLI and Codex in order.
-4. After every applied AI repair, run Scalafmt again and repeat the relevant
-   Compile or TestCompile on the resulting candidate. Route remaining errors
-   back through bounded repair. Proceed to required tests and independent
-   review only with successful compilation of the candidate under review.
+1. After initial implementation or any applied repair, use one common
+   formatting step on eligible, owned Scala files changed by that edit.
+   Scalafmt is a post-edit formatter. Exclude it from diagnostic repair
+   selection. Skip formatting for diagnosis alone, zero-edit attempts and
+   retries on unchanged source.
+2. Run Compile or TestCompile on the resulting candidate. If syntax blocks
+   formatting, retain the parse failure and obtain compiler diagnostics;
+   after syntax repair, return to the common formatting step.
+3. On compiler failure, try deterministic repair, Metals QuickFix and
+   matching Scalafix rules against current diagnostics. After each applied
+   edit, return to step 1. For residual errors, use the eligible
+   [Phase 32](phase-32.md) AI repair routes in order. Every applied AI edit
+   follows the same return path.
+4. Once compilation succeeds, run the required tests and independent review
+   on that candidate. Any source fix from testing or review re-enters step 1.
 
 ## Delivery
 
@@ -54,13 +56,13 @@ Remove the first-diagnostic fallback. Record skipped rules and reasons.
 ### P34-04 — Apply and verify bounded edits
 
 Let sm-workflow inspect each proposed diff, apply only authorized edits and
-repeat the failing compiler check. Recompute residual diagnostics after
+return through common formatting to the failing compiler check. Recompute residual diagnostics after
 progress. Revert ineffective edits without disturbing concurrent work.
 
 ### P34-05 — Normalize changed Scala files before review
 
-Reuse managed Scalafmt after implementation and repair, following Scalafix
-and source-history updates, before final validation and independent review.
+Use the same managed Scalafmt step after initial implementation and each
+source repair, following any source-history updates and before compilation.
 Ship a versioned default Scalafmt configuration in the sm-workflow CAR.
 Use the active build target for dialect defaults and merge explicit project
 settings over the defaults in memory. Respect path overrides, exclusions
@@ -94,3 +96,8 @@ Replay known failures and exercise positive cases through ordinary Advance
 with installed tools. Compare matched failures with the earlier path.
 Measure verified automatic resolution, AI requests avoided, residual repair
 quality, total tokens and elapsed time. Obtain independent review.
+
+The P34-07 qualification results and limits are recorded in the
+[worktree repair journal](../journal/2026/12/2026-12-10-worktree-scala-repair.md#p34-07-qualification-results).
+The controlled comparison found no reduction in calls or improvement in
+measured repair quality.

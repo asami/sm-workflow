@@ -2,7 +2,9 @@ package org.simplemodeling.textus.smworkflow.admission
 
 import io.circe.{ACursor, Json}
 import io.circe.syntax.*
+import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Path
+import java.security.MessageDigest
 import org.goldenport.cncf.action.ActionCall
 import org.goldenport.cncf.config.RuntimeConfig
 import org.goldenport.cncf.log.LogBackend
@@ -14,11 +16,12 @@ import scala.util.control.NonFatal
 /** Live correlation for bounded work and its available AI routes. Evidence references point to
   * the workflow's retained records.
   * @since   Nov. 28, 2026
-  * @version Dec.  5, 2026
+  * @version Dec. 11, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseRepairExecutionLog {
   val FILENAME = "ai-opportunities.jsonl"
+  private val _schema = "sm-workflow.ai-opportunity-event.v1"
 
   enum Workflow(val wire: String) {
     case GoalPhase extends Workflow("goal-phase")
@@ -149,8 +152,8 @@ private[smworkflow] object GoalPhaseRepairExecutionLog {
     event: String, reason: String, evidence: Option[String], continuation: Option[String],
     alternative: Option[String] = None, disposition: Option[String] = None, details: Details = Details()): Unit = try {
     val checkout = opportunity.checkout.toAbsolutePath.normalize()
-    val line = Json.obj(
-      "schemaVersion" -> "sm-workflow.ai-opportunity-event.v1".asJson,
+    val observation = Json.obj(
+      "schemaVersion" -> _schema.asJson,
       "timestamp" -> core.executionContext.clock.instant().toString.asJson,
       "checkout" -> checkout.toString.asJson,
       "workflow" -> opportunity.workflow.wire.asJson,
@@ -168,11 +171,42 @@ private[smworkflow] object GoalPhaseRepairExecutionLog {
       "disposition" -> disposition.asJson,
       "details" -> details.json,
       "alternative" -> alternative.asJson,
-      "evidence" -> evidence.asJson).noSpaces
+      "evidence" -> evidence.asJson)
+    try {
+      val calltree = core.executionContext.observability.callTreeContext
+      if (calltree.isEnabled)
+        calltree.mark("sm-workflow:ai-opportunity", _calltree_attributes(observation))
+    } catch {
+      case NonFatal(_) => System.err.println("sm-workflow could not project an AI opportunity event to CallTree")
+    }
     val path = checkout.resolve("target/sm-workflow/logs").resolve(FILENAME)
-    synchronized { LogBackend.FileLogBackend(path.toString).writeLine(line) }
+    synchronized { LogBackend.FileLogBackend(path.toString).writeLine(observation.noSpaces) }
   } catch {
-    case NonFatal(_) => System.err.println("sm-workflow could not write an AI opportunity event")
+    case NonFatal(_) => System.err.println("sm-workflow could not record an AI opportunity event")
+  }
+
+  /** Project route facts without exposing native references or host paths in debug responses. */
+  private[admission] def _calltree_attributes(observation: Json): Map[String, String] = {
+    val fields = observation.hcursor
+    val labels = Vector("workflow", "step", "candidate", "workKind", "tool", "event", "reason",
+      "disposition", "alternative").flatMap { key =>
+        fields.get[String](key).toOption.filter(_.matches("[A-Za-z0-9][A-Za-z0-9._-]{0,95}"))
+          .map(value => ("ai.route." + key) -> value)
+      }
+    val bindings = Vector("session" -> "run", "continuation" -> "work", "opportunityId" -> "opportunity",
+      "attempt" -> "attempt", "evidence" -> "evidence").flatMap { case (field, key) =>
+      fields.get[String](field).toOption.filter(_.nonEmpty).map { value =>
+        val digest = MessageDigest.getInstance("SHA-256").digest(value.getBytes(UTF_8)).map(b => f"$b%02x").mkString
+        (s"ai.route.$key.sha256", digest)
+      }
+    }
+    val details = fields.downField("details")
+    val measured = Vector("encodedBytes", "maximumBytes", "minimumBytes", "elapsedMillis", "httpStatus")
+      .flatMap(key => details.get[Long](key).toOption.filter(_ >= 0L).map(value =>
+        ("ai.route." + key) -> value.toString))
+    val timestamp = fields.get[String]("timestamp").toOption.map(value => "ai.route.timestamp" -> value)
+    (labels ++ bindings ++ measured ++ timestamp).toMap ++ Map(
+      "calltree_kind" -> "workflow-ai-route", "ai.route.schema" -> _schema)
   }
 
   /** Show the local outcome before the ordinary AI or caller repair is evaluated. */
@@ -273,6 +307,11 @@ private[smworkflow] object GoalPhaseRepairExecutionLog {
       disposition = Some(outcome), details = Details(codexSelection = selected, confirmedCodexLaunch = launch))
     selected.foreach(_record_codex_observation(core, opportunity, continuation, "caller-result-admitted", _, launch))
   }
+
+  def providerResultAdmitted(core: ActionCall.Core, opportunity: Opportunity, continuation: String,
+    attempt: String, outcome: String, evidence: String): Unit =
+    _record(core, opportunity, attempt, "included-ai", "result-admitted", outcome, Some(evidence), Some(continuation),
+      disposition = Some(outcome))
 
   /** Project finite, attributable provider facts from the existing retained
     * provider receipt. A route disposition is not a process-start receipt. */

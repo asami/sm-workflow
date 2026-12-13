@@ -24,7 +24,8 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Isolated selected documents and fixed repository setup; public Start/Advance
   * own admission, document acquisition, history and the first work issue.
   * @since   Oct. 17, 2026
-  * @version Oct. 24, 2026
+  *  version Oct. 24, 2026
+  * @version Dec. 12, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -99,10 +100,11 @@ final class GoalPhaseDocumentStartOperationSpec extends AnyWordSpec with GivenWh
       val host = _host(root)
       val prepared = _prepared()
       val currentplan = _plan("Implement the current document text")
-      _with_runtime_(root, "DocumentStart", Some(host)) { (owner, component, actor, prepare) =>
+      _with_runtime_(root, "DocumentStart", Some(host), GoalPhaseStrategyCallerFixture.parameters(root)) { (owner, component, actor, prepare) =>
+        def _call_(operation: String, properties: List[Property]) = owner.executeOperationResponseInContext(Request.of(
+          component = component.name, service = "GoalPhaseService", operation = operation, properties = properties), actor)
         def _invoke_[A: org.goldenport.convert.ValueReader](operation: String, properties: List[Property]): A =
-          read_value[A](take(owner.executeOperationResponseInContext(Request.of(component = component.name,
-            service = "GoalPhaseService", operation = operation, properties = properties), actor)))
+          read_value[A](take(_call_(operation, properties)))
         prepare(call => call.setupC(_setup_commands_(root, "DocumentStart").size).flatMap { _ =>
           _documents(root, _phase(_plan("Earlier passive document text")))
           _install_c(call, prepared)
@@ -113,8 +115,8 @@ final class GoalPhaseDocumentStartOperationSpec extends AnyWordSpec with GivenWh
         When("the declared Phase document changes after preparation and the normal public Start and Advance run")
         Files.writeString(root.resolve("repository").resolve(_source.phasePath), _phase(currentplan))
         val started = _invoke_[V.GoalPhaseStartResult]("startGoalPhase", NativeWorkflowOperationInputFixture.goal(_input))
-        val issued = _invoke_[V.GoalPhaseAdvanceResult]("advanceGoalPhase",
-          NativeWorkflowOperationInputFixture.advance(started.sessionId))
+        val issued = advance_with_test_strategy(root, () => _invoke_[V.GoalPhaseAdvanceResult]("advanceGoalPhase",
+          NativeWorkflowOperationInputFixture.advance(started.sessionId)))(_call_)
         var saved = Option.empty[GoalPhaseNativeRun.Payload]
         var work = Option.empty[GoalPhaseNativeWork.Request]
         var instructions = Option.empty[String]

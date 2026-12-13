@@ -18,7 +18,7 @@ import scala.util.Try
 /** Producer-neutral, revision-bound proposals. Admission does not apply edits.
   * @since   Nov. 22, 2026
   *  version Nov. 27, 2026
-  * @version Dec.  5, 2026
+  * @version Dec. 12, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object DeterministicRepair {
@@ -290,7 +290,8 @@ private[smworkflow] object DeterministicRepair {
     Consequence.success(_compiler_source(declaration, core, root, path, snapshot).toOption)
 
   private def _compiler_source(declaration: GoalPhaseNativeRun.Declaration, core: ActionCall.Core,
-    root: Path, path: String, snapshot: GoalPhaseOrderedProgression.Snapshot): Either[String, (String, String)] = {
+    root: Path, path: String, snapshot: GoalPhaseOrderedProgression.Snapshot,
+    observed: Option[Transaction] = None): Either[String, (String, String)] = {
     val git = WorkflowManagedProcessExecution
     val workspace = RepositorySyncDirectoryList.workspace(core, "sm-workflow-repository")
     for {
@@ -321,7 +322,11 @@ private[smworkflow] object DeterministicRepair {
       target <- WorkspaceId.parseC(workspace).toOption.toRight("compiler-workspace-invalid")
       file <- WorkspaceFilePath.parseC(path).toOption.toRight("compiler-location-path-invalid")
       worktree <- WorkflowFileExecution.readTextC(core, FileTarget(target), file).toOption.toRight("compiler-worktree-read-unavailable")
-      _ <- Either.cond(worktree.text.contains(base), (), "compiler-worktree-source-changed")
+      _ <- Either.cond(observed match {
+        case None => worktree.text.contains(base)
+        case Some(transaction) => transaction.path == path && transaction.workspace == workspace &&
+          transaction.candidate == snapshot.tree && transaction.expected == base && worktree.text.contains(transaction.patched)
+      }, (), "compiler-worktree-source-changed")
     } yield (base, workspace)
   }
 
@@ -378,29 +383,34 @@ private[smworkflow] object DeterministicRepair {
       tests.status != "executed-tests-observed" && !tests.testsRun.exists(_ > 0) && !tests.completedSuites.exists(_ > 0),
       (), "executed-test-failure")
     _ <- Either.cond(diagnosis.omittedGroups == 0 &&
-      diagnosis.groups.forall(g => g.omittedOccurrences == 0 && g.occurrenceCount == g.occurrences.size) &&
-      errors.forall(_.occurrences.forall(_.omittedCharacters == 0)), (), "diagnostic-inventory-incomplete")
+      diagnosis.groups.forall(g => g.omittedOccurrences == 0 && g.occurrenceCount == g.occurrences.size), (), "diagnostic-inventory-incomplete")
     testcheck = check.kind == WorkflowSbtValidation.Kind.Test || check.kind == WorkflowSbtValidation.Kind.TestOnly
     _ <- Either.cond(!testcheck || (tests.status == "not-executed-because-compilation-failed" &&
       tests.compilationBlocked.nonEmpty && diagnosis.groups.forall(g => g.kind == "compiler-error" || g.kind == "compilation-failure")),
       (), "test-compilation-block-not-proven")
     _ <- Either.cond(errors.nonEmpty, (), "no-scala-compiler-diagnostic")
     occurrences = errors.flatMap(_.occurrences).sortBy(o => (if (o.stream == "stdout") 0 else 1, o.firstLine))
-    locators = occurrences.flatMap(_compiler_occurrence(check.identity, _))
+    locators = occurrences.flatMap(_compiler_occurrence(check.identity, _, receipt.stdout, receipt.stderr))
     _ <- Either.cond(locators.nonEmpty && locators.size == occurrences.size, (), "non-concrete-compiler-location")
   } yield check.kind -> locators
 
   private def _compiler_occurrence(identity: String,
-    occurrence: IncrementalSbtFailureDiagnosis.Occurrence): Option[CompilerLocator] = for {
+    occurrence: IncrementalSbtFailureDiagnosis.Occurrence, stdout: String, stderr: String): Option[CompilerLocator] = for {
     location <- occurrence.location
     if location.line > 0 &&
       location.file.endsWith(".scala") && !location.file.exists(_.isControl) &&
       Try(Path.of(location.file)).isSuccess
     column <- location.column.filter(_ > 0)
-    lines = occurrence.context.split("\\n", -1).toVector
-      .drop(occurrence.firstLine - occurrence.contextFirstLine)
-    if lines.headOption.exists(_.startsWith("[error]"))
-    diagnostic = lines.filter(_.startsWith("[error]")).mkString("\n")
+    text <- occurrence.stream match {
+      case "stdout" => Some(stdout)
+      case "stderr" => Some(stderr)
+      case _ => None
+    }
+    lines = if (text.isEmpty) Vector.empty else text.split("\\r?\\n", -1).toVector
+    if occurrence.firstLine > 0 && occurrence.lastLine >= occurrence.firstLine && occurrence.lastLine <= lines.size
+    slice = lines.slice(occurrence.firstLine - 1, occurrence.lastLine)
+    if slice.headOption.exists(_.startsWith("[error]"))
+    diagnostic = slice.filter(_.startsWith("[error]")).mkString("\n")
   } yield CompilerLocator(identity, location.file, location.line, column, diagnostic)
 
   private[admission] def compilerOwnedPath(root: Path, finding: CompilerLocator, owned: Set[String]): Either[String, String] = for {
@@ -409,8 +419,9 @@ private[smworkflow] object DeterministicRepair {
     _ <- Either.cond(reported.isAbsolute && reported.normalize == reported, (), "compiler-location-path-invalid")
     _ <- Either.cond(reported.startsWith(root), (), "compiler-location-outside-candidate-root")
     path = root.relativize(reported).toString
+    parts = path.split('/').toVector
     _ <- Either.cond(GoalPhasePurposeRepair.path(path) && path.endsWith(".scala") &&
-      (path.startsWith("src/main/scala/") || path.startsWith("src/test/scala/")) &&
+      parts.sliding(3).exists(p => p == Vector("src", "main", "scala") || p == Vector("src", "test", "scala")) &&
       !path.split('/').exists(Set("generated", "generated-sources", "src_managed", "source_managed", "target")),
       (), "compiler-source-not-handwritten")
     _ <- Either.cond(owned.contains(path), (), "compiler-source-not-owned")
@@ -433,7 +444,7 @@ private[smworkflow] object DeterministicRepair {
   def compilerMaterialEligibilityC(session: GoalPhaseNativeRun.Session, declaration: GoalPhaseNativeRun.Declaration,
     core: ActionCall.Core, source: InstanceRecord, candidate: GoalPhaseNativeCandidate.Saved,
     validation: GoalPhaseNativeValidation.Saved, owned: Set[String],
-    finding: CompilerLocator): Consequence[Either[String, CompilerMaterial]] = {
+    finding: CompilerLocator, observed: Option[Transaction] = None): Consequence[Either[String, CompilerMaterial]] = {
     val request = for {
       locators <- compilerEligibility(validation.payload)
       _ <- Either.cond(locators.exists(_.equals(finding)), (), "compiler-locator-not-retained")
@@ -458,9 +469,11 @@ private[smworkflow] object DeterministicRepair {
       case Left(reason) => Consequence.success(Left(reason))
       case Right((root, path, snapshot)) => Consequence.success {
         for {
-          selected <- _compiler_source(declaration, core, root, path, snapshot)
+          selected <- _compiler_source(declaration, core, root, path, snapshot, observed)
           (base, workspace) = selected
           reference = validation.record.revision.value.toString + ":" + finding.checkIdentity
+          _ <- Either.cond(observed.forall(t => t.session == source.identity.value && t.validationReference == reference),
+            (), "compiler-observed-effect-crosses-validation")
           document = Document(root.resolve(path).toUri.toString, snapshot.tree, 0, base)
           point = Position(finding.line - 1, finding.column - 1)
           diagnostic = Diagnostic("scala-compiler", document.uri, document.revision, document.version,
@@ -611,11 +624,14 @@ private[smworkflow] object DeterministicRepair {
   /** Caller supplies the admitted source. An unknown intent is never replayed. */
   def applyC(session: GoalPhaseNativeRun.Session, declaration: GoalPhaseNativeRun.Declaration,
     core: ActionCall.Core, source: InstanceRecord, transaction: Transaction,
-    ownedPaths: Set[String]): Consequence[TransactionObservation] = for {
+    ownedPaths: Set[String], observed: Option[ScalaMetalsProcess.Attempt] = None): Consequence[TransactionObservation] = for {
     _ <- if (validTransaction(transaction) && Option(ownedPaths).isDefined && ownedPaths.contains(transaction.path) &&
       (source.identity.value: String) == (transaction.session: String) && source.revision.value.toString == transaction.sourceRevision &&
       (transaction.workspace: String) == (RepositorySyncDirectoryList.workspace(core, "sm-workflow-repository"): String)) Consequence.unit
       else GoalPhaseNativeRun.invalid("deterministic transaction is not owned")
+    _ <- if (observed.forall(attempt => ScalaMetalsProcess.verifiedApplied(attempt).exists(p =>
+      p.copy(sourceRevision = source.revision.value.toString) == transaction))) Consequence.unit
+      else GoalPhaseNativeRun.invalid("observed Metals effect differs from the admitted transaction")
     existing <- retainedTransactionC(session, core, source)
     result <- existing match {
       case Some(observation) if observation.value.transaction == transaction => Consequence.success(observation)
@@ -629,18 +645,26 @@ private[smworkflow] object DeterministicRepair {
         adapter <- session.storage.bindMechanicalC(GoalPhaseNativeRun.advanceOperation, transactionCodec)
         initial = TransactionRecord(transaction, "apply", None)
         intended <- _saveTransactionC(adapter, declaration, core, source, source, initial, "intent")
-        written <- WorkflowFileExecution.writeTextC(core, target, path,
-          transaction.patched, FileWriteMode.UpdateExisting(transaction.expected))
-        outcome <- written.outcome match {
-          case FileWriteOutcome.Updated => Consequence.success("updated")
-          case FileWriteOutcome.Conflict(_) => Consequence.success("conflict")
-          case _ => GoalPhaseNativeRun.invalid("deterministic write outcome is unknown; do not replay")
-        }
+        outcome <- if (observed.nonEmpty) observeAppliedC(core, transaction)
+          else WorkflowFileExecution.writeTextC(core, target, path,
+            transaction.patched, FileWriteMode.UpdateExisting(transaction.expected)).flatMap(_.outcome match {
+              case FileWriteOutcome.Updated => Consequence.success("updated")
+              case FileWriteOutcome.Conflict(_) => Consequence.success("conflict")
+              case _ => GoalPhaseNativeRun.invalid("deterministic write outcome is unknown; do not replay")
+            })
         recorded = initial.copy(outcome = Some(outcome))
         next <- _saveTransactionC(adapter, declaration, core, source, intended, recorded, "result")
       } yield TransactionObservation(next, recorded)
     }
   } yield result
+
+  /** CNCF already performed this write. Observe the exact postimage without
+    * invoking any writer; a concurrent edit becomes a preserved conflict. */
+  private[admission] def observeAppliedC(core: ActionCall.Core, transaction: Transaction): Consequence[String] = for {
+    workspace <- WorkspaceId.parseC(transaction.workspace)
+    path <- WorkspaceFilePath.parseC(transaction.path)
+    current <- WorkflowFileExecution.readTextC(core, FileTarget(workspace), path)
+  } yield if (current.text.contains(transaction.patched)) "updated" else "conflict"
 
   def failedRevalidation(applied: TransactionObservation, source: InstanceRecord,
     candidate: GoalPhaseNativeCandidate.Saved, validation: GoalPhaseNativeValidation.Saved): Option[Rollback] = for {

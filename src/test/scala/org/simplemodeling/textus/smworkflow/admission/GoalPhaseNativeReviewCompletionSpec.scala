@@ -23,7 +23,8 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Pure actual-shaped history, completions, checks and producer values confer
   * no actual independence, command execution or installed acceptance.
   * @since   Oct. 19, 2026
-  * @version Oct. 24, 2026
+  *  version Oct. 24, 2026
+  * @version Dec. 11, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
@@ -41,6 +42,92 @@ final class GoalPhaseNativeReviewCompletionSpec extends AnyWordSpec with Matcher
   private val _report = W.Result("repair", "All semantic judgments are settled; remove only extra terminal LF",
     Vector("Remove the extra terminal LF in src/one.scala", "Remove the extra terminal LF in docs/check.md"),
     completionConditions = Some(_conditions))
+
+  private def _strategyRequest(kind: String): W.Request = {
+    val step = Option.when(kind != "ReviewPhase")("S1")
+    val raw = W.Request("controlled-strategy-session", "10", kind, step, 4,
+      "Assess the current owned change", _plan, _base, Vector.empty, Some(_current), None, None)
+    val instructions = Vector(GoalPhaseStepStrategy.Instruction("phase:controlled-phase", "Preserve distinctive integration invariant P33"),
+      GoalPhaseStepStrategy.Instruction("step:controlled-step", "Inspect defects beyond the suggested view and repair regressions"),
+      GoalPhaseStepStrategy.Instruction("strategy-safeguards", GoalPhaseStepStrategy.safeguards))
+    val draft = GoalPhaseStepStrategy.Application(GoalPhaseStepStrategy.applicationSchema,
+      raw.instanceIdentity, _plan.identity, _plan.revision, kind, step, raw.generation, _current,
+      "controlled-phase", Vector("controlled-step"), if (step.nonEmpty) _plan.steps.head.checks else _plan.phaseChecks,
+      instructions, "")
+    val application = draft.copy(digest = GoalPhaseStrategy.sha256(
+      io.circe.Printer.noSpaces.copy(sortKeys = true).print(draft.asJson)))
+    raw.copy(strategyContext = GoalPhaseStrategicTaskDesign.captureIssued(raw).map(_.copy(application = Some(application))))
+  }
+
+  "Revision-bound strategy application" should {
+    "construct only from adopted current designs and reject absent or changed Step bindings" in {
+      val request = _strategyRequest("ReviewStep").copy(strategyContext = None)
+      val phaseBinding = GoalPhaseStrategy.Binding(request.instanceIdentity, _plan, _base)
+      val phaseDesign = GoalPhaseStrategy.Design(_plan.steps.map(step => GoalPhaseStrategy.Step(step.identity,
+        Vector("Controlled output"), step.ownedPaths, step.dependencies, Vector.empty,
+        Vector("Preserve the selected boundary"), step.checks, Vector("Inspect integration"))),
+        Vector.empty, Vector("DISTINCTIVE-P33 integration"), _plan.phaseChecks)
+      def adopted(attempt: GoalPhaseStrategy.Attempt): GoalPhaseStrategy.Attempt = {
+        val facts = Map("ai.execution.provider" -> "openai", "ai.execution.model" -> "gpt-6-astra",
+          "ai.usage.reservation_basis" -> "verified-daily-reservation")
+        val receipt = facts.updated("ai.task.route_attempts", Json.obj(
+          "schema_version" -> "textus-ai.route-attempts.v1".asJson, "request_id" -> attempt.request.asJson,
+          "work_identity" -> attempt.work.asJson, "active_attempt_id" -> "controlled".asJson,
+          "attempts" -> Json.arr(Json.obj("attempt_id" -> "controlled".asJson, "route" -> "openai-daily".asJson,
+            "disposition" -> "completed".asJson, "receipt" -> facts.asJson))).noSpaces)
+        attempt.copy(disposition = "adopted", evidence = receipt,
+          observedDesigner = Some(GoalPhaseStrategy.Observation("openai", Some("gpt-6-astra"), receipt)))
+      }
+      val phase = adopted(GoalPhaseStrategy.intent(phaseBinding, "1").copy(design = Some(phaseDesign)))
+      val binding = GoalPhaseStepStrategy.Binding(request.instanceIdentity, _plan.identity, _plan.steps.head,
+        _base, Vector.empty, phaseDesign.steps.take(1), Json.Null, phaseDesign.integration)
+      val design = GoalPhaseStepStrategy.Design(_paths, Vector("Preserve invariants"), Vector("Minimal scoped change"),
+        Vector("Declared behavior"), Vector("Read current check receipts"), _plan.steps.head.checks,
+        Vector("Suggested viewpoint"), "Check repairs for regressions")
+      val step = adopted(GoalPhaseStrategy.stepIntent(phaseBinding, binding, "3").copy(stepDesign = Some(design)))
+      val constructed = take(GoalPhaseStepStrategy.applicationC(request, phase, Map("S1" -> step)))
+      GoalPhaseStepStrategy.applicationMatches(constructed, request) shouldBe true
+      GoalPhaseStepStrategy.applicationC(request, phase, Map.empty).isSuccess shouldBe false
+      val changed = step.copy(stepBinding = Some(binding.copy(step = binding.step.copy(purpose = "Changed purpose"))))
+      GoalPhaseStepStrategy.applicationC(request, phase, Map("S1" -> changed)).isSuccess shouldBe false
+      GoalPhaseStepStrategy.applicationC(request.copy(selectedPlan = _plan.copy(revision = "2")), phase,
+        Map("S1" -> step)).isSuccess shouldBe false
+    }
+
+    "retain the new typed boundary and reject dropped instructions and changed candidates without rewriting legacy work" in {
+      val request = _strategyRequest("ImplementStep")
+      val wire = W.inputCodec.encode(request)
+      wire.hcursor.get[String]("schemaVersion").toOption shouldBe Some("sm-workflow.goal-phase-native-work-request.v9")
+      W.inputCodec.decode(wire) shouldBe Right(request)
+      val dropped = wire.mapObject(_.add("payload", wire.hcursor.downField("payload").focus.get.mapObject(fields =>
+        fields.add("strategyContext", fields("strategyContext").get.mapObject(_.remove("application"))))))
+      W.inputCodec.decode(dropped).isLeft shouldBe true
+      val application = request.strategyContext.get.application.get
+      GoalPhaseStepStrategy.applicationValid(application.copy(instructions = application.instructions.tail)) shouldBe false
+      GoalPhaseStepStrategy.applicationMatches(application, request.copy(candidate = Some(_old))) shouldBe false
+      GoalPhaseStepStrategy.applicationMatches(application, request.copy(selectedPlan = _plan.copy(revision = "2"))) shouldBe false
+      GoalPhaseStepStrategy.applicationMatches(application, request.copy(generation = 5)) shouldBe false
+      val legacy = request.copy(strategyContext = request.strategyContext.map(_.copy(application = None)))
+      val legacyWire = W.inputCodec.encode(legacy)
+      legacyWire.hcursor.get[String]("schemaVersion").toOption shouldBe Some("sm-workflow.goal-phase-native-work-request.v8")
+      W.inputCodec.decode(legacyWire) shouldBe Right(legacy)
+    }
+
+    "bind every consumer kind to mandatory checks while preserving independent review and evidence follow-up" in {
+      Vector("ImplementStep", "RepairStep", "ReviewStep", "ReviewPhase").foreach { kind =>
+        val request = _strategyRequest(kind)
+        val application = request.strategyContext.get.application.get
+        GoalPhaseStepStrategy.applicationMatches(application, request) shouldBe true
+        GoalPhaseStepStrategy.applicationMatches(application.copy(mandatoryChecks = Vector("suggested-only")), request) shouldBe false
+        val rendered = GoalPhaseStepStrategy.render(application)
+        rendered should include ("distinctive integration invariant P33")
+        rendered should include ("outside suggested review questions")
+        rendered should include ("regressions introduced by repairs")
+        rendered should include ("Phase 30")
+        rendered should include ("Never claim an unobserved effect")
+      }
+    }
+  }
   private def _append(from: InstanceRecord, stage: String, cause: String): InstanceRecord =
     take(from.appendC(from.revision, GoalPhaseNativeRun.history(from, "phase." + stage, cause)))
   private def _record: InstanceRecord = {

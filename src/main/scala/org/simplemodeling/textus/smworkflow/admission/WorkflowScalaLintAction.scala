@@ -18,7 +18,7 @@ import org.simplemodeling.scalalint.{ScalaLintDelta, ScalaLintInput, ScalaLintPr
 /** Prepare optional typed FixCheck input from the Session candidate's lint policy.
   * @since   Nov. 19, 2026
   *  version Nov. 24, 2026
-  * @version Dec.  3, 2026
+  * @version Dec. 12, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object WorkflowScalaLintAction {
@@ -28,12 +28,27 @@ private[smworkflow] object WorkflowScalaLintAction {
   final case class Rewrite(scalaVersion: String, configuration: String,
     semanticdbRoots: Map[String, String] = Map.empty, syntaxRewrites: Set[String] = Set.empty)
 
-  private[admission] def formatterConfigurationC(core: ActionCall.Core, root: Path, workspace: String):
+  private[admission] def formatterEnabledC(core: ActionCall.Core, root: Path, workspace: String): Consequence[Boolean] =
+    new Reader(core, root, workspace).textC(root.resolve("project.yaml"))
+      .flatMap(WorkflowProjectDeclaration.scalafmtEnabledTextC)
+
+  private[admission] def formatterConfigurationC(core: ActionCall.Core, root: Path, workspace: String,
+    scalaVersion: String, verifyVersionByEngine: Boolean = false): Consequence[String] = for {
+    supplied <- new Reader(core, root, workspace).projectC(root.resolve(".scalafmt.conf"))
+    effective <- WorkflowScalaLintParameters.formatterC(scalaVersion, supplied, verifyVersionByEngine)
+    rendered <- scala.util.Try(effective.root.render(ConfigRenderOptions.concise().setJson(true)))
+      .fold(e => invalid(e.getMessage), Consequence.success)
+    _ <- if (rendered.getBytes(UTF_8).length <= 65536) Consequence.unit
+      else invalid("effective formatter configuration exceeds the input bounds")
+  } yield rendered
+
+  private[admission] def explicitFormatterConfigurationC(core: ActionCall.Core, root: Path, workspace: String):
     Consequence[Option[String]] = for {
     supplied <- new Reader(core, root, workspace).projectC(root.resolve(".scalafmt.conf"))
-    rendered <- scala.util.Try(supplied.map(config =>
-      config.resolve(ConfigResolveOptions.defaults().setUseSystemEnvironment(false)).root
-        .render(ConfigRenderOptions.concise().setJson(true)))).fold(e => invalid(e.getMessage), Consequence.success)
+    effective <- WorkflowScalaLintParameters.formatterExplicitC(supplied)
+    rendered <- scala.util.Try(effective.map(_
+      .root.render(ConfigRenderOptions.concise().setJson(true))))
+      .fold(e => invalid(e.getMessage), Consequence.success)
     _ <- if (rendered.forall(_.getBytes(UTF_8).length <= 65536)) Consequence.unit
       else invalid("effective formatter configuration exceeds the input bounds")
   } yield rendered
@@ -85,6 +100,8 @@ private[smworkflow] object WorkflowScalaLintAction {
         case "RedundantSyntax" => Option.when(syntax.isEmpty)("scalafix-rule-settings-not-admitted")
         case "ProcedureSyntax" if dialect != "3.3.8" => Some("unsupported-scala-dialect")
         case "ProcedureSyntax" => Option.when(effective.removedRules.contains(rule))("procedure-syntax-removed")
+        case "RemoveUnused" if !(dialect.startsWith("2.12.") || dialect.startsWith("2.13.") || dialect.startsWith("3.")) => Some("unsupported-scala-dialect")
+        case "RemoveUnused" => Option.when(!effective.rules.contains(rule))("scalafix-rule-not-configured")
         case "OrganizeImports" if dialect != "3.3.8" => Some("unsupported-scala-dialect")
         case "OrganizeImports" => Option.when(!(effective.rules.contains(rule) &&
           effective.config.hasPath("OrganizeImports.removeUnused") &&
@@ -95,7 +112,7 @@ private[smworkflow] object WorkflowScalaLintAction {
       configuration = effective.config.root.render(ConfigRenderOptions.concise().setJson(true))
       _ <- gate(if (configuration.getBytes(UTF_8).length <= 65536) Consequence.unit
         else invalid("effective rewrite configuration exceeds lint input bounds"), "scalafix-configuration-too-large")
-      roots <- if (rule == "OrganizeImports")
+      roots <- if (Set("OrganizeImports", "RemoveUnused")(rule))
         gate(WorkflowProjectDeclaration.semanticdbRootsTextC(declaration), "semanticdb-roots-invalid")
       else Right(Map.empty[String, String])
     } yield Rewrite(dialect, configuration, roots, syntax)

@@ -80,6 +80,12 @@ def main():
         versions = re.findall(r'(?m)^\s*version\s*[:=]\s*[\"\']?([^\s\"\']+)', config)
     if versions != ['3.8.6']:
         raise ValueError('configuration must select the fixed Scalafmt 3.8.6 engine')
+    version_result = subprocess.run([args.java, '-cp', classpath, 'org.scalafmt.cli.Cli', '--version'],
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15, check=False)
+    version_text = (version_result.stdout + b'\n' + version_result.stderr).decode('utf-8', errors='replace')
+    found_versions = re.findall(r'(?<![0-9])([0-9]+\.[0-9]+\.[0-9]+)(?![0-9])', version_text)
+    if version_result.returncode != 0 or found_versions != ['3.8.6']:
+        raise ValueError('actual Scalafmt engine version is unavailable or incompatible')
     with tempfile.TemporaryDirectory(prefix='sm-scala-preview-', dir=Path.cwd()) as temp:
         root = Path(temp)
         for name, content in configs.items():
@@ -106,7 +112,7 @@ def main():
             raise ValueError('formatter returned empty output for nonempty source')
         output = {'schemaVersion': 'sm-workflow.scalafmt-preview-output.v1', 'status': 'completed' if result.returncode == 0 else 'failed',
                   'path': str(path), 'source': result.stdout.decode('utf-8') if result.returncode == 0 else None,
-                  'diagnostic': result.stderr.decode('utf-8', errors='replace')}
+                  'diagnostic': result.stderr.decode('utf-8', errors='replace'), 'engineVersion': found_versions[0]}
         sys.stdout.write(json.dumps(output, ensure_ascii=False, separators=(',', ':')))
 
 

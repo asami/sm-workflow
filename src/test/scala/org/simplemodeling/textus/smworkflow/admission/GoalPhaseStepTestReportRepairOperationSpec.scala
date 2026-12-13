@@ -28,11 +28,13 @@ import SplitPhaseExplicitPartitionFixture.take
   * executable deliberately emits fixture INVALID reports; it runs no tests
   * and provides no successful selected-test or genuine Human evidence.
   * @since   Oct. 27, 2026
-  * @version Nov. 19, 2026
+  *  version Nov. 19, 2026
+  * @version Dec. 12, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
 final class GoalPhaseStepTestReportRepairOperationSpec extends AnyWordSpec with GoalPhaseValidationRecoveryOperationFixture with GivenWhenThen {
+  override protected def recoveryStrategyFixture = true
   private val _classes = Vector("fixture.OneSpec", "fixture.TwoSpec")
   override protected def _recovery_plan = O.Plan("step-report-operation", "2", "phase-2", "sm-workflow",
     Vector(O.Step("step-1", "Correct only the fixture report", Vector("value.txt"), Vector.empty, Vector("focused"))),

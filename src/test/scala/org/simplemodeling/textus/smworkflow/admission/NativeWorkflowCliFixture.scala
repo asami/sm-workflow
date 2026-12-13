@@ -26,7 +26,7 @@ import GoalPhaseAcceptanceBoundary as A
   * @since   Oct. 13, 2026
   *  version Oct. 28, 2026
   *  version Nov. 27, 2026
-  * @version Dec.  3, 2026
+  * @version Dec. 12, 2026
   * @author  ASAMI, Tomoharu
   */
 private[admission] object NativeWorkflowCliFixture {
@@ -1015,7 +1015,10 @@ private[admission] object NativeWorkflowCliFixture {
     formatter: Boolean = false, excludeFormatter: Boolean = false, scalafixRule: Option[String] = None,
     history: Boolean = false, rejectFormattedCandidate: Boolean = false, structuralLint: Boolean = false,
     terminalMetrics: Boolean = false, declareProcedurePolicy: Boolean = true,
-    metalsBeforeProcedure: Boolean = false, stringInterpolationCleanup: Boolean = false): Scenario = {
+    metalsBeforeProcedure: Boolean = false, stringInterpolationCleanup: Boolean = false,
+    captureFormatterCompileInputs: Boolean = false, managedFormatterPrograms: Option[Path] = None,
+    managedFormatterConfiguration: Option[String] = None, legacyFormatterWithoutDialect: Boolean = false,
+    testFormattedRepair: Boolean = false, legacyFormatterProjectOverride: Option[String] = None): Scenario = {
     val membershipRepair = Option.when(mode.startsWith("membership-"))(mode.stripPrefix("membership-"))
     val metalsMode = if (membershipRepair.nonEmpty) "completed" else mode
     val registerMetals = !scalafixRule.contains("ProcedureSyntax") || metalsBeforeProcedure
@@ -1024,22 +1027,64 @@ private[admission] object NativeWorkflowCliFixture {
     require(!scalafixRule.contains("OrganizeImports") || (scala3 && formatter && history))
     require(!structuralLint || (scala3 && formatter && !excludeFormatter && scalafixRule.isEmpty))
     require(!terminalMetrics || scalafixRule.contains("RedundantSyntax"))
+    require(managedFormatterConfiguration.isEmpty || (managedFormatterPrograms.nonEmpty && !formatter))
+    require(!legacyFormatterWithoutDialect || formatter)
+    require(legacyFormatterProjectOverride.isEmpty || formatter)
+    require(!testFormattedRepair || (formatter && mode == "completed" && scalafixRule.isEmpty && !structuralLint))
     require(membershipRepair.forall(Set("pass", "rollback", "refuse", "unavailable", "ambiguous", "array", "local")) &&
       (membershipRepair.isEmpty || (scala3 && !formatter && scalafixRule.isEmpty && !structuralLint)))
     val parent = Files.createDirectories(_primary.resolve("target/sm-workflow/work/native-cli"))
     val root = Files.createTempDirectory(parent, if (scala3) "packaged-metals-3-" else "packaged-metals-2-").toRealPath()
     TypedSbtHostPlanFixture.build(root, true)
     val repository = root.resolve("repository")
-    if (formatter || scalafixRule.nonEmpty || membershipRepair.nonEmpty) Files.writeString(root.resolve("packaged-scala-tools"), "enabled")
+    if (testFormattedRepair) {
+      val test = repository.resolve("src/test/scala/ProductCheck.scala")
+      Files.writeString(test, Files.readString(test).replace("    println(\"PRODUCT_CHECK_PASSED\")",
+        """    assert(java.nio.file.Files.readString(root.resolve("src/main/scala/RepairExample.scala")).contains("val value = 1"))
+          |    assert(RepairExample.value == 1)
+          |    println("PRODUCT_CHECK_PASSED")""".stripMargin))
+    }
+    val managedPrograms = managedFormatterPrograms.toVector.flatMap { file =>
+      val configured = parse(Files.readString(file)).fold(throw _, identity)
+      val programs = configured.as[Vector[Json]].fold(throw _, identity)
+      def operation(row: Json): String = row.hcursor.get[String]("operation").fold(throw _, identity)
+      require(programs.map(operation).sorted == Vector("bsp-target-discovery", "scalafmt-apply", "scalafmt-effective-preview"),
+        "Select the three independently registered fixture operations")
+      val discovery = programs.find(operation(_) == "bsp-target-discovery").get.hcursor
+      val executable = discovery.get[String]("bspExecutable").fold(throw _, identity)
+      val args = discovery.get[Vector[String]]("bspArguments").fold(throw _, identity)
+      // sbt rewrites its connection file when it starts. Its own serialization
+      // must preserve the workspace snapshot already bound to the request.
+      val connection = Json.obj("name" -> Json.fromString("sbt"),
+        "version" -> Json.fromString("1.9.7"), "bspVersion" -> Json.fromString("2.1.0-M1"),
+        "languages" -> Json.arr(Json.fromString("scala")),
+        "argv" -> Json.fromValues((executable +: args).map(Json.fromString)))
+      Files.writeString(Files.createDirectories(repository.resolve(".bsp")).resolve("sbt.json"), connection.noSpaces)
+      Files.writeString(repository.resolve(".gitignore"), "\n.bsp/\n", java.nio.file.StandardOpenOption.APPEND)
+      programs.map(row => row.mapObject(_.add("target", Json.fromString("sm-workflow-repository"))
+        .add("profile", Json.fromString("local"))))
+    }
+    if (formatter || scalafixRule.nonEmpty || membershipRepair.nonEmpty || managedFormatterConfiguration.nonEmpty)
+      Files.writeString(root.resolve("packaged-scala-tools"), "enabled")
     val build = repository.resolve("build.sbt")
     if (scala3) Files.writeString(build, Files.readString(build).replace("2.12.18", "3.3.8"))
+    if (captureFormatterCompileInputs) Files.writeString(build, Files.readString(build) + """
+      |Compile / sourceGenerators += Def.task {
+      |  val source = IO.read(baseDirectory.value / "src/main/scala/RepairExample.scala")
+      |  val snapshots = baseDirectory.value.getParentFile / "formatter-compile-inputs"
+      |  IO.createDirectory(snapshots)
+      |  val index = Option(snapshots.list()).toSeq.flatten.size
+      |  IO.write(snapshots / (index.toString + ".scala"), source)
+      |  Seq.empty[java.io.File]
+      |}.taskValue
+      |""".stripMargin)
     val declarepolicy = scalafixRule.exists(rule => rule != "ProcedureSyntax" || declareProcedurePolicy)
     if (formatter || declarepolicy) Files.writeString(repository.resolve("project.yaml"),
       "build:\n  scalaVersion: \"" + (if (scala3) "3.3.8" else "2.12.18") + "\"\n" +
         "validation:\n  sharedScalaLint: true\n" +
         (if (scalafixRule.contains("OrganizeImports"))
           "  scalaLint:\n    semanticdbRoots:\n      compile: target/semanticdb\n  metals:\n    enabled: true\n    serverIdentity: scala-metals-1-5-3\n    timeoutMillis: 1000\n"
-         else "  metals:\n    enabled: false\n"))
+         else "  metals:\n    enabled: " + testFormattedRepair.toString + "\n"))
     scalafixRule.foreach { rule =>
       require(Set("RedundantSyntax", "ProcedureSyntax", "OrganizeImports")(rule))
       if (declarepolicy) Files.writeString(repository.resolve(".scalafix.conf"), "rules = [" + rule + "]\n" +
@@ -1079,9 +1124,12 @@ private[admission] object NativeWorkflowCliFixture {
       |}
       |""".stripMargin)
     if (formatter) Files.writeString(repository.resolve(".scalafmt.conf"),
-      "version = \"3.8.6\"\nrunner.dialect = " + (if (scala3) "scala3" else "scala212") + "\n" +
+      "version = \"3.8.6\"\n" +
+        (if (legacyFormatterWithoutDialect) "" else "runner.dialect = " + (if (scala3) "scala3" else "scala212") + "\n") +
         (if (history) "docstrings.style = keep\n" else "") +
-        (if (excludeFormatter) "project.excludePaths = [\"src/main/scala/RepairExample.scala\"]\n" else ""))
+        (if (excludeFormatter) "project.excludePaths = [\"src/main/scala/RepairExample.scala\"]\n" else "") +
+        legacyFormatterProjectOverride.getOrElse(""))
+    managedFormatterConfiguration.foreach(config => Files.writeString(repository.resolve(".scalafmt.conf"), config))
     if (structuralLint) _packaged_structural_lint(repository)
     membershipRepair.foreach(value => VectorMembershipRepairFixture.configure(repository, value, _primary, _shared_lint_rule_artifact()))
     if (history) {
@@ -1093,7 +1141,8 @@ private[admission] object NativeWorkflowCliFixture {
     val paths = Vector("src/main/scala/RepairExample.scala", "project.yaml")
     val checks = Vector(GoalPhaseNativeValidation.Check("compile", 1, WorkflowSbtValidation.Kind.Compile)) ++
       Option.when(structuralLint || membershipRepair.nonEmpty)(GoalPhaseNativeValidation.Check("scala-lint", 2, WorkflowSbtValidation.Kind.FixCheck)) ++
-      Option.when(membershipRepair.nonEmpty)(GoalPhaseNativeValidation.Check("membership-tests", 3, WorkflowSbtValidation.Kind.TestOnly))
+      Option.when(membershipRepair.nonEmpty)(GoalPhaseNativeValidation.Check("membership-tests", 3, WorkflowSbtValidation.Kind.TestOnly)) ++
+      Option.when(testFormattedRepair)(GoalPhaseNativeValidation.Check("repaired-source-test", 2, WorkflowSbtValidation.Kind.Test))
     val normal = ThreeWorkflowNormalHostFixture.definition(root)
     val host = normal.copy(target = normal.target.copy(root = repository.toString), goal = normal.goal.copy(
       input = input, candidatePaths = paths, stepValidation = normal.goal.stepValidation.copy(checks = checks),
@@ -1168,14 +1217,18 @@ private[admission] object NativeWorkflowCliFixture {
     val membershiptests = Option.when(membershipRepair.nonEmpty)(TypedSbtHostPlanFixture.plan(root,
       TypedSbtHostPlanFixture.normalExecutable, Vector(3), operation = org.goldenport.cncf.processexecution.SbtOperation.TestOnly,
       testClasses = Vector("example.MembershipSpec")))
+    val formattertests = Option.when(testFormattedRepair)(TypedSbtHostPlanFixture.plan(root,
+      TypedSbtHostPlanFixture.normalExecutable, Vector(2), operation = org.goldenport.cncf.processexecution.SbtOperation.Test))
+    val extraTests = membershiptests.orElse(formattertests).toVector
     def _array_(value: Json, key: String): Vector[Json] = value.hcursor.get[Vector[Json]](key).fold(throw _, identity)
     val lintprograms = lint.toVector.flatMap(_array_(_, "sbtPrograms")).map(_.mapObject(_.add("lintInput", Json.True)))
-    val testprograms = membershiptests.toVector.flatMap(_array_(_, "sbtPrograms"))
+    val testprograms = extraTests.flatMap(_array_(_, "sbtPrograms"))
     val grants = _array_(process, "grants").map { grant =>
       val capabilities = grant.hcursor.get[Vector[Json]]("capabilities").fold(throw _, identity)
       val added = Option.when(registerMetals)(Json.fromString(ScalaMetalsProcess.capability)).toVector ++
         (if (formatter) Vector(Json.fromString(formatcap)) else Vector.empty) ++
-        (if (formatter || scalafixRule.nonEmpty) Vector(Json.fromString(WorkflowScalaToolProcess.scalafixCapability)) else Vector.empty)
+        (if (formatter || scalafixRule.nonEmpty) Vector(Json.fromString(WorkflowScalaToolProcess.scalafixCapability)) else Vector.empty) ++
+        managedPrograms.map(_.hcursor.downField("capability").focus.getOrElse(throw new AssertionError("Missing managed capability")))
       grant.mapObject(_.add("capabilities", Json.fromValues((capabilities ++ added ++
         (lintprograms ++ testprograms).map(_.hcursor.downField("capability").focus.getOrElse(throw new AssertionError("Missing lint/test capability"))) ++ gitCapabilities).distinct)))
     }
@@ -1183,12 +1236,18 @@ private[admission] object NativeWorkflowCliFixture {
     val updated = process.mapObject(_.add("gitPrograms", Json.fromValues(
       if (terminalMetrics) gitPrograms else _array_(process, "gitPrograms") ++ gitPrograms))
       .add("sbtPrograms", Json.fromValues(sbt ++ lintprograms ++ testprograms))
-      .add("workspaces", Json.fromValues(_array_(process, "workspaces") ++ (lint.toVector ++ membershiptests.toVector).flatMap(_array_(_, "workspaces"))))
-      .add("workspaceGrants", Json.fromValues(_array_(process, "workspaceGrants") ++ (lint.toVector ++ membershiptests.toVector).flatMap(_array_(_, "workspaceGrants"))))
+      .add("workspaces", Json.fromValues(_array_(process, "workspaces") ++ (lint.toVector ++ extraTests).flatMap(_array_(_, "workspaces"))))
+      .add("workspaceGrants", Json.fromValues(_array_(process, "workspaceGrants") ++ (lint.toVector ++ extraTests).flatMap(_array_(_, "workspaceGrants"))))
       .add("grants", Json.fromValues(grants))
       .add("programs", Json.fromValues(programs ++ Option.when(registerMetals)(program) ++ formatprogram)))
+    val runtimePlan = if (managedPrograms.isEmpty) updated else updated.mapObject { fields =>
+      val version = fields.add("schema", Json.fromString("cncf.runtime-process-execution.v10"))
+        .add("scalaToolPrograms", Json.fromValues(managedPrograms))
+      Vector("gitRepositories", "validationChecks", "sessionCandidateWorkspaces", "workspaceInitializations", "flutterPrograms")
+        .foldLeft(version)((value, key) => value.add(key, Json.arr()))
+    }
     val configured = config.mapObject { fields =>
-      val base = fields.add("textus.subsystem.process-execution.plan", Json.fromString(updated.noSpaces))
+      val base = fields.add("textus.subsystem.process-execution.plan", Json.fromString(runtimePlan.noSpaces))
       if (history) base.add("sm-workflow.source.history.style", Json.fromString("goldenport"))
         .add("sm-workflow.source.history.rule", PrimaryGenerationHistorySpecificationFixture.rule)
       else if (excludeFormatter) base.add("sm-workflow.source.style", Json.fromString("goldenport"))

@@ -18,7 +18,7 @@ import GoalPhaseOrderedProgression as O
 /** Owns the saved dispatch boundary for one independent native GoalPhase review.
   * @since   Nov. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 10, 2026
+  * @version Dec. 11, 2026
   */
 private[admission] object GoalPhaseNativeReviewAttempt {
   val intentCause = "ordered-native-review-api:intent"
@@ -248,6 +248,8 @@ private[admission] object GoalPhaseNativeReviewAttempt {
   private def _effective_result_attempt(value: Retained): Attempt =
     value.value.outcome.flatMap(value.outcomeFollowup).fold(value.value)(round =>
       value.value.copy(binding = value.value.binding.copy(attempt = round.value.requestId)))
+
+  def admittedResultBinding(value: Retained): Binding = _effective_result_attempt(value).binding
 
   private def _conclusive_receipt(binding: Binding, receipt: Receipt): Boolean = {
     val facts = receipt.facts.hcursor

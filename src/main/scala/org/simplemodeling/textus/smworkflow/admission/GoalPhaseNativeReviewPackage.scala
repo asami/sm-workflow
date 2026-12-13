@@ -9,7 +9,7 @@ import org.goldenport.cncf.processexecution.{GitBlobContent, GitObjectId, GitOpe
 /** Supply a complete issued patch with text observed from its frozen candidate tree.
   * @since   Nov. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec.  3, 2026
+  * @version Dec. 10, 2026
   */
 private[admission] object GoalPhaseNativeReviewPackage {
   private val _regular_modes = Set("100644", "100755")
@@ -32,6 +32,26 @@ private[admission] object GoalPhaseNativeReviewPackage {
       "content" -> Json.fromString(content)).noSpaces.getBytes(UTF_8).length
   }
   final case class MaterialObservation(files: Option[Vector[(String, String)]], minimumBytes: Option[Long])
+
+  /** Check the complete captured instruction set after packet compaction and
+    * grouping, before a provider can see it. Source-range follow-up does not
+    * replace this candidate-bound contract. Legacy packets have no capture. */
+  private[admission] def strategyApplicationMatches(packet: Json): Boolean = {
+    val contract = packet.hcursor.downField("contract")
+    contract.downField("strategyApplication").focus match {
+      case None => true
+      case Some(raw) => raw.as[GoalPhaseStepStrategy.Application].toOption.exists { application =>
+        val plan = contract.downField("selectedPlan")
+        GoalPhaseStepStrategy.applicationValid(application) &&
+          packet.hcursor.get[String]("kind").toOption.contains(application.workKind) &&
+          packet.hcursor.downField("candidate").get[String]("head").toOption.contains(application.candidate.head) &&
+          packet.hcursor.downField("candidate").get[String]("tree").toOption.contains(application.candidate.tree) &&
+          plan.get[String]("identity").toOption.contains(application.planIdentity) &&
+          plan.get[String]("revision").toOption.contains(application.planRevision) &&
+          contract.get[Option[String]]("stepIdentity").toOption.contains(application.step)
+      }
+    }
+  }
 
   def deletedName(path: String): String = s"$path [deleted from candidate]"
 

@@ -29,7 +29,8 @@ import SplitPhaseExplicitPartitionFixture.take
   * Fixture-ignored documents exercise acquisition and decisions, not tracked
   * document writeback, Step commits, SBT/provider execution or full B2 acceptance.
   * @since   Oct. 17, 2026
-  * @version Oct. 24, 2026
+  *  version Oct. 24, 2026
+  * @version Dec. 12, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -46,7 +47,7 @@ final class GoalPhaseDocumentLiveOperationSpec extends AnyWordSpec with GivenWhe
       root.resolve("upstream.git").toString), kinds = TypedGitHostPlanFixture.observations)
 
   private def _step(identity: String): O.Step =
-    O.Step(identity, "Implement " + identity, Vector("value.txt"), Vector.empty, Vector("test"))
+    O.Step(identity, "Implement " + identity, Vector("fixture-" + identity + ".txt"), Vector.empty, Vector("test"))
   private def _root(): Path = Files.createTempDirectory(Files.createDirectories(
     Path.of("target/sm-workflow/work/document-live").toAbsolutePath), "episode-").toRealPath()
   private def _host(root: Path): ThreeWorkflowRuntimeParameters.Definition = {
@@ -104,23 +105,23 @@ final class GoalPhaseDocumentLiveOperationSpec extends AnyWordSpec with GivenWhe
       SmWorkflowComponent.componentId, _configuration_, Vector(catalog.definition), _collection_("instances"), _collection_("continuations"))
   } yield storage
   private def _with_episode(root: Path, initialize: Boolean = true)(task: Episode => Unit): Unit =
-    _with_runtime_(root, "DocumentLive", Some(_host(root))) { (owner, component, actor, prepare) =>
+    _with_runtime_(root, "DocumentLive", Some(_host(root)), GoalPhaseStrategyCallerFixture.parameters(root)) { (owner, component, actor, prepare) =>
       if (initialize) prepare(call => call.setupC(_setup_commands_(root, "DocumentLive").size).flatMap { _ =>
         _documents(root)
         _install_c(call)
       })
-      task(new Episode(owner, component, actor, prepare))
+      task(new Episode(root, owner, component, actor, prepare))
     }
 
-  private final class Episode(owner: Subsystem, component: org.goldenport.cncf.component.Component,
+  private final class Episode(root: Path, owner: Subsystem, component: org.goldenport.cncf.component.Component,
     actor: ExecutionContext, prepare: (Setup => Consequence[Unit]) => Unit) {
     def call(operation: String, properties: List[Property]) = owner.executeOperationResponseInContext(
       Request.of(component = component.name, service = "GoalPhaseService", operation = operation, properties = properties), actor)
     def invoke[A: org.goldenport.convert.ValueReader](operation: String, properties: List[Property]): A =
       read_value[A](take(call(operation, properties)))
     def start(): V.GoalPhaseStartResult = invoke[V.GoalPhaseStartResult]("startGoalPhase", NativeWorkflowOperationInputFixture.goal(_input))
-    def advance(identity: String): V.GoalPhaseAdvanceResult = invoke[V.GoalPhaseAdvanceResult]("advanceGoalPhase",
-      NativeWorkflowOperationInputFixture.advance(identity))
+    def advance(identity: String): V.GoalPhaseAdvanceResult = advance_with_test_strategy(root, () =>
+      invoke[V.GoalPhaseAdvanceResult]("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(identity)))(call)
     def current(identity: String): InstanceRecord = {
       var actual = Option.empty[InstanceRecord]
       prepare(call => call.goalCurrentC(InstanceIdentity(identity)).map(value => { actual = Some(value); () }))
@@ -424,7 +425,10 @@ final class GoalPhaseDocumentLiveOperationSpec extends AnyWordSpec with GivenWhe
         _context_of(work).summary should include("Accept step-1 A")
         episode.selection(initial) shouldBe None
         _document_events(current) shouldBe empty
-        current.history.size shouldBe initial.history.size + 1
+        current.history.drop(initial.history.size).map(_.causation.value) shouldBe Vector(
+          "ordered-phase-strategy:intent", "ordered-phase-strategy:result", "ordered-phase-strategy:result",
+          "ordered-phase-strategy:result", "ordered-phase-strategy:intent", "ordered-phase-strategy:result",
+          "ordered-phase-strategy:result", "ordered-phase-strategy:result", "ordered-implementation-issued:" + identity)
         current.suspension should not be empty
         episode.observe().dirty shouldBe empty
       }

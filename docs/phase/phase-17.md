@@ -4,7 +4,7 @@ Status: planned; implementation and acceptance pending
 Planned: 2026-10-26 (Asia/Tokyo)
 Owner: sm-workflow development
 Scheduled: immediately after [Phase 34](phase-34.md) in the [current roadmap](README.md#adopted-development-priority--2026-11-24).
-After formal Phase 17 completion, switch to NICT work before starting [Phase 28.3](phase-28.3.md).
+Proceed directly to [Phase 35](phase-35.md) after formal Phase 17 completion.
 Predecessors: [Phase 6.7](phase-6.7.md) shared Task/FIX route and the delivered [Phase 6.8](phase-6.8.md) delegation contract
 Checklist: [P17 acceptance](phase-17-checklist.md)
 
@@ -16,9 +16,12 @@ This is not a second Task/fix engine or a requirement to implement every possibl
 skill. The original [GoalTask](../notes/goal-task-delivery-plan.md) and
 [FIX](../notes/standalone-fix-delivery-plan.md) plans remain requirement detail.
 
-## Practical delivery before Phase 23
+## Release scope
 
-Deliver Phase 17 as a whole, keeping X1–X5 and adding X6–X9 below.
+Deliver all nine units in the order below. Close Phase 17 when P17-01 through
+P17-13 pass through the installed entry points, known functional blockers
+are resolved and X5 verifies the combined release. Use controlled projects,
+two test chats and controlled provider responses where appropriate.
 Do not reimplement or reopen the existing commands. Bring
 `sm-goal-task`, `sm-test-fix`, `sm-review-fix` and `sm-delegate-task`
 to practical readiness, preserving each command's scope, review, commit and
@@ -33,16 +36,19 @@ caller and runtime behavior from observed results. Demonstrate release
 readiness in a controlled installed environment; real ongoing project work or
 a particular live destination is not a completion gate.
 
-Reuse the shared Textus AI routing and allowance settings/ledger at the
-runtime owner, including the delegate destination: deterministic repair
-where appropriate, eligible local inference, then verified complimentary
-allowance. Do not silently fall through to a paid API route or Codex when
-those paths are unavailable; preserve an explicit, separately authorized
-choice and record no-call or refusal reasons. Retain selected route,
-attributable usage when available, and actual validation. Reuse the narrow
-dispatch binding if required, not a second router or ledger. Phase 25.6 keeps
-shared-route stabilization, timeouts and comparative measurement; its entire
-qualification is not a prerequisite.
+### X6 — Shared routing
+
+Use the [Phase 32 dispatcher](phase-32.md#p32-03--include-claude-code-in-the-ai-opportunity-route-order)
+and the existing Textus AI settings and ledger at the execution owner,
+including the delegate destination. After applicable deterministic work,
+evaluate eligible local inference, verified daily OpenAI, Claude Code CLI
+and authorized Codex in order. Honor caller permissions, review independence
+and each route's limits. Record exclusions, actual executor, usage when
+available, reservation and settlement, and validation. An existing grant
+covers only its stated scope. With no eligible route, return the reason and
+remaining work. Never infer paid API or Codex authority from exhaustion.
+
+### X7 — Reliable delegation
 
 The delegation path verifies authorized dispatch, selected checks, local
 commit, required `publishLocal`, result return and requester adoption/re-entry
@@ -52,6 +58,25 @@ operational confirmation transferred from Phase 6.8 belongs to
 [P22-14](phase-22.md#phase-68-delegation-operational-qualification); reuse
 attributable Phase 17 or ordinary-use receipts there, without double testing
 or marking unobserved outcomes passed.
+
+Use the [P34 handoff failures](../journal/2026/12/2026-12-11-force-closure-bug-fixes.md#open-bug-2026-12-12--p34-delegatetask-handoff-and-waiting)
+as regression cases. Resolve the destination's registered component separately
+from its repository name. Check the requested paths, validation profile and
+publication target together before dispatch. Resolve missing information with
+the destination and report any actual grant gap to its owner.
+
+Send the adopted destination input or a readable reference, request ID,
+original authority, return chat and permitted reply fields in the first
+message. Recover missing material under the same request. In normal wait
+mode the requester follows the destination cursor across timeouts, even
+without a Start notification. Relay actionable blockers with the next owner
+within the agreed scope. Honor explicit notification-only mode.
+
+At ReturnReady, send the authorized return directly. Reconcile delivery and
+adoption on resume before retrying any effect. Apply existing authority to
+covered repairs and returns. Use supported scope and retry operations for
+routine additions and retries. Escalate only a real unresolved choice or
+missing authority, with its impact and options.
 
 ## Commit existing changes (X8)
 
@@ -115,31 +140,32 @@ is not a reason to broaden the candidate. For proven fan-out, inspect the
 defining site and a representative use first; avoid issuing repairs for
 downstream locations that may disappear on recompilation.
 
-1. Attempt a behavior-preserving deterministic correction first (e.g.,
-   an applicable existing Metals or Scalafix rule). Reuse the existing
-   validation and refusal rules. Do not dispatch AI for a resolved case.
-2. Use an eligible local LLM for bounded single-file work. Give it the
-   original diagnostics, the relevant code and only indispensable
-   definitions or signatures. Route a known cross-file repair directly to
-   an eligible OpenAI API model when local inference is unsuitable; do
-   not issue an unnecessary local attempt. Use verified complimentary
-   allowance when available and otherwise honor existing route eligibility,
-   budget and authorization. No new implicit paid fallback. If no route
-   qualifies, return the remaining diagnostics and reason.
+1. Reuse [Phase 34](phase-34.md#runtime-order) for deterministic fixes,
+   Metals QuickFix and matching Scalafix rules. Carry unresolved diagnostics
+   and ambiguous actions into AI repair. End escalation when errors clear.
+2. Use X6 for residual failures. Prefer local inference for bounded work.
+   For a proven cross-file cause, record why local is unsuitable before
+   proceeding directly to eligible verified daily OpenAI. Evaluate Claude
+   and authorized Codex under the same policy if earlier routes decline.
 3. On a precise missing-evidence request, obtain only the needed evidence
    within the same work scope. Do not repeat identical input without new
    evidence or a materially different approach. Apply the [Phase 30](phase-30.md)
    per-request limits to final serialized UTF-8 input, including instructions
    and follow-ups: local 100,000 bytes, OpenAI API 524,288 bytes (512 KiB),
-   or a stricter configured cap. Keep omitted evidence explicit; decline or
-   rescope if the required context cannot fit. Bind proposed edits to the
+   or a stricter configured cap. If evidence cannot fit, record the route
+   refusal and evaluate the next eligible route under its own limits. Bind proposed edits to the
    authorized candidate and reject stale or out-of-scope proposals.
-4. Recompile after an admitted cause-level change, then run the originally
-   selected verification before accepting the standalone result. Discard
+4. Use the shared Phase 34 post-edit step for initial implementation and
+   each applied tool or AI fix. Format eligible changed Scala files once
+   before Compile or TestCompile. Skip formatting on unchanged retries and
+   diagnostic-only work. If parsing fails, retain the failure, obtain
+   compiler diagnostics and return after syntax repair. Scalafmt is excluded
+   from repair selection and repair counts. Run the original checks and any
+   required review on the same formatted candidate. Discard
    diagnostics absent from the new compile instead of repairing their old
    locations, and retain actual remaining findings. Stop the ordinary loop
-   on repeated nonprogress, spreading/regressing diagnostics, required scope
-   expansion or exhausted budget. Preserve the reason and evidence; do not
+   on repeated nonprogress, spreading/regressing diagnostics, scope expansion
+   beyond existing authority or exhausted budget. Preserve the reason and evidence; do not
    reset attempt counters. The Astra-only strategic recovery in
    [Phase 23 P23-05](phase-23.md#bounded-divergence-recovery-p23-05) remains
    a later integration, not a Phase 17 requirement or editing route.
@@ -161,27 +187,27 @@ publish or synchronize them.
 
 ## Delivery order
 
-Phase 17 is the holding plan for remaining extensions, not a requirement to
-implement them all in one batch. When real development needs an item, transfer
-the smallest coherent slice into the appropriate active or next Phase. Record
-the originating GTASK/SFIX and P17 IDs, destination, acceptance conditions and
-retained evidence in both plans. The destination then owns execution/acceptance;
-mark the source item transferred, not completed or independently executable.
-Unselected items remain here. Do not enlarge an already executing Step silently
-or reset its Session, history, counts or applicable results. An initial transfer
-may be into 6.7; later needs need not reopen a completed 6.7.
+Execute X6 → X7 → X9 → X8 → X1/X2 → X3/X4 → X5. Preserve the
+original IDs, Sessions, accepted results, history and counters.
 
-| Unit | Transferred remainder | Outcome |
+| Unit | Scope | Outcome |
 | --- | --- | --- |
+| X6 | Shared AI for Task/FIX and delegation | Phase 32 routes, attributable usage and safe refusal across the existing callers |
+| X7 | Delegation readiness | Controlled installed end-to-end delivery and requester re-entry under the Phase 6.8 contract |
+| X9 | Cause-scoped compiler repair | Qualify Phase 34 cleanup and X6 repair selection, cause-level recompilation and bounded stops across `sm-test-fix`, `sm-review-fix`, `sm-goal-phase` and `sm-goal-task` |
+| X8 | Standalone commit of existing changes | Explicit `sm-review-commit` and `sm-commit` routes for an authorized uncommitted diff; no Goal Phase/GoalTask required |
 | X1 | GTASK-3 wider sources | Referenced specification/Issue/review and combined inputs use existing provenance and explicit adopted requirements; later edits do not silently expand scope |
 | X2 | SFIX-3 selection options | Dirty/focused/full options use existing metadata, explicit user scope and preserved unrelated changes; no extra repair engines |
 | X3 | GTASK-3 composition | Several coherent dependent units in one Task share history/counts and one integrated Task closure; internal repair does not create new Sessions |
-| X4 | GTASK-3 / SFIX-3 integrations | An authorized Phase 14 investigation proposal can enter Task/fix; related-repository selection consumes Phase 7 where needed, with honest partial outcomes |
+| X4 | GTASK-3 / SFIX-3 integrations | An authorized investigation proposal can enter Task/fix; related-repository selection consumes Phase 7 where needed, with honest partial outcomes |
 | X5 | GTASK-4 / SFIX-4 extended adoption | Publish matching extended caller contracts and prove representative use with preserved 6.7 results and active Sessions |
-| X6 | Shared AI for Task/FIX and delegation | Eligible local/verified complimentary routes, attributable usage and safe refusal across the existing callers |
-| X7 | Delegation readiness | Controlled installed end-to-end delivery and requester re-entry under the Phase 6.8 contract |
-| X8 | Standalone commit of existing changes | Explicit `sm-review-commit` and `sm-commit` routes for an authorized uncommitted diff; no Goal Phase/GoalTask required |
-| X9 | Cause-scoped compiler repair | Qualify deterministic/local/API repair selection, cause-level recompilation and bounded stops across `sm-test-fix`, `sm-review-fix`, `sm-goal-phase` and `sm-goal-task` |
+
+X5 aligns installed skills and runtime contracts, then verifies the combined
+flow using the preceding units' evidence. [Phase 35](phase-35.md) follows
+closure and measures improvements to input selection, follow-ups, typed
+admission and accepted work per route against matched Phase 34 cases.
+Phase 17 owns functional routing and reliable delivery. Phase 25.6 retains
+broader provider stabilization and comparative qualification.
 
 Use one representative connected scenario per new capability before expanding
 breadth. Journal/direct-input Task, basic test/review fix, conditional assessment,
@@ -198,9 +224,10 @@ duplicate the initial Phase 7 route.
 
 Phase 7 remains the owner of multi-repository/workspace/artifact operations;
 only X4's related-repository scenario depends on those available capabilities.
-Phase 14 remains investigation-only unless repair/development is authorized;
-only that integration scenario needs its delivered output. X1-X3 do not wait for
-either whole Phase. Phase 9 retains provider routing/model comparison, and
+For X4, use an existing attributable investigation result or a controlled
+equivalent to test both read-only handling and authorized execution.
+[Phase 14](phase-14.md) owns later live confirmation with its own output.
+Phase 17 can close before that producer ships. Phase 9 retains provider routing/model comparison, and
 Phase 16 retains development experimentation. These are not moved here.
 
 Review-only and broader validated-commit capabilities are not silently added

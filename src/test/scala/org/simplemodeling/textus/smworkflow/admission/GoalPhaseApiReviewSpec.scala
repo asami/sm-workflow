@@ -1,7 +1,7 @@
 /**
  * @since   Nov. 21, 2026
  *  version Nov. 30, 2026
- * @version Dec. 11, 2026
+ * @version Dec. 12, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -279,6 +279,60 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
       result.status shouldBe "COMPLETED"
       result.result.flatMap(_.issueReport) shouldBe Some(report)
     }
+    "require a typed report for issued criteria without losing the evidence request" in {
+      Given("the issued Minutes.scala review and exactly one condition")
+      val packet = """{"schema":"sm-workflow.supplied-review.v2","kind":"ReviewStep","continuationId":"work",
+        "candidate":{"tree":"tree"},"checksReceipt":"checks",
+        "contract":{"acceptance":{}},
+        "coverage":{"groups":[{"criteria":["hours-to-minutes"],"paths":["src/main/scala/Minutes.scala"]}]}}"""
+      val criteria = GoalPhaseApiReview.coverageCriteria(packet).getOrElse(fail("Expected issued criteria"))
+      val resultSchema = GoalPhaseApiReview.nativeReviewSchema(criteria)
+      WorkflowAiOutputSchema._read_c(resultSchema).isSuccess shouldBe true
+      val jsonSchema = io.circe.parser.parse(resultSchema.toJsonStringC.toOption.get).toOption.get.hcursor
+      jsonSchema.get[Vector[String]]("required").toOption shouldBe
+        Some(Vector("outcome", "summary", "findings", "acceptance"))
+      val items = jsonSchema.downField("properties").downField("acceptance").downField("properties")
+        .downField("conditions").downField("items")
+      items.downField("properties").downField("identity").get[Vector[String]]("enum").toOption shouldBe Some(criteria)
+      items.get[Boolean]("additionalProperties").toOption shouldBe Some(false)
+      GoalPhaseApiReview.nativeReviewSchema(Vector.empty) shouldBe GoalPhaseApiReview.includedReviewSchema
+
+      When("the review request is rendered")
+      val (prompt, required) = GoalPhaseApiReview.nativeReviewPrompt(packet, WorkflowAiDispatch.reviewMaximumBytes).toOption.get
+      required shouldBe true
+      prompt should include ("Do not copy the condition definitions.")
+      prompt should include ("For insufficient-context use empty conditions and advisories arrays.")
+      prompt should include ("Omit reviewFollowup unless outcome is decision-needed")
+      prompt should endWith (packet)
+
+      Then("a valid source request can carry an empty report, while a verdict cannot carry that request")
+      val evidence = io.circe.parser.parse("""{"candidate":"tree","continuation":"work","criterion":"hours-to-minutes",
+        "checksReceipt":"checks","path":"src/main/scala/Minutes.scala","blob":"","firstLine":1,"lastLine":4}""").toOption.get
+      val base = io.circe.parser.parse("""{"outcome":"insufficient-context","summary":"Need source","findings":[],
+        "acceptance":{"conditions":[],"advisories":[]}}""").toOption.get
+      val source = base.mapObject(_.add("missingEvidence", evidence))
+      GoalPhaseApiReview.reviewMissingSource(packet, source, "work", "tree", "checks").nonEmpty shouldBe true
+      def convert(result: io.circe.Json): V.GoalPhaseApiReviewResult =
+        GoalPhaseApiReview.providerResult("attempt", "work", GoalPhaseNativeMetadata.record(result), None, Map.empty,
+          requireAcceptance = true, includedOnly = true)
+      convert(base).status shouldBe "CONTEXT_INCOMPLETE"
+      val valid = io.circe.parser.parse("""{"outcome":"accept","summary":"Review passed","findings":[],
+        "acceptance":{"conditions":[{"identity":"hours-to-minutes","status":"satisfied","detail":"2 * 60 is 120."}],
+        "advisories":[]}}""").toOption.get
+      convert(valid).status shouldBe "COMPLETED"
+      def rejected(result: io.circe.Json, reason: String): Unit = {
+        val response = convert(result)
+        response.status shouldBe "FAILED"
+        response.metadata.flatMap(_.getString(GoalPhaseApiReview.publicRejectionReason)) shouldBe Some(reason)
+      }
+      rejected(valid.mapObject(_.remove("acceptance")), "missing-acceptance-report")
+      rejected(valid.mapObject(_.add("missingEvidence", evidence)), "unexpected-missing-evidence")
+      val followup = io.circe.Json.obj("kind" -> io.circe.Json.fromString("review-scope"))
+      rejected(valid.mapObject(_.add("reviewFollowup", followup)), "invalid-public-record")
+      convert(valid.mapObject(_.add("outcome", io.circe.Json.fromString("decision-needed"))
+        .add("reviewFollowup", followup))).status shouldBe "COMPLETED"
+    }
+
     "retain the original provider record when typed conversion fails" in {
       val record = Record.dataAuto("unexpected" -> "original provider content")
       val facts = Map("ai.execution.provider" -> "ollama", "ai.usage.tokens" -> "42", "secret" -> "hidden")
@@ -861,7 +915,7 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
         Vector(V.GoalPhaseOrderedStep("step", "review change", Vector("code"), Vector.empty, Vector.empty, None, None)), Vector.empty,
         10, None, None, Vector.empty, None, None, None, None, None)
       val work = V.GoalPhaseWorkView("ReviewStep", "review change", Some("step"), plan, candidate, Vector.empty,
-        Some(candidate), Some("checks:1"), None, Some(review), None, None, None, None, None, None, Vector.empty, None, None)
+        Some(candidate), Some("checks:1"), None, Some(review), None, None, None, None, None, None, Vector.empty, None, None, None)
       val disposition = Record.dataAuto("placement" -> "DELEGATED", "independence" -> "REQUIRED")
       val context = V.WorkflowIssuedWorkContext("review", "schema", Record.empty, "session", "continuation", "1",
         "submitGoalPhaseWorkResult", Record.empty, None, Some("GoalPhaseWorkResult"),

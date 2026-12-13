@@ -14,7 +14,7 @@ import org.simplemodeling.scalalint.ScalaLintProfiles
   * Optional discovery grants no file access and never executes a build definition.
   * @since   Nov.  9, 2026
   *  version Nov. 24, 2026
-  * @version Dec.  5, 2026
+  * @version Dec. 12, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object WorkflowProjectDeclaration {
@@ -144,8 +144,14 @@ private[smworkflow] object WorkflowProjectDeclaration {
     value.fold(Consequence.success(LintPolicy.default))(_decode_yaml_c(_).flatMap(lintPolicyC))
 
   private[admission] def scalafixEnabledTextC(value: Option[String]): Consequence[Boolean] =
+    _toolEnabledTextC(value, "scalafix")
+
+  private[admission] def scalafmtEnabledTextC(value: Option[String]): Consequence[Boolean] =
+    _toolEnabledTextC(value, "scalafmt")
+
+  private def _toolEnabledTextC(value: Option[String], tool: String): Consequence[Boolean] =
     value.fold(Consequence.success(true)) { raw => _decode_yaml_c(raw).flatMap { project =>
-      val policy = project.hcursor.downField("validation").downField("scalafix").focus
+      val policy = project.hcursor.downField("validation").downField(tool).focus
       val enabled = policy match {
         case None => Some(true)
         case Some(json) => json.asObject.filter(_.keys.forall(_ == "enabled")).flatMap { fields =>
@@ -153,7 +159,7 @@ private[smworkflow] object WorkflowProjectDeclaration {
         }
       }
       enabled.map(Consequence.success).getOrElse(
-        Consequence.configurationInvalid("project.yaml validation.scalafix must contain only an optional Boolean enabled"))
+        Consequence.configurationInvalid(s"project.yaml validation.$tool must contain only an optional Boolean enabled"))
     }}
 
   def requiresSharedLintTextC(value: Option[String]): Consequence[Boolean] = value match {

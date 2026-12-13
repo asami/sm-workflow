@@ -1,7 +1,7 @@
 /**
  * @since   Nov. 29, 2026
  *  version Nov. 30, 2026
- * @version Dec. 10, 2026
+ * @version Dec. 11, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -100,7 +100,7 @@ private[smworkflow] object WorkflowAiDispatch {
       .map(_.trim.toLowerCase(java.util.Locale.ROOT)).filter(_.nonEmpty)
 
   private[admission] def selectedRuntimeProfile(core: ActionCall.Core): Option[String] =
-    core.component.flatMap(_.subsystem).flatMap(subsystem => _selected_runtime_profile(subsystem.configuration))
+    Option(core).flatMap(_.component).flatMap(_.subsystem).flatMap(subsystem => _selected_runtime_profile(subsystem.configuration))
 
   private def _declared(values: Map[String, ConfigurationValue], path: String): Boolean =
     values.contains(path) || values.exists {
@@ -704,12 +704,24 @@ private[smworkflow] object WorkflowAiDispatch {
       io.circe.Encoder.encodeString.contramap(_.wire))
   }
   final case class Decision(transport: String, role: String, model: String, effort: String, reason: String,
-    executionClass: Option[String] = None, source: Option[DecisionSource] = None)
+    executionClass: Option[String] = None, source: Option[DecisionSource] = None,
+    codexLaunch: Option[WorkflowCodexLaunch.Selection] = None) {
+    def requestedModel: Option[String] =
+      if (roleResolved(this)) Option(model) else codexLaunch.fold(Option(model))(_.model.value)
+    def requestedEffort: Option[String] =
+      if (roleResolved(this)) Option(effort) else codexLaunch.fold(Option(effort))(_.effort.value)
+    def codexRoute: Option[Route] = for {
+      model <- requestedModel if transport == "codex"
+      effort <- requestedEffort
+    } yield Route("codex", model, effort)
+  }
   object Decision {
     given Codec.AsObject[Decision] = Codec.AsObject.from(
       io.circe.generic.semiauto.deriveDecoder[Decision],
       io.circe.generic.semiauto.deriveEncoder[Decision].mapJsonObject(fields =>
-        if (fields("source").contains(Json.Null)) fields.remove("source") else fields))
+        Vector("source", "codexLaunch").foldLeft(fields) { (current, key) =>
+          if (current(key).contains(Json.Null)) current.remove(key) else current
+        }))
   }
   private val _resolved_caller_reason = "Textus AI selected the caller from the abstract thinking model"
   private val _resolved_role_reason = "Textus AI resolved the issued Codex role"
@@ -720,7 +732,9 @@ private[smworkflow] object WorkflowAiDispatch {
   /** Use the registered resolver only for a fresh assignment. Legacy assembly
     * owners without this socket and retained decisions keep their existing path. */
   private[admission] def resolveFreshCallerC(core: ActionCall.Core, scope: Scope, fallback: Decision):
-      Consequence[Decision] = _caller_selection_runner(core) match {
+      Consequence[Decision] = if (fallback.codexLaunch.exists(selection =>
+        selection.model.value.nonEmpty || selection.effort.value.nonEmpty)) Consequence.success(fallback)
+    else _caller_selection_runner(core) match {
     case None =>
       core.component.flatMap(_.subsystem).flatMap(_.descriptor).fold(Consequence.success(fallback)) { descriptor =>
         org.goldenport.cncf.subsystem.GenericSubsystemDescriptor.resolveAssemblySpiBindings(descriptor).flatMap { bindings =>
@@ -753,17 +767,30 @@ private[smworkflow] object WorkflowAiDispatch {
       model <- fields.get[String]("ai.task.caller_model").toOption.filter(_valid_execution_label)
       effort <- fields.get[String]("ai.task.caller_effort").toOption.filter(_valid_execution_label)
       if template.transport == "codex"
+      launchMatches = template.codexLaunch.forall(selection =>
+        selection.model.value.forall(_ == model) && selection.effort.value.forall(_ == effort))
       decision <- fields.get[String]("ai.task.thinking_model").toOption match {
-        case Some(thinking) if _valid_execution_label(thinking) && roleResolved(template) => Some(template)
-        case Some(thinking) if _valid_execution_label(thinking) =>
+        case Some(thinking) if _valid_execution_label(thinking) && launchMatches && roleResolved(template) =>
+          Option.when(template.requestedModel.forall(_ == model) && template.requestedEffort.forall(_ == effort))(template)
+        case Some(thinking) if _valid_execution_label(thinking) && launchMatches =>
           Some(template.copy(model = model, effort = effort, reason = _resolved_caller_reason,
             source = Some(DecisionSource.TextusAi)))
-        case None => Option.when(template.model == model && template.effort == effort)(template)
+        case None => Option.when(template.requestedModel.contains(model) && template.requestedEffort.contains(effort))(template)
         case _ => None
       }
     } yield decision
   }
   final case class CallerChoice(decision: Decision, detail: String) derives Codec.AsObject
+
+  /** Classify the executor independently of the earlier design attempt. The
+    * selected caller remains subject to the issued role and host policy; this
+    * supplies an abstract thinking class, not a provider or model grant. */
+  private[admission] def implementationThinkingScope(scope: Scope,
+      policy: GoalPhaseDispatchPolicy.Capture): Scope = {
+    val kind = if (Set("difficult", "hardest").contains(policy.role)) WorkKind.StrategicDesign
+      else WorkKind.Implementation
+    scope.copy(kind = kind)
+  }
 
   /** The active caller authority remains with the issuing workflow. The runner
     * can select only a caller for this input, which has no encodable API material. */
@@ -777,10 +804,13 @@ private[smworkflow] object WorkflowAiDispatch {
       case Consequence.Failure(conclusion) => return Consequence.Failure(conclusion)
       case Consequence.Success(_) => ()
     }
+    val preference = authorized.codexRoute
+    if (preference.isEmpty)
+      return _fallback_("Codex launch inherits at least one setting")
     selectTypedRunner(core) match {
       case Left(reason) => _fallback_("Common AI dispatch unavailable: " + reason.wire)
       case Right((runner, phase)) =>
-        val input = work.copy(caller = Some(Route("codex", authorized.model, authorized.effort)),
+        val input = work.copy(caller = preference,
           contextAccess = ContextAccess.CallerLocal.wire,
           phaseRoutingCapability = Option.when(phase)(phaseRoutingCapability),
           workKind = work.workKind.filter(_ => phase))
@@ -830,11 +860,18 @@ private[smworkflow] object WorkflowAiDispatch {
         Decision(route.provider, c.role, route.model, route.effort, c.reason)))
     }
   }
+  def standardDecisionMatches(dispatch: GoalPhaseDispatchPolicy.Capture, decision: Decision): Boolean =
+    decision != null && decision.codexLaunch != null &&
+      decision.codexLaunch.forall(selection => decision.transport == "codex" && selection.valid) &&
+      standardDecision(dispatch).contains(decision.copy(codexLaunch = None))
+
   private[admission] def fallbackDecisionValid(dispatch: GoalPhaseDispatchPolicy.Capture, decision: Decision): Boolean =
-    standardDecision(dispatch).contains(decision) || (roleResolved(decision) && decisionValid(dispatch, decision))
+    standardDecisionMatches(dispatch, decision) || (roleResolved(decision) && decisionValid(dispatch, decision))
 
   def decisionValid(dispatch: GoalPhaseDispatchPolicy.Capture, decision: Decision): Boolean =
-    decision != null && (standardDecision(dispatch).contains(decision) ||
+    decision != null && decision.codexLaunch != null &&
+      decision.codexLaunch.forall(selection => decision.transport == "codex" && selection.valid) &&
+      (standardDecisionMatches(dispatch, decision) ||
       (decision.source.contains(DecisionSource.TextusAi) && decision.transport == "codex" &&
         _valid_execution_label(decision.model) && _valid_execution_label(decision.effort) &&
         standardDecision(dispatch).exists(original => original.role == decision.role &&

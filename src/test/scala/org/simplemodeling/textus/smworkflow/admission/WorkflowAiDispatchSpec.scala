@@ -1,7 +1,7 @@
 /**
  * @since   Nov. 29, 2026
  *  version Nov. 30, 2026
- * @version Dec. 10, 2026
+ * @version Dec. 11, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -260,6 +260,8 @@ final class WorkflowAiDispatchSpec extends AnyWordSpec with Matchers with GivenW
       val standardComponent = factory.primaryFactory.createPrimaryC(ComponentCreate(standardSubsystem, ComponentOrigin.Builtin, Vector(descriptor))).toOption.get
       val standardCore = ActionCall.Core(null, ExecutionContext.create(), Some(standardComponent), None)
       var observed = Vector.empty[String]
+      var observedKinds = Vector.empty[Option[String]]
+      var observedAccess = Vector.empty[Option[String]]
       val typedRunner = new AiRunner {
         def generate(req: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] =
           Consequence.operationInvalid("unexpected generate")
@@ -269,6 +271,8 @@ final class WorkflowAiDispatchSpec extends AnyWordSpec with Matchers with GivenW
           val fields = io.circe.parser.parse(req.metadata("ai.task.generic")).toOption.get.hcursor
           val model = fields.get[String]("thinkingModel").toOption.get
           observed :+= model
+          observedKinds :+= fields.get[String]("workKind").toOption
+          observedAccess :+= fields.get[String]("contextAccess").toOption
           fields.downField("requestedModel").focus shouldBe None
           Consequence.success(AiRecordResponse(Record.empty, None, Map(
             "ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> scope.identity,
@@ -281,6 +285,39 @@ final class WorkflowAiDispatchSpec extends AnyWordSpec with Matchers with GivenW
       }
       observed shouldBe kinds.map(WorkflowAiThinkingPolicy.standardModel(_).wire)
       encoded shouldBe false
+
+      // The executor decision uses the issued role, independently of the
+      // designer's concrete preference. Exercise the same typed selection and
+      // caller-local wire as the ordinary implementation dispatch.
+      val implementationScope = scope.copy(kind = WorkKind.ImplementStep)
+      val difficult = capture.copy(role = "difficult", candidates = GoalPhaseDispatchPolicy.chain("difficult"))
+      val executorPolicies = Vector(capture, difficult)
+      val implementationRequests = executorPolicies.map { policy =>
+        val thinkingScope = implementationThinkingScope(implementationScope, policy)
+        val caller = standardDecision(policy).get
+        GenericWork(thinkingScope, "continuation:implementation", Record.dataAuto("type" -> "object"),
+          Some(Route("codex", caller.model, caller.effort)), "standard-work", 60000L, 0L, 4096,
+          reviewMaximumBytes, requestedModel = Some("designer-preference"), contextAccess = "caller-local",
+          phaseRoutingCapability = Some(phaseRoutingCapability), workKind = Some(WorkKind.Implementation))
+      }
+      val selectedModels = implementationRequests.map(work =>
+        WorkflowAiThinkingPolicy._select_c(standardCore, work).toOption.flatten.get)
+      selectedModels shouldBe Vector(ThinkingModel.StandardThinking, ThinkingModel.StrategicDesign)
+      implementationRequests.foreach { work =>
+        dispatchRetainedC(typedRunner, work, () => { encoded = true; Consequence.success("private") },
+          standardCore)(using standardCore.executionContext).isSuccess shouldBe true
+      }
+      observed.takeRight(2) shouldBe selectedModels.map(_.wire)
+      observedKinds.takeRight(2) shouldBe Vector(Some("implementation"), Some("implementation"))
+      observedAccess.takeRight(2) shouldBe Vector(Some("caller-local"), Some("caller-local"))
+      encoded shouldBe false
+      executorPolicies.zip(implementationRequests).foreach { (policy, request) =>
+        val caller = standardDecision(policy).get
+        val noRunner = resolveCallerLocalC(standardCore, request, caller)(decisionValid(policy, _)).toOption.get
+        noRunner.decision shouldBe caller
+        noRunner.detail should include ("unavailable")
+        resolveCallerLocalC(standardCore, request, caller)(_ => false).isSuccess shouldBe false
+      }
     }
 
     "send the abstract model and retain the caller resolved by Textus AI" in {
@@ -552,6 +589,18 @@ final class WorkflowAiDispatchSpec extends AnyWordSpec with Matchers with GivenW
       first.effort should not be second.effort
       decisionValid(small, first) shouldBe true
       decisionValid(difficult, second) shouldBe true
+    }
+    "choose executor thinking independently of the design and retain scope evidence" in {
+      val issued = scope.copy(kind = WorkKind.ImplementStep)
+      val ordinary = implementationThinkingScope(issued, capture)
+      val difficult = implementationThinkingScope(issued, capture.copy(role = "difficult",
+        candidates = GoalPhaseDispatchPolicy.chain("difficult")))
+      ordinary.kind shouldBe WorkKind.Implementation
+      difficult.kind shouldBe WorkKind.StrategicDesign
+      ordinary.copy(kind = issued.kind) shouldBe issued
+      difficult.copy(kind = issued.kind) shouldBe issued
+      WorkflowAiThinkingPolicy.standardModel(ordinary.kind) shouldBe ThinkingModel.StandardThinking
+      WorkflowAiThinkingPolicy.standardModel(difficult.kind) shouldBe ThinkingModel.StrategicDesign
     }
     "relax only ordinary synthetic model preferences" in {
       val ordinary = includedReviewDecision(capture, capability = true, independent = true, contextAvailable = true).get

@@ -19,7 +19,8 @@ import SplitPhaseExplicitPartitionFixture.take
   * or Plan. Business selection below is specification input, not live Human
   * evidence. Subject calls are the actual public Start/Advance Operations.
   * @since   Oct. 27, 2026
-  * @version Nov. 28, 2026
+  *  version Nov. 28, 2026
+  * @version Dec. 12, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
@@ -57,6 +58,7 @@ final class StandardWorkflowStartOperationSpec extends AnyWordSpec with Matchers
   "Standard runtime public Goal Operations" should {
     "reopen the same native Phase repair with its actual inventory and stage the necessary source file" in {
       object Fixture extends GoalPhaseKnownFailedPhaseValidationFixture {
+        override protected def recoveryStrategyFixture = true
         override protected def standard_runtime = true
         override protected def known_phase_checks = Vector("test")
         override protected def known_repair_limit = 1
@@ -186,13 +188,14 @@ final class StandardWorkflowStartOperationSpec extends AnyWordSpec with Matchers
         }
       }
       Then("the reopened runtime retains both actual Plans and Advance issues only the first run's assigned work")
-      _with_runtime_(directory, "Goal") { (owner, component, actor, prepare) =>
+      _with_runtime_(directory, "Goal", hostParameters = GoalPhaseStrategyCallerFixture.parameters(directory)) { (owner, component, actor, prepare) =>
         Vector(first,second).zip(sessions).foreach { (plan,session) => prepare(call => savedC(call,session).map { payload =>
           payload.plan shouldBe plan
         }) }
-        val next = read_value[V.GoalPhaseAdvanceResult](take(owner.executeOperationResponseInContext(Request.of(
-          component = component.name, service = "GoalPhaseService", operation = "advanceGoalPhase",
-          properties = List(Property("sessionId", sessions.head, None))), actor)))
+        def call(operation: String, properties: List[Property]) = owner.executeOperationResponseInContext(Request.of(
+          component = component.name, service = "GoalPhaseService", operation = operation, properties = properties), actor)
+        val next = advance_with_test_strategy(directory, () => read_value[V.GoalPhaseAdvanceResult](take(call(
+          "advanceGoalPhase", List(Property("sessionId", sessions.head, None))))))(call)
         next.kind shouldBe "Request"
         next.work.get.selectedPlan.phase shouldBe first.phase
         next.work.get.selectedPlan.steps.map(_.identity) shouldBe first.steps.map(_.identity)

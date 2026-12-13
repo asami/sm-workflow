@@ -1,0 +1,35 @@
+{
+  "identity": "live-profile-review",
+  "revision": "1",
+  "phase": "live-profile-review",
+  "repository": "sm-workflow",
+  "repairLimit": 1,
+  "acceptance": {
+    "usage": "Qualify the ordinary profile route on one small independent review.",
+    "conditions": [
+      {
+        "identity": "hours-to-minutes",
+        "scope": "step",
+        "required": true,
+        "description": "The public hoursToMinutes(Int) method keeps converting hours to minutes, so passing 2 yields 120."
+      }
+    ]
+  },
+  "steps": [
+    {
+      "identity": "LIVE-01",
+      "purpose": "Extract the conversion factor 60 into a private constant. Preserve the public method and conversion behavior.",
+      "ownedPaths": ["src/main/scala/Minutes.scala"],
+      "dependencies": [],
+      "checks": ["compile"]
+    },
+    {
+      "identity": "LIVE-STOP",
+      "purpose": "Leave the first Step's review available for inspection.",
+      "ownedPaths": ["build.sbt"],
+      "dependencies": ["LIVE-01"],
+      "checks": ["compile"]
+    }
+  ],
+  "phaseChecks": ["compile", "test"]
+}

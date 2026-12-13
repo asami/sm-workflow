@@ -1,17 +1,31 @@
 # Phase 33: Phase and Step Strategy for AI Work
 
-Status: planned, execution not started
+Status: manually closed with unverified items on 2026-12-11 (Asia/Tokyo); `ForcedClosed / NotAccepted`
 Planned: 2026-12-10 (Asia/Tokyo)
 Scheduled: immediately after [Phase 32](phase-32.md) and immediately before [Phase 34](phase-34.md) in the [roadmap](README.md#adopted-development-priority--2026-11-24)
 Checklist: [Phase 33 acceptance](phase-33-checklist.md)
 Rationale: [Strategy and execution cost](../journal/2026/12/2026-12-10-phase-and-step-strategy.md)
 
+## Manual closure
+
+The original Session `ffaa343bf34e249dab410391bb110012` recorded
+`ForcedClosed / NotAccepted` at native revision 784. A separate read verified
+the terminal and preserved history. The last active revision, 783, retained
+P33-04 review `ordered-review:782` after the saved result submission returned
+HTTP 409 on the optional historical `codexLaunch` field. Accepted Step results
+and their validation evidence remain available. Whole-Phase acceptance and
+normal release closure remain unfinished.
+
+Continue the selected operational qualification in
+[Phase 25.6](phase-25.6.md#qualification-carried-forward-from-phase-33).
+
 ## Goal
 
 Design the whole Phase with Astra, then prepare each Step against actual
 accepted work before implementation. Prefer Astra for difficult decisions
-and Sol for routine ones. Verify that guidance reaches the executor and
-measure the total cost of accepted work across eligible routes.
+and Sol for routine ones. Verify guidance delivery and ordinary review
+through the local LLM and verified free OpenAI routes. Carry the matched
+comparison of accepted work into Phase 25.6.
 
 ## Delivery
 
@@ -42,13 +56,19 @@ Choose design capability by decision difficulty and current authorized
 allowance. Select execution capability separately. Prefer Terra for bounded
 implementation and Sol for complex work. For Phase 32 opportunities filter
 by capability, independence, evidence size and current allowance, then follow
-the eligible route order. Record exclusions, fallback and observed rework.
-Qualify real Claude Code work through the parent in the existing Session.
+the eligible route order. Record exclusions and fallback. The ordinary
+Minutes.scala verification admitted a real Claude Code CLI review through
+the Codex parent in a separate qualification Session. The remaining
+same-Session Claude Code qualification goes to
+[Phase 25.6](phase-25.6.md#qualification-carried-forward-from-phase-33).
 Neither Phase 26 nor Phase 27 is a prerequisite for delivery or acceptance.
 
-### P33-05 — Qualify ordinary use and cost
+### P33-05 — Qualify ordinary use and hand off the comparison
 
-Run a multi-Step Phase through ordinary entry points. Compare matched work
-with and without guidance, then compare execution routes. Report coverage,
-quality, latency and cost per accepted Step and for the whole Phase.
-Record supported routing choices and limitations before independent review.
+The isolated Minutes.scala Start-to-ReviewStep runs admitted reviews from
+Ollama and the verified OpenAI daily allowance. Use those receipts for the
+provider check. [Ordinary ReviewStep evidence](../journal/2026/12/2026-12-11-phase-33-provider-routing.md#qualification-on-the-optional-attribution-build)
+
+Continue the ordinary multi-Step guidance and route comparisons, independent
+quality review and cost measurement in
+[Phase 25.6](phase-25.6.md#qualification-carried-forward-from-phase-33).
