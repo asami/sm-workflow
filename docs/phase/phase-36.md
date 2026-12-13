@@ -9,6 +9,8 @@ Checklist: [Phase 36 acceptance](phase-36-checklist.md)
 
 Increase verified compiler-repair success through single-request OpenAI API and local LLM inference by supplying compiler-grounded semantic evidence rather than requiring repository exploration. Reduce unnecessary escalation to CLI agents. Reuse Phase 30 packaging, Phase 35 routing, Phase 25.5 repair strategies and Phase 28 deterministic repair.
 
+Scala is the first production implementation. Keep the Repair Context and language support interfaces language-neutral so the same repair workflow can be reused by Takumi (匠) for TypeScript, Python and Java.
+
 ## Delivery
 
 ### P36-01 — BSP diagnostic acquisition
@@ -25,6 +27,30 @@ Share the context across sm-goal-phase, sm-task and standalone FIX. Apply determ
 
 ### P36-05 — Comparative qualification
 Replay identical compiler failures with baseline diagnostic/source context and enriched context under the same model, budgets and acceptance criteria. Record first-pass and eventual accepted repair rates, input/output tokens, retrieval latency, total time, attempts, escalation rate and total cost per accepted repair. Include failed enrichment, stale data, multi-module and large-file cases. Report measured outcomes and limitations; no assumed savings.
+
+### P36-06 — Multi-language support architecture and Toolchain integration
+
+Define a capability-aware Language Support SPI with independent responsibilities:
+- BuildProvider: build, compile/type-check and test execution.
+- DiagnosticProvider: normalized diagnostics, including compiler, static checker, lint and runtime categories.
+- SemanticProvider: types, symbols, signatures, definitions and related evidence.
+- CodeActionProvider: tool-proposed edits with applicability and provenance.
+- RewriteProvider: deterministic transformations with validation.
+
+LSP and BSP are implementation mechanisms, not mandatory common interfaces. Use language-specific APIs or CLI adapters where necessary. Model unsupported, unknown, partial and stale evidence explicitly; preserve native type expressions as language-tagged values rather than imposing Scala's type system. Normalize source ranges and build/workspace identity; keep language-specific extensions optional. Keep provider routing and acceptance independent of language.
+
+| Language | Diagnostic/build | Semantic evidence | Deterministic repair | Test |
+| --- | --- | --- | --- | --- |
+| Scala (first implementation) | sbt/BSP | Metals, Presentation Compiler, SemanticDB | Scalafix | Existing Scala test suites |
+| TypeScript | tsc, package scripts | TypeScript Compiler API, tsserver, typescript-language-server | ESLint fixes | Vitest or project test runner |
+| Python | Pyright/basedpyright or mypy, uv/project commands | Pyright LSP, Python AST for syntax | Ruff fixes | pytest |
+| Java | Maven/Gradle, javac diagnostics | Eclipse JDT LS/Core, javac APIs | OpenRewrite | JUnit |
+
+Treat these as candidate adapters, not qualified implementations. TypeScript Compiler API can provide contextual/actual types and resolved signatures. Python type annotations improve evidence but Any, Unknown and dynamic behavior must not be treated as verified types; distinguish static checking from runtime validation. Java JDT and javac APIs are complementary; qualify classpath and build configuration consistency.
+
+Align with Takumi language-specific Toolchain Docker images: Scala (sbt, Metals, Scalafix), TypeScript (Node.js, TypeScript, ESLint), Python (uv, Pyright, Ruff, pytest), Java (JDK, Maven/Gradle, JDT LS, OpenRewrite). Pin compatible tool versions, isolate workspace/server sessions, respect existing authorization and network policies, and keep credentials outside images. Reuse common toolchain lifecycle and capability discovery. Do not require every tool in every project.
+
+Deliver the language-neutral SPI and Scala adapter in Phase 36, plus non-Scala contract fixtures and integration plans. Production TypeScript/Python/Java adapters and Docker image delivery are follow-up work, not Phase 36 acceptance dependencies.
 
 ## Non-goals
 
