@@ -1,4 +1,7 @@
+import json
 import runpy
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 
@@ -37,6 +40,23 @@ class LiveAiProfileCheckerSpec(unittest.TestCase):
         documents = [{'debug': {'calltree': {'nodes': [{'label': 'workflow', 'observations': events}]}}}
                      for events in responses]
         return CHECKER['check_profile'](documents, 'mini-local', self.session, self.candidate, self.continuation)
+
+    def test_checked_in_local_profile_configures_the_requested_caller(self):
+        settings = CHECKER['configuration']('mini-local', 'fixture-caller', None, None)
+        self.assertEqual(settings['textus.ai.profile'], 'mini-local')
+        self.assertEqual(settings['sm-workflow.goal-phase.origin-context'], 'fixture-caller')
+
+    def test_checked_in_diagnostic_requests_the_expected_acceptance_condition(self):
+        script = Path(__file__).resolve().parents[1] / 'check-live-ai-profile.py'
+        response = subprocess.run([sys.executable, str(script), 'diagnostic-request'],
+                                  capture_output=True, text=True, check=True)
+        request = json.loads(response.stdout)
+        self.assertEqual((request['target'], request['workKind']), ('local', 'independent-review'))
+        self.assertIn('acceptance', request['schema']['required'])
+        acceptance = request['schema']['properties']['acceptance']
+        self.assertIn('conditions', acceptance['required'])
+        condition = acceptance['properties']['conditions']['items']
+        self.assertEqual(condition['properties']['identity']['enum'], ['hours-to-minutes'])
 
     def test_joins_provider_completion_and_admission_across_responses(self):
         launch = self.event('local-ollama', 'launched', self.provider_attempt, self.provider_result)
