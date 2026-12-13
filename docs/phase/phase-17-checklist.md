@@ -3,7 +3,8 @@
 Status: pending. Owner: [Phase 17](phase-17.md).
 Use the existing GTASK/SFIX requirements and applicable Phase 6.7 evidence.
 
-All items are required. Run X6 (07), X7 (08), X9 (11–13), X8 (09–10),
+All items are required. Run X10 (14–15), X6 (07), X11 (16), X12 (17–18),
+X7 (08), X9 (11–13), X8 (09–10),
 X1/X2 (01–02), X3/X4 (03–05), then X5 (06). Use controlled installed
 scenarios and retain evidence for each ID. Phase 35 owns matched efficiency
 comparisons.
@@ -21,7 +22,7 @@ comparisons.
   reports partial outcomes and does not claim atomic multi-repository commits.
 - [ ] P17-06 (GTASK-4 / SFIX-4 remainder): Extended installed contracts and skills
   agree, preserve active work and applicable evidence, and are proven through
-  representative installed work. Reconcile X1–X9 evidence, resolve known
+  representative installed work. Reconcile X1–X12 evidence, resolve known
   blockers and check caller-specific closure without repeating Phase 6.7.
 
 - [ ] P17-07 (X6): Qualify representative cases through `sm-goal-task`,
@@ -32,6 +33,11 @@ comparisons.
   Verify no implicit paid dispatch, no extra prompt for existing authority,
   and no duplicate settlement. Record actual executor, exclusions, usage
   (or unavailable), selected checks and outcomes.
+  Exercise RepositorySync triage, integration review, repair and re-review.
+  Distinguish runner absence from missing classification and ineligibility.
+  Check an explicit Textus AI role against conflicting inherited preferences,
+  genuine inheritance, changed reason text and resume. Compare saved decisions
+  with launch arguments and observed execution, marking unknowns explicitly.
 - [ ] P17-08 (X7): In a controlled installed environment, verify delegate
   dispatch through checks, local commit, required `publishLocal`, return and
   requester adoption/re-entry. Preserve evidence and fence out duplicate
@@ -106,6 +112,35 @@ comparisons.
   before Compile/TestCompile. Check syntax recovery, unchanged retries and
   identical validated and reviewed bytes. Count no Scalafmt repair attempt.
   Verify unresolved QuickFix choices reach AI with current diagnostics.
+
+- [ ] P17-14 (X10): Verify the four packaged family IDs, absent and partial
+  Home overrides, conf/JSON conflicts and invalid values across projects.
+  Change Sol once and check medium/high/xhigh roles. Exercise unavailable
+  Sol and Astra without silent downgrade, API eligibility independent of
+  Codex availability, and historical decision readback.
+- [ ] P17-15 (X10): Detect a newer family, qualify and update only that
+  family. Verify unaffected roles, reproducible regeneration without Home,
+  a failing drift check on a stale mapping or TOML and matching installed
+  launches with and without overrides. Exclude credentials and local budgets.
+- [ ] P17-16 (X11): Hold the verdict constant with small, >16 MiB and >64 MiB
+  outputs. Measure bounded transition size under the default, verify intact
+  external files, ranges, failed-test selection and review after cleanup.
+  Check the exact limit and one byte over, legacy inline data, capture loss,
+  missing references, interruption and retry. A complete matching execution
+  yields one official result with zero test relaunches. Cover all three callers.
+- [ ] P17-17 (X12): Reproduce development-workstation with pyproject.toml
+  and distributed skill tests. Check docs-only, affected Python scripts,
+  standard discovery, missing/duplicate/wrong bindings and zero collected
+  tests. Resolve inputs in place. After successful SBT checks, register
+  Python coverage of both live-review profile and diagnostic JSON examples.
+  Verify actual reads, one execution, no SBT replay, typed review re-entry,
+  failure handling, duplicate registration, interruption and candidate change.
+- [ ] P17-18 (X12): Reproduce a Defer-only review followed by authorized
+  manual integration at a different commit. Advance twice and verify one
+  external closure, unchanged history and counters, no duplicate Git effect,
+  validation or approval. With matching tips but missing intended changes,
+  divergent tips, wrong target, uncertain effects or incomplete proof,
+  report the gap and keep the objective open. Use controlled repositories.
 
 Phase 6.7 completion does not require these items. No model comparison or new
 chat service is required here.

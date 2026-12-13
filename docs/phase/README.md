@@ -66,8 +66,12 @@ Scheduling update — 2026-12-03: execute [Phase 30](phase-30.md) after Phase 7.
 and immediately before Phase 18. See the [implementation decision](../journal/2026/12/2026-12-03-bounded-review-and-repair.md)
 and [Phase 30 checklist](phase-30-checklist.md).
 
-Phase 17 reduces cost through the shared local and verified complimentary AI
-routes and closes known gaps in Task, Standalone Fix and delegated delivery.
+[Phase 17](phase-17.md) starts with X10 (shared model defaults and updates),
+X6 (AI routing including RepositorySync), X11 (bounded evidence and external
+tool output) and X12 (initial and supplemental Python checks and reconciliation
+after manual sync). Continue with X7 → X9 → X8 → X1/X2 → X3/X4 → X5 for Task,
+Standalone Fix, delegation and combined [acceptance](phase-17-checklist.md).
+Phase 35 measures route efficiency after these functional gaps are closed.
 The Phase 6.8 operational residual stays assigned to
 [P22-14](phase-22.md#phase-68-delegation-operational-qualification).
 This scheduling and ownership change does not close the Phase 6.8 Session.
@@ -151,7 +155,7 @@ The user selected this **execution order** after the currently running Phases 7 
 7. **Phase 26** — common Server and multi-CLI interoperability.
 8. **Phase 27** — AI Capability Pool and surplus-allowance cost optimization.
 9. **Phase 22** — runtime stabilization and difficult continuations.
-10. **Phase 17** — Task and Standalone Fix extensions.
+10. **Phase 17** — Task, Standalone Fix and RepositorySync readiness.
 11. **Phase 21** — recursive repository catch-up.
 12. **Phase 15** — development workspace operations.
 13. **Phase 14** — development investigation.
