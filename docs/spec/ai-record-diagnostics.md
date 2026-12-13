@@ -23,6 +23,11 @@ Use `AiRecordDiagnosticService.generateRecord --input <json> --json` on
 | `api-daily-10m` | Verified OpenAI daily 10,000,000-token group |
 | `api-prepaid` | Configured OpenAI prepaid balance |
 | `normal` | Configured local route, eligible verified daily models in their usual order, then configured prepaid |
+| `claude-code` | The admitted no-tools Claude Code program |
+
+For `claude-code`, `workKind=preflight` accepts only `target` and `workKind`.
+It resolves the same fixed recipe as the `ping` probe and returns its program
+identity without starting Claude or any provider request.
 
 A pinned target stays on that route and allowance group if it cannot run. The
 normal selection respects the existing host configuration and work-kind

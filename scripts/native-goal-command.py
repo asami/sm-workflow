@@ -149,7 +149,7 @@ INVALID_PROVIDER_SETTING = re.compile(
     rb"Invalid (textus\.ai\.[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)*) for enabled (?:OpenAI|Ollama|local LLM)"
 )
 ROUTING_PROFILE_DIAGNOSTIC = re.compile(
-    rb"AI routing profile '(mini-full|mini-local|mini-api|air-full|"
+    rb"AI routing profile '(mini-full|mini-local|mini-api|air-full|air-local-claude|"
     rb"textus\.ai\.bounded-task\.(?:provider-routing|phase-25\.4-routing))' requires an active "
     rb"(textus-ai\.(?:provider-routing|phase-25\.4-routing)\.v1) runner in assembly '([^'\r\n]+)'"
 )

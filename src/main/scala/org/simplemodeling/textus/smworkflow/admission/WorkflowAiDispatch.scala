@@ -1,7 +1,7 @@
 /**
  * @since   Nov. 29, 2026
  *  version Nov. 30, 2026
- * @version Dec. 11, 2026
+ * @version Dec. 13, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -92,7 +92,8 @@ private[smworkflow] object WorkflowAiDispatch {
       socket.exists(supportsContinuation(_, runner))
     }
 
-  private val _routing_profiles = Set("mini-full", "mini-local", "mini-api", "air-full")
+  private val _air_claude_profiles = Set("air-full", "air-local-claude")
+  private val _routing_profiles = Set("mini-full", "mini-local", "mini-api") ++ _air_claude_profiles
   private val _routing_settings = Vector("textus.ai.bounded-task.provider-routing", "textus.ai.bounded-task.phase-25.4-routing")
 
   private def _selected_runtime_profile(configuration: ResolvedConfiguration): Option[String] =
@@ -101,6 +102,9 @@ private[smworkflow] object WorkflowAiDispatch {
 
   private[admission] def selectedRuntimeProfile(core: ActionCall.Core): Option[String] =
     Option(core).flatMap(_.component).flatMap(_.subsystem).flatMap(subsystem => _selected_runtime_profile(subsystem.configuration))
+
+  private[admission] def usesAirClaude(core: ActionCall.Core): Boolean =
+    selectedRuntimeProfile(core).exists(_air_claude_profiles)
 
   private def _declared(values: Map[String, ConfigurationValue], path: String): Boolean =
     values.contains(path) || values.exists {
