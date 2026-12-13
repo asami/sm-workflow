@@ -50,7 +50,7 @@ Treat these as candidate adapters, not qualified implementations. TypeScript Com
 
 Align with Takumi language-specific Toolchain Docker images: Scala (sbt, Metals, Scalafix), TypeScript (Node.js, TypeScript, ESLint), Python (uv, Pyright, Ruff, pytest), Java (JDK, Maven/Gradle, JDT LS, OpenRewrite). Pin compatible tool versions, isolate workspace/server sessions, respect existing authorization and network policies, and keep credentials outside images. Reuse common toolchain lifecycle and capability discovery. Do not require every tool in every project.
 
-Deliver the language-neutral SPI and Scala adapter in Phase 36, plus non-Scala contract fixtures and integration plans. Production TypeScript/Python/Java adapters and Docker image delivery are follow-up work, not Phase 36 acceptance dependencies.
+Deliver the language-neutral SPI and Scala adapter in Phase 36, plus non-Scala contract fixtures and integration plans. TypeScript is the second strategic application target, but advanced semantic repair and inference optimization outside Scala are optional, not required follow-up deliverables. Prioritize basic build/test and CAR contract validation when non-Scala support is activated. Coordinate with [CNCF Phase 125 — Multi-language CAR Components](https://github.com/asami/goldenport-cncf/blob/main/docs/phase/phase-125.md), a deferred plan for common metadata, documentation, distribution and assembly. Production non-Scala adapters and Docker image delivery are not Phase 36 acceptance dependencies.
 
 ## Non-goals
 
