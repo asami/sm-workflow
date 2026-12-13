@@ -23,6 +23,34 @@ abstract class DelegateTaskRepairContinuationCodecSpec extends AnyWordSpec with 
   private val _target = R.Target("component", "session", _payload.state.participant, 8L, Json.obj("fixture" -> true.asJson), _payload)
 
   "DelegateTask repair continuation" should {
+    "renew a second short window while retaining the first direction and refusing an unmatched allowance" in {
+      import StandaloneFixExecution as S
+      def take[A](value: org.goldenport.Consequence[A]): A = value.fold(e => fail(e.toString), identity)
+      val original = _payload.state
+      val policy = original.repairControl.copy(selectedLimit = 1).renewed
+      def stopped(used: Int, start: Option[Int]): S.State = {
+        val ready = original.copy(input = original.input.copy(repairLimit = 1), stage = "Validate",
+          receipts = Vector.empty, automaticCount = used, ordinaryCount = used, generation = used.toLong + 1,
+          repairControl = policy, repairWindowStart = start)
+        take(S.intentC(ready).flatMap(S.observedC(_, original.receipts.last)))
+      }
+      val first = _target.copy(business = _payload.copy(state = stopped(1, None)), source = Some(R.Source.RepairWindow))
+      val granted = R.Direction(first.asJson, "ContinueRepairs", "An admitted additional batch", first.participant,
+        ContextReference("spec-first-window", "1"))
+      val latest = first.copy(frontierRevision = 15L, business = first.business.copy(state = stopped(2, Some(1)),
+        delegateRepairContinuation = Some(granted)))
+      R.decodeTarget(latest.asJson) shouldBe Right(latest)
+      R.decodeTarget(latest.copy(business = latest.business.copy(delegateRepairContinuation = None)).asJson).isLeft shouldBe true
+      val successor = R.Direction(latest.asJson, "ContinueRepairs", "A fresh Human answer", latest.participant,
+        ContextReference("spec-second-window", "1"))
+      val checkpoint = latest.business.copy(state = latest.business.state.copy(stage = "Repair",
+        repairControl = policy, repairWindowStart = Some(2)), delegateRepairContinuation = Some(successor))
+      R.windowBasis(checkpoint, latest.componentInstance, latest.sessionId, 16L).toOption.flatten.map(_.resumed) shouldBe Some(checkpoint)
+      checkpoint.state.effectiveRepairLimit shouldBe 3
+      checkpoint.state.automaticCount shouldBe 2
+      checkpoint.state.repairControl.observations shouldBe empty
+      policy.limitFrom(Int.MaxValue) shouldBe None
+    }
     "retain exact eligible targets while refusing other ownership and unknown failures" in {
       Given("an exact specification-owned legacy failed trend target")
       When("its legacy wire is decoded and qualification is queried")
@@ -188,9 +216,10 @@ final class DelegateTaskRepairContinuationOperationSpec extends DelegateTaskRepa
     val required = initial.input.submissionConditions.getOrElse(initial.input.conditions).toSet
     val completed = S.Result("completed", "Specification repair source ready", Vector.empty,
       initial.input.conditions.map(identity => S.Condition(identity, required(identity), "Specification source readiness")), Vector.empty)
+    val used = if (exhausted) initial.effectiveRepairLimit - 3 else 2
     val implemented = _take(S.completedC(S.Work("fixture", "1", "Implement", initial), completed,
       ContextReference("fixture-implementation", "1")))
-      .copy(automaticCount = 2, ordinaryCount = 2, generation = 3)
+      .copy(automaticCount = used, ordinaryCount = used, generation = used.toLong + 1L)
     (1 to 4).foldLeft(implemented) { (state, ordinal) =>
       val captured = _take(S.candidateC(state, candidate.copy(diff = "fixture-generation-" + state.generation)))
       val beforeFailure = if (exhausted) {
@@ -223,7 +252,7 @@ final class DelegateTaskRepairContinuationOperationSpec extends DelegateTaskRepa
       "--literal-pathspecs", "add", "--", "docs/phase.md")), 0)
 
   private[admission] def qualify(installed: Option[(Path, Path)], recordedIncomplete: Boolean = false,
-    exhausted: Boolean = false, aiRuntime: Option[Path] = None): Unit = {
+    exhausted: Boolean = false, aiRuntime: Option[Path] = None, renewFromReview: Boolean = false): Unit = {
     import scala.jdk.CollectionConverters.*
     import java.util.concurrent.TimeUnit
     installed.foreach { case (executable, archive) =>
@@ -237,10 +266,11 @@ final class DelegateTaskRepairContinuationOperationSpec extends DelegateTaskRepa
       NonEmptyVector.of("dispatch", "implement", "validate", "review", "commit", "return", "adopt"), Vector.empty,
       NonEmptyVector.one(V.WorkflowArtifactReference("SPEC-authority", "1")), None, Vector.empty, "SPEC-owned direction", None, None, None)
     val checks = if (exhausted) NonEmptyVector.of("compile", "test-only") else NonEmptyVector.one("test")
+    val configuredLimit = if (renewFromReview || !exhausted) 10 else 5
     val input = V.DelegateTaskInput("sm-workflow", "SPEC-delegate-repair", "SPEC-managed continuation",
       NonEmptyVector.one("docs/phase.md"), checks, NonEmptyVector.one("objective"),
       NonEmptyVector.one(V.WorkflowArtifactReference("SPEC-original", "1")), false,
-      if (exhausted) "code" else "documentation", "off", if (exhausted) 5 else 10,
+      if (exhausted) "code" else "documentation", "off", configuredLimit,
       "direct-instruction", Vector.empty, contract, Vector.empty, None)
     var session = ""
     var description = Option.empty[V.GoalTaskRepairContinuationDescriptionResult]
@@ -383,16 +413,26 @@ final class DelegateTaskRepairContinuationOperationSpec extends DelegateTaskRepa
     }
     if (installed.nonEmpty) description = Some(_installed_call_[V.GoalTaskRepairContinuationDescriptionResult]("describeDelegateTaskRepairContinuation",
       Vector("--input", _encoded_(V.GoalTaskRepairContinuationDescriptionInput(session)))))
-    val described = description.get
+    def _recorded_one_off_(described: V.GoalTaskRepairContinuationDescriptionResult,
+      source: R.Source): V.GoalTaskRepairContinuationDescriptionResult = {
+      val legacy = _take(R.targetC(described.target)).copy(source = Some(source))
+      described.copy(target = legacy.asJson.noSpaces, choices = R.choicesFor(legacy))
+    }
+    val observedDescription = description.get
+    if (exhausted) {
+      observedDescription.choices shouldBe Vector("ContinueRepairs", "Defer")
+      _take(R.targetC(observedDescription.target)).source shouldBe Some(R.Source.RepairWindow)
+    }
+    val described = if (exhausted) _recorded_one_off_(observedDescription, R.Source.ExhaustedBudget) else observedDescription
     described.outcome shouldBe "decision-required"
     val target = _take(R.targetC(described.target))
     target.business shouldBe retained.get
     if (exhausted) {
       described.choices shouldBe Vector("ContinueOneRepair", "Defer")
       target.source shouldBe Some(R.Source.ExhaustedBudget)
-      target.business.state.automaticCount shouldBe 5
-      target.business.state.ordinaryCount shouldBe 5
-      target.business.state.repairControl.effectiveLimit shouldBe 5
+      target.business.state.automaticCount shouldBe configuredLimit
+      target.business.state.ordinaryCount shouldBe configuredLimit
+      target.business.state.repairControl.effectiveLimit shouldBe configuredLimit
       target.business.state.receipts.map(_.exitCode) shouldBe Vector(Some(0), Some(1))
     }
     val reference = V.WorkflowArtifactReference("SPEC-human-direction", "1")
@@ -447,7 +487,7 @@ final class DelegateTaskRepairContinuationOperationSpec extends DelegateTaskRepa
       read_value[V.GoalTaskRepairContinuationDescriptionResult](_take(_call_("resumeDelegateTaskRepair", List(Property("input", deferred, None))))).outcome shouldBe "deferred"
       val afterdefer = read_value[V.GoalTaskRepairContinuationDescriptionResult](_take(_call_("describeDelegateTaskRepairContinuation",
         List(Property("input", V.GoalTaskRepairContinuationDescriptionInput(session), None)))))
-      afterdefer.target shouldBe described.target
+      afterdefer.target shouldBe observedDescription.target
       _provision_(direction)
       if (recordedIncomplete) Files.writeString(root.resolve("repository/docs/phase.md"), "Specification-owned compatible source movement\n")
       if (installed.isEmpty) {
@@ -567,11 +607,11 @@ final class DelegateTaskRepairContinuationOperationSpec extends DelegateTaskRepa
             _ = {
               old shouldBe retained.get
               now.state.repairControl shouldBe old.state.repairControl
-              now.state.automaticCount shouldBe 6
-              now.state.ordinaryCount shouldBe 6
+              now.state.automaticCount shouldBe configuredLimit + 1
+              now.state.ordinaryCount shouldBe configuredLimit + 1
               now.state.generation shouldBe old.state.generation + 1
               now.delegateRepairContinuation.get.target shouldBe target.asJson
-              R.eligible(old.copy(state = old.state.copy(automaticCount = 6))) shouldBe false
+              R.eligible(old.copy(state = old.state.copy(automaticCount = configuredLimit + 1))) shouldBe false
               current.get.history.take(savedhistory.size) shouldBe savedhistory
             }
           } yield () }
@@ -594,17 +634,19 @@ final class DelegateTaskRepairContinuationOperationSpec extends DelegateTaskRepa
             saved <- DelegateTaskNativeRun.saveC(host, store, current.get, now.copy(state = failed), selected)
           } yield () }
           _retain_test_failure_()
-          val successor = read_value[V.GoalTaskRepairContinuationDescriptionResult](_take(_call_(
+          val successorDescription = read_value[V.GoalTaskRepairContinuationDescriptionResult](_take(_call_(
             "describeDelegateTaskRepairContinuation", List(Property("input", V.GoalTaskRepairContinuationDescriptionInput(session), None)))))
+          successorDescription.choices shouldBe Vector("ContinueRepairs", "Defer")
+          val successor = _recorded_one_off_(successorDescription, R.Source.SuccessorTestOnly)
           val successorTarget = _take(R.targetC(successor.target))
           Then("the old-format checkpoint is described with both receipts and a distinct one-repair choice")
           successor.outcome shouldBe "decision-required"
           successor.choices shouldBe Vector("ContinueOneTestOnlyRepair", "Defer")
           successorTarget.source shouldBe Some(R.Source.SuccessorTestOnly)
-          successorTarget.business.state.automaticCount shouldBe 6
-          successorTarget.business.state.ordinaryCount shouldBe 6
-          successorTarget.business.state.generation shouldBe 7
-          successorTarget.business.state.repairControl.effectiveLimit shouldBe 5
+          successorTarget.business.state.automaticCount shouldBe configuredLimit + 1
+          successorTarget.business.state.ordinaryCount shouldBe configuredLimit + 1
+          successorTarget.business.state.generation shouldBe configuredLimit + 2L
+          successorTarget.business.state.repairControl.effectiveLimit shouldBe configuredLimit
           successorTarget.business.state.receipts shouldBe target.business.state.receipts
           successorTarget.business.delegateRepairContinuation.get.target shouldBe target.asJson
           val reused = direction.copy(target = successor.target, choice = successor.choices.head)
@@ -616,30 +658,15 @@ final class DelegateTaskRepairContinuationOperationSpec extends DelegateTaskRepa
             successorDirection.choice, successorDirection.rationale, successorDirection.participant,
             ContextReference(successorReference.identity, successorReference.revision)))
           R.selectBinding(successorBinding) shouldBe Right(successorBinding)
-          def _successor_file_(label: String, value: org.goldenport.record.RecordPresentable): String = {
-            val file = root.resolve(s"SPEC-successor-${label}.json")
-            Files.writeString(file, _encoded_(value))
-            file.toUri.toASCIIString
+          def _provision_additional_(description: V.GoalTaskRepairContinuationDescriptionResult,
+            answer: V.GoalTaskRepairContinuationInput): Unit = prepare { setup =>
+            val ref = answer.reference
+            val attestation = V.WorkflowExecutionEvidence(Vector(ref), Some("participant"), None, None)
+            org.simplemodeling.textus.smworkflow.preparation.NativeReviewPreparation.delegateTaskRepairContinuationC(
+              description, answer, ref, attestation, "participant", "normal-development-host",
+              actor.clock.instant().minusSeconds(1)).flatMap(row => setup.createC("host_evidence", row.recordIdentity, row.record))
           }
-          val successorEvidence = V.WorkflowExecutionEvidence(Vector(successorReference), Some("participant"), None, None)
-          val successorPreparation = V.WorkflowEvidencePreparationInput("DelegateTask", "repair-continuation",
-            _successor_file_("request", successor), _successor_file_("result", successorDirection),
-            _successor_file_("reference", successorReference), _successor_file_("execution", successorEvidence),
-            "normal-development-host", actor.clock.instant().minusSeconds(1).toString,
-            "entity:smworkflow.cli.host_evidence", Some("participant"))
-          val successorPrepared = _take(owner.executeOperationResponseInContext(Request.of(component = component.name,
-            service = "NativeWorkflowPreparationService", operation = "prepareEvidence", properties = List(
-              Property("input", successorPreparation, None), Property("preparationFormat", "legacy-full", None))), actor))
-          val preparedRecord = successorPrepared match {
-            case org.goldenport.protocol.operation.OperationResponse.RecordResponse(value) => value
-            case org.goldenport.protocol.operation.OperationResponse.Json(value) =>
-              _take(new org.goldenport.record.io.RecordDecoder().json(value.noSpaces))
-            case other => fail("Expected complete public preparation: " + other)
-          }
-          val successorRow = preparedRecord.getVector("datastore").get.head.asInstanceOf[Record]
-            .getVector("records").get.head.asInstanceOf[Record]
-          prepare(setup => setup.createC("host_evidence", successorRow.getString("id").get,
-            successorRow.removeKeys(Set("id"))))
+          _provision_additional_(successor, successorDirection)
           def _resume_successor_() = read_value[V.GoalTaskRepairContinuationDescriptionResult](_take(_call_(
             "resumeDelegateTaskRepair", List(Property("input", successorDirection, None)))))
           When("separate Human evidence admits the successor and ordinary Advance issues its Repair")
@@ -664,9 +691,10 @@ final class DelegateTaskRepairContinuationOperationSpec extends DelegateTaskRepa
           submittedSuccessor.kind shouldBe "Submitted"
           _take(_call_("advanceDelegateTask", List(Property("sessionId", session, None))))
           _retain_test_failure_()
-          Then("an accepted successor adds exactly one batch and no further direction")
-          _call_("describeDelegateTaskRepairContinuation", List(
-            Property("input", V.GoalTaskRepairContinuationDescriptionInput(session), None))).isSuccess shouldBe false
+          Then("an accepted legacy successor adds exactly one batch, with no implicit further authority")
+          val failedWindow = read_value[V.GoalTaskRepairContinuationDescriptionResult](_take(_call_(
+            "describeDelegateTaskRepairContinuation", List(Property("input", V.GoalTaskRepairContinuationDescriptionInput(session), None)))))
+          failedWindow.choices shouldBe Vector("ContinueRepairs", "Defer")
           prepare { setup => for {
             definition <- DelegateTaskRuntimeCatalog.loadC()
             host = BoundedWorkRuntime.Host(_configuration_, _collection_("instances"), _collection_("continuations"),
@@ -679,11 +707,128 @@ final class DelegateTaskRepairContinuationOperationSpec extends DelegateTaskRepa
             now <- DelegateTaskNativeRun.loadPayloadC(store, session, current.get.revision.value, selected)
             retainedStop <- DelegateTaskNativeRun.loadPayloadC(store, session, successorTarget.frontierRevision, selected)
           } yield {
-            now.state.automaticCount shouldBe 7
-            now.state.ordinaryCount shouldBe 7
-            now.state.repairControl.effectiveLimit shouldBe 5
+            now.state.automaticCount shouldBe configuredLimit + 2
+            now.state.ordinaryCount shouldBe configuredLimit + 2
+            now.state.repairControl.effectiveLimit shouldBe configuredLimit
             retainedStop shouldBe successorTarget.business
           }}
+
+          def _checkpoint_[A](task: (BoundedWorkRuntime.Host, WorkflowComponentStorage, InstanceRecord,
+            BoundedWorkRuntime.Payload, org.goldenport.cncf.action.ActionCall.Core) => Consequence[A]): A = {
+            var result = Option.empty[A]
+            prepare { setup => for {
+              definition <- DelegateTaskRuntimeCatalog.loadC()
+              host = BoundedWorkRuntime.Host(_configuration_, _collection_("instances"), _collection_("continuations"),
+                "sm-workflow", root.resolve("repository").toString, "main", Vector("docs/phase.md"), Vector.empty,
+                None, None, None, None, None)
+              context <- NativeWorkflowSessionInput.contextC(setup.executionContext, Some(session))
+              core = setup.core.copy(executionContext = context)
+              store <- DelegateTaskNativeRun.storageC(host, definition, core)
+              instances <- store.bindInstancesC()(using context)
+              current <- instances.loadC(InstanceIdentity(session))(using context)
+              frontier = current.get
+              checkpoint = frontier.revision.value - (if (frontier.suspension.nonEmpty) 1L else 0L)
+              now <- DelegateTaskNativeRun.loadPayloadC(store, session, checkpoint, core)
+              value <- task(host, store, frontier, now, core)
+            } yield { result = Some(value) } }
+            result.get
+          }
+          def _read_work_(work: V.DelegateTaskView): V.DelegateTaskView = {
+            val read = read_value[V.WorkflowRetainedWorkReadResult](_take(owner.executeOperationResponseInContext(
+              Request.of(component = component.name, service = WorkflowRetainedWork.serviceName,
+                operation = WorkflowRetainedWork.readOperation, properties = List(Property("input", work.retainedWork.get, None))), actor)))
+            _take(V.DelegateTaskView.createC(read.response))
+          }
+          val window = if (renewFromReview) {
+            Given("generation 13 with 12 historical repairs, a retained Compile and 117 successful TestOnly cases")
+            _checkpoint_ { (host, store, from, now, core) =>
+              val selected = WorkflowSbtValidation.Selection(Vector("spec.SpecA", "spec.SpecB", "spec.SpecC", "spec.SpecD", "spec.SpecE"), 5, 117L)
+              val test = RepositorySyncNativeMergeValidation.Receipt("test-only", "exited", Some(0), "117 tests passed", "",
+                Some(WorkflowSbtValidation.Facts(WorkflowSbtValidation.Kind.TestOnly, WorkflowSbtValidation.Outcome.Succeeded,
+                  Some(selected), None)))
+              val ready = now.state.copy(stage = "Review", candidate = now.state.candidate.map(_.copy(diff = "")),
+                receipts = Vector(now.state.receipts.head, test),
+                message = "Independent review after the retained successful checks")
+              DelegateTaskNativeRun.saveC(host, store, from, now.copy(state = ready), core)
+            }
+            val work = _read_work_(read_control_value[V.DelegateTaskView](_take(_call_("advanceDelegateTask", List(Property("sessionId", session, None))))))
+            val reviewRef = V.WorkflowArtifactReference("SPEC-window-blocking-review", "1")
+            val observed = V.WorkflowExecutionEvidence(Vector(reviewRef), Some("SPEC-independent-reviewer"), None,
+              Some(V.WorkflowExecutionObservation("DELEGATED", "bounded-spec-caller", "SPEC-independent-reviewer", "ordinary")))
+            val blocked = completed.copy(outcome = "repair", summary = "Independent reviewer found a release blocker",
+              findings = Vector("Observe ordinary files below build-output names"))
+            prepare { setup => for {
+              admitted <- org.simplemodeling.textus.smworkflow.preparation.NativeReviewPreparation.delegateC(
+                work.reviewContext.get, blocked, reviewRef, observed, "normal-development-host",
+                actor.clock.instant().minusSeconds(1))
+              _ <- setup.createC("host_evidence", admitted.recordIdentity, admitted.record)
+            } yield () }
+            _take(_call_("submitDelegateTaskWorkResult", List(Property("sessionId", session, None),
+              Property("issuedWorkContext", work.issuedWorkContext.get, None), Property("result", blocked, None),
+              Property("resultReference", reviewRef, None), Property("executionEvidence", observed, None))))
+            read_control_value[V.DelegateTaskView](_take(_call_("advanceDelegateTask", List(Property("sessionId", session, None))))).kind shouldBe "Human"
+            read_value[V.GoalTaskRepairContinuationDescriptionResult](_take(_call_("describeDelegateTaskRepairContinuation",
+              List(Property("input", V.GoalTaskRepairContinuationDescriptionInput(session), None)))))
+          } else failedWindow
+
+          When("the exact stopped Task receives a fresh Human window direction")
+          val atStop = _take(R.targetC(window.target))
+          val used = configuredLimit + 2
+          window.choices shouldBe Vector("ContinueRepairs", "Defer")
+          atStop.business.state.automaticCount shouldBe used
+          atStop.business.state.generation shouldBe used.toLong + 1L
+          val renewal = direction.copy(target = window.target, choice = "ContinueRepairs",
+            reference = V.WorkflowArtifactReference("SPEC-renew-allowance", "1"))
+          def _resume_window_(answer: V.GoalTaskRepairContinuationInput) = _call_("resumeDelegateTaskRepair",
+            List(Property("input", answer, None)))
+          _resume_window_(renewal).isSuccess shouldBe false
+          _resume_window_(renewal.copy(reference = successorReference)).isSuccess shouldBe false
+          val safeDefer = renewal.copy(choice = "Defer", reference = V.WorkflowArtifactReference("SPEC-defer-window", "1"))
+          _provision_additional_(window, safeDefer)
+          read_value[V.GoalTaskRepairContinuationDescriptionResult](_take(_resume_window_(safeDefer))).outcome shouldBe "deferred"
+          _provision_additional_(window, renewal)
+          val history = _checkpoint_((_, _, from, _, _) => Consequence.success(from.history))
+          val source = root.resolve("repository/docs/phase.md")
+          val originalSource = Files.readString(source)
+          Files.writeString(source, originalSource + "Candidate drift\n")
+          try _resume_window_(renewal).isSuccess shouldBe false
+          finally Files.writeString(source, originalSource)
+          read_value[V.GoalTaskRepairContinuationDescriptionResult](_take(_resume_window_(renewal))).outcome shouldBe "resumed-awaiting-advance"
+          read_value[V.GoalTaskRepairContinuationDescriptionResult](_take(_resume_window_(renewal))).outcome shouldBe "already-resumed"
+          _resume_window_(renewal.copy(rationale = "changed")).isSuccess shouldBe false
+          _checkpoint_ { (_, store, from, now, core) =>
+            from.history.dropRight(1) shouldBe history
+            now.state.automaticCount shouldBe used
+            now.state.ordinaryCount shouldBe used
+            now.state.effectiveRepairLimit shouldBe used + configuredLimit
+            now.state.repairControl.observations shouldBe empty
+            now.state.receipts shouldBe atStop.business.state.receipts
+            now.state.priorReview shouldBe atStop.business.state.priorReview
+            now.state.findings shouldBe atStop.business.state.findings
+            DelegateTaskNativeRun.loadPayloadC(store, session, atStop.frontierRevision, core).map(_ shouldBe atStop.business)
+          }
+          val windowWork = read_control_value[V.DelegateTaskView](_take(_call_("advanceDelegateTask", List(Property("sessionId", session, None)))))
+          _read_work_(windowWork).issuedWorkContext.get.requiredOperation shouldBe "delegate-task-repair-capability"
+          read_control_value[V.DelegateTaskView](_take(_call_("advanceDelegateTask",
+            List(Property("sessionId", session, None))))).retainedWork shouldBe windowWork.retainedWork
+          if (renewFromReview) {
+            val renewedRef = V.WorkflowArtifactReference("SPEC-renewed-repair-result", "1")
+            _take(_call_("submitDelegateTaskWorkResult", List(Property("sessionId", session, None),
+              Property("issuedWorkContext", _read_work_(windowWork).issuedWorkContext.get, None), Property("result", completed, None),
+              Property("resultReference", renewedRef, None), Property("executionEvidence", execution.copy(references = Vector(renewedRef)), None))))
+            val progressed = read_control_value[V.DelegateTaskView](_take(_call_("advanceDelegateTask", List(Property("sessionId", session, None)))))
+            withClue(progressed.message) { progressed.kind shouldBe "Request" }
+            val after = _read_work_(progressed)
+            after.issuedWorkContext.get.requiredOperation shouldBe "delegate-task-review-capability"
+            _checkpoint_ { (_, _, _, now, _) =>
+              now.state.generation shouldBe 14L
+              now.state.automaticCount shouldBe 13
+              now.state.effectiveRepairLimit shouldBe 22
+              now.state.receipts shouldBe atStop.business.state.receipts
+              now.state.repairControl.observations shouldBe empty
+              Consequence.unit
+            }
+          }
         }
       }
     }
@@ -711,8 +856,11 @@ final class DelegateTaskRepairContinuationOperationSpec extends DelegateTaskRepa
     "issue ordinary Repair after a recorded Incomplete direction and compatible owned source movement" in {
       qualify(None, recordedIncomplete = true)
     }
-    "admit only one additional Repair for the same exhausted five-batch stop" in {
+    "replay both historical one-off approvals and offer a new five-batch window after terminal validation failure" in {
       qualify(None, exhausted = true)
+    }
+    "renew the window at generation 13 after an independent blocking review without replaying successful checks" in {
+      qualify(None, exhausted = true, renewFromReview = true)
     }
   }
 }

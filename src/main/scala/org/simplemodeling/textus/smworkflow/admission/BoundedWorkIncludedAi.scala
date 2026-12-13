@@ -200,6 +200,35 @@ private[admission] object BoundedWorkIncludedAi {
       state.reviewReference, state.receipts.map(_.identity))
   }
 
+  /** Reopen the exact admitted provider Review before renewing a repair window. */
+  def admittedBlockingReviewC(owner: BoundedWorkNativeRun, storage: WorkflowComponentStorage,
+    current: InstanceRecord, payload: Payload, core: ActionCall.Core): Consequence[Option[S.State]] = {
+    val selected = payload.includedAi.filter(attempt => attempt.status == Status.Accepted && attempt.boundary.stage == "Review" &&
+      payload.state.reviewReference.contains(attempt.resultReference))
+    selected match {
+      case None => Consequence.success(None)
+      case Some(accepted) => for {
+        _ <- if (accepted.boundary.sourceRevision > 0L && accepted.boundary.sourceRevision < accepted.resultRevision &&
+          accepted.resultRevision < current.revision.value) Consequence.unit
+          else owner.invalid("Blocking provider Review crosses its retained revisions")
+        source <- owner.loadPayloadC(storage, current.identity.value, accepted.boundary.sourceRevision, core)
+        returned <- owner.loadPayloadC(storage, current.identity.value, accepted.resultRevision, core)
+        attempt <- returned.includedAi.filter(value => value.status == Status.Returned && value.evidence.nonEmpty &&
+          value.copy(status = Status.Accepted, reason = Reason.ResultAccepted, reply = None) == accepted)
+          .map(Consequence.success).getOrElse(owner.invalid("Blocking provider Review has no matching actual returned result"))
+        reply <- attempt.reply.filter(value => value.patch.isEmpty && value.result.outcome == "repair" &&
+          !accepted.origin.contains(value.worker) && !source.implementationWorker.contains(value.worker) &&
+          !source.implementationWorkers.exists(_.contains(value.worker)))
+          .map(Consequence.success).getOrElse(owner.invalid("Blocking provider Review has no independent repair verdict"))
+        _ <- if (_boundary(current, source).copy(sourceRevision = accepted.boundary.sourceRevision) == accepted.boundary &&
+          returned.copy(includedAi = source.includedAi) == source) Consequence.unit
+          else owner.invalid("Blocking provider Review differs from the exact issued source")
+        next <- S.completedC(S.Work(current.identity.value, accepted.boundary.sourceRevision.toString, "Review", source.state),
+          reply.result, accepted.resultReference)
+      } yield Some(next)
+    }
+  }
+
   private def _same_boundary(retained: Boundary, current: Boundary): Boolean =
     retained.sourceRevision <= current.sourceRevision && retained.copy(sourceRevision = current.sourceRevision) == current
 

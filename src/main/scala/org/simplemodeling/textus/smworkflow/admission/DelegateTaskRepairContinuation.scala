@@ -29,18 +29,21 @@ private[smworkflow] object DelegateTaskRepairContinuation {
   val choices = Vector("ContinueRepair", "Defer")
   private val _continue_one = "ContinueOneRepair"
   private val _continue_test_only = "ContinueOneTestOnlyRepair"
+  private val _continue_window = "ContinueRepairs"
   enum Source {
-    case RecordedIncomplete, ExhaustedBudget, SuccessorTestOnly
+    case RecordedIncomplete, ExhaustedBudget, SuccessorTestOnly, RepairWindow
   }
   private given Encoder[Source] = Encoder.encodeString.contramap {
     case Source.RecordedIncomplete => "recorded-incomplete.v1"
     case Source.ExhaustedBudget => "exhausted-budget.v1"
     case Source.SuccessorTestOnly => "successor-test-only.v1"
+    case Source.RepairWindow => "repair-window.v1"
   }
   private given Decoder[Source] = Decoder.decodeString.emap {
     case "recorded-incomplete.v1" => Right(Source.RecordedIncomplete)
     case "exhausted-budget.v1" => Right(Source.ExhaustedBudget)
     case "successor-test-only.v1" => Right(Source.SuccessorTestOnly)
+    case "repair-window.v1" => Right(Source.RepairWindow)
     case _ => Left("Unsupported Task repair continuation source")
   }
   final case class Target(componentInstance: String, sessionId: String, participant: String,
@@ -49,6 +52,7 @@ private[smworkflow] object DelegateTaskRepairContinuation {
     case Some(Source.RecordedIncomplete) => Vector("RepairBeforeRetry", "Defer")
     case Some(Source.ExhaustedBudget) => Vector(_continue_one, "Defer")
     case Some(Source.SuccessorTestOnly) => Vector(_continue_test_only, "Defer")
+    case Some(Source.RepairWindow) => Vector(_continue_window, "Defer")
     case None => choices
   }
   // The opaque original target avoids recursive Payload encoders and preserves
@@ -80,7 +84,8 @@ private[smworkflow] object DelegateTaskRepairContinuation {
 
   def eligible(payload: Payload): Boolean =
     _eligible(payload, metadata = false) || _incomplete_eligible(payload, metadata = false) ||
-      _exhausted(payload, metadata = false) || _successor_test_only(payload, metadata = false)
+      _window_stop(payload, metadata = false) || _exhausted(payload, metadata = false) ||
+      _successor_test_only(payload, metadata = false)
 
   private def _scoped(source: Source): Boolean =
     Set(Source.ExhaustedBudget, Source.SuccessorTestOnly)(source)
@@ -90,7 +95,7 @@ private[smworkflow] object DelegateTaskRepairContinuation {
   private def _successor_test_only(payload: Payload, metadata: Boolean): Boolean = {
     val state = payload.state
     val limit = state.repairControl.effectiveLimit
-    _formal_failure(payload, metadata) && limit > 0 &&
+    state.repairWindowStart.isEmpty && _formal_failure(payload, metadata) && limit > 0 &&
       state.automaticCount.toLong == limit.toLong + 1L &&
       state.message == state.repairControl.stop.getOrElse(S.exhaustedRepairMessage) &&
       state.selected(state.receipts.size - 1).kind == WorkflowSbtValidation.Kind.TestOnly &&
@@ -109,7 +114,7 @@ private[smworkflow] object DelegateTaskRepairContinuation {
   private def _exhausted(payload: Payload, metadata: Boolean): Boolean = {
     val state = payload.state
     val control = state.repairControl
-    _formal_failure(payload, metadata) && control.effectiveLimit > 0 &&
+    state.repairWindowStart.isEmpty && _formal_failure(payload, metadata) && control.effectiveLimit > 0 &&
       state.automaticCount == control.effectiveLimit &&
       state.message == control.stop.getOrElse(S.exhaustedRepairMessage) &&
       state.candidate.exists(S.validCandidate)
@@ -143,7 +148,7 @@ private[smworkflow] object DelegateTaskRepairContinuation {
           reference.workspace == reservation.workspace && reference.path == reservation.path))) &&
       control.policy == GoalPhaseRuntimeRepairControl.version && control.selectedLimit == state.input.repairLimit &&
       state.automaticCount >= 0 && state.ordinaryCount >= 0 && state.ordinaryCount < Int.MaxValue &&
-      state.automaticCount < control.effectiveLimit && state.generation < Long.MaxValue
+      state.automaticCount < state.effectiveRepairLimit && state.generation < Long.MaxValue
   }
 
   private def _capture_bound(target: Target): Boolean = target.business.state.receipts.forall(receipt =>
@@ -175,24 +180,72 @@ private[smworkflow] object DelegateTaskRepairContinuation {
 
   private def _eligible(payload: Payload, metadata: Boolean): Boolean =
     _formal_failure(payload, metadata) && payload.state.repairControl.stop.contains(payload.state.message) &&
-      payload.state.automaticCount < payload.state.repairControl.effectiveLimit
+      payload.state.automaticCount < payload.state.effectiveRepairLimit
 
-  private def _formal_failure(payload: Payload, metadata: Boolean): Boolean = {
+  private def _settled_stop(payload: Payload): Boolean = {
     val state = payload.state
     val control = state.repairControl
     state.input.task.nonEmpty && state.input.delegation.exists(_.role == "destination") && state.input.kind != "validation" &&
       state.stage == "Human" && state.pendingCheck.isEmpty && state.commit.isEmpty && state.commitExecution.isEmpty &&
       state.commitReconciliation.isEmpty && payload.supersededWork.isEmpty && payload.hygiene.isEmpty && payload.records.isEmpty &&
       control.policy == GoalPhaseRuntimeRepairControl.version && control.selectedLimit == state.input.repairLimit &&
-      state.candidate.nonEmpty && state.receipts.nonEmpty &&
+      state.candidate.nonEmpty && state.receipts.nonEmpty && state.automaticCount >= 0 &&
+      state.ordinaryCount >= 0 && state.ordinaryCount < Int.MaxValue && state.generation < Long.MaxValue
+  }
+
+  private def _formal_failure(payload: Payload, metadata: Boolean, renewal: Boolean = false): Boolean = {
+    val state = payload.state
+    def terminal(receipt: RepositorySyncNativeMergeValidation.Receipt,
+      check: GoalPhaseNativeValidation.Check, passed: Boolean): Boolean =
+      if (renewal) _window_receipt(receipt, check, passed, metadata) else _terminal_receipt(receipt, check, passed, metadata)
+    _settled_stop(payload) &&
       state.receipts.size <= state.selected.size && state.receipts.zip(state.selected).forall((receipt, check) => receipt.identity == check.identity) &&
-      state.receipts.dropRight(1).zip(state.selected).forall((receipt, check) =>
-        _terminal_receipt(receipt, check, passed = true, metadata = metadata)) &&
-      _terminal_receipt(state.receipts.last, state.selected(state.receipts.size - 1), passed = false, metadata = metadata) &&
-      control.observations.lastOption.exists(observation => observation.scope == state.input.requestIdentity &&
-        observation.reference == state.input.requestIdentity + ":generation:" + state.generation + ":" + state.receipts.last.identity) &&
-      state.automaticCount >= 0 && state.ordinaryCount >= 0 && state.ordinaryCount < Int.MaxValue &&
-      state.generation < Long.MaxValue
+      state.receipts.dropRight(1).zip(state.selected).forall((receipt, check) => terminal(receipt, check, passed = true)) &&
+      terminal(state.receipts.last, state.selected(state.receipts.size - 1), passed = false) &&
+      _latest_observation(state, state.input.requestIdentity + ":generation:" + state.generation + ":" + state.receipts.last.identity)
+  }
+
+  private def _latest_observation(state: S.State, reference: String): Boolean =
+    state.repairControl.observations.lastOption.exists(observation => observation.scope == state.input.requestIdentity &&
+      observation.reference == reference)
+
+  private def _window_receipt(receipt: RepositorySyncNativeMergeValidation.Receipt,
+    check: GoalPhaseNativeValidation.Check, passed: Boolean, metadata: Boolean): Boolean = {
+    import RepositorySyncNativeMergeValidation as M
+    receipt.identity == check.identity && (if (metadata && receipt.externalCapture.nonEmpty)
+      _terminal_receipt(receipt, check, passed, metadata = true)
+    else if (passed) M.productSuccessful(receipt, check.repositoryCheck)
+    else M.receiptMatches(receipt, check.repositoryCheck) && receipt.termination == "exited" &&
+      receipt.exitCode.exists(_ != 0) && (if (check.native.nonEmpty)
+        receipt.native.exists(_.attempt.verdict == WorkflowValidation.Verdict.Failed)
+      else M.storedProductOutputValid(receipt) && receipt.sbt.exists(_.outcome == WorkflowSbtValidation.Outcome.Failed)))
+  }
+
+  private def _blocking_review(payload: Payload, metadata: Boolean): Boolean = {
+    val state = payload.state
+    _settled_stop(payload) && state.candidate == state.priorReviewCandidate && state.receipts.size == state.selected.size &&
+      state.receipts.zip(state.selected).forall((receipt, check) => _window_receipt(receipt, check, passed = true, metadata = metadata)) &&
+      state.priorReview.exists(result => result.outcome == "repair" && result.findings.nonEmpty &&
+        result.findings == state.findings && result.unresolvedQuestions == state.unresolvedQuestions &&
+        state.message == state.repairControl.stop.getOrElse(result.summary)) &&
+      state.reviewReference.exists(reference => _exact(reference.identity) && _exact(reference.revision) &&
+        _latest_observation(state, reference.identity + "@" + reference.revision))
+  }
+
+  private def _window_stop(payload: Payload, metadata: Boolean): Boolean = {
+    val state = payload.state
+    val control = state.repairControl
+    state.generation > 0 && state.ordinaryCount <= state.automaticCount &&
+      state.candidate.exists(S.validCandidate) && state.validationExecutionError.isEmpty &&
+      state.repairControl.observations.lastOption.exists(_.findings == state.findings.toSet) &&
+      payload.includedAi.forall(attempt => Set(BoundedWorkIncludedAi.Status.Accepted, BoundedWorkIncludedAi.Status.NoSend,
+        BoundedWorkIncludedAi.Status.Refused, BoundedWorkIncludedAi.Status.Rejected, BoundedWorkIncludedAi.Status.Failed)(attempt.status)) &&
+      state.effectiveRepairLimit > 0 && state.automaticCount >= state.effectiveRepairLimit &&
+      (state.automaticCount == state.effectiveRepairLimit || state.repairWindowStart.isEmpty &&
+        payload.delegateRepairContinuation.exists(direction => Set(_continue_one, _continue_test_only)(direction.choice))) &&
+      control.limitFrom(state.automaticCount).nonEmpty &&
+      (_blocking_review(payload, metadata) || (_formal_failure(payload, metadata, renewal = true) &&
+        state.message == control.stop.getOrElse(S.exhaustedRepairMessage)))
   }
 
   private def _decode_target(value: Json): Either[String, Target] = for {
@@ -205,6 +258,7 @@ private[smworkflow] object DelegateTaskRepairContinuation {
         case Some(Source.RecordedIncomplete) => _incomplete_eligible(target.business, metadata = true) && _capture_bound(target)
         case Some(Source.ExhaustedBudget) => _exhausted(target.business, metadata = true) && _capture_bound(target)
         case Some(Source.SuccessorTestOnly) => _successor_test_only(target.business, metadata = true) && _capture_bound(target)
+        case Some(Source.RepairWindow) => _window_stop(target.business, metadata = true) && _capture_bound(target)
       }), (), "Task continuation target is incomplete, unsupported or not an eligible retained stop")
   } yield target
 
@@ -228,7 +282,8 @@ private[smworkflow] object DelegateTaskRepairContinuation {
               (previous.source.contains(Source.SuccessorTestOnly) && (target.source.contains(Source.SuccessorTestOnly) ||
                 collected.exists(_._2.source.contains(Source.SuccessorTestOnly)))) ||
               (collected.exists(pair => pair._1.reference == direction.reference &&
-                (previous.source.contains(Source.SuccessorTestOnly) || pair._2.source.contains(Source.SuccessorTestOnly)))) ||
+                (previous.source.exists(Set(Source.SuccessorTestOnly, Source.RepairWindow)) ||
+                  pair._2.source.exists(Set(Source.SuccessorTestOnly, Source.RepairWindow))))) ||
               direction.participant != target.participant || !_exact(direction.rationale) ||
               !_exact(direction.reference.identity) || !_exact(direction.reference.revision))
               Left("Task continuation ancestry crosses its owner, request, revision or admitted direction")
@@ -241,15 +296,35 @@ private[smworkflow] object DelegateTaskRepairContinuation {
   def decodeTarget(value: Json): Either[String, Target] = for {
     target <- _decode_target(value)
     extra = if (target.source.contains(Source.SuccessorTestOnly)) 1 else 0
-    _ <- _ancestry(target, target.business.state.repairControl.effectiveLimit - 1 + extra)
+    bound = if (target.source.contains(Source.RepairWindow) || target.business.state.repairWindowStart.nonEmpty)
+      _history_limit(target.business.state) else target.business.state.repairControl.effectiveLimit - 1 + extra
+    prior <- _ancestry(target, bound)
+    _ <- _window_lineage(target, prior)
   } yield target
+
+  private def _history_limit(state: S.State): Int =
+    math.min(Int.MaxValue.toLong, state.automaticCount.toLong + 2L).toInt
+
+  private def _window_lineage(target: Target, prior: Vector[(Direction, Target)]): Either[String, Unit] = {
+    val state = target.business.state
+    val origin = prior.find(_._2.source.contains(Source.RepairWindow)).map(_._2.business.state.automaticCount)
+    val previousScoped = prior.headOption.map(_._2).filter(_.source.exists(_scoped)).map(_.business.state)
+    val legacyExcess = state.repairWindowStart.isEmpty && previousScoped.exists(old =>
+      old.automaticCount.toLong + 1L == state.automaticCount.toLong && old.generation + 1L == state.generation &&
+      old.ordinaryCount <= state.ordinaryCount && state.semanticReference.exists(ref => !old.semanticReference.contains(ref)))
+    Either.cond(state.repairWindowStart == origin && (!target.source.contains(Source.RepairWindow) ||
+      state.automaticCount == state.effectiveRepairLimit || legacyExcess), (),
+      "Task repair window crosses its admitted cumulative repair history")
+  }
 
   private def _retained(payload: Payload, owner: String, session: String, revision: Long): Either[String, Vector[(Direction, Target)]] = {
     // The current payload need not itself be Human. Its latest original target
     // and all older targets must still be canonical eligible stops.
     val current = Target(owner, session, payload.state.participant, revision, Json.obj(), payload)
     val limit = payload.state.repairControl.effectiveLimit
-    _ancestry(current, if (payload.state.automaticCount > limit) limit + 1 else limit)
+    val bound = if (payload.state.repairWindowStart.nonEmpty) _history_limit(payload.state)
+      else if (payload.state.automaticCount > limit) limit + 1 else limit
+    _ancestry(current, bound).flatMap(prior => _window_lineage(current, prior).map(_ => prior))
   }
   def hasScopedDirection(payload: Payload): Boolean = {
     val count = payload.state.automaticCount.toLong
@@ -267,11 +342,23 @@ private[smworkflow] object DelegateTaskRepairContinuation {
           _resumed(target, direction))
     })
 
+  private[admission] def startsWindow(payload: Payload): Boolean = payload.state.repairWindowStart.contains(payload.state.automaticCount) &&
+    payload.delegateRepairContinuation.exists(_.choice == _continue_window)
+
+  private[admission] def windowBasis(payload: Payload, owner: String, session: String, revision: Long)
+      : Either[String, Option[BoundedWorkRepairAllowance.Basis]] =
+    _retained(payload, owner, session, revision).map(_.headOption.collect {
+      case (direction, target) if target.source.contains(Source.RepairWindow) =>
+        BoundedWorkRepairAllowance.Basis(target.frontierRevision, target.business, _resumed(target, direction))
+    })
+
   private def _resumed(target: Target, direction: Direction): Payload = {
     val payload = target.business
     val next = payload.copy(state = payload.state.copy(stage = "Repair"), delegateRepairContinuation = Some(direction))
     if (target.source.contains(Source.RecordedIncomplete))
       next.copy(validationRecovery = None, validationCaptureReservation = None)
+    else if (target.source.contains(Source.RepairWindow)) next.copy(state = next.state.copy(
+      repairWindowStart = Some(next.state.automaticCount), repairControl = next.state.repairControl.renewed))
     else next
   }
 
@@ -316,6 +403,26 @@ private[smworkflow] object DelegateTaskRepairContinuation {
     source.map(N.loadPayloadC(storage, current.identity.value, _, core))
       .getOrElse(N.invalid("Task continuation has no canonical source checkpoint"))
   }
+
+  private def _source(payload: Payload, requested: Option[Target]): Option[Source] = {
+    val legacy = requested.flatMap(_.source).filter {
+      case Source.ExhaustedBudget => _exhausted(payload, metadata = false)
+      case Source.SuccessorTestOnly => _successor_test_only(payload, metadata = false)
+      case _ => false
+    }
+    if (payload.state.stage == "Wait") Some(Source.RecordedIncomplete)
+    else legacy.orElse(Option.when(_window_stop(payload, metadata = false))(Source.RepairWindow))
+  }
+
+  private def _blocking_original_c(storage: WorkflowComponentStorage, current: InstanceRecord,
+    payload: Payload, core: ActionCall.Core): Consequence[Unit] = for {
+    reference <- payload.state.reviewReference.map(Consequence.success).getOrElse(N.invalid("Repair window has no blocking Review reference"))
+    included <- BoundedWorkIncludedAi.admittedBlockingReviewC(N, storage, current, payload, core)
+    projected <- included.fold(DelegateTaskReviewContinuation.blockingOriginalC(storage, current, core, reference)
+      .flatMap(original => S.completedC(original.work, original.result, reference)))(Consequence.success)
+    _ <- if (projected.copy(evidenceReferences = payload.state.evidenceReferences) == payload.state) Consequence.unit
+      else N.invalid("Blocking Review crosses the current candidate, generation, checks or repair findings")
+  } yield ()
 
   def operations(host: Host, definition: DefinitionBinding, evidence: EvidencePort): Vector[spec.OperationDefinition] =
     Vector(new Operation(false, host, definition, evidence), new Operation(true, host, definition, evidence))
@@ -367,23 +474,24 @@ private[smworkflow] object DelegateTaskRepairContinuation {
             case None => for {
               _ <- if (current.suspension.isEmpty && eligible(payload)) Consequence.unit
                 else N.invalid("Task has pending work/effects, no eligible retained repair stop, or no remaining native allowance")
-              source = if (payload.state.stage == "Wait") Some(Source.RecordedIncomplete)
-                else if (_successor_test_only(payload, metadata = false)) Some(Source.SuccessorTestOnly)
-                else Option.when(_exhausted(payload, metadata = false))(Source.ExhaustedBudget)
+              source = _source(payload, requested)
               _ <- if (source.contains(Source.ExhaustedBudget) && retained.exists(_._2.source.contains(Source.ExhaustedBudget)))
                 N.invalid("The scoped additional repair was already admitted") else Consequence.unit
               frontier <- WorkflowInstanceRecordJsonV1.encodeC(current).flatMap(s =>
                 io.circe.parser.parse(s).fold(e => N.invalid(e.message), Consequence.success))
               target = Target(_owner(selected), session, payload.state.participant, current.revision.value, frontier, payload, source)
-              _ <- if (source.exists(_scoped) && !_capture_bound(target))
+              _ <- _window_lineage(target, retained).fold(N.invalid(_), Consequence.success)
+              _ <- if (source.exists(s => _scoped(s) || s == Source.RepairWindow) && !_capture_bound(target))
                 N.invalid("Task continuation capture crosses its original checkpoint") else Consequence.unit
+              _ <- if (source.contains(Source.RepairWindow) && _blocking_review(payload, metadata = false))
+                _blocking_original_c(storage, current, payload, selected) else Consequence.unit
               result <- input match {
                 case Right(_) => Consequence.success(_output(target, "decision-required", "Separate exact Human admission is required"))
                 case Left(answer) => for {
                   _ <- if (requested.exists(_.asJson == target.asJson)) Consequence.unit else N.invalid("Task continuation target changed; describe and admit fresh Human direction")
                   reference = ContextReference(answer.reference.identity, answer.reference.revision)
-                  _ <- if (source.contains(Source.SuccessorTestOnly) && retained.exists(_._1.reference == reference))
-                    N.invalid("Successor TestOnly Repair requires a separate Human answer") else Consequence.unit
+                  _ <- if (source.exists(Set(Source.SuccessorTestOnly, Source.RepairWindow)) && retained.exists(_._1.reference == reference))
+                    N.invalid("This repair continuation requires a separate Human answer") else Consequence.unit
                   binding <- bindingC(_owner(selected), target, answer.choice, answer.rationale, answer.participant, reference)
                   _ <- evidence.admitC(selected, reference, binding)
                   result <- if (answer.choice == "Defer") Consequence.success(_output(target, "deferred", "Human deferred; native state unchanged"))
@@ -394,7 +502,7 @@ private[smworkflow] object DelegateTaskRepairContinuation {
                       // Native read-only root/HEAD/index/status observation. This
                       // grants no source mutation, staging, work or check effect.
                       _ <- target.source match {
-                        case None | Some(Source.ExhaustedBudget) | Some(Source.SuccessorTestOnly) => N.freshC(payload, selected)
+                        case None | Some(Source.ExhaustedBudget) | Some(Source.SuccessorTestOnly) | Some(Source.RepairWindow) => N.freshC(payload, selected)
                         case Some(Source.RecordedIncomplete) => for {
                           source <- N.semanticSourceAssessmentC(payload, selected)
                           _ <- WorkflowManagementReconstruction.requireReconstructibleC(source)
@@ -419,11 +527,14 @@ private[smworkflow] object DelegateTaskRepairContinuation {
   }
   private def _output(target: Target, outcome: String, message: String): OperationResponse = {
     val state = target.business.state
-    val prefix = state.receipts.dropRight(1).map(_.identity).mkString(", ")
+    val prefix = (if (_blocking_review(target.business, metadata = true)) state.receipts else state.receipts.dropRight(1))
+      .map(_.identity).mkString(", ")
+    val renewal = if (target.source.contains(Source.RepairWindow)) state.repairControl.limitFrom(state.automaticCount)
+      .fold("")(limit => s" ContinueRepairs opens ${state.repairControl.effectiveLimit} batches, through cumulative $limit.") else ""
     val detail = s"$message Retained repair batches: automatic=${state.automaticCount}, ordinary=${state.ordinaryCount}, " +
-      s"limit=${state.repairControl.effectiveLimit}, generation=${state.generation}; successful check prefix=[$prefix]; " +
+      s"limit=${state.effectiveRepairLimit}, generation=${state.generation}; successful check prefix=[$prefix]; " +
       s"retained receipts=${state.receipts.size}, trend observations=${state.repairControl.observations.size}. " +
-      "The target contains the exact receipts and observations. Recurring check or test names are coarse trend evidence, not proof of a repeated root cause."
+      "The target contains the exact receipts and observations. Recurring check or test names are coarse trend evidence, not proof of a repeated root cause." + renewal
     NativeWorkflowOperationOutput.response(V.GoalTaskRepairContinuationDescriptionResult(target.sessionId,
       target.componentInstance, outcome, detail, target.asJson.noSpaces, choicesFor(target), resumeOperation))
   }
