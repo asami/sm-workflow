@@ -4,7 +4,7 @@ Status: planned; implementation and acceptance pending
 Planned: 2026-10-26 (Asia/Tokyo)
 Owner: sm-workflow development
 Scheduled: immediately after [Phase 34](phase-34.md) in the [current roadmap](README.md#adopted-development-priority--2026-11-24).
-Proceed directly to [Phase 35](phase-35.md) after formal Phase 17 completion.
+Proceed to [Phase 36](phase-36.md) after formal Phase 17 completion, then [Phase 35](phase-35.md).
 Predecessors: [Phase 6.7](phase-6.7.md) shared Task/FIX route and the delivered [Phase 6.8](phase-6.8.md) delegation contract
 Checklist: [P17 acceptance](phase-17-checklist.md)
 
@@ -65,8 +65,11 @@ formal reselection for pending launches requiring a version change.
 P17-07 follows P17-15. Deliver one runtime path for implementation, testing,
 repair and independent review across GoalPhase, GoalTask, DelegateTask,
 RepositorySync and Standalone Fix. Start with a connected case and migrate
-all five normal entry points before X11. Reuse this path for later units
-and Phase 35.
+all five normal entry points before X11. Expose one optional, language-neutral
+evidence input for residual compiler failures. P17-11–13 consume the same
+input across all five workflows. Retain the diagnostic, build target,
+candidate and available source references when enrichment is unavailable.
+Phase 36 supplies semantic evidence through this interface after Phase 17.
 
 Resolve typed properties from each caller's existing plan and settings.
 Capture the entry stage, allowed files, formatting policy, required checks,
@@ -315,7 +318,7 @@ original IDs, Sessions, accepted results, history and counters.
 | X11 | Bounded evidence | Managed output, range reads and recoverable transition saves |
 | X12 | RepositorySync continuity | Initial and supplemental validation, reconciliation after manual sync |
 | X7 | Delegation readiness | Controlled installed end-to-end delivery and requester re-entry under the Phase 6.8 contract |
-| X9 | Cause-scoped compiler repair | Qualify Phase 34 cleanup and X6 repair selection, cause-level recompilation and bounded stops across `sm-test-fix`, `sm-review-fix`, `sm-goal-phase` and `sm-goal-task` |
+| X9 | Cause-scoped compiler repair | Qualify Phase 34 cleanup, X6 repair selection, recompilation and bounded stops across all five workflows, including DelegateTask and RepositorySync |
 | X8 | Standalone commit of existing changes | Explicit `sm-review-commit` and `sm-commit` routes for an authorized uncommitted diff; no Goal Phase/GoalTask required |
 | X1 | GTASK-3 wider sources | Referenced specification/Issue/review and combined inputs use existing provenance and explicit adopted requirements; later edits do not silently expand scope |
 | X2 | SFIX-3 selection options | Dirty/focused/full options use existing metadata, explicit user scope and preserved unrelated changes; no extra repair engines |
@@ -324,9 +327,10 @@ original IDs, Sessions, accepted results, history and counters.
 | X5 | GTASK-4 / SFIX-4 extended adoption | Publish matching extended caller contracts and prove representative use with preserved 6.7 results and active Sessions |
 
 X5 aligns installed skills and runtime contracts, then verifies the combined
-flow using the preceding units' evidence. [Phase 35](phase-35.md) follows
-closure and measures improvements to input selection, follow-ups, typed
-admission and accepted work per route against matched Phase 34 cases.
+flow using the preceding units' evidence. [Phase 36](phase-36.md) then
+compares baseline and enriched compiler diagnostics. [Phase 35](phase-35.md)
+uses those measurements and matched Phase 34 cases to optimize input
+selection, follow-ups, typed admission and accepted work per route.
 Phase 17 owns functional routing and reliable delivery. Phase 25.6 retains
 broader provider stabilization and comparative qualification.
 
