@@ -2884,7 +2884,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                 GoalPhaseStrategy.matchesIntent(retained.value, expected) && prior.forall(previous =>
                   (if (step.nonEmpty) previous.value.stepBinding != step && previous.value.disposition == "adopted"
                    else previous.value.binding != binding) ||
-                    GoalPhaseStrategy.conclusivelyUnsent(previous.value))
+                    GoalPhaseStrategy.conclusivelyUnsent(previous.value) ||
+                    (previous.value.binding == binding && previous.value.stepBinding == step &&
+                      GoalPhaseStrategy.canRedesign(previous.value)))
               else prior.exists(previous => GoalPhaseStrategy.follows(previous.value, retained.value))) &&
               (retained.value.disposition != "adopted" || step.fold(GoalPhaseStrategy.adopted(retained.value, binding))(
                 GoalPhaseStepStrategy.adopted(retained.value, _))))

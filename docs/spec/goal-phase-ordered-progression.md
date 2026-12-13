@@ -1,5 +1,30 @@
 # GoalPhase ordered progression
 
+## Plan checks in Phase and Step design
+
+The selected Plan supplies the registered Step checks and Phase closure checks.
+Phase design returns scope, dependencies, condition coverage and design
+guidance. Its `validationNotes` and `closureNotes` describe the existing
+checks. Step design can provide similar guidance in `testNotes`. The native
+adoption operation sets `validation`, `closureChecks` and `testTargets` from
+the Plan. The executable check inventory comes from the selected Plan even
+when an older caller returns values in those fields.
+
+A caller report distinguishes an unconfirmed terminal result, an observed
+attribution mismatch, and a completed, attributable result with an invalid
+design. Invalid designs identify the offending field or Step. A completed
+invalid design may be followed by a new native design intent under the same
+Session when the retained caller capture establishes completion and
+attribution. Unconfirmed execution and attribution mismatch hold the pending
+frontier.
+
+Ordinary Advance can reassess the earlier combined refusal using its retained
+claim-bound caller capture. An adopted result uses the registered Plan checks
+and continues through the ordinary Step strategy and implementation issuance.
+The prior receipt, the exact reported bytes, and the Session history stay
+available. The reassessment performs no provider call. An unmatched or
+unconfirmed result leaves the original hold in place.
+
 ## Current C18 ordered Phase contract — 2026-10-12
 
 This section and the linked [normal host contract](normal-three-workflow-host.md)

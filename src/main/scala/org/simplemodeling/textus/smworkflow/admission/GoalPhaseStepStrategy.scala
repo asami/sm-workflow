@@ -24,10 +24,12 @@ private[smworkflow] object GoalPhaseStepStrategy {
     integration: Vector[String])
   final case class Design(sourceAnchors: Vector[String], invariants: Vector[String],
     approach: Vector[String], expectedBehavior: Vector[String], evidenceNeeds: Vector[String],
-    testTargets: Vector[String], reviewQuestions: Vector[String], repairPolicy: String)
+    testTargets: Vector[String], reviewQuestions: Vector[String], repairPolicy: String,
+    testNotes: Option[Vector[String]] = None)
   given Encoder[Binding] = deriveEncoder
   given Decoder[Binding] = deriveDecoder
-  given Encoder[Design] = deriveEncoder
+  given Encoder.AsObject[Design] = deriveEncoder[Design].mapJsonObject(fields =>
+    if (fields("testNotes").contains(Json.Null)) fields.remove("testNotes") else fields)
   given Decoder[Design] = deriveDecoder
 
   /** Captured at issuance, independently of the task designer's proposed
@@ -152,16 +154,26 @@ private[smworkflow] object GoalPhaseStepStrategy {
       design.integration)
   } yield result
 
-  def validateC(binding: Binding, design: Design): Consequence[Unit] = {
-    val valid = binding != null && binding.step != null && text(binding.session) && text(binding.planIdentity) &&
-      binding.base != null && Vector(binding.base.head, binding.base.tree).forall(v => v != null &&
-        v.matches("(?:[0-9a-f]{40}|[0-9a-f]{64})")) && binding.predecessors != null &&
-      binding.predecessors.forall(O.validStepAcceptance) && design != null &&
-      texts(design.sourceAnchors) && design.sourceAnchors.forall(binding.step.ownedPaths.contains) &&
-      texts(design.invariants) && texts(design.approach) && texts(design.expectedBehavior) &&
-      texts(design.evidenceNeeds) && design.testTargets == binding.step.checks &&
-      texts(design.reviewQuestions) && text(design.repairPolicy)
-    if (valid) Consequence.unit else F.invalid("Step strategy crosses its scope, mandatory checks or typed guidance contract")
+  def validateC(binding: Binding, design: Design): Consequence[Unit] =
+    designIssue(binding, design).fold(Consequence.unit)(F.invalid)
+
+  def designIssue(binding: Binding, design: Design): Option[String] = {
+    if (binding == null || binding.step == null || !text(binding.session) || !text(binding.planIdentity) ||
+        binding.base == null || !Vector(binding.base.head, binding.base.tree).forall(v => v != null &&
+          v.matches("(?:[0-9a-f]{40}|[0-9a-f]{64})")) || binding.predecessors == null ||
+        !binding.predecessors.forall(O.validStepAcceptance))
+      Some("binding: expected an adopted Step with a valid base and accepted predecessors")
+    else if (design == null) Some("design: expected an object")
+    else if (!texts(design.sourceAnchors) || !design.sourceAnchors.forall(binding.step.ownedPaths.contains))
+      Some("sourceAnchors: expected nonempty anchors within the adopted Step scope")
+    else if (design.testTargets != binding.step.checks) Some("testTargets: expected the registered Step checks")
+    else if (design.testNotes == null || !design.testNotes.forall(notes => notes != null && notes.forall(text)))
+      Some("testNotes: expected explanatory text")
+    else if (!text(design.repairPolicy)) Some("repairPolicy: expected nonempty design guidance")
+    else Vector("invariants" -> design.invariants, "approach" -> design.approach,
+      "expectedBehavior" -> design.expectedBehavior, "evidenceNeeds" -> design.evidenceNeeds,
+      "reviewQuestions" -> design.reviewQuestions)
+      .collectFirst { case (name, values) if !texts(values) => name + ": expected nonempty design guidance" }
   }
 
   def requestedDesigner(binding: Binding): String = binding.step.workClassification match {
@@ -180,7 +192,7 @@ private[smworkflow] object GoalPhaseStepStrategy {
   private val strings = Record.dataAuto("type" -> "array", "items" -> string)
   val schema: Record = {
     val fields = Vector("sourceAnchors", "invariants", "approach", "expectedBehavior", "evidenceNeeds",
-      "testTargets", "reviewQuestions").map(_ -> strings) :+ ("repairPolicy" -> string)
+      "testNotes", "reviewQuestions").map(_ -> strings) :+ ("repairPolicy" -> string)
     Record.dataAuto("type" -> "object", "additionalProperties" -> false,
       "required" -> fields.map(_._1), "properties" -> Record.dataAuto(fields*))
   }
