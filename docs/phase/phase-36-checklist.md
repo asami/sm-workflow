@@ -6,3 +6,6 @@
 - [ ] P36-04: Common repair path integrates deterministic repair, local/API inference and existing escalation; candidate-bound compilation and acceptance verified.
 - [ ] P36-05: Paired baseline/enriched evaluation records accepted repair rates, tokens, latency, attempts, escalation and cost per accepted repair; limitations documented.
 - [ ] Regression tests and independent acceptance evidence retained.
+- [ ] P36-06: Language-neutral Repair Context and capability-aware SPI qualified with Scala implementation and synthetic non-Scala adapter fixtures; no Scala-specific types required by the common workflow.
+- [ ] P36-06: TypeScript, Python and Java adapter/toolchain integration plans document diagnostic, semantic, rewrite, build/test capabilities and gaps; Python unknown/Any and static-analysis versus runtime evidence distinguished.
+- [ ] P36-06: Toolchain lifecycle, version compatibility, workspace isolation, fallback and external disclosure constraints documented; production non-Scala adapters explicitly deferred.
