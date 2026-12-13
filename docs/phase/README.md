@@ -84,9 +84,9 @@ Current scheduling update — 2026-12-10: following the formal completion of
 [Phase 18](phase-18.md), the order is [Phase 32](phase-32.md) →
 [Phase 33](phase-33.md) → [Phase 34](phase-34.md) → [Phase 17](phase-17.md).
 NICT work is complete. Immediately after Phase 17, continue with
-[Phase 35](phase-35.md) → [Phase 28.3](phase-28.3.md) → [Phase 23](phase-23.md).
+[Phase 36](phase-36.md) → [Phase 35](phase-35.md) → [Phase 28.3](phase-28.3.md) → [Phase 23](phase-23.md).
 
-Planning update — 2026-12-14: [Phase 36](phase-36.md) adds semantic diagnostic enrichment using BSP and Metals to improve single-request API and local compiler repair. See [acceptance checklist](phase-36-checklist.md). Provisionally after Phase 35; exact priority remains open and the March 10 demo retains priority.
+Planning update — 2026-12-14: [Phase 36](phase-36.md) adds semantic diagnostic enrichment using BSP and Metals to improve single-request API and local compiler repair. See [acceptance checklist](phase-36-checklist.md). Scheduled immediately after Phase 17 and before Phase 35 and Phase 28.3. Establish semantic evidence acquisition and measure its effects before subsequent repair, context and routing optimization (including remaining Phase 25.5/25.6 work). Reuse existing Phase 30 packaging; do not reopen completed work solely for this change. The March 10 demo retains priority.
 
 Planning update — 2026-12-13: Phase 35 uses Phase 34 cases to improve local
 and verified daily completion and to qualify Claude independently of the API
