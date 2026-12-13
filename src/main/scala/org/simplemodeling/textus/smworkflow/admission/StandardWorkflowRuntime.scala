@@ -26,7 +26,7 @@ import org.simplemodeling.textus.smworkflow.value.{DelegateTaskInput, GoalPhaseD
   * @since   Oct. 27, 2026
   *  version Oct. 28, 2026
   *  version Nov. 29, 2026
-  * @version Dec.  4, 2026
+  * @version Dec. 13, 2026
   */
 private[smworkflow] object StandardWorkflowRuntime {
   private final case class Shared(persistence: GoalPhaseRuntimeParameters.Persistence,
@@ -143,13 +143,14 @@ private[smworkflow] object StandardWorkflowRuntime {
       retained <- retainedGoalC(creation, shared.persistence, catalog.definition, session.get, core)
     } yield (retained.plan, Option.empty[GoalPhaseNativeRun.SelectedPlan], Option.empty[ProfileStartAdmission.Selection], Some(retained))
     development <- parameters.resolve(ManagedDevelopmentRuntime.declaration).map(_.value)
-    execution <- ManagedDevelopmentRuntime.executionPlanC(core)
-    managed <- ManagedDevelopmentBoundedWork.selectC(development, loaded._1.repository, execution, loaded._4.map(p => p.root -> p.branch))
+    selection <- ManagedDevelopmentBoundedWork.selectWithPlanC(development, loaded._1.repository,
+      loaded._4.map(p => p.root -> p.branch))(_execution_plan_c(creation))
+    managed = selection.map(_.member)
     target <- managed.map(m => Consequence.success(RepositoryGitRuntimePrograms.Target(Paths.get(m.root), m.localBranch,
       m.remote, m.remoteBranch, m.endpoint))).getOrElse(targetC(creation))
     settings <- goalSettingsC(loaded._1, target)
     initial <- ThreeWorkflowRuntimeParameters.decodeSettingsC(creation, parameters, core.executionContext, settings)
-    _ <- managed.fold(Consequence.unit)(m => ManagedDevelopmentBoundedWork.validationBindingsC(execution, m,
+    _ <- selection.fold(Consequence.unit)(s => ManagedDevelopmentBoundedWork.validationBindingsC(s.executionPlan, s.member,
       (initial.goal.validationPolicy.toVector.flatMap(_.checks) ++ initial.goal.phaseValidationPolicy.toVector.flatMap(_.checks)).distinct))
     initialGoal = initial.goal.copy(managedValidationWorkspace = managed.map(_.workspace))
     binding <- session match {
@@ -733,15 +734,21 @@ private[smworkflow] object StandardWorkflowRuntime {
         .map(_.additionalOwnedPaths.toVector)
     else Consequence.success(Vector.empty[String])
 
-  /** Read the normally admitted typed host plan's repository data, not a
-    * second command driver, environment override or fabricated Git target.
+  /** Configuration selected for the Subsystem includes surviving CAR defaults.
+    * Operation parameters do not supply repository execution configuration.
     */
-  private def targetC(creation: ComponentCreate): Consequence[RepositoryGitRuntimePrograms.Target] = for {
-    raw <- GoalPhaseInputRecordReadPolicy.storedValue(creation.configuration.configuration.values,
-      CncfConfigurationParameterCatalog.SUBSYSTEM_PROCESS_EXECUTION_PLAN_KEY) match {
-      case Some(ConfigurationValue.StringValue(value)) => io.circe.parser.parse(value).fold(e => invalid(e.message), Consequence.success)
-      case _ => invalid("No managed repository execution profile is configured for this RuntimeRoot")
+  private def _execution_plan_c(creation: ComponentCreate): Consequence[Json] = {
+    val key = CncfConfigurationParameterCatalog.SUBSYSTEM_PROCESS_EXECUTION_PLAN_KEY
+    GoalPhaseInputRecordReadPolicy.storedValue(creation.configuration.configuration.values, key) match {
+      case Some(ConfigurationValue.StringValue(value)) =>
+        io.circe.parser.parse(value).fold(_ => invalid(s"Invalid JSON in ${key}"), Consequence.success)
+      case Some(_) => invalid(s"${key} must be a JSON string")
+      case None => invalid("No managed repository execution profile is configured for this RuntimeRoot")
     }
+  }
+
+  private def targetC(creation: ComponentCreate): Consequence[RepositoryGitRuntimePrograms.Target] = for {
+    raw <- _execution_plan_c(creation)
     repositories <- raw.hcursor.get[Vector[Json]]("gitRepositories").fold(e => invalid(e.message), Consequence.success)
     repository <- uniqueC(repositories.filter(_.hcursor.get[String]("target").contains("sm-workflow-repository")),
       "Managed profile requires exactly one sm-workflow repository target")
