@@ -87,6 +87,15 @@ are exhausted, the runtime selects the ordinary AI or caller route. An unknown
 tool outcome remains a wait. Existing issued work keeps its original execution
 decision.
 
+A workspace bind refusal before BSP discovery retains the cause and records
+that the tool was unavailable before launch. Version 3 Metals records can carry
+the exact prelaunch snapshot refusal as `unknown`. With no recorded process,
+discovery or edit effects, ordinary Advance preserves that receipt and continues
+with the original diagnostic through the remaining repair routes after verifying
+the retained check, current candidate and staged source scope. It skips Metals
+for that retained failure. Missing receipts and unconfirmed process termination
+or file effects still pause the attempt.
+
 The checkout's `target/sm-workflow/logs/ai-opportunities.jsonl` records the
 routing evidence for diagnostic repair, semantic repair and review. Each event
 carries a Session, an opportunity ID derived from the originating validation or
