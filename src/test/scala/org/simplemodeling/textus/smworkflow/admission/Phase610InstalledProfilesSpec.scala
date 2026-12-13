@@ -3,7 +3,7 @@ package org.simplemodeling.textus.smworkflow.admission
 import java.nio.file.Files
 import io.circe.syntax.*
 import org.goldenport.cncf.workflow.WorkflowProtocolV1.*
-import org.goldenport.cncf.workflow.{WorkflowConcreteExecutionProfile, WorkflowExecutionProfileMapping}
+import org.goldenport.cncf.workflow.{ContinuationIdentity, WorkflowConcreteExecutionProfile, WorkflowExecutionProfileMapping}
 import org.scalatest.GivenWhenThen
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
@@ -13,7 +13,7 @@ import SplitPhaseExplicitPartitionFixture.take
   * Human and reviewer facts in this suite are specification-owned, never live
   * provider qualification or acceptance of the development Phase.
   * @since   Nov.  2, 2026
-  * @version Dec. 11, 2026
+  * @version Dec. 13, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
@@ -86,6 +86,33 @@ final class Phase610InstalledProfilesSpec extends AnyWordSpec with Matchers with
       val output = new String(process.getInputStream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8)
       val exit = process.waitFor()
       withClue(output) { exit shouldBe 0 }
+    }
+
+    "validate retained role-family evidence using its own provider contract" in {
+      val program = """
+import runpy
+validate = runpy.run_path('scripts/goal-phase-dispatch.py')['validate_family_selection']
+def decision(capability, role, family, availability='unknown'):
+    return {'role': role, 'family_selection': {'capability': capability, 'family': family,
+        'source': 'packaged', 'revision': 'textus-ai.model-families.v1', 'availability': availability,
+        **({'selectionKind': 'role'} if capability.endswith('.v2') else {})}}
+v1 = 'textus-ai.codex-model-family-resolution.v1'
+v2 = 'textus-ai.codex-assignment-resolution.v2'
+validate(decision(v1, 'difficult', 'sol'))
+validate(decision(v2, 'difficult', 'terra'))
+validate(decision(v2, 'hardest', 'sol'))
+for item in (decision(v1, 'difficult', 'terra'), decision(v2, 'difficult', 'sol'),
+             decision(v2, 'hardest', 'sol', 'unavailable')):
+    try:
+        validate(item)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('invalid selection accepted')
+"""
+      val process = new ProcessBuilder("uv", "run", "--no-cache", "--managed-python", "--no-python-downloads", "--python", ">=3.12", "python", "-c", program).redirectErrorStream(true).start()
+      val output = new String(process.getInputStream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8)
+      withClue(output) { process.waitFor() shouldBe 0 }
     }
 
     "qualify role-specific opt-in cost mappings without importing the standard fallback chain" in {
@@ -273,5 +300,94 @@ final class Phase610InstalledProfilesSpec extends AnyWordSpec with Matchers with
         episode.observation().head shouldBe closedhead
       }
     }
+  }
+}
+
+/** Lightweight public Record adapter regression, included in admission validation. */
+@org.goldenport.cncf.validation.annotation.ValidationSpecification(
+  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.AdmissionTestDeclaration])
+final class Phase610PublicRecordFamilySpec extends AnyWordSpec with Matchers {
+  import scala.jdk.CollectionConverters.*
+  import GoalPhaseWorkClassification.*
+  private val _requirement = ExecutionRequirement(Vector(CapabilityRequirement("fixture")), RiskLevel("SOURCE_IMPLEMENTATION"),
+    ReasoningLevel.Routine, false, reasoningClass = Some(ReasoningClassReference("CodingEngineeringRoutine")))
+  private def _class(complexity: Complexity, nature: Option[String] = None) =
+    Classification(Kind.CODING, complexity, Domain.ENGINEERING, Footprint.SMALL, nature)
+  private def _capture(c: Classification) =
+    take(GoalPhaseDispatchPolicy.captureC("ImplementStep", Some(c), _requirement, false))
+
+  "Public Record family evidence" should {
+    "prepare public Record family evidence across provider revisions" in {
+      val generated = getClass.getClassLoader.getResource("META-INF/sm-workflow/install-sm-workflow.py")
+      generated should not be null
+      def git(args: String*): String = {
+        val process = new ProcessBuilder((Vector("git") ++ args).asJava).redirectErrorStream(true).start()
+        val output = new String(process.getInputStream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).trim
+        withClue(output) { process.waitFor() shouldBe 0 }
+        output
+      }
+      val head = git("rev-parse", "HEAD")
+      val tree = git("rev-parse", "HEAD^{tree}")
+      val step = GoalPhaseOrderedProgression.Step("adapter", "Public adapter fixture", Vector("src"), Vector.empty, Vector.empty)
+      val plan = GoalPhaseOrderedProgression.Plan("adapter", "1", "fixture", "fixture", Vector(step), Vector.empty)
+      val capture = GoalPhaseOperatingProfiles.Capture(GoalPhaseOperatingProfiles.Selection("standard", "1", "default"),
+        None, None, None, None, None, dispatch = Some(_capture(_class(Complexity.TRIVIAL, Some("mechanical")))))
+      def publicWork(capability: String, kind: Option[String]): String = {
+        val family = WorkflowAiDispatch.FamilySelection(capability, "luna", "packaged", "textus-ai.model-families.v1", "unknown", kind)
+        val decision = WorkflowAiDispatch.Decision("codex", "mechanical", "gpt-6-luna", "medium", "fixture",
+          source = Some(WorkflowAiDispatch.DecisionSource.TextusAi), familySelection = Some(family))
+        val request0 = GoalPhaseNativeWork.Request("fixture", "1", "ReviewStep", Some(step.identity), 1, step.purpose, plan,
+          GoalPhaseOrderedProgression.Snapshot(head, tree), Vector.empty, None, None, None,
+          operatingProfile = Some(capture.copy(dispatchDecision = Some(decision))))
+        val scope = take(GoalPhaseOperatingProfiles.workScopeC(ContinuationIdentity("fixture:work:1"), request0))
+        val request = request0.copy(operatingProfile = Some(capture.copy(dispatchDecision = Some(decision), workScope = Some(scope))))
+        NativeExternalEvidenceToolFixture.normalCommandJson(NativeWorkflowOperationOutput.goalWork(request))
+      }
+      val program = """
+import copy, importlib.util, json, os, tempfile
+from pathlib import Path
+spec = importlib.util.spec_from_file_location('fixtures', 'scripts/tests/test_goal_phase_dispatch.py')
+f = importlib.util.module_from_spec(spec); spec.loader.exec_module(f)
+resource = Path(os.environ['PRODUCT_ROOT']) / 'scripts/goal-phase-dispatch.py'
+spec = importlib.util.spec_from_file_location('packaged_adapter', resource)
+a = importlib.util.module_from_spec(spec); spec.loader.exec_module(a)
+t = f.DispatchSpec(); t.setUp()
+def prepare(request):
+    with tempfile.TemporaryDirectory() as directory:
+        artifact = Path(directory) / 'request.json'
+        artifact.write_text(json.dumps(request))
+        return a.prepare(request, t.mapping, t.facts, f.ROOT, f.ROOT, str(artifact))
+for name in ('PUBLIC_V1', 'PUBLIC_V2'):
+    request = copy.deepcopy(t.request); request['work'] = json.loads(os.environ[name])
+    decision = request['work']['operating_profile']['dispatch_decision']
+    selection = decision['family_selection']
+    assert ('selection_kind' in selection) == (name == 'PUBLIC_V2')
+    prepared = prepare(request)
+    assert prepared['status'] == 'PREPARED'
+    assert prepared['launch']['model'] == 'gpt-6-luna'
+    assert prepared['launch']['reasoning_effort'] == 'medium'
+    bad = copy.deepcopy(request)
+    bad['work']['operating_profile']['dispatch_decision']['family_selection']['family'] = 'sol'
+    try: prepare(bad)
+    except ValueError as error: assert 'Invalid retained model-family evidence' in str(error)
+    else: raise AssertionError('mismatched family accepted')
+    if name == 'PUBLIC_V2':
+        for other in ('role', 'explicit'):
+            bad = copy.deepcopy(request)
+            bad['work']['operating_profile']['dispatch_decision']['family_selection']['selectionKind'] = other
+            try: prepare(bad)
+            except ValueError as error: assert 'Duplicate model-family selection kind aliases' in str(error)
+            else: raise AssertionError('duplicate alias accepted')
+"""
+      val builder = new ProcessBuilder("uv", "run", "--no-cache", "--managed-python", "--no-python-downloads",
+        "--python", ">=3.12", "python", "-c", program).redirectErrorStream(true)
+      builder.environment().put("PRODUCT_ROOT", java.nio.file.Paths.get(generated.toURI).getParent.toString)
+      builder.environment().put("PUBLIC_V1", publicWork("textus-ai.codex-model-family-resolution.v1", None))
+      builder.environment().put("PUBLIC_V2", publicWork("textus-ai.codex-assignment-resolution.v2", Some("role")))
+      val process = builder.start()
+      val output = new String(process.getInputStream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8)
+      withClue(output) { process.waitFor() shouldBe 0 }
+    }
+
   }
 }

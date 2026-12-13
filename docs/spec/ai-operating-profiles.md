@@ -1,5 +1,27 @@
 # AI Operating Profiles and Lightweight Phase Metrics
 
+## Retained role-family evidence
+
+The caller validates a retained role-derived family selection against its
+recorded provider capability. The historical v1 capability keeps its original
+`sol-medium` and `difficult` Sol assignments; the v2 assignment capability
+uses Terra for those roles and Sol for `hardest`. This validation does not
+resolve the model again or change the recorded effort. It applies to
+role-derived selections. A v2 selection retains its selection kind so explicit
+family requests can be distinguished from role-derived choices. Fresh Phase and
+difficult or unclassified Step design requests explicitly select Astra; routine
+Step design requests explicitly select Terra. The requested effort is independent
+of this family choice. Retained v1 attempts continue to use their original values.
+
+To regenerate pins, invoke `scripts/sm-workflow-tools.py family-pins --source
+<checkout> --car <accepted-car> --sha256 <car-sha256> --write`. The CAR digest
+is verified before reading the packaged family profile. The normal build packages
+the checked-in agent TOMLs. The legacy `standard-2026-11-01` assignments remain unchanged;
+new role pins are stored separately under `rolePinsV2`. Run `family-pins` without `--write` and with
+`--agents-root <installed-agent-directory>` to check mappings and installed
+model/effort values. A stale mapping or installed TOML is a failure.
+Retain the selected CAR digest and validation output with the qualification.
+
 ## Astra reasoning default
 
 New sm-workflow Codex launches that select `gpt-6-astra` use an explicitly
@@ -803,3 +825,8 @@ with the chosen model and effort. Missing or invalid family evidence and an
 unavailable selection refuse the fresh assignment. Existing recorded decisions
 remain readable without resolving the current operator configuration again.
 Provider eligibility remains independent of Codex availability.
+
+Fresh bounded Step design selects Terra medium; complex or unclassified Step design
+and Phase design select Astra medium. The classification is independent of model
+spelling. Sol remains the role-derived family for hardest work. Historical
+decisions and explicit host selections retain their recorded launch preferences.

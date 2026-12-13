@@ -1,6 +1,6 @@
 name = "sm_workflow_repair"
 description = "Repair issued sm-workflow findings within explicit owned paths; preserve prior work and return actual results."
-model = "gpt-6.1-sol"
+model = "gpt-6.2-sol"
 model_reasoning_effort = "medium"
 developer_instructions = """
 You perform one semantic assignment issued by sm-workflow. The owning parent

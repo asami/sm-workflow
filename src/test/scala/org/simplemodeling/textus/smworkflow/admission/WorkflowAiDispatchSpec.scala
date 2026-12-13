@@ -33,6 +33,55 @@ final class WorkflowAiDispatchSpec extends AnyWordSpec with Matchers with GivenW
     Vector("acceptance"), Vector("evidence"), "GoalPhaseWorkResult")
   private val work = UnitOfWork(scope, capture, Vector(Reference("source", "tree:1")), Vector("diff", "diff"))
 
+  "The v2 assignment evidence boundary" should {
+    "send the exact v2 assignment and reject crossed response evidence" in {
+      given ExecutionContext = ExecutionContext.create()
+      var calls = 0
+      var returnedFamily = "astra"
+      val runner = new AiRunner {
+        def generate(req: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] = fail("unexpected generate")
+        def chat(req: AiChatRequest)(using ExecutionContext): Consequence[AiChatResponse] = fail("unexpected chat")
+        def generateRecord(req: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] = {
+          calls += 1
+          req.metadata("ai.task.contract") shouldBe assignmentResolutionCapability
+          val assignment = io.circe.parser.parse(req.metadata("ai.task.assignment")).toOption.get
+          assignment shouldBe io.circe.Json.obj("family" -> io.circe.Json.fromString("astra"),
+            "effort" -> io.circe.Json.fromString("medium"), "availability" -> io.circe.Json.fromString("unknown"))
+          Consequence.success(AiRecordResponse(Record.empty, None, Map(
+            "ai.task.contract" -> assignmentResolutionCapability, "ai.task.selection_kind" -> "explicit",
+            "ai.task.caller_family" -> returnedFamily, "ai.task.caller_family_source" -> "packaged",
+            "ai.task.caller_family_revision" -> "textus-ai.model-families.v1", "ai.task.caller_model" -> "gpt-6.3-astra",
+            "ai.task.caller_effort" -> "medium", "ai.task.caller_model_availability" -> "unknown")))
+        }
+      }
+      resolveAssignmentC(runner, "explicit", "astra", "medium").isSuccess shouldBe true
+      returnedFamily = "sol"
+      resolveAssignmentC(runner, "explicit", "astra", "medium").isSuccess shouldBe false
+      resolveAssignmentC(runner, "explicit", "invalid", "medium").isSuccess shouldBe false
+      calls shouldBe 2
+    }
+
+    "distinguish explicit families from role-derived choices and refuse unavailable or crossed evidence" in {
+      val metadata = Map(
+        "ai.task.contract" -> assignmentResolutionCapability,
+        "ai.task.selection_kind" -> "explicit",
+        "ai.task.caller_family" -> "astra",
+        "ai.task.caller_family_source" -> "home-conf",
+        "ai.task.caller_family_revision" -> "textus-ai.model-families.v1",
+        "ai.task.caller_model" -> "operator-astra",
+        "ai.task.caller_effort" -> "medium",
+        "ai.task.caller_model_availability" -> "unknown")
+      assignmentResolution(metadata, "explicit", "astra", "medium").map(_.model) shouldBe Some("operator-astra")
+      assignmentResolution(metadata, "explicit", "sol", "medium") shouldBe None
+      assignmentResolution(metadata.updated("ai.task.caller_model_availability", "unavailable"),
+        "explicit", "astra", "medium") shouldBe None
+      val role = metadata.updated("ai.task.selection_kind", "role").updated("ai.task.caller_family", "terra")
+      assignmentResolution(role, "role", "difficult", "medium").map(_.family) shouldBe Some("terra")
+      assignmentResolution(role, "role", "hardest", "medium") shouldBe None
+      assignmentResolution(role, "role", "difficult", "high") shouldBe None
+    }
+  }
+
   "The shared AI encoding boundary" should {
     "bind the explicit verified-free policy to the producer response" in {
       given ExecutionContext = ExecutionContext.create()
@@ -182,6 +231,52 @@ final class WorkflowAiDispatchSpec extends AnyWordSpec with Matchers with GivenW
       command.createCall(core.copy(component = Some(malformed))).asInstanceOf[ProcedureActionCall].execute()
         .isSuccess shouldBe false
       advanced shouldBe 1
+
+      // Use the production caller-selection socket, including its capability
+      // filter and the assembly's declaration, rather than invoking the runner directly.
+      import org.goldenport.cncf.subsystem.{GenericSubsystemComponentBinding, GenericSubsystemDescriptor}
+      val caller = component.port.get[CodexCallerSelectionSocket].get
+      val subsystem = component.subsystem.get
+      assignmentRunnerC(core).toOption shouldBe Some(None)
+      subsystem.withDescriptor(GenericSubsystemDescriptor(java.nio.file.Paths.get("/fixture/assembly.yaml"),
+        "configured-ai-routing", componentBindings = Vector(GenericSubsystemComponentBinding(
+          "org.simplemodeling.textus.AiRuntime", capabilities = Vector(assignmentResolutionCapability)))))
+      val preference = WorkflowCodexLaunch.resolve(None, None, None, Some("high"))
+      val fallback = Decision("codex", "difficult", "legacy-model", "medium", "fixture",
+        codexLaunch = Some(preference))
+      assignmentRunnerC(core).isSuccess shouldBe false
+      resolveFreshCallerC(core, scope, fallback).isSuccess shouldBe false
+      val explicit = fallback.copy(codexLaunch = Some(WorkflowCodexLaunch.resolve(
+        Some("operator-model"), Some("low"), None, None)))
+      resolveFreshCallerC(core, scope, explicit).toOption shouldBe Some(explicit)
+      var received = Vector.empty[io.circe.Json]
+      val assignmentProvider = new AiRunner {
+        def generate(req: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] = fail("unexpected generate")
+        def chat(req: AiChatRequest)(using ExecutionContext): Consequence[AiChatResponse] = fail("unexpected chat")
+        def generateRecord(req: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] = {
+          val request = io.circe.parser.parse(req.metadata("ai.task.assignment")).toOption.get
+          received :+= request
+          Consequence.success(AiRecordResponse(Record.empty, None, Map(
+            "ai.task.contract" -> assignmentResolutionCapability, "ai.task.selection_kind" -> "role",
+            "ai.task.caller_family" -> "terra", "ai.task.caller_family_source" -> "packaged",
+            "ai.task.caller_family_revision" -> "textus-ai.model-families.v1",
+            "ai.task.caller_model" -> "gpt-6.1-terra", "ai.task.caller_effort" -> "high",
+            "ai.task.caller_model_availability" -> "unknown")))
+        }
+      }
+      caller.installSpiMembers(Vector(ResolvedSpiMember[AiRunner](assignmentProvider,
+        metadata.copy(contract = "textus-ai.codex-caller-selection.v1",
+          capabilities = Set(assignmentResolutionCapability)))))
+      val selected = resolveFreshCallerC(core, scope, fallback).toOption.get
+      selected.model shouldBe "gpt-6.1-terra"
+      selected.effort shouldBe "high"
+      selected.familySelection.flatMap(_.selectionKind) shouldBe Some("role")
+      received.size shouldBe 1
+      received.head.hcursor.get[String]("role").toOption shouldBe Some("difficult")
+      received.head.hcursor.get[String]("effort").toOption shouldBe Some("high")
+      io.circe.Encoder[Decision].apply(selected).as[Decision].toOption shouldBe Some(selected)
+      resolveFreshCallerC(core, scope, explicit).toOption shouldBe Some(explicit)
+      received.size shouldBe 1
     }
 
     "decode and retain the existing wire name for a typed work scope" in {
@@ -336,6 +431,16 @@ final class WorkflowAiDispatchSpec extends AnyWordSpec with Matchers with GivenW
         familySelection = Some(selected))
       val saved = io.circe.Encoder[Decision].apply(original)
       saved.as[Decision].toOption shouldBe Some(original)
+      val v2 = FamilySelection(assignmentResolutionCapability, "terra", "packaged",
+        "textus-ai.model-families.v1", "unknown", Some("role"))
+      val current = original.copy(model = "gpt-6.1-terra", reason = "Textus AI resolved the issued Codex role",
+        source = Some(DecisionSource.TextusAi), familySelection = Some(v2))
+      val difficult = capture.copy(role = "difficult", candidates = GoalPhaseDispatchPolicy.chain("difficult"))
+      decisionValid(difficult, current) shouldBe true
+      io.circe.Encoder[Decision].apply(current).as[Decision].toOption shouldBe Some(current)
+      decisionValid(difficult, current.copy(familySelection = Some(v2.copy(family = "sol")))) shouldBe false
+      decisionValid(difficult, current.copy(familySelection = Some(v2.copy(selectionKind = Some("explicit"))))) shouldBe true
+      io.circe.Encoder[Decision].apply(original).hcursor.downField("familySelection").downField("selectionKind").focus shouldBe None
       val legacy = original.copy(familySelection = None)
       io.circe.Encoder[Decision].apply(legacy).as[Decision].toOption shouldBe Some(legacy)
     }

@@ -1,6 +1,6 @@
 name = "sm_workflow_implementation"
 description = "Implement one issued sm-workflow change within explicit owned paths; return the actual typed result."
-model = "gpt-6.1-sol"
+model = "gpt-6.2-sol"
 model_reasoning_effort = "medium"
 developer_instructions = """
 You perform one semantic assignment issued by sm-workflow. The owning parent

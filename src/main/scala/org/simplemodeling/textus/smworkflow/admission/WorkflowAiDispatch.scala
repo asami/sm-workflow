@@ -35,6 +35,57 @@ private[smworkflow] object WorkflowAiDispatch {
   private val _generic_capability = "textus-ai.generic-dispatch.v1"
   private val _continuation_capability = "textus-ai.response-continuation.v1"
 
+  private[admission] val assignmentResolutionCapability = "textus-ai.codex-assignment-resolution.v2"
+
+  final case class AssignmentResolution(selectionKind: String, family: String, source: String,
+    revision: String, model: String, effort: String, availability: String)
+
+  private[admission] def assignmentResolution(metadata: Map[String, String], selectionKind: String,
+      selection: String, effort: String): Option[AssignmentResolution] = {
+    val roleFamilies = Map("mechanical" -> "luna", "small" -> "terra", "ordinary" -> "terra",
+      "sol-medium" -> "terra", "difficult" -> "terra", "hardest" -> "sol")
+    val expected = if (selectionKind == "explicit") Option.when(Set("sol", "astra", "terra", "luna")(selection))(selection)
+      else if (selectionKind == "role") roleFamilies.get(selection) else None
+    for {
+      family <- expected
+      if metadata.get("ai.task.contract").contains(assignmentResolutionCapability)
+      if metadata.get("ai.task.selection_kind").contains(selectionKind)
+      if metadata.get("ai.task.caller_family").contains(family)
+      source <- metadata.get("ai.task.caller_family_source") if Set("home-conf", "home-json", "packaged")(source)
+      revision <- metadata.get("ai.task.caller_family_revision") if _valid_execution_label(revision)
+      model <- metadata.get("ai.task.caller_model") if _valid_execution_label(model)
+      if Set("minimal", "low", "medium", "high", "xhigh")(effort)
+      if metadata.get("ai.task.caller_effort").contains(effort)
+      availability <- metadata.get("ai.task.caller_model_availability") if Set("available", "unknown")(availability)
+    } yield AssignmentResolution(selectionKind, family, source, revision, model, effort, availability)
+  }
+
+  /** Resolve a fresh assignment once.  Retained assignments must use their
+    * saved decision instead of calling this operation again. */
+  private[admission] def resolveAssignmentC(runner: AiRunner, selectionKind: String, selection: String,
+      effort: String)(using ExecutionContext): Consequence[AssignmentResolution] = {
+    val key = if (selectionKind == "explicit") Some("family") else if (selectionKind == "role") Some("role") else None
+    val validSelection = key.exists {
+      case "family" => Set("sol", "astra", "terra", "luna")(selection)
+      case "role" => Set("mechanical", "small", "ordinary", "sol-medium", "difficult", "hardest")(selection)
+      case _ => false
+    }
+    if (!validSelection || !Set("minimal", "low", "medium", "high", "xhigh")(effort))
+      Consequence.configurationInvalid("Invalid Codex assignment request")
+    else {
+      val assignment = Json.obj(key.get -> Json.fromString(selection), "effort" -> Json.fromString(effort),
+        "availability" -> Json.fromString("unknown"))
+      val request = AiRecordRequest("", Record.empty, metadata = Map(
+        "ai.task.contract" -> assignmentResolutionCapability, "ai.task.assignment" -> assignment.noSpaces))
+      executeRecordC(runner, request).flatMap { response =>
+        assignmentResolution(response.metadata, selectionKind, selection, effort)
+          .filter(_.availability == "unknown")
+          .fold[Consequence[AssignmentResolution]](Consequence.configurationInvalid(
+            "Textus AI assignment evidence is absent, invalid or crossed"))(Consequence.success)
+      }
+    }
+  }
+
   final class ProviderRoutingSocket extends AiRunnerSocketSet {
     override def spiContract: SpiContract[AiRunner] = SpiContract(phaseRoutingCapability, classOf[AiRunner])
   }
@@ -46,6 +97,21 @@ private[smworkflow] object WorkflowAiDispatch {
   private def _caller_selection_runner(core: ActionCall.Core): Option[AiRunner] =
     core.component.flatMap(_.port.get[CodexCallerSelectionSocket]).flatMap(
       _.aiRunner(ComponentSelector(capabilities = Set(_caller_selection_capability)))(using core.executionContext).toOption)
+
+  private[admission] def assignmentRunner(core: ActionCall.Core): Option[AiRunner] =
+    core.component.flatMap(_.port.get[CodexCallerSelectionSocket]).flatMap(
+      _.aiRunner(ComponentSelector(capabilities = Set(assignmentResolutionCapability)))(using core.executionContext).toOption)
+
+  /** A declared v2 capability is a commitment: a missing socket member must
+    * fail closed. Older descriptors without that declaration retain v1 behavior. */
+  private[admission] def assignmentRunnerC(core: ActionCall.Core): Consequence[Option[AiRunner]] = {
+    val selected = assignmentRunner(core)
+    val declared = core.component.flatMap(_.subsystem).flatMap(_.descriptor)
+      .exists(_.componentBindings.exists(_.capabilities.contains(assignmentResolutionCapability)))
+    if (declared && selected.isEmpty)
+      Consequence.configurationInvalid("The assembly declares Textus AI assignment resolution v2 but its caller-selection runner is unavailable")
+    else Consequence.success(selected)
+  }
 
   private[admission] def recordCodexObservationC(core: ActionCall.Core, observation: Json): Consequence[Unit] = Consequence.run {
     _caller_selection_runner(core).fold(Consequence.operationInvalid[Unit](
@@ -64,8 +130,7 @@ private[smworkflow] object WorkflowAiDispatch {
   private def _advertised_runner(core: ActionCall.Core, capabilities: Set[String]): Option[AiRunner] =
     core.component.flatMap(_.port.entries.collectFirst {
       case socket: AiRunnerSocketSet if socket.spiContract.name == "ai-runner" => socket
-    })
-      .flatMap(_.aiRunner(ComponentSelector(capabilities = capabilities))(using core.executionContext).toOption)
+    }).flatMap(_.aiRunner(ComponentSelector(capabilities = capabilities))(using core.executionContext).toOption)
 
   private def _provider_routing_runner(core: ActionCall.Core): Option[AiRunner] =
     core.component.flatMap(_.port.get[ProviderRoutingSocket]).flatMap { socket =>
@@ -704,7 +769,41 @@ private[smworkflow] object WorkflowAiDispatch {
       io.circe.Encoder.encodeString.contramap(_.wire))
   }
   final case class FamilySelection(capability: String, family: String, source: String, revision: String,
-    availability: String) derives Codec.AsObject
+    availability: String, selectionKind: Option[String] = None)
+  object FamilySelection {
+    given Codec.AsObject[FamilySelection] = Codec.AsObject.from(
+      io.circe.generic.semiauto.deriveDecoder[FamilySelection],
+      io.circe.generic.semiauto.deriveEncoder[FamilySelection].mapJsonObject(fields =>
+        if (fields("selectionKind").contains(Json.Null)) fields.remove("selectionKind") else fields))
+  }
+  private def v2Family(value: AssignmentResolution): FamilySelection =
+    FamilySelection(assignmentResolutionCapability, value.family, value.source, value.revision,
+      value.availability, Some(value.selectionKind))
+
+  private[admission] def resolveExplicitFamilyC(core: ActionCall.Core, fallback: Decision,
+      family: String, effort: String): Consequence[Decision] =
+    assignmentRunner(core).fold[Consequence[Decision]](
+      Consequence.configurationInvalid("Textus AI assignment resolver is unavailable")) { runner =>
+      resolveAssignmentC(runner, "explicit", family, effort)(using core.executionContext).map { selected =>
+        fallback.copy(model = selected.model, effort = selected.effort, reason = _resolved_role_reason,
+          source = Some(DecisionSource.TextusAi), codexLaunch = None, familySelection = Some(v2Family(selected)))
+      }
+    }
+
+  private def validFamily(value: FamilySelection, decision: Decision): Boolean =
+    if (value.capability == assignmentResolutionCapability) {
+      val metadata = Map("ai.task.contract" -> value.capability,
+        "ai.task.selection_kind" -> value.selectionKind.getOrElse(""), "ai.task.caller_family" -> value.family,
+        "ai.task.caller_family_source" -> value.source, "ai.task.caller_family_revision" -> value.revision,
+        "ai.task.caller_model" -> decision.model, "ai.task.caller_effort" -> decision.effort,
+        "ai.task.caller_model_availability" -> value.availability)
+      val selection = if (value.selectionKind.contains("explicit")) value.family else decision.role
+      assignmentResolution(metadata, value.selectionKind.getOrElse(""), selection, decision.effort).nonEmpty
+    } else value.selectionKind.isEmpty && familySelection(Map(
+      "ai.task.caller_family_capability" -> value.capability, "ai.task.caller_family" -> value.family,
+      "ai.task.caller_family_source" -> value.source, "ai.task.caller_family_revision" -> value.revision,
+      "ai.task.caller_model_availability" -> value.availability), decision.role).contains(value)
+
   private[admission] def familySelection(metadata: Map[String, String], role: String): Option[FamilySelection] = for {
     capability <- metadata.get("ai.task.caller_family_capability") if capability == "textus-ai.codex-model-family-resolution.v1"
     family <- metadata.get("ai.task.caller_family")
@@ -745,8 +844,13 @@ private[smworkflow] object WorkflowAiDispatch {
     * owners without this socket and retained decisions keep their existing path. */
   private[admission] def resolveFreshCallerC(core: ActionCall.Core, scope: Scope, fallback: Decision):
       Consequence[Decision] = if (fallback.codexLaunch.exists(selection =>
-        selection.model.value.nonEmpty || selection.effort.value.nonEmpty)) Consequence.success(fallback)
-    else _caller_selection_runner(core) match {
+        selection.model.value.nonEmpty)) Consequence.success(fallback)
+    else assignmentRunnerC(core).flatMap {
+    case Some(runner) => resolveAssignmentC(runner, "role", fallback.role, fallback.codexLaunch.flatMap(_.effort.value).getOrElse(fallback.effort))(using core.executionContext)
+      .map(selected => fallback.copy(model = selected.model, effort = selected.effort,
+        reason = _resolved_role_reason, source = Some(DecisionSource.TextusAi), codexLaunch = None,
+        familySelection = Some(v2Family(selected))))
+    case None => _caller_selection_runner(core) match {
     case None =>
       core.component.flatMap(_.subsystem).flatMap(_.descriptor).fold(Consequence.success(fallback)) { descriptor =>
         org.goldenport.cncf.subsystem.GenericSubsystemDescriptor.resolveAssemblySpiBindings(descriptor).flatMap { bindings =>
@@ -771,6 +875,7 @@ private[smworkflow] object WorkflowAiDispatch {
             }
           case _ => Consequence.configurationInvalid("Textus AI did not resolve the issued Codex role")
         }
+    }
   }
 
   private def _valid_execution_label(value: String): Boolean =
@@ -885,10 +990,7 @@ private[smworkflow] object WorkflowAiDispatch {
 
   def decisionValid(dispatch: GoalPhaseDispatchPolicy.Capture, decision: Decision): Boolean =
     decision != null && decision.codexLaunch != null && decision.familySelection != null &&
-      decision.familySelection.forall(f => familySelection(Map(
-        "ai.task.caller_family_capability" -> f.capability, "ai.task.caller_family" -> f.family,
-        "ai.task.caller_family_source" -> f.source, "ai.task.caller_family_revision" -> f.revision,
-        "ai.task.caller_model_availability" -> f.availability), decision.role).contains(f)) &&
+      decision.familySelection.forall(f => validFamily(f, decision)) &&
       decision.codexLaunch.forall(selection => decision.transport == "codex" && selection.valid) &&
       (standardDecisionMatches(dispatch, decision) ||
       (decision.source.contains(DecisionSource.TextusAi) && decision.transport == "codex" &&

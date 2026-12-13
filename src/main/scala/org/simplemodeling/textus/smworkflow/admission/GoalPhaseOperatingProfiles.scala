@@ -14,7 +14,7 @@ import org.goldenport.protocol.Request
   * never a model table, observed availability or permission to execute.
   * @since   Oct. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 11, 2026
+  * @version Dec. 13, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseOperatingProfiles {
@@ -288,10 +288,8 @@ private[smworkflow] object GoalPhaseOperatingProfiles {
         dispatchDecision = afterValidation.dispatchDecision.flatMap(_ => WorkflowAiDispatch.standardDecision(route.successor)), fallbackDecision = None))
     decision <- (selected.dispatchDecision, codexCore) match {
       case (Some(choice), Some(core)) if choice.transport == "codex" =>
-        // The named sol-medium role is a concrete request. Other standard
-        // roles describe Work difficulty and let the host fill launch fields.
-        val explicit = choice.role == "sol-medium"
-        WorkflowCodexLaunch.resolveC(core, Option.when(explicit)(choice.model), Option.when(explicit)(choice.effort))
+        // Role names are abstract; concrete model preferences come from the host.
+        WorkflowCodexLaunch.resolveC(core, None, None)
           .map(preference => Some(choice.copy(codexLaunch = Some(preference))))
       case _ => Consequence.success(selected.dispatchDecision)
     }

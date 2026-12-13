@@ -476,12 +476,25 @@ def validate_family_selection(decision):
     if 'familySelection' not in decision and 'family_selection' not in decision:
         return
     selection = alias(decision, 'familySelection', 'family_selection')
+    capability = selection.get('capability') if isinstance(selection, dict) else None
     families = {'mechanical': 'luna', 'small': 'terra', 'ordinary': 'terra',
                 'sol-medium': 'sol', 'difficult': 'sol', 'hardest': 'sol'}
+    expected_keys = {'capability', 'family', 'source', 'revision', 'availability'}
+    expected_family = families.get(decision['role'])
+    if capability == 'textus-ai.codex-assignment-resolution.v2':
+        if 'selectionKind' in selection and 'selection_kind' in selection:
+            raise ValueError('Duplicate model-family selection kind aliases')
+        expected_keys.add('selectionKind' if 'selectionKind' in selection else 'selection_kind')
+        families = dict(families, **{'sol-medium': 'terra', 'difficult': 'terra'})
+        kind = alias(selection, 'selectionKind', 'selection_kind')
+        expected_family = (families.get(decision['role']) if kind == 'role' else
+                           selection.get('family') if kind == 'explicit' and
+                           selection.get('family') in ('sol', 'astra', 'terra', 'luna') else None)
     if (not isinstance(selection, dict) or
-            set(selection) != {'capability', 'family', 'source', 'revision', 'availability'} or
-            selection['capability'] != 'textus-ai.codex-model-family-resolution.v1' or
-            selection['family'] != families.get(decision['role']) or
+            set(selection) != expected_keys or
+            capability not in ('textus-ai.codex-model-family-resolution.v1',
+                               'textus-ai.codex-assignment-resolution.v2') or
+            expected_family is None or selection['family'] != expected_family or
             selection['source'] not in ('home-conf', 'home-json', 'packaged') or
             not isinstance(selection['revision'], str) or
             not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:-]{0,127}', selection['revision']) or

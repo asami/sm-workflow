@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import io
 import json
 from pathlib import Path
 import re
@@ -190,6 +192,66 @@ def install(payload, shared, home, write=False, replace=False):
     return len(plan)
 
 
+def packaged_family_profile(car, expected_sha256):
+    """Read only the selected producer CAR's packaged defaults, never Home."""
+    data = car.read_bytes()
+    if not re.fullmatch(r'[0-9a-f]{64}', expected_sha256) or hashlib.sha256(data).hexdigest() != expected_sha256:
+        raise ValueError('selected producer CAR digest mismatch')
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        jar = archive.read('component/main.jar')
+    with zipfile.ZipFile(io.BytesIO(jar)) as archive:
+        profile = json.loads(archive.read('textus-ai-model-families.json'))
+    if (set(profile) != {'revision', 'sol', 'astra', 'terra', 'luna'} or
+            profile['revision'] != 'textus-ai.model-families.v1' or
+            any(not isinstance(profile[key], str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:-]{0,127}', profile[key])
+                for key in ('sol', 'astra', 'terra', 'luna'))):
+        raise ValueError('invalid packaged model-family profile')
+    return profile
+
+
+def family_pin_files(source, profile, write=False, agents_root=None):
+    """Generate the two pin files and compare the agent contracts to them."""
+    dispatch_path = source / 'skills/sm-goal-phase/dispatch-mappings.json'
+    cost_path = source / 'skills/sm-goal-phase/cost-role-mapping.json'
+    dispatch = json.loads(dispatch_path.read_text())
+    cost = json.loads(cost_path.read_text())
+    role_families = {'mechanical': 'luna', 'small': 'terra', 'ordinary': 'terra',
+                     'sol-medium': 'terra', 'difficult': 'terra', 'hardest': 'sol'}
+    pins = dispatch['rolePinsV2']
+    if pins['revision'] != 'textus-ai.codex-assignment-resolution.v2' or set(pins['assignments']) != set(role_families):
+        raise ValueError('unexpected dispatch assignment inventory')
+    for role, family in role_families.items():
+        if pins['assignments'][role]['family'] != family:
+            raise ValueError('unexpected role family')
+        pins['assignments'][role]['model'] = profile[family]
+    cost_families = {'cost-luna': 'luna', 'cost-terra': 'terra', 'cost-sol': 'sol'}
+    if {entry['identity'] for entry in cost['profiles']} != set(cost_families):
+        raise ValueError('unexpected cost profile inventory')
+    for entry in cost['profiles']:
+        entry['model'] = profile[cost_families[entry['identity']]]
+    generated = {dispatch_path: (json.dumps(dispatch, indent=2, ensure_ascii=False) + '\n').encode(),
+                 cost_path: (json.dumps(cost, indent=2, ensure_ascii=False) + '\n').encode()}
+    drift = []
+    for path, body in generated.items():
+        if write:
+            path.write_bytes(body)
+        elif path.read_bytes() != body:
+            drift.append(str(path))
+    for name in AGENTS:
+        path = (agents_root or source / 'agents') / (name + '.toml')
+        content = path.read_text()
+        agent = tomllib.loads(content)
+        family, effort = ('luna', 'low') if name == 'sm_workflow_chat_waiter' else ('sol', 'medium')
+        if write and name != 'sm_workflow_chat_waiter' and agents_root is None:
+            content = re.sub(r'^model = "[^"\n]*"$', 'model = "' + profile[family] + '"', content, count=1, flags=re.M)
+            path.write_text(content)
+            agent = tomllib.loads(content)
+        if agent.get('model') != profile[family] or agent.get('model_reasoning_effort') != effort:
+            drift.append(str(path))
+    if drift:
+        raise ValueError('family pin drift: ' + ', '.join(drift))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest='action', required=True)
@@ -199,23 +261,32 @@ def main():
     install_parser = actions.add_parser('install')
     install_parser.add_argument('--bundle', required=True, type=Path)
     install_parser.add_argument('--shared-root', required=True, type=Path, help='Shared common/codex destination')
-    install_parser.add_argument('--home', type=Path, default=Path.home())
+    install_parser.add_argument('--home', type=Path)
     install_parser.add_argument('--write', action='store_true')
     install_parser.add_argument('--replace', action='store_true', help='Explicitly replace differing selected payload files')
     status = actions.add_parser('status')
     status.add_argument('--source', required=True, type=Path)
-    status.add_argument('--home', type=Path, default=Path.home())
+    status.add_argument('--home', type=Path)
+    family_pins = actions.add_parser('family-pins')
+    family_pins.add_argument('--source', required=True, type=Path)
+    family_pins.add_argument('--car', required=True, type=Path)
+    family_pins.add_argument('--sha256', required=True)
+    family_pins.add_argument('--write', action='store_true')
+    family_pins.add_argument('--agents-root', type=Path)
     args = parser.parse_args()
     try:
         check_runtime()
+        if args.action == 'family-pins':
+            family_pin_files(args.source, packaged_family_profile(args.car, args.sha256), args.write, args.agents_root)
+            return 0
         if args.action == 'package':
             package_bundle(args.source, args.output)
             print('bundle=' + str(args.output.resolve()) + ' members=' + str(len(PAYLOAD_PATHS) + 1))
             return 0
         if args.action == 'install':
-            install(load_bundle(args.bundle), args.shared_root, args.home, args.write, args.replace)
+            install(load_bundle(args.bundle), args.shared_root, args.home or Path.home(), args.write, args.replace)
             return 0
-        return int(bool(install(load_source(args.source), args.source, args.home)))
+        return int(bool(install(load_source(args.source), args.source, args.home or Path.home())))
     except (OSError, ValueError, subprocess.CalledProcessError, zipfile.BadZipFile) as error:
         print('sm-workflow-tools: ' + str(error), file=sys.stderr)
         return 2

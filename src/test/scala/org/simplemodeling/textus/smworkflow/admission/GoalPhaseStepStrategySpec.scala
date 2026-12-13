@@ -1,6 +1,6 @@
 /**
  * @since   Dec. 10, 2026
- * @version Dec. 11, 2026
+ * @version Dec. 13, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -71,14 +71,24 @@ final class GoalPhaseStepStrategySpec extends AnyWordSpec with Matchers {
   }
 
   "A typed Step strategy" should {
-    "prefer routine Sol and difficult or unclassified Astra without claiming a selected model executed" in {
+    "prefer routine Terra and difficult or unclassified Astra without claiming a selected model executed" in {
       val binding = take(bindingC(take(O.startC(plan, base)), phase()))
-      requestedDesigner(binding) shouldBe "gpt-6-sol"
+      requestedFamily(binding) shouldBe "terra"
+      requestedDesigner(binding) shouldBe "gpt-6-terra"
       val difficult = binding.copy(step = binding.step.copy(workClassification = Some(assignment.copy(
         implementation = routine.copy(complexity = W.Complexity.COMPLEX)))))
+      requestedFamily(difficult) shouldBe "astra"
       requestedDesigner(difficult) shouldBe "gpt-6-astra"
-      requestedDesigner(binding.copy(step = binding.step.copy(workClassification = None))) shouldBe "gpt-6-astra"
+      val unknown = binding.copy(step = binding.step.copy(workClassification = None))
+      requestedDesigner(unknown) shouldBe "gpt-6-astra"
       val intent = GoalPhaseStrategy.stepIntent(phase().binding, binding, "8")
+      GoalPhaseStrategy.workKind(intent) shouldBe WorkflowAiThinkingPolicy.WorkKind.TaskInstructionGeneration
+      GoalPhaseStrategy.workKind(GoalPhaseStrategy.stepIntent(phase().binding, difficult, "8")) shouldBe
+        WorkflowAiThinkingPolicy.WorkKind.StrategicDesign
+      GoalPhaseStrategy.workKind(GoalPhaseStrategy.stepIntent(phase().binding, unknown, "8")) shouldBe
+        WorkflowAiThinkingPolicy.WorkKind.StrategicDesign
+      GoalPhaseStrategy.workKind(GoalPhaseStrategy.intent(phase().binding, "8")) shouldBe
+        WorkflowAiThinkingPolicy.WorkKind.StrategicDesign
       intent.observedDesigner shouldBe None
       GoalPhaseStepStrategy.adopted(intent, binding) shouldBe false
     }

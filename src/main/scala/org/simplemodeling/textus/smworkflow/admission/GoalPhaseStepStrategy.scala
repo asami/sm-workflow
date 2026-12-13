@@ -1,6 +1,6 @@
 /**
  * @since   Dec. 10, 2026
- * @version Dec. 12, 2026
+ * @version Dec. 13, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -164,16 +164,18 @@ private[smworkflow] object GoalPhaseStepStrategy {
     if (valid) Consequence.unit else F.invalid("Step strategy crosses its scope, mandatory checks or typed guidance contract")
   }
 
-  def requestedDesigner(binding: Binding): String = binding.step.workClassification match {
+  def isRoutine(binding: Binding): Boolean = binding.step.workClassification match {
     case Some(assignment) if assignment.implementation.complexity != GoalPhaseWorkClassification.Complexity.COMPLEX &&
         !assignment.implementation.taxonomy.exists(t =>
           t.reasoningDifficulty == GoalPhaseWorkClassification.ReasoningDifficulty.DIFFICULT ||
           t.reasoningDifficulty == GoalPhaseWorkClassification.ReasoningDifficulty.UNKNOWN ||
           t.changeScope == GoalPhaseWorkClassification.ChangeScope.CROSS_BOUNDARY ||
-          t.quality == GoalPhaseWorkClassification.Quality.ARCHITECTURAL) => "gpt-6-sol"
-    case _ => "gpt-6-astra" // absent classification is uncertainty, not evidence of routine work
+          t.quality == GoalPhaseWorkClassification.Quality.ARCHITECTURAL) => true
+    case _ => false // absent classification is uncertainty, not evidence of routine work
   }
-  def selectionReason(binding: Binding): String = if (requestedDesigner(binding) == "gpt-6-sol")
+  def requestedFamily(binding: Binding): String = if (isRoutine(binding)) "terra" else "astra"
+  def requestedDesigner(binding: Binding): String = if (requestedFamily(binding) == "terra") "gpt-6-terra" else "gpt-6-astra"
+  def selectionReason(binding: Binding): String = if (requestedFamily(binding) == "terra")
     "Recognized bounded implementation classification" else "Complex or unclassified implementation decisions"
 
   private val string = Record.dataAuto("type" -> "string")

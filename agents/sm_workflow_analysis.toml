@@ -1,6 +1,6 @@
 name = "sm_workflow_analysis"
 description = "Analyze one issued sm-workflow question, uncertainty or estimate; return evidence and limitations without edits."
-model = "gpt-6.1-sol"
+model = "gpt-6.2-sol"
 model_reasoning_effort = "medium"
 developer_instructions = """
 You perform one semantic assignment issued by sm-workflow. The owning parent

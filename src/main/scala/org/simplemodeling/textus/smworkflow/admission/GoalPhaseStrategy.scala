@@ -16,7 +16,7 @@ import GoalPhaseNativeRun as F
 /** One native, revision-bound Phase design. A requested model is never an
   * observation of who returned the design. No provider response grants scope.
   * @since   Dec. 11, 2026
-  * @version Dec. 11, 2026
+  * @version Dec. 13, 2026
   */
 private[smworkflow] object GoalPhaseStrategy {
   final case class Step(identity: String, outputs: Vector[String], ownedPaths: Vector[String],
@@ -210,8 +210,8 @@ private[smworkflow] object GoalPhaseStrategy {
   private def admitted(value: Attempt): Boolean = value.stepBinding.fold(adopted(value, value.binding))(
     GoalPhaseStepStrategy.adopted(value, _))
   private def schema(value: Attempt): Record = if (value.stepBinding.nonEmpty) GoalPhaseStepStrategy.schema else _schema
-  private def workKind(value: Attempt): WorkflowAiThinkingPolicy.WorkKind =
-    if (value.stepBinding.exists(GoalPhaseStepStrategy.requestedDesigner(_) == "gpt-6-sol"))
+  private[admission] def workKind(value: Attempt): WorkflowAiThinkingPolicy.WorkKind =
+    if (value.stepBinding.exists(GoalPhaseStepStrategy.isRoutine))
       WorkflowAiThinkingPolicy.WorkKind.TaskInstructionGeneration else WorkflowAiThinkingPolicy.WorkKind.StrategicDesign
   private def selectionFacts(value: Attempt): Map[String, String] = value.stepBinding.map(binding => Map(
     "strategy.selection.reason" -> GoalPhaseStepStrategy.selectionReason(binding),
@@ -313,25 +313,44 @@ private[smworkflow] object GoalPhaseStrategy {
       Some(value.stepBinding.map(_.base.tree).getOrElse(value.binding.base.tree)), criteria(value.binding.plan),
       Vector(value.binding.plan.identity + "@" + value.binding.plan.revision),
       if (value.stepBinding.nonEmpty) "GoalPhaseStepStrategy" else "GoalPhaseStrategy")
-    val routine = value.requestedDesigner == "gpt-6-sol"
+    val family = value.stepBinding.map(GoalPhaseStepStrategy.requestedFamily).getOrElse("astra")
+    val routine = value.stepBinding.exists(binding => GoalPhaseStepStrategy.isRoutine(binding))
     val role = if (routine) "ordinary" else "hardest"
     val thinking = if (routine) "standard-work" else "deep-thinking"
     val work = WorkflowAiDispatch.GenericWork(scope, value.work, schema(value), None, thinking, 60000L, 0L,
       65536, WorkflowAiDispatch.reviewMaximumBytes, workKind = Some(kind))
-    WorkflowCodexLaunch.resolveC(core, Some(value.requestedDesigner), Option.when(routine)("medium")).flatMap { launch =>
-      val authorized = WorkflowAiDispatch.Decision("codex", role, value.requestedDesigner,
-        launch.effort.value.getOrElse("medium"),
-        "Selected Codex designer for the captured task", Some(thinking), codexLaunch = Some(launch))
-      WorkflowAiDispatch.resolveCallerLocalC(core, work, authorized)(decision =>
-        decision.transport == "codex" && decision.requestedModel == authorized.requestedModel &&
-          decision.requestedEffort == authorized.requestedEffort)
+    val fallback = WorkflowAiDispatch.Decision("codex", role, value.requestedDesigner, "medium",
+      "Selected Codex designer for the captured task", Some(thinking))
+    WorkflowCodexLaunch.resolveC(core, None, None).flatMap { preference =>
+      val chosen = if (preference.model.value.nonEmpty)
+        Consequence.success(fallback.copy(codexLaunch = Some(preference)))
+      else WorkflowAiDispatch.assignmentRunnerC(core).flatMap {
+        case Some(_) => WorkflowAiDispatch.resolveExplicitFamilyC(core, fallback, family,
+          preference.effort.value.getOrElse("medium"))
+        case None => WorkflowCodexLaunch.resolveC(core, Some(value.requestedDesigner), Option.when(routine)("medium"))
+          .map(launch => fallback.copy(codexLaunch = Some(launch)))
+      }
+      chosen.flatMap { authorized =>
+        WorkflowAiDispatch.resolveCallerLocalC(core, work, authorized)(decision =>
+          decision.transport == "codex" && decision.requestedModel == authorized.requestedModel &&
+            decision.requestedEffort == authorized.requestedEffort)
+      }
     }
   }
+
+  private def selectedDesignerMatches(value: Attempt, choice: WorkflowAiDispatch.CallerChoice): Boolean =
+    choice.decision.familySelection match {
+      case Some(f) if f.capability == WorkflowAiDispatch.assignmentResolutionCapability =>
+        f.selectionKind.contains("explicit") &&
+          f.family == value.stepBinding.map(GoalPhaseStepStrategy.requestedFamily).getOrElse("astra")
+      case _ => choice.decision.codexLaunch.exists(_.model.source == "host") ||
+        choice.decision.requestedModel.contains(value.requestedDesigner)
+    }
 
   private def callerAuthorized(value: Attempt, declaration: F.Declaration, caller: String): Boolean =
     value.callerRoute match {
       case Some(route) => route.context.contains(caller) && route == callerRoute(declaration) &&
-        value.callerChoice.exists(choice => choice.decision.transport == "codex" && choice.decision.requestedModel.contains(value.requestedDesigner))
+        value.callerChoice.exists(choice => choice.decision.transport == "codex" && selectedDesignerMatches(value, choice))
       case None => declaration.executionOrigin.exists(origin => origin.current.contextIdentity == caller &&
         origin.current.profile.provider == "codex" &&
         value.callerChoice.exists(_.decision.model == origin.current.profile.model)) &&
@@ -393,7 +412,7 @@ private[smworkflow] object GoalPhaseStrategy {
       if pending.disposition == "caller-claimed"
       if choice.decision.transport == "codex"
       if pending.callerRoute.forall(route => route.context.contains(claim.caller) &&
-        choice.decision.requestedModel.contains(pending.requestedDesigner))
+        selectedDesignerMatches(pending, choice))
       if c.get[String]("schema").toOption.contains("sm-workflow.phase-design-observation.v1")
       if c.get[String]("callerIdentity").toOption.contains(claim.caller)
       if c.get[String]("participantIdentity").toOption.contains(claim.participant)
