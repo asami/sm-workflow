@@ -2460,8 +2460,23 @@ retained `callerIdentity` and current Session, strategy reference, attempt,
 source revision and pending revision in `GoalPhaseService.claimGoalPhaseStrategicAttempt`.
 Claim does not start the designer. Prepare the exact claimed design input
 with `goal-phase-dispatch.py phase_design_prepare`, using the current
-`caller-claimed` state, then pass its exact launch arguments to the tool once.
-Retain the actual return through `phase_design_launched` and
+`caller-claimed` state. The adapter writes the complete original launch message
+to a private UTF-8 file in the task evidence directory. The returned `launch`
+contains a short reference to that file and the original model, effort and
+other tool arguments. Pass the returned `launch` object unchanged to the tool
+once. The designer reads the referenced instructions in full before acting.
+
+When an older adapter already produced a literal `PREPARED` launch, first
+confirm from actual tool activity that the caller never invoked it. Run
+`phase_design_handoff` with the original complete prepare output as `prepared`,
+the current `caller-claimed` control summary as `current`, and the original
+absolute `evidence_directory`. Keep the same Session, attempt, claim revision
+and task. The adapter checks the retained claim and emits the short launch only
+once. If the launch already occurred or its status is unknown, continue
+collecting the original outcome. A `PREPARED` file alone establishes only
+preparation.
+
+Record the actual tool arguments and return through `phase_design_launched` and
 `phase_design_capture`. Send the resulting managed Resource reference through
 `GoalPhaseService.reportGoalPhaseStrategicObservation`, then follow ordinary
 Advance. A pending claim or unresolved effect requires its original outcome

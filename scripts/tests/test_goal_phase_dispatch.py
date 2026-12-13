@@ -5,10 +5,12 @@
 """Deterministic adapter contracts; tool returns below are specification-owned."""
 import copy
 import concurrent.futures
+import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tempfile
@@ -40,6 +42,120 @@ class DispatchSpec(unittest.TestCase):
                         dict(actual, message='Design:\n{"phase":"other","phase":"authorized","paths":["Minutes.scala"]}')):
             with self.assertRaises(ValueError):
                 A.phase_design_launched(prepared, changed, {'task_name': 'actual-designer'})
+
+    def _phase_design_claim(self):
+        design = {'schema': 'sm-workflow.phase-design-input.v1', 'binding': {'session': 'design-session'},
+                  'model': 'gpt-6.3-astra', 'reasoningEffort': 'xhigh',
+                  'purpose': 'Review the admitted source only.\n' + '設計を確認する。🧪' * 5000}
+        ack = {'schemaVersion': 'sm-workflow.phase-design-claim-ack.v1', 'status': 'claimed',
+               'sessionId': 'design-session', 'strategyReference': 'phase-strategy:64',
+               'attemptIdentity': 'design-attempt', 'sourceRevision': '64', 'pendingRevision': '66',
+               'claimRevision': '67', 'callerIdentity': 'caller', 'participantIdentity': 'designer',
+               'designInput': json.dumps(design, ensure_ascii=False)}
+        current = {key: ack[key] for key in ('sessionId', 'strategyReference', 'attemptIdentity',
+                                             'sourceRevision', 'callerIdentity')}
+        current.update(schema='sm-workflow.phase-design-state.v1', disposition='caller-claimed',
+                       pendingRevision=ack['claimRevision'])
+        launch = {'task_name': 'fixture-designer', 'model': design['model'], 'reasoning_effort': design['reasoningEffort'],
+                  'message': '設計\nRead only the paths in the original instructions.\n' + ack['designInput']}
+        return ack, current, launch
+
+    def _phase_design_handoff_path(self, directory, prepared):
+        return Path(directory) / f"phase-design-handoff-{prepared['claimDigest']}.txt"
+
+    def test_phase_design_prepares_and_captures_a_short_exact_reference(self):
+        # Given an actual fixture claim and full Unicode instructions.
+        ack, current, launch = self._phase_design_claim()
+        with tempfile.TemporaryDirectory() as directory:
+            directory = str(Path(directory).resolve())
+            # When the caller prepares the ordinary launch.
+            prepared = A.phase_design_prepare(ack, current, launch, directory)
+            # Then private evidence retains the full bytes and selected launch fields.
+            handoff = self._phase_design_handoff_path(directory, prepared)
+            actual = prepared['launch']
+            original = launch['message'].encode('utf-8')
+            self.assertGreater(len(original), 100_000)
+            self.assertEqual(handoff.read_bytes(), original)
+            self.assertEqual(stat.S_IMODE(handoff.stat().st_mode), 0o600)
+            self.assertEqual(actual, dict(launch, message=actual['message']))
+            self.assertLess(len(actual['message'].encode('utf-8')), 1024)
+            self.assertIn(handoff.name, actual['message'])
+            marker = Path(directory, prepared['claimRecord'])
+            self.assertEqual(json.loads(marker.read_bytes())['state']['launch'], launch)
+            with self.assertRaises(ValueError):
+                A.phase_design_prepare(ack, current, launch, directory)
+
+            # When the caller reports the actual launch and terminal return.
+            started = A.phase_design_launched(prepared['state'], actual, {'agent_id': 'designer'})
+            terminal = {'executorIdentity': 'designer', 'status': 'completed', 'resultBytes': '{"design":"設計"}'}
+            observed = {'executorIdentity': 'designer', 'model': actual['model'], 'effort': actual['reasoning_effort']}
+            pointer = A.phase_design_capture(started, terminal, observed, directory)
+            # Then the observed arguments retain the short reference verbatim.
+            self.assertEqual(pointer['schema'], 'sm-workflow.phase-design-caller-resource.v1')
+            captured = next(Path(directory).glob('phase-design-result-*.json'))
+            data = captured.read_bytes()
+            self.assertEqual(pointer['sha256'], hashlib.sha256(data).hexdigest())
+            raw = json.loads(data)['state']['observation']['rawObservation']
+            self.assertEqual(raw['actualLaunch'], actual)
+            self.assertEqual(raw['designBytes'], terminal['resultBytes'])
+            self.assertEqual(handoff.read_bytes(), original)
+
+    def test_phase_design_handoff_converts_a_legacy_preparation_once(self):
+        # Given a canonical historical PREPARED marker produced before short handoffs.
+        ack, current, launch = self._phase_design_claim()
+        legacy = {'schema': 'sm-workflow.phase-design-dispatch.v1', 'status': 'PREPARED',
+                  'claim': ack, 'launch': launch}
+        with tempfile.TemporaryDirectory() as directory:
+            directory = str(Path(directory).resolve())
+            prepared = A._capture_native_claim(legacy, ack, directory, 'phase-design-claim-',
+                                                'sm-workflow.phase-design-claim-consumption.v1')
+            marker = Path(directory, prepared['claimRecord'])
+            original_marker = marker.read_bytes()
+            handoff = self._phase_design_handoff_path(directory, prepared)
+            started = A.phase_design_launched(legacy, launch, {'agent_id': 'previous-designer'})
+
+            # When a stale claim or a started envelope is supplied, no handoff is emitted.
+            with self.assertRaises(ValueError):
+                A.phase_design_handoff(prepared, dict(current, pendingRevision='68'), directory)
+            with self.assertRaises(ValueError):
+                A.phase_design_handoff(dict(prepared, state=started), current, directory)
+            self.assertFalse(handoff.exists())
+
+            # Then the existing claim can provide a single short launch and keeps its marker.
+            converted = A.phase_design_handoff(prepared, current, directory)
+            self.assertEqual(converted['claimRecord'], prepared['claimRecord'])
+            self.assertEqual(converted['claimDigest'], prepared['claimDigest'])
+            self.assertEqual(marker.read_bytes(), original_marker)
+            self.assertEqual(handoff.read_bytes(), launch['message'].encode('utf-8'))
+            self.assertIn(handoff.name, converted['launch']['message'])
+            self.assertLess(len(converted['launch']['message'].encode('utf-8')), 1024)
+            for prior in (prepared, converted):
+                with self.assertRaises(ValueError):
+                    A.phase_design_handoff(prior, current, directory)
+            actual = converted['launch']
+            started = A.phase_design_launched(converted['state'], actual, {'agent_id': 'designer'})
+            self.assertEqual(started['actualLaunch'], actual)
+
+    def test_phase_design_launch_rejects_changed_reference_arguments_and_evidence(self):
+        # Given a prepared short launch and its original private handoff.
+        ack, current, launch = self._phase_design_claim()
+        with tempfile.TemporaryDirectory() as directory:
+            directory = str(Path(directory).resolve())
+            prepared = A.phase_design_prepare(ack, current, launch, directory)
+            state, actual = prepared['state'], prepared['launch']
+            with self.assertRaises(ValueError):
+                A.phase_design_launched(state, dict(actual, message=actual['message'] + '\n'), {'agent_id': 'designer'})
+            with self.assertRaises(ValueError):
+                A.phase_design_launched(state, actual, {})
+
+            # When the file bytes change, the exact short arguments cannot record a launch.
+            handoff = self._phase_design_handoff_path(directory, prepared)
+            with handoff.open('ab') as stream:
+                stream.write(b'\n')
+            with self.assertRaises(ValueError):
+                A.phase_design_launched(state, actual, {'agent_id': 'designer'})
+            self.assertEqual(state['status'], 'PREPARED')
+            self.assertEqual(list(Path(directory).glob('phase-design-result-*.json')), [])
 
     def test_explicit_native_detail_selects_original_request_and_refuses_crossed_revision(self):
         # Given a retained owner response and the unchanged original issued context.

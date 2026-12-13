@@ -511,10 +511,21 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with GivenWh
           // consumes it exclusively, and a repeat cannot expose a second launch.
           adapter("phase_design_prepare", preparation.mapObject(_.add("launch",
             launch.mapObject(_.add("reasoning_effort", Json.fromString("low"))))), success = false)
+          When("the caller prepares the claimed design on disk")
           val prepared = adapter("phase_design_prepare", preparation).get
           adapter("phase_design_prepare", preparation, success = false)
+          Then("the tool receives a short exact reference and the original instructions remain complete")
+          val shortlaunch = prepared.hcursor.downField("launch").focus.get
+          val shortmessage = shortlaunch.hcursor.get[String]("message").toOption.get
+          val claimdigest = prepared.hcursor.get[String]("claimDigest").toOption.get
+          val handoff = directory.resolve(s"phase-design-handoff-$claimdigest.txt")
+          shortmessage.getBytes(java.nio.charset.StandardCharsets.UTF_8).length should be < 1024
+          shortmessage should include (handoff.getFileName.toString)
+          shortlaunch.mapObject(_.remove("message")) shouldBe launch.mapObject(_.remove("message"))
+          Files.readString(handoff) shouldBe ack.designInput
           val started = adapter("phase_design_launched", Json.obj("state" -> prepared.hcursor.downField("state").focus.get,
-            "arguments" -> launch, "result" -> Json.obj("agent_id" -> Json.fromString("fixture-worker")))).get
+            "arguments" -> shortlaunch, "result" -> Json.obj("agent_id" -> Json.fromString("fixture-worker")))).get
+          started.hcursor.downField("actualLaunch").focus shouldBe Some(shortlaunch)
           val terminal = Json.obj("status" -> Json.fromString(if (mode == "caller-unknown") "unknown" else "completed"),
             "executorIdentity" -> Json.fromString("fixture-worker"), "resultBytes" -> Json.fromString((if (round == "step") _nativeStepDesign.asJson else _nativeDesign.asJson).noSpaces))
           val observed = Json.obj("executorIdentity" -> Json.fromString("fixture-worker"),

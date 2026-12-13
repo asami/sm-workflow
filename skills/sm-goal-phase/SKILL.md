@@ -1688,9 +1688,13 @@ unknown, collect its existing state before taking further action.
 For `sm-workflow.phase-design-state.v1` with `disposition=caller-ready`,
 follow the [Phase and Step design caller](../../docs/spec/native-host-execution.md#phase-and-step-design-caller)
 using the runtime's captured caller identity, versioned model and reasoning
-effort. Claim that exact attempt, use the adapter's `phase_design_prepare`
-launch once, then report the actual returned evidence. Use ordinary Advance
-after the report. Retain existing pending or claimed design attempts.
+effort. Claim that exact attempt. Pass the short `launch` returned by
+`phase_design_prepare` unchanged to the tool once. If already claimed and
+prepared with a literal message, and actual tool activity confirms no launch,
+use `phase_design_handoff` with the saved prepare output, current claimed state
+and original evidence directory. Keep the existing claim. For a launched or
+unresolved attempt, collect its actual outcome. Report the actual returned
+evidence and use ordinary Advance after the report.
 
 The adapter's `rejected` operation permits another captured candidate only for
 `kind=model-effort-unavailable`, `executionStarted=false` and a genuine typed
