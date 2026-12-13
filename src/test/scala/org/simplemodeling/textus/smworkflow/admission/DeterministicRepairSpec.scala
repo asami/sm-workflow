@@ -25,6 +25,126 @@ import org.scalatest.wordspec.AnyWordSpec
 import org.simplemodeling.textus.smworkflow.admission.DeterministicRepair.*
 import SplitPhaseExplicitPartitionFixture.take
 
+@org.goldenport.cncf.validation.annotation.ValidationSpecification(
+  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
+final class P17MetalsSnapshotRecoverySpec extends AnyWordSpec with Matchers with GivenWhenThen {
+  "Metals snapshot preflight" should {
+    "continue past the exact historical snapshot refusal without redispatching Metals" in {
+      Given("the v3 Metals result retained by the old snapshot preflight")
+      val raw = parse(
+        """{
+          |  "schemaVersion": "sm-workflow.scala-metals-attempt.v3",
+          |  "payload": {
+          |    "session": "legacy-session",
+          |    "sourceRevision": "295",
+          |    "step": "P17-15",
+          |    "candidate": "c591147107f56532a07c71bc7a8912622ca389bd",
+          |    "validationReference": "292:test-admission",
+          |    "outcome": "unknown",
+          |    "diagnostic": "Conclusion(argument.invalid[argument:workspace;policy:scala-tool.execution.snapshot;expected:bounded regular project input without symlinks;actual:unavailable;source:ScalaToolExecution.scala[370,35]])",
+          |    "proposal": null,
+          |    "process": null,
+          |    "diagnosticOrdinal": 1
+          |  }
+          |}""".stripMargin).fold(error => fail(error.message), identity)
+      val retained = ScalaMetalsProcess.codec.decode(raw).fold(fail(_), identity)
+      val intent = retained.copy(outcome = None, diagnostic = None)
+      val metals = intent.copy(diagnosticOrdinal = Some(2))
+      val scalafix = intent.copy(tool = Some(ScalaMetalsProcess.DiagnosticTool("scalafix-procedure-syntax", "", "", None)))
+
+      When("progression evaluates the retained result and the next diagnostic routes")
+      val outcome = ScalaMetalsProcess.progressOutcome(retained)
+
+      Then("only progression sees the confirmed pre-start refusal and the original evidence still reads UNKNOWN")
+      ScalaMetalsProcess.legacySnapshotNonStart(retained) shouldBe true
+      outcome shouldBe Some("unavailable")
+      ScalaMetalsProcess.progressOutcome(retained.copy(diagnosticOrdinal = Some(2))) shouldBe Some("unavailable")
+      retained.outcome shouldBe Some("unknown")
+      ScalaMetalsProcess.codec.encode(retained) shouldBe raw
+      ScalaMetalsProcess.permitsAttemptAfter(Some(retained), metals) shouldBe false
+      ScalaMetalsProcess.permitsAttemptAfter(Some(retained), scalafix) shouldBe true
+
+      When("a similar diagnostic lacks exact attribution or includes possible execution or application")
+      val launched = ScalaMetalsProcess.Observation("TerminationUnconfirmed", "metals", 30L, "", "", false)
+      val point = Position(0, 0)
+      val diagnostic = Diagnostic("scala-compiler", "file:///work/A.scala", retained.candidate, 0, "compiler-error",
+        Range(point, point), "unresolved import")
+      val application = ScalaMetalsProcess.ApplicationEvidence(diagnostic, ScalaMetalsRepair.Policy(), Vector.empty,
+        Vector.empty, Vector.empty, false, "Unverified", "uncertain", None, Vector.empty, None, false)
+      val other = Vector(
+        retained.copy(diagnostic = retained.diagnostic.map(_.replace("[370,35]", "[371,35]"))),
+        retained.copy(diagnostic = retained.diagnostic.map(_.replace("actual:unavailable", "actual:unknown"))),
+        retained.copy(process = Some(launched)),
+        retained.copy(application = Some(application)),
+        retained.copy(diagnosticOrdinal = None),
+        retained.copy(tool = scalafix.tool))
+
+      Then("those results still block progression and an intent without a result stays distinguishable")
+      ScalaMetalsProcess.legacySnapshotNonStart(intent) shouldBe false
+      ScalaMetalsProcess.progressOutcome(intent) shouldBe None
+      ScalaMetalsProcess.permitsAttemptAfter(Some(intent), scalafix) shouldBe false
+      other.foreach { value =>
+        ScalaMetalsProcess.legacySnapshotNonStart(value) shouldBe false
+        ScalaMetalsProcess.progressOutcome(value) shouldBe Some("unknown")
+        ScalaMetalsProcess.permitsAttemptAfter(Some(value), scalafix) shouldBe false
+      }
+    }
+
+    "retain a typed non-start when CNCF refuses the workspace snapshot before BSP" in {
+      Given("a registered workspace with a nested symbolic link outside the admitted source set")
+      val parent = Files.createDirectories(Path.of("target/sm-workflow/work/metals-snapshot-recovery").toAbsolutePath)
+      val root = Files.createTempDirectory(parent, "bind-refusal-").toRealPath()
+      val workspace = Files.createDirectory(root.resolve("workspace"))
+      val path = "src/main/scala/A.scala"
+      val file = workspace.resolve(path)
+      val source = "object A { val path = Paths.get(\".\") }\n"
+      Files.createDirectories(file.getParent)
+      Files.writeString(file, source)
+      val outside = Files.writeString(root.resolve("unowned.txt"), "unowned fixture bytes\n")
+      val link = Files.createSymbolicLink(workspace.resolve("src/unowned.txt"), outside)
+      val workspaceid = "metals-snapshot-fixture"
+      val plan = Json.obj("schema" -> Json.fromString("cncf.runtime-process-execution.v2"),
+        "programs" -> Json.arr(), "grants" -> Json.arr(), "sbtPrograms" -> Json.arr(),
+        "workspaces" -> Json.arr(Json.obj("identity" -> Json.fromString(workspaceid),
+          "root" -> Json.fromString(workspace.toString))),
+        "workspaceGrants" -> Json.arr(Json.obj("componentId" -> Json.fromString(SmWorkflowComponent.componentId.name),
+          "workspaceId" -> Json.fromString(workspaceid), "access" -> Json.fromString("manage"))))
+      val candidate = GoalPhaseOrderedProgression.Snapshot("a" * 40, "b" * 40)
+      val document = Document(file.toUri.toString, candidate.tree, 0, source)
+      val point = Position(0, 22)
+      val diagnostic = Diagnostic("scala-compiler", document.uri, document.revision, document.version, "compiler-error",
+        Range(point, point), "Not found: Paths")
+      val material = CompilerMaterial("snapshot-fixture", "12", candidate.tree, "11:compile", path, workspaceid,
+        document, diagnostic)
+      val check = GoalPhaseNativeValidation.Check("compile", 1, WorkflowSbtValidation.Kind.Compile)
+      val validation = GoalPhaseNativeValidation.Payload("11", "S1", candidate, Vector(check), Vector.empty,
+        Some("repair-required"))
+      val intent = ScalaMetalsProcess.Attempt(material.session, material.sourceRevision, "S1", material.candidate,
+        material.validationReference, None, None, None, None, diagnosticOrdinal = Some(1))
+
+      When("the production discovery and application path tries to bind that workspace")
+      val result = P34CompilerEvidenceFixture.withFixtureCore(root, plan.noSpaces) { core =>
+        take(ScalaMetalsProcess.discoverAndApplyC(core, intent, material, ScalaMetalsRepair.Policy(),
+          "snapshot-fixture:validation", "Compile", validation, check.identity))
+      }
+
+      Then("the current bind error identifies the stage and snapshot policy without process or edit evidence")
+      val reason = result.diagnostic.getOrElse(fail("Missing workspace bind refusal"))
+      result.outcome shouldBe Some("unavailable")
+      reason should startWith ("bsp-workspace-bind-not-started:")
+      reason should include ("scala-tool.execution.snapshot")
+      result.process shouldBe None
+      result.discovery shouldBe None
+      result.application shouldBe None
+      result.proposal shouldBe None
+      ScalaMetalsProcess.codec.decode(ScalaMetalsProcess.codec.encode(result)) shouldBe Right(result)
+      Files.isSymbolicLink(link) shouldBe true
+      Files.readString(file) shouldBe source
+      Files.readString(outside) shouldBe "unowned fixture bytes\n"
+    }
+  }
+}
+
 /** Executable specification for bounded diagnostic proposals.
   * @since   Nov. 22, 2026
   *  version Nov. 28, 2026
@@ -49,6 +169,7 @@ final class DeterministicRepairSpec extends AnyWordSpec with Matchers with Given
     }
   }
   "BSP discovery retention" should {
+
     "retain an attributed target and preserve historical attempt encoding" in {
       val candidate = "1" * 40
       val hash = "2" * 64

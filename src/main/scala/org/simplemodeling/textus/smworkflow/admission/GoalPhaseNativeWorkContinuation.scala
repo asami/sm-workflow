@@ -3086,17 +3086,19 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
               saved.value.proposal.forall(proposal => DeterministicRepair.matchesCompilerSource(source, cursor.from,
                 candidate, validation, proposal, step.ownedPaths.toSet, Some(value)))) Consequence.unit
             else F.invalid("Metals attempt crosses failed candidate or allowlisted source")
+          outcome = ScalaMetalsProcess.progressOutcome(value)
+          tool = if (value.tool.nonEmpty) "scalafix" else "metals"
           diagnostic = Metrics.DiagnosticObservation(source.current.identity.value + ":scala-metals:" + value.sourceRevision,
-            if (value.tool.nonEmpty) "scalafix" else "metals", value.outcome,
+            tool, outcome,
             if (value.process.nonEmpty || value.application.exists(_.processes.nonEmpty) ||
-                value.outcome.exists(Set("completed", "no-action", "timed-out", "incompatible", "ambiguous", "advisory", "failed"))) Some(true)
-              else if (value.outcome.contains("disabled") || (value.tool.isEmpty && value.outcome.contains("unavailable"))) Some(false)
+                outcome.exists(Set("completed", "no-action", "timed-out", "incompatible", "ambiguous", "advisory", "failed"))) Some(true)
+              else if (outcome.contains("disabled") || (value.tool.isEmpty && outcome.contains("unavailable"))) Some(false)
               else None,
             value.process.flatMap(p => if (p.termination.startsWith("Exited(") || Set("TimedOut", "Cancelled")(p.termination)) Some(true)
               else if (Set("NotStarted", "LaunchFailed")(p.termination)) Some(false) else None))
           recorded = cursor.copy(operations = cursor.operations.copy(toolDiagnostics = cursor.operations.toolDiagnostics :+ diagnostic))
-          result <- value.outcome match {
-            case None | Some("unknown") => _paused_c(source, recorded, "Metals process outcome remains UNKNOWN; no redispatch.")
+          result <- outcome match {
+            case None | Some("unknown") => _paused_c(source, recorded, _diagnostic_wait_summary(value, tool))
             case Some(_) => _next_cursor_c(recorded.copy(from = saved.record, diagnosticTool = Some(saved),
               diagnosticAttempts = (cursor.diagnosticAttempts :+ saved).takeRight(34)))
           }
@@ -8920,9 +8922,26 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         Some(skip.reason), Vector.empty, None, None)
     }
 
+  private def _diagnostic_wait_summary(value: ScalaMetalsProcess.Attempt, tool: String): String = {
+    val label = if (tool == "metals") "Metals" else "Scalafix"
+    if (value.outcome.isEmpty) s"$label attempt from revision ${value.sourceRevision} has no retained result. No redispatch."
+    else {
+      val stage = if (value.application.nonEmpty || value.scalafix.nonEmpty || value.discovery.exists(_.bound)) "application"
+        else if (value.discovery.nonEmpty || value.diagnostic.exists(text =>
+          text.startsWith("BSP discovery") || text.startsWith("bsp-discovery-"))) "BSP discovery"
+        else "execution"
+      val cause = value.application.map(a => a.protocolFailure.getOrElse(a.reason))
+        .orElse(value.scalafix.map(a => a.protocolFailure.getOrElse(a.reason)))
+        .orElse(value.diagnostic).orElse(value.discovery.map(_.reason)).orElse(value.process.map(_.termination))
+        .flatMap(ScalaMetalsProcess.boundedObservation(_, 512))
+        .fold("")(text => " (" + text.linesIterator.mkString(" ").replace('\t', ' ') + ")")
+      s"$label $stage outcome from revision ${value.sourceRevision} remains UNKNOWN$cause. No redispatch."
+    }
+  }
+
   private def _diagnostic_observation(saved: ScalaMetalsProcess.Saved, step: String,
     checked: GoalPhaseNativeValidation.Saved): Option[S.RepairToolObservation] = for {
-    outcome <- saved.value.outcome
+    outcome <- ScalaMetalsProcess.progressOutcome(saved.value)
     value = saved.value
     if value.step == step && value.candidate == checked.payload.candidate.tree
     prefix = checked.record.revision.value.toString + ":"
