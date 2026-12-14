@@ -160,3 +160,51 @@ evidence qualifies. Verify the tenth actual repair still exhausts the
 budget. Exercise duplicate delivery, repeated setup failure, a changed
 test assertion and an inconclusive tool result. Preserve the historical
 10/10 decision and its existing continuation options during migration.
+
+## 6. RepositorySync asks a Human to accept unknown effects on repair reassignment
+
+**Open — 2026-12-14, RepositorySync.** In FULL_STATE Session
+`510e9f0cc045c5978cdf6accac08798c:repository-1`, the merged candidate
+passed Compile and failed 11 tests across five suites. The initial diagnosis
+identified ten fixtures missing an execution observation and one test reporting
+that admission still succeeded after removal of an authorized origin or policy.
+The failure count alone establishes neither a breaking change nor its impact.
+
+The v2 inventory qualified seven additional paths for `native-repair:52`.
+`RepositorySyncRepairScopeCorrection` observed an available, unclaimed order
+and offered `ContinueAfterPriorWorkerEndedAcceptingUnknown` or `Defer`.
+The chat showed no launch of the original repair worker before preparation.
+An absent launch record alone cannot establish that no external work occurred.
+The prompt asked the user to attest termination and accept unknown effects
+without identifying an actual outstanding operation. After approval, ordinary
+Advance issued `native-repair:52:scope:54`. The original uncertainty remained
+in history. The trigger was the lifecycle rule for an available order.
+
+**Proposed repair.** Separate file eligibility, execution state and compatibility
+decisions. Record a durable claim and launch attempt before dispatch, tied to
+the order, candidate and executor. Require every launch path to honor that
+claim. When non-dispatch is established, atomically supersede the old order
+at its observed revision and issue the expanded assignment once. Reject late
+claims and duplicate submissions. For a running worker, collect its result.
+For an ended worker, reconcile its actual edits, submitted result and external
+effects against the retained candidate. Reuse valid work and continue the
+remaining authorized repair automatically. Reconcile legacy or incomplete
+records before retrying. Preserve the original failure, checks, repair counts
+and any historical UNKNOWN without synthesizing a Human answer.
+
+Ask only when a material choice remains after investigation. For a suspected
+incompatibility, show the previous and proposed behavior, affected callers or
+stored data, a concrete failing example, migration cost and the consequence
+of each option. For unresolved execution effects, identify the operation,
+evidence checked, what could be repeated and how to recover. Recommend an
+action in Japanese and explain why the user must decide. Keep the internal
+choice identifier in the evidence. A fixture update within the approved
+contract can proceed automatically. Investigate the admission failure against
+the existing contract before proposing any change to that contract.
+
+**Regression.** Replay the seven-path expansion with proven non-dispatch and
+expect one successor and zero Human prompts. Exercise a concurrent claim,
+late result, restart, duplicate Advance, an ended worker with recoverable
+edits and a legacy record lacking launch evidence. Verify no duplicate effects.
+Test a genuine incompatible change and an unresolved external effect separately.
+Require a concrete impact and actionable options in each decision prompt.
