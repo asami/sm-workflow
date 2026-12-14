@@ -85,3 +85,8 @@
   Defer production non-Scala integrations and images.
 - [ ] Retain regression evidence and independent acceptance for the Scala
   path and shared contract. Record any unqualified routes explicitly.
+
+- [ ] Align the optional TypeScript follow-up and the Python and Java plans
+  with CNCF's multi-language CAR work. Verify compatible Java classpath
+  and build settings, image credential isolation, and the shared toolchain
+  lifecycle before claiming any language is operational.

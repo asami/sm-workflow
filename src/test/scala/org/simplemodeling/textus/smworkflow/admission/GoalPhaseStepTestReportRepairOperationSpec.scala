@@ -175,7 +175,10 @@ final class GoalPhaseStepTestReportRepairOperationSpec extends AnyWordSpec with 
       }
       withRecoveryEpisode(root, initialize = true, acknowledgement = Some(stopAfterSecondReport)) { e =>
         identity = e.start().sessionId
-        e.submitImplementation(e.advance(identity)).accepted shouldBe true
+        val implementation = e.advance(identity)
+        Files.writeString(root.resolve("repository/value.txt"), "selected semantic change\n")
+        e.invoke[V.GoalPhaseWorkSubmissionResult](implementation.submitOperation.get,
+          fixture_goal_implementation(e.prepare, implementation)).accepted shouldBe true
         val repair = e.advance(identity)
         repair.work.get.kind shouldBe "RepairStep"
         Files.writeString(root.resolve("repository/value.txt"), "fixture still has an invalid report\n")
@@ -184,9 +187,8 @@ final class GoalPhaseStepTestReportRepairOperationSpec extends AnyWordSpec with 
         val result = V.GoalPhaseWorkResult("completed", "Fixture repair submitted", Vector.empty, None, None,
           Option.when(entries.nonEmpty)(V.GoalPhaseIssueReport(entries, Vector.empty)), None, None, None, None, None,
           dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
-        e.invoke[V.GoalPhaseWorkSubmissionResult](repair.submitOperation.get, List(
-          Property("sessionId", repair.submitSessionId.get, None), Property("result", result.toRecord(), None),
-          Property("resultReference", V.WorkflowArtifactReference("fixture-report-first-repair", "1").toRecord(), None)))
+        e.invoke[V.GoalPhaseWorkSubmissionResult](repair.submitOperation.get,
+          fixture_goal_submission(e.prepare, repair, result, "fixture-report-first-repair"))
           .accepted shouldBe true
         e.call("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(identity)).isSuccess shouldBe false
         failed = Some(e.current(identity))
@@ -242,7 +244,9 @@ final class GoalPhaseStepTestReportRepairOperationSpec extends AnyWordSpec with 
         identity = e.start().sessionId
         val implementation = e.advance(identity)
         implementation.work.get.kind shouldBe "ImplementStep"
-        e.submitImplementation(implementation).accepted shouldBe true
+        Files.writeString(root.resolve("repository/value.txt"), "selected semantic change\n")
+        e.invoke[V.GoalPhaseWorkSubmissionResult](implementation.submitOperation.get,
+          fixture_goal_implementation(e.prepare, implementation)).accepted shouldBe true
         When("native validation durably records the report and fixture acknowledgement interrupts response collection")
         val interrupted = e.call("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(identity))
         interrupted.isSuccess shouldBe false

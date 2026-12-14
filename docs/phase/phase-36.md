@@ -137,3 +137,24 @@ contracts. Document Takumi (匠) Toolchain Docker image plans, compatible
 versions, lifecycle, workspace isolation, network and credential boundaries.
 Keep production non-Scala adapters and images for follow-up work.
 Require separate concurrency and isolation evidence before sharing servers.
+
+TypeScript is the next strategic application after Scala. Keep initial
+non-Scala work focused on build, test and CAR contract validation. Advanced
+semantic repair and inference optimization in those languages remain
+optional. TypeScript can expose contextual and actual types and resolved
+signatures. For Python, distinguish Any, Unknown and dynamic behavior from
+confirmed types. For Java, qualify that JDT and javac use compatible
+classpath and build settings.
+
+Plan language-specific Takumi images around the existing toolchain
+lifecycle and capability discovery. Scala uses sbt, Metals and Scalafix.
+The candidate TypeScript toolchain uses Node.js, TypeScript and ESLint.
+The candidate Python toolchain uses uv, Pyright, Ruff and pytest. The
+candidate Java toolchain uses a JDK, Maven or Gradle, JDT LS and OpenRewrite.
+Keep credentials outside images and use the existing network policy.
+Coordinate common CAR metadata, documentation, distribution and assembly
+with the deferred CNCF Phase 125 multi-language CAR plan.
+
+## Non-goals
+
+Keep sbt, Metals, provider priority and independent acceptance in place.

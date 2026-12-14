@@ -430,7 +430,7 @@ final class BoundedWorkExecutionAdmissionSpec extends AnyWordSpec with GivenWhen
         _events_() shouldBe after
       }
     }
-    "refuse first Advance without issuing work or changing native history when the admitted logical origin or policy was removed after Start" in {
+    "apply the packaged defaults to the first unissued work after a logical override is removed" in {
       Vector(GoalPhaseNativeExecution.logicalOrigin.name, GoalPhaseDispatchPolicy.declaration.name).foreach { removed =>
         Given("a real logical Start whose first semantic WorkOrder has not been issued")
         val root = Files.createTempDirectory(Files.createDirectories(Path.of("target/sm-workflow/work/bounded-fresh-preflight").toAbsolutePath), "episode-").toRealPath()
@@ -460,22 +460,33 @@ final class BoundedWorkExecutionAdmissionSpec extends AnyWordSpec with GivenWhen
           } yield ())
           before.get.suspension shouldBe None
         }
-        _with_runtime_(root, "FreshTask", hostParameters = logicalParameters - removed) { (owner, component, actor, prepare) =>
+        val configured = (logicalParameters - removed).updated("textus.ai.profile", "codex-cli")
+        _with_runtime_(root, "FreshTask", hostParameters = configured) { (owner, component, actor, prepare) =>
           When("the first Advance uses its actual host after " + removed + " is removed")
-          val refused = owner.executeOperationResponseInContext(Request.of(component = component.name, service = "GoalTaskService",
-            operation = "advanceGoalTask", properties = List(Property("sessionId", started.get.sessionId, None))), actor)
-          Then("fresh eligibility refuses and the exact native frontier and history remain unchanged with no new issued row")
-          refused.isSuccess shouldBe false
+          def _advance_() = read_value[V.GoalTaskView](_take(owner.executeOperationResponseInContext(Request.of(
+            component = component.name, service = "GoalTaskService", operation = "advanceGoalTask",
+            properties = List(Property("sessionId", started.get.sessionId, None))), actor)))
+          val selected = _advance_()
+          val repeated = _advance_()
+          Then("only one WorkOrder is issued using the actual default for the absent property and retaining the other override")
+          selected.kind shouldBe "Request"
+          repeated.issuedWorkContext shouldBe selected.issuedWorkContext
           prepare(call => for {
             storage <- call.taskStorageC()
             instances <- storage.bindInstancesC()(using call.executionContext)
             current <- instances.loadC(WorkflowInstancePersistence.InstanceIdentity(started.get.sessionId))(using call.executionContext)
             issued <- storage.bindIssuedC(GoalTaskNativeRun.completionOperation, GoalTaskNativeRun.inputCodec)
-            missing <- issued.loadC(ContinuationIdentity(started.get.sessionId + ":standalone:" + before.get.revision.next.value))(using call.executionContext)
-            _ = current.isDefined shouldBe true
-            _ = _assert_same_instance(current.get, before.get)
-            _ = missing shouldBe None
-          } yield ())
+            retained <- issued.loadC(ContinuationIdentity(selected.issuedWorkContext.get.continuationId))(using call.executionContext)
+          } yield {
+            current.get.history.take(before.get.history.size) shouldBe before.get.history
+            current.get.history.drop(before.get.history.size).count(_.causation.value == "standalone-issued:Implement") shouldBe 1
+            val order = retained.get.current.asInstanceOf[WorkflowContinuation.WorkOrder[S.Work]]
+            val expected = configured.get(GoalPhaseNativeExecution.logicalOrigin.name)
+              .orElse(GoalPhaseNativeExecution.defaultOrigin(actor, sys.env.get("CODEX_THREAD_ID")))
+            order.requirement.disposition.map(_.originContextIdentity) shouldBe expected
+            val dispatch = order.request.input.flatMap(_.value.operatingProfile).flatMap(_.dispatch).get
+            dispatch.revision shouldBe GoalPhaseDispatchPolicy.defaultPolicy.revision
+          })
         }
       }
     }

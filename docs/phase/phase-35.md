@@ -2,7 +2,7 @@
 
 Status: planned, execution not started
 Planned: 2026-12-13 (Asia/Tokyo)
-Scheduled: immediately after [Phase 17](phase-17.md) and before [Phase 28.3](phase-28.3.md) in the [roadmap](README.md#adopted-development-priority--2026-11-24)
+Scheduled: immediately after [Phase 36](phase-36.md) and before [Phase 28.3](phase-28.3.md) in the [roadmap](README.md#adopted-development-priority--2026-11-24)
 Checklist: [Phase 35 acceptance](phase-35-checklist.md)
 Rationale: [Phase 34 cases and implementation choices](../journal/2026/12/2026-12-13-review-repair-routing.md)
 
@@ -13,6 +13,8 @@ models and verified daily OpenAI capacity. Keep Claude Code available when
 an earlier route cannot carry the evidence. Measure accepted work, quality
 and total cost through completion. Reuse [Phase 30](phase-30.md) packaging
 and [Phase 32](phase-32.md) routing in the existing dispatcher.
+
+Use the semantic diagnostic enrichment and measured baseline delivered by Phase 36 for compiler-repair routing and payload optimization. Preserve existing review-specific evidence requirements.
 
 ## Delivery
 
