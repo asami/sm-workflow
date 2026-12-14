@@ -263,6 +263,16 @@ Complete the current strategy before selecting supplemental qualification for
 the reconstructed candidate. The strategy refresh does not replace an already
 selected validation source or a before-check prerequisite publication source.
 
+For an unchanged candidate at the same Step, ordinary Advance can associate
+the previous successful ordinary Compile and Test receipts after the current
+strategies are adopted. It checks the original Session history, exact candidate
+HEAD and tree, ordered check descriptors, workspace, and recorded program
+identity. An older receipt can omit resolved executable or environment details.
+Known differences in the check or executable binding prevent reuse. A new check
+after the retained prefix runs through the normal validation path. The original
+receipts and review remain in history, and the current Plan gets a fresh
+independent review.
+
 ### Completed primary staging before dependency capture
 
 If that authorized attempt completes every primary stage and stops before any

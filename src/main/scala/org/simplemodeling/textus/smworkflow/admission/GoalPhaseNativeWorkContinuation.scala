@@ -455,6 +455,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     dependencypublicationalignments: Vector[Alignment.Saved] = Vector.empty,
     developmentReconstruction: Option[X.Saved] = None,
     developmentReconstructionAnswer: Option[(String, ContextReference)] = None,
+    reconstructedValidationSource: Option[GoalPhaseNativeValidation.Saved] = None,
     reconstructionPrefixReuse: Option[X.PrefixReuse] = None,
     projectedpaths: Option[Vector[String]] = None,
     deterministicRepairs: Map[String, DeterministicRepair.TransactionObservation] = Map.empty,
@@ -790,9 +791,19 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     } yield {
       val fresh = saved.controller.generation > cursor.controller.generation && saved.controller.candidate.isEmpty &&
         Set(O.Stage.InspectCandidate, O.Stage.PhaseInspection)(saved.controller.stage)
+      val source = if (fresh && selectedplan && saved.controller.stage == O.Stage.InspectCandidate &&
+          saved.controller.plan.repository == cursor.controller.plan.repository &&
+          saved.controller.plan.phase == cursor.controller.plan.phase &&
+          saved.controller.completed == cursor.controller.completed) cursor.validation.filter { value =>
+        saved.controller.plan.steps.lift(saved.controller.cursor).exists(_.identity == value.payload.step) &&
+          cursor.controller.plan.steps.lift(cursor.controller.cursor).exists(_.identity == value.payload.step) &&
+          cursor.candidate.exists(_.payload.candidate.contains(value.payload.candidate)) &&
+          GoalPhaseNativeValidation.reconstructionSource(value)
+      } else None
       cursor.copy(from = saved.record, controller = saved.controller,
         documents = documents,
         candidate = if (fresh) None else cursor.candidate, validation = if (fresh) None else cursor.validation,
+        reconstructedValidationSource = source,
         recordingCandidate = if (fresh) None else cursor.recordingCandidate,
         inspectionSource = if (fresh) None else cursor.inspectionSource,
         sourceHistoryRecovery = if (fresh) None else cursor.sourceHistoryRecovery,
@@ -4139,6 +4150,18 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         result <- _next_cursor_c(cursor.copy(from = retained.validation.record, controller = retained.controller,
           candidate = Some(retained.candidate), validation = Some(retained.validation)))
       } yield result
+      case O.Stage.Validation if entry.causation.value.startsWith(GoalPhaseNativeValidation.reconstructionReuseCause) => for {
+        next <- GoalPhaseNativeHistory.prefixC(source.current, entry.revision)
+        candidate <- cursor.candidate.map(Consequence.success)
+          .getOrElse(F.invalid("Retained reconstructed validation has no current candidate"))
+        original <- _reconstructed_validation_source(cursor).map(Consequence.success)
+          .getOrElse(F.invalid("Retained reconstructed validation has no applicable original checks"))
+        saved <- GoalPhaseNativeValidation.associateReconstructionC(source, d, core, candidate, cursor.controller,
+          cursor.from, original, cursor.documentpolicy, N.managementPaths(cursor.findings),
+          cursor.dependencyChain, Some(next)).flatMap(_.map(Consequence.success)
+            .getOrElse(F.invalid("Retained reconstructed validation association is absent")))
+        result <- _next_cursor_c(cursor.copy(from = saved.record, validation = Some(saved)))
+      } yield result
       case O.Stage.Validation if entry.causation.value == "ordered-candidate:committed-work" => for {
         original <- cursor.candidate.map(Consequence.success).getOrElse(F.invalid("committed work has no original candidate cursor"))
         retained <- GoalPhaseCommittedStepWork.retainedC(source, core, original, cursor.controller)
@@ -5320,6 +5343,10 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     private def _strategy_frontier(cursor: Cursor): Boolean =
       cursor.controller.stage == O.Stage.Implementation || _reconstructed_validation_strategy(cursor)
 
+    private def _reconstructed_validation_source(cursor: Cursor): Option[GoalPhaseNativeValidation.Saved] =
+      cursor.reconstructedValidationSource.filter(saved => _reconstructed_validation_strategy(cursor) &&
+        cursor.controller.candidate.contains(saved.payload.candidate))
+
     private def _reconstructed_strategy_current_c(source: F.Session, cursor: Cursor, core: ActionCall.Core): Consequence[Unit] =
       if (cursor.controller.stage == O.Stage.Implementation) Consequence.unit
       else if (!_reconstructed_validation_strategy(cursor) ||
@@ -5423,6 +5450,18 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         case Some(saved) => _run_validation_c(source.copy(current = saved.validation.record),
           cursor.copy(from = saved.validation.record, controller = saved.controller, candidate = Some(saved.candidate),
             validation = Some(saved.validation)), core, saved.candidate)
+        case None if _reconstructed_validation_source(cursor).nonEmpty &&
+            GoalPhaseNativeValidation.reconstructionScopeAvailable(d, candidate, cursor.controller, cursor.from) => for {
+          _ <- _validation_strategy_c(source, cursor, candidate)
+          saved <- GoalPhaseNativeValidation.associateReconstructionC(source, d, core, candidate, cursor.controller,
+            cursor.from, _reconstructed_validation_source(cursor).get, cursor.documentpolicy,
+            N.managementPaths(cursor.findings), cursor.dependencyChain)
+          result <- saved match {
+            case Some(value) => _run_validation_c(source.copy(current = value.record),
+              cursor.copy(from = value.record, validation = Some(value)), core, candidate)
+            case None => _run_validation_c(source, cursor, core, candidate)
+          }
+        } yield result
         case None if cursor.validation.isEmpty =>
           GoalPhaseQualification.automaticReleaseC(GoalPhaseQualification.Source(source, cursor.from,
             cursor.controller, candidate), d, core, cursor.lastReleaseFull, cursor.dependencyChain).flatMap {
