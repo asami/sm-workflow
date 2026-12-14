@@ -1649,13 +1649,19 @@ it in-process requires an already selected supported interpreter. An unavailable
 managed interpreter is an environment precondition failure. Do not download an
 interpreter, fall back to system Python or treat that failure as model absence.
 
-For the agent route, `prepare` emits `launch` with the exact supported
-`collaboration.spawn_agent` arguments. Invoke that ordinary tool once and feed those exact arguments and
-its actual `task_name` return (or an exposed `agent_id` alias) to `launched`. The adapter copies the matching native
-role's execution instructions into a fresh context (`agent_type=default`,
-`fork_turns=none`), preserving selected `model` and `reasoning_effort` instead of
-using a fixed Sol Medium role. This grants no new effects. Retain the whole
-adapter state as ordinary caller evidence. `complete` binds the actual agent ID
+For retained-Request agent work that permits reading its artifacts, call
+`claim_launch` with the `prepare` state and the same issued Request before
+spawning. The adapter saves the full instructions in the task's checkout and
+returns short, exact `collaboration.spawn_agent` arguments. Pass the returned
+`launch` object to the tool verbatim. The worker reads the complete handoff
+file before acting. Supplied-package-only reviews still receive their package
+directly under their no-read/no-tool instructions.
+
+Invoke the tool once and pass the exact arguments and actual `task_name`
+return (or an exposed `agent_id` alias) to `launched`. Preserve the selected
+`model` and `reasoning_effort` and the fresh context (`agent_type=default`,
+`fork_turns=none`). Retain the whole adapter state as caller evidence.
+`complete` binds the actual agent ID
 and its genuine semantic payload, optional provider observations and retained
 resources. Launch configuration is never provider-observed evidence. Omitted
 observed model/effort stay unknown. `restore` requires the exact original Request
@@ -1665,6 +1671,30 @@ the ordinary submission once to `submission_with_caller_route` and submit its re
 payload. If the caller has no actual snapshot, omit the observation honestly; do not
 manufacture one or require a user-supplied property. Retain the launch/result artifact
 under the existing evidence owner; no new workflow loop.
+
+When an exact claimed launch is recorded as STARTED and the same worker is
+confirmed interrupted before returning a result or submitting, reread the
+currently issued Request through the normal public route. Pass it, the
+original STARTED state, and the observed stop to `retry_interrupted_launch`.
+For a historical PREPARED implementation that stopped on the known omitted
+read-only instruction, pass the original PREPARED state and the retained
+launch-and-collision observation instead. The adapter requires the same
+issued scope and a clean checkout matching the issued source. It retains
+the prior observations and prepares the assignment once under a new name.
+Use only the returned `launch` with `launched` and continue with the original
+WorkOrder. If a worker may still be running or a launch or Submit outcome is
+unknown, collect its existing state before taking further action.
+
+For `sm-workflow.phase-design-state.v1` with `disposition=caller-ready`,
+follow the [Phase and Step design caller](../../docs/spec/native-host-execution.md#phase-and-step-design-caller)
+using the runtime's captured caller identity, versioned model and reasoning
+effort. Claim that exact attempt. Pass the short `launch` returned by
+`phase_design_prepare` unchanged to the tool once. If already claimed and
+prepared with a literal message, and actual tool activity confirms no launch,
+use `phase_design_handoff` with the saved prepare output, current claimed state
+and original evidence directory. Keep the existing claim. For a launched or
+unresolved attempt, collect its actual outcome. Report the actual returned
+evidence and use ordinary Advance after the report.
 
 The adapter's `rejected` operation permits another captured candidate only for
 `kind=model-effort-unavailable`, `executionStarted=false` and a genuine typed

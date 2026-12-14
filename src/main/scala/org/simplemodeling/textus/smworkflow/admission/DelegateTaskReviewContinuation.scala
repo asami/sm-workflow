@@ -113,7 +113,7 @@ private[smworkflow] object DelegateTaskReviewContinuation {
       s.generation > 0 && s.automaticCount >= 0 && s.ordinaryCount >= 0 &&
       s.repairControl.policy == GoalPhaseRuntimeRepairControl.version &&
       s.repairControl.selectedLimit == s.input.repairLimit && s.repairControl.effectiveLimit > 0 &&
-      s.automaticCount < s.repairControl.effectiveLimit && s.ordinaryCount <= s.automaticCount && s.repairControl.stop.isEmpty &&
+      s.automaticCount < s.effectiveRepairLimit && s.ordinaryCount <= s.automaticCount && s.repairControl.stop.isEmpty &&
       s.candidate.nonEmpty && s.selected.nonEmpty && s.receipts.nonEmpty && s.pendingCheck.isEmpty &&
       s.commit.isEmpty && s.commitExecution.isEmpty && s.commitReconciliation.isEmpty &&
       s.reviewReference.nonEmpty && p.supersededWork.isEmpty && p.hygiene.isEmpty &&
@@ -156,7 +156,15 @@ private[smworkflow] object DelegateTaskReviewContinuation {
 
   /** Find the most recent retained Review completion matching the materialized reference. */
   def originalC(storage: WorkflowComponentStorage, current: InstanceRecord,
-    core: ActionCall.Core, reference: ContextReference): Consequence[Original] = {
+    core: ActionCall.Core, reference: ContextReference): Consequence[Original] =
+    _original_c(storage, current, core, reference, blocking = false)
+
+  def blockingOriginalC(storage: WorkflowComponentStorage, current: InstanceRecord,
+    core: ActionCall.Core, reference: ContextReference): Consequence[Original] =
+    _original_c(storage, current, core, reference, blocking = true)
+
+  private def _original_c(storage: WorkflowComponentStorage, current: InstanceRecord,
+    core: ActionCall.Core, reference: ContextReference, blocking: Boolean): Consequence[Original] = {
     val causes = current.history.reverse.map(_.causation.value).filter(_.startsWith(prefix)).distinct
     def find(rest: List[String]): Consequence[Original] = rest match {
       case Nil => N.invalid("Matching original Review completion is absent")
@@ -186,8 +194,10 @@ private[smworkflow] object DelegateTaskReviewContinuation {
                 actualWork = work.copy(state = hydrated)
                 _ <- if (work.session == current.identity.value && work.sourceRevision == revision.toString &&
                   hydrated == source.state && work.state.stage == "Review" &&
-                  completion.result.value.outcome == "decision-needed" && completion.result.value.unresolvedQuestions.nonEmpty)
-                  Consequence.unit else N.invalid("Matching completion is not an unresolved Review")
+                  (if (blocking) completion.result.value.outcome == "repair" && completion.result.value.findings.nonEmpty
+                    else completion.result.value.outcome == "decision-needed" && completion.result.value.unresolvedQuestions.nonEmpty))
+                  Consequence.unit else N.invalid(if (blocking) "Matching completion is not a blocking Review"
+                    else "Matching completion is not an unresolved Review")
                 _ <- S.completedC(actualWork, completion.result.value, completion.resultReference)
               } yield Original(parts(1), revision, actualWork, completion.result.value, completion.resultReference, issuedJson)
           } yield found

@@ -448,10 +448,22 @@ private[smworkflow] object StandardWorkflowRuntime {
     boundary = repositoryReviewBoundary(session.started.current, push.map(_.stage.record.revision.value))
     purpose <- purposestore.currentPurposeC(session.started.current)
     lintRepair <- RepositorySyncNativeMergeRepairContinuation.retainedLintStagePathsC(session, purposestore)
-    paths <- if (session.started.current.lifecycle == Lifecycle.Completed)
+    progression = session.started.current.currentProgression.map(_.value)
+    completed = session.started.current.lifecycle match {
+      case Lifecycle.Completed => true
+      case _ => false
+    }
+    paths <- if (completed)
       Consequence.success(Set.empty[String])
-      else if (purpose.nonEmpty) Consequence.success(purpose.get.payload.purposes.get.candidate.toVector.flatMap(_.changes.map(_.path)).toSet)
-      else if (lintRepair.nonEmpty) Consequence.success(lintRepair.get)
+      else (purpose, lintRepair) match {
+      case (Some(stage), _) => stage.payload.purposes.map { progress =>
+        val paths: Vector[String] = progress.candidate.toVector.flatMap(_.changes.map(_.path))
+        Consequence.success(paths.toSet)
+      }.getOrElse(invalid("RepositorySync purpose has no retained progress"))
+      case (_, Some(paths)) => Consequence.success(paths)
+      case _ =>
+      if (RepositorySyncRevisedMergeCandidate.checkDirectionUsesNoConflictPaths(request.operation, progression))
+        Consequence.success(Set.empty[String])
       else boundary match {
       case Some(value) => for {
         issued <- session.storage.bindIssuedC(RepositorySyncNativeMergeReviewContinuation.completionOperation,
@@ -463,21 +475,29 @@ private[smworkflow] object StandardWorkflowRuntime {
       case None => for {
         unmerged <- WorkflowManagedProcessExecution.executeGitC(selectedcore,
           org.goldenport.cncf.processexecution.GitOperation.UnmergedIndex).flatMap(_.valueC)
-        selected <- if (unmerged.nonEmpty || !session.started.current.currentProgression.exists(p =>
-            Set("sync.PendingMergePrepared", "sync.RequiredLintContinuationAdmitted", "sync.ReviewInputContinuationAdmitted", "sync.MergeCheckContinuationAdmitted", "sync.ValidationPreparationRejected", "sync.ValidationChecking", "sync.ValidationRepairRequired", "sync.MergeValidated",
-              "sync.RepairBudgetContinuationAdmitted", "sync.RepairProposalAdmitted", "sync.MaterializingRepair")(p.value))) Consequence.success(unmerged.map(_.path.value).toSet)
+        inventory: Set[String] = Set("sync.PendingMergePrepared", "sync.RequiredLintContinuationAdmitted", "sync.ReviewInputContinuationAdmitted", "sync.MergeCheckContinuationAdmitted", "sync.ValidationPreparationRejected", "sync.ValidationChecking", "sync.ValidationRepairRequired", "sync.MergeValidated",
+          "sync.RepairBudgetContinuationAdmitted", "sync.RepairProposalAdmitted", "sync.MaterializingRepair")
+        unmergedpaths: Vector[String] = unmerged.map(_.path.value)
+        selected <- if (unmerged.nonEmpty || !session.started.current.currentProgression.exists(p => inventory.exists(_.equals(p.value))))
+          Consequence.success(unmergedpaths.toSet)
           else for {
             store <- RepositorySyncNativeProgressStore.bindC(session, declaration, selectedcore, _ => Consequence.unit)
             candidate <- store.currentMergeCandidateC(session.started.current)
-            _ <- RepositorySyncNativeMergeValidation.preconditionsC(store, candidate.pending)
+            _ <- if (RepositorySyncRevisedMergeCandidate.pathDiscoveryRequiresOriginalIndex(progression))
+              RepositorySyncNativeMergeValidation.preconditionsC(store, candidate.pending)
+              else Consequence.unit
             local <- org.goldenport.cncf.processexecution.GitObjectId.parseC(candidate.pending.payload.before.head)
-            remote <- org.goldenport.cncf.processexecution.GitObjectId.parseC(candidate.pending.payload.mergeHead.get)
+            parent <- candidate.pending.payload.mergeHead.map(Consequence.success)
+              .getOrElse(invalid("RepositorySync candidate has no retained merge parent"))
+            remote <- org.goldenport.cncf.processexecution.GitObjectId.parseC(parent)
             localPaths <- WorkflowManagedProcessExecution.executeGitC(selectedcore,
               org.goldenport.cncf.processexecution.GitOperation.PendingPaths(local)).flatMap(_.valueC)
             remotePaths <- WorkflowManagedProcessExecution.executeGitC(selectedcore,
               org.goldenport.cncf.processexecution.GitOperation.PendingPaths(remote)).flatMap(_.valueC)
-          } yield (localPaths ++ remotePaths).map(_.value).toSet
+            combined: Vector[String] = (localPaths ++ remotePaths).map(_.value)
+          } yield combined.toSet
       } yield selected
+      }
     }
     supplied <- if (Set(RepositorySyncRepairScopeCorrection.prepareOperation,
         RepositorySyncRepairScopeCorrection.adoptionOperation)(request.operation))
@@ -494,13 +514,15 @@ private[smworkflow] object StandardWorkflowRuntime {
           session.started.current.identity)(using context)
           .flatMap(_.map(Consequence.success).getOrElse(invalid("Automatic inventory has no actual native supersession")))
         target = retained.receipt.payload.direction.target
+        revision: org.goldenport.cncf.workflow.WorkflowInstancePersistence.InstanceRevision = entry.revision
+        nextrevision: org.goldenport.cncf.workflow.WorkflowInstancePersistence.InstanceRevision = retained.receipt.nextRevision
         _ <- if (target.sessionId == identity && target.context == session.context &&
-            retained.receipt.nextRevision == entry.revision && RepositorySyncRepairScopeCorrection.validTarget(target))
+            nextrevision.equals(revision) && RepositorySyncRepairScopeCorrection.validTarget(target))
           Consequence.unit else invalid("Automatic inventory crosses the current Session or retained history")
         latest = session.started.current.history.reverseIterator.flatMap(_.suspension).find(
           _.continuationIdentity.value.startsWith(identity + ":native-repair:"))
-      } yield if (latest.exists(value => RepositorySyncRepairScopeCorrection.budgetIdentity(
-        value.continuationIdentity.value) == old)) target.inventory.toVector.flatMap(_.paths) else Vector.empty[String]
+      } yield if (latest.exists(value => old.equals(RepositorySyncRepairScopeCorrection.budgetIdentity(
+        value.continuationIdentity.value)))) target.inventory.toVector.flatMap(_.paths) else Vector.empty[String]
     }
     normalpaths = paths ++ (if (declaration.runtimeCleanSync) supplied ++ inventory else Vector.empty[String])
     composed <- if (normalpaths.isEmpty && Set(RepositorySyncRepairBudgetContinuation.describeOperation,

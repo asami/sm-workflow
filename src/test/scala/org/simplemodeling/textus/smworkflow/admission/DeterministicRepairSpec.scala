@@ -25,6 +25,121 @@ import org.scalatest.wordspec.AnyWordSpec
 import org.simplemodeling.textus.smworkflow.admission.DeterministicRepair.*
 import SplitPhaseExplicitPartitionFixture.take
 
+@org.goldenport.cncf.validation.annotation.ValidationSpecification(
+  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
+final class P17MetalsSnapshotRecoverySpec extends AnyWordSpec with Matchers with GivenWhenThen {
+  "Metals snapshot preflight" should {
+    "continue past the exact historical snapshot refusal without redispatching Metals" in {
+      Given("the v3 Metals result retained by the old snapshot preflight")
+      val raw = parse(
+        """{
+          |  "schemaVersion": "sm-workflow.scala-metals-attempt.v3",
+          |  "payload": {
+          |    "session": "legacy-session",
+          |    "sourceRevision": "295",
+          |    "step": "P17-15",
+          |    "candidate": "c591147107f56532a07c71bc7a8912622ca389bd",
+          |    "validationReference": "292:test-admission",
+          |    "outcome": "unknown",
+          |    "diagnostic": "Conclusion(argument.invalid[argument:workspace;policy:scala-tool.execution.snapshot;expected:bounded regular project input without symlinks;actual:unavailable;source:ScalaToolExecution.scala[370,35]])",
+          |    "proposal": null,
+          |    "process": null,
+          |    "diagnosticOrdinal": 1
+          |  }
+          |}""".stripMargin).fold(error => fail(error.message), identity)
+      val retained = ScalaMetalsProcess.codec.decode(raw).fold(fail(_), identity)
+      val intent = retained.copy(outcome = None, diagnostic = None)
+      val metals = intent.copy(diagnosticOrdinal = Some(2))
+      val scalafix = intent.copy(tool = Some(ScalaMetalsProcess.DiagnosticTool("scalafix-procedure-syntax", "", "", None)))
+
+      When("progression evaluates the retained result and the next diagnostic routes")
+      val outcome = ScalaMetalsProcess.progressOutcome(retained)
+
+      Then("only progression sees the confirmed pre-start refusal and the original evidence still reads UNKNOWN")
+      ScalaMetalsProcess.legacySnapshotNonStart(retained) shouldBe true
+      outcome shouldBe Some("unavailable")
+      ScalaMetalsProcess.progressOutcome(retained.copy(diagnosticOrdinal = Some(2))) shouldBe Some("unavailable")
+      retained.outcome shouldBe Some("unknown")
+      ScalaMetalsProcess.codec.encode(retained) shouldBe raw
+      ScalaMetalsProcess.permitsAttemptAfter(Some(retained), metals) shouldBe false
+      ScalaMetalsProcess.permitsAttemptAfter(Some(retained), scalafix) shouldBe true
+
+      When("a similar diagnostic lacks exact attribution or includes possible execution or application")
+      val launched = ScalaMetalsProcess.Observation("TerminationUnconfirmed", "metals", 30L, "", "", false)
+      val point = Position(0, 0)
+      val diagnostic = Diagnostic("scala-compiler", "file:///work/A.scala", retained.candidate, 0, "compiler-error",
+        Range(point, point), "unresolved import")
+      val application = ScalaMetalsProcess.ApplicationEvidence(diagnostic, ScalaMetalsRepair.Policy(), Vector.empty,
+        Vector.empty, Vector.empty, false, "Unverified", "uncertain", None, Vector.empty, None, false)
+      val other = Vector(
+        retained.copy(diagnostic = retained.diagnostic.map(_.replace("[370,35]", "[371,35]"))),
+        retained.copy(diagnostic = retained.diagnostic.map(_.replace("actual:unavailable", "actual:unknown"))),
+        retained.copy(process = Some(launched)),
+        retained.copy(application = Some(application)),
+        retained.copy(diagnosticOrdinal = None),
+        retained.copy(tool = scalafix.tool))
+
+      Then("those results still block progression and an intent without a result stays distinguishable")
+      ScalaMetalsProcess.legacySnapshotNonStart(intent) shouldBe false
+      ScalaMetalsProcess.progressOutcome(intent) shouldBe None
+      ScalaMetalsProcess.permitsAttemptAfter(Some(intent), scalafix) shouldBe false
+      other.foreach { value =>
+        ScalaMetalsProcess.legacySnapshotNonStart(value) shouldBe false
+        ScalaMetalsProcess.progressOutcome(value) shouldBe Some("unknown")
+        ScalaMetalsProcess.permitsAttemptAfter(Some(value), scalafix) shouldBe false
+      }
+    }
+
+    "retain a typed non-start when CNCF refuses to bind the workspace before BSP" in {
+      Given("a registered workspace for which the component has no workspace grant")
+      val parent = Files.createDirectories(Path.of("target/sm-workflow/work/metals-snapshot-recovery").toAbsolutePath)
+      val root = Files.createTempDirectory(parent, "bind-refusal-").toRealPath()
+      val workspace = Files.createDirectory(root.resolve("workspace"))
+      val path = "src/main/scala/A.scala"
+      val file = workspace.resolve(path)
+      val source = "object A { val path = Paths.get(\".\") }\n"
+      Files.createDirectories(file.getParent)
+      Files.writeString(file, source)
+      val workspaceid = "metals-snapshot-fixture"
+      val plan = Json.obj("schema" -> Json.fromString("cncf.runtime-process-execution.v2"),
+        "programs" -> Json.arr(), "grants" -> Json.arr(), "sbtPrograms" -> Json.arr(),
+        "workspaces" -> Json.arr(Json.obj("identity" -> Json.fromString(workspaceid),
+          "root" -> Json.fromString(workspace.toString))),
+        "workspaceGrants" -> Json.arr())
+      val candidate = GoalPhaseOrderedProgression.Snapshot("a" * 40, "b" * 40)
+      val document = Document(file.toUri.toString, candidate.tree, 0, source)
+      val point = Position(0, 22)
+      val diagnostic = Diagnostic("scala-compiler", document.uri, document.revision, document.version, "compiler-error",
+        Range(point, point), "Not found: Paths")
+      val material = CompilerMaterial("snapshot-fixture", "12", candidate.tree, "11:compile", path, workspaceid,
+        document, diagnostic)
+      val check = GoalPhaseNativeValidation.Check("compile", 1, WorkflowSbtValidation.Kind.Compile)
+      val validation = GoalPhaseNativeValidation.Payload("11", "S1", candidate, Vector(check), Vector.empty,
+        Some("repair-required"))
+      val intent = ScalaMetalsProcess.Attempt(material.session, material.sourceRevision, "S1", material.candidate,
+        material.validationReference, None, None, None, None, diagnosticOrdinal = Some(1))
+
+      When("the production discovery and application path tries to bind that workspace")
+      val result = P34CompilerEvidenceFixture.withFixtureCore(root, plan.noSpaces) { core =>
+        take(ScalaMetalsProcess.discoverAndApplyC(core, intent, material, ScalaMetalsRepair.Policy(),
+          "snapshot-fixture:validation", "Compile", validation, check.identity))
+      }
+
+      Then("the bind error identifies the missing permission without process or edit evidence")
+      val reason = result.diagnostic.getOrElse(fail("Missing workspace bind refusal"))
+      result.outcome shouldBe Some("unavailable")
+      reason should startWith ("bsp-workspace-bind-not-started:")
+      reason should include ("workspace.execution.component-grant")
+      result.process shouldBe None
+      result.discovery shouldBe None
+      result.application shouldBe None
+      result.proposal shouldBe None
+      ScalaMetalsProcess.codec.decode(ScalaMetalsProcess.codec.encode(result)) shouldBe Right(result)
+      Files.readString(file) shouldBe source
+    }
+  }
+}
+
 /** Executable specification for bounded diagnostic proposals.
   * @since   Nov. 22, 2026
   *  version Nov. 28, 2026
@@ -49,6 +164,7 @@ final class DeterministicRepairSpec extends AnyWordSpec with Matchers with Given
     }
   }
   "BSP discovery retention" should {
+
     "retain an attributed target and preserve historical attempt encoding" in {
       val candidate = "1" * 40
       val hash = "2" * 64
@@ -195,6 +311,10 @@ final class DeterministicRepairSpec extends AnyWordSpec with Matchers with Given
     "log a bound attempt live, apply an eligible proposal once, and preserve refusals or uncertainty"
   private val _compiler_eligibility_case =
     "separate multiple retained compiler errors from unavailable diagnostic evidence"
+  private val _legacy_metals_resume_case =
+    "continue the same RepairStep after a historical Metals snapshot non-start"
+  private val _legacy_metals_planning_case =
+    "preserve a staged repair through later planning commits and validate the repaired candidate"
   private val _local_metals_case =
     "apply the exact subprocess proposal through ordinary Step admission and real Scala 2 and 3 revalidation without AI"
   private val _metals_capture_case =
@@ -232,6 +352,14 @@ final class DeterministicRepairSpec extends AnyWordSpec with Matchers with Given
       case Some("metals-two-imports") =>
         val selected = testNames.filter(_.endsWith(_local_metals_case))
         require(selected.size == 1 && testName.forall(selected.contains), "Select the two-import Metals case")
+        super.run(selected.headOption, args)
+      case Some("legacy-metals-resume") =>
+        val selected = testNames.filter(_.endsWith(_legacy_metals_resume_case))
+        require(selected.size == 1 && testName.forall(selected.contains), "Select the retained Metals continuation case")
+        super.run(selected.headOption, args)
+      case Some("legacy-metals-planning") =>
+        val selected = testNames.filter(_.endsWith(_legacy_metals_planning_case))
+        require(selected.size == 1 && testName.forall(selected.contains), "Select the planning continuation case")
         super.run(selected.headOption, args)
       case Some(mode @ ("compiler-tool-routing" | "local-tool-expansion" | "metals-observation")) =>
         val routing = Vector(_compiler_eligibility_case, _local_metals_case)
@@ -794,6 +922,198 @@ while True:
   }
 
   "The fixed Metals production route" should {
+    def _legacy_metals_resume_(planning: Boolean): Unit = {
+      import org.goldenport.ConsequenceT
+      import org.goldenport.cncf.workflow.WorkflowMechanicalTransition
+      import org.goldenport.cncf.workflow.WorkflowProtocolV1.TypedValue
+      import org.goldenport.cncf.unitofwork.UnitOfWorkOp
+      import GoalPhaseNativeRun as G
+      import GoalPhaseNativeValidation as N
+      import GoalPhaseOrderedProgression as O
+
+      val root = Files.createTempDirectory(Files.createDirectories(
+        Path.of("target/sm-workflow/work/metals-native").toAbsolutePath), "legacy-snapshot-").toRealPath()
+      Files.writeString(root.resolve("scala3-fixture"), "3.3.8")
+      val input = V.GoalPhaseStartInput("legacy-metals-resume", "sm-workflow")
+      val check = N.Check("compile", 1, WorkflowSbtValidation.Kind.Compile)
+      val paths = Vector(_compiler_path)
+      val normal = ThreeWorkflowNormalHostFixture.definition(root)
+      val host = normal.copy(goal = normal.goal.copy(input = input, candidatePaths = paths,
+        stepValidation = normal.goal.stepValidation.copy(checks = Vector(check)),
+        phaseValidation = normal.goal.phaseValidation.copy(checks = Vector(check))))
+      val step = O.Step("step-1", "Correct the unresolved Scala import", paths, Vector.empty, Vector(check.identity))
+      val plan = O.Plan("legacy-metals-resume", "1", input.phaseIdentity, input.repositoryIdentity,
+        Vector(step), Vector(check.identity), repairLimit = 4)
+      var stoppedAfterValidation = false
+      val pause: String => Consequence[Unit] = stage =>
+        if (stage == "goal-checks-admitted" && !stoppedAfterValidation) {
+          stoppedAfterValidation = true
+          Consequence.stateConflict("fixture pause after the real terminal validation receipt")
+        } else Consequence.unit
+      _with_runtime_(root, "Goal", Some(host), GoalPhaseStrategyCallerFixture.parameters(root),
+        goalAcknowledgement = Some(pause)) { (owner, component, actor, prepare) =>
+        prepare(call => for {
+          _ <- call.setupC(_setup_commands_(root, "Goal").size)
+          selection = _goal_selection_(input, "legacy-metals-selection", "legacy-metals-start")
+          _ <- call.createC("goal_selection", NativeWorkflowStartBusinessKey(NativeWorkflowStartInput.Goal(input),
+            selection.participantIdentity), Record.data(ProfileSelectionJsonV1.storageField ->
+            take(ProfileSelectionJsonV1.encodeStorageC(selection))))
+          _ <- call.createC("goal_plans", selection.selectionId, Record.data(GoalPhaseSelectedPlanJsonV1.storageField ->
+            take(GoalPhaseSelectedPlanJsonV1.encodeStorageC(G.SelectedPlan(selection.selectionId, selection.participantIdentity, plan)))))
+        } yield ())
+        def _call_(operation: String, properties: List[Property]) = owner.executeOperationResponseInContext(
+          Request.of(component = component.name, service = "GoalPhaseService", operation = operation, properties = properties), actor)
+        def _invoke_[A: ValueReader](operation: String, properties: List[Property]): A =
+          read_value[A](take(_call_(operation, properties)))
+        val started = _invoke_[V.GoalPhaseStartResult]("startGoalPhase", NativeWorkflowOperationInputFixture.goal(input))
+        val advance = NativeWorkflowOperationInputFixture.advance(started.sessionId)
+        def _advance_(): V.GoalPhaseAdvanceResult = _invoke_[V.GoalPhaseAdvanceResult]("advanceGoalPhase", advance)
+        GoalPhaseStrategyCallerFixture.adopt(root, "phase", _advance_())(_call_)
+        GoalPhaseStrategyCallerFixture.adopt(root, "step", _advance_())(_call_)
+        _advance_().work.map(_.kind) shouldBe Some("ImplementStep")
+        val file = root.resolve("repository").resolve(_compiler_path)
+        Files.createDirectories(file.getParent)
+        val original = "import scala.DoesNotExist\nobject RepairExample {}\n"
+        Files.writeString(file, original)
+        val completed = V.GoalPhaseWorkResult("completed", "Fixture unresolved import", Vector.empty,
+          None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None,
+          contextAssessment = None)
+        val reference = V.WorkflowArtifactReference("legacy-metals-implementation", "1")
+        _invoke_[V.GoalPhaseWorkSubmissionResult]("submitGoalPhaseWorkResult", List(Property("sessionId", started.sessionId, None),
+          Property("result", completed.toRecord(), None), Property("resultReference", reference.toRecord(), None))).accepted shouldBe true
+        val firstAdvance = _call_("advanceGoalPhase", advance)
+        if (!stoppedAfterValidation) {
+          firstAdvance.isSuccess shouldBe true
+          _call_("advanceGoalPhase", advance).isSuccess shouldBe false
+        } else firstAdvance.isSuccess shouldBe false
+        stoppedAfterValidation shouldBe true
+
+        val composition = take(ThreeWorkflowRuntimeParameters.decodeC(
+          ComponentCreate(owner, ComponentOrigin.Builtin), component.initializationParameters, actor))
+        var readBack: () => Unit = () => fail("historical result was not captured")
+        var originalChecks = Vector.empty[Long]
+        var retainedCandidate = Option.empty[O.Snapshot]
+        val identity = InstanceIdentity(started.sessionId)
+        prepare(call => for {
+          current <- call.goalCurrentC(identity)
+          catalog <- GoalPhaseRuntimeCatalog.loadC()
+          storage <- WorkflowComponentStorage.bindC(ComponentCreate(call.core.component.get.subsystem.get, ComponentOrigin.Builtin),
+            SmWorkflowComponent.componentId, composition.goal.configuration, Vector(catalog.definition),
+            composition.goal.instances, composition.goal.continuations)
+          validations <- storage.bindMechanicalC(G.advanceOperation, N.codec)
+          validation <- current.history.iterator.map(_.revision.value).map { revision =>
+            val key = WorkflowMechanicalTransition.Reference(started.sessionId + ":ordered-validation:" + revision + ":validation", "1")
+            take(validations.loadRetainedC(key)(using call.core.executionContext))
+          }.collectFirst { case Some(value) if value.receipt.next.revision.value == current.revision.value => value }
+            .map(Consequence.success).getOrElse(Consequence.stateConflict("fixture terminal validation receipt absent"))
+          adapter <- storage.bindMechanicalC(G.advanceOperation, ScalaMetalsProcess.codec)
+          initial = ScalaMetalsProcess.Attempt(started.sessionId, current.revision.value.toString, step.identity,
+            validation.receipt.payload.value.candidate.tree, current.revision.value.toString + ":" + check.identity,
+            None, None, None, None, diagnosticOrdinal = Some(1))
+          diagnostic = "Conclusion(argument.invalid[argument:workspace;policy:scala-tool.execution.snapshot;expected:" +
+            "bounded regular project input without symlinks;actual:unavailable;source:ScalaToolExecution.scala[370,35]])"
+          historical = initial.copy(outcome = Some("unknown"), diagnostic = Some(diagnostic))
+          intentKey = WorkflowMechanicalTransition.Reference(started.sessionId + ":scala-metals:" + current.revision.value + ":intent", "1")
+          resultKey = WorkflowMechanicalTransition.Reference(started.sessionId + ":scala-metals:" + current.revision.value + ":result", "1")
+          pure = ConsequenceT.pure[[X] =>> org.goldenport.cncf.Program[UnitOfWorkOp, X], Unit](())
+          intended <- adapter.executeC(WorkflowMechanicalTransition.Intent(composition.goal.configuration, intentKey,
+            current, current.revision, G.history(current, "phase.Repair", ScalaMetalsProcess.intentCause),
+            TypedValue(ScalaMetalsProcess.codec.typeIdentity, initial)), pure)(using call.core.executionContext)
+          next = intended.receipt.next
+          _ <- adapter.executeC(WorkflowMechanicalTransition.Intent(composition.goal.configuration, resultKey,
+            next, next.revision, G.history(next, "phase.Repair", "ordered-scala-metals:result"),
+            TypedValue(ScalaMetalsProcess.codec.typeIdentity, historical)), pure)(using call.core.executionContext)
+        } yield {
+          validation.receipt.payload.value.outcome shouldBe Some("repair-required")
+          retainedCandidate = Some(validation.receipt.payload.value.candidate)
+          originalChecks = current.history.filter(_.causation.value.startsWith("ordered-validation:")).map(_.revision.value)
+          readBack = () => prepare(reopened => storage.bindMechanicalC(G.advanceOperation, ScalaMetalsProcess.codec).flatMap { reader =>
+            reader.loadRetainedC(resultKey)(using reopened.core.executionContext).map { saved =>
+              saved.map(_.receipt.payload.value) shouldBe Some(historical)
+              ()
+            }
+          })
+        })
+
+        val checkout = root.resolve("repository")
+        def _git_(args: String*): String =
+          scala.sys.process.Process(Vector("git", "-C", checkout.toString) ++ args).!!.trim
+        val selected = retainedCandidate.getOrElse(fail("Missing retained candidate"))
+        val expectedLive = if (!planning) selected else {
+          _git_("write-tree") shouldBe selected.tree
+          val roadmap = checkout.resolve("docs/phase/README.md")
+          val next = checkout.resolve("docs/phase/phase-next.md")
+          Files.createDirectories(roadmap.getParent)
+          def _plan_commit_(path: Path, text: String): Unit = {
+            val relative = checkout.relativize(path).toString
+            Files.writeString(path, text)
+            _git_("add", "--", relative)
+            _git_("-c", "user.name=Phase fixture", "-c", "user.email=phase-fixture@example.invalid",
+              "commit", "--only", "-m", "Record later planning", "--", relative)
+          }
+          _plan_commit_(roadmap, "# Roadmap\n")
+          _plan_commit_(next, "# A future Phase\n")
+          val live = O.Snapshot(_git_("rev-parse", "HEAD"), _git_("write-tree"))
+          val other = checkout.resolve("docs/spec/unrelated.md")
+          Files.createDirectories(other.getParent)
+          _plan_commit_(other, "# Outside Phase planning\n")
+          _call_("advanceGoalPhase", advance).isSuccess shouldBe false
+          _git_("reset", "--soft", live.head)
+          _git_("restore", "--staged", "--source=" + live.tree, "--", "docs/spec/unrelated.md")
+          Files.delete(other)
+          Files.writeString(file, original + "// Unverified change\n")
+          _git_("add", "--", _compiler_path)
+          _call_("advanceGoalPhase", advance).isSuccess shouldBe false
+          Files.writeString(file, original)
+          _git_("add", "--", _compiler_path)
+          _git_("write-tree") shouldBe live.tree
+          live
+        }
+        val repair = _advance_()
+        repair.work.map(_.kind) shouldBe Some("RepairStep")
+        repair.work.flatMap(_.candidate).map(s => O.Snapshot(s.head, s.tree)) shouldBe Some(expectedLive)
+        val repeated = _advance_()
+        repeated.work shouldBe repair.work
+        readBack()
+        prepare(call => call.goalCurrentC(identity).map { current =>
+          val history = current.history
+          history.filter(_.causation.value.startsWith("ordered-validation:")).map(_.revision.value) shouldBe originalChecks
+          history.count(_.causation.value == ScalaMetalsProcess.intentCause) shouldBe 1
+          history.count(_.causation.value == "ordered-scala-metals:result") shouldBe 1
+          ()
+        })
+        Files.readString(file) shouldBe original
+        if (planning) {
+          _git_("rev-parse", "HEAD") shouldBe expectedLive.head
+          _git_("write-tree") shouldBe expectedLive.tree
+          val open = repair.work.toVector.flatMap(_.issues.toVector).flatMap(_.issues).filter(_.status != "RESOLVED")
+          open should not be empty
+          val dispositions = open.map(issue => V.GoalPhaseIssueDisposition(issue.identity, "FIXED",
+            "Removed the unresolved import in the issued file", None))
+          val result = completed.copy(summary = "Removed the unresolved import",
+            issueReport = Some(V.GoalPhaseIssueReport(dispositions, Vector.empty)))
+          val resultref = V.WorkflowArtifactReference("legacy-metals-planning-repair", "1")
+          val submission = List(Property("sessionId", started.sessionId, None), Property("result", result.toRecord(), None),
+            Property("resultReference", resultref.toRecord(), None))
+          Files.writeString(file, "object RepairExample {}\n")
+          _git_("add", "--", _compiler_path)
+          _call_("submitGoalPhaseWorkResult", submission).isSuccess shouldBe false
+          _git_("restore", "--staged", "--source=" + expectedLive.tree, "--", _compiler_path)
+          _invoke_[V.GoalPhaseWorkSubmissionResult]("submitGoalPhaseWorkResult", submission).accepted shouldBe true
+          val first = _advance_()
+          val review = if (first.work.exists(_.kind == "ReviewStep")) first else _advance_()
+          review.work.map(_.kind) shouldBe Some("ReviewStep")
+          review.work.flatMap(_.candidate).map(_.head) shouldBe Some(expectedLive.head)
+          _git_("rev-parse", "HEAD") shouldBe expectedLive.head
+          Files.readString(checkout.resolve("docs/phase/phase-next.md")) shouldBe "# A future Phase\n"
+          readBack()
+        }
+      }
+    }
+
+    _legacy_metals_resume_case in { _legacy_metals_resume_(planning = false) }
+    _legacy_metals_planning_case in { _legacy_metals_resume_(planning = true) }
+
     _local_metals_case in {
       val fixtureCases = Vector((false, false, false), (true, false, false), (false, true, false),
         (true, true, false), (true, false, true))

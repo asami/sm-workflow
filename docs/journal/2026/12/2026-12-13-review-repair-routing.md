@@ -9,7 +9,7 @@ test those decisions together before considering larger limits or new models.
 ## Establish a reproducible comparison
 
 Use the Mac mini Phase 34 Session `54ed68a73c952c76ae2b103afbf09289`
-from December 12 00:00 through December 13 01:30 JST as the source cohort.
+from December 12 00:00 through December 13 01:30 JST as the initial snapshot. The completed cohort below governs replay.
 Retain the minimum replay material under the normal private evidence policy.
 Join workflow opportunities, provider routing, native results and validation
 receipts. Reconcile the allowance ledger by its UTC day separately from the
@@ -27,6 +27,62 @@ for each comparison. Record missing historical inputs explicitly.
 These groups overlap. Count a provider launch, a returned answer and a
 workflow admission separately. The eight daily responses included four
 compiler repairs. The lack of a Claude launch leaves its quality unmeasured.
+
+## Completed Phase 34 and concurrent delegation — December 13 update
+
+Extend the initial window through December 13 06:20 JST. The Session
+completed at revision 1481. Use the two checkout logs under
+`target/sm-workflow/logs/ai-opportunities.jsonl`, the sm-workflow-dev
+host workflow.sqlite continuations and instance history, the Home
+provider-routing.jsonl and the UTC December 12 daily ledger. Filter by
+Session and link work identity, request, candidate and attempt. The last
+provider event, a fallback WorkOrder and a formal verdict represent
+different stages. Keep the initial snapshot for comparison only.
+
+| Population | Observed outcome |
+| --- | --- |
+| 25 review WorkOrders | 21 shared package refusals (19 Step, 2 Phase), reported lower bounds 678,381–2,662,035 bytes. Four reached daily inference across six attempts. |
+| 29 repair WorkOrders | 14 review findings lacked a bounded scope, seven nonordinary shapes, one unavailable worktree scope, seven reached provider routing. |
+| Local Ollama | 13 route entries, eight size skips across seven request keys. Three completed repair responses, one timeout and one failed return. No verified local repair completion. |
+| Verified daily OpenAI | Six review and four repair responses. No admitted provider verdict or verified provider repair identified in these cases. |
+| Claude Code CLI | 56 not-evaluated events, zero launches. 21 size refusals, 14 unclassified repairs, seven unsupported shapes, one workspace issue, seven prior repair outcomes, four prior review outcomes and two retained follow-ups. |
+| CNCF DelegateTask (separate) | Five Sessions, 36 preflight exclusions. Missing reference context affected 16 repairs and eight reviews. Six implementations and five delivery acceptances had unsupported work kinds. One repair had unsupported scope. |
+
+The 56 CLI events include two review reissues. The December 11 controlled
+Minutes CLI acceptance proves the small path only. For 21 size refusals,
+check where the shared package fails before a retained Claude binding is
+available. For 14 repairs, GoalPhaseNativeProgramRepair uses one reason for
+both absent scoped prompts and oversized prompts. Record which occurred,
+then try an independently bounded package only when scope can be established.
+Two other unclassified events on validations 342 and 422 are separate
+from these 14 WorkOrders.
+
+Match the ten settled attempt IDs to 850,454 input and 10,099 output tokens.
+Reviews used 673,492 and repairs 187,061. The two reissues alone used
+217,301 tokens. Group 1 settled 479,402 of 1,000,000 and group 2 settled
+381,151 of 10,000,000. Preserve reservation and settlement separately.
+The usage of a cohort with zero confirmed admissions is unresolved spend.
+Leave cost per admitted task undefined for that cohort.
+
+- Daily reviews 386 and 512 stopped at followup-evidence-unavailable.
+  Pairs 466/471 and 1220/1225 failed typed admission. The final reasons
+  identify typed conversion at 471 and invalid public outcome at 1225.
+  Inspect the original attempts independently. Replay locally before
+  repeating an expensive identical request where evidence permits.
+- Daily repairs 70/80 requested invalid ranges. Proposals 353/433 were
+  refused. Recover the precise proposal check. For local repairs 43/214/912,
+  trace missing first-round usage and two unavailable runner outcomes.
+  Preserve local attribution even when the final message mentions OpenAI.
+  Repair 433 has a provider launch and failed return while the workflow
+  calls the local launch unconfirmed. Repair 353 timed out after dispatch.
+- Phase 17 X6/X7 regression cases for P17-07/08: reproduce CNCF DelegateTask
+  review and repair with an authorized retained reference. In
+  BoundedWorkIncludedAi trace reference kind, provenance, resolution,
+  read failure, decoding and size separately. Several errors currently map
+  to reference-context-unavailable. Determine the first failing stage before
+  changing policy. Verify successful resolution reaches route selection,
+  missing context reports a precise reason and legitimate caller-only work
+  remains separate. Use P35-01/05 to compare the resulting eligible cohort.
 
 ## P35-01 — Preserve the first actionable reason
 

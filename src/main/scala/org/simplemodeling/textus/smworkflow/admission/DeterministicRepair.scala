@@ -444,7 +444,8 @@ private[smworkflow] object DeterministicRepair {
   def compilerMaterialEligibilityC(session: GoalPhaseNativeRun.Session, declaration: GoalPhaseNativeRun.Declaration,
     core: ActionCall.Core, source: InstanceRecord, candidate: GoalPhaseNativeCandidate.Saved,
     validation: GoalPhaseNativeValidation.Saved, owned: Set[String],
-    finding: CompilerLocator, observed: Option[Transaction] = None): Consequence[Either[String, CompilerMaterial]] = {
+    finding: CompilerLocator, observed: Option[Transaction] = None,
+    planning: Option[GoalPhaseRepairPlanningContinuation.Proof] = None): Consequence[Either[String, CompilerMaterial]] = {
     val request = for {
       locators <- compilerEligibility(validation.payload)
       _ <- Either.cond(locators.exists(_.equals(finding)), (), "compiler-locator-not-retained")
@@ -469,7 +470,9 @@ private[smworkflow] object DeterministicRepair {
       case Left(reason) => Consequence.success(Left(reason))
       case Right((root, path, snapshot)) => Consequence.success {
         for {
-          selected <- _compiler_source(declaration, core, root, path, snapshot, observed)
+          _ <- Either.cond(planning.forall(proof => observed.isEmpty &&
+            GoalPhaseRepairPlanningContinuation.valid(proof, snapshot)), (), "candidate-planning-proof-invalid")
+          selected <- _compiler_source(declaration, core, root, path, planning.fold(snapshot)(_.candidate), observed)
           (base, workspace) = selected
           reference = validation.record.revision.value.toString + ":" + finding.checkIdentity
           _ <- Either.cond(observed.forall(t => t.session == source.identity.value && t.validationReference == reference),

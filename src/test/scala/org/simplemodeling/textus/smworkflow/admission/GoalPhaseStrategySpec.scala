@@ -6,9 +6,11 @@ import org.goldenport.cncf.context.ExecutionContext
 import org.goldenport.cncf.component.{Component, ComponentId, ComponentInstanceId}
 import org.goldenport.cncf.spi.{ResolvedSpiMember, SpiMemberMetadata}
 import org.goldenport.cncf.spi.ai.runner.{AiRunner, AiRunnerSocketSet, AiGenerateRequest, AiGenerateResponse, AiRecordRequest, AiRecordResponse, AiChatRequest, AiChatResponse}
+import org.goldenport.cncf.subsystem.Subsystem
 import org.goldenport.cncf.workflow.WorkflowInstancePersistence.{InstanceIdentity, InstanceRecord}
 import org.goldenport.cncf.workflow.WorkflowExecutionProfileParameters
 import org.goldenport.protocol.{Property, Request}
+import org.goldenport.protocol.operation.OperationResponse
 import org.goldenport.record.Record
 import org.simplemodeling.textus.smworkflow.value as V
 import SplitPhaseExplicitPartitionFixture.take
@@ -25,7 +27,8 @@ import GoalPhaseStrategy.*
   * are specification-owned observations. Ordinary storage, configured receipt
   * reading and issued-work continuation run without contacting a provider.
   * @since   Dec. 11, 2026
-  * @version Dec. 12, 2026
+  *  version Dec. 12, 2026
+  * @version Dec. 13, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
@@ -70,18 +73,18 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with GivenWh
       validateC(_binding, _design.copy(steps = _design.steps.take(1))).isSuccess shouldBe false
       validateC(_binding, _design.copy(criteria = Vector("coverage"))).isSuccess shouldBe false
       validateC(_binding, _design.copy(closureChecks = Vector("compile"))).isSuccess shouldBe false
-      val changed = _design.steps.head.copy(ownedPaths = Vector("src/other.scala"))
-      validateC(_binding, _design.copy(steps = changed +: _design.steps.tail)).isSuccess shouldBe false
-      val unchecked = _design.steps.last.copy(validation = Vector("compile"))
-      validateC(_binding, _design.copy(steps = _design.steps.init :+ unchecked)).isSuccess shouldBe false
+      val changed = _design.steps.headOption.getOrElse(fail("Expected the first item in the Phase strategy fixture")).copy(ownedPaths = Vector("src/other.scala"))
+      validateC(_binding, _design.copy(steps = changed +: _design.steps.drop(1))).isSuccess shouldBe false
+      val unchecked = _design.steps.lastOption.getOrElse(fail("Expected the final item in the Phase strategy fixture")).copy(validation = Vector("compile"))
+      validateC(_binding, _design.copy(steps = _design.steps.dropRight(1) :+ unchecked)).isSuccess shouldBe false
     }
 
     "reject missing dependencies, cycles and unordered writers before provider dispatch" in {
-      val missing = _plan.copy(steps = _plan.steps.updated(1, _plan.steps.last.copy(dependencies = Vector("missing"))))
+      val missing = _plan.copy(steps = _plan.steps.updated(1, _plan.steps.lastOption.getOrElse(fail("Expected the final item in the Phase strategy fixture")).copy(dependencies = Vector("missing"))))
       validateBindingC(_binding.copy(plan = missing)).isSuccess shouldBe false
-      val cycle = _plan.copy(steps = _plan.steps.updated(0, _plan.steps.head.copy(dependencies = Vector("two"))))
+      val cycle = _plan.copy(steps = _plan.steps.updated(0, _plan.steps.headOption.getOrElse(fail("Expected the first item in the Phase strategy fixture")).copy(dependencies = Vector("two"))))
       validateBindingC(_binding.copy(plan = cycle)).isSuccess shouldBe false
-      val conflict = _plan.copy(steps = _plan.steps.updated(1, _plan.steps.last.copy(dependencies = Vector.empty)))
+      val conflict = _plan.copy(steps = _plan.steps.updated(1, _plan.steps.lastOption.getOrElse(fail("Expected the final item in the Phase strategy fixture")).copy(dependencies = Vector.empty)))
       validateBindingC(_binding.copy(plan = conflict)).isSuccess shouldBe false
     }
 
@@ -89,7 +92,7 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with GivenWh
       val steps = (0 until 64).map(index => O.Step("step-" + index, "Ordered shared writer",
         Vector("src/shared.scala"), (0 until index).map("step-" + _).toVector, Vector("compile"))).toVector
       validateBindingC(_binding.copy(plan = _plan.copy(steps = steps))).isSuccess shouldBe true
-      val conflict = steps.updated(63, steps.last.copy(dependencies = Vector.empty))
+      val conflict = steps.updated(63, steps.lastOption.getOrElse(fail("Expected the final item in the Phase strategy fixture")).copy(dependencies = Vector.empty))
       validateBindingC(_binding.copy(plan = _plan.copy(steps = conflict))).isSuccess shouldBe false
     }
 
@@ -194,7 +197,7 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with GivenWh
     W.Classification(W.Kind.CODING, W.Complexity.COMPLEX, W.Domain.PROGRAMMING, W.Footprint.LARGE),
     W.Classification(W.Kind.REVIEW, W.Complexity.STANDARD, W.Domain.ENGINEERING, W.Footprint.SMALL))
   private val _nativePlan = _plan.copy(phase = _nativeInput.phaseIdentity, repository = _nativeInput.repositoryIdentity,
-    steps = _plan.steps.map(step => step.copy(identity = if (step.identity == "one") "P1-08" else step.identity,
+    steps = _plan.steps.map(step => step.copy(identity = if ("one".equals(step.identity)) "P1-08" else step.identity,
       dependencies = step.dependencies.map(_ => "P1-08"), checks = Vector("test"),
       workClassification = Some(_native_classification))),
     phaseChecks = Vector("test"))
@@ -205,9 +208,9 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with GivenWh
     design.copy(identity = step.identity, dependencies = step.dependencies, validation = step.checks)
   }, closureChecks = _nativePlan.phaseChecks)
   private def _nativeStepDesign: GoalPhaseStepStrategy.Design = GoalPhaseStepStrategy.Design(
-    _nativePlan.steps.head.ownedPaths, Vector("Preserve the boundary"), Vector("Distinctive Step guidance"),
+    _nativePlan.steps.headOption.getOrElse(fail("Expected the first item in the Phase strategy fixture")).ownedPaths, Vector("Preserve the boundary"), Vector("Distinctive Step guidance"),
     Vector("Implement the declared output"), Vector("Use accepted predecessor receipts"),
-    _nativePlan.steps.head.checks, Vector("Check boundary interactions"), "Repair within the same owned paths")
+    _nativePlan.steps.headOption.getOrElse(fail("Expected the first item in the Phase strategy fixture")).checks, Vector("Check boundary interactions"), "Repair within the same owned paths")
 
   private def _proposal(mode: String, round: String): Json = {
     if (round == "step")
@@ -218,11 +221,11 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with GivenWh
         steps = _nativeDesign.steps.map(step => step.copy(validation = step.validation :+ "Explain the observed behavior")),
         closureChecks = _nativeDesign.closureChecks :+ "Do not add a provider-suggested command").asJson
       case "caller-invalid-design" => _nativeDesign.copy(
-        steps = _nativeDesign.steps.updated(0, _nativeDesign.steps.head.copy(ownedPaths = Vector("src/other.scala")))).asJson
+        steps = _nativeDesign.steps.updated(0, _nativeDesign.steps.headOption.getOrElse(fail("Expected the first item in the Phase strategy fixture")).copy(ownedPaths = Vector("src/other.scala")))).asJson
       case _ => _nativeDesign.copy(
         steps = _nativeDesign.steps.map(_.copy(validationNotes = Some(Vector("Describe the expected fixture behavior")))),
         closureNotes = Some(Vector("Inspect integration with both Steps"))).asJson.mapObject { fields =>
-        val steps = fields("steps").get.asArray.get.map(_.mapObject(_.remove("validation")))
+        val steps = fields("steps").getOrElse(fail("Expected a populated Phase strategy fixture value")).asArray.getOrElse(fail("Expected a populated Phase strategy fixture value")).map(_.mapObject(_.remove("validation")))
         fields.remove("closureChecks").add("steps", Json.fromValues(steps))
       }
     }
@@ -231,7 +234,7 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with GivenWh
   private def _nativeEpisode(mode: String)(task: (String, () => V.GoalPhaseAdvanceResult,
       () => InstanceRecord, (String, Any) => org.goldenport.protocol.operation.OperationResponse,
       Path) => Unit): Unit = {
-    val first = _nativePlan.steps.head
+    val first = _nativePlan.steps.headOption.getOrElse(fail("Expected the first item in the Phase strategy fixture"))
     val classification = mode match {
       case "caller-difficult" => Some(_native_classification.copy(
         implementation = _native_classification.implementation.copy(complexity = W.Complexity.COMPLEX)))
@@ -244,7 +247,10 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with GivenWh
     val root = Files.createTempDirectory(workroot, "phase-strategy-native-").toRealPath()
     val original = ThreeWorkflowNormalHostFixture.definition(root)
     val host = original.copy(goal = original.goal.copy(input = _nativeInput,
-      candidatePaths = selectedPlan.steps.flatMap(_.ownedPaths).distinct,
+      candidatePaths = {
+          val paths: Vector[String] = selectedPlan.steps.flatMap(_.ownedPaths)
+          paths.distinct
+        },
       closure = original.goal.closure.copy(programs = selectedPlan.steps.zipWithIndex.map { (step, index) =>
         GoalPhaseNativeClosure.StepProgram(step.identity, index + 1)
       })))
@@ -259,15 +265,48 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with GivenWh
     val origin = Json.obj("schemaVersion" -> Json.fromString(GoalPhaseNativeExecution.schemaVersion),
       "current" -> Json.obj("contextIdentity" -> Json.fromString("fixture-caller"), "profile" -> profile),
       "preference" -> Json.obj("forceInline" -> Json.False, "isolateContext" -> Json.False))
-    val parameters = Map("textus.resource.url.file.roots" -> root.resolve("repository").toString) ++
+    val resource = Map("textus.resource.url.file.roots" -> root.resolve("repository").toString)
+    val parameters = resource ++
       (mode match {
         case "no-caller" => Map.empty[String, String]
-        case "caller-logical" | "caller-unclassified" =>
+        case "caller-profile" => Map("textus.ai.profile" -> "mini-full")
+        case "caller-logical" | "caller-unclassified" | "caller-family-override" | "caller-family-invalid" =>
           Map(GoalPhaseNativeExecution.logicalOrigin.name -> "fixture-caller")
         case _ => Map(GoalPhaseNativeExecution.declaration.name -> origin.noSpaces,
           WorkflowExecutionProfileParameters.declaration.name -> profiles.noSpaces)
-      }) ++ Option.when(mode == "caller-difficult")(WorkflowCodexLaunch.defaultEffort.name -> "xhigh")
-    try _with_runtime_(root, "Goal", Some(host), parameters) { (owner, component, actor, prepare) =>
+      }) ++ Option.when(mode == "caller-difficult")(WorkflowCodexLaunch.defaultEffort.name -> "xhigh") ++
+      (mode match {
+        case "caller-family-override" => Map("textus.ai.model-families.astra" -> "gpt-6.4-astra",
+          "textus.ai.model-families.sol" -> "gpt-6.3-sol")
+        case "caller-family-invalid" => Map("textus.ai.model-families.astra" -> "gpt-6-astra")
+        case _ => Map.empty[String, String]
+      })
+    def _operation_(owner: Subsystem, component: Component, actor: ExecutionContext)
+        (name: String, properties: List[Property]): OperationResponse = take(owner.executeOperationResponseInContext(
+      Request.of(component = component.name, service = "GoalPhaseService", operation = name, properties = properties), actor))
+    def _start_(prepare: (Setup => Consequence[Unit]) => Unit,
+        operation: (String, List[Property]) => OperationResponse): String = {
+      prepare(call => for {
+        _ <- call.setupC(_setup_commands_(root, "Goal").size)
+        selection = _goal_selection_(_nativeInput, "phase-strategy-selection", "phase-strategy-start")
+        _ <- call.createC("goal_selection", NativeWorkflowStartBusinessKey(NativeWorkflowStartInput.Goal(_nativeInput),
+          selection.participantIdentity), Record.data(ProfileSelectionJsonV1.storageField -> take(ProfileSelectionJsonV1.encodeStorageC(selection))))
+        _ <- call.createC("goal_plans", selection.selectionId, Record.data(GoalPhaseSelectedPlanJsonV1.storageField ->
+          take(GoalPhaseSelectedPlanJsonV1.encodeStorageC(GoalPhaseNativeRun.SelectedPlan(selection.selectionId,
+            selection.participantIdentity, selectedPlan)))))
+      } yield ())
+      read_value[V.GoalPhaseStartResult](operation("startGoalPhase", NativeWorkflowOperationInputFixture.goal(_nativeInput))).sessionId
+    }
+    def _current_(prepare: (Setup => Consequence[Unit]) => Unit, session: String): InstanceRecord = {
+      var found = Option.empty[InstanceRecord]
+      prepare(call => call.goalCurrentC(InstanceIdentity(session)).map(value => { found = Some(value); () }))
+      found.getOrElse(fail("Expected the current Phase strategy instance"))
+    }
+    def _advance_(operation: (String, List[Property]) => OperationResponse, session: String): V.GoalPhaseAdvanceResult =
+      read_value[V.GoalPhaseAdvanceResult](operation("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(session)))
+
+    def _run_(refusal: Option[(String, InstanceRecord)]): Unit = {
+      _with_runtime_(root, "Goal", Some(host), parameters) { (owner, component, actor, prepare) => {
       component.port.entries.count(_.isInstanceOf[NormalCallerReceiptSource]) shouldBe 1
       if (mode == "caller-nosource") component.withPort(Component.Port.input(
         component.port.entries.filterNot(_.isInstanceOf[CallerReceiptSource])*))
@@ -286,74 +325,84 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with GivenWh
       }
       val externalCalls = new java.util.concurrent.atomic.AtomicInteger(0)
       val selections = new java.util.concurrent.atomic.AtomicInteger(0)
-      val socket = component.port.entries.collectFirst { case value: AiRunnerSocketSet => value }.get
+      val socket = if (mode == "caller-profile")
+        component.port.get[WorkflowAiDispatch.ProviderRoutingSocket].getOrElse(fail("Expected the profile routing socket"))
+      else component.port.entries.collectFirst {
+        case value: AiRunnerSocketSet if "ai-runner".equals(value.spiContract.name) => value
+      }.getOrElse(fail("Expected the AI runner socket"))
       val runner = new AiRunner {
         def generate(request: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] =
           Consequence.operationInvalid("Fixture forbids generate")
         def chat(request: AiChatRequest)(using ExecutionContext): Consequence[AiChatResponse] =
           Consequence.operationInvalid("Fixture forbids chat")
         def generateRecord(request: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] = {
-          val wire = io.circe.parser.parse(request.metadata("ai.task.generic")).toOption.get.hcursor
+          val wire = io.circe.parser.parse(request.metadata("ai.task.generic")).toOption.getOrElse(fail("Expected a populated Phase strategy fixture value")).hcursor
           if (!wire.get[String]("contextAccess").toOption.contains("caller-local")) {
             externalCalls.incrementAndGet()
             return Consequence.operationInvalid("Design must not request an external route")
           }
           selections.incrementAndGet()
           wire.get[String]("routingPolicy").toOption shouldBe None
-          val supplier = request.properties.find(_.name == "textus-ai.generic-dispatch.encoder").get.value
+          val supplier = request.properties.find(property => "textus-ai.generic-dispatch.encoder".equals(property.name)).getOrElse(fail("Expected a populated Phase strategy fixture value")).value
             .asInstanceOf[java.util.function.Supplier[Consequence[String]]]
           supplier.get().isSuccess shouldBe false
           Consequence.success(AiRecordResponse(Record.empty, None, Map(
             "ai.task.contract" -> "textus-ai.generic-dispatch.v1",
-            "ai.task.id" -> wire.get[String]("id").toOption.get,
+            "ai.task.id" -> wire.get[String]("id").toOption.getOrElse(fail("Expected a populated Phase strategy fixture value")),
             "ai.task.disposition" -> "caller-execution",
-            "ai.task.thinking_model" -> wire.get[String]("thinkingModel").toOption.get,
-            "ai.task.caller_model" -> "gpt-6.1-sol", "ai.task.caller_effort" -> "xhigh")))
+            "ai.task.thinking_model" -> wire.get[String]("thinkingModel").toOption.getOrElse(fail("Expected a populated Phase strategy fixture value")),
+            "ai.task.caller_model" -> wire.get[String]("callerModel").fold(error => fail(error.message), identity),
+            "ai.task.caller_effort" -> wire.get[String]("callerEffort").fold(error => fail(error.message), identity))))
         }
       }
       socket.installSpiMembers(Vector(ResolvedSpiMember[AiRunner](runner,
-        SpiMemberMetadata("ai-runner", "fixture-caller-designer", ComponentInstanceId.default(
+        SpiMemberMetadata(socket.spiContract.name, "fixture-caller-designer", ComponentInstanceId.default(
           ComponentId("org.example.PhaseStrategyFixture")),
-          capabilities = Set("textus-ai.generic-dispatch.v1", "textus-ai.phase-25.4-routing.v1"),
+          capabilities = Set("textus-ai.generic-dispatch.v1", if (mode == "caller-profile")
+            WorkflowAiDispatch.phaseRoutingCapability else "textus-ai.phase-25.4-routing.v1"),
           isDefault = true))))
-      prepare(call => for {
-        _ <- call.setupC(_setup_commands_(root, "Goal").size)
-        selection = _goal_selection_(_nativeInput, "phase-strategy-selection", "phase-strategy-start")
-        _ <- call.createC("goal_selection", NativeWorkflowStartBusinessKey(NativeWorkflowStartInput.Goal(_nativeInput),
-          selection.participantIdentity), Record.data(ProfileSelectionJsonV1.storageField -> take(ProfileSelectionJsonV1.encodeStorageC(selection))))
-        _ <- call.createC("goal_plans", selection.selectionId, Record.data(GoalPhaseSelectedPlanJsonV1.storageField ->
-          take(GoalPhaseSelectedPlanJsonV1.encodeStorageC(GoalPhaseNativeRun.SelectedPlan(selection.selectionId,
-            selection.participantIdentity, selectedPlan)))))
-      } yield ())
-      def operation(name: String, properties: List[Property]) = take(owner.executeOperationResponseInContext(
-        Request.of(component = component.name, service = "GoalPhaseService", operation = name, properties = properties), actor))
-      val start = read_value[V.GoalPhaseStartResult](operation("startGoalPhase", NativeWorkflowOperationInputFixture.goal(_nativeInput)))
-      def current(): InstanceRecord = {
-        var found = Option.empty[InstanceRecord]
-        prepare(call => call.goalCurrentC(InstanceIdentity(start.sessionId)).map(value => { found = Some(value); () }))
-        found.get
-      }
-      def advance(): V.GoalPhaseAdvanceResult = read_value[V.GoalPhaseAdvanceResult](operation("advanceGoalPhase",
-        NativeWorkflowOperationInputFixture.advance(start.sessionId)))
-      task(start.sessionId, () => advance(), () => current(),
+      val operation = _operation_(owner, component, actor)
+      val session = refusal.fold(_start_(prepare, operation))(_._1)
+      task(session, () => _advance_(operation, session), () => _current_(prepare, session),
         (name, input) => {
-          if (name == "rejected-report") {
+          if (name == "rejected-report" || name == "rejected-claim") {
+            val method = if (name == "rejected-claim") "claimGoalPhaseStrategicAttempt" else "reportGoalPhaseStrategicObservation"
             val result = owner.executeOperationResponseInContext(Request.of(component = component.name,
-              service = "GoalPhaseService", operation = "reportGoalPhaseStrategicObservation",
+              service = "GoalPhaseService", operation = method,
               properties = List(Property("input", input, None))), actor)
             result.isSuccess shouldBe false
-            org.goldenport.protocol.operation.OperationResponse.Scalar("Expected source rejection")
+            OperationResponse.Scalar("Expected admission rejection")
           } else operation(name, List(Property("input", input, None)))
         }, root.resolve("repository"))
+      refusal.foreach { case (_, prior) =>
+        Then("the original refusal remains in history and one fresh Phase and Step selection are attributable")
+        _current_(prepare, session).history.take(prior.history.size) shouldBe prior.history
+      }
       externalCalls.get() shouldBe 0
       val expected = mode match {
-        case "no-caller" => 0
-        case "caller" | "caller-difficult" | "caller-unclassified" | "caller-logical" |
-            "caller-model-unavailable" | "caller-entitlement-unavailable" | "caller-unattributed" |
-            "caller-legacy-check-text" | "caller-invalid-design" => 2
+        case "no-caller" | "caller-family-invalid" => 0
+        case "caller" | "caller-difficult" | "caller-unclassified" | "caller-logical" | "caller-profile" |
+            "caller-family-override" | "caller-model-unavailable" | "caller-entitlement-unavailable" |
+            "caller-unattributed" | "caller-legacy-check-text" | "caller-invalid-design" => 2
         case _ => 1
       }
       selections.get() shouldBe expected
+    }}}
+    try {
+      var refusal = Option.empty[(String, InstanceRecord)]
+      if (mode == "caller-profile") {
+        Given("an existing Session that retained a no-caller refusal without a selected runtime profile")
+        _with_runtime_(root, "Goal", Some(host), resource) { (owner, component, actor, prepare) =>
+          val operation = _operation_(owner, component, actor)
+          val session = _start_(prepare, operation)
+          val unavailable = _advance_(operation, session)
+          unavailable.controlSummary.flatMap(_.getString("disposition")) shouldBe Some("unavailable")
+          unavailable.message should include ("No authorized Codex design caller context.")
+          refusal = Some(session -> _current_(prepare, session))
+        }
+        When("ordinary Advance reopens that Session under mini-full with no explicit origin")
+      }
+      _run_(refusal)
     } finally {
       import scala.jdk.CollectionConverters.*
       if (Files.exists(root)) { val paths = Files.walk(root); try paths.iterator().asScala.toVector.reverse.foreach(Files.delete) finally paths.close() }
@@ -396,6 +445,7 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with GivenWh
         val first = advance()
         first.work shouldBe None
         first.controlSummary.flatMap(_.getString("disposition")) shouldBe Some("unavailable")
+        first.controlSummary.flatMap(_.getString("callerIdentity")).filter(_.nonEmpty) shouldBe None
         first.message should include ("No authorized Codex design caller context.")
         val retained = current()
         retained.history.map(_.causation.value).takeRight(2) shouldBe Vector(intentCause, resultCause)
@@ -403,9 +453,24 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with GivenWh
         _same_instance(current(), retained)
       }
     }
-    "use normal configured receipt wiring with actual controlled project-adapter captures" in {
+    "refuse an unversioned family override before caller selection" in {
+      Given("an explicit caller and an unversioned Astra model override")
+      _nativeEpisode("caller-family-invalid") { (_, advance, current, _, _) =>
+        val prior = current()
+        When("ordinary Advance needs a Phase strategy")
+        val failure = intercept[AssertionError](advance())
+        Then("the configuration error identifies the invalid property and no strategy intent is appended")
+        failure.getMessage should include ("textus.ai.model-families.astra requires a versioned Codex astra model")
+        val retained = current()
+        retained.history.drop(prior.history.size).exists(entry => isCause(entry.causation.value)) shouldBe false
+        intercept[AssertionError](advance()).getMessage should include ("textus.ai.model-families.astra")
+        _same_instance(current(), retained)
+      }
+    }
+    "admit versioned Phase and Step strategy claims through normal receipt wiring" in {
       val completed = Set("caller", "caller-difficult", "caller-unclassified", "caller-logical",
-        "caller-model-unavailable", "caller-entitlement-unavailable", "caller-unattributed", "caller-legacy-check-text")
+        "caller-profile", "caller-family-override", "caller-model-unavailable", "caller-entitlement-unavailable",
+        "caller-unattributed", "caller-legacy-check-text")
       val rejectedResults = Vector("caller-nosource", "caller-unknown", "caller-wrong-model",
         "caller-wrong-entitlement", "caller-wrong-effort", "caller-wrong-bytes", "caller-legacy-unknown",
         "caller-invalid-design")
@@ -415,18 +480,29 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with GivenWh
           rounds.foreach { round =>
           val stopped = advance()
           stopped.work shouldBe None
-          val status = stopped.controlSummary.get
-          def text(name: String): String = status.getString(name).get
+          val status = stopped.controlSummary.getOrElse(fail("Expected a populated Phase strategy fixture value"))
+          def text(name: String): String = status.getString(name).getOrElse(fail("Expected a populated Phase strategy fixture value"))
           text("disposition") shouldBe "caller-ready"
           val pending = current()
           pending.suspension shouldBe None
+          val caller = text("callerIdentity")
+          if (mode == "caller-profile") {
+            caller should fullyMatch regex "(?:sm-workflow:principal:[0-9a-f]{64}|[0-9a-fA-F-]{36})"
+            advance().controlSummary.flatMap(_.getString("attemptIdentity")) shouldBe Some(text("attemptIdentity"))
+            _same_instance(current(), pending)
+          } else caller shouldBe "fixture-caller"
           val input = V.GoalPhaseStrategicClaimInput(session, text("strategyReference"), text("sourceRevision"),
-            text("pendingRevision"), text("attemptIdentity"), "fixture-caller")
+            text("pendingRevision"), text("attemptIdentity"), caller)
+          if (mode == "caller-profile") {
+            invoke("rejected-claim", input.copy(callerIdentity = "crossed-caller"))
+            _same_instance(current(), pending)
+          }
           val ack = read_value[V.GoalPhaseStrategicClaimResult](invoke("claimGoalPhaseStrategicAttempt", input))
           ack.schemaVersion shouldBe "sm-workflow.phase-design-claim-ack.v1"
           val claimRecord = current()
           claimRecord.suspension shouldBe None
           ack.claimRevision shouldBe claimRecord.revision.value.toString
+          ack.callerIdentity shouldBe caller
           claimRecord.history.take(pending.history.size) shouldBe pending.history
           val claimed = advance()
           claimed.work shouldBe None
@@ -445,7 +521,7 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with GivenWh
             val exit = process.waitFor()
             if (success) {
               withClue(output) { exit shouldBe 0 }
-              Some(io.circe.parser.parse(output).toOption.get)
+              Some(io.circe.parser.parse(output).toOption.getOrElse(fail("Expected a populated Phase strategy fixture value")))
             } else { exit should not be 0; None }
           }
           val ackJson = Json.obj("schemaVersion" -> Json.fromString(ack.schemaVersion), "status" -> Json.fromString(ack.status),
@@ -454,17 +530,19 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with GivenWh
             "pendingRevision" -> Json.fromString(ack.pendingRevision), "claimRevision" -> Json.fromString(ack.claimRevision),
             "callerIdentity" -> Json.fromString(ack.callerIdentity), "participantIdentity" -> Json.fromString(ack.participantIdentity),
             "designInput" -> Json.fromString(ack.designInput))
-          val designInput = io.circe.parser.parse(ack.designInput).toOption.get.hcursor
-          val model = if (round == "phase" || Set("caller-difficult", "caller-unclassified")(mode))
-            "gpt-6-astra" else "gpt-6-sol"
+          val designInput = io.circe.parser.parse(ack.designInput).toOption.getOrElse(fail("Expected a populated Phase strategy fixture value")).hcursor
+          val astra = round == "phase" || Set("caller-difficult", "caller-unclassified")(mode)
+          val model = if (mode == "caller-family-override") {
+            if (astra) "gpt-6.4-astra" else "gpt-6.3-sol"
+          } else if (astra) "gpt-6.3-astra" else "gpt-6.2-sol"
           val effort = if (mode == "caller-difficult") "xhigh" else "medium"
           text("requestedDesigner") shouldBe model
           designInput.get[String]("model").toOption shouldBe Some(model)
           designInput.get[String]("reasoningEffort").toOption shouldBe Some(effort)
-          designInput.get[String]("purpose").toOption.get should include ("Read only the listed paths")
+          designInput.get[String]("purpose").toOption.getOrElse(fail("Expected a populated Phase strategy fixture value")) should include ("Read only the listed paths")
           val resultfields = designInput.downField("result_schema").downField("properties")
           if (round == "step") {
-            designInput.get[String]("purpose").toOption.get should include ("exact strings from binding.step.ownedPaths")
+            designInput.get[String]("purpose").toOption.getOrElse(fail("Expected a populated Phase strategy fixture value")) should include ("exact strings from binding.step.ownedPaths")
             resultfields.downField("testTargets").focus shouldBe None
             resultfields.downField("testNotes").focus.nonEmpty shouldBe true
           } else {
@@ -480,16 +558,28 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with GivenWh
           val launch = Json.obj("task_name" -> Json.fromString("fixture-worker"), "model" -> Json.fromString(model),
             "reasoning_effort" -> Json.fromString(effort), "message" -> Json.fromString(ack.designInput))
           val preparation = Json.obj("ack" -> ackJson,
-            "current" -> io.circe.parser.parse(claimed.controlSummary.get.toJsonStringC.toOption.get).toOption.get,
+            "current" -> io.circe.parser.parse(claimed.controlSummary.getOrElse(fail("Expected a populated Phase strategy fixture value")).toJsonStringC.toOption.getOrElse(fail("Expected a populated Phase strategy fixture value"))).toOption.getOrElse(fail("Expected a populated Phase strategy fixture value")),
             "launch" -> launch, "evidence_directory" -> Json.fromString(directory.toString))
           // Wrong effort cannot consume the claim. The valid preparation then
           // consumes it exclusively, and a repeat cannot expose a second launch.
           adapter("phase_design_prepare", preparation.mapObject(_.add("launch",
             launch.mapObject(_.add("reasoning_effort", Json.fromString("low"))))), success = false)
-          val prepared = adapter("phase_design_prepare", preparation).get
+          When("the caller prepares the claimed design on disk")
+          val prepared = adapter("phase_design_prepare", preparation).getOrElse(fail("Expected a populated Phase strategy fixture value"))
           adapter("phase_design_prepare", preparation, success = false)
-          val started = adapter("phase_design_launched", Json.obj("state" -> prepared.hcursor.downField("state").focus.get,
-            "arguments" -> launch, "result" -> Json.obj("agent_id" -> Json.fromString("fixture-worker")))).get
+          Then("the tool receives a short exact reference and the original instructions remain complete")
+          val shortlaunch = prepared.hcursor.get[Json]("launch").fold(error => fail(error.message), identity)
+          val shortmessage = shortlaunch.hcursor.get[String]("message").fold(error => fail(error.message), identity)
+          val claimdigest = prepared.hcursor.get[String]("claimDigest").fold(error => fail(error.message), identity)
+          val handoff = directory.resolve(s"phase-design-handoff-$claimdigest.txt")
+          shortmessage.getBytes(java.nio.charset.StandardCharsets.UTF_8).length should be < 1024
+          shortmessage should include (handoff.getFileName.toString)
+          shortlaunch.mapObject(_.remove("message")) shouldBe launch.mapObject(_.remove("message"))
+          Files.readString(handoff) shouldBe ack.designInput
+          val started = adapter("phase_design_launched", Json.obj("state" -> prepared.hcursor.downField("state").focus.getOrElse(fail("Expected a populated Phase strategy fixture value")),
+            "arguments" -> shortlaunch, "result" -> Json.obj("agent_id" -> Json.fromString("fixture-worker"))))
+            .getOrElse(fail("Expected the launched attempt"))
+          started.hcursor.downField("actualLaunch").focus shouldBe Some(shortlaunch)
           val terminal = Json.obj("status" -> Json.fromString(
             if (Set("caller-unknown", "caller-legacy-unknown")(mode)) "unknown" else "completed"),
             "executorIdentity" -> Json.fromString("fixture-worker"), "resultBytes" -> Json.fromString(_proposal(mode, round).noSpaces))
@@ -512,14 +602,14 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with GivenWh
             adapter("phase_design_capture", captureArgs.mapObject(_.add("terminal", otherExecutor)), success = false)
             _same_instance(current(), claimRecord)
           }
-          val pointer = adapter("phase_design_capture", captureArgs).get
+          val pointer = adapter("phase_design_capture", captureArgs).getOrElse(fail("Expected a populated Phase strategy fixture value"))
           adapter("phase_design_capture", captureArgs, success = false)
           def report(value: Json) = V.GoalPhaseStrategicObservationInput(session, ack.strategyReference, ack.sourceRevision,
             ack.claimRevision, ack.attemptIdentity, value.noSpaces)
           if (mode == "caller") {
             invoke("rejected-report", report(pointer).copy(pendingRevision = ack.pendingRevision))
             _same_instance(current(), claimRecord)
-            val artifact = Path.of(java.net.URI.create(pointer.hcursor.get[String]("resource").toOption.get))
+            val artifact = Path.of(java.net.URI.create(pointer.hcursor.get[String]("resource").toOption.getOrElse(fail("Expected a populated Phase strategy fixture value"))))
             val originalBytes = Files.readString(artifact)
             invoke("rejected-report", report(pointer.mapObject(_.add("sha256", Json.fromString("0" * 64)))))
             _same_instance(current(), claimRecord)
@@ -532,25 +622,25 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with GivenWh
               invoke("rejected-report", report(pointer.mapObject(_.add("resource", Json.fromString(outside.toUri.toString)))))
               _same_instance(current(), claimRecord)
             } finally Files.delete(outside)
-            val document = io.circe.parser.parse(originalBytes).toOption.get
+            val document = io.circe.parser.parse(originalBytes).toOption.getOrElse(fail("Expected a populated Phase strategy fixture value"))
             def rejectArtifact(changed: Json): Unit = {
               Files.writeString(artifact, changed.noSpaces)
               invoke("rejected-report", report(pointer.mapObject(_.add("sha256", Json.fromString(sha256(changed.noSpaces))))))
               _same_instance(current(), claimRecord)
               Files.writeString(artifact, originalBytes)
             }
-            rejectArtifact(document.mapObject(_.add("state", document.hcursor.downField("state").focus.get.mapObject(
+            rejectArtifact(document.mapObject(_.add("state", document.hcursor.downField("state").focus.getOrElse(fail("Expected a populated Phase strategy fixture value")).mapObject(
               _.add("claimRevision", Json.fromString("0"))))))
-            rejectArtifact(document.mapObject(_.add("claimIdentity", document.hcursor.downField("claimIdentity").focus.get.mapObject(
+            rejectArtifact(document.mapObject(_.add("claimIdentity", document.hcursor.downField("claimIdentity").focus.getOrElse(fail("Expected a populated Phase strategy fixture value")).mapObject(
               _.add("attemptIdentity", Json.fromString("crossed-attempt"))))))
           }
           val reportPointer = if (mode == "caller-wrong-bytes") {
-            val artifact = Path.of(java.net.URI.create(pointer.hcursor.get[String]("resource").toOption.get))
-            val document = io.circe.parser.parse(Files.readString(artifact)).toOption.get
-            val changed = document.mapObject(_.add("state", document.hcursor.downField("state").focus.get.mapObject { state =>
-              state.add("observation", state("observation").get.mapObject { observation =>
-                observation.add("rawObservation", observation("rawObservation").get.mapObject { raw =>
-                  val bytes = raw("designBytes").get.asString.get
+            val artifact = Path.of(java.net.URI.create(pointer.hcursor.get[String]("resource").toOption.getOrElse(fail("Expected a populated Phase strategy fixture value"))))
+            val document = io.circe.parser.parse(Files.readString(artifact)).toOption.getOrElse(fail("Expected a populated Phase strategy fixture value"))
+            val changed = document.mapObject(_.add("state", document.hcursor.downField("state").focus.getOrElse(fail("Expected a populated Phase strategy fixture value")).mapObject { state =>
+              state.add("observation", state("observation").getOrElse(fail("Expected a populated Phase strategy fixture value")).mapObject { observation =>
+                observation.add("rawObservation", observation("rawObservation").getOrElse(fail("Expected a populated Phase strategy fixture value")).mapObject { raw =>
+                  val bytes = raw("designBytes").getOrElse(fail("Expected a populated Phase strategy fixture value")).asString.getOrElse(fail("Expected a populated Phase strategy fixture value"))
                   raw.add("designBytes", Json.fromString(bytes + "\n"))
                 })
               })
@@ -560,28 +650,28 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with GivenWh
           } else pointer
           val retained = read_value[V.GoalPhaseAdvanceResult](invoke("reportGoalPhaseStrategicObservation", report(reportPointer)))
           retained.work shouldBe None
-          val outcome = retained.controlSummary.get.getString("disposition").get
+          val outcome = retained.controlSummary.getOrElse(fail("Expected a populated Phase strategy fixture value")).getString("disposition").getOrElse(fail("Expected a populated Phase strategy fixture value"))
           if (completed(mode)) {
             if (mode == "caller-legacy-check-text" && round == "phase") {
               Given("the legacy uncertain result with admitted matching completion and appended check text")
               outcome shouldBe "uncertain"
               val before = current()
-              val artifact = Path.of(java.net.URI.create(reportPointer.hcursor.get[String]("resource").toOption.get))
+              val artifact = Path.of(java.net.URI.create(reportPointer.hcursor.get[String]("resource").toOption.getOrElse(fail("Expected a populated Phase strategy fixture value"))))
               val originalbytes = Files.readAllBytes(artifact).toVector
               When("ordinary Advance reassesses the retained result")
               val recovered = advance()
               Then("it adopts the existing result, without a fresh claim or a change to earlier history or evidence")
               recovered.sessionId shouldBe session
               recovered.work shouldBe None
-              recovered.controlSummary.get.getString("disposition") shouldBe Some("adopted")
+              recovered.controlSummary.getOrElse(fail("Expected a populated Phase strategy fixture value")).getString("disposition") shouldBe Some("adopted")
               current().history.drop(before.history.size).map(_.causation.value) shouldBe Vector(resultCause)
               current().history.take(before.history.size) shouldBe before.history
               Files.readAllBytes(artifact).toVector shouldBe originalbytes
             } else outcome shouldBe "adopted"
             if (mode == "caller-unattributed") {
-              retained.controlSummary.get.getString("observedModel") shouldBe Some("unknown")
-              retained.controlSummary.get.getString("observedEffort") shouldBe Some("unknown")
-              retained.controlSummary.get.getString("observedEntitlement") shouldBe Some("unknown")
+              retained.controlSummary.getOrElse(fail("Expected a populated Phase strategy fixture value")).getString("observedModel") shouldBe Some("unknown")
+              retained.controlSummary.getOrElse(fail("Expected a populated Phase strategy fixture value")).getString("observedEffort") shouldBe Some("unknown")
+              retained.controlSummary.getOrElse(fail("Expected a populated Phase strategy fixture value")).getString("observedEntitlement") shouldBe Some("unknown")
             }
             val adopted = current()
             invoke("rejected-report", report(reportPointer))
@@ -589,13 +679,13 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with GivenWh
             if (round == "step") {
               val issued = withClue(mode + " " + round + ": ") { advance() }
               issued.work.map(_.kind) shouldBe Some("ImplementStep")
-              val projected = io.circe.parser.parse(issued.issuedWorkContext.get.context.toJsonStringC.toOption.get)
-                .toOption.get.hcursor
+              val projected = io.circe.parser.parse(issued.issuedWorkContext.getOrElse(fail("Expected a populated Phase strategy fixture value")).context.toJsonStringC.toOption.getOrElse(fail("Expected a populated Phase strategy fixture value")))
+                .toOption.getOrElse(fail("Expected a populated Phase strategy fixture value")).hcursor
               val application = projected.downField("strategyContext").downField("application")
               application.get[String]("workKind").toOption shouldBe Some("ImplementStep")
               application.get[String]("step").toOption shouldBe Some("P1-08")
-              application.get[Vector[String]]("mandatoryChecks").toOption shouldBe Some(_nativePlan.steps.head.checks)
-              val instructions = application.get[Vector[Json]]("instructions").toOption.get
+              application.get[Vector[String]]("mandatoryChecks").toOption shouldBe Some(_nativePlan.steps.headOption.getOrElse(fail("Expected the first item in the Phase strategy fixture")).checks)
+              val instructions = application.get[Vector[Json]]("instructions").toOption.getOrElse(fail("Expected a populated Phase strategy fixture value"))
               instructions.exists(_.hcursor.get[String]("text").toOption.exists(_.contains("Distinctive Step guidance"))) shouldBe true
               instructions.exists(_.hcursor.get[String]("text").toOption.exists(_.contains("Do not add a provider-suggested command"))) shouldBe false
               val issuedrecord = current()
@@ -604,12 +694,12 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with GivenWh
             }
           } else if (mode == "caller-invalid-design") {
             outcome shouldBe "design-invalid"
-            retained.controlSummary.get.getString("reason").get should startWith ("steps[P1-08].ownedPaths")
+            retained.controlSummary.getOrElse(fail("Expected a populated Phase strategy fixture value")).getString("reason").getOrElse(fail("Expected a populated Phase strategy fixture value")) should startWith ("steps[P1-08].ownedPaths")
             val rejected = current()
             val replacement = advance()
             replacement.sessionId shouldBe session
-            replacement.controlSummary.get.getString("disposition") shouldBe Some("caller-ready")
-            replacement.controlSummary.get.getString("attemptIdentity") should not be retained.controlSummary.get.getString("attemptIdentity")
+            replacement.controlSummary.getOrElse(fail("Expected a populated Phase strategy fixture value")).getString("disposition") shouldBe Some("caller-ready")
+            replacement.controlSummary.getOrElse(fail("Expected a populated Phase strategy fixture value")).getString("attemptIdentity") should not be retained.controlSummary.getOrElse(fail("Expected a populated Phase strategy fixture value")).getString("attemptIdentity")
             current().history.take(rejected.history.size) shouldBe rejected.history
             val ready = current()
             advance().work shouldBe None

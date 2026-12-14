@@ -40,9 +40,9 @@ has a user-approved formal local release with comparison work carried to Phase 2
 | Order | Group | Phases |
 | --- | --- | --- |
 | 1–5 | Immediate AI-cost reductions and Scala comparison follow-up | [25](phase-25.md) (OpenAI Task API, locally released) → [28.1](phase-28.1.md) (Metals and deterministic Scala fixes, locally released) → [25.1](phase-25.1.md) (OpenAI daily allowance sizing and settlement) → [25.2](phase-25.2.md) (completion metrics and short Step validation through CNCF) → [28.2](phase-28.2.md) (strict Scala comparison migration) |
-| 6–22 | OpenAI routing, AI task design and instruction reuse, worktree retirement, validation, convergence, and stabilization | [25.3](phase-25.3.md) (ordinary OpenAI routing and dual daily allowances) → [25.4](phase-25.4.md) (strategic judgement, task design, and operational validation of 25.3) → [7.2](phase-7.2.md) (temporary dependency worktree retirement) → [30](phase-30.md) (bounded AI review and repair inputs) → [18](phase-18.md) (tool-neutral validation and Flutter) → [32](phase-32.md) (purpose-specific review prompts and spot Claude work) → [33](phase-33.md) (Phase and Step strategy, per-task selection) → [34](phase-34.md) (project-aware Scala repair and formatting) → [17](phase-17.md) (Task, Standalone Fix and delegated delivery) → [35](phase-35.md) (review and repair routing effectiveness) → [28.3](phase-28.3.md) (Scala equality diagnostics) → [23](phase-23.md) (strategic convergence) → [31](phase-31.md) (generated standard, OpenAI and Claude Code schemas, provisional) → [25.6](phase-25.6.md) (AI processing stabilization) → [25.5](phase-25.5.md) (hierarchical instruction generation and caching) → [22](phase-22.md) (runtime stabilization) → [29](phase-29.md) (Scala lint quality) |
-| 23–25 | Development support | [21](phase-21.md) (recursive repository catch-up) → [15](phase-15.md) (workspace operations) → [14](phase-14.md) (investigation) |
-| 26–29 | AI measurement and provider expansion | [13](phase-13.md) (usage baseline) → [26](phase-26.md) (shared-server, two-CLI baseline) → [27](phase-27.md) (forecasting and dynamic cross-provider allocation) → [20](phase-20.md) (Phase-total usage) |
+| 6–23 | OpenAI routing, AI task design and instruction reuse, worktree retirement, validation, convergence, and stabilization | [25.3](phase-25.3.md) (ordinary OpenAI routing and dual daily allowances) → [25.4](phase-25.4.md) (strategic judgement, task design, and operational validation of 25.3) → [7.2](phase-7.2.md) (temporary dependency worktree retirement) → [30](phase-30.md) (bounded AI review and repair inputs) → [18](phase-18.md) (tool-neutral validation and Flutter) → [32](phase-32.md) (purpose-specific review prompts and spot Claude work) → [33](phase-33.md) (Phase and Step strategy, per-task selection) → [34](phase-34.md) (project-aware Scala repair and formatting) → [17](phase-17.md) (Task, Standalone Fix and delegated delivery) → [36](phase-36.md) (semantic diagnostics for compiler repair) → [35](phase-35.md) (review and repair routing effectiveness) → [28.3](phase-28.3.md) (Scala equality diagnostics) → [23](phase-23.md) (strategic convergence) → [31](phase-31.md) (generated standard, OpenAI and Claude Code schemas, provisional) → [25.6](phase-25.6.md) (AI processing stabilization) → [25.5](phase-25.5.md) (hierarchical instruction generation and caching) → [22](phase-22.md) (runtime stabilization) → [29](phase-29.md) (Scala lint quality) |
+| 24–26 | Development support | [21](phase-21.md) (recursive repository catch-up) → [15](phase-15.md) (workspace operations) → [14](phase-14.md) (investigation) |
+| 27–30 | AI measurement and provider expansion | [13](phase-13.md) (usage baseline) → [26](phase-26.md) (shared-server, two-CLI baseline) → [27](phase-27.md) (forecasting and dynamic cross-provider allocation) → [20](phase-20.md) (Phase-total usage) |
 
 Scheduling update — 2026-11-27: Phase 25.3 follows Phase 28.2. Run Phase 25.4
 next and use its ordinary development work for
@@ -66,8 +66,14 @@ Scheduling update — 2026-12-03: execute [Phase 30](phase-30.md) after Phase 7.
 and immediately before Phase 18. See the [implementation decision](../journal/2026/12/2026-12-03-bounded-review-and-repair.md)
 and [Phase 30 checklist](phase-30-checklist.md).
 
-Phase 17 reduces cost through the shared local and verified complimentary AI
-routes and closes known gaps in Task, Standalone Fix and delegated delivery.
+[Phase 17](phase-17.md) starts with X10 (shared model defaults and updates),
+X6 (P17-07, shared implementation, testing, repair, review and AI routing
+across five workflows), X11 (bounded evidence and external
+tool output) and X12 (initial and supplemental Python checks and reconciliation
+after manual sync). Continue with X7 → X9 → X8 → X1/X2 → X3/X4 → X5 for Task,
+Standalone Fix, delegation and combined [acceptance](phase-17-checklist.md).
+Phase 36 enriches the shared P17-07 compiler repair path across all five
+workflows. Phase 35 uses the measurements to improve routing efficiency.
 The Phase 6.8 operational residual stays assigned to
 [P22-14](phase-22.md#phase-68-delegation-operational-qualification).
 This scheduling and ownership change does not close the Phase 6.8 Session.
@@ -84,7 +90,15 @@ Current scheduling update — 2026-12-10: following the formal completion of
 [Phase 18](phase-18.md), the order is [Phase 32](phase-32.md) →
 [Phase 33](phase-33.md) → [Phase 34](phase-34.md) → [Phase 17](phase-17.md).
 NICT work is complete. Immediately after Phase 17, continue with
-[Phase 35](phase-35.md) → [Phase 28.3](phase-28.3.md) → [Phase 23](phase-23.md).
+[Phase 36](phase-36.md) → [Phase 35](phase-35.md) → [Phase 28.3](phase-28.3.md) → [Phase 23](phase-23.md).
+
+Planning update — 2026-12-14: Design the language-neutral P36-06 interfaces
+before P36-01. Run P36-01 through P36-05, then finish P36-06 qualification.
+Reuse Phase 30 packaging and the Phase 17 controller. Verify BSP and Metals
+against the P17-15 CNCF cases and measure the effect of richer diagnostics
+on local and API repairs before Phase 35, Phase 28.3 and remaining Phase
+25.5/25.6 work. See the [Phase 36 checklist](phase-36-checklist.md).
+The March 10 demo retains priority.
 
 Planning update — 2026-12-13: Phase 35 uses Phase 34 cases to improve local
 and verified daily completion and to qualify Claude independently of the API
@@ -151,7 +165,7 @@ The user selected this **execution order** after the currently running Phases 7 
 7. **Phase 26** — common Server and multi-CLI interoperability.
 8. **Phase 27** — AI Capability Pool and surplus-allowance cost optimization.
 9. **Phase 22** — runtime stabilization and difficult continuations.
-10. **Phase 17** — Task and Standalone Fix extensions.
+10. **Phase 17** — Task, Standalone Fix and RepositorySync readiness.
 11. **Phase 21** — recursive repository catch-up.
 12. **Phase 15** — development workspace operations.
 13. **Phase 14** — development investigation.

@@ -49,6 +49,81 @@ import SplitPhaseTypedStartFixture as StorageFixture
   */
 private[admission] trait ThreeWorkflowManagedRepositoryFixture extends Matchers {
   protected def goal_completion_policy: String = GoalPhasePostCompletionSync.strictPolicy
+  protected def fixture_goal_execution(order: WorkflowContinuation.WorkOrder[GoalPhaseNativeWork.Request],
+    reference: ContextReference, worker: String): ExecutionEvidence = {
+    val profile = order.request.input.flatMap(_.value.operatingProfile)
+    val selected = profile.flatMap(value => value.dispatchDecision.map { decision =>
+      require(decision.transport == "codex", "The fixture completes only its assigned caller work")
+      decision.role
+    }.orElse(value.selected.map(_.identity)).orElse(value.dispatch.flatMap(_.candidates.headOption)))
+    val observation = for {
+      disposition <- order.requirement.disposition
+      identity <- selected
+    } yield ExecutionObservation(disposition.placement, disposition.originContextIdentity,
+      if (disposition.placement == ExecutionPlacement.Inline) disposition.originContextIdentity else worker, identity)
+    ExecutionEvidence(Vector(reference), Some(observation.fold(worker)(_.executorContextIdentity)), execution = observation)
+  }
+
+  protected def fixture_goal_submission(prepare: (Setup => Consequence[Unit]) => Unit,
+    advance: V.GoalPhaseAdvanceResult, result: V.GoalPhaseWorkResult, name: String,
+    worker: String = "specification-goal-worker"): List[Property] = {
+    val (_, order) = _fixture_goal_order(prepare, advance.sessionId)
+    val reference = ContextReference(name, "1")
+    val observed = fixture_goal_execution(order, reference, worker)
+    val evidence = V.WorkflowExecutionEvidence(Vector(V.WorkflowArtifactReference(reference.identity, reference.revision)),
+      observed.workerIdentity, None, observed.execution.map(value => V.WorkflowExecutionObservation(value.placement.value,
+        value.originContextIdentity, value.executorContextIdentity, value.profileIdentity)))
+    List(Property("sessionId", advance.sessionId, None), Property("result", result.toRecord(), None),
+      Property("resultReference", V.WorkflowArtifactReference(reference.identity, reference.revision).toRecord(), None),
+      Property("executionEvidence", evidence, None))
+  }
+
+  protected def fixture_goal_implementation(prepare: (Setup => Consequence[Unit]) => Unit,
+    advance: V.GoalPhaseAdvanceResult): List[Property] =
+    fixture_goal_submission(prepare, advance,
+      V.GoalPhaseWorkResult("completed", "Test-owned selected semantic implementation", Vector.empty,
+        None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None,
+        contextAssessment = None), "recovery-implementation")
+
+  protected def accept_fixture_goal_step(prepare: (Setup => Consequence[Unit]) => Unit,
+    review: V.GoalPhaseAdvanceResult,
+    call: (String, List[Property]) => Consequence[OperationResponse]): Unit = {
+    val (interaction, order) = _fixture_goal_order(prepare, review.sessionId)
+    val selected = order.request.input.get.value
+    val reference = ContextReference("known-failed-fixture-step-review", "1")
+    val evidence = fixture_goal_execution(order, reference, "fixture-independent-reviewer")
+    val completion = ContinuationResult(interaction.handle, order.request.runId, order.request.continuationId,
+      order.request.expectedRevision, order.request.context.snapshot, TypedValue(GoalPhaseNativeWork.resultCodec.typeIdentity,
+        GoalPhaseNativeWork.Result("accept", "Independent fixture reviewer accepts the exact Step", Vector.empty)),
+      reference, Vector.empty, evidence)
+    prepare(action => ThreeWorkflowExternalEvidencePorts.goalReviewBindingC(action.core, selected, completion)
+      .flatMap(binding => action.evidenceC(NativeExternalEvidence.Purpose.GoalReview,
+        ThreeWorkflowExternalEvidencePorts.key(reference.identity, reference.revision), reference,
+        evidence.workerIdentity.get, binding)))
+    read_value[V.GoalPhaseWorkSubmissionResult](take(call("submitGoalPhaseWorkResult",
+      take(NativeWorkflowOperationInputFixture.submissionC(completion))))).accepted shouldBe true
+    val parent = selected.completed.lastOption.map(step => GoalPhaseOrderedProgression.Snapshot(step.commit.identity, step.commit.tree))
+      .getOrElse(selected.originalBase)
+    prepare(action => for {
+      pending <- action.goalCurrentC(InstanceIdentity(review.sessionId))
+      closure = GoalPhaseNativeClosure.Input(review.sessionId, pending.revision.value.toString,
+        selected.selectedPlan.identity, selected.selectedPlan.revision, selected.stepIdentity.get,
+        selected.generation, parent, selected.candidate.get, reference.identity)
+      binding <- ThreeWorkflowExternalEvidencePorts.stepClosureBindingC(action.core, closure)
+      _ <- action.evidenceC(NativeExternalEvidence.Purpose.StepClosure,
+        ThreeWorkflowExternalEvidencePorts.key(closure.instance, closure.sourceRevision),
+        ContextReference("fixture-step-authority", "1"), "participant", binding)
+    } yield ())
+  }
+
+  private def _fixture_goal_order(prepare: (Setup => Consequence[Unit]) => Unit, session: String):
+    (WorkflowInteraction[GoalPhaseNativeWork.Request, Nothing], WorkflowContinuation.WorkOrder[GoalPhaseNativeWork.Request]) = {
+    var selected = Option.empty[WorkflowInteraction[GoalPhaseNativeWork.Request, Nothing]]
+    prepare(action => action.goalWorkC(InstanceIdentity(session)).map(value => { selected = Some(value); () }))
+    val interaction = selected.getOrElse(fail("Fixture GoalPhase work was not issued"))
+    interaction -> interaction.current.asInstanceOf[WorkflowContinuation.WorkOrder[GoalPhaseNativeWork.Request]]
+  }
+
   protected def advance_with_test_strategy(root: Path, next: () => V.GoalPhaseAdvanceResult,
     caller: String = "strategy-fixture-caller")(
     call: GoalPhaseStrategyCallerFixture.Operation): V.GoalPhaseAdvanceResult = {

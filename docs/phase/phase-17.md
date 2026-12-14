@@ -1,10 +1,10 @@
-# Phase 17: Task and Standalone Fix Extensions
+# Phase 17: Task, Standalone Fix and RepositorySync Readiness
 
 Status: planned; implementation and acceptance pending
 Planned: 2026-10-26 (Asia/Tokyo)
 Owner: sm-workflow development
 Scheduled: immediately after [Phase 34](phase-34.md) in the [current roadmap](README.md#adopted-development-priority--2026-11-24).
-Proceed directly to [Phase 35](phase-35.md) after formal Phase 17 completion.
+Proceed to [Phase 36](phase-36.md) after formal Phase 17 completion, then [Phase 35](phase-35.md).
 Predecessors: [Phase 6.7](phase-6.7.md) shared Task/FIX route and the delivered [Phase 6.8](phase-6.8.md) delegation contract
 Checklist: [P17 acceptance](phase-17-checklist.md)
 
@@ -18,8 +18,8 @@ skill. The original [GoalTask](../notes/goal-task-delivery-plan.md) and
 
 ## Release scope
 
-Deliver all nine units in the order below. Close Phase 17 when P17-01 through
-P17-13 pass through the installed entry points, known functional blockers
+Deliver all twelve units in the order below. Close Phase 17 when P17-01 through
+P17-18 pass through the installed entry points, known functional blockers
 are resolved and X5 verifies the combined release. Use controlled projects,
 two test chats and controlled provider responses where appropriate.
 Do not reimplement or reopen the existing commands. Bring
@@ -27,7 +27,8 @@ Do not reimplement or reopen the existing commands. Bring
 to practical readiness, preserving each command's scope, review, commit and
 publication contract. Phase 17 has two release goals: make eligible local
 LLMs and verified complimentary allowances available to ordinary supported
-work, and finish operationally necessary functionality in these commands.
+work, and finish operationally necessary functionality in these commands and
+RepositorySync, including validation and recovery after external synchronization.
 An observed functional gap that prevents intended operation, including in
 `sm-delegate-task`, is Phase 17 work to implement and validate, not a Phase 22
 transfer. Only outstanding live confirmation without a known functional gap
@@ -36,7 +37,62 @@ caller and runtime behavior from observed results. Demonstrate release
 readiness in a controlled installed environment; real ongoing project work or
 a particular live destination is not a completion gate.
 
+### X10 — Model defaults and development updates (P17-14/15)
+
+Textus AI owns a versioned profile mapping roles to families and effort.
+Resolve new assignments once across GoalPhase, Task, FIX, delegation and
+RepositorySync. Use the operator's `~/.textus/config.conf` keys under
+`textus.ai.model-families` first, then the same Home JSON keys, then
+packaged defaults, independently per family. Keep operator files read-only.
+Ship sol = `gpt-6.2-sol`, astra = `gpt-6.3-astra`, terra = `gpt-6.1-terra`
+and luna = `gpt-6-luna`. Preserve task-specific effort. Diagnose invalid
+settings and unavailable routes. Enforce the adopted Sol and Astra versions
+for new launches and evaluate provider eligibility and allowance separately.
+
+At development start and before release, compare explicit Home family IDs
+with packaged defaults. Report available upgrades separately. A deliberate
+update selects families, checks representative launches and effort, and
+versions the adopted defaults in textus-ai-core. Load a stable resource name
+with an internal revision. Generate or verify current mappings and agent TOMLs
+in development-workstation and packaged skills against that published version.
+Ordinary builds and CI use pinned inputs independently of Home and flag drift.
+Record resolution source, revision, model and effort at issue. Read old
+decisions against their original policy. Preserve existing results and use
+formal reselection for pending launches requiring a version change.
+
 ### X6 — Shared routing
+
+P17-07 follows P17-15. Deliver one runtime path for implementation, testing,
+repair and independent review across GoalPhase, GoalTask, DelegateTask,
+RepositorySync and Standalone Fix. Start with a connected case and migrate
+all five normal entry points before X11. Expose one optional, language-neutral
+evidence input for residual compiler failures. P17-11–13 consume the same
+input across all five workflows. Retain the diagnostic, build target,
+candidate and available source references when enrichment is unavailable.
+Phase 36 supplies semantic evidence through this interface after Phase 17.
+
+Resolve typed properties from each caller's existing plan and settings.
+Capture the entry stage, allowed files, formatting policy, required checks,
+test scope, review obligations and repair limit with the candidate.
+GoalPhase and Task can start with implementation. RepositorySync can enter
+with a merge candidate and Standalone Fix with an existing failure or
+finding. Keep authorization, final acceptance, commit, publication and
+return with the owning workflow. Properties cannot widen its authority.
+
+Run the Phase 34 formatting step on changed Scala files after initial
+implementation and every edit. Compile and run the selected checks before
+review. Use focused tests for a Step and full testing at Phase closure.
+After failure, repair and rerun the failed check first. Expand the rerun
+when impact warrants it, preserving applicable successes and completing
+outstanding required checks. Route blocking review findings through the
+same edit, validation and independent re-review cycle.
+
+Share progress detection, repair accounting and same-Session recovery.
+At exhaustion, support an explicit Human decision to open a new window
+of the configured size (normally ten), including after a blocking review.
+Keep cumulative counts, prior decisions, failures and candidate evidence.
+Resume the pending repair once. Preserve existing recorded allowances
+and distinguish validation setup from changes to source or tests.
 
 Use the [Phase 32 dispatcher](phase-32.md#p32-03--include-claude-code-in-the-ai-opportunity-route-order)
 and the existing Textus AI settings and ledger at the execution owner,
@@ -47,6 +103,61 @@ and each route's limits. Record exclusions, actual executor, usage when
 available, reservation and settlement, and validation. An existing grant
 covers only its stated scope. With no eligible route, return the reason and
 remaining work. Never infer paid API or Codex authority from exhaustion.
+
+Include RepositorySync triage, integration review, repair and re-review in
+P17-07. Distinguish missing runner, classification, eligibility and independence
+at preflight. Carry a typed resolved role through the installed adapter, ahead
+of inherited launch preferences. Preserve genuine inheritance. Avoid matching
+diagnostic prose or falling back to a hard-coded reviewer.
+
+Treat a WorkOrder and its launch attempts as distinct identities. Deliver
+the entire generated instruction through a lossless handoff, including the
+read-only inspection directive. Bind each actual launch to its own attempt
+and preserve the issued role, model, effort and work scope across retries.
+Keep the first launch and its observed outcome even when arguments differ.
+
+### X11 — Bounded validation evidence (P17-16)
+
+Start with RepositorySync merge validation and share the storage path with
+GoalPhase and DelegateTask. Keep candidate, check and attempt IDs, termination,
+duration, counts, verdict, bounded failure summary and output references in
+evidence. Stream stdout, stderr, reports and detailed diagnostics once to
+managed files. Reuse existing artifacts and CommonEvidence range reads.
+Track kind, ID, revision, byte length, digest and capture completeness.
+Keep files reachable through resume and review across workspace cleanup.
+Fetch only relevant ranges for repair and review. Keep legacy inline readers.
+
+Persist the files and execution outcome before saving the transition. Retry
+the save by execution ID when complete evidence matches the candidate.
+Distinguish tool failure, missing capture and oversized encoding. Measure the
+effective bound and encoded history/output contributions. Keep the 16 MiB
+sm-workflow default and honor explicit limits. Coordinate any required receipt
+diagnostics with CNCF. A successful 64 MiB recovery alone cannot qualify X11.
+
+### X12 — RepositorySync validation and external completion (P17-17/18)
+
+Separate Python environment discovery from validation selection. Use declared
+checks, changed paths and registered environments. A pyproject.toml alone
+cannot establish unittest discovery coverage. Support distributed skill tests
+and mixed Scala/Python repositories. Use default discovery only for matching
+layouts. Record the reason when checks are unnecessary. Return actionable
+planning outcomes for missing, ambiguous or mismatched bindings before launch.
+
+Use one public same-Session operation to resolve initial inputs or register
+additional checks requested during review. Bind check identity, targets,
+environment, workspace and rationale to the candidate and request. Preserve
+applicable successes, run only missing checks and return typed results to the
+pending review. Reassess coverage on candidate change. Keep environment
+recovery distinct from source repair. Manual Git requires explicit direction.
+
+After an external sync, ordinary Advance can close the original sync objective
+with a distinct externally reconciled outcome. Verify the intended repository,
+branches, live local and remote tips, and inclusion of the requested changes
+using retained source and integration evidence. Account for outstanding Git
+effects, required checks and review obligations. Record the observed commit,
+tree and basis for closure. Preserve the old candidate and unresolved review
+as history without manufacturing acceptance. Report any remaining uncertainty.
+An already fulfilled objective requires no repeated approval, push or test.
 
 ### X7 — Reliable delegation
 
@@ -77,6 +188,14 @@ adoption on resume before retrying any effect. Apply existing authority to
 covered repairs and returns. Use supported scope and retry operations for
 routine additions and retries. Escalate only a real unresolved choice or
 missing authority, with its impact and options.
+
+Use the P17-14 interrupted implementation as a regression case. Resume in
+the owning chat under the same Session and WorkOrder once the previous
+worker is confirmed stopped with no outstanding effects or result. Allocate
+a fresh worker name without consuming a source repair or asking again for
+existing authority. Reconcile live, uncertain or partially applied work
+before another launch. Keep supplier delivery and consumer verification
+independent when a continuation explicitly authorizes a local artifact.
 
 ## Commit existing changes (X8)
 
@@ -118,8 +237,9 @@ delegation or standalone FIX completion rules.
 
 ## Shared cause-scoped compiler repair (X9)
 
-Use one shared compiler-repair policy and runtime path for `sm-test-fix`,
-`sm-review-fix`, `sm-goal-phase` and `sm-goal-task`, not skill-local copies.
+P17-11 through P17-13 extend the X6 runtime path with cause grouping and
+targeted compiler repair for all five workflows, including DelegateTask
+and RepositorySync when their selected checks report a compiler failure.
 For `sm-review-fix`, enter this path when compiling the review-driven repair
 fails; the original review finding and its acceptance contract stay with that
 workflow. Share
@@ -173,7 +293,8 @@ downstream locations that may disappear on recompilation.
 Qualify one real or representative independent single-file compiler error
 and one shared-definition failure with multiple downstream diagnostics
 through `sm-test-fix` as the first complete trials. Also prove that
-`sm-review-fix`, `sm-goal-phase` and `sm-goal-task` reach the same shared
+`sm-review-fix`, `sm-goal-phase`, `sm-goal-task`, `sm-delegate-task` and
+`sm-repository-sync` reach the same shared
 policy without changing their caller-specific completion rules. Use controlled route responses to verify dispatch and
 fallback behavior without requiring free quota or live paid inference.
 Retain per-attempt route, final serialized bytes, available input/output
@@ -187,14 +308,17 @@ publish or synchronize them.
 
 ## Delivery order
 
-Execute X6 → X7 → X9 → X8 → X1/X2 → X3/X4 → X5. Preserve the
+Execute X10 → X6 → X11 → X12 → X7 → X9 → X8 → X1/X2 → X3/X4 → X5. Preserve the
 original IDs, Sessions, accepted results, history and counters.
 
 | Unit | Scope | Outcome |
 | --- | --- | --- |
-| X6 | Shared AI for Task/FIX and delegation | Phase 32 routes, attributable usage and safe refusal across the existing callers |
+| X10 | Model defaults | Versioned Textus AI profile, Home overrides and reproducible distribution |
+| X6 | Shared implementation, testing and AI routing | One configurable repair and review cycle across five workflows, with Phase 32 routes, attributable usage and safe refusal |
+| X11 | Bounded evidence | Managed output, range reads and recoverable transition saves |
+| X12 | RepositorySync continuity | Initial and supplemental validation, reconciliation after manual sync |
 | X7 | Delegation readiness | Controlled installed end-to-end delivery and requester re-entry under the Phase 6.8 contract |
-| X9 | Cause-scoped compiler repair | Qualify Phase 34 cleanup and X6 repair selection, cause-level recompilation and bounded stops across `sm-test-fix`, `sm-review-fix`, `sm-goal-phase` and `sm-goal-task` |
+| X9 | Cause-scoped compiler repair | Qualify Phase 34 cleanup, X6 repair selection, recompilation and bounded stops across all five workflows, including DelegateTask and RepositorySync |
 | X8 | Standalone commit of existing changes | Explicit `sm-review-commit` and `sm-commit` routes for an authorized uncommitted diff; no Goal Phase/GoalTask required |
 | X1 | GTASK-3 wider sources | Referenced specification/Issue/review and combined inputs use existing provenance and explicit adopted requirements; later edits do not silently expand scope |
 | X2 | SFIX-3 selection options | Dirty/focused/full options use existing metadata, explicit user scope and preserved unrelated changes; no extra repair engines |
@@ -203,9 +327,10 @@ original IDs, Sessions, accepted results, history and counters.
 | X5 | GTASK-4 / SFIX-4 extended adoption | Publish matching extended caller contracts and prove representative use with preserved 6.7 results and active Sessions |
 
 X5 aligns installed skills and runtime contracts, then verifies the combined
-flow using the preceding units' evidence. [Phase 35](phase-35.md) follows
-closure and measures improvements to input selection, follow-ups, typed
-admission and accepted work per route against matched Phase 34 cases.
+flow using the preceding units' evidence. [Phase 36](phase-36.md) then
+compares baseline and enriched compiler diagnostics. [Phase 35](phase-35.md)
+uses those measurements and matched Phase 34 cases to optimize input
+selection, follow-ups, typed admission and accepted work per route.
 Phase 17 owns functional routing and reliable delivery. Phase 25.6 retains
 broader provider stabilization and comparative qualification.
 

@@ -227,7 +227,7 @@ private[smworkflow] object RepositorySyncValidationContinuation {
   }
   final case class MergeCheckTarget(value: RepositorySyncMergeCheckContinuation.Target) extends AnyTarget {
     def sessionId: String = value.sessionId
-    def choices: Vector[String] = RepositorySyncMergeCheckContinuation.choices
+    def choices: Vector[String] = RepositorySyncRevisedMergeCandidate.availableChoices(value)
   }
   final case class PurposeContentTarget(value: RepositorySyncPurposeContentContinuation.Target) extends AnyTarget {
     def sessionId: String = value.sessionId
@@ -281,7 +281,10 @@ private[smworkflow] object RepositorySyncValidationContinuation {
     case PurposeMaterializationTarget(_) => RepositorySyncPurposeMaterializationContinuation.decodeAnswer(value)
     case PurposeAdditionalTestOnlyTarget(_) => AdditionalTest.decodeAnswer(value)
     case PurposeTestInterruptionTarget(target) => T.decodeAnswer(target, value)
-    case MergeCheckTarget(_) => RepositorySyncMergeCheckContinuation.decodeAnswer(value)
+    case MergeCheckTarget(target) => RepositorySyncMergeCheckContinuation.decodeAnswer(value).flatMap(answer =>
+      Either.cond(RepositorySyncMergeCheckContinuation.admitsAnswer(target, answer.choice,
+        answer.priorExecutionEnded, answer.acceptOriginalUncertainty), answer,
+        "Merge check direction is unavailable for the selected candidate"))
   }
   def decodePublicAnyAnswer(target: AnyTarget, value: Json): Either[String, Answer] =
     GoalPhaseNativeMetadata.normalizePublicJson(value).flatMap(decodeAnyAnswer(target, _))
@@ -581,6 +584,8 @@ private[smworkflow] object RepositorySyncValidationContinuation {
       else if (session.started.current.currentProgression.exists(p =>
           Set("sync.PurposeRepairRequired", "sync.ValidationRepairRequired")(p.value)))
         RepositorySyncFormalFailureContinuation.describeC(identity, d, definition, core, policy, acknowledge)
+      else if (session.started.current.currentProgression.contains(ProgressionReference("sync.RepairDecisionRequired")))
+        RepositorySyncMergeCheckContinuation.describeC(identity, d, definition, core, policy, acknowledge)
       else if (session.started.current.currentProgression.contains(ProgressionReference("sync.ReviewDecisionRequired")))
         review.map(port => RepositorySyncReviewInputContinuation.describeC(identity, d, definition, core, policy, acknowledge, port))
           .getOrElse(N.invalid("review-input description requires the installed independent review Port"))

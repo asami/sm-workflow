@@ -47,11 +47,13 @@ private[smworkflow] object RepositorySyncMergeCheckContinuation {
     given Encoder[PreparationRefusal] = deriveEncoder
     private val _raw: Decoder[PreparationRefusal] = deriveDecoder
     given Decoder[PreparationRefusal] = Decoder.instance(c => _raw(c).flatMap(value =>
-      if (validPreparation(value) && value.asJson == c.value) Right(value)
+      if (validPreparation(value) && value.asJson.equals(c.value)) Right(value)
       else Left(DecodingFailure("Merge check preparation refusal requires its exact typed facts", c.history))))
   }
-  def validPreparation(value: PreparationRefusal): Boolean = value != null && value.workspaceId != null &&
-    org.goldenport.cncf.workspace.WorkspaceId.parseC(value.workspaceId).isSuccess && value.kind != null && ordinary(value.diagnostic)
+  def validPreparation(value: PreparationRefusal): Boolean = Option(value).exists { refusal =>
+    Option(refusal.workspaceId).exists(org.goldenport.cncf.workspace.WorkspaceId.parseC(_).isSuccess) &&
+      Option(refusal.kind).nonEmpty && ordinary(refusal.diagnostic)
+  }
   /** Historical unscoped callers and the native loop use the same exact typed
     * target gate; the loop supplies its already admitted consumed-input target.
     */
@@ -76,7 +78,8 @@ private[smworkflow] object RepositorySyncMergeCheckContinuation {
     intentPayload: Json, checkIndex: Int, check: C.Check, selectedChecks: Vector[C.Check],
     successfulPrefix: Vector[C.Receipt], validationPolicy: C.Policy, actual: G.Native, indexTree: String,
     processPlan: Json, pushDirection: Option[P.Direction], preparationRefusal: Option[PreparationRefusal], continuationPolicy: String,
-    timedOut: Boolean = false, phase: Option[String] = None)
+    timedOut: Boolean = false, phase: Option[String] = None, revised: Option[RepositorySyncRevisedMergeCandidate.RevisedCandidate] = None,
+    repairStopped: Boolean = false)
   object Target {
     given Encoder[Target] = Encoder.instance(value => canonical(Json.obj(
       "componentInstance" -> value.componentInstance.asJson, "sessionId" -> value.sessionId.asJson,
@@ -92,7 +95,8 @@ private[smworkflow] object RepositorySyncMergeCheckContinuation {
       "indexTree" -> value.indexTree.asJson, "processPlan" -> value.processPlan,
       "pushDirection" -> value.pushDirection.asJson, "preparationRefusal" -> value.preparationRefusal.asJson,
       "continuationPolicy" -> value.continuationPolicy.asJson,
-      "timedOut" -> Option.when(value.timedOut)(true).asJson, "phase" -> value.phase.asJson)).mapObject(_.add("candidatePayload", value.candidatePayload)
+      "timedOut" -> Option.when(value.timedOut)(true).asJson, "phase" -> value.phase.asJson,
+      "revised" -> value.revised.asJson, "repairStopped" -> Option.when(value.repairStopped)(true).asJson)).mapObject(_.add("candidatePayload", value.candidatePayload)
         .add("intentPayload", value.intentPayload).add("processPlan", value.processPlan)))
     private val _raw: Decoder[Target] = Decoder.instance(c => for {
       componentinstance <- c.get[String]("componentInstance")
@@ -124,15 +128,17 @@ private[smworkflow] object RepositorySyncMergeCheckContinuation {
       continuationpolicy <- c.get[String]("continuationPolicy")
       timedout <- c.getOrElse[Boolean]("timedOut")(false)
       phase <- c.get[Option[String]]("phase")
+      revised <- c.get[Option[RepositorySyncRevisedMergeCandidate.RevisedCandidate]]("revised")
+      repairstopped <- c.getOrElse[Boolean]("repairStopped")(false)
     } yield Target(componentinstance, sessionid, context, root, endpoint, frontierrevision, frontiercause,
       sourcenamespace, candidatekey, candidaterevision, candidatereference, candidatepayload,
       intentkey, intentrevision, intentreference, intentpayload, checkindex, check, selectedchecks,
       successfulprefix, validationpolicy, actual, indextree, processplan, pushdirection, preparationrefusal, continuationpolicy,
-      timedout, phase))
+      timedout, phase, revised, repairstopped))
     given Decoder[Target] = Decoder.instance(c => for {
       restored <- _restore(c.value).left.map(DecodingFailure(_, c.history))
       value <- _raw.decodeJson(restored)
-      result <- if (validTarget(value) && value.asJson == restored) Right(value)
+      result <- if (validTarget(value) && value.asJson.equals(restored)) Right(value)
         else Left(DecodingFailure("Merge check target requires the exact complete canonical contract", c.history))
     } yield result)
   }
@@ -160,27 +166,34 @@ private[smworkflow] object RepositorySyncMergeCheckContinuation {
   def targetRecord(value: Target): Record = GoalPhaseNativeMetadata.record(_public(value.asJson))
   def decodeTarget(value: Json): Either[String, Target] = Option(value).toRight("Merge check target is absent")
     .flatMap(_.as[Target].left.map(_.message))
-  def targetC(value: Record): Consequence[Target] = if (value == null) N.invalid("merge check target is absent")
-    else value.toJsonStringC.flatMap(raw => io.circe.parser.parse(raw).left.map(_.message)
-      .flatMap(GoalPhaseNativeMetadata.normalizePublicJson).flatMap(decodeTarget).fold(N.invalid, Consequence.success))
+  def targetC(value: Record): Consequence[Target] = Option(value).map(_.toJsonStringC.flatMap(raw =>
+    io.circe.parser.parse(raw).left.map(_.message).flatMap(GoalPhaseNativeMetadata.normalizePublicJson)
+      .flatMap(decodeTarget).fold(N.invalid, Consequence.success)))
+    .getOrElse(N.invalid("merge check target is absent"))
   private def _reference(identity: String, key: String): ContextReference = ContextReference(identity + ":native-" + key, "1")
-  private def _namespace(value: String): Boolean = value != null && (value.isEmpty ||
-    value.matches("(?:repair-|required-lint-|formal-failure-|push-continuation-|merge-check-continuation-)[1-9][0-9]*"))
-  private def _oid(value: String): Boolean = value != null && value.matches("[0-9a-f]{40}|[0-9a-f]{64}")
-  private def _observed(value: G.Observed, resolved: Boolean): Boolean = value != null && exact(value.branch) &&
-    org.goldenport.cncf.processexecution.GitBranchName.parseC(value.branch).isSuccess && _oid(value.head) && _oid(value.tree) &&
-    value.trackingTip != null && value.trackingTip.exists(_oid) && value.counts != null &&
-    value.counts.exists(c => c != null && c.localAhead >= 0 && c.remoteAhead >= 0) && value.mergeBase != null &&
-    value.mergeBase.exists(_oid) && value.dirty != null && value.dirty.forall(p => p != null && exact(p.path) &&
-      org.goldenport.cncf.processexecution.GitPath.parseC(p.path).isSuccess && p.renamedFrom != null &&
-      p.renamedFrom.forall(path => exact(path) && org.goldenport.cncf.processexecution.GitPath.parseC(path).isSuccess) &&
-      " MADRCU?!T".contains(p.index) && " MADRCU?!T".contains(p.worktree) &&
-      (!resolved || (!p.unmerged && p.worktree == ' ' && p.index != '?' && p.index != '!')))
+  private def _namespace(value: String): Boolean = Option(value).exists(text => text.isEmpty ||
+    text.matches("(?:repair-|required-lint-|formal-failure-|push-continuation-|merge-check-continuation-)[1-9][0-9]*"))
+  private def _oid(value: String): Boolean = Option(value).exists(_.matches("[0-9a-f]{40}|[0-9a-f]{64}"))
+  private def _observed(value: G.Observed, resolved: Boolean): Boolean = Option(value).exists { observed =>
+    exact(observed.branch) && org.goldenport.cncf.processexecution.GitBranchName.parseC(observed.branch).isSuccess &&
+      _oid(observed.head) && _oid(observed.tree) && Option(observed.trackingTip).exists(_.exists(_oid)) &&
+      Option(observed.counts).exists(_.exists(counts => Option(counts).exists(c => c.localAhead >= 0 && c.remoteAhead >= 0))) &&
+      Option(observed.mergeBase).exists(_.exists(_oid)) &&
+      Option(observed.dirty).exists(_.forall(row => Option(row).exists { path =>
+        exact(path.path) && org.goldenport.cncf.processexecution.GitPath.parseC(path.path).isSuccess &&
+          Option(path.renamedFrom).exists(_.forall(name => exact(name) &&
+            org.goldenport.cncf.processexecution.GitPath.parseC(name).isSuccess)) &&
+          " MADRCU?!T".contains(path.index) && " MADRCU?!T".contains(path.worktree) &&
+          (!resolved || (!path.unmerged && path.worktree == ' ' && path.index != '?' && path.index != '!'))
+      }))
+  }
   def namespace(target: Target): String = "merge-check-continuation-" + target.frontierRevision
   def adoptionKey(target: Target): String = namespace(target) + "-adopted"
   private def _retry_suffix(target: Target): String = target.intentKey.stripPrefix(
     N.candidateKey(target.sourceNamespace, "validation-intent-" + target.checkIndex))
-  private def _frontier_key(target: Target): String = N.candidateKey(target.sourceNamespace,
+  private def _frontier_key(target: Target): String = if (target.repairStopped)
+    "repair-" + (target.frontierRevision.toLong - 1L) + "-deterministic-lint-blocked"
+  else N.candidateKey(target.sourceNamespace,
     if (target.preparationRefusal.nonEmpty) "validation-preparation-rejected-" + target.checkIndex
     else if (target.timedOut) "validation-result-" + target.checkIndex
     else "validation-intent-" + target.checkIndex + _retry_suffix(target))
@@ -188,77 +201,104 @@ private[smworkflow] object RepositorySyncMergeCheckContinuation {
   private[admission] def recordedTimeout(check: C.Check, receipt: C.Receipt): Boolean =
     receipt.identity == check.identity && receipt.termination == "timed-out" && receipt.exitCode.isEmpty &&
       receipt.sbt.exists(facts => facts.kind == check.kind && facts.outcome == WorkflowSbtValidation.Outcome.Incomplete &&
-        receipt.processObservation.exists(process =>
-          process.termination == ProcessExecutionTermination.TimedOut && WorkflowSbtCapture.valid(process, facts)))
-  def validPrefix(receipts: Vector[C.Receipt], checks: Vector[C.Check]): Boolean =
-    receipts != null && receipts.forall(_ != null) && checks != null && checks.forall(_ != null) && receipts.size <= checks.size + 2 &&
-      receipts.map(_.identity) == (Vector("index-local", "index-remote") ++ checks.map(_.identity)).take(receipts.size) &&
-      C.successful(receipts, merge = true, selected = checks)
-  def validTarget(t: Target): Boolean = t != null && exact(t.componentInstance) && exact(t.sessionId) && t.context != null &&
+        receipt.processObservation.exists { process =>
+          process.termination match {
+            case ProcessExecutionTermination.TimedOut => WorkflowSbtCapture.valid(process, facts)
+            case _ => false
+          }
+        })
+  private[admission] def recordedRepairFailure(check: C.Check, receipt: C.Receipt): Boolean =
+    check.kind == WorkflowSbtValidation.Kind.FixCheck && check.lintPaths.exists(_.nonEmpty) &&
+      receipt.sbt.exists(_.outcome == WorkflowSbtValidation.Outcome.Failed) &&
+      RepositorySyncFormalFailureContinuation.completeFailure(receipt, check)
+  def validPrefix(receipts: Vector[C.Receipt], checks: Vector[C.Check]): Boolean = Option(receipts).exists { saved =>
+    Option(checks).exists { selected =>
+      val vectorspresent = saved.forall(Option(_).nonEmpty) && selected.forall(Option(_).nonEmpty)
+      vectorspresent && saved.size <= selected.size + 2 &&
+        saved.map(_.identity).equals((Vector("index-local", "index-remote") ++ selected.map(_.identity)).take(saved.size)) &&
+        C.successful(saved, merge = true, selected = selected)
+    }
+  }
+  def validTarget(value: Target): Boolean = Option(value).exists { t =>
+    exact(t.componentInstance) && exact(t.sessionId) && Option(t.context).nonEmpty &&
     t.context.productIterator.forall(v => v.isInstanceOf[String] && exact(v.asInstanceOf[String])) &&
     exact(t.root) && scala.util.Try(java.nio.file.Path.of(t.root).isAbsolute).getOrElse(false) && exact(t.endpoint) &&
     Vector(t.frontierRevision, t.candidateRevision, t.intentRevision).forall(revision) && _namespace(t.sourceNamespace) &&
     t.candidateRevision.toLong < t.intentRevision.toLong && t.intentRevision.toLong <= t.frontierRevision.toLong &&
-    t.candidateKey == N.candidateKey(t.sourceNamespace, "pending-merge") &&
-    t.intentKey != null && t.intentKey.startsWith(N.candidateKey(t.sourceNamespace, "validation-intent-" + t.checkIndex)) &&
+    N.candidateKey(t.sourceNamespace, "pending-merge").equals(t.candidateKey) &&
+    Option(t.intentKey).exists(_.startsWith(N.candidateKey(t.sourceNamespace, "validation-intent-" + t.checkIndex))) &&
     (_retry_suffix(t).isEmpty || (_retry_suffix(t).matches("-retry-[1-9][0-9]*") &&
-      t.check != null && t.check.native != null && t.check.native.nonEmpty && !t.timedOut &&
-      t.preparationRefusal != null && t.preparationRefusal.isEmpty)) &&
-    t.phase != null && t.phase.forall(Set("local-main-local", "local-main-remote")) &&
+      Option(t.check).exists(check => Option(check.native).exists(_.nonEmpty)) && !t.timedOut && !t.repairStopped &&
+      Option(t.preparationRefusal).exists(_.isEmpty))) &&
+    Option(t.phase).exists(_.forall(Set("local-main-local", "local-main-remote"))) &&
     t.candidateReference == _reference(t.sessionId, _phase_key(t.phase, t.candidateKey)) &&
     t.intentReference == _reference(t.sessionId, _phase_key(t.phase, t.intentKey)) &&
-    t.frontierCause == "native-repository:" + t.sessionId + ":" + _phase_key(t.phase, _frontier_key(t)) &&
-    t.selectedChecks != null && t.checkIndex >= 0 &&
+    ("native-repository:" + t.sessionId + ":" + _phase_key(t.phase, _frontier_key(t))).equals(t.frontierCause) &&
+    Option(t.selectedChecks).nonEmpty && t.checkIndex >= 0 &&
     (Vector(C.Check("index-local", 0), C.Check("index-remote", 0)) ++ t.selectedChecks).lift(t.checkIndex).contains(t.check) &&
-    t.successfulPrefix != null && t.successfulPrefix.size == t.checkIndex && validPrefix(t.successfulPrefix, t.selectedChecks) &&
-    t.validationPolicy != null && t.validationPolicy.validateC.isSuccess && t.actual != null && _observed(t.actual.observed, true) &&
-    t.actual.observed.branch == t.context.localBranch && t.actual.mergeHead != null && t.actual.mergeHead.exists(_oid) &&
+    Option(t.successfulPrefix).exists(_.size == t.checkIndex) && validPrefix(t.successfulPrefix, t.selectedChecks) &&
+    Option(t.validationPolicy).exists(_.validateC.isSuccess) && Option(t.actual).exists(actual => _observed(actual.observed, true)) &&
+    t.actual.observed.branch.equals(t.context.localBranch) && Option(t.actual.mergeHead).exists(_.exists(_oid)) &&
     t.actual.mergeHead == t.actual.observed.trackingTip &&
-    t.indexTree != null && t.indexTree.matches("[0-9a-f]{40}|[0-9a-f]{64}") &&
-    t.processPlan != null && t.processPlan.asObject.exists(_.nonEmpty) && t.pushDirection != null &&
-    t.pushDirection.forall(d => d != null && d.target.sessionId == t.sessionId && d.target.context == t.context &&
+    _oid(t.indexTree) &&
+    Option(t.processPlan).exists(_.asObject.exists(_.nonEmpty)) && Option(t.pushDirection).nonEmpty &&
+    t.pushDirection.forall(d => Option(d).nonEmpty && d.target.sessionId == t.sessionId && d.target.context == t.context &&
       d.target.root == t.root && d.target.endpoint == t.endpoint && d.target.validationPolicy == t.validationPolicy &&
-      d.asJson.as[P.Direction].isRight) && t.preparationRefusal != null &&
+      d.asJson.as[P.Direction].isRight) && Option(t.preparationRefusal).nonEmpty &&
     t.preparationRefusal.forall(p => validPreparation(p) && t.checkIndex >= 2 && p.kind == t.check.kind &&
       p.workspaceId == t.check.workspaceIdentity) &&
     (!t.timedOut || (t.preparationRefusal.isEmpty && t.checkIndex >= 2)) &&
-    t.frontierRevision.toLong == t.intentRevision.toLong + (if (t.preparationRefusal.nonEmpty || t.timedOut) 1 else 0) &&
+    (!t.repairStopped || (!t.timedOut && t.preparationRefusal.isEmpty && t.checkIndex >= 2 &&
+      t.check.kind == WorkflowSbtValidation.Kind.FixCheck && t.check.lintPaths.exists(_.nonEmpty))) &&
+    RepositorySyncRevisedMergeCandidate.valid(t, _observed(_, true)) &&
+    t.frontierRevision.toLong == t.intentRevision.toLong +
+      (if (t.repairStopped) 3 else if (t.preparationRefusal.nonEmpty || t.timedOut) 1 else 0) &&
     t.continuationPolicy == policy && (for {
       candidate <- N.codec.decode(t.candidatePayload)
       intent <- N.codec.decode(t.intentPayload)
       state <- intent.validation.toRight("Missing exact intent state")
-    } yield N.codec.encode(candidate) == t.candidatePayload && N.codec.encode(intent) == t.intentPayload &&
+    } yield N.codec.encode(candidate).equals(t.candidatePayload) && N.codec.encode(intent).equals(t.intentPayload) &&
       candidate.stage == "PendingMergePrepared" && candidate.validation.isEmpty && candidate.root == t.root &&
       _observed(candidate.before, false) && candidate.before.head == t.actual.observed.head &&
       candidate.mergeHead == t.actual.mergeHead && candidate.after.contains(t.actual.observed) && candidate.indexTree.contains(t.indexTree) &&
       candidate.pushContinuation == t.pushDirection && candidate.validationPreparation.isEmpty &&
-      intent == candidate.copy(stage = "ValidationChecking", validation = Some(state)) &&
+      intent.equals(candidate.copy(stage = "ValidationChecking", validation = Some(state))) &&
       state.sourceRevision == t.candidateRevision && state.selected == t.selectedChecks && state.receipts == t.successfulPrefix &&
       C.applies(state, t.validationPolicy)).getOrElse(false)
+  }
 
   final case class Direction(target: Target, choice: String, rationale: String, participant: String,
     reference: ContextReference, priorExecutionEnded: Boolean, acceptOriginalUncertainty: Boolean)
   object Direction {
     given Encoder[Direction] = deriveEncoder
     private val _raw: Decoder[Direction] = deriveDecoder
-    given Decoder[Direction] = Decoder.instance(c => _raw(c).flatMap(value =>
-      if (value.asJson == c.value && value.choice == choices.head && bindingC(value.target.componentInstance,
+    given Decoder[Direction] = Decoder.instance(c => _raw(c).flatMap { value =>
+      val encoded: Json = value.asJson
+      val supplied: Json = c.value
+      if (encoded == supplied && RepositorySyncRevisedMergeCandidate.availableChoices(value.target).headOption.contains(value.choice) && bindingC(value.target.componentInstance,
           value.target, value.choice, value.rationale, value.participant, value.reference,
           value.priorExecutionEnded, value.acceptOriginalUncertainty).isSuccess) Right(value)
-      else Left(DecodingFailure("Merge check direction requires exact Human assertions and scope", c.history))))
+      else Left(DecodingFailure("Merge check direction requires exact Human assertions and scope", c.history))
+    })
   }
   def decodeAnswer(value: Json): Either[String, RepositorySyncValidationContinuation.Answer] = for {
     wire <- Option(value).toRight("Merge check answer is absent")
     answer <- wire.as[RepositorySyncValidationContinuation.Answer].left.map(_.message)
-    _ <- Either.cond(answer.asJson == wire && choices.contains(answer.choice) && ordinary(answer.rationale) &&
-      (answer.choice == "Defer" || (answer.priorExecutionEnded && answer.acceptOriginalUncertainty)), (),
-      "Merge check answer requires exact fields and explicit terminal/uncertainty acceptance")
+    encoded: Json = answer.asJson
+    _ <- Either.cond(encoded == wire && RepositorySyncRevisedMergeCandidate.knownChoice(answer.choice) && ordinary(answer.rationale), (),
+      "Merge check answer requires exact fields")
   } yield answer
+  private[admission] def admitsAnswer(target: Target, choice: String, ended: Boolean, accepted: Boolean): Boolean = {
+    val choices: Vector[String] = RepositorySyncRevisedMergeCandidate.availableChoices(target)
+    choices.exists(_.equals(choice)) &&
+      (choice == "Defer" || (ended && accepted != target.repairStopped))
+  }
+
   def bindingC(component: String, target: Target, choice: String, rationale: String, participant: String,
     reference: ContextReference, ended: Boolean, accepted: Boolean): Consequence[Json] =
     if (!validTarget(target) || component != target.componentInstance || participant != target.context.participantIdentity ||
-        !choices.contains(choice) || !ordinary(rationale) || reference == null || !exact(reference.identity) || !exact(reference.revision) ||
-        (choice != "Defer" && (!ended || !accepted)))
+        !admitsAnswer(target, choice, ended, accepted) || !ordinary(rationale) ||
+        !Option(reference).exists(value => exact(value.identity) && exact(value.revision)))
       N.invalid("merge check direction requires exact original authority and explicit Human assertions")
     else Consequence.success(Json.obj("componentInstance" -> component.asJson,
       "repositoryValidationContinuation" -> Json.obj("target" -> target.asJson,
@@ -266,11 +306,17 @@ private[smworkflow] object RepositorySyncMergeCheckContinuation {
           "participant" -> participant.asJson, "reference" -> reference.asJson,
           "priorExecutionEnded" -> ended.asJson, "acceptOriginalUncertainty" -> accepted.asJson))))
   private[admission] def executionEvidenceValid(input: V.RepositorySyncValidationContinuationAdoptionInput, target: Target): Boolean =
-    input != null && target != null && input.sessionId == target.sessionId && input.reference != null &&
-      exact(input.reference.identity) && exact(input.reference.revision) && input.executionEvidence != null &&
-      input.executionEvidence.workerIdentity != null && input.executionEvidence.workerIdentity.contains(target.context.participantIdentity) &&
-      input.executionEvidence.references != null && input.executionEvidence.references.forall(r => r != null && exact(r.identity) && exact(r.revision)) &&
-      input.executionEvidence.references.exists(r => r.identity == input.reference.identity && r.revision == input.reference.revision)
+    Option(input).exists { command => Option(target).exists { selected =>
+      selected.sessionId.equals(command.sessionId) && Option(command.reference).exists { reference =>
+        exact(reference.identity) && exact(reference.revision) && Option(command.executionEvidence).exists { evidence =>
+          Option(evidence.workerIdentity).exists(_.exists(selected.context.participantIdentity.equals)) &&
+            Option(evidence.references).exists { references =>
+              references.forall(item => Option(item).exists(r => exact(r.identity) && exact(r.revision))) &&
+                references.exists(r => reference.identity.equals(r.identity) && reference.revision.equals(r.revision))
+            }
+        }
+      }
+    }}
 
   final case class Saved(stage: N.Stage, direction: Direction)
   final case class Source(session: F.Session, store: N.Store, candidate: N.Stage, intent: N.Stage, frontier: N.Stage, target: Target)
@@ -279,7 +325,7 @@ private[smworkflow] object RepositorySyncMergeCheckContinuation {
   private[admission] object HostPlanDecoder extends ComponentConfigurationDecoder[Json] {
     def decode(value: ConfigurationValue): Consequence[Json] = for {
       plan <- (value match {
-        case ConfigurationValue.StringValue(text) if text != null => io.circe.parser.parse(text).left.map(_.message)
+        case ConfigurationValue.StringValue(text) if Option(text).nonEmpty => io.circe.parser.parse(text).left.map(_.message)
         case other => GoalPhaseWholePhaseCandidateRecovery.configurationJson(other)
       }).fold(N.invalid, Consequence.success)
       _ <- if (plan.asObject.exists(_.nonEmpty)) Consequence.unit else N.invalid("ordinary resolved process plan is malformed")
@@ -297,6 +343,36 @@ private[smworkflow] object RepositorySyncMergeCheckContinuation {
   private def _history_c(current: InstanceRecord, stage: N.Stage): Consequence[Unit] =
     prefixC(current, stage.record.revision.value.toString).flatMap(actual =>
       if (actual == stage.record) Consequence.unit else N.invalid("merge check source crosses native history"))
+
+  private def _adjacent(prior: N.Stage, next: N.Stage): Boolean = {
+    val priorrevision: InstanceRevision = prior.record.revision.next
+    val nextrevision: InstanceRevision = next.record.revision
+    val priorhistory: Vector[HistoryEntry] = prior.record.history
+    val nexthistory: Vector[HistoryEntry] = next.record.history.dropRight(1)
+    nextrevision.equals(priorrevision) && nexthistory.equals(priorhistory)
+  }
+
+  private def _active(record: InstanceRecord): Boolean = record.lifecycle match {
+    case Lifecycle.Active => true
+    case _ => false
+  }
+
+  private def _repair_stop_c(store: N.Store, target: Target, intent: N.Stage, result: N.Stage,
+    frontier: N.Stage): Consequence[Unit] = for {
+    required <- _load_c(store, N.candidateKey(target.sourceNamespace, "validation-repair-required"))
+    state <- result.payload.validation.map(Consequence.success).getOrElse(N.invalid("FixCheck repair stop has no retained result"))
+    failedpayload: N.Payload = result.payload
+    expected: N.Payload = intent.payload.copy(validation = intent.payload.validation.map(_.copy(
+      receipts = target.successfulPrefix ++ state.receipts.lastOption.toVector)))
+    requiredpayload: N.Payload = required.payload
+    expectedrequired: N.Payload = failedpayload.copy(stage = "ValidationRepairRequired")
+    stoppedpayload: N.Payload = frontier.payload
+    expectedstopped: N.Payload = failedpayload.copy(stage = "RepairDecisionRequired")
+    _ <- if (_adjacent(intent, result) && _adjacent(result, required) && _adjacent(required, frontier) &&
+        state.receipts.lastOption.exists(recordedRepairFailure(target.check, _)) &&
+        failedpayload.equals(expected) && requiredpayload.equals(expectedrequired) && stoppedpayload.equals(expectedstopped)) Consequence.unit
+      else N.invalid("FixCheck repair stop crosses its failed result or native repair history")
+  } yield ()
   private def _inherited_c(store: N.Store, candidate: N.Stage, namespace: String, validation: C.Policy,
     checks: Vector[C.Check]): Consequence[Vector[C.Receipt]] =
     if (candidate.payload.mergeCheckContinuation.exists(direction => namespace == RepositorySyncMergeCheckContinuation.namespace(direction.target)))
@@ -305,7 +381,7 @@ private[smworkflow] object RepositorySyncMergeCheckContinuation {
       RepositorySyncFormalFailureContinuation.retainedSeedC(store, candidate, namespace, validation, checks)
     else RepositorySyncRequiredLintContinuation.seedC(store, candidate, namespace, validation, checks)
   private def _authenticate_c(store: N.Store, current: InstanceRecord, target: Target): Consequence[(N.Stage, N.Stage, N.Stage)] = for {
-    _ <- if (validTarget(target) && target.componentInstance == store.core.component.get.core.instanceId.canonicalKey &&
+    _ <- if (validTarget(target) && store.core.component.exists(component => target.componentInstance.equals(component.core.instanceId.canonicalKey)) &&
         target.sessionId == store.identity && target.context == store.context && target.root == store.original.repositoryRoot &&
         target.phase == store.phase &&
         target.endpoint == store.declaration.target.endpoint && store.declaration.input.repositoryIdentity == store.context.repositoryIdentity &&
@@ -322,28 +398,32 @@ private[smworkflow] object RepositorySyncMergeCheckContinuation {
     result <- store.scoped("").loadC(N.candidateKey(target.sourceNamespace, "validation-result-" + target.checkIndex + _retry_suffix(target)))
     _ <- _history_c(before, candidate)
     _ <- _history_c(before, intent)
-    _ <- if (frontier.record == before && before.lifecycle == Lifecycle.Active && before.suspension.isEmpty &&
-        before.causation.value == target.frontierCause && candidate.record.revision.value.toString == target.candidateRevision &&
-        intent.record.revision.value.toString == target.intentRevision && N.codec.encode(candidate.payload) == target.candidatePayload &&
-        N.codec.encode(intent.payload) == target.intentPayload &&
-        (if (target.timedOut) result.contains(frontier) && frontier.record.revision == intent.record.revision.next &&
-          frontier.record.history.dropRight(1) == intent.record.history && frontier.payload.validation.exists { state =>
+    _ <- if (frontier.record.equals(before) && _active(before) && before.suspension.isEmpty &&
+        target.frontierCause.equals(before.causation.value) && target.candidateRevision.equals(candidate.record.revision.value.toString) &&
+        target.intentRevision.equals(intent.record.revision.value.toString) && N.codec.encode(candidate.payload).equals(target.candidatePayload) &&
+        N.codec.encode(intent.payload).equals(target.intentPayload) &&
+        (if (target.repairStopped) result.nonEmpty
+        else if (target.timedOut) result.contains(frontier) && _adjacent(intent, frontier) && frontier.payload.validation.exists { state =>
             state.receipts.lastOption.exists(receipt => recordedTimeout(target.check, receipt)) &&
-              frontier.payload == intent.payload.copy(validation = intent.payload.validation.map(_.copy(
-                receipts = target.successfulPrefix ++ state.receipts.lastOption.toVector)))
+              frontier.payload.equals(intent.payload.copy(validation = intent.payload.validation.map(_.copy(
+                receipts = target.successfulPrefix ++ state.receipts.lastOption.toVector))))
           }
         else result.isEmpty && (target.preparationRefusal match {
           case None => frontier == intent
-          case Some(refusal) => frontier.record.revision == intent.record.revision.next &&
-            frontier.record.history.dropRight(1) == intent.record.history && frontier.payload == intent.payload.copy(
-              stage = "ValidationPreparationRejected", validationPreparation = Some(refusal))
+          case Some(refusal) =>
+            val expected: N.Payload = intent.payload.copy(stage = "ValidationPreparationRejected", validationPreparation = Some(refusal))
+            _adjacent(intent, frontier) && frontier.payload.equals(expected)
         }))) Consequence.unit else N.invalid("merge check source, original result or typed refusal is crossed")
+    _ <- if (target.repairStopped)
+      result.map(_repair_stop_c(store, target, intent, _, frontier))
+        .getOrElse(N.invalid("FixCheck repair stop has no actual result"))
+    else Consequence.unit
     selected <- store.scoped("").currentMergeCandidateC(before)
     _ <- if (selected.pending == candidate && selected.namespace == target.sourceNamespace) Consequence.unit
       else N.invalid("merge check source is not the actual historical candidate")
     push <- P.selectedC(store.scoped(""), before)
     _ <- if (push.map(_.direction) == target.pushDirection) Consequence.unit else N.invalid("merge check source lost its original finite push direction")
-    state = intent.payload.validation.get
+    state <- intent.payload.validation.map(Consequence.success).getOrElse(N.invalid("Merge check intent has no validation selection"))
     seed <- _inherited_c(store, candidate, target.sourceNamespace, target.validationPolicy, target.selectedChecks)
     _ <- if (target.successfulPrefix.take(seed.size) == seed) Consequence.unit else N.invalid("merge check prefix lost its authenticated inherited receipts")
     _ <- (seed.size until target.successfulPrefix.size).foldLeft(Consequence.unit) { (prior, index) => prior.flatMap { _ => for {
@@ -352,9 +432,11 @@ private[smworkflow] object RepositorySyncMergeCheckContinuation {
       (prepared, saved) = pair
       _ <- _history_c(before, prepared)
       _ <- _history_c(before, saved)
-      _ <- if (saved.record.revision == prepared.record.revision.next && saved.record.history.dropRight(1) == prepared.record.history &&
-          prepared.payload == candidate.payload.copy(stage = "ValidationChecking", validation = Some(state.copy(receipts = target.successfulPrefix.take(index)))) &&
-          saved.payload == candidate.payload.copy(stage = "ValidationChecking", validation = Some(state.copy(receipts = target.successfulPrefix.take(index + 1)))))
+      expectedprepared: N.Payload = candidate.payload.copy(stage = "ValidationChecking",
+        validation = Some(state.copy(receipts = target.successfulPrefix.take(index))))
+      expectedsaved: N.Payload = candidate.payload.copy(stage = "ValidationChecking",
+        validation = Some(state.copy(receipts = target.successfulPrefix.take(index + 1))))
+      _ <- if (_adjacent(prepared, saved) && prepared.payload.equals(expectedprepared) && saved.payload.equals(expectedsaved))
         Consequence.unit else N.invalid("merge check prefix lacks actual adjacent selected intent/result receipts")
     } yield () }}
     _ <- if (_retry_suffix(target).isEmpty) Consequence.unit else for {
@@ -363,10 +445,10 @@ private[smworkflow] object RepositorySyncMergeCheckContinuation {
           .flatMap(_.map(pair => Consequence.success(pair._2)).getOrElse(N.invalid("retry has no preceding successful prefix")))
       resolved <- C.returnedErrorRetryC(store.scoped(""), target.sourceNamespace, previous, state,
         target.check, target.checkIndex, merge = true)
-      _ <- if (C.retrySuffix(resolved._2) == _retry_suffix(target) &&
-          intent.record.revision == resolved._1.record.revision.next &&
-          intent.record.history.dropRight(1) == resolved._1.record.history &&
-          intent.payload == resolved._1.payload.copy(validationExecutionError = None)) Consequence.unit
+      previousintent = resolved._1
+      expected: N.Payload = previousintent.payload.copy(validationExecutionError = None)
+      _ <- if (_retry_suffix(target).equals(C.retrySuffix(resolved._2)) &&
+          _adjacent(previousintent, intent) && intent.payload.equals(expected)) Consequence.unit
         else N.invalid("merge retry frontier crosses its returned-error chain")
     } yield ()
   } yield (candidate, intent, frontier)
@@ -375,9 +457,9 @@ private[smworkflow] object RepositorySyncMergeCheckContinuation {
     validation: C.Policy, acknowledge: String => Consequence[Unit]): Consequence[Source] = for {
     session <- F.sessionC(identity, d, definition, core)
     current = session.started.current
-    _ <- if (current.lifecycle == Lifecycle.Active && current.suspension.isEmpty && current.currentProgression.exists(p =>
-        Set("sync.ValidationChecking", "sync.ValidationPreparationRejected")(p.value))) Consequence.unit
-      else N.invalid("merge check continuation requires an active unsuspended resultless check, typed timeout or typed preparation refusal")
+    _ <- if (_active(current) && current.suspension.isEmpty && current.currentProgression.exists(p =>
+        Set("sync.ValidationChecking", "sync.ValidationPreparationRejected", "sync.RepairDecisionRequired")(p.value))) Consequence.unit
+      else N.invalid("merge check continuation requires an active unsuspended check interruption or scoped FixCheck repair stop")
     store <- N.bindC(session, d, core, acknowledge)
     candidate <- store.currentMergeCandidateC(current)
     prefix = "native-repository:" + identity + ":"
@@ -385,7 +467,8 @@ private[smworkflow] object RepositorySyncMergeCheckContinuation {
     state <- frontier.payload.validation.map(Consequence.success).getOrElse(N.invalid("merge check frontier has no actual selected state"))
     timedout = state.selected.lift(state.receipts.size - 3).exists(check =>
       state.receipts.lastOption.exists(receipt => recordedTimeout(check, receipt)))
-    succeeded = if (timedout) state.receipts.dropRight(1) else state.receipts
+    repairstopped = frontier.payload.stage == "RepairDecisionRequired"
+    succeeded = if (timedout || repairstopped) state.receipts.dropRight(1) else state.receipts
     index = succeeded.size
     check <- (Vector(C.Check("index-local", 0), C.Check("index-remote", 0)) ++ state.selected).lift(index)
       .map(Consequence.success).getOrElse(N.invalid("merge check frontier has no missing selected check"))
@@ -401,15 +484,23 @@ private[smworkflow] object RepositorySyncMergeCheckContinuation {
     actual <- G.inspectC(core)
     _ <- store.scopeC(actual.observed)
     tree <- G.indexTreeC(core)
-    _ <- C.preconditionsC(store, candidate.pending)
+    original <- candidate.pending.payload.after.map(observed => Consequence.success(G.Native(observed, candidate.pending.payload.mergeHead)))
+      .getOrElse(N.invalid("merge check original candidate has no observation"))
+    originaltree <- candidate.pending.payload.indexTree.map(Consequence.success)
+      .getOrElse(N.invalid("merge check original candidate has no index tree"))
+    _ <- if (!repairstopped || (tree != originaltree && state.receipts.lastOption.exists(recordedRepairFailure(check, _)))) Consequence.unit
+      else N.invalid("this repair stop requires a revised tree and a complete scoped FixCheck failure")
+    revised <- RepositorySyncRevisedMergeCandidate.observeC(store, candidate.pending, original, originaltree, actual, tree,
+      timedout || repairstopped, check, _observed(_, true))
     plan <- hostPlanC(core)
+    component <- core.component.map(Consequence.success).getOrElse(N.invalid("Merge check continuation Component is absent"))
     candidatekey = N.candidateKey(candidate.namespace, "pending-merge")
-    target = Target(core.component.get.core.instanceId.canonicalKey, identity, session.context, store.original.repositoryRoot,
+    target = Target(component.core.instanceId.canonicalKey, identity, session.context, store.original.repositoryRoot,
       d.target.endpoint, current.revision.value.toString, current.causation.value, candidate.namespace, candidatekey,
       candidate.pending.record.revision.value.toString, _reference(identity, store.key(candidatekey)), N.codec.encode(candidate.pending.payload),
       intentkey, intent.record.revision.value.toString, _reference(identity, store.key(intentkey)), N.codec.encode(intent.payload), index, check,
-      state.selected, succeeded, validation, actual, tree, plan, candidate.pending.payload.pushContinuation,
-      frontier.payload.validationPreparation, policy, timedout, store.phase)
+      state.selected, succeeded, validation, if (revised.isEmpty) actual else original, originaltree, plan,
+      candidate.pending.payload.pushContinuation, frontier.payload.validationPreparation, policy, timedout, store.phase, revised, repairstopped)
     authenticated <- _authenticate_c(store, current, target)
   } yield Source(session, store, authenticated._1, authenticated._2, authenticated._3, target)
   def selectedC(store: N.Store, current: InstanceRecord): Consequence[Option[Saved]] =
@@ -422,24 +513,25 @@ private[smworkflow] object RepositorySyncMergeCheckContinuation {
         direction <- saved.payload.mergeCheckContinuation.map(Consequence.success).getOrElse(N.invalid("merge check adoption direction is absent"))
         _ <- direction.asJson.as[Direction].fold(e => N.invalid(e.message), _ => Consequence.unit)
         source <- _authenticate_c(store, current, direction.target)
-        _ <- if (key == store.key(adoptionKey(direction.target)) && saved.record == prefix && prefix.revision == source._3.record.revision.next &&
-            prefix.history.dropRight(1) == source._3.record.history && prefix.lifecycle == Lifecycle.Active && prefix.suspension.isEmpty &&
-            saved.payload == source._3.payload.copy(stage = "MergeCheckContinuationAdmitted", mergeCheckContinuation = Some(direction)))
+        _ <- if (key.equals(store.key(adoptionKey(direction.target))) && saved.record.equals(prefix) &&
+            _adjacent(source._3, saved) && _active(prefix) && prefix.suspension.isEmpty &&
+            saved.payload.equals(source._3.payload.copy(stage = "MergeCheckContinuationAdmitted", mergeCheckContinuation = Some(direction))))
           Consequence.unit else N.invalid("merge check adoption is not its exact adjacent native direction")
       } yield Some(Saved(saved, direction))
     }
   def describeC(identity: String, d: F.Declaration, definition: DefinitionBinding, core: ActionCall.Core,
     validation: C.Policy, acknowledge: String => Consequence[Unit]): Consequence[V.RepositorySyncValidationContinuationDescriptionResult] =
     sourceC(identity, d, definition, core, validation, acknowledge).map(source =>
-      V.RepositorySyncValidationContinuationDescriptionResult(identity, "adoption-required", if (source.target.timedOut) _timeout_message else message,
-        source.target.componentInstance, targetRecord(source.target), choices, RepositorySyncValidationContinuation.adoptionOperation))
+      V.RepositorySyncValidationContinuationDescriptionResult(identity, "adoption-required", RepositorySyncRevisedMergeCandidate.message(source.target, _timeout_message),
+        source.target.componentInstance, targetRecord(source.target), RepositorySyncRevisedMergeCandidate.availableChoices(source.target), RepositorySyncValidationContinuation.adoptionOperation))
   def adoptC(input: V.RepositorySyncValidationContinuationAdoptionInput, d: F.Declaration, definition: DefinitionBinding,
     core: ActionCall.Core, validation: C.Policy, installation: RepositorySyncValidationContinuation.Installation,
     acknowledge: String => Consequence[Unit]): Consequence[V.RepositorySyncValidationContinuationAdoptionResult] = for {
     target <- targetC(input.target)
     _ <- if (executionEvidenceValid(input, target)) Consequence.unit else N.invalid("merge check evidence must contain its exact reference and original worker")
     reference = ContextReference(input.reference.identity, input.reference.revision)
-    binding <- bindingC(core.component.get.core.instanceId.canonicalKey, target, input.choice, input.rationale,
+    component <- core.component.map(Consequence.success).getOrElse(N.invalid("Merge check adoption Component is absent"))
+    binding <- bindingC(component.core.instanceId.canonicalKey, target, input.choice, input.rationale,
       target.context.participantIdentity, reference, input.priorExecutionEnded, input.acceptOriginalUncertainty)
     _ <- installation.evidence.admitC(core, reference, binding)
     session <- F.sessionC(input.sessionId, d, definition, core)
@@ -464,23 +556,27 @@ private[smworkflow] object RepositorySyncMergeCheckContinuation {
       } yield result
     }
   } yield V.RepositorySyncValidationContinuationAdoptionResult(input.sessionId, outcome != "deferred", outcome,
-    if (target.timedOut) _timeout_message else message)
+    RepositorySyncRevisedMergeCandidate.message(target, _timeout_message))
+
   def requireCurrentContextC(store: N.Store, target: Target, validation: C.Policy): Consequence[Unit] = for {
     actual <- G.inspectC(store.core)
     _ <- store.scopeC(actual.observed)
     tree <- G.indexTreeC(store.core)
     host <- hostPlanC(store.core)
-    _ <- if (actual == target.actual && tree == target.indexTree && host == target.processPlan && validation == target.validationPolicy)
+    _ <- if (actual == target.revised.fold(target.actual)(_.actual) &&
+        tree == target.revised.fold(target.indexTree)(_.indexTree) && host == target.processPlan && validation == target.validationPolicy)
       Consequence.unit else N.invalid("merge check current candidate, index, host program plan or selected policy changed")
   } yield ()
   def authenticateCandidateC(store: N.Store, current: InstanceRecord, candidate: N.Stage, selected: String): Consequence[Unit] = for {
     historical <- prefixC(current, candidate.record.revision.value.toString)
     saved <- selectedC(store, historical).flatMap(_.map(Consequence.success).getOrElse(N.invalid("merge check candidate has no native admission")))
     source <- _authenticate_c(store, historical, saved.direction.target)
+    expected: N.Payload = RepositorySyncRevisedMergeCandidate.successorPayload(source._1.payload, saved.direction)
+    actual: N.Payload = candidate.payload
     _ <- if (selected == namespace(saved.direction.target) && candidate.record == historical &&
-        candidate.record.revision == saved.stage.record.revision.next && candidate.record.history.dropRight(1) == saved.stage.record.history &&
-        candidate.record.causation.value == "native-repository:" + store.identity + ":" + store.scoped(selected).key("pending-merge") &&
-        candidate.payload == source._1.payload.copy(validation = None, mergeCheckContinuation = Some(saved.direction)))
+        _adjacent(saved.stage, candidate) &&
+        ("native-repository:" + store.identity + ":" + store.scoped(selected).key("pending-merge")).equals(candidate.record.causation.value) &&
+        actual == expected)
       Consequence.unit else N.invalid("merge check candidate crosses its exact original payload, direction or push allowance")
   } yield ()
   def retainedSeedC(store: N.Store, candidate: N.Stage, selected: String, validation: C.Policy,
@@ -488,9 +584,10 @@ private[smworkflow] object RepositorySyncMergeCheckContinuation {
     case None => Consequence.success(Vector.empty)
     case Some(direction) => for {
       _ <- authenticateCandidateC(store, candidate.record, candidate, selected)
-      _ <- if (validation == direction.target.validationPolicy && checks == direction.target.selectedChecks) Consequence.unit
+      _ <- if (validation == direction.target.validationPolicy &&
+          (direction.target.revised.nonEmpty || checks == direction.target.selectedChecks)) Consequence.unit
         else N.invalid("merge check attempt changed its selected check identities, kinds or policy")
-    } yield direction.target.successfulPrefix
+    } yield RepositorySyncRevisedMergeCandidate.successfulSeed(direction.target)
   }
   def seedC(store: N.Store, candidate: N.Stage, selected: String, validation: C.Policy,
     checks: Vector[C.Check]): Consequence[Vector[C.Receipt]] = for {
@@ -503,8 +600,8 @@ private[smworkflow] object RepositorySyncMergeCheckContinuation {
       else N.invalid("merge check admission has already advanced or changed")
     source <- _authenticate_c(store, current, saved.direction.target)
     _ <- requireCurrentContextC(store, saved.direction.target, validation)
-    _ <- C.preconditionsC(store, source._1)
-    next <- store.saveC(N.candidateKey(namespace(saved.direction.target), "pending-merge"), "native-merge-check-source-prepared", current,
-      source._1.payload.copy(validation = None, mergeCheckContinuation = Some(saved.direction)))
+    payload = RepositorySyncRevisedMergeCandidate.successorPayload(source._1.payload, saved.direction)
+    _ <- C.preconditionsC(store, source._1.copy(payload = payload))
+    next <- store.saveC(N.candidateKey(namespace(saved.direction.target), "pending-merge"), "native-merge-check-source-prepared", current, payload)
   } yield next
 }

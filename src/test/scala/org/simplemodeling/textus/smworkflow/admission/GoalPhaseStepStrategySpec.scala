@@ -6,12 +6,15 @@ package org.simplemodeling.textus.smworkflow.admission
 
 import io.circe.Json
 import io.circe.syntax.*
+import java.nio.file.Files
+import org.scalatest.GivenWhenThen
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 import SplitPhaseExplicitPartitionFixture.take
 import GoalPhaseOrderedProgression as O
 import GoalPhaseWorkClassification as W
 import GoalPhaseStepStrategy.*
+import org.simplemodeling.textus.smworkflow.value as V
 
 /** Pure scope/lineage evidence. Provider observations are explicitly controlled
   * fixture data; native storage and caller captures live in GoalPhaseStrategySpec.
@@ -69,7 +72,6 @@ final class GoalPhaseStepStrategySpec extends AnyWordSpec with Matchers {
     val pending = take(reviewed.acceptC(O.ClosureIntentSaved(snapshot, "commit-intent")))
     take(pending.acceptC(O.StepCommitObserved("commit-intent", O.Commit("d" * 40, base.head, snapshot.tree))))
   }
-
   "A typed Step strategy" should {
     "prefer routine Sol and difficult or unclassified Astra without claiming a selected model executed" in {
       val binding = take(bindingC(take(O.startC(plan, base)), phase()))
@@ -123,6 +125,103 @@ final class GoalPhaseStepStrategySpec extends AnyWordSpec with Matchers {
       GoalPhaseStrategy.adopted(adopted(binding), phase().binding) shouldBe false
       GoalPhaseStepStrategy.adopted(phase(), binding) shouldBe false
       bindingC(closeFirst(), phase(plan.copy(revision = "changed"))).isSuccess shouldBe false
+    }
+  }
+
+}
+
+/** Caller observations are fixture-owned. Git and Compile use the ordinary host. */
+@org.goldenport.cncf.validation.annotation.ValidationSpecification(
+  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
+final class GoalPhaseStepPlanningContinuationSpec extends AnyWordSpec with Matchers with GivenWhenThen {
+  "The ordinary next-Step design and implementation" should {
+    "reopen an accepted Step across planning commits, but refuse intervening code" in {
+      Vector(true, false).foreach { planning => new GoalPhaseStepReviewRequestFixture {
+        override protected def recoveryStrategyFixture: Boolean = true
+        override protected def _recovery_plan: O.Plan = {
+          val selected = super._recovery_plan
+          selected.copy(steps = selected.steps.take(2).map(_.copy(actionPolicy = None)))
+        }
+        Given("a native two-Step Phase with an already adopted design and typed Git and Compile")
+        val root = new_review_root(if (planning) "strategy-planning" else "strategy-code")
+        val repository = root.resolve("repository")
+        var session = ""
+        var reviewed = Option.empty[V.GoalPhaseAdvanceResult]
+        var frontier = Option.empty[org.goldenport.cncf.workflow.WorkflowInstancePersistence.InstanceRecord]
+        var acceptedref = ""
+        var parent = Option.empty[O.Snapshot]
+        def _commit_input_(path: String, content: String): Unit = {
+          val file = repository.resolve(path)
+          Files.createDirectories(file.getParent)
+          Files.writeString(file, content)
+          take(_run_setup_command_(Vector("-C", repository.toString, "add", "--", path)))
+          take(_run_setup_command_(Vector("-C", repository.toString, "-c", "user.name=Fixture",
+            "-c", "user.email=fixture@example.invalid", "commit", "--only", "-m", "Commit independent input", "--", path)))
+        }
+        review_episode(root, initialize = true) { episode =>
+          session = episode.start()
+          val work = episode.advance(session)
+          work.work.flatMap(_.stepIdentity) shouldBe Some("step-1")
+          if (planning) {
+            _commit_input_("docs/phase/README.md", "# Roadmap\n")
+            _commit_input_("docs/phase/phase-future.md", "# Future Phase\n")
+          } else {
+            val source = "src/main/scala/CompileConsumer.scala"
+            _commit_input_(source, Files.readString(repository.resolve(source)) + "\n// Separate code change\n")
+          }
+          val intervening = episode.observation()
+          parent = Some(O.Snapshot(intervening.head, intervening.tree))
+          episode.complete(work, "Reviewed Step output\n", "strategy-planning-implementation")
+          val review = episode.advance(session)
+          review.work.map(_.kind) shouldBe Some("ReviewStep")
+          review.work.flatMap(_.candidate).map(_.head) shouldBe Some(intervening.head)
+          val reference = episode.review(review, "accept", "strategy-planning-independent-review")
+          acceptedref = reference.identity
+          episode.authorizeReviewed(review, reference, "strategy-planning-step-authority", parent)
+          reviewed = Some(review)
+          frontier = Some(episode.current(session))
+        }
+        val executions = review_executions(root)
+        When("a new runtime closes the reviewed Step and advances the existing Session")
+        var implementation = Option.empty[V.GoalPhaseAdvanceResult]
+        review_episode(root) { episode =>
+          if (planning) {
+            val ready = episode.native.invoke[V.GoalPhaseAdvanceResult]("advanceGoalPhase",
+              NativeWorkflowOperationInputFixture.advance(session))
+            ready.controlSummary.flatMap(_.getString("stepIdentity")) shouldBe Some("step-2")
+            val git = Vector("-C", repository.toString)
+            val original = reviewed.get.work.get.originalBase.head
+            take(_run_setup_command_(git ++ Vector("replace", parent.get.head, original)))
+            try GoalPhaseStrategyCallerFixture.adopt(root, "step", ready)(episode.native.call)
+            finally take(_run_setup_command_(git ++ Vector("replace", "-d", parent.get.head)))
+            val next = episode.advance(session)
+            next.work.map(_.kind) shouldBe Some("ImplementStep")
+            next.work.flatMap(_.stepIdentity) shouldBe Some("step-2")
+            val completed = next.work.get.completed
+            completed.size shouldBe 1
+            completed.head.commit.parent shouldBe parent.get.head
+            completed.head.commit.tree shouldBe reviewed.get.work.flatMap(_.candidate).get.tree
+            completed.head.review shouldBe Some(acceptedref)
+            episode.observation().head shouldBe completed.head.commit.identity
+            implementation = Some(next)
+          } else {
+            val rejected = episode.native.call("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(session))
+            rejected.isSuccess shouldBe false
+            rejected.toString should include ("Intervening commit changes protected inputs or files outside Phase planning documents")
+            episode.current(session).history.drop(frontier.get.history.size).exists(entry =>
+              GoalPhaseStrategy.isCause(entry.causation.value)) shouldBe false
+          }
+          episode.current(session).history.take(frontier.get.history.size) shouldBe frontier.get.history
+          review_executions(root) shouldBe executions
+        }
+        Then("re-entry returns the same work, with the same accepted predecessor and no additional checks")
+        implementation.foreach { issued =>
+          review_episode(root) { episode =>
+            episode.advance(session) shouldBe issued
+            review_executions(root) shouldBe executions
+          }
+        }
+      }}
     }
   }
 }

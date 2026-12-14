@@ -65,6 +65,7 @@ private[smworkflow] object DelegateTaskSemanticContinuation {
               direction.choice == DelegateTaskRepairContinuation.choicesFor(target).head &&
               before.selected == current.selected && (metadata ||
                 DelegateTaskRepairContinuation.eligible(payload.copy(state = current.copy(stage = "Wait"))))
+          case Some(_) => false
         }
         target.asJson == direction.target &&
           Vector(target.componentInstance, target.sessionId, target.participant).forall(_exact) &&
@@ -222,7 +223,7 @@ private[smworkflow] object DelegateTaskSemanticContinuation {
     s.input.task.nonEmpty && s.input.delegation.exists(_.role == "destination") && s.input.kind != "validation" &&
       s.stage == "Human" && s.generation > 0 && s.generation < Long.MaxValue &&
       s.automaticCount >= 0 && s.ordinaryCount >= 0 && s.ordinaryCount <= s.automaticCount &&
-      s.automaticCount < s.repairControl.effectiveLimit &&
+      s.automaticCount < s.effectiveRepairLimit &&
       s.repairControl.policy == GoalPhaseRuntimeRepairControl.version && s.repairControl.selectedLimit == s.input.repairLimit &&
       s.repairControl.effectiveLimit > 0 && (s.repairControl.stop.isEmpty || covered.nonEmpty) &&
       s.repairControl.observations.forall(o => o.scope == s.input.requestIdentity && _exact(o.reference)) &&

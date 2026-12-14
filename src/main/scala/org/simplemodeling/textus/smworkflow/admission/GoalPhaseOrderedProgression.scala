@@ -1163,7 +1163,7 @@ private[smworkflow] object GoalPhaseOrderedProgression {
       case RepairWindowHoldAdmitted(evidence) if canHoldPhaseRepair && text(evidence) =>
         success(Stage.Decision, newRepairs = 0, newOrdinaryRepairs = 0,
           newDirective = pendingRepair, newPendingRepair = None, newHeldPhaseRepair = pendingRepair,
-          reason = Some(repairWindowHeldMessage), newcontrol = repairControl.map(_.copy(observations = Vector.empty)),
+          reason = Some(repairWindowHeldMessage), newcontrol = repairControl.map(_.renewed),
           newobservations = Vector.empty)
       case RepairContinuationAdmitted(evidence) if stage == Stage.Decision && text(evidence) &&
           !documentDecision && effectiveRepairLimit > 0 &&
@@ -1173,7 +1173,7 @@ private[smworkflow] object GoalPhaseOrderedProgression {
             (decisionSource.contains(Stage.InspectCandidate) && cursor < plan.steps.size && cursor == completed.size)) =>
         success(Stage.Repair, newGeneration = generation + 1, newRepairs = 1,
           newOrdinaryRepairs = 1, newDirective = pendingRepair, newPendingRepair = None,
-          reason = None, newcontrol = repairControl.map(_.copy(observations = Vector.empty)),
+          reason = None, newcontrol = repairControl.map(_.renewed),
           newobservations = Vector.empty, clear = true)
       case DecisionResumptionAdmitted(evidence) if stage == Stage.Decision && text(evidence) &&
           documentDecision && decisionSource.exists(value => value != Stage.Decision && value != Stage.Closed) =>

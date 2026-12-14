@@ -176,12 +176,19 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
   } yield next
   def loadPayloadC(storage: WorkflowComponentStorage, id: String, revision: Long,
     core: ActionCall.Core): Consequence[Payload] = for {
+    payload <- loadCheckpointC(storage, id, revision, core)
+    state <- hydrateStateC(payload.state, id, core, Some(payload))
+  } yield payload.copy(state = state)
+
+  /** Historical direction checks compare native wire references. Only consumers of the
+    * actual selected checks need to reopen their associated capture files. */
+  private[admission] def loadCheckpointC(storage: WorkflowComponentStorage, id: String, revision: Long,
+    core: ActionCall.Core): Consequence[Payload] = for {
     port <- storage.bindMechanicalC(advanceOperation, stateCodec)
     saved <- port.loadRetainedC(reference(id, revision))(using core.executionContext)
     payload <- saved.map(x => Consequence.success(x.receipt.payload.value))
       .getOrElse(invalid("Current frontier has no canonical standalone checkpoint"))
-    state <- hydrateStateC(payload.state, id, core, Some(payload))
-  } yield payload.copy(state = state)
+  } yield payload
 
   /** Reopen only the owning destination's exact File references before any
     * behavioral or diagnostic use. Historic work input remains canonically
@@ -1453,7 +1460,12 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
     */
   private def _repair_source_c(h: Host, storage: WorkflowComponentStorage, from: InstanceRecord,
     payload: Payload, core: ActionCall.Core): Consequence[(InstanceRecord, Payload)] =
-    if (delegation && DelegateTaskRepairContinuation.hasScopedDirection(payload)) for {
+    if (delegation && payload.state.repairWindowStart.nonEmpty) for {
+      _ <- BoundedWorkRepairAllowance.delegateWindowC(storage, from, payload, core)
+      next <- if (DelegateTaskRepairContinuation.startsWindow(payload)) freshC(payload, core).map(_ => (from, payload))
+        else _implementation_source_c(h, storage, from, payload, core)
+    } yield next
+    else if (delegation && DelegateTaskRepairContinuation.hasScopedDirection(payload)) for {
       _ <- BoundedWorkRepairAllowance.delegateSourceC(storage, from, payload, core)
       _ <- freshC(payload, core)
     } yield (from, payload)

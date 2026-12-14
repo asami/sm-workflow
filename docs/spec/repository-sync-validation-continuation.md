@@ -428,6 +428,42 @@ plan. On the local-main hop the new attempt stays in the same participant and
 phase as the retained candidate. Both the original timeout and the successful
 prefix remain in native history.
 
+### Revised candidate after a FixCheck timeout or a stopped repair
+
+After a typed, ended FixCheck timeout in a Full State merge, the operator may
+prepare a revised index for the same pending merge. Describe reports
+`AuthorizeRevisedMergeValidation` when it observes such a revision. It binds the
+original timeout and candidate, the current index tree and the exact changed
+paths between the two trees. Head, merge parent, branch and tracked tip must
+still match. The revised worktree must agree with the index. The delta is
+limited to ordinary file additions and content changes. Deletions, mode
+changes, unmerged entries and unstaged changes are outside this path.
+
+The same choice is available at `RepairDecisionRequired` when ordinary
+scoped FixCheck repair stopped at its deterministic correction boundary.
+The stored nonzero FixCheck result must match its selected check and be
+followed by the original repair-required and deterministic repair-stop
+records. Other reasons for entering this state cannot supply a repair
+source. The operator confirms the ended execution. The result is known, so
+`acceptOriginalUncertainty` is false. A revised staged tree is required.
+The workflow retains the earlier result and both repair records, starts
+fresh validation with FixCheck enabled and uses the existing review and
+convergence path.
+
+Service construction for describing or adopting the retained check does not
+require its original conflict-path inventory. The first Advance obtains any
+needed current path inventory and leaves candidate admission to the owning
+continuation before validation or mutation.
+
+Human adoption authorizes the exact observed tree and its amendments, using the
+same provenance and ended-execution assertions as the existing continuation.
+Adoption records direction only. Ordinary Advance re-observes the tree,
+creates a successor candidate in the same Session and starts its validation
+with an empty receipt prefix. The earlier conflict resolutions, validation
+attempts and timeout remain in their original records. Candidate selection,
+required lint, independent review and merge/push use the normal paths. The
+successor carries the original merge parents and push allowance.
+
 The complete canonical target binds Component, original Start participant and
 context, Session, repository root and endpoint, current native frontier revision
 and causation, actual historical source namespace, complete candidate and intent

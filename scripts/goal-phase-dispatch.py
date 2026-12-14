@@ -1016,6 +1016,282 @@ def launch_identity(result):
     return identities[0]
 
 
+LEGACY_READ_ONLY_INSPECTION = 'Read-only search/file/Git inspection needed for the assignment is permitted.\n'
+INTERRUPTED_LAUNCH_SCHEMA = 'sm-workflow.interrupted-caller-launch.v1'
+
+
+def _launch_worktree(state, require_clean=False):
+    checkout = Path(state['repository'])
+    env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+    env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull, GIT_OPTIONAL_LOCKS='0',
+               GIT_NO_REPLACE_OBJECTS='1', GIT_NO_LAZY_FETCH='1')
+
+    def read_git(*arguments):
+        return subprocess.run(['git', '-C', str(checkout), '-c', 'core.fsmonitor=false', *arguments],
+                              capture_output=True, check=True, timeout=10, env=env).stdout
+
+    try:
+        if not checkout.is_absolute() or checkout.resolve(strict=True) != checkout:
+            raise ValueError('Launch requires the canonical admitted Git workspace')
+        if Path(os.fsdecode(read_git('rev-parse', '--show-toplevel')).rstrip('\n')).resolve() != checkout:
+            raise ValueError('Launch requires the canonical admitted Git workspace')
+        if require_clean:
+            pinned = state['pinnedWork']
+            if (read_git('rev-parse', '--verify', 'HEAD').decode().strip() != pinned['baseCommit'] or
+                    (pinned['candidateTree'] is not None and
+                     read_git('rev-parse', '--verify', 'HEAD^{tree}').decode().strip() != pinned['candidateTree']) or
+                    read_git('status', '--porcelain=v1', '-z', '--untracked-files=all')):
+                raise ValueError('Interrupted launch recovery requires the clean pinned Git workspace')
+    except (OSError, subprocess.SubprocessError, UnicodeError) as error:
+        raise ValueError('Admitted Git workspace is inaccessible') from error
+
+
+def _launch_handoff_path(state, ordinal=None, started_retry=False):
+    issued = alias(state['request'], 'issuedWorkContext', 'issued_work_context')
+    work = [alias(issued, 'runId', 'run_id'), alias(issued, 'continuationId', 'continuation_id'),
+            alias(issued, 'expectedRevision', 'expected_revision')]
+    if not all(isinstance(value, str) and value and value == value.strip() for value in work):
+        raise ValueError('Exact issued Session, continuation and revision are required for a launch claim')
+    work.append(len(state['attempts']) if ordinal is None else ordinal)
+    if started_retry:
+        work.append('interrupted-started')
+    key = json.dumps(work, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    return Path(state['repository']) / 'target' / 'sm-workflow' / 'tasks' / ('codex-launch-' + hashlib.sha256(key).hexdigest() + '.txt')
+
+
+def _launch_handoff_directory(path, close, create=False):
+    root, *parts = path.parent.parts
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    directory = os.open(root, flags)
+    close.callback(os.close, directory)
+    for index, part in enumerate(parts):
+        if create and index >= len(parts) - 3:
+            try:
+                os.mkdir(part, mode=0o700, dir_fd=directory)
+            except FileExistsError:
+                pass
+        directory = os.open(part, flags, dir_fd=directory)
+        close.callback(os.close, directory)
+    return directory
+
+
+def _handoff_arguments(state, path, full, retry_number=None):
+    guard = (' This is read-only work. Do not edit files.'
+             if state['role'] in ('review', 'analysis') or _delivery_acceptance(state) else '')
+    message = ('Read the complete issued instructions from this exact handoff file before taking any other action: ' +
+               json.dumps(str(path), ensure_ascii=False) + '. Read it in full and follow it exactly.' + guard)
+    name = full['task_name'] if retry_number is None else f"{full['task_name']}_retry_{retry_number}"
+    return dict(full, task_name=name, message=message)
+
+
+def _handoff_launch(state, path, full, interruption):
+    retry_start = _launch_retry_start(state, interruption)
+    retry_number = _launch_retry_number(len(state['attempts']), retry_start)
+    return _handoff_arguments(state, path, full, retry_number)
+
+
+def _modern_interruption(interruption):
+    return (isinstance(interruption, dict) and isinstance(interruption.get('stop'), dict) and
+            interruption['stop'].get('schemaVersion') == INTERRUPTED_LAUNCH_SCHEMA)
+
+
+def _interrupted_launch_identity(state, full, interruption, ordinal=None):
+    modern = _modern_interruption(interruption)
+    stop = interruption['stop'] if modern else interruption
+    continuation = alias(alias(state['request'], 'issuedWorkContext', 'issued_work_context'),
+                         'continuationId', 'continuation_id')
+    if (not state.get('pinnedWork') or
+            not isinstance(stop, dict) or stop.get('continuationId') != continuation or
+            stop.get('nativeSubmission') != 'none' or stop.get('worktreeStatus') != ''):
+        raise ValueError('Recovery requires the original pinned WorkOrder and a clean, unsubmitted stop')
+    if modern:
+        if (set(stop) != {'schemaVersion', 'continuationId', 'executorIdentity', 'confirmedAgentStatus',
+                          'worktreeStatus', 'nativeSubmission'} or
+                set(interruption) != {'stop', 'actualArguments', 'toolResult'} or
+                stop['confirmedAgentStatus'] != 'interrupted' or
+                interruption['actualArguments'] != _handoff_arguments(state, _launch_handoff_path(state, ordinal), full)):
+            raise ValueError('Recovery requires the confirmed interruption of the exact claimed launch')
+        identity = launch_identity(interruption['toolResult'])
+        if (stop['executorIdentity'] != identity or
+                not re.fullmatch(r'/(?:[A-Za-z0-9_]+/)*' + re.escape(full['task_name']), identity)):
+            raise ValueError('Recovery requires the exact canonical interrupted executor of the claimed launch')
+        return identity
+    if state['request']['work']['kind'] != 'ImplementStep':
+        raise ValueError('Legacy recovery requires the original pinned ImplementStep')
+    first, second = stop.get('firstLaunch'), stop.get('secondLaunch')
+    if (not isinstance(first, dict) or not isinstance(second, dict) or
+            first.get('confirmedAgentStatus') != 'interrupted' or second.get('outcome') != 'rejected' or
+            full['message'].splitlines(keepends=True).count(LEGACY_READ_ONLY_INSPECTION) != 1 or
+            first.get('actualArguments') != dict(full, message=full['message'].replace(LEGACY_READ_ONLY_INSPECTION, '', 1)) or
+            second.get('actualArguments') != full):
+        raise ValueError('Recovery requires the exact observed interrupted launch and exact retry arguments')
+    identity = launch_identity(first.get('toolResult'))
+    if (not re.fullmatch(r'/(?:[A-Za-z0-9_]+/)*' + re.escape(full['task_name']), identity) or
+            second.get('toolResult') != f'agent path `{identity}` already exists'):
+        raise ValueError('Recovery requires the exact canonical interrupted agent and its observed name collision')
+    return identity
+
+
+def _launch_retry_start(state, interruption):
+    attempts = state.get('attempts', [])
+    for index, attempt in enumerate(attempts):
+        recovery = attempt.get('interruptedLaunch')
+        if recovery is not None:
+            if (not isinstance(recovery, dict) or set(recovery) != {'fullLaunch', 'interruption'} or
+                    not isinstance(recovery['fullLaunch'], dict) or
+                    not isinstance(recovery['fullLaunch'].get('task_name'), str) or
+                    not isinstance(recovery['fullLaunch'].get('message'), str)):
+                raise ValueError('Retained interrupted predecessor is incomplete')
+            full = recovery['fullLaunch']
+            if (full.get('model') != attempt['concrete']['model'] or
+                    full.get('reasoning_effort') != attempt['concrete']['effort']):
+                raise ValueError('Retained interrupted predecessor crosses the rejected assignment')
+            _interrupted_launch_identity(state, full, recovery['interruption'], ordinal=index)
+            if interruption is not None:
+                raise ValueError('The interrupted predecessor was already used by this WorkOrder')
+            return index
+    return len(attempts) if interruption is not None else None
+
+
+def _launch_retry_number(index, retry_start):
+    return index - retry_start + 2 if retry_start is not None and index >= retry_start else None
+
+
+def _write_launch_handoff(path, data):
+    try:
+        with ExitStack() as close:
+            directory = _launch_handoff_directory(path, close, create=True)
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+            fd = os.open(path.name, flags, 0o600, dir_fd=directory)
+            with os.fdopen(fd, 'wb') as retained:
+                os.fchmod(retained.fileno(), 0o600)
+                retained.write(data)
+                retained.flush()
+                os.fsync(retained.fileno())
+            os.fsync(directory)
+    except FileExistsError as error:
+        raise ValueError('Launch handoff already exists for this issued WorkOrder candidate') from error
+
+
+def _launch_claim_source(state, request):
+    selected = selected_request(request)
+    if (state.get('request') != selected or not state.get('requestArtifact') or state.get('suppliedReview') or
+            any(state.get(key) is not None for key in ('actualLaunch', 'semanticResult', 'submission',
+                                                      'deliveryClarification', 'observed'))):
+        raise ValueError('Launch claim requires the exact artifact-backed Request without a collected result')
+    state = restore(state, request)
+    artifact = Path(state['requestArtifact'])
+    if (not artifact.is_absolute() or artifact.is_symlink() or not artifact.is_file() or
+            selected_request(json.loads(artifact.read_text(encoding='utf-8'))) != selected):
+        raise ValueError('Launch claim requires the exact accessible retained public Request artifact')
+    return state
+
+
+def _match_prepared_launch(state, full):
+    resolved = state['resolved']
+    available = dict(resolved['concrete'], availability='available', source=resolved['source'])
+    replay = resolve(dict(state, status='READY', launch=None), [available])
+    if replay['launch'] != full or replay['routeSelection'] != state['routeSelection']:
+        raise ValueError('Launch claim contradicts the exact prepared instructions or selected route')
+
+
+def _save_launch_handoff(state, full, interruption):
+    path = _launch_handoff_path(state, started_retry=_modern_interruption(interruption))
+    launch = _handoff_launch(state, path, full, interruption)
+    _write_launch_handoff(path, full['message'].encode('utf-8'))
+    state['launchHandoff'] = dict(path=str(path), fullLaunch=full, interruption=copy.deepcopy(interruption))
+    state['launch'] = launch
+    return state
+
+
+def _claim_launch(state, request, interruption):
+    if (state.get('status') != 'PREPARED' or any(state.get(key) is not None for key in (
+            'launchHandoff', 'launchReturn', 'executorIdentity'))):
+        raise ValueError('Launch claim requires PREPARED work without a launch or prior claim')
+    state = _launch_claim_source(state, request)
+    _launch_worktree(state, require_clean=_launch_retry_start(state, interruption) is not None)
+    full = state['launch']
+    _match_prepared_launch(state, full)
+    if interruption is not None:
+        _interrupted_launch_identity(state, full, interruption)
+    return _save_launch_handoff(state, full, interruption)
+
+
+def claim_launch(state, request):
+    """Claim one fresh artifact-backed launch and retain all its prepared instructions."""
+    return _claim_launch(state, request, None)
+
+
+def retry_interrupted_launch(state, request, stop):
+    """Claim the bounded successor to one recorded, confirmed interruption."""
+    if not isinstance(stop, dict) or not state.get('pinnedWork'):
+        raise ValueError('Recovery requires the recorded stop for the original pinned WorkOrder')
+    if stop.get('schemaVersion') != INTERRUPTED_LAUNCH_SCHEMA:
+        if set(stop) != {'continuationId', 'firstLaunch', 'secondLaunch', 'worktreeStatus', 'nativeSubmission'}:
+            raise ValueError('Recovery requires the exact saved legacy stop fields')
+        return _claim_launch(state, request, stop)
+    handoff = state.get('launchHandoff')
+    if (state.get('status') != 'STARTED' or not isinstance(handoff, dict) or not state.get('launchReturn') or
+            handoff.get('interruption') is not None or _launch_retry_start(state, None) is not None):
+        raise ValueError('Recovery requires the initial claimed STARTED work without a prior recovery')
+    state = _launch_claim_source(state, request)
+    full = handoff['fullLaunch']
+    interruption = dict(stop=stop, actualArguments=state['launch'], toolResult=state['launchReturn'])
+    if _interrupted_launch_identity(state, full, interruption) != state.get('executorIdentity'):
+        raise ValueError('Retained executor contradicts the confirmed interrupted launch')
+    _launch_worktree(state, require_clean=True)
+    _match_prepared_launch(state, full)
+    for key in ('launchReturn', 'executorIdentity', 'observed'):
+        state.pop(key, None)
+    state['status'] = 'PREPARED'
+    return _save_launch_handoff(state, full, interruption)
+
+
+def _retained_launch_handoff(state):
+    handoff = state['launchHandoff']
+    if not isinstance(handoff, dict) or set(handoff) != {'path', 'fullLaunch', 'interruption'}:
+        raise ValueError('Retained launch handoff is incomplete')
+    path = _launch_handoff_path(state, started_retry=_modern_interruption(handoff['interruption']))
+    if (handoff['path'] != str(path) or not isinstance(handoff['fullLaunch'], dict) or
+            not isinstance(handoff['fullLaunch'].get('message'), str) or not handoff['fullLaunch']['message'] or
+            not isinstance(handoff['fullLaunch'].get('task_name'), str) or
+            state['launch'] != _handoff_launch(state, path, handoff['fullLaunch'], handoff['interruption'])):
+        raise ValueError('Retained launch differs from its exact generated handoff')
+    full = handoff['fullLaunch']
+    if handoff['interruption'] is not None:
+        _interrupted_launch_identity(state, full, handoff['interruption'])
+    if state['status'] != 'PREPARED':
+        return full
+    expected = full['message'].encode('utf-8')
+    try:
+        with ExitStack() as close:
+            directory = _launch_handoff_directory(path, close)
+            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+            with os.fdopen(fd, 'rb') as retained:
+                info = os.fstat(retained.fileno())
+                if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600 or
+                        retained.read(len(expected) + 1) != expected):
+                    raise ValueError('Retained launch handoff no longer contains its exact private instructions')
+    except OSError as error:
+        raise ValueError('Retained launch handoff is inaccessible') from error
+    return full
+
+
+def _require_active_launch(state):
+    handoff = state.get('launchHandoff')
+    if (not handoff or handoff.get('interruption') is not None or _launch_retry_start(state, None) is not None or
+            not state.get('pinnedWork')):
+        return
+    path = _launch_handoff_path(state, started_retry=True)
+    try:
+        with ExitStack() as close:
+            directory = _launch_handoff_directory(path, close)
+            os.stat(path.name, dir_fd=directory, follow_symlinks=False)
+    except FileNotFoundError:
+        return
+    raise ValueError('This interrupted launch has an already claimed successor')
+
+
 def attach_subscription_capabilities(exchange, capabilities):
     """Attach already returned caller capability facts; never query a model."""
     if (not isinstance(exchange, dict) or exchange.get('schema') != 'codex.caller-tool-exchange.v1' or
@@ -1105,44 +1381,59 @@ def subscription_prepare(ack, pending, weekly, now, launch, evidence_directory):
                                  'sm-workflow.subscription-claim-consumption.v1')
 
 
+PHASE_DESIGN_CLAIM_SCHEMA = 'sm-workflow.phase-design-claim-consumption.v1'
+PHASE_DESIGN_CAPTURE_SCHEMA = 'sm-workflow.phase-design-caller-capture.v1'
+PHASE_DESIGN_EVIDENCE_MAX = 512 * 1024
+
+
+def _native_record_bytes(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True,
+                      separators=(',', ':'), allow_nan=False).encode('utf-8')
+
+
+def _native_claim_identity(ack):
+    return {key: ack[key] for key in ('sessionId', 'strategyReference', 'attemptIdentity', 'claimRevision')}
+
+
+def _native_claim_bytes(schema, identity, state):
+    return _native_record_bytes({'schema': schema, 'claimIdentity': identity, 'state': state})
+
+
+def _write_private_capture(directory, filename, data):
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    fd = os.open(filename, flags, 0o600, dir_fd=directory)
+    with os.fdopen(fd, 'wb') as retained:
+        os.fchmod(retained.fileno(), 0o600)
+        retained.write(data)
+        retained.flush()
+        os.fsync(retained.fileno())
+    os.fsync(directory)
+
+
 def _capture_native_claim(prepared, ack, evidence_directory, prefix, schema):
     """Exclusive, durable capture shared by distinct versioned native claims."""
     if not isinstance(evidence_directory, str) or not evidence_directory:
         raise ValueError('An existing task evidence directory is required')
-    identity = {k: ack[k] for k in ('sessionId', 'strategyReference', 'attemptIdentity', 'claimRevision')}
-    digest = hashlib.sha256(json.dumps(identity, ensure_ascii=False, sort_keys=True,
-                                       separators=(',', ':')).encode('utf-8')).hexdigest()
+    identity = _native_claim_identity(ack)
+    digest = hashlib.sha256(_native_record_bytes(identity)).hexdigest()
     filename = prefix + digest + '.json'
-    data = json.dumps({'schema': schema, 'claimIdentity': identity, 'state': prepared},
-                      ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False).encode('utf-8')
-    if not data or (schema.startswith('sm-workflow.phase-design-') and len(data) > 512 * 1024):
-        raise ValueError('Empty or oversized native claim/capture record')
+    data = _native_claim_bytes(schema, identity, prepared)
+    if schema.startswith('sm-workflow.phase-design-') and len(data) > PHASE_DESIGN_EVIDENCE_MAX:
+        raise ValueError('Oversized native claim/capture record')
 
-    directory_flags = os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0) | getattr(os, 'O_NOFOLLOW', 0)
-    directory_fd = os.open(evidence_directory, directory_flags)
-    try:
-        import stat
+    with ExitStack() as close:
+        if schema == PHASE_DESIGN_CLAIM_SCHEMA:
+            path = _phase_design_evidence_path(evidence_directory, filename)
+            directory_fd = _launch_handoff_directory(path, close)
+        else:
+            directory_fd = os.open(evidence_directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            close.callback(os.close, directory_fd)
         if not stat.S_ISDIR(os.fstat(directory_fd).st_mode):
             raise ValueError('Task evidence location is not a directory')
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0)
         try:
-            fd = os.open(filename, flags, 0o600, dir_fd=directory_fd)
+            _write_private_capture(directory_fd, filename, data)
         except FileExistsError as e:
             raise ValueError('Claim record already exists; launch cannot be repeated') from e
-        try:
-            os.fchmod(fd, 0o600)
-            view = memoryview(data)
-            while view:
-                count = os.write(fd, view)
-                if count <= 0:
-                    raise OSError('Incomplete claim record')
-                view = view[count:]
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-        os.fsync(directory_fd)
-    finally:
-        os.close(directory_fd)
     return {'state': prepared, 'claimRecord': filename, 'claimDigest': digest,
             'launch': copy.deepcopy(prepared.get('launch'))}
 
@@ -1161,46 +1452,144 @@ def _phase_native_fields(value, fields, exact=False):
     return result
 
 
-def phase_design_prepare(ack, current, launch, evidence_directory):
-    """Prepare one caller design; no tool/provider is called by this adapter."""
+def _phase_design_prepared_state(ack, launch):
     fields = {'schemaVersion', 'status', 'sessionId', 'strategyReference', 'attemptIdentity',
               'sourceRevision', 'pendingRevision', 'claimRevision', 'callerIdentity', 'participantIdentity', 'designInput'}
     ack = _phase_native_fields(ack, fields, exact=True)
-    current = _phase_native_fields(current, {'schema', 'disposition', 'sessionId', 'strategyReference',
-                                            'attemptIdentity', 'sourceRevision', 'callerIdentity', 'pendingRevision'})
-    if (not isinstance(ack, dict) or set(ack) != fields or
-            any(not isinstance(ack[k], str) or not ack[k].strip() for k in fields) or
+    if (any(not isinstance(ack[k], str) or not ack[k].strip() for k in fields) or
             ack['schemaVersion'] != 'sm-workflow.phase-design-claim-ack.v1' or ack['status'] != 'claimed'):
         raise ValueError('A complete actual native Phase claim acknowledgement is required')
-    if (not isinstance(current, dict) or current.get('schema') != 'sm-workflow.phase-design-state.v1' or
-            current.get('disposition') != 'caller-claimed' or
-            any(current.get(k) != ack[k] for k in ('sessionId', 'strategyReference', 'attemptIdentity',
-                                                  'sourceRevision', 'callerIdentity')) or
-            current.get('pendingRevision') != ack['claimRevision'] or
-            any(not ack[k].isdigit() for k in ('sourceRevision', 'pendingRevision', 'claimRevision')) or
+    if (any(not ack[k].isdigit() for k in ('sourceRevision', 'pendingRevision', 'claimRevision')) or
             int(ack['claimRevision']) != int(ack['pendingRevision']) + 1 or
             int(ack['pendingRevision']) != int(ack['sourceRevision']) + 2):
         raise ValueError('Phase claim is stale or crosses the current native intent')
     design = json.loads(ack['designInput'])
     if (not isinstance(design, dict) or design.get('schema') != 'sm-workflow.phase-design-input.v1' or
-            not isinstance(launch, dict) or ack['designInput'] not in launch.get('message', '') or
+            not isinstance(launch, dict) or not isinstance(launch.get('message'), str) or
+            ack['designInput'] not in launch['message'] or
             not launch_field_matches(launch, 'model', design.get('model')) or
             not launch_field_matches(launch, 'reasoning_effort', design.get('reasoningEffort')) or
-            design.get('binding', {}).get('session') != ack['sessionId']):
+            not isinstance(design.get('binding'), dict) or design['binding'].get('session') != ack['sessionId']):
         raise ValueError('Launch must contain the exact claimed Phase input and selected model')
     captured = codex_launch_preference(design)
     if captured is None and not (design.get('model') and design.get('reasoningEffort')):
         raise ValueError('Legacy Phase claim requires both selected launch fields')
     if captured is not None and captured != {'model': design.get('model'), 'effort': design.get('reasoningEffort')}:
         raise ValueError('Phase claim preferences differ from its captured launch')
-    prepared = {'schema': 'sm-workflow.phase-design-dispatch.v1', 'status': 'PREPARED',
-                'claim': copy.deepcopy(ack), 'launch': copy.deepcopy(launch)}
-    return _capture_native_claim(prepared, ack, evidence_directory, 'phase-design-claim-',
-                                 'sm-workflow.phase-design-claim-consumption.v1')
+    return {'schema': 'sm-workflow.phase-design-dispatch.v1', 'status': 'PREPARED',
+            'claim': copy.deepcopy(ack), 'launch': copy.deepcopy(launch)}
+
+
+def _require_phase_design_current(ack, current):
+    current = _phase_native_fields(current, {'schema', 'disposition', 'sessionId', 'strategyReference',
+                                            'attemptIdentity', 'sourceRevision', 'callerIdentity', 'pendingRevision'})
+    if (current['schema'] != 'sm-workflow.phase-design-state.v1' or current['disposition'] != 'caller-claimed' or
+            any(current[key] != ack[key] for key in ('sessionId', 'strategyReference', 'attemptIdentity',
+                                                     'sourceRevision', 'callerIdentity')) or
+            current['pendingRevision'] != ack['claimRevision']):
+        raise ValueError('Phase claim is stale or crosses the current native intent')
+
+
+def _phase_design_evidence_path(directory, filename):
+    if not isinstance(directory, str) or not directory:
+        raise ValueError('An existing absolute Phase task evidence directory is required')
+    root = Path(directory)
+    if root.anchor != '/' or str(root) != directory or '..' in root.parts:
+        raise ValueError('An existing absolute Phase task evidence directory is required')
+    return root / filename
+
+
+def _read_phase_design_private_file(directory, filename):
+    fd = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    with os.fdopen(fd, 'rb') as retained:
+        info = os.fstat(retained.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600:
+            raise ValueError('Phase design evidence must be a private regular file')
+        data = retained.read(PHASE_DESIGN_EVIDENCE_MAX + 1)
+        if len(data) > PHASE_DESIGN_EVIDENCE_MAX:
+            raise ValueError('Oversized Phase design evidence')
+        return data
+
+
+def _phase_design_short_launch(path, full_launch):
+    message = ('Read the complete issued instructions from this exact handoff file before taking any other action: ' +
+               json.dumps(str(path), ensure_ascii=False) +
+               '. Read it in full and follow it exactly. This is read-only work. Do not edit files.')
+    return dict(full_launch, message=message)
+
+
+def phase_design_prepare(ack, current, launch, evidence_directory):
+    """Prepare one caller design; no tool/provider is called by this adapter."""
+    state = _phase_design_prepared_state(ack, launch)
+    _require_phase_design_current(state['claim'], current)
+    prepared = _capture_native_claim(state, state['claim'], evidence_directory, 'phase-design-claim-',
+                                     PHASE_DESIGN_CLAIM_SCHEMA)
+    return phase_design_handoff(prepared, current, evidence_directory)
+
+
+def phase_design_handoff(prepared, current, evidence_directory):
+    """Replace the transport of a retained, independently confirmed unsent claim."""
+    if (not isinstance(prepared, dict) or set(prepared) != {'state', 'claimRecord', 'claimDigest', 'launch'} or
+            not isinstance(prepared['state'], dict)):
+        raise ValueError('The exact retained Phase design preparation is required')
+    state = prepared['state']
+    legacy = _phase_design_prepared_state(state.get('claim'), state.get('launch'))
+    if (_native_record_bytes(state) != _native_record_bytes(legacy) or
+            _native_record_bytes(prepared['launch']) != _native_record_bytes(legacy['launch'])):
+        raise ValueError('Phase design handoff requires one PREPARED claim without execution fields')
+    _require_phase_design_current(legacy['claim'], current)
+    identity = _native_claim_identity(legacy['claim'])
+    digest = hashlib.sha256(_native_record_bytes(identity)).hexdigest()
+    claim_record = 'phase-design-claim-' + digest + '.json'
+    if prepared['claimDigest'] != digest or prepared['claimRecord'] != claim_record:
+        raise ValueError('Phase design handoff crosses its retained claim reference')
+    path = _phase_design_evidence_path(evidence_directory, 'phase-design-handoff-' + digest + '.txt')
+    instructions = legacy['launch']['message'].encode('utf-8')
+    with ExitStack() as close:
+        directory = _launch_handoff_directory(path, close)
+        retained = _read_phase_design_private_file(directory, claim_record)
+        if retained != _native_claim_bytes(PHASE_DESIGN_CLAIM_SCHEMA, identity, legacy):
+            raise ValueError('Phase design handoff differs from the exact retained claim record')
+        try:
+            _write_private_capture(directory, path.name, instructions)
+        except FileExistsError as error:
+            raise ValueError('Phase design handoff already exists for this claim') from error
+    handoff = {'path': str(path), 'sha256': hashlib.sha256(instructions).hexdigest(),
+               'claimRecord': claim_record, 'claimDigest': digest}
+    launch = _phase_design_short_launch(path, legacy['launch'])
+    return dict(prepared, state=dict(legacy, launch=launch, designHandoff=handoff), launch=copy.deepcopy(launch))
+
+
+def _retained_phase_design_handoff(state):
+    handoff = state['designHandoff']
+    if (not isinstance(handoff, dict) or set(handoff) != {'path', 'sha256', 'claimRecord', 'claimDigest'} or
+            not isinstance(handoff['path'], str)):
+        raise ValueError('Retained Phase design handoff is incomplete')
+    identity = _native_claim_identity(state['claim'])
+    digest = hashlib.sha256(_native_record_bytes(identity)).hexdigest()
+    claim_record = 'phase-design-claim-' + digest + '.json'
+    path = _phase_design_evidence_path(str(Path(handoff['path']).parent), 'phase-design-handoff-' + digest + '.txt')
+    if handoff['claimDigest'] != digest or handoff['claimRecord'] != claim_record or handoff['path'] != str(path):
+        raise ValueError('Retained Phase design handoff crosses its claim reference')
+    with ExitStack() as close:
+        directory = _launch_handoff_directory(path, close)
+        retained = _read_phase_design_private_file(directory, claim_record)
+        envelope = json.loads(retained)
+        if not isinstance(envelope, dict) or not isinstance(envelope.get('state'), dict):
+            raise ValueError('Retained Phase design claim record is incomplete')
+        legacy = _phase_design_prepared_state(state['claim'], envelope['state'].get('launch'))
+        instructions = _read_phase_design_private_file(directory, path.name)
+    if (retained != _native_claim_bytes(PHASE_DESIGN_CLAIM_SCHEMA, identity, legacy) or
+            instructions != legacy['launch']['message'].encode('utf-8') or
+            handoff['sha256'] != hashlib.sha256(instructions).hexdigest() or
+            _native_record_bytes(state['launch']) != _native_record_bytes(_phase_design_short_launch(path, legacy['launch']))):
+        raise ValueError('Retained Phase design handoff differs from its exact prepared instructions')
+    return {'path': str(path), 'sha256': handoff['sha256']}
 
 
 def phase_design_launched(state, arguments, result):
-    if (state.get('schema') != 'sm-workflow.phase-design-dispatch.v1' or
+    if (not isinstance(state, dict) or set(state) - {'schema', 'status', 'claim', 'launch', 'designHandoff'} or
+            state.get('schema') != 'sm-workflow.phase-design-dispatch.v1' or
             state.get('status') != 'PREPARED' or not phase_design_launch_matches(state, arguments)):
         raise ValueError('Actual Phase launch must match its single prepared claim')
     identity = launch_identity(result)
@@ -1210,14 +1599,20 @@ def phase_design_launched(state, arguments, result):
 
 def phase_design_launch_matches(state, actual):
     expected = state.get('launch')
-    if actual == expected:
-        return True
+    if 'designHandoff' in state:
+        _retained_phase_design_handoff(state)
+        return isinstance(actual, dict) and _native_record_bytes(actual) == _native_record_bytes(expected)
     if not isinstance(actual, dict) or not isinstance(expected, dict):
         return False
+    claim = state.get('claim')
+    claimed = claim.get('designInput') if isinstance(claim, dict) else None
+    prepared_message = expected.get('message')
+    if not isinstance(claimed, str) or not claimed or not isinstance(prepared_message, str) or claimed not in prepared_message:
+        return False
+    if actual == expected:
+        return True
     if {k: v for k, v in actual.items() if k != 'message'} != {k: v for k, v in expected.items() if k != 'message'}:
         return False
-    claimed = state['claim']['designInput']
-    prepared_message = expected.get('message', '')
     message = actual.get('message')
     if not isinstance(message, str) or not prepared_message.endswith(claimed):
         return False
@@ -1264,22 +1659,23 @@ def phase_design_capture(state, terminal, observed, evidence_directory):
                            'observed': copy.deepcopy(observed), 'designBytes': terminal['resultBytes']}}
     if state.get('actualLaunch') is not None:
         observation['rawObservation']['actualLaunch'] = copy.deepcopy(state['actualLaunch'])
+    if 'designHandoff' in state:
+        handoff = _retained_phase_design_handoff(state)
+        if (state.get('executorIdentity') != execution or
+                _native_record_bytes(state.get('actualLaunch')) != _native_record_bytes(state.get('launch'))):
+            raise ValueError('Phase terminal capture lacks its exact observed handoff launch')
+        observation['rawObservation']['designHandoff'] = handoff
     evidence = dict({k: ack[k] for k in ('sessionId', 'strategyReference', 'attemptIdentity', 'sourceRevision',
                                          'pendingRevision', 'claimRevision', 'callerIdentity', 'participantIdentity')},
         schema='sm-workflow.phase-design-caller-evidence.v1', provenance='project-caller-observed',
         adapter='goal-phase-dispatch.phase-design.v1', observation=observation)
-    data = json.dumps(evidence, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False).encode('utf-8')
-    if len(data) > 512 * 1024:
+    if len(_native_record_bytes(evidence)) > PHASE_DESIGN_EVIDENCE_MAX:
         raise ValueError('Bounded Phase caller evidence exceeds 512 KiB')
     # Same exclusive writer as native claim capture; bytes are retained inside
     # its state envelope, so use the exact envelope digest for Resource admission.
-    captured = _capture_native_claim(evidence, ack, evidence_directory, 'phase-design-result-',
-                                    'sm-workflow.phase-design-caller-capture.v1')
+    captured = _capture_native_claim(evidence, ack, evidence_directory, 'phase-design-result-', PHASE_DESIGN_CAPTURE_SCHEMA)
     path = (Path(evidence_directory) / captured['claimRecord']).absolute()
-    envelope = {'schema': 'sm-workflow.phase-design-caller-capture.v1',
-                'claimIdentity': {k: ack[k] for k in ('sessionId', 'strategyReference', 'attemptIdentity', 'claimRevision')},
-                'state': evidence}
-    exact = json.dumps(envelope, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode('utf-8')
+    exact = _native_claim_bytes(PHASE_DESIGN_CAPTURE_SCHEMA, _native_claim_identity(ack), evidence)
     return {'schema': 'sm-workflow.phase-design-caller-resource.v1', 'resource': path.as_uri(),
             'sha256': hashlib.sha256(exact).hexdigest()}
 
@@ -1333,6 +1729,11 @@ def launched(state, arguments, result):
     if state['status'] != 'PREPARED' or arguments != state['launch']:
         raise ValueError('Actual launch arguments and returned agent identity are required')
     identity = launch_identity(result)
+    if state.get('launchHandoff') is not None:
+        _retained_launch_handoff(state)
+        _require_active_launch(state)
+        if identity.rsplit('/', 1)[-1] != arguments['task_name']:
+            raise ValueError('Actual returned canonical task differs from the claimed launch')
     if state.get('suppliedReview'):
         issued = alias(state['request'], 'issuedWorkContext', 'issued_work_context')
         disposition = alias(issued, 'executionRequirement', 'execution_requirement')['disposition']
@@ -1354,7 +1755,7 @@ def _delivery_acceptance(state):
 
 def _delivery_launch_arguments(state, arguments):
     prepared = state.get('launch')
-    return (_delivery_acceptance(state) and isinstance(prepared, dict) and
+    return (_delivery_acceptance(state) and state.get('launchHandoff') is None and isinstance(prepared, dict) and
             isinstance(prepared.get('message'), str) and not prepared['message'].endswith(DELIVERY_READ_ONLY) and
             not prepared['message'].endswith(DELIVERY_UNRESOLVED) and
             arguments == dict(prepared, message=prepared['message'] + DELIVERY_READ_ONLY))
@@ -1383,14 +1784,22 @@ def rejected(state, arguments, rejection, capabilities):
     """Only an explicit model/effort absence proving no execution permits the next edge."""
     if state['status'] != 'PREPARED' or arguments != state['launch']:
         raise ValueError('Rejection must bind the prepared launch')
+    if state.get('launchHandoff') is not None:
+        _retained_launch_handoff(state)
+        _require_active_launch(state)
     state = copy.deepcopy(state)
     state['rejection'] = copy.deepcopy(rejection)
     if rejection.get('kind') != 'model-effort-unavailable' or rejection.get('executionStarted') is not False or not rejection.get('source'):
         state['status'] = 'STOPPED'
         return state
-    state['attempts'].append(dict(candidate=state['resolved']['candidate'], concrete=state['resolved']['concrete'],
-                                  status='UNAVAILABLE', executionStarted=False, reason=rejection))
+    attempt = dict(candidate=state['resolved']['candidate'], concrete=state['resolved']['concrete'],
+                   status='UNAVAILABLE', executionStarted=False, reason=rejection)
+    handoff = state.get('launchHandoff')
+    if handoff is not None and handoff['interruption'] is not None:
+        attempt['interruptedLaunch'] = dict(fullLaunch=handoff['fullLaunch'], interruption=handoff['interruption'])
+    state['attempts'].append(attempt)
     state['launch'] = None
+    state.pop('launchHandoff', None)
     state['status'] = 'READY'
     return resolve(state, capabilities)
 
@@ -1463,6 +1872,7 @@ def returned_result(request, value):
 def complete(state, agent_id, semantic_result, observed=None, resources=None):
     if state['status'] not in ('STARTED', 'UNCERTAIN') or launch_identity(state['launchReturn']) != agent_id:
         raise ValueError('Only the actual launched agent can supply its return')
+    _require_active_launch(state)
     if observed is not None and (not isinstance(observed, dict) or observed.get('executorIdentity', agent_id) != agent_id):
         raise ValueError('Execution observation belongs to another agent')
     semantic_result = returned_result(state['request'], semantic_result)
@@ -1523,6 +1933,7 @@ def uncertain(state, agent_id, reason):
     if (state.get('status') != 'STARTED' or launch_identity(state.get('launchReturn')) != agent_id
             or not isinstance(reason, str) or not reason.strip()):
         raise ValueError('Uncertainty requires the actual started agent and a reason')
+    _require_active_launch(state)
     state = copy.deepcopy(state)
     state.update(status='UNCERTAIN', uncertainty=reason)
     return state
@@ -1750,24 +2161,27 @@ def restore(state, request):
             a.get('status') != 'UNAVAILABLE' or a.get('executionStarted') is not False or
             a.get('concrete') != concrete_assignment(state['mapping'], state.get('runtimeDecision'), a['candidate']) for a in prefix):
         raise ValueError('Retained fallback observations contradict the finite candidate prefix')
-    if state.get('launch') is not None:
+    _launch_retry_start(state, None)
+    retained_launch = _retained_launch_handoff(state) if state.get('launchHandoff') is not None else state.get('launch')
+    if retained_launch is not None:
         resolved = state['resolved']
         if len(prefix) >= len(candidates) or resolved['candidate'] != candidates[len(prefix)] or \
                 resolved['concrete'] != concrete_assignment(state['mapping'], state.get('runtimeDecision'), resolved['candidate']) or \
-                not launch_field_matches(state['launch'], 'model', resolved['concrete']['model']) or \
-                not launch_field_matches(state['launch'], 'reasoning_effort', resolved['concrete']['effort']):
+                not launch_field_matches(retained_launch, 'model', resolved['concrete']['model']) or \
+                not launch_field_matches(retained_launch, 'reasoning_effort', resolved['concrete']['effort']):
             raise ValueError('Retained launch contradicts its concrete resolution')
-    if specification is not None and state.get('launch') is not None:
+    if specification is not None and retained_launch is not None:
         encoded = json.dumps(specification, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
-        if encoded not in state['launch'].get('message', ''):
+        if encoded not in retained_launch.get('message', ''):
             raise ValueError('Retained launch lacks its exact issued task specification')
-    if application is not None and state.get('launch') is not None:
+    if application is not None and retained_launch is not None:
         encoded = json.dumps(application, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
-        if encoded not in state['launch'].get('message', ''):
+        if encoded not in retained_launch.get('message', ''):
             raise ValueError('Retained launch lacks its exact adopted strategy application')
     if state.get('launchReturn') is not None:
         identity = launch_identity(state['launchReturn'])
-        if state.get('executorIdentity', identity) != identity:
+        if (state.get('executorIdentity', identity) != identity or
+                (state.get('launchHandoff') is not None and identity.rsplit('/', 1)[-1] != state['launch']['task_name'])):
             raise ValueError('Retained executor contradicts the actual tool return')
     if 'actualLaunch' in state and (state.get('launchReturn') is None or
             not _delivery_launch_arguments(state, state['actualLaunch']) or
@@ -1783,6 +2197,8 @@ def dispatch(request, mapping, capabilities, launch, root=None, repository=None,
     """Use an ordinary caller-supplied tool, preserving exact arguments/return."""
     state = prepare(request, mapping, capabilities, root, repository, request_artifact)
     if state['status'] == 'PREPARED':
+        if state.get('requestArtifact') and not state.get('suppliedReview'):
+            state = claim_launch(state, request)
         arguments = copy.deepcopy(state['launch'])
         result = launch(**arguments)
         state = launched(state, arguments, result)
@@ -1909,7 +2325,12 @@ def _codex_opportunity_facts(operation, previous, state):
             yield skipped, 'skip', 'model-effort-unavailable', 'not-dispatched'
 
 
-def _append_codex_opportunity_events(scope, facts):
+def _append_codex_opportunity_events(scope, facts, retry_start=None):
+    def attempt_identity(index):
+        attempt = f"{scope['continuation']}:codex:{index + 1}"
+        retry_number = _launch_retry_number(index, retry_start)
+        return attempt if retry_number is None else f'{attempt}:retry:{retry_number}'
+
     directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     with ExitStack() as close:
         root, *parts = Path(scope['checkout']).parts
@@ -1931,7 +2352,7 @@ def _append_codex_opportunity_events(scope, facts):
         info = os.fstat(log)
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise OSError('Codex opportunity log must be a regular file owned by the checkout')
-        pending = {(f"{scope['continuation']}:codex:{index + 1}", event)
+        pending = {(attempt_identity(index), event)
                    for index, event, _, _ in facts}
         with os.fdopen(os.dup(log), 'rb') as retained:
             for line in retained:
@@ -1944,7 +2365,7 @@ def _append_codex_opportunity_events(scope, facts):
                         and isinstance(row.get('attempt'), str) and isinstance(row.get('event'), str)):
                     pending.discard((row['attempt'], row['event']))
         for index, event, reason, disposition in facts:
-            attempt = f"{scope['continuation']}:codex:{index + 1}"
+            attempt = attempt_identity(index)
             if (attempt, event) not in pending:
                 continue
             row = dict(scope, schemaVersion=CODEX_OPPORTUNITY_SCHEMA,
@@ -1965,7 +2386,9 @@ def _record_codex_opportunity_transition(operation, previous, state):
                 kind=scope['workKind'], route='codex', disposition='selected', reason='candidate-available'):
             facts = tuple(_codex_opportunity_facts(operation, previous, state))
             if facts:
-                _append_codex_opportunity_events(scope, facts)
+                handoff = previous.get('launchHandoff') or {}
+                retry_start = _launch_retry_start(previous, handoff.get('interruption'))
+                _append_codex_opportunity_events(scope, facts, retry_start)
     except (OSError, RuntimeError):
         print('sm-workflow could not write a Codex opportunity event', file=sys.stderr)
     except ValueError:
@@ -1975,7 +2398,7 @@ def _record_codex_opportunity_transition(operation, previous, state):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=['prepare', 'review_package', 'assemble_review_package', 'launched', 'recover_delivery_launch', 'rejected', 'complete', 'clarify_delivery_result', 'uncertain', 'api_prepare', 'api_started', 'api_complete', 'api_uncertain', 'api_execution_evidence', 'inline_complete', 'execution_evidence', 'caller_route_observation', 'submission_with_caller_route', 'restore', 'phase_design_prepare', 'phase_design_launched', 'phase_design_capture', 'subscription_prepare', 'subscription_design_launched', 'subscription_design_receipt', 'attach_subscription_capabilities'])
+    parser.add_argument('operation', choices=['prepare', 'review_package', 'assemble_review_package', 'claim_launch', 'retry_interrupted_launch', 'launched', 'recover_delivery_launch', 'rejected', 'complete', 'clarify_delivery_result', 'uncertain', 'api_prepare', 'api_started', 'api_complete', 'api_uncertain', 'api_execution_evidence', 'inline_complete', 'execution_evidence', 'caller_route_observation', 'submission_with_caller_route', 'restore', 'phase_design_prepare', 'phase_design_handoff', 'phase_design_launched', 'phase_design_capture', 'subscription_prepare', 'subscription_design_launched', 'subscription_design_receipt', 'attach_subscription_capabilities'])
     parser.add_argument('input', help='JSON object containing operation arguments; output is stdout only')
     args = parser.parse_args()
     values = json.loads(Path(args.input).read_text())

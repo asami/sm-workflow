@@ -61,8 +61,10 @@ private[smworkflow] object StandaloneFixExecution {
     commitReconciliation: Option[CommitReconciliation] = None,
     recoveredValidation: Option[StandaloneFixValidationRecovery.Direction] = None,
     fixCheckSuppressedChecks: Option[Vector[String]] = None,
-    validationExecutionError: Option[RepositorySyncNativeProgressStore.ValidationExecutionError] = None) {
+    validationExecutionError: Option[RepositorySyncNativeProgressStore.ValidationExecutionError] = None,
+    repairWindowStart: Option[Int] = None) {
     def effectiveScalaLint: String = if (fixCheckSuppressedChecks.nonEmpty) "off" else input.scalaLint
+    def effectiveRepairLimit: Int = repairWindowStart.fold(repairControl.effectiveLimit)(repairControl.limitFrom(_).getOrElse(0))
   }
   /** Full original work/context stays in its native issued record. Only the
     * completion and clarification needed by the successor reviewer accompany
@@ -136,10 +138,11 @@ private[smworkflow] object StandaloneFixExecution {
       "commitReconciliation" -> value.commitReconciliation.asJson,
       "recoveredValidation" -> value.recoveredValidation.asJson,
       "fixCheckSuppressedChecks" -> value.fixCheckSuppressedChecks.asJson,
-      "validationExecutionError" -> value.validationExecutionError.asJson
+      "validationExecutionError" -> value.validationExecutionError.asJson,
+      "repairWindowStart" -> value.repairWindowStart.asJson
     )
     io.circe.Json.obj(fields.filterNot { case (name, json) =>
-      json.isNull && Set("commit", "commitExecution", "projectionWarning", "reviewDispositions", "delivery", "commitReconciliation", "recoveredValidation", "fixCheckSuppressedChecks", "validationExecutionError").contains(name)
+      json.isNull && Set("commit", "commitExecution", "projectionWarning", "reviewDispositions", "delivery", "commitReconciliation", "recoveredValidation", "fixCheckSuppressedChecks", "validationExecutionError", "repairWindowStart").contains(name)
     }*)
   }
   given Decoder[State] = Decoder.instance { cursor =>
@@ -173,6 +176,10 @@ private[smworkflow] object StandaloneFixExecution {
       recoveredValidation <- cursor.get[Option[StandaloneFixValidationRecovery.Direction]]("recoveredValidation")
       fixCheckSuppressedChecks <- cursor.get[Option[Vector[String]]]("fixCheckSuppressedChecks")
       validationExecutionError <- cursor.get[Option[RepositorySyncNativeProgressStore.ValidationExecutionError]]("validationExecutionError")
+      repairWindowStart <- cursor.get[Option[Int]]("repairWindowStart")
+      _ <- Either.cond(repairWindowStart.forall(start => input.delegation.exists(_.role == "destination") &&
+        start >= repairControl.effectiveLimit && repairControl.limitFrom(start).exists(automaticCount <= _) &&
+        automaticCount >= start), (), io.circe.DecodingFailure("Invalid DelegateTask repair window", cursor.history))
     } yield State(
       input = input,
       participant = participant,
@@ -202,7 +209,8 @@ private[smworkflow] object StandaloneFixExecution {
       commitReconciliation = commitReconciliation,
       recoveredValidation = recoveredValidation,
       fixCheckSuppressedChecks = fixCheckSuppressedChecks,
-      validationExecutionError = validationExecutionError
+      validationExecutionError = validationExecutionError,
+      repairWindowStart = repairWindowStart
     )
   }
   private given Encoder[V.WorkflowRetainedWorkReference] = deriveEncoder
@@ -401,7 +409,7 @@ private[smworkflow] object StandaloneFixExecution {
       }
       val control = state.repairControl.observe(state.input.requestIdentity,
         state.input.requestIdentity + ":generation:" + state.generation + ":" + check.identity, finding)
-      val reason = control.stop.orElse(Option.when(state.automaticCount >= control.effectiveLimit)(
+      val reason = control.stop.orElse(Option.when(state.automaticCount >= state.effectiveRepairLimit)(
         exhaustedRepairMessage))
       Consequence.success(state.copy(stage = if (reason.nonEmpty || state.input.kind == "validation") "Human" else "Repair", receipts = all,
         pendingCheck = None, findings = finding, repairControl = control,
@@ -496,7 +504,7 @@ private[smworkflow] object StandaloneFixExecution {
     _ <- admitResultC(work, result)
     _ <- if (reference != null && text(reference.identity) && text(reference.revision)) Consequence.unit
       else invalid("semantic completion lacks its actual result reference")
-    limit <- scopedAllowance.fold(Consequence.success(work.state.repairControl.effectiveLimit))(_.limitForC(work))
+    limit <- scopedAllowance.fold(Consequence.success(work.state.effectiveRepairLimit))(_.limitForC(work))
     s = work.state.copy(reviewDispositions = result.reviewDispositions.orElse(work.state.reviewDispositions))
     next <- if (result.outcome == "decision-needed") Consequence.success(s.copy(stage = "Human",
       findings = result.findings, message = result.summary,
@@ -511,7 +519,7 @@ private[smworkflow] object StandaloneFixExecution {
         else "Integrated Task review accepted; actual selected commit is still required unless there is no change"))
     else if (work.kind == "Review") {
       val control = s.repairControl.observe(s.input.requestIdentity, reference.identity + "@" + reference.revision, result.findings)
-      Consequence.success(s.copy(stage = if (control.stop.nonEmpty || s.automaticCount >= control.effectiveLimit) "Human" else "Repair",
+      Consequence.success(s.copy(stage = if (control.stop.nonEmpty || s.automaticCount >= s.effectiveRepairLimit) "Human" else "Repair",
         findings = result.findings, priorReview = Some(result), priorReviewCandidate = s.candidate, reviewReference = Some(reference), repairControl = control,
         unresolvedQuestions = result.unresolvedQuestions, message = control.stop.getOrElse(result.summary)))
     } else if (work.kind == "Implement") {

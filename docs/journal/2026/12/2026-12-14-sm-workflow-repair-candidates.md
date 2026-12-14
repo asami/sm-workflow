@@ -141,3 +141,72 @@ invocation and results before retrying Phase 97.
 [Phase 22](../../../phase/phase-22.md#session-and-task-configuration-isolation)
 retains P22-15 for preventing persistent writes across workflows and P22-16
 for extended qualification. Neither is a prerequisite for this bug fix.
+
+## FixCheck latency during RepositorySync on Air
+
+**Design conclusion** Reuse converted synthetics within one rule evaluation
+of one document. Keep the timed-out sync candidate available for continuation.
+
+### Observed behavior
+
+The merge of Air `a339773b` and upstream `c1947f07` compiled successfully.
+At 12:21 JST the log had shown `Running scalafix on 4 Scala sources` for
+over 20 minutes. The SBT process was using roughly one CPU core. Two JVM
+samples showed the same busy worker in `SafetySemantic._invocation` at
+line 78. One captured SemanticDB synthetic conversion and symbol loading.
+The other traced the call through `SafetyEquality.operation` to
+`NoIncompatibleEquality.fix`. This is a performance lead. Neither a
+deadlock nor an infinite loop has been established.
+
+### Investigation and repair
+
+1. Retain the final sync outcome and elapsed time. Reproduce the selected
+   main sources on the merged revision with the same rules and classpath:
+   `GoalPhaseStrategy`, `GoalPhaseStepStrategy`, `GoalPhaseOrderedProgression`
+   and `GoalPhaseNativeWorkContinuation`. Separate compilation, SemanticDB
+   preparation and rule execution. Record cold and repeated timings.
+2. Measure synthetic traversals and symbol resolution per invocation.
+   Check whether repeated scans of `doc.synthetics` dominate. If confirmed,
+   reuse document-local analysis or index candidates by source position.
+   Preserve lookup order and enclosing-range matches. Never reuse semantic
+   data across documents or revisions. Keep all checks enabled.
+3. Compare the same selected FixCheck before and after on Air. Record
+   timings, fixture size, rule diagnostics and remaining costs here.
+
+### Regression and acceptance
+
+- Add a deterministic scaling test with many calls and unrelated synthetics.
+  Increase both dimensions and assert a bounded traversal count or equivalent
+  work metric that fails on the original implementation. Keep elapsed time
+  as supporting evidence across comparable runs.
+- Cover compatible and incompatible equality, membership, inferred factory
+  calls, unresolved symbols and two distinct documents with overlapping
+  positions. Preserve diagnostic identities, locations and messages.
+- Run the focused rule tests and selected FixCheck to completion. Confirm
+  reduced work and elapsed time without weakening checks or skipping files.
+
+### Selected implementation and qualification
+
+The retained samples identified repeated SemanticDB conversion during
+invocation lookup. The rule now converts once for its document and indexes
+enclosing original source ranges. Candidate selection retains original
+synthetic order, full tree traversal and existing symbol and fallback rules.
+The document-local lifetime prevents position reuse across documents.
+
+The isolated candidate completed the four captured main-source lint inputs
+in about eight seconds with the same observed diagnostics as the reference
+lookup. The original RepositorySync validation timed out, so the pending
+merge remains the synchronization boundary. [Verification and performance comparison](/Users/asami/backup/work.d/2026/12/14/sm-workflow/fixcheck-performance/fixcheck-verification.md).
+
+### Qualifying a corrected merge candidate
+
+Typed String and collection expressions give the analyzer the information it
+needs to distinguish the original equality and key types. Optional-value
+normalization preserves the former rejection of absent input, and direct
+pattern matching removes the unsafe prior-state lookup. This preserves the
+comparison rules, checks and retained design behavior.
+
+The timeout continuation authenticates the original pending merge. A change
+to the rule sources or the validated application source needs a fresh
+candidate in the same Session, with the timeout and previous checks retained
+as history. [Candidate qualification and exact continuation boundary](/Users/asami/backup/work.d/2026/12/14/sm-workflow/repository-sync-lint-qualification/qualification.md).

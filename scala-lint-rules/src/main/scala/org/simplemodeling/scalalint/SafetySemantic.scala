@@ -5,8 +5,9 @@ import scalafix.lint.LintSeverity
 import scalafix.v1._
 
 /** Small shared signature queries; no independent analysis runtime.
-  * @since Nov. 19, 2026
-  * @version Nov. 27, 2026
+  * @since   Nov. 19, 2026
+  *  version Nov. 27, 2026
+  * @version Dec. 14, 2026
   * @author ASAMI, Tomoharu
   */
 private[scalalint] object SafetySemantic {
@@ -66,43 +67,97 @@ private[scalalint] object SafetySemantic {
     case _ => Nil
   })
 
-  private def _related(synthetic: SemanticTree, target: Tree): Boolean = _synthetics(synthetic).exists {
-    case OriginalTree(original) => original.pos != Position.None && target.pos != Position.None &&
-      original.pos.start <= target.pos.start && original.pos.end >= target.pos.end
-    case _ => false
+  private final case class SyntheticRange(start: Int, end: Int, ordinal: Int)
+
+  /** Index only enclosing source ranges. Each matching synthetic is returned
+    * once, in the order supplied by Scalafix, even when several of its original
+    * trees enclose the target. Subtree maxima prune non-enclosing ranges.
+    */
+  private final class SyntheticRanges(ranges: Vector[SyntheticRange]) {
+    private val _ranges = ranges.sortBy(_.start)
+    private val _max_ends = {
+      val ends = new Array[Int](_ranges.size)
+      def _fill_(from: Int, until: Int): Int =
+        if (from == until) Int.MinValue
+        else {
+          val middle = from + (until - from) / 2
+          val largest = math.max(_ranges(middle).end, math.max(_fill_(from, middle), _fill_(middle + 1, until)))
+          ends(middle) = largest
+          largest
+        }
+      _fill_(0, _ranges.size)
+      ends
+    }
+
+    def enclosing(start: Int, end: Int): Vector[Int] = {
+      val found = scala.collection.mutable.HashSet.empty[Int]
+      def _collect_(from: Int, until: Int): Unit =
+        if (from < until) {
+          val middle = from + (until - from) / 2
+          if (_max_ends(middle) >= end) {
+            _collect_(from, middle)
+            val range = _ranges(middle)
+            if (range.start <= start) {
+              if (range.end >= end) found += range.ordinal
+              _collect_(middle + 1, until)
+            }
+          }
+        }
+      _collect_(0, _ranges.size)
+      found.iterator.toVector.sorted
+    }
   }
 
-  private def _invocation(tree: Tree)(implicit doc: SemanticDocument): Option[(SymbolInformation, List[SemanticType])] = {
+  /** One invocation of one rule on one document owns this lazy analysis. */
+  final class Analysis(synthetics: => Iterator[SemanticTree]) {
+    private lazy val _nodes = synthetics.map(_synthetics).toVector
+    private lazy val _ranges = new SyntheticRanges(_nodes.iterator.zipWithIndex.flatMap { case (nodes, ordinal) =>
+      nodes.collect {
+        case OriginalTree(original) if original.pos != Position.None =>
+          SyntheticRange(original.pos.start, original.pos.end, ordinal)
+      }
+    }.toVector)
+
+    def related(position: Position): Iterator[SemanticTree] =
+      if (position == Position.None) Iterator.empty
+      else _ranges.enclosing(position.start, position.end).iterator.flatMap(_nodes(_))
+  }
+
+  private def _encloses(original: Position, target: Position): Boolean =
+    original != Position.None && target != Position.None && original.start <= target.start && original.end >= target.end
+
+  private def _invocation(tree: Tree)(implicit doc: SemanticDocument, analysis: Analysis): Option[(SymbolInformation, List[SemanticType])] = {
     val target = method(tree)
+    lazy val targetsymbol = target.symbol
     val inferred = if (tree.isInstanceOf[Term.Apply] || tree.isInstanceOf[Term.ApplyType])
-      doc.synthetics.filter(_related(_, target)).flatMap(_synthetics).collectFirst {
+      analysis.related(target.pos).collectFirst {
         case ApplyTree(TypeApplyTree(SelectTree(IdTree(companion), id), args), List(OriginalTree(original))) if
           original.pos != Position.None && tree.pos != Position.None && original.pos == tree.pos &&
-            !target.symbol.isNone && !companion.symbol.isNone && companion.symbol == target.symbol &&
+            !targetsymbol.isNone && !companion.symbol.isNone && companion.symbol == targetsymbol &&
             id.info.displayName == "apply" => id.info -> args
         // Factory apply synthetics place the OriginalTree beside the selected
         // method, in the enclosing ApplyTree, rather than inside SelectTree.
         case TypeApplyTree(SelectTree(qual, id), args) if
-          (!target.symbol.isNone && id.info.symbol == target.symbol) ||
-            (id.info.displayName == "apply" && !target.symbol.isNone && _synthetics(qual).exists {
-              case OriginalTree(original) => original.pos == target.pos && original.symbol == target.symbol
+          (!targetsymbol.isNone && id.info.symbol == targetsymbol) ||
+            (id.info.displayName == "apply" && !targetsymbol.isNone && _synthetics(qual).exists {
+              case OriginalTree(original) => original.pos == target.pos && original.symbol == targetsymbol
               case _ => false
             }) => id.info -> args
-        case TypeApplyTree(fun @ OriginalTree(original), args) if
-          _related(fun, target) && !target.symbol.isNone && original.symbol == target.symbol &&
+        case TypeApplyTree(OriginalTree(original), args) if
+          _encloses(original.pos, target.pos) && !targetsymbol.isNone && original.symbol == targetsymbol &&
             original.symbol.info.nonEmpty => original.symbol.info.get -> args
       } else None
-    inferred.orElse(target.symbol.info.orElse(_identifierInfo(target)).map(_ -> Nil))
+    inferred.orElse(targetsymbol.info.orElse(_identifierInfo(target)).map(_ -> Nil))
   }
 
-  def info(tree: Tree)(implicit doc: SemanticDocument): Option[SymbolInformation] = _invocation(tree).map(_._1)
+  def info(tree: Tree)(implicit doc: SemanticDocument, analysis: Analysis): Option[SymbolInformation] = _invocation(tree).map(_._1)
 
-  def implicitValues(tree: Tree)(implicit doc: SemanticDocument): List[SymbolInformation] =
-    doc.synthetics.filter(synthetic => _related(synthetic, tree)).flatMap(_synthetics).collect {
+  def implicitValues(tree: Tree)(implicit doc: SemanticDocument, analysis: Analysis): List[SymbolInformation] =
+    analysis.related(tree.pos).collect {
       case IdTree(info) => info
     }.toList
 
-  def tpe(tree: Tree)(implicit doc: SemanticDocument): Option[SemanticType] = tree match {
+  def tpe(tree: Tree)(implicit doc: SemanticDocument, analysis: Analysis): Option[SemanticType] = tree match {
     case term: Term if term.parent.exists {
       case value: Defn.Val => (value.rhs eq term) && value.pats.exists { case Pat.Var(name) => name.symbol.info.nonEmpty; case _ => false }
       case _ => false
@@ -176,7 +231,7 @@ private[scalalint] object SafetySemantic {
 
   def hasType(tpe: SemanticType, names: Set[String])(implicit doc: SemanticDocument): Boolean = bases(tpe).exists(base => names(name(base)))
 
-  def element(tree: Tree)(implicit doc: SemanticDocument): Option[SemanticType] = tpe(tree).flatMap { found =>
+  def element(tree: Tree)(implicit doc: SemanticDocument, analysis: Analysis): Option[SemanticType] = tpe(tree).flatMap { found =>
     bases(found).collectFirst {
       case TypeRef(NoType, symbol, Nil) if Set("java/lang/String#", "scala/collection/StringOps#")(symbol.value) =>
         TypeRef(NoType, Symbol("scala/Char#"), Nil)
@@ -185,7 +240,7 @@ private[scalalint] object SafetySemantic {
     }
   }
 
-  def standard(tree: Tree)(implicit doc: SemanticDocument): Boolean = {
+  def standard(tree: Tree)(implicit doc: SemanticDocument, analysis: Analysis): Boolean = {
     // Inherited methods retain their library owner. A user override can define
     // a distinct nonempty/comparison contract and is not a library operation.
     info(tree).exists(_.owner.value.startsWith("scala/collection/"))
@@ -193,7 +248,7 @@ private[scalalint] object SafetySemantic {
 
   /** Exact receiver and method proof for the opt-in String membership recipe.
     * Do not use base types here: widening or an override changes eligibility. */
-  def vectorStringMembership(receiver: Term, argument: Term, call: Term)(implicit doc: SemanticDocument): Boolean = {
+  def vectorStringMembership(receiver: Term, argument: Term, call: Term)(implicit doc: SemanticDocument, analysis: Analysis): Boolean = {
     def _string_(found: SemanticType): Boolean =
       Set("java/lang/String#", "scala/Predef.String#")(name(found))
     val vector = tpe(receiver).exists {
