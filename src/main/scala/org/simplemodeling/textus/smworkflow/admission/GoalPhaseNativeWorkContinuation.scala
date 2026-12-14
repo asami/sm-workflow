@@ -5708,8 +5708,13 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       GoalPhaseRepairExecutionLog.record(core, d, binding.session, step, binding.candidate, request,
         IncludedAttempt.identity(binding), "claude-code", event, reason, evidence, Some("RepairStep"), Some(binding.continuation))
 
+    private def _legacy_preparation_no_send(attempt: IncludedAttempt.Retained): Boolean =
+      attempt.outcome.exists(_.status == "uncertain") && IncludedAttempt.repairPreparationNotDispatched(attempt)
+
     private def _program_repair_history_c(source: F.Session, cursor: Cursor, core: ActionCall.Core): Consequence[WalkStep] = for {
-      _ <- if (cursor.controller.stage == O.Stage.Repair && !cursor.controller.releaseRepairActive && cursor.nativeProgramRepair.isEmpty)
+      _ <- if (cursor.controller.stage == O.Stage.Repair && !cursor.controller.releaseRepairActive &&
+          cursor.nativeProgramRepair.forall(progress =>
+            progress.attempt.record == cursor.from && _legacy_preparation_no_send(progress.attempt)))
         Consequence.unit else F.invalid("Retained program repair crosses its ordinary RepairStep")
       semantic <- _ordinary_repair_work_c(cursor)
       pair <- _program_repair_source(cursor).map(Consequence.success)
@@ -5726,6 +5731,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         case Vector(one) => Consequence.success(one)
         case _ => F.invalid("Retained program repair needs one exact intent")
       }
+      _ <- if (cursor.nativeProgramRepair.forall(progress =>
+          _legacy_preparation_no_send(firstAttempt) && firstAttempt.binding.candidate == progress.attempt.binding.candidate))
+        Consequence.unit else F.invalid("Retained program repair retry has no bound preparation non-dispatch")
       _ <- IncludedAttempt.configurationStopC(firstAttempt)
       material <- ProgramRepair.materialC(firstAttempt)
       _ <- if (firstAttempt.binding.continuation == ProgramRepair.continuation(cursor.from, material.followupSlotsVersion))
@@ -5736,7 +5744,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         else F.invalid("Retained program repair crosses the original candidate, check or owned files")
       progress = ProgramRepair.Progress(firstAttempt, material, providerBindings = Vector(firstAttempt.binding))
       retry = cursor.copy(from = firstAttempt.record, nativeProgramRepair = Some(progress))
-      result <- if (GoalPhaseToolchainValidationRecovery.boundedProposalOnly(progress) && _toolchain_failure(retry).nonEmpty) {
+      result <- if (cursor.nativeProgramRepair.isEmpty && GoalPhaseToolchainValidationRecovery.boundedProposalOnly(progress) &&
+          _toolchain_failure(retry).nonEmpty) {
         GoalPhaseNativeHistory.nextC(source.current, firstAttempt.record).flatMap {
           case None => Consequence.success(Frontier(retry))
           case Some(entry) if entry.causation.value.startsWith(GoalPhaseToolchainValidationRecovery.causePrefix) =>
@@ -5843,7 +5852,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           next <- successor match {
             case None => Consequence.success(Frontier(retry))
             case Some(entry) if ProgramRepair.isIntent(entry.causation.value) =>
-              _next_cursor_c(retry.copy(nativeProgramRepair = None))
+              if (legacyRetry) _next_cursor_c(retry.copy(nativeProgramRepair = None))
+              else _next_cursor_c(retry)
             case Some(_) => F.invalid("Program repair retry crosses an unrelated successor")
           }
         } yield next

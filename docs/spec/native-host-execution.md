@@ -831,10 +831,13 @@ Exact non-dispatch on the first ordinary RepairStep provider attempt gives
 control back to the already selected Codex fallback when available. The
 owner restores the same candidate, Plan, review and repair count. Advance
 can apply this interpretation to an older retained unconfirmed outcome
-after checking its native intent, result and work binding. Historical rows
-stay intact. An incomplete or crossed observation leaves the attempt waiting
-for evidence about the original execution. A repeated Advance keeps that wait.
-The handback needs no additional provider invocation.
+after checking its native intent, result and work binding. If old software
+already retained consecutive ordinary attempts at the same repair boundary,
+each must prove non-dispatch and bind to the same candidate and check.
+Advance then issues the retained Codex assignment from the latest result.
+Historical rows and the repair count stay intact. Missing or crossed
+evidence prevents that handback, and a repeated Advance issues no further
+provider or caller work.
 
 #### Bounded API review and provider usage
 

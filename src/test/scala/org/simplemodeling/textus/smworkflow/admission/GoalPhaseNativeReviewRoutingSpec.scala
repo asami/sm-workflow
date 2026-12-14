@@ -810,7 +810,8 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
       else if (assignedOnly) Vector("claude-assigned-bug", "claude-assigned-timeout", "claude-assigned-unconfirmed")
       else if (claudeOnly) Vector("claude-fake-review", "claude-compiler", "claude-compiler-refused") else if (retainedEmptyAcceptanceOnly) Vector("retained-empty-criteria-review") else if (canonicalFallbackOnly) canonicalmodes ++ automaticmodes else if (checkpointOnly) checkpointmodes else if (partitionOnly) partitionModes
       else if (repairPreparationOnly)
-        Vector("repair-preparation-no-send", "repair-preparation-legacy", "repair-preparation-unproven")
+        Vector("repair-preparation-no-send", "repair-preparation-legacy", "repair-preparation-unproven",
+          "repair-preparation-legacy-retry", "repair-preparation-unproven-retry", "repair-preparation-unproven-prior")
       else if (continuationOnly) continuationModes else originalModes ++ automaticmodes
     val episodes = if (profileDefaultsOnly) Vector(
       "completed-http-identity" -> Some("mini-full"),
@@ -2200,6 +2201,10 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
             scala.util.boundary.break(())
           }
           if (repairpreparation) {
+            import org.goldenport.cncf.component.{ComponentCreate, ComponentOrigin}
+            import org.goldenport.cncf.workflow.{ContinuationIdentity, StateMachineRevision, WorkflowComponentStorage, WorkflowWorkOrderJsonV1}
+            val retry = mode.endsWith("-retry") || mode.endsWith("-prior")
+            val legacy = mode == "repair-preparation-legacy" || retry
             def _state_(read: (Setup => Consequence[Unit]) => Unit): InstanceRecord = {
               var state = Option.empty[InstanceRecord]
               read(call => call.goalCurrentC(session).map(value => { state = Some(value); () }))
@@ -2211,8 +2216,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
                   if (statement.execute(sql)) 0 else statement.getUpdateCount
                 }
               }
-            def _retained_(): Json = {
-              val attempt = _id(calls.find(_isRepair).get)
+            def _retained_(attempt: String): Json = {
               val key = take(WorkflowMechanicalTransition.keyC(WorkflowMechanicalTransition.Reference(attempt + ":result", "1")))
               scala.util.Using.resource(java.sql.DriverManager.getConnection(s"jdbc:sqlite:${root.resolve("operation.sqlite")}")) { connection =>
                 scala.util.Using.resource(connection.prepareStatement("SELECT mechanicalPayload FROM continuations WHERE id = ?")) { statement =>
@@ -2225,9 +2229,24 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
                 }
               }
             }
+            def _replace_outcome_(attempt: String, outcome: Json): Unit = {
+              val key = take(WorkflowMechanicalTransition.keyC(WorkflowMechanicalTransition.Reference(attempt + ":result", "1")))
+              scala.util.Using.resource(java.sql.DriverManager.getConnection(s"jdbc:sqlite:${root.resolve("operation.sqlite")}")) { connection =>
+                scala.util.Using.resource(connection.prepareStatement(
+                  """UPDATE continuations SET mechanicalPayload = 'cncf.workflow-json.v1:' ||
+                    json_set(substr(mechanicalPayload, length('cncf.workflow-json.v1:') + 1), '$.payload.value.payload.outcome', json(?))
+                    WHERE id = ?""")) { statement =>
+                  statement.setString(1, outcome.noSpaces)
+                  statement.setString(2, key)
+                  statement.executeUpdate() shouldBe 1
+                }
+              }
+            }
 
             When("the first provider attempt returns the preparation conclusion")
-            if (mode == "repair-preparation-legacy") {
+            var secondattempt = Option.empty[String]
+            var previousprogress = Option.empty[GoalPhaseRepairProgress.Snapshot]
+            if (legacy) {
               Vector("INSERT", "UPDATE").foreach { operation =>
                 _sqlite_(s"""CREATE TRIGGER fixture_interrupt_repair_assignment_$operation BEFORE $operation ON continuations
                   WHEN NEW.issuedWorkPayload IS NOT NULL AND EXISTS (
@@ -2244,13 +2263,74 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
                 replace(replace(mechanicalPayload, 'provider-preparation-not-dispatched', 'provider-result-unconfirmed'),
                   '"not-dispatched"', '"uncertain"')
                 WHERE mechanicalPayload LIKE '%provider-preparation-not-dispatched%'""") shouldBe 1
-              _retained_().hcursor.downField("outcome").get[String]("status") shouldBe Right("uncertain")
+              val firstid = _id(calls.find(_isRepair).get)
+              val first = _retained_(firstid)
+              first.hcursor.downField("outcome").get[String]("status") shouldBe Right("uncertain")
+              if (retry) {
+                // Recreate the second historical intent/result through the native
+                // transition writer, with the same fixture candidate and work.
+                val firstbinding = first.hcursor.downField("binding")
+                val continuation = firstbinding.get[String]("continuation").toOption.get
+                val outcome = first.hcursor.downField("outcome").focus.get
+                prepare(call => for {
+                  catalog <- GoalPhaseRuntimeCatalog.loadC()
+                  storage <- WorkflowComponentStorage.bindC(
+                    ComponentCreate(call.core.component.get.subsystem.get, ComponentOrigin.Builtin),
+                    SmWorkflowComponent.componentId, _configuration_, Vector(catalog.definition),
+                    _collection_("instances"), _collection_("continuations"))
+                  reader <- storage.bindMechanicalC(GoalPhaseNativeRun.startOperation, GoalPhaseNativeRun.codec)
+                  started <- reader.loadRetainedC(GoalPhaseNativeRun.reference(session.value))(using call.core.executionContext)
+                  current = started.get.current
+                  found <- NativeIncludedWorkAttempt.retainedC(storage, GoalPhaseNativeRun.advanceOperation, call.core,
+                    current, GoalPhaseNativeProgramRepair.kind, continuation)
+                  prior = found.get
+                  material <- GoalPhaseNativeProgramRepair.materialC(prior)
+                  anticipated <- GoalPhaseNativeProgramRepair.anticipatedC(current, material.followupSlotsVersion)
+                  captured <- GoalPhaseNativeProgramRepair.workC(material)
+                  order = captured.current.asInstanceOf[WorkflowContinuation.WorkOrder[GoalPhaseNativeWork.Request]]
+                  nextid = GoalPhaseNativeProgramRepair.continuation(current, material.followupSlotsVersion)
+                  revision = anticipated.revision.value.toString
+                  payload = order.request.input.map { value =>
+                    val input = value.value
+                    val profile = input.operatingProfile.map { operating =>
+                      val scope = operating.workScope.map(work => work.copy(identity = nextid,
+                        evidence = work.evidence.map(value =>
+                          if (value == s"${session.value}@${input.sourceRevision}") s"${session.value}@$revision" else value)))
+                      operating.copy(workScope = scope)
+                    }
+                    value.copy(value = input.copy(sourceRevision = revision, operatingProfile = profile,
+                      strategyContext = input.strategyContext.map(_.copy(sourceRevision = revision))))
+                  }
+                  context = order.request.context
+                  request = order.request.copy(continuationId = ContinuationIdentity(nextid),
+                    expectedRevision = StateMachineRevision(anticipated.revision.next.value.toString),
+                    input = payload, context = context.copy(snapshot = context.snapshot.copy(evidenceRevision = Some(revision))))
+                  work <- WorkflowWorkOrderJsonV1.encodeC(captured.copy(current = order.copy(request = request)),
+                    GoalPhaseNativeWork.inputCodec)
+                  binding = prior.binding.copy(sourceRevision = current.revision.value,
+                    continuation = nextid, input = material.copy(work = work).asJson)
+                  saved <- NativeIncludedWorkAttempt.startC(storage, GoalPhaseNativeRun.advanceOperation,
+                    _configuration_, call.core, current, binding, Left("bounded-runner-unavailable"))
+                } yield {
+                  secondattempt = Some(NativeIncludedWorkAttempt.identity(saved.binding))
+                  previousprogress = order.request.input.flatMap(_.value.repairProgress)
+                  prior.record.revision shouldBe current.revision
+                  saved.record.revision.value shouldBe current.revision.value + 2
+                  ()
+                })
+                val unproven = outcome.mapObject(_.add("evidence", Json.Null))
+                _replace_outcome_(secondattempt.get, if (mode == "repair-preparation-unproven-retry") unproven else outcome)
+                if (mode == "repair-preparation-unproven-prior") _replace_outcome_(firstid, unproven)
+              }
             }
             def _observe_(advance: () => org.goldenport.protocol.operation.OperationResponse,
                 read: (Setup => Consequence[Unit]) => Unit): Unit = {
               val before = _state_(read)
+                val original = secondattempt.map(attempt =>
+                  Vector(_retained_(_id(calls.find(_isRepair).get)), _retained_(attempt)))
               val first = read_value[V.GoalPhaseAdvanceResult](advance())
-              val saved = _retained_()
+              val attempts = Vector(_id(calls.find(_isRepair).get)) ++ secondattempt.toVector
+              val saved = attempts.map(_retained_)
               val ended = _state_(read)
               val next = read_value[V.GoalPhaseAdvanceResult](advance())
               Then("ordinary Advance reuses the original proof and issues at most one bound fallback")
@@ -2258,36 +2338,66 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
               dailyAttempts shouldBe empty
               _state_(read).history shouldBe ended.history
               ended.history.take(before.history.size) shouldBe before.history
-              _retained_() shouldBe saved
-              ended.history.count(_.causation.value == _id(calls.find(_isRepair).get) + ":result") shouldBe 1
+              original.foreach(saved shouldBe _)
+              attempts.map(_retained_) shouldBe saved
+              attempts.foreach { attempt =>
+                ended.history.count(_.causation.value == attempt + ":intent") shouldBe 1
+                ended.history.count(_.causation.value == attempt + ":result") shouldBe 1
+              }
               ended.history.count(_.causation.value == "ordered-validation:validation") shouldBe 1
               first.repairProgress shouldBe next.repairProgress
               sources.foreach((path, original) => Files.readString(checkout.resolve(path)) shouldBe original)
               if (mode == "repair-preparation-unproven") {
                 first.kind shouldBe "Wait"
                 next.work shouldBe None
-                saved.hcursor.downField("outcome").get[String]("reason") shouldBe Right("provider-result-unconfirmed")
+                saved.last.hcursor.downField("outcome").get[String]("reason") shouldBe Right("provider-result-unconfirmed")
               } else {
                 withClue(first.message) { first.work.map(_.kind) shouldBe Some("RepairStep") }
                 next.issuedWorkContext shouldBe first.issuedWorkContext
-                val outcome = if (mode == "repair-preparation-legacy") "uncertain" else "not-dispatched"
-                saved.hcursor.downField("outcome").get[String]("status") shouldBe Right(outcome)
+                first.sessionId shouldBe session.value
+                val outcome = if (legacy) "uncertain" else "not-dispatched"
+                saved.foreach(_.hcursor.downField("outcome").get[String]("status") shouldBe Right(outcome))
                 read(call => call.goalWorkC(session).map { retained =>
                   val order = retained.current.asInstanceOf[WorkflowContinuation.WorkOrder[GoalPhaseNativeWork.Request]]
                   val input = order.request.input.get.value
                   input.review.toVector.flatMap(_.priorReviews).map(_.candidate.tree).distinct shouldBe
-                    saved.hcursor.downField("binding").get[String]("candidate").toOption.toVector
+                    saved.last.hcursor.downField("binding").get[String]("candidate").toOption.toVector
                   input.operatingProfile.flatMap(_.dispatchDecision).map(_.transport) shouldBe Some("codex")
+                  if (retry) {
+                    input.sourceRevision shouldBe before.revision.value.toString
+                    ended.revision.value shouldBe before.revision.value + 1
+                    previousprogress should not be empty
+                    input.repairProgress shouldBe previousprogress
+                    first.repairProgress shouldBe previousprogress.map(GoalPhaseRepairProgress.publicSnapshot)
+                  }
                 })
               }
             }
-            if (mode == "repair-preparation-legacy") {
+            if (legacy) {
               _with_runtime_(root, "Goal", Some(host), parameters) { (reopened, selected, context, read) =>
                 selected.port.entries.collectFirst { case value: AiRunnerSocketSet => value }.get
                   .installSpiMembers(scenariomembers)
-                _observe_(() => take(reopened.executeOperationResponseInContext(Request.of(component = selected.name,
+                def _resumed_() = reopened.executeOperationResponseInContext(Request.of(component = selected.name,
                   service = "GoalPhaseService", operation = "advanceGoalPhase",
-                  properties = NativeWorkflowOperationInputFixture.advance(session.value)), context)), read)
+                  properties = NativeWorkflowOperationInputFixture.advance(session.value)), context)
+                if (retry && mode.startsWith("repair-preparation-unproven")) {
+                  val before = _state_(read)
+                  val attempts = Vector(_id(calls.find(_isRepair).get), secondattempt.get)
+                  val records = attempts.map(_retained_)
+                  Then("unconfirmed execution in either attempt prevents a new assignment or provider call")
+                  Vector.fill(2)(_resumed_()).foreach {
+                    case Consequence.Failure(conclusion) =>
+                      conclusion.observation.getMessage.exists(_.contains("Retained program repair")) shouldBe true
+                    case _ => fail("Expected the ambiguous repair chain to remain closed")
+                  }
+                  val after = _state_(read)
+                  after.definition.workflowIdentity shouldBe before.definition.workflowIdentity
+                  after.definition.workflowRevision shouldBe before.definition.workflowRevision
+                  after.copy(definition = before.definition) shouldBe before
+                  attempts.map(_retained_) shouldBe records
+                  calls.count(_isRepair) shouldBe 1
+                  dailyAttempts shouldBe empty
+                } else _observe_(() => take(_resumed_()), read)
               }
             } else {
               _observe_(() => _advance_(), prepare)
