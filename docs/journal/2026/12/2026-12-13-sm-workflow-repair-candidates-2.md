@@ -208,3 +208,49 @@ late result, restart, duplicate Advance, an ended worker with recoverable
 edits and a legacy record lacking launch evidence. Verify no duplicate effects.
 Test a genuine incompatible change and an unresolved external effect separately.
 Require a concrete impact and actionable options in each decision prompt.
+
+## 7. BSP discovery can invalidate the candidate before Metals starts
+
+**Open — 2026-12-15, P17-07.** Item 3 covers refusal before BSP starts.
+Here BSP can exit successfully and the subsequent workspace check can
+still fail before Metals receives a Quick Fix request. The development
+checkout exposes two independent problems in the shared repair path.
+
+**CNCF — identifying generated output.** The scope-v7 change in `3e3183e2`
+infers module roots from tracked source paths and local build files.
+The root build defines `scala-lint-rules/consumer-input` with both source
+sets in a sibling fixture. Its own `target/` therefore escapes the module
+output exclusion. Refreshing sbt update caches there could change the
+fingerprint. The precise cause remains unconfirmed because
+`stale-workspace-after-bsp-discovery` covers both a digest mismatch and
+failure to observe the workspace, and identifies no differing path.
+
+Use sbt's resolved module bases and output directories for the checkout.
+Apply the same mapping at compiler capture and before and after BSP
+discovery. Exclude transient products under those roots while guarding
+tracked inputs, sources, build definitions, links and workspace boundaries.
+Per-cache exceptions miss new outputs, and ignoring every directory named
+`target` can hide real inputs. Report which comparison failed, with bounded
+relative paths and change kinds for a mismatch or the observation error
+when comparison was impossible.
+
+**sm-workflow — continuing repair.** Treating a failed target lookup as
+an unknown edit can leave ordinary Advance waiting indefinitely. Record
+BSP termination, target binding, Metals launch and edit application
+separately. When discovery has ended, the candidate is confirmed unchanged
+and the execution record proves no edit started, consume the failed lookup
+once. Pass the compiler diagnostics and discovery reason to eligible
+Scalafix work or ordinary AI repair on the same Step. Preserve the original
+failure, applicable successes, repair counts and any historical `UNKNOWN`.
+For legacy attempts, missing fields alone do not prove non-execution.
+Reconcile uncertain effects or refresh changed inputs before using a fix.
+
+**Regression.** Exercise the external-source module in the real development
+worktree. Refresh only its update caches and verify stable identity, correct
+BSP binding and a Metals request for an eligible diagnostic. Separately
+exercise a refresh of `target/sbt-cozy/generation-state.properties`, a
+changed fixture source, a changed root build and an unreadable observation.
+Verify that genuine changes prevent stale edits and observation failures
+retain their own cause. Replay a proven pre-Metals stop through ordinary
+Advance and restart. Expect one successor repair, no duplicate tool launch
+and no new Session.
