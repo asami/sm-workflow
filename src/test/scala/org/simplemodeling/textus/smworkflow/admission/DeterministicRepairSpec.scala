@@ -313,6 +313,8 @@ final class DeterministicRepairSpec extends AnyWordSpec with Matchers with Given
     "separate multiple retained compiler errors from unavailable diagnostic evidence"
   private val _legacy_metals_resume_case =
     "continue the same RepairStep after a historical Metals snapshot non-start"
+  private val _readonly_bsp_resume_case =
+    "resume an unchanged failed candidate after terminal read-only BSP discovery and retain UNKNOWN"
   private val _legacy_metals_planning_case =
     "preserve a staged repair through later planning commits and validate the repaired candidate"
   private val _local_metals_case =
@@ -356,6 +358,10 @@ final class DeterministicRepairSpec extends AnyWordSpec with Matchers with Given
       case Some("legacy-metals-resume") =>
         val selected = testNames.filter(_.endsWith(_legacy_metals_resume_case))
         require(selected.size == 1 && testName.forall(selected.contains), "Select the retained Metals continuation case")
+        super.run(selected.headOption, args)
+      case Some("readonly-bsp-resume") =>
+        val selected = testNames.filter(_.endsWith(_readonly_bsp_resume_case))
+        require(selected.size == 1 && testName.forall(selected.contains), "Select the read-only BSP continuation case")
         super.run(selected.headOption, args)
       case Some("legacy-metals-planning") =>
         val selected = testNames.filter(_.endsWith(_legacy_metals_planning_case))
@@ -922,7 +928,7 @@ while True:
   }
 
   "The fixed Metals production route" should {
-    def _legacy_metals_resume_(planning: Boolean): Unit = {
+    def _retained_metals_resume_(planning: Boolean, readOnlyDiscovery: Boolean = false): Unit = {
       import org.goldenport.ConsequenceT
       import org.goldenport.cncf.workflow.WorkflowMechanicalTransition
       import org.goldenport.cncf.workflow.WorkflowProtocolV1.TypedValue
@@ -1012,7 +1018,15 @@ while True:
             None, None, None, None, diagnosticOrdinal = Some(1))
           diagnostic = "Conclusion(argument.invalid[argument:workspace;policy:scala-tool.execution.snapshot;expected:" +
             "bounded regular project input without symlinks;actual:unavailable;source:ScalaToolExecution.scala[370,35]])"
-          historical = initial.copy(outcome = Some("unknown"), diagnostic = Some(diagnostic))
+          discovery = Option.when(readOnlyDiscovery)(ScalaMetalsProcess.DiscoveryEvidence(initial.validationReference,
+            GoalPhaseCompilePackage.validationSource(started.sessionId, validation.receipt.payload.value).identity,
+            "Compile", initial.candidate, "sm-workflow-repository", "a" * 64, "Stale",
+            "stale-workspace-after-bsp-discovery", _compiler_path, file.toUri.toString,
+            java.security.MessageDigest.getInstance("SHA-256").digest(original.getBytes(UTF_8))
+              .map(byte => f"${byte & 0xff}%02x").mkString,
+            Vector.empty, Vector("Exited(0)"), bound = false, Some(true), Some("unavailable")))
+          reason = discovery.fold(diagnostic)(d => "BSP discovery: " + d.reason + ": Conclusion(rpc-operation-unavailable)")
+          historical = initial.copy(outcome = Some("unknown"), diagnostic = Some(reason), discovery = discovery)
           intentKey = WorkflowMechanicalTransition.Reference(started.sessionId + ":scala-metals:" + current.revision.value + ":intent", "1")
           resultKey = WorkflowMechanicalTransition.Reference(started.sessionId + ":scala-metals:" + current.revision.value + ":result", "1")
           pure = ConsequenceT.pure[[X] =>> org.goldenport.cncf.Program[UnitOfWorkOp, X], Unit](())
@@ -1024,6 +1038,18 @@ while True:
             next, next.revision, G.history(next, "phase.Repair", "ordered-scala-metals:result"),
             TypedValue(ScalaMetalsProcess.codec.typeIdentity, historical)), pure)(using call.core.executionContext)
         } yield {
+          discovery.foreach { exact =>
+            val checked = N.Saved(current, validation.receipt.payload.value)
+            ScalaMetalsProcess.readOnlyDiscoveryReference(historical, checked) shouldBe Some(resultKey.identity)
+            Vector(exact.copy(terminations = Vector("TerminationUnconfirmed")),
+              exact.copy(candidate = "b" * 40), exact.copy(validationRequest = "other-validation"),
+              exact.copy(bound = true), exact.copy(sourceCandidateMembership = Some(false))).foreach { crossed =>
+              ScalaMetalsProcess.readOnlyDiscoveryReference(historical.copy(discovery = Some(crossed)), checked) shouldBe None
+            }
+            ScalaMetalsProcess.readOnlyDiscoveryReference(historical.copy(
+              process = Some(ScalaMetalsProcess.Observation("TerminationUnconfirmed", "fixture", 1L, "", "", false))),
+              checked) shouldBe None
+          }
           validation.receipt.payload.value.outcome shouldBe Some("repair-required")
           retainedCandidate = Some(validation.receipt.payload.value.candidate)
           originalChecks = current.history.filter(_.causation.value.startsWith("ordered-validation:")).map(_.revision.value)
@@ -1039,6 +1065,16 @@ while True:
         def _git_(args: String*): String =
           scala.sys.process.Process(Vector("git", "-C", checkout.toString) ++ args).!!.trim
         val selected = retainedCandidate.getOrElse(fail("Missing retained candidate"))
+        if (readOnlyDiscovery) {
+          Files.writeString(file, original + "// Unstaged change\n")
+          _call_("advanceGoalPhase", advance).isSuccess shouldBe false
+          _git_("add", "--", _compiler_path)
+          _call_("advanceGoalPhase", advance).isSuccess shouldBe false
+          Files.writeString(file, original)
+          _git_("add", "--", _compiler_path)
+          _git_("write-tree") shouldBe selected.tree
+          readBack()
+        }
         val expectedLive = if (!planning) selected else {
           _git_("write-tree") shouldBe selected.tree
           val roadmap = checkout.resolve("docs/phase/README.md")
@@ -1071,7 +1107,10 @@ while True:
         }
         val repair = _advance_()
         repair.work.map(_.kind) shouldBe Some("RepairStep")
-        repair.work.flatMap(_.candidate).map(s => O.Snapshot(s.head, s.tree)) shouldBe Some(expectedLive)
+        val repairCandidate = repair.work.flatMap { work =>
+          if (readOnlyDiscovery) work.checkFailure.map(_.validation.candidate) else work.candidate
+        }
+        repairCandidate.map(s => O.Snapshot(s.head, s.tree)) shouldBe Some(expectedLive)
         val repeated = _advance_()
         repeated.work shouldBe repair.work
         readBack()
@@ -1080,6 +1119,8 @@ while True:
           history.filter(_.causation.value.startsWith("ordered-validation:")).map(_.revision.value) shouldBe originalChecks
           history.count(_.causation.value == ScalaMetalsProcess.intentCause) shouldBe 1
           history.count(_.causation.value == "ordered-scala-metals:result") shouldBe 1
+          if (readOnlyDiscovery)
+            history.count(_.causation.value == ScalaMetalsProcess.fallbackCause) shouldBe 1
           ()
         })
         Files.readString(file) shouldBe original
@@ -1111,8 +1152,9 @@ while True:
       }
     }
 
-    _legacy_metals_resume_case in { _legacy_metals_resume_(planning = false) }
-    _legacy_metals_planning_case in { _legacy_metals_resume_(planning = true) }
+    _legacy_metals_resume_case in { _retained_metals_resume_(planning = false) }
+    _legacy_metals_planning_case in { _retained_metals_resume_(planning = true) }
+    _readonly_bsp_resume_case in { _retained_metals_resume_(planning = false, readOnlyDiscovery = true) }
 
     _local_metals_case in {
       val fixtureCases = Vector((false, false, false), (true, false, false), (false, true, false),

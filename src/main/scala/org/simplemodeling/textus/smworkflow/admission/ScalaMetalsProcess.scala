@@ -33,21 +33,25 @@ private[smworkflow] object ScalaMetalsProcess {
   final case class ToolSkip(tool: String, reason: String) derives io.circe.Codec.AsObject
   final case class Fallback(step: String, candidate: String, validationRevision: String, check: String,
     summary: String, skips: Vector[ToolSkip], omitted: Int,
-    planning: Option[GoalPhaseRepairPlanningContinuation.Proof] = None) derives io.circe.Codec.AsObject
+    planning: Option[GoalPhaseRepairPlanningContinuation.Proof] = None,
+    readOnlyDiscovery: Option[String] = None) derives io.circe.Codec.AsObject
   final case class SavedFallback(record: InstanceRecord, value: Fallback)
 
   val fallbackCause = "ordered-scala-diagnostic:fallback"
   private val _skip_limit = 32
   private val _fallback_codec = new WorkflowResultJsonV1.PayloadCodec[Fallback] {
     val typeIdentity = "ScalaDiagnosticFallback"
-    def encode(value: Fallback): Json =
-      if (value.planning.nonEmpty) value.asJson else value.asJson.mapObject(_.remove("planning"))
+    def encode(value: Fallback): Json = value.asJson.mapObject { fields =>
+      val planning = if (value.planning.isEmpty) fields.remove("planning") else fields
+      if (value.readOnlyDiscovery.isEmpty) planning.remove("readOnlyDiscovery") else planning
+    }
     def decode(raw: Json): Either[String, Fallback] = for {
       value <- raw.as[Fallback].left.map(_.message)
       _ <- Either.cond(encode(value) == raw && value.step.nonEmpty && value.check.nonEmpty &&
           GitObjectId.parseC(value.candidate).isSuccess && value.validationRevision.toLongOption.exists(_ > 0) &&
           boundedObservation(value.summary, 1024).contains(value.summary) &&
-          _valid_skips(value.skips) && value.omitted >= 0 && value.omitted <= 128,
+          _valid_skips(value.skips) && value.omitted >= 0 && value.omitted <= 128 &&
+          value.readOnlyDiscovery.forall(ref => value.planning.isEmpty && boundedObservation(ref, 4096).contains(ref)),
         (), "invalid retained Scala diagnostic fallback")
     } yield value
   }
@@ -128,13 +132,14 @@ private[smworkflow] object ScalaMetalsProcess {
         val tree = checked.payload.candidate.tree
         val log = DiagnosticLog(core, declaration, frontier, step.identity, tree, request,
           frontier.revision.value.toString)
-        def _retain_fallback_(reason: String, planning: Option[GoalPhaseRepairPlanningContinuation.Proof] = None):
+        def _retain_fallback_(reason: String, planning: Option[GoalPhaseRepairPlanningContinuation.Proof] = None,
+          readOnlyDiscovery: Option[String] = None):
             Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] =
           (fallbackCheck(checked.payload), boundedObservation(reason, 1024), log.priorSkips) match {
             case (Some(check), Some(summary), Some(skips)) => for {
               adapter <- source.storage.bindMechanicalC(GoalPhaseNativeRun.advanceOperation, _fallback_codec)
               payload = Fallback(step.identity, tree, checked.record.revision.value.toString, check, summary,
-                skips, log.skips.size - skips.size, planning)
+                skips, log.skips.size - skips.size, planning, readOnlyDiscovery)
               pure = ConsequenceT.pure[[X] =>> org.goldenport.cncf.Program[UnitOfWorkOp, X], Unit](())
               retained <- adapter.executeC(WorkflowMechanicalTransition.Intent(declaration.configuration,
                 _fallback_reference(frontier), frontier, frontier.revision,
@@ -210,6 +215,28 @@ private[smworkflow] object ScalaMetalsProcess {
           case Right(locators) => attemptsSinceC(source, core, frontier, checked.record, step.identity, tree,
             checked.record.revision.value.toString + ":" + locators.head.checkIdentity).flatMap { attempts =>
           attempts.lastOption match {
+            case Some(saved) if saved.record == frontier && readOnlyDiscoveryReference(saved.value, checked).nonEmpty => for {
+              discovery <- saved.value.discovery.map(Consequence.success)
+                .getOrElse(GoalPhaseNativeRun.invalid("Retained BSP discovery evidence absent"))
+              locator <- saved.value.diagnosticOrdinal.flatMap(ordinal => locators.lift(ordinal - 1))
+                .map(Consequence.success).getOrElse(GoalPhaseNativeRun.invalid("Retained BSP discovery has no matching compiler diagnostic"))
+              admitted <- DeterministicRepair.compilerMaterialEligibilityC(source, declaration, core, frontier,
+                selected, checked, step.ownedPaths.toSet, locator)
+              material <- admitted.fold(reason => GoalPhaseNativeRun.invalid("Retained BSP discovery cannot continue: " + reason),
+                Consequence.success)
+              _ <- if (_matches_discovery_source(discovery, material)) Consequence.unit
+                else GoalPhaseNativeRun.invalid("Retained BSP discovery crosses its compiler source or workspace")
+              status <- WorkflowManagedProcessExecution.executeGitC(core, GitOperation.Status).flatMap(_.valueC)
+              dirty = status.map(value => RepositorySyncManagedGitObservation.DirtyPath(
+                value.indexCode, value.worktreeCode, value.path.value, value.renamedFrom.map(_.value)))
+              _ <- if (GoalPhaseNativeCandidateBoundary.scopedDirty(dirty, step.ownedPaths, true)) Consequence.unit
+                else GoalPhaseNativeRun.invalid("Retained BSP discovery cannot continue: staged worktree scope changed")
+              reference = readOnlyDiscoveryReference(saved.value, checked)
+              reason = "Read-only BSP discovery exited before any repair could be applied; original UNKNOWN retained"
+              _ = log.record(_metals, "skip", reason, reference)
+              _ = log.record(_scalafix, "skip", "Continue repair after the retained BSP discovery without rerunning diagnostic tools", reference)
+              result <- _retain_fallback_(reason, readOnlyDiscovery = reference)
+            } yield result
             case Some(saved) if saved.value.outcome.contains("completed") && java.util.Objects.equals(saved.record, frontier) => for {
               proposal <- saved.value.proposal.map(Consequence.success).getOrElse(GoalPhaseNativeRun.invalid("Scala diagnostic proposal absent"))
               observed = verifiedApplied(saved.value)
@@ -639,6 +666,33 @@ private[smworkflow] object ScalaMetalsProcess {
 
   private[admission] def progressOutcome(attempt: Attempt): Option[String] =
     if (legacySnapshotNonStart(attempt)) Some("unavailable") else attempt.outcome
+
+  /** CNCF returned a terminal Discover observation. Apply requires a verified binding
+    * and has its own effect evidence. Keep the original outcome when resuming.
+    */
+  private[admission] def readOnlyDiscoveryReference(attempt: Attempt, validation: GoalPhaseNativeValidation.Saved): Option[String] =
+    for {
+      discovery <- attempt.discovery
+      ordinal <- attempt.diagnosticOrdinal
+      locator <- compilerLocators(validation.payload).lift(ordinal - 1)
+      if attempt.outcome.contains("unknown") && attempt.tool.isEmpty && attempt.process.isEmpty &&
+        attempt.application.isEmpty && attempt.scalafix.isEmpty && attempt.proposal.isEmpty &&
+        attempt.sourceRevision == validation.record.revision.value.toString &&
+        attempt.validationReference == (attempt.sourceRevision + ":" + locator.checkIdentity) &&
+        attempt.candidate == validation.payload.candidate.tree && discovery.candidate == attempt.candidate &&
+        discovery.validationReference == attempt.validationReference &&
+        discovery.validationRequest == GoalPhaseCompilePackage.validationSource(attempt.session, validation.payload).identity &&
+        originatingCheckKind(validation.payload, locator.checkIdentity).contains(discovery.checkKind) &&
+        discovery.disposition == "Stale" && discovery.reason == "stale-workspace-after-bsp-discovery" &&
+        discovery.terminations == Vector("Exited(0)") && discovery.targets.isEmpty && !discovery.bound &&
+        discovery.sourceCandidateMembership.contains(true) && discovery.receiptBinding.contains("unavailable")
+    } yield _reference(attempt.session, attempt.sourceRevision, "result").identity
+
+  private def _matches_discovery_source(discovery: DiscoveryEvidence, material: CompilerMaterial): Boolean =
+    discovery.source == material.path && discovery.workspace == material.workspace &&
+      discovery.validationReference == material.validationReference &&
+      sameOrderedLocalClasspath(Vector(discovery.sourceUri), Vector(material.document.uri)) &&
+      discovery.sourceSha256 == _hash(material.document.text.getBytes(UTF_8).toVector)
 
   private def _discovery_stop(initial: Attempt, outcome: String, stage: String, reason: Conclusion): Attempt =
     initial.copy(outcome = Some(outcome), diagnostic = boundedObservation(stage + ": " + reason.show, 4096))

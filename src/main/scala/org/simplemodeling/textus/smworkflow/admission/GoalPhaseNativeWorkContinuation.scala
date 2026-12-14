@@ -3122,8 +3122,13 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             value.process.flatMap(p => if (p.termination.startsWith("Exited(") || Set("TimedOut", "Cancelled")(p.termination)) Some(true)
               else if (Set("NotStarted", "LaunchFailed")(p.termination)) Some(false) else None))
           recorded = cursor.copy(operations = cursor.operations.copy(toolDiagnostics = cursor.operations.toolDiagnostics :+ diagnostic))
+          readOnlyDiscovery <- if (ScalaMetalsProcess.readOnlyDiscoveryReference(value, validation).nonEmpty)
+            GoalPhaseNativeHistory.nextC(source.current, saved.record)
+              .map(_.forall(_.causation.value == ScalaMetalsProcess.fallbackCause))
+            else Consequence.success(false)
           result <- outcome match {
-            case None | Some("unknown") => _paused_c(source, recorded, _diagnostic_wait_summary(value, tool))
+            case None => _paused_c(source, recorded, _diagnostic_wait_summary(value, tool))
+            case Some("unknown") if !readOnlyDiscovery => _paused_c(source, recorded, _diagnostic_wait_summary(value, tool))
             case Some(_) => _next_cursor_c(recorded.copy(from = saved.record, diagnosticTool = Some(saved),
               diagnosticAttempts = (cursor.diagnosticAttempts :+ saved).takeRight(34)))
           }
@@ -3145,6 +3150,10 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
               proof.paths.forall(path => !step.ownedPaths.exists(GoalPhaseNativeCandidateBoundary.covers(_, path)) &&
                 !_protected_repair_planning_paths(cursor).contains(path)))) Consequence.unit
             else F.invalid("Retained planning continuation crosses its stopped compiler diagnostic or protected inputs")
+          discovery = cursor.diagnosticTool.filter(_.record == cursor.from)
+            .flatMap(tool => ScalaMetalsProcess.readOnlyDiscoveryReference(tool.value, validation))
+          _ <- if (value.readOnlyDiscovery == discovery) Consequence.unit
+            else F.invalid("Retained Scala diagnostic fallback crosses its read-only BSP discovery")
           result <- _next_cursor_c(cursor.copy(from = saved.record, diagnosticFallback = Some(saved)))
         } yield result
         case Some(entry) if (entry.causation.value: String) == (BoundedCompilerSupport._compiler_intent_cause: String) => for {
