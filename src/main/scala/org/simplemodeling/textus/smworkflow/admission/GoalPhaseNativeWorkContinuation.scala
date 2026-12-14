@@ -4762,14 +4762,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           case Frontier(cursor) if _toolchain_failure(cursor).nonEmpty =>
             _toolchain_retry_c(source, cursor, core)
           case Frontier(cursor) if cursor.nativeProgramRepair.exists(progress =>
-              progress.attempt.outcome.exists(IncludedAttempt.interrupted)) =>
-            val progress = cursor.nativeProgramRepair.get
-            if (retryProviderAt.contains(progress.attempt.record.revision))
-              ProgramRepair.currentC(d, core, progress.material, Vector.empty).flatMap { _ =>
-                _general_repair_c(source, cursor.copy(nativeProgramRepair = None), core,
-                  reason => _wait_cursor_c(cursor, reason.getOrElse(IncludedAttempt.summary(progress.attempt))))
-              }
-            else _wait_cursor_c(cursor, IncludedAttempt.summary(progress.attempt))
+              progress.attempt.outcome.exists(IncludedAttempt.interrupted) &&
+                !IncludedAttempt.repairPreparationNotDispatched(progress.attempt)) =>
+            _wait_cursor_c(cursor, IncludedAttempt.summary(cursor.nativeProgramRepair.get.attempt))
           case Frontier(cursor) if cursor.dailyReviewRetry.exists(prior => retryProviderAt.contains(prior.record.revision)) =>
             _semantic_frontier_c(source, cursor, core)
           case Frontier(cursor) if cursor.dailyReviewRetry.nonEmpty =>
@@ -5752,6 +5747,18 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     } yield result
 
     private def _program_repair_after_first_c(source: F.Session, cursor: Cursor, core: ActionCall.Core,
+      semantic: O.Semantic, firstAttempt: IncludedAttempt.Retained, material: ProgramRepair.Material): Consequence[WalkStep] =
+      if (IncludedAttempt.repairPreparationNotDispatched(firstAttempt)) for {
+        captured <- ProgramRepair.workC(material)
+        anticipated <- ProgramRepair.anticipatedC(cursor.from, material.followupSlotsVersion)
+        draft <- _semantic_draft_c(source, cursor.copy(from = anticipated), semantic)
+        _ <- _program_repair_work_matches_c(draft, captured)
+        progress = ProgramRepair.Progress(firstAttempt, material, providerBindings = Vector(firstAttempt.binding))
+        next <- _next_cursor_c(cursor.copy(from = firstAttempt.record, nativeProgramRepair = Some(progress)))
+      } yield next
+      else _program_repair_after_provider_c(source, cursor, core, semantic, firstAttempt, material)
+
+    private def _program_repair_after_provider_c(source: F.Session, cursor: Cursor, core: ActionCall.Core,
       semantic: O.Semantic, firstAttempt: IncludedAttempt.Retained, material: ProgramRepair.Material): Consequence[WalkStep] = for {
       legacyRetry <- if (material.followupSlotsVersion.exists(Set(3, 7)) && firstAttempt.outcome.exists(_.status == "timed-out"))
         GoalPhaseNativeHistory.nextC(source.current, firstAttempt.record).map(_.exists(entry => ProgramRepair.isIntent(entry.causation.value)))
@@ -6017,6 +6024,14 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         else fallback(Some(message)).map(result => if (result.kind == "Wait") result.copy(message = message + " " + result.message) else result)
       }
       cursor.nativeProgramRepair match {
+        case Some(progress) if IncludedAttempt.repairPreparationNotDispatched(progress.attempt) => for {
+          captured <- ProgramRepair.workC(progress.material)
+          input <- NativeWorkflowOperationOutput.workInputC(captured)
+          result <- if (input.operatingProfile.flatMap(_.fallbackDecision).exists(_.transport == "codex"))
+            ProgramRepair.currentC(d, core, progress.material, Vector.empty).flatMap(_ =>
+              fallback(Some("Repair provider preparation ended before dispatch. Continue with the retained Codex assignment.")))
+          else _wait_cursor_c(cursor, "Repair provider preparation ended before dispatch; no retained Codex assignment is available.")
+        } yield result
         case Some(progress) if progress.pendingSlot.nonEmpty =>
           _resume_program_repair_slot_c(source, cursor, core, progress, step)
         case Some(progress) if progress.complete =>
@@ -6213,7 +6228,10 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                       GoalPhaseRepairExecutionLog.claudeEvaluation(core, opportunity, bound.continuation, attemptidentity,
                         outcome._1, outcome._2, Some(attempt.record.causation.value))
                     }
-                    output <- if (attempt.outcome.forall(IncludedAttempt.interrupted))
+                    output <- if (IncludedAttempt.repairPreparationNotDispatched(attempt))
+                      F.waitC(attempt.record, "Repair provider preparation ended before dispatch", IncludedAttempt.summary(attempt))
+                        .flatMap(_after_native_c(source, cursor, _, core))
+                    else if (attempt.outcome.forall(IncludedAttempt.interrupted))
                       _wait_cursor_c(cursor.copy(from = attempt.record), IncludedAttempt.summary(attempt))
                     else if (ProgramRepair.groupCount(repairMaterial.followupSlotsVersion).nonEmpty)
                       _dispatch_independent_repair_c(source, cursor, core, runner, generic, step, request,
@@ -6557,11 +6575,13 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         .fold(progress.attempt.record.revision.value)(_.record.revision.value)
       comparable = if (savedInput.repairToolEvidence.isEmpty) plan.input.copy(repairToolEvidence = None) else plan.input
       providerSlots = ProgramRepair.providerSlots(progress.material.followupSlotsVersion)
+      nosend = IncludedAttempt.repairPreparationNotDispatched(progress.attempt)
+      actualslots = if (nosend) 2 else providerSlots
       savedcontext = _retained_program_repair_context(saved.request.context, current.request.context)
       expected = binding.sourceRevision + providerSlots + 2
-      _ <- if ((grouped.nonEmpty || progress.attempt.outcome.exists(_.status == "caller-execution") ||
+      _ <- if ((nosend || grouped.nonEmpty || progress.attempt.outcome.exists(_.status == "caller-execution") ||
           progress.claude.exists(_.value.outcome.exists(value => _claude_repair_fallback(value.status)))) && progress.application.isEmpty &&
-          actual == binding.sourceRevision + providerSlots && plan.input.sourceRevision == actual.toString &&
+          actual == binding.sourceRevision + actualslots && plan.input.sourceRevision == actual.toString &&
           savedInput.sourceRevision == expected.toString && binding.session == plan.input.instanceIdentity &&
           progress.attempt.record.identity.value == binding.session &&
           binding.continuation == saved.request.continuationId.value &&
@@ -6624,6 +6644,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         initial <- _request(source, cursor, semantic, context, checkfailure, publicationfailure)
         route <- if (_repair_planning(cursor, initial.kind).nonEmpty ||
             cursor.nativeReview.nonEmpty || cursor.nativeProgramRepair.exists(_.complete) ||
+            cursor.nativeProgramRepair.exists(progress => IncludedAttempt.repairPreparationNotDispatched(progress.attempt)) ||
             (initial.providerDecline.nonEmpty && cursor.strategicAttempt.isEmpty)) Consequence.success(Right(initial))
           else _strategic_route_c(source, cursor, semantic, initial, core)
         wire <- route match {
@@ -8251,7 +8272,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       existing <- issued.loadC(_assigned_id(plan.source, plan.input))(using core.executionContext)
       _ <- if (existing.isEmpty) Consequence.unit else F.invalid("saved issue has no corresponding actual pending frontier")
       _ <- _preissue_c(plan, core)
-      captured <- plan.nativeProgramRepair.filter(progress => _grouped_caller_context(progress).nonEmpty ||
+      captured <- plan.nativeProgramRepair.filter(progress => IncludedAttempt.repairPreparationNotDispatched(progress.attempt) ||
+        _grouped_caller_context(progress).nonEmpty ||
         ProgramRepair.groupCount(progress.material.followupSlotsVersion).isEmpty &&
         (progress.attempt.outcome.exists(_.status == "caller-execution") ||
           progress.claude.exists(_.value.outcome.exists(value => _claude_repair_fallback(value.status))))) match {
@@ -8262,7 +8284,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             .getOrElse(F.invalid("Generic caller repair has no retained operating profile"))
           fallback <- profile.fallbackDecision.filter(_.transport == "codex").map(Consequence.success)
             .getOrElse(F.invalid("Generic caller repair has no retained Codex decision"))
-          selected <- (if (_grouped_caller_context(progress).nonEmpty ||
+          selected <- (if (IncludedAttempt.repairPreparationNotDispatched(progress.attempt) || _grouped_caller_context(progress).nonEmpty ||
               progress.claude.exists(_.value.outcome.exists(value => _claude_repair_fallback(value.status))))
               Some(fallback) else progress.attempt.outcome.flatMap(_.evidence).flatMap(WorkflowAiDispatch.retainedCaller(fallback, _)))
             .filter(selected => profile.dispatch.exists(WorkflowAiDispatch.decisionValid(_, selected)))

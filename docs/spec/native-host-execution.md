@@ -823,6 +823,19 @@ Keep the original diagnostic and the tool or rollback outcome distinct from
 final validation. The approved Phase 28.1 local release and its focused
 qualification leave production-project qualification separate.
 
+#### Repair provider preparation
+
+GoalPhase uses the retained generic dispatch conclusion to distinguish a
+preparation failure with proof of non-dispatch from an unconfirmed attempt.
+Exact non-dispatch on the first ordinary RepairStep provider attempt gives
+control back to the already selected Codex fallback when available. The
+owner restores the same candidate, Plan, review and repair count. Advance
+can apply this interpretation to an older retained unconfirmed outcome
+after checking its native intent, result and work binding. Historical rows
+stay intact. An incomplete or crossed observation leaves the attempt waiting
+for evidence about the original execution. A repeated Advance keeps that wait.
+The handback needs no additional provider invocation.
+
 #### Bounded API review and provider usage
 
 Ordinary Advance owns execution routing for a fresh independent ReviewStep or

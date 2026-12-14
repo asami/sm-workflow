@@ -122,11 +122,7 @@ private[admission] object NativeIncludedWorkAttempt {
     _ = try onDispatch(intended) catch { case NonFatal(_) => () }
     outcome = try WorkflowAiDispatch.dispatchRetainedC(runner, work, encode, core)(using core.executionContext) match {
       case Consequence.Success(value) => _generic_outcome(value, binding, retainRejected)
-      case Consequence.Failure(conclusion) =>
-        Option.when(binding.kind == "phase-repair")(WorkflowAiDispatch.configurationPreflight(conclusion)).flatten
-          .map(value => Outcome("configuration-error", _configuration_error, Some(value.asJson)))
-          .getOrElse(Outcome("uncertain", "provider-result-unconfirmed",
-            Some(WorkflowAiDispatch.conclusionEvidence(conclusion))))
+      case Consequence.Failure(conclusion) => genericDispatchFailure(binding, conclusion)
     } catch { case NonFatal(_) => Outcome("uncertain", "provider-result-unconfirmed") }
     saved <- _save_c(adapter, configuration, core, intended, initial.copy(outcome = Some(outcome)), "result")
   } yield Retained(saved, binding, Some(outcome))
@@ -544,6 +540,37 @@ private[admission] object NativeIncludedWorkAttempt {
   private val _unusable_reasons = Set("provider-terminal-failure", "unsupported-provider-result", "provider-context-incomplete")
   private val _uncertain_reasons = Set("provider-result-unbound", "provider-result-unconfirmed")
   private val _configuration_error = "provider-preflight-configuration-error"
+  private val _preparation_not_dispatched = "provider-preparation-not-dispatched"
+
+  private def _repair_preparation_scope(binding: Binding): Boolean =
+    binding.kind == "phase-repair" && binding.requestSuffix.isEmpty
+
+  private def _proved_preparation_no_send(outcome: Outcome): Boolean =
+    outcome.result.isEmpty && outcome.evidence.exists { evidence =>
+      evidence.hcursor.get[Vector[Json]]("conclusionCauses").exists { causes =>
+        evidence == Json.obj("conclusionCauses" -> Json.fromValues(causes)) &&
+          causes.forall(cause => cause.hcursor.get[String]("code").exists(code =>
+            WorkflowAiDispatch._conclusion_codes(code) && cause == Json.obj("code" -> Json.fromString(code)))) &&
+          WorkflowAiDispatch.preparationCodesNotDispatched(causes.flatMap(_.hcursor.get[String]("code").toOption))
+      }
+    }
+
+  private[admission] def genericDispatchFailure(binding: Binding, conclusion: Conclusion): Outcome =
+    Option.when(binding.kind == "phase-repair")(WorkflowAiDispatch.configurationPreflight(conclusion)).flatten
+      .map(value => Outcome("configuration-error", _configuration_error, Some(value.asJson)))
+      .getOrElse {
+        val evidence = Some(WorkflowAiDispatch.conclusionEvidence(conclusion))
+        if (_repair_preparation_scope(binding) && WorkflowAiDispatch.preparationNotDispatched(conclusion))
+          Outcome("not-dispatched", _preparation_not_dispatched, evidence)
+        else Outcome("uncertain", "provider-result-unconfirmed", evidence)
+      }
+
+  def repairPreparationNotDispatched(retained: Retained): Boolean =
+    _repair_preparation_scope(retained.binding) && retained.outcome.exists { outcome =>
+      ((outcome.status == "not-dispatched" && outcome.reason == _preparation_not_dispatched) ||
+        (outcome.status == "uncertain" && outcome.reason == "provider-result-unconfirmed")) &&
+        _proved_preparation_no_send(outcome)
+    }
 
   private def _configuration(outcome: Outcome): Option[WorkflowAiDispatch.ConfigurationPreflight] =
     if (outcome.status != "configuration-error" || outcome.reason != _configuration_error || outcome.result.nonEmpty) None
@@ -608,6 +635,8 @@ private[admission] object NativeIncludedWorkAttempt {
   }
 
   private def _valid_outcome(binding: Binding, outcome: Outcome): Boolean = outcome.evidence.forall(_.isObject) && (outcome.status match {
+    case "not-dispatched" if outcome.reason == _preparation_not_dispatched =>
+      _repair_preparation_scope(binding) && _proved_preparation_no_send(outcome)
     case "not-dispatched" => (_skip_reasons(outcome.reason) || _refusal_reasons(outcome.reason)) && outcome.result.isEmpty
     case "returned" => outcome.reason == "included-provider-result" && outcome.result.exists(_.isObject) &&
       (if (binding.requestSuffix.exists(_daily_slot)) _verified_terra(outcome)
