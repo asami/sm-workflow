@@ -9,10 +9,12 @@ import GoalPhaseOrderedProgression as O
 import RepositorySyncManagedGitObservation as G
 import WorkflowManagedProcessExecution as E
 
-/** A live workspace binding for a retained diagnostic after disjoint planning commits. */
+/** Disjoint planning history for retained diagnostics and accepted Steps. */
 private[smworkflow] object GoalPhaseRepairPlanningContinuation {
   final case class Proof(candidate: O.Snapshot, parent: O.CandidateContinuation, paths: Vector[String])
     derives io.circe.Codec.AsObject
+  final case class AcceptedPredecessor(commit: O.Commit, continuation: O.CandidateContinuation,
+    protectedPaths: Vector[String])
 
   def captureC(d: F.Declaration, core: ActionCall.Core, candidate: GoalPhaseNativeCandidate.Saved,
     validation: GoalPhaseNativeValidation.Saved, step: O.Step,
@@ -38,16 +40,8 @@ private[smworkflow] object GoalPhaseRepairPlanningContinuation {
       base <- G.commitC(core, original.head)
       lineage <- B.continuationC(core, O.Snapshot(base.identity, base.tree), observed).flatMap(
         _.map(Consequence.success).getOrElse(F.invalid("Planning continuation has no descendant HEAD")))
-      _ <- if (_linear(lineage)) Consequence.unit else F.invalid("Planning continuation requires linear commits")
       protectedInputs = (step.ownedPaths ++ protectedPaths ++ candidate.payload.changedPaths).distinct
-      paths <- lineage.lineage.zip(lineage.lineage.drop(1)).foldLeft(Consequence.success(Vector.empty[String])) {
-        case (previous, (next, parent)) => for {
-          retained <- previous
-          files <- _changes_c(core, parent.tree, next.tree)
-          _ <- if (files.nonEmpty && files.forall(_planning_change(_, protectedInputs))) Consequence.unit
-            else F.invalid("Intervening commit changes protected inputs or files outside Phase planning documents")
-        } yield (retained ++ files.map(_.path.value)).distinct.sorted
-      }
+      paths <- _planning_paths_c(core, lineage, protectedInputs)
       committed <- _changes_c(core, base.tree, observed.tree)
       indexed <- _changes_c(core, original.tree, index)
       _ <- if (committed.sortBy(_.path.value) == indexed.sortBy(_.path.value)) Consequence.unit
@@ -56,6 +50,51 @@ private[smworkflow] object GoalPhaseRepairPlanningContinuation {
       _ <- currentC(d, core, value, candidate.payload.changedPaths, step.ownedPaths, beforeIssue = true)
     } yield Some(value)
   } yield proof
+
+  /** The native replay supplies the candidate that was actually checked and closed. */
+  def acceptedPredecessorsC(state: O.State,
+    candidates: Vector[GoalPhaseNativeCandidate.Payload]): Consequence[Vector[AcceptedPredecessor]] = {
+    val gaps = state.completed.indices.filterNot(index =>
+      O.acceptedPredecessorValid(state.completed(index), O.acceptedStepPredecessor(state, index)))
+    if (gaps.isEmpty) Consequence.success(Vector.empty)
+    else if (candidates.map(_.step) != state.completed.map(_.step))
+      F.invalid("Step strategy has no ordered retained predecessor candidates")
+    else gaps.foldLeft(Consequence.success(Vector.empty[AcceptedPredecessor])) { (previous, index) => for {
+      retained <- previous
+      closed = state.completed(index)
+      candidate = candidates(index)
+      anchor = O.acceptedStepPredecessor(state, index)
+      proof <- candidate.continuation.filter(proof =>
+        O.validStepAcceptance(closed) && closed.partialCompletion.isEmpty && closed.qualifiedCheckpoint.isEmpty &&
+          candidate.committedWork.isEmpty && O.continuationValid(anchor, proof) && _linear(proof) &&
+          closed.commit.parent == proof.parent.head &&
+          candidate.candidate.contains(O.Snapshot(closed.commit.parent, closed.commit.tree)))
+        .map(Consequence.success).getOrElse(F.invalid("Step strategy predecessor lacks its exact accepted planning continuation"))
+    } yield retained :+ AcceptedPredecessor(closed.commit, proof, state.plan.steps(index).ownedPaths ++ candidate.changedPaths) }
+  }
+
+  /** Verify actual Git only before issuing a new strategy. Native replay uses
+    * the exact retained Step candidates and the strategy's issued binding. */
+  def verifyAcceptedPredecessorsC(core: ActionCall.Core, predecessors: Vector[AcceptedPredecessor]): Consequence[Unit] =
+    if (predecessors.isEmpty) Consequence.unit
+    else for {
+      replacements <- E.executeGitC(core, GitOperation.Replacements).flatMap(_.valueC)
+      _ <- if (replacements.isEmpty) Consequence.unit
+        else F.invalid("Step strategy cannot verify planning ancestry through Git replacements")
+      _ <- predecessors.foldLeft(Consequence.unit)((previous, value) =>
+        previous.flatMap(_ => _verify_predecessor_c(core, value)))
+    } yield ()
+
+  private def _verify_predecessor_c(core: ActionCall.Core, value: AcceptedPredecessor): Consequence[Unit] = for {
+    _ <- value.continuation.lineage.foldLeft(Consequence.unit)((checked, commit) => checked.flatMap(_ =>
+      G.commitC(core, commit.identity).flatMap(actual =>
+        if (actual.tree == commit.tree && actual.parents == commit.parents) Consequence.unit
+        else F.invalid("Step strategy planning history differs from the retained Git lineage"))))
+    actual <- G.commitC(core, value.commit.identity)
+    _ <- if (actual.parents == Vector(value.continuation.parent.head) && actual.tree == value.commit.tree) Consequence.unit
+      else F.invalid("Step strategy predecessor differs from its accepted Git commit")
+    _ <- _planning_paths_c(core, value.continuation, value.protectedPaths)
+  } yield ()
 
   def valid(proof: Proof, original: O.Snapshot): Boolean =
     proof != null && proof.candidate != null && proof.parent != null && _linear(proof.parent) &&
@@ -89,6 +128,18 @@ private[smworkflow] object GoalPhaseRepairPlanningContinuation {
 
   private def _linear(value: O.CandidateContinuation): Boolean =
     value.lineage.zip(value.lineage.drop(1)).forall((next, previous) => next.parents == Vector(previous.identity))
+
+  private def _planning_paths_c(core: ActionCall.Core, lineage: O.CandidateContinuation,
+    protectedpaths: Vector[String]): Consequence[Vector[String]] =
+    if (!_linear(lineage)) F.invalid("Planning continuation requires linear commits")
+    else lineage.lineage.zip(lineage.lineage.drop(1)).foldLeft(Consequence.success(Vector.empty[String])) {
+      case (previous, (next, parent)) => for {
+        retained <- previous
+        files <- _changes_c(core, parent.tree, next.tree)
+        _ <- if (files.nonEmpty && files.forall(_planning_change(_, protectedpaths))) Consequence.unit
+          else F.invalid("Intervening commit changes protected inputs or files outside Phase planning documents")
+      } yield (retained ++ files.map(_.path.value)).distinct.sorted
+    }
 
   private def _planning_path(path: String): Boolean =
     path == "docs/phase/README.md" || path.matches("docs/phase/phase-[A-Za-z0-9][A-Za-z0-9.-]*\\.md")

@@ -135,12 +135,25 @@ private[smworkflow] object GoalPhaseStepStrategy {
   private def text(value: String): Boolean = value != null && value.trim.nonEmpty
   private def texts(values: Vector[String]): Boolean = values != null && values.nonEmpty && values.forall(text)
 
-  def bindingC(state: O.State, phase: GoalPhaseStrategy.Attempt): Consequence[Binding] = for {
+  def bindingC(state: O.State, phase: GoalPhaseStrategy.Attempt): Consequence[Binding] =
+    _binding_c(state, phase, if (O.acceptedPredecessorsValid(state)) Consequence.unit
+      else F.invalid("Step strategy requires legitimately accepted ordered predecessors"))
+
+  def bindingWithPlanningC(state: O.State, phase: GoalPhaseStrategy.Attempt,
+    candidates: Vector[GoalPhaseNativeCandidate.Payload]):
+    Consequence[(Binding, Vector[GoalPhaseRepairPlanningContinuation.AcceptedPredecessor])] = for {
+    predecessors <- GoalPhaseRepairPlanningContinuation.acceptedPredecessorsC(state, candidates)
+    binding <- _binding_c(state, phase, Consequence.unit)
+  } yield binding -> predecessors
+
+  private def _binding_c(state: O.State, phase: GoalPhaseStrategy.Attempt,
+    predecessors: => Consequence[Unit]): Consequence[Binding] = for {
     _ <- if (state.stage == O.Stage.Implementation && state.cursor < state.plan.steps.size &&
       state.completed.map(_.step) == state.plan.steps.take(state.cursor).map(_.identity) &&
-      O.acceptedPredecessorsValid(state) && GoalPhaseStrategy.adopted(phase,
+      GoalPhaseStrategy.adopted(phase,
         GoalPhaseStrategy.Binding(phase.binding.session, state.plan, state.base))) Consequence.unit
       else F.invalid("Step strategy requires its adopted Phase and legitimately accepted ordered predecessors")
+    _ <- predecessors
     design <- phase.design.map(Consequence.success).getOrElse(F.invalid("Adopted Phase design is absent"))
     step = state.plan.steps(state.cursor)
     // All earlier accepted outputs can affect the durable base, including a

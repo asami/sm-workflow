@@ -442,6 +442,18 @@ Four connected groups await fresh1027 with the complete GoalPhase/common guard.
 Original9/history/closed3/3/full680/same ACTIVE Goal remain unchanged; no Phase
 or Goal acceptance. See [current candidate](https://github.com/asami/sm-workflow/blob/9debf6484e3e16e6739b83688a30a814772c7b29/docs/journal/2026/10/2026-10-06-three-workflow-resumption.md).
 
+## Next Step design after planning commits
+
+Step design uses the accepted predecessor commit and the retained candidate
+that was checked and closed. When a predecessor was closed on a descendant
+parent, the next Step can use it if the retained lineage matches actual Git
+and every intervening commit only adds or modifies regular Phase planning
+documents outside that predecessor's Step scope. The selected Plan and
+accepted review or admission remain bound to their original records. A
+different candidate tree, crossed parent, or intervening code change
+prevents Step design from being issued. Once a design is issued, its claim and
+result use the retained strategy and predecessor records.
+
 ## Current result —1026 native ordered commits and all-three regressions PASS
 
 Fresh1026 passed1255/1255 tests in145 suites, zero failure/abort/skip, with
