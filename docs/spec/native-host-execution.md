@@ -2512,6 +2512,13 @@ retained independent Codex assignment when its route remains authorized.
 The caller handles only an issued Request. Exceptional eligible reissues may
 still use the separately authorized `reissueUnknownReview` operation option.
 
+For a routed review whose producer explicitly attests that the complete
+preparation stopped before dispatch, retain the structured causes and make the
+existing admitted independent alternate eligible. Keep the separate daily
+configuration diagnostic. A route-local failure, an adapter failure without
+the producer attestation, or an unresolved dispatch retains the existing
+unknown behavior. Provider diagnostics alone do not change a saved attempt.
+
 New GoalTask and destination DelegateTask Starts preflight their prospective
 semantic stages through the same pure operating-profile capture used by GoalPhase.
 A destination requires a valid actual logical origin with the

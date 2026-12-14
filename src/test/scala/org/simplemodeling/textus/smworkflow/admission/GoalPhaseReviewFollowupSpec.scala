@@ -6,12 +6,19 @@ import java.nio.file.{Files, Path}
 import org.goldenport.protocol.Property
 import org.simplemodeling.textus.smworkflow.preparation.NativeHumanDecisionPreparation
 import org.goldenport.cncf.processexecution.SbtOperation
+import org.goldenport.Consequence
+import org.goldenport.cncf.component.{Component, ComponentId, ComponentInstanceId}
+import org.goldenport.cncf.context.ExecutionContext
+import org.goldenport.cncf.spi.{ResolvedSpiMember, SpiMemberMetadata}
+import org.goldenport.cncf.spi.ai.runner.{AiChatRequest, AiChatResponse, AiGenerateRequest, AiGenerateResponse,
+  AiRecordRequest, AiRecordResponse, AiRunner, AiRunnerSocketSet}
 import org.goldenport.cncf.workflow.*
 import org.goldenport.cncf.workflow.WorkflowInstancePersistence.InstanceIdentity
 import org.goldenport.cncf.workflow.WorkflowProtocolV1.*
 import org.scalatest.GivenWhenThen
 import org.scalatest.wordspec.AnyWordSpec
 import org.simplemodeling.textus.smworkflow.value as V
+import scala.jdk.CollectionConverters.*
 import GoalPhaseNativeWork as W
 import GoalPhaseReviewFollowup as R
 import GoalPhaseReviewFollowupFailure.given
@@ -25,7 +32,26 @@ import SplitPhaseExplicitPartitionFixture.take
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
 final class GoalPhaseReviewFollowupSpec extends AnyWordSpec with GivenWhenThen with GoalPhaseValidationRecoveryOperationFixture {
   private var _fail_followup = false
+  private var _candidate_suite = false
   private val _suite = classOf[qualificationfixture.QualificationProductSpec].getName
+  private val _suite_path = "src/test/scala/" + _suite.replace('.', '/') + ".scala"
+
+  override protected def recoveryStrategyFixture: Boolean = true
+
+  private def _sbt_process_count(root: Path): Int =
+    Files.readAllLines(root.resolve("sbt-executions.txt")).asScala.distinct.size
+
+  override protected def _recovery_plan: GoalPhaseOrderedProgression.Plan = {
+    val plan = super._recovery_plan
+    if (!_candidate_suite) plan
+    else plan.copy(steps = plan.steps.map(step => step.copy(ownedPaths = step.ownedPaths :+ _suite_path)))
+  }
+
+  override protected def recoveryHost(root: Path): ThreeWorkflowRuntimeParameters.Definition = {
+    val host = super.recoveryHost(root)
+    if (!_candidate_suite) host
+    else host.copy(goal = host.goal.copy(candidatePaths = host.goal.candidatePaths :+ _suite_path))
+  }
 
   override protected def _prepare_sbt_build_(root: Path, scenario: String): Unit = {
     val path = root.resolve("repository/build.sbt")
@@ -79,7 +105,152 @@ final class GoalPhaseReviewFollowupSpec extends AnyWordSpec with GivenWhenThen w
         Some(reviewer), None, None), None))).accepted shouldBe true
   }
 
+  private def _submit_profiled_(episode: RecoveryEpisode, id: String, outcome: String, identity: String): Unit = {
+    var properties = List.empty[Property]
+    episode.prepare { call => for {
+      retained <- call.goalWorkC(InstanceIdentity(id))
+      order = retained.current.asInstanceOf[WorkflowContinuation.WorkOrder[W.Request]]
+      input = order.request.input.get.value
+      disposition = order.requirement.disposition.get
+      role = input.operatingProfile.flatMap(_.dispatch).get.role
+      reviewing = outcome == "accept"
+      executor = if (disposition.placement.value == "DELEGATED") {
+        if (reviewing) "fixture-independent-reviewer" else "fixture-editor"
+      } else disposition.originContextIdentity
+      reference = ContextReference(identity, "1")
+      evidence = ExecutionEvidence(Vector(reference), Some(executor), execution = Some(ExecutionObservation(
+        disposition.placement, disposition.originContextIdentity, executor, role)))
+      submitted = ContinuationResult(retained.handle, order.request.runId, order.request.continuationId,
+        order.request.expectedRevision, order.request.context.snapshot,
+        TypedValue(W.resultCodec.typeIdentity, W.Result(outcome, "Observed isolated fixture work", Vector.empty)),
+        reference, Vector.empty, evidence)
+      _ <- if (reviewing) ThreeWorkflowExternalEvidencePorts.goalReviewBindingC(call.core, input, submitted)
+        .flatMap(binding => call.evidenceC(NativeExternalEvidence.Purpose.GoalReview,
+          ThreeWorkflowExternalEvidencePorts.key(identity, "1"), reference, executor, binding))
+      else Consequence.unit
+      wire <- NativeWorkflowOperationInputFixture.submissionC(submitted)
+    } yield { properties = wire; () } }
+    episode.invoke[V.GoalPhaseWorkSubmissionResult]("submitGoalPhaseWorkResult", properties).accepted shouldBe true
+  }
+
   "Review follow-up through the ordinary GoalPhase owner" should {
+    "recognize only a passing nonempty receipt for the requested changed suite" in {
+      import WorkflowSbtValidation.{Facts, Kind, Outcome, Selection}
+      import RepositorySyncNativeMergeValidation.Receipt
+      Given("a changed suite source and a retained targeted test receipt")
+      val receipt = Receipt("test-only", "exited", Some(0), "", "")
+      def _observed_(suite: String, count: Long, outcome: Outcome): Vector[Receipt] =
+        Vector(receipt.copy(sbt = Some(Facts(Kind.TestOnly, outcome, Some(Selection(Vector(suite), 1, count)), None))))
+
+      When("checking coverage against the exact requested suite")
+      val candidate = Vector(_suite_path)
+      Then("another suite or zero reported tests leaves the selection missing")
+      R.missingCandidateSuite(_suite, candidate, _observed_("other.PriorSpec", 4L, Outcome.Succeeded)) shouldBe true
+      R.missingCandidateSuite(_suite, candidate, _observed_(_suite, 0L, Outcome.Unverified)) shouldBe true
+      R.missingCandidateSuite(_suite, candidate, _observed_(_suite, 1L, Outcome.Succeeded)) shouldBe false
+      R.missingCandidateSuite(_suite, Vector("outside.scala"), Vector.empty) shouldBe false
+    }
+
+    Vector(false, true).foreach { returned =>
+    val frontier = if (returned) "after a returned unknown review" else "before issuing the first review"
+    s"qualify the missing candidate suite $frontier" in {
+      Given("a checked Step whose staged source includes one registered suite and whose successful prefix has no suite result")
+      val root = freshRecoveryRoot("missing-candidate-suite")
+      _candidate_suite = true
+      var id = ""
+      var source = ""
+      var attempts = Vector.empty[String]
+      val parameters = if (returned) Map(GoalPhaseDispatchPolicy.declaration.name -> GoalPhaseDispatchPolicy.revision)
+        else Map.empty[String, String]
+      def _install_runner_(episode: RecoveryEpisode): Unit = if (returned) {
+        val socket = new AiRunnerSocketSet {}
+        val provider = ComponentId("org.example.CozyReviewFixture")
+        val runner = new AiRunner {
+          def generate(request: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] =
+            Consequence.operationInvalid("This fixture only handles generic review")
+          def chat(request: AiChatRequest)(using ExecutionContext): Consequence[AiChatResponse] =
+            Consequence.operationInvalid("This fixture only handles generic review")
+          def generateRecord(request: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] = {
+            val attempt = request.metadata.get("ai.task.generic").flatMap(value => io.circe.parser.parse(value).toOption)
+              .flatMap(_.hcursor.get[String]("id").toOption).filter(_.contains(":native-review-api:"))
+            attempt match {
+              case None => Consequence.operationInvalid("This fixture only handles native review attempts")
+              case Some(identity) =>
+                attempts :+= identity
+                if (attempts.size <= 2) Consequence.operationInvalid("The original review result is unconfirmed")
+                else Consequence.operationIllegal[AiRecordResponse]("ai.task.generic.preparation", "Fixture route preparation failed")
+                  .leftMap(_ ++ Consequence.operationIllegal[Unit](WorkflowAiDispatch.preparationNoSendCode,
+                    "Fixture confirms the new review was not dispatched").conclusion)
+            }
+          }
+        }
+        socket.installSpiMembers(Vector(ResolvedSpiMember[AiRunner](runner,
+          SpiMemberMetadata(socket.spiContract.name, provider.name, ComponentInstanceId.default(provider),
+            capabilities = Set("textus-ai.generic-dispatch.v1"), isDefault = true))))
+        episode.component.withPort(Component.Port.input(socket).orElse(episode.component.port))
+      }
+      val stop: String => Consequence[Unit] = point =>
+        if (point == "goal-checks-admitted")
+          Consequence.stateConflict("Fixture stops after the original result is persisted and before review")
+        else Consequence.unit
+      try {
+        withRecoveryEpisode(root, initialize = true, acknowledgement = Option.unless(returned)(stop),
+          additionalParameters = parameters) { episode =>
+          _install_runner_(episode)
+          id = episode.start().sessionId
+          val work = episode.advance(id)
+          withClue(work.message) { work.work.map(_.kind) shouldBe Some("ImplementStep") }
+          val suitefile = root.resolve("repository").resolve(_suite_path)
+          Files.createDirectories(suitefile.getParent)
+          Files.copy(Path.of("src/test/scala").resolve(_suite.replace('.', '/') + ".scala"), suitefile)
+          if (returned) {
+            Files.writeString(root.resolve("repository/value.txt"), "selected semantic change\n")
+            _submit_profiled_(episode, id, "completed", "profiled-fixture-implementation")
+          } else episode.submitImplementation(work).accepted shouldBe true
+          if (returned) {
+            episode.advance(id).message should include ("provider-result-unconfirmed")
+            episode.invoke[V.GoalPhaseAdvanceResult]("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(id) :+
+              Property("reissueUnknownReview", attempts.head, None)).message should include ("provider-result-unconfirmed")
+            episode.advance(id).message should include ("provider-result-unconfirmed")
+            attempts.distinct.size shouldBe 2
+          } else episode.call("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(id)).isSuccess shouldBe false
+          source = episode.current(id).history.find(_.currentProgression.exists(_.value == "phase.Validation"))
+            .get.revision.value.toString
+          episode.retained(id, source, "validation").get.payload.outcome shouldBe Some("passed")
+        }
+        withRecoveryEpisode(root, additionalParameters = parameters) { episode =>
+          _install_runner_(episode)
+          When("the participant selects the missing suite and then advances the same Session")
+          val properties = NativeWorkflowOperationInputFixture.advance(id)
+          episode.call("advanceGoalPhase", properties :+ Property("reviewFollowupSuite", "outside.ScopeSpec", None))
+            .isSuccess shouldBe false
+          episode.invoke[V.GoalPhaseAdvanceResult]("advanceGoalPhase",
+            properties :+ Property("reviewFollowupSuite", _suite, None)).kind shouldBe "Wait"
+          val review = episode.advance(id)
+          Then("the same candidate has the original receipt and a nonempty result for the exact suite")
+          review.work.map(_.kind) shouldBe Some("ReviewStep")
+          val original = episode.retained(id, source, "validation").get.payload
+          val selected = episode.current(id).history.find(_.causation.value.startsWith(R.causePrefix)).get
+          val tested = episode.retained(id, selected.revision.value.toString, "validation").get.payload
+          tested.candidate shouldBe original.candidate
+          tested.receipts.init shouldBe original.receipts
+          val selection = tested.receipts.last.sbt.flatMap(_.selection).get
+          selection.testClasses shouldBe Vector(_suite)
+          selection.testsRun should be > 0L
+          episode.advance(id).issuedWorkContext shouldBe review.issuedWorkContext
+          _sbt_process_count(root) shouldBe 2
+          if (returned) {
+            attempts.distinct.size shouldBe 3
+            Files.readString(root.resolve("repository/target/sm-workflow/logs/ai-opportunities.jsonl")) should
+              include ("provider-preparation-not-dispatched")
+            _submit_profiled_(episode, id, "accept", "profiled-fixture-independent-review")
+            episode.current(id).identity.value shouldBe id
+          }
+        }
+      } finally _candidate_suite = false
+    }
+    }
+
     "run only the missing fixed suite, retain successful checks and issue a fresh review of the same candidate" in {
       Given("a retained independent Step review of a candidate with a complete successful validation prefix")
       val root = freshRecoveryRoot("review-followup")
@@ -109,7 +280,7 @@ final class GoalPhaseReviewFollowupSpec extends AnyWordSpec with GivenWhenThen w
         review.issuedWorkContext.get.continuationId should not be issued
         review.repairProgress.get.ordinaryCount shouldBe 0
         review.repairProgress.get.automaticCount shouldBe 0
-        Files.readAllLines(root.resolve("sbt-executions.txt")).size shouldBe 3
+        _sbt_process_count(root) shouldBe 3
         val record = episode.current(id)
         val followup = record.history.find(_.causation.value.startsWith(R.causePrefix)).get
         val current = episode.retained(id, followup.revision.value.toString, "validation").get.payload
@@ -120,7 +291,7 @@ final class GoalPhaseReviewFollowupSpec extends AnyWordSpec with GivenWhenThen w
         episode.retained(id, source, "validation").get.payload shouldBe original.get.payload
         episode.advance(id).issuedWorkContext shouldBe review.issuedWorkContext
         episode.current(id).revision shouldBe record.revision
-        Files.readAllLines(root.resolve("sbt-executions.txt")).size shouldBe 3
+        _sbt_process_count(root) shouldBe 3
       }
     }
 
@@ -170,7 +341,7 @@ final class GoalPhaseReviewFollowupSpec extends AnyWordSpec with GivenWhenThen w
         tested.candidate shouldBe original.candidate
         tested.receipts.head shouldBe original.receipts.head
         tested.receipts.last.sbt.flatMap(_.selection).get.testClasses shouldBe Vector(_suite)
-        Files.readAllLines(root.resolve("sbt-executions.txt")).size shouldBe 2
+        _sbt_process_count(root) shouldBe 2
       }
     }
 
@@ -193,7 +364,7 @@ final class GoalPhaseReviewFollowupSpec extends AnyWordSpec with GivenWhenThen w
         failure.receipts.last.processObservation.nonEmpty shouldBe true
         failure.reviewFollowupFailure shouldBe None
         episode.advance(id).issuedWorkContext shouldBe repair.issuedWorkContext
-        Files.readAllLines(root.resolve("sbt-executions.txt")).size shouldBe 2
+        _sbt_process_count(root) shouldBe 2
       } finally _fail_followup = false
     }
 
@@ -223,7 +394,7 @@ final class GoalPhaseReviewFollowupSpec extends AnyWordSpec with GivenWhenThen w
             stream.close()
           }
           episode.describe(id).choices shouldBe Vector("AuthorizeNewAttempt", "Defer")
-          Files.readAllLines(root.resolve("sbt-executions.txt")).size shouldBe 2
+          _sbt_process_count(root) shouldBe 2
         }
         withRecoveryEpisode(root) { episode =>
           val terminal = log.toString(java.nio.charset.StandardCharsets.UTF_8)
@@ -272,7 +443,7 @@ final class GoalPhaseReviewFollowupSpec extends AnyWordSpec with GivenWhenThen w
           completed.payload.receipts.last.processObservation shouldBe None
           episode.retained(id, target.sourceRevision, "check-result-1") shouldBe None
           episode.advance(id).issuedWorkContext shouldBe repair.issuedWorkContext
-          Files.readAllLines(root.resolve("sbt-executions.txt")).size shouldBe 2
+          _sbt_process_count(root) shouldBe 2
         }
       } finally _fail_followup = false
     }

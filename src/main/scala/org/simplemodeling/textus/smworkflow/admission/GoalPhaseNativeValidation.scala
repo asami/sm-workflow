@@ -878,7 +878,7 @@ private[smworkflow] object GoalPhaseNativeValidation {
     _ <- if ((GoalPhaseReviewFollowup.suitesValid(suites) || (suites.isEmpty && replay.nonEmpty)) && from.suspension.isEmpty &&
         from.lifecycle == Lifecycle.Active && candidate.payload.candidate.contains(original.payload.candidate) &&
         candidate.record.identity == from.identity && original.record.identity == from.identity &&
-        original.record.revision.value < from.revision.value &&
+        original.record.revision.value <= from.revision.value &&
         original.payload.outcome.contains("passed") &&
         original.payload.receipts.size == original.payload.selected.size &&
         successful(original.payload.receipts, original.payload.selected) &&

@@ -1127,7 +1127,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       if (!permitted) F.waitC(retained.current, "Assigned development chat waiting",
         "Another admitted request owns the active FIFO place; original Phase, work, history and repair counts are retained")
       else if (reviewFailure.nonEmpty) _observe_review_followup_failure_c(identity, reviewFailure.get, core)
-      else if (legacySuite.nonEmpty) _legacy_review_followup_c(identity, legacySuite.get, core)
+      else if (legacySuite.nonEmpty) _select_review_followup_c(identity, legacySuite.get, core)
       else if (reissuedReview.nonEmpty) _reissue_unknown_review_c(identity, reissuedReview.get, core)
       else releasedReview match {
         case None => _advance_permitted_c(identity, retained, core)
@@ -1181,16 +1181,34 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         original, suites, replay)
     } yield saved
 
-    private def _legacy_review_followup_c(identity: String, suite: String, core: ActionCall.Core):
+    private def _missing_suite_frontier(cursor: Cursor): Boolean =
+      cursor.controller.stage == O.Stage.Review && cursor.dailyReviewRetry.isEmpty &&
+        (cursor.nativeReview.exists(NativeReviewAttempt.returnedUnconfirmed) ||
+          (cursor.reissuedUnknownReview.isEmpty && cursor.nativeReview.forall(review =>
+            review.value.outcome.exists(_.status == "not-dispatched") && review.grouped.isEmpty &&
+            review.followup.forall(round =>
+              round.value.second.contains(NativeReviewAttempt.skippedFollowup(round.value.first))))))
+
+    private def _missing_candidate_suite(cursor: Cursor, suite: String): Boolean =
+      _missing_suite_frontier(cursor) && cursor.candidate.exists(candidate =>
+        cursor.validation.exists(validation => GoalPhaseReviewFollowup.missingCandidateSuite(suite,
+          candidate.payload.changedPaths, validation.payload.receipts)))
+
+    private def _select_review_followup_c(identity: String, suite: String, core: ActionCall.Core):
       Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = for {
       source <- F.sessionC(identity, d, definition, core)
       _ <- GoalPhaseParticipantAdmission.admitC(source.participantIdentity, core.executionContext)
       initial <- _initial_cursor_c(source)
       located <- _walk_c(source, initial, None, None, None, core)
       cursor <- located match {
-        case Frontier(value) if value.from == source.current &&
-            _review_followup_input(value).exists(pair => _legacy_review_followup(value, pair._2.result.value)) => Consequence.success(value)
-        case _ => F.invalid("Legacy review qualification requires the exact resumed, unissued Step Review")
+        case Frontier(value) if value.from == source.current && (_missing_candidate_suite(value, suite) ||
+            _review_followup_input(value).exists(pair => _legacy_review_followup(value, pair._2.result.value))) =>
+          Consequence.success(value)
+        case Paused(value, _, false) if value.nativeReview.exists(review =>
+            review.record == source.current && NativeReviewAttempt.returnedUnconfirmed(review)) &&
+            _missing_candidate_suite(value, suite) =>
+          Consequence.success(value.copy(from = source.current))
+        case _ => F.invalid("The requested suite is not missing from an available Step Review or an admitted legacy follow-up")
       }
       saved <- _review_followup_validation_c(source, cursor, Vector(suite), core)
       result <- F.waitC(saved.validation.record, "Missing review validation selected",
@@ -3072,7 +3090,13 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                 val selection = if (NativeReviewAttempt.reissuable(retained) && cursor.reissuedUnknownReview.isEmpty &&
                     !NativeReviewAttempt.automaticReturnedDailyReissue(retained))
                   s" The current attempt for an explicit review reissue is ${binding.attempt}." else ""
-                _paused_c(source, cursor.copy(nativeReview = Some(retained)), summary + selection)
+                val continued = cursor.copy(nativeReview = Some(retained))
+                if (!NativeReviewAttempt.returnedUnconfirmed(retained)) _paused_c(source, continued, summary + selection)
+                else GoalPhaseNativeHistory.nextC(source.current, retained.record).flatMap {
+                  case Some(next) if next.causation.value.startsWith(GoalPhaseReviewFollowup.causePrefix) =>
+                    _next_cursor_c(continued.copy(from = retained.record))
+                  case _ => _paused_c(source, continued, summary + selection)
+                }
               case _ => _next_cursor_c(cursor.copy(from = retained.record, nativeReview = Some(retained), dailyReviewRetry = None))
               }
             }(error => if (historyonly) _paused_c(source, cursor, error.display) else Consequence.Failure(error))
@@ -4223,17 +4247,26 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         } yield result
       }
       case O.Stage.Review if entry.causation.value.startsWith(GoalPhaseReviewFollowup.causePrefix) => for {
-        input <- _review_followup_input(cursor).map(Consequence.success)
-          .getOrElse(F.invalid("Retained review validation has no actual incomplete review"))
-        suites <- input._2.result.value.reviewFollowup match {
-          case Some(request) if request.kind == "test-only" => Consequence.success(request.suites.get)
-          case None if _legacy_review_followup(cursor, input._2.result.value) => Consequence.success(Vector.empty[String])
-          case _ => F.invalid("Retained review validation has no typed request or adopted legacy direction")
+        suites <- {
+          val review = _review_followup_input(cursor).map(_._2.result.value)
+          review.flatMap(_.reviewFollowup) match {
+            case Some(request) if request.kind == "test-only" => Consequence.success(request.suites.get)
+            case None if review.exists(_legacy_review_followup(cursor, _)) || _missing_suite_frontier(cursor) =>
+              Consequence.success(Vector.empty[String])
+            case _ => F.invalid("Retained TestOnly selection has no eligible Step Review frontier")
+          }
         }
         record <- GoalPhaseNativeHistory.prefixC(source.current, entry.revision)
         retained <- _review_followup_validation_c(source, cursor, suites, core, Some(record))
+        _ <- if (cursor.nativeReview.exists(NativeReviewAttempt.returnedUnconfirmed))
+          retained.validation.payload.qualification.flatMap(q => GoalPhaseReviewFollowup.captured(q.target))
+            .map(_.flatMap(_.classes)) match {
+              case Some(Vector(suite)) if _missing_candidate_suite(cursor, suite) => Consequence.unit
+              case _ => F.invalid("Returned review can only be followed by a missing candidate suite")
+            }
+        else Consequence.unit
         next <- _next_cursor_c(cursor.copy(from = record, controller = retained.controller,
-          validation = Some(retained.validation)))
+          validation = Some(retained.validation), nativeReview = None, reissuedUnknownReview = None))
       } yield next
       case O.Stage.Review if entry.causation.value.startsWith("ordered-review-completion:") => for {
         selected <- _review_completion_source_c(cursor).flatMap(_.map(Consequence.success)

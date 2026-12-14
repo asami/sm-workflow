@@ -418,8 +418,7 @@ private[smworkflow] object WorkflowAiDispatch {
       val codes = causes.map(_.code)
       val attestations = codes.count(_ == preparationNoSendCode)
       dispatchEffect match {
-        case "not-dispatched" => attestations == 1 &&
-          codes.takeRight(3) == Vector(_preparation_code, preparationNoSendCode, _adapter_code)
+        case "not-dispatched" => preparationCodesNotDispatched(codes)
         case "unconfirmed" => attestations == 0 && codes.takeRight(2) == Vector(_preparation_code, _adapter_code)
         case _ => false
       }
@@ -451,6 +450,16 @@ private[smworkflow] object WorkflowAiDispatch {
     * attest that the entire synchronous request ended before any dispatch. */
   def configurationPreflight(value: Conclusion, dailyProperty: Option[String] = None): Option[ConfigurationPreflight] = {
     _configuration_preflight(value.causes.toVector, dailyProperty)
+  }
+
+  private[admission] def preparationNotDispatched(value: Conclusion): Boolean =
+    preparationCodesNotDispatched(value.causes.toVector.map(_cause_code))
+
+  private[admission] def preparationCodesNotDispatched(codes: Vector[String]): Boolean = {
+    val preparation = Vector(_preparation_code, preparationNoSendCode)
+    codes.count(_ == preparationNoSendCode) == 1 &&
+      (codes.endsWith(preparation :+ _adapter_code) ||
+        codes.endsWith(preparation ++ Vector("ai.task.dispatch", _adapter_code)))
   }
 
   private[admission] def diagnosticConfigurationPreflight(value: Conclusion): Option[ConfigurationPreflight] = {
