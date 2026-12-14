@@ -59,7 +59,7 @@ import RepositorySyncManagedGitObservation as G
   *  version Oct. 31, 2026
   *  version Oct. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 12, 2026
+  * @version Dec. 14, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeWorkContinuation {
@@ -983,14 +983,15 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       cursor <- located match {
         case Paused(value, _, false) => Consequence.success(value)
         case Frontier(value) if value.from == source.current && source.current.suspension.isEmpty &&
-            value.controller.stage == O.Stage.Implementation && Vector(value.phaseStrategy, value.stepStrategy).flatten.exists(pending =>
+            _strategy_frontier(value) && Vector(value.phaseStrategy, value.stepStrategy).flatten.exists(pending =>
               pending.record == source.current && pending.value.request == input.strategyReference &&
               pending.value.disposition == "caller-ready" && pending.value.binding == GoalPhaseStrategy.Binding(
                 source.current.identity.value, value.controller.plan, value.controller.base)) => Consequence.success(value)
         case _ => F.invalid("Strategic claim requires the pending intent")
       }
       result <- Vector(cursor.phaseStrategy, cursor.stepStrategy).flatten.find(_.value.request == input.strategyReference) match {
-        case Some(pending) => GoalPhaseStrategy.claimC(source, d, core, pending, input)
+        case Some(pending) => _reconstructed_strategy_current_c(source, cursor, core)
+          .flatMap(_ => GoalPhaseStrategy.claimC(source, d, core, pending, input))
         case None => for {
       original <- cursor.strategicSource.map(Consequence.success).getOrElse(F.invalid("Strategic source is absent"))
       pending <- cursor.strategicAttempt.map(Consequence.success).getOrElse(F.invalid("Strategic intent is absent"))
@@ -1030,14 +1031,15 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       cursor <- located match {
         case Paused(value, _, false) => Consequence.success(value)
         case Frontier(value) if value.from == source.current && source.current.suspension.isEmpty &&
-            value.controller.stage == O.Stage.Implementation && Vector(value.phaseStrategy, value.stepStrategy).flatten.exists(pending =>
+            _strategy_frontier(value) && Vector(value.phaseStrategy, value.stepStrategy).flatten.exists(pending =>
               pending.record == source.current && pending.value.request == input.strategyReference &&
               pending.value.disposition == "caller-claimed" && pending.value.binding == GoalPhaseStrategy.Binding(
                 source.current.identity.value, value.controller.plan, value.controller.base)) => Consequence.success(value)
         case _ => F.invalid("Strategic observation requires the current pending intent")
       }
       result <- Vector(cursor.phaseStrategy, cursor.stepStrategy).flatten.find(_.value.request == input.strategyReference) match {
-        case Some(pending) => GoalPhaseStrategy.reportC(source, d, core, pending, input)
+        case Some(pending) => _reconstructed_strategy_current_c(source, cursor, core)
+          .flatMap(_ => GoalPhaseStrategy.reportC(source, d, core, pending, input))
         case None => for {
       original <- cursor.strategicSource.map(Consequence.success).getOrElse(F.invalid("Strategic source is absent"))
       pending <- cursor.strategicAttempt.map(Consequence.success).getOrElse(F.invalid("Strategic intent is absent"))
@@ -1387,6 +1389,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         F.invalid("Advance must retain the current FixCheck exclusion before issuing a qualification selection")
       else Consequence.unit
       candidate <- cursor.candidate.map(Consequence.success).getOrElse(F.invalid("Qualification needs the actual native candidate"))
+      _ <- if (_reconstructed_validation_strategy(cursor) && !_validation_strategy_c(source, cursor, candidate).isSuccess)
+        F.invalid("Advance must adopt the current reconstructed Phase and Step strategies before selecting qualification")
+      else Consequence.unit
     } yield GoalPhaseQualification.Source(source, cursor.from, cursor.controller, candidate)
 
     def describeStepReviewC(identity: String, core: ActionCall.Core):
@@ -2879,12 +2884,14 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           prior = if (step.nonEmpty) cursor.stepStrategy else cursor.phaseStrategy
           expected = step.fold(GoalPhaseStrategy.intent(binding, cursor.from.revision.value.toString))(
             selected => GoalPhaseStrategy.stepIntent(binding, selected, cursor.from.revision.value.toString))
-          _ <- if (cursor.controller.stage == O.Stage.Implementation && retained.value.binding == binding &&
+          _ <- if (_strategy_frontier(cursor) && retained.value.binding == binding &&
+              retained.record.currentProgression == cursor.from.currentProgression &&
               retained.value.stepBinding == step &&
               (if (entry.causation.value == GoalPhaseStrategy.intentCause)
                 GoalPhaseStrategy.matchesIntent(retained.value, expected) && prior.forall(previous =>
                   (if (step.nonEmpty) previous.value.stepBinding != step && previous.value.disposition == "adopted"
-                   else previous.value.binding != binding) ||
+                   else previous.value.binding != binding &&
+                     (cursor.controller.stage == O.Stage.Implementation || previous.value.disposition == "adopted")) ||
                     GoalPhaseStrategy.conclusivelyUnsent(previous.value))
               else prior.exists(previous => GoalPhaseStrategy.follows(previous.value, retained.value))) &&
               (retained.value.disposition != "adopted" || step.fold(GoalPhaseStrategy.adopted(retained.value, binding))(
@@ -4848,7 +4855,13 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] =
       (if (cursor.dependencyChain.historicalPhase.nonEmpty ||
           Set(O.Stage.Review, O.Stage.PhaseReview, O.Stage.Closing, O.Stage.PhaseClosing)(cursor.controller.stage))
-        _dependency_freshness_c(cursor, core) else Consequence.unit).flatMap { _ => cursor.controller.stage match {
+        _dependency_freshness_c(cursor, core) else Consequence.unit).flatMap { _ =>
+        if (_strategy_frontier(cursor)) _advance_strategy_c(source, cursor, core)
+        else _dispatch_ready_c(source, cursor, core)
+      }
+
+    private def _dispatch_ready_c(source: F.Session, cursor: Cursor, core: ActionCall.Core):
+      Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = cursor.controller.stage match {
       case O.Stage.Validation if _source_alignment_rebinding(cursor).nonEmpty => for {
         native <- _prerequisite_recovery_source(source, cursor)
         alignment <- _source_alignment_rebinding(cursor).map(Consequence.success)
@@ -5029,24 +5042,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           _bounded_or_general_
         else if (compiler) _deterministic_(_local_tools_(_bounded_or_general_))
         else _local_tools_(_general_repair_c(source, cursor, core, reason => _deterministic_(_semantic_(reason))))
-      case O.Stage.Implementation if !cursor.phaseStrategy.exists(saved => GoalPhaseStrategy.adopted(saved.value,
-          GoalPhaseStrategy.Binding(source.current.identity.value, cursor.controller.plan, cursor.controller.base))) =>
-        GoalPhaseStrategy.advanceC(source, d, cursor.from,
-          GoalPhaseStrategy.Binding(source.current.identity.value, cursor.controller.plan, cursor.controller.base),
-          cursor.phaseStrategy, core)
-      case O.Stage.Implementation => for {
-        selection <- _step_binding_c(cursor)
-        (binding, predecessors) = selection
-        result <- if (cursor.stepStrategy.exists(saved => GoalPhaseStepStrategy.adopted(saved.value, binding)))
-          _semantic_frontier_c(source, cursor, core)
-        else for {
-          _ <- if (cursor.stepStrategy.exists(_.value.stepBinding.contains(binding))) Consequence.unit
-            else GoalPhaseRepairPlanningContinuation.verifyAcceptedPredecessorsC(core, predecessors)
-          output <- GoalPhaseStrategy.advanceC(source, d, cursor.from,
-            GoalPhaseStrategy.Binding(source.current.identity.value, cursor.controller.plan, cursor.controller.base),
-            cursor.stepStrategy, core, Some(binding))
-        } yield output
-      } yield result
+      case O.Stage.Implementation => _semantic_frontier_c(source, cursor, core)
       case O.Stage.Triage | O.Stage.PhaseReview => _semantic_frontier_c(source, cursor, core)
       case O.Stage.InspectCandidate | O.Stage.PhaseInspection =>
         if (cursor.developmentReconstruction.exists(saved => saved.record == cursor.from && saved.payload.stagedPrimary.nonEmpty))
@@ -5299,7 +5295,77 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         }
       } yield wire
       case O.Stage.Closed => _wait_cursor_c(cursor, "Actual native Phase closure is retained.")
-    }}
+    }
+
+    /** An adopted reconstruction can re-enter at Validation with a new candidate
+      * and an old design. Use the normal design protocol on that native frontier
+      * before checks, without moving back to Implementation or restaging source.
+      */
+    private def _reconstructed_validation_strategy(cursor: Cursor): Boolean = {
+      val state = cursor.controller
+      state.stage == O.Stage.Validation && cursor.phaseStrategy.nonEmpty && cursor.validation.isEmpty &&
+        state.checksReceipt.isEmpty && cursor.developmentReconstruction.exists { saved =>
+          saved.controller.stage == O.Stage.InspectCandidate && saved.controller.plan == state.plan &&
+            saved.controller.generation == state.generation && saved.controller.completed == state.completed &&
+            cursor.candidate.exists { candidate =>
+              candidate.record.revision.value > saved.record.revision.value &&
+                candidate.payload.candidate.nonEmpty && candidate.payload.candidate == state.candidate &&
+                cursor.dependencyChain.developmentSelectionC(state.plan, cursor.from.identity.value, state.base,
+                  candidate.payload.step, state.generation, candidate.record.revision.value.toString)
+                  .toOption.contains(X.contextReference(saved))
+            }
+        }
+    }
+
+    private def _strategy_frontier(cursor: Cursor): Boolean =
+      cursor.controller.stage == O.Stage.Implementation || _reconstructed_validation_strategy(cursor)
+
+    private def _reconstructed_strategy_current_c(source: F.Session, cursor: Cursor, core: ActionCall.Core): Consequence[Unit] =
+      if (cursor.controller.stage == O.Stage.Implementation) Consequence.unit
+      else if (!_reconstructed_validation_strategy(cursor) ||
+          GoalPhaseNativeValidation.isCarriedPrefix(cursor.from.causation.value) ||
+          cursor.from.causation.value.startsWith("ordered-qualification-selected:"))
+        F.invalid("Reconstructed strategy requires the unstarted validation of its current candidate")
+      else cursor.candidate.fold(F.invalid[Unit]("Reconstructed strategy requires its actual validation candidate")) { candidate =>
+        val dependency = candidate.payload.dependencyAdmission.map(_.binding.identity)
+          .orElse(candidate.payload.dependencySourceCapture.map(_.direction.target.binding.identity))
+        for {
+          _ <- if (d.localPublication.exists(_.targets.exists(target =>
+              target.beforeChecks && target.dependency.forall(dependency.contains))))
+            F.invalid("Reconstructed strategy cannot move the source of prerequisite publication before checks")
+          else Consequence.unit
+          _ <- Vector(candidate.record, cursor.from).distinct.foldLeft(Consequence.unit) { (result, frontier) =>
+            result.flatMap(_ => GoalPhaseNativeValidation.stepFixCheckUnstartedC(source, core, frontier,
+              cursor.controller.stepValidationChecks.size))
+          }
+          _ <- GoalPhaseNativeValidation.preconditionsC(source, d, core, candidate, cursor.controller, Some(cursor.from),
+            cursor.documentpolicy, N.managementPaths(cursor.findings), Some(cursor.dependencyChain))
+        } yield ()
+      }
+
+    private def _advance_strategy_c(source: F.Session, cursor: Cursor, core: ActionCall.Core):
+      Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = {
+      val state = cursor.controller
+      val phase = GoalPhaseStrategy.Binding(source.current.identity.value, state.plan, state.base)
+      if (!cursor.phaseStrategy.exists(saved => GoalPhaseStrategy.adopted(saved.value, phase))) {
+        if (state.stage == O.Stage.Validation && cursor.phaseStrategy.exists(saved => saved.value.binding != phase &&
+            saved.value.disposition != "adopted" && !GoalPhaseStrategy.conclusivelyUnsent(saved.value)))
+          _wait_cursor_c(cursor, "Prior Phase strategy requires reconciliation before a new design can be issued.")
+        else _reconstructed_strategy_current_c(source, cursor, core).flatMap(_ => GoalPhaseStrategy.advanceC(source, d, cursor.from, phase,
+          cursor.phaseStrategy, core))
+      } else for {
+        selection <- _step_binding_c(cursor)
+        (binding, predecessors) = selection
+        result <- if (cursor.stepStrategy.exists(saved => GoalPhaseStepStrategy.adopted(saved.value, binding)))
+          _dispatch_ready_c(source, cursor, core)
+        else for {
+          _ <- _reconstructed_strategy_current_c(source, cursor, core)
+          _ <- if (cursor.stepStrategy.exists(_.value.stepBinding.contains(binding))) Consequence.unit
+            else GoalPhaseRepairPlanningContinuation.verifyAcceptedPredecessorsC(core, predecessors)
+          output <- GoalPhaseStrategy.advanceC(source, d, cursor.from, phase, cursor.stepStrategy, core, Some(binding))
+        } yield output
+      } yield result
+    }
 
     private def _completed_release_dependency(cursor: Cursor): Option[InstanceRecord] =
       cursor.releaseDependency.filter(_.complete).map(_.saved.record)
@@ -7974,7 +8040,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     private def _step_binding_c(cursor: Cursor):
       Consequence[(GoalPhaseStepStrategy.Binding, Vector[GoalPhaseRepairPlanningContinuation.AcceptedPredecessor])] =
       cursor.phaseStrategy.map(saved => GoalPhaseStepStrategy.bindingWithPlanningC(cursor.controller, saved.value,
-        cursor.completedCandidates)).getOrElse(F.invalid("Step strategy requires its adopted Phase design"))
+        cursor.completedCandidates, reconstructedValidation = _reconstructed_validation_strategy(cursor)))
+        .getOrElse(F.invalid("Step strategy requires its adopted Phase design"))
 
     private def _issued_purpose(cursor: Cursor, semantic: O.Semantic, failure: Option[S.CheckFailureContext],
       review: Option[GoalPhaseNativeReview.Context], legacy: Boolean = false): String = {

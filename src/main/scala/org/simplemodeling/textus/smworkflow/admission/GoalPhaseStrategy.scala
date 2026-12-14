@@ -18,7 +18,7 @@ import GoalPhaseNativeRun as F
   * observation of who returned the design. No provider response grants scope.
   * @since   Dec. 11, 2026
   *  version Dec. 11, 2026
-  * @version Dec. 13, 2026
+  * @version Dec. 14, 2026
   */
 private[smworkflow] object GoalPhaseStrategy {
   final case class Step(identity: String, outputs: Vector[String], ownedPaths: Vector[String],
@@ -235,7 +235,9 @@ private[smworkflow] object GoalPhaseStrategy {
     adapter <- session.storage.bindMechanicalC(F.advanceOperation, _codec)
     pure = ConsequenceT.pure[[X] =>> org.goldenport.cncf.Program[UnitOfWorkOp, X], Unit](())
     saved <- adapter.executeC(WorkflowMechanicalTransition.Intent(declaration.configuration, _reference(source, result), source,
-      source.revision, F.history(source, "phase.Implementation", if (result) resultCause else intentCause),
+      source.revision, F.history(source,
+        source.currentProgression.map(_.value).getOrElse("phase.Implementation"),
+        if (result) resultCause else intentCause),
       TypedValue(_codec.typeIdentity, value)), pure)(using core.executionContext)
   } yield Saved(saved.receipt.next, value)
 

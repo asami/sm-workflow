@@ -1,6 +1,6 @@
 /**
  * @since   Dec. 10, 2026
- * @version Dec. 11, 2026
+ * @version Dec. 14, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -135,6 +135,99 @@ final class GoalPhaseStepStrategySpec extends AnyWordSpec with Matchers {
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
 final class GoalPhaseStepPlanningContinuationSpec extends AnyWordSpec with Matchers with GivenWhenThen {
   "The ordinary next-Step design and implementation" should {
+    "claim and report the new Phase and Step designs at retained reconstructed Validation before checking once" in {
+      new GoalPhaseStepReviewRequestFixture {
+        override protected def recoveryStrategyFixture: Boolean = true
+        override protected def _recovery_plan: O.Plan = {
+          val selected = super._recovery_plan
+          selected.copy(steps = selected.steps.take(2).map(_.copy(actionPolicy = None)))
+        }
+        val root = new_review_root("strategy-reconstructed-validation")
+        val repository = root.resolve("repository")
+        val phase = "docs/phase/phase.md"
+        val checklist = "docs/phase/phase-checklist.md"
+        val git = Vector("-C", repository.toString)
+        var session = ""
+        var previous = Option.empty[org.goldenport.cncf.workflow.WorkflowInstancePersistence.InstanceRecord]
+        var candidate = Option.empty[RepositorySyncManagedGitObservation.Observed]
+        var candidateTree = Option.empty[String]
+        var earlierExecutions = Vector.empty[Long]
+        Given("an existing Phase strategy and an independently accepted predecessor")
+        review_episode(root, initialize = true) { episode =>
+          Files.createDirectories(repository.resolve(phase).getParent)
+          Files.writeString(repository.resolve(phase), "# Fixture requirements\n")
+          Files.writeString(repository.resolve(checklist), "- [ ] requirement: Preserve the fixture output\n")
+          take(_run_setup_command_(git ++ Vector("add", "--", phase, checklist)))
+          take(_run_setup_command_(git ++ Vector("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+            "commit", "--only", "-m", "Add fixture requirements", "--", phase, checklist)))
+          session = episode.start()
+          episode.complete(episode.advance(session), "First accepted value\n", "strategy-reconstruction-first")
+          val firstReview = episode.advance(session)
+          val accepted = episode.review(firstReview, "accept", "strategy-reconstruction-first-review")
+          episode.authorizeReviewed(firstReview, accepted, "strategy-reconstruction-first-authority")
+          val work = episode.advance(session)
+          work.work.flatMap(_.stepIdentity) shouldBe Some("step-2")
+          episode.complete(work, "Current staged value\n", "strategy-reconstruction-second")
+          earlierExecutions = review_executions(root)
+          val changed = _recovery_plan.copy(revision = "current-requirements",
+            steps = _recovery_plan.steps.updated(1, _recovery_plan.steps(1).copy(purpose = "Retain the revised output boundary")))
+          val proposal = GoalPhasePlanRevision.Proposal("strategy-reconstruction", "1", "Clarify the current Step output", changed)
+          val input = V.GoalPhaseDevelopmentReconstructionInput(session, phase, checklist,
+            GoalPhaseNativeMetadata.record(proposal.asJson), "Use the actual current fixture requirements")
+          episode.native.invoke[V.GoalPhaseAdvanceResult](GoalPhaseDevelopmentReconstruction.operation,
+            List(org.goldenport.protocol.Property("input", input.toRecord(), None))).condition shouldBe Some("phase.InspectCandidate")
+        }
+        When("the candidate is retained before the invocation is interrupted and the same Session resumes")
+        review_episode(root, acknowledgement = Some(point =>
+          if (point == "goal-candidate-observed") org.goldenport.Consequence.stateConflict("Fixture interruption after candidate capture")
+          else org.goldenport.Consequence.unit)) { episode =>
+          val interrupted = episode.native.call("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(session))
+          interrupted.isSuccess shouldBe false
+          interrupted.toString should include ("retained intent is not replayed: goal-candidate-observed")
+          previous = Some(episode.current(session))
+          previous.get.currentProgression.map(_.value) shouldBe Some("phase.Validation")
+          candidate = Some(episode.observation())
+          episode.native.prepare(call => RepositorySyncManagedGitObservation.indexTreeC(call.core)
+            .map(tree => { candidateTree = Some(tree); () }))
+          review_executions(root) shouldBe earlierExecutions
+        }
+        Then("the normal public operations retain the candidate and use fresh designs before one validation and review")
+        review_episode(root) { episode =>
+          def advance() = episode.native.invoke[V.GoalPhaseAdvanceResult]("advanceGoalPhase",
+            NativeWorkflowOperationInputFixture.advance(session))
+          def revision = episode.current(session).revision
+          val phaseReady = advance()
+          val pendingPhase = revision
+          advance().controlSummary shouldBe phaseReady.controlSummary
+          revision shouldBe pendingPhase
+          val input = phaseReady.controlSummary.get
+          val claim = V.GoalPhaseStrategicClaimInput(session, input.getString("strategyReference").get,
+            input.getString("sourceRevision").get, input.getString("pendingRevision").get,
+            input.getString("attemptIdentity").get, "strategy-fixture-caller")
+          Files.writeString(repository.resolve("value.txt"), "Changed after candidate capture\n")
+          val refused = episode.native.call("claimGoalPhaseStrategicAttempt",
+            List(org.goldenport.protocol.Property("input", claim, None)))
+          refused.isSuccess shouldBe false
+          revision shouldBe pendingPhase
+          Files.writeString(repository.resolve("value.txt"), "Current staged value\n")
+          GoalPhaseStrategyCallerFixture.adopt(root, "phase", phaseReady)(episode.native.call)
+          val stepReady = advance()
+          stepReady.controlSummary.flatMap(_.getString("stepIdentity")) shouldBe Some("step-2")
+          review_executions(root) shouldBe earlierExecutions
+          episode.observation() shouldBe candidate.get
+          GoalPhaseStrategyCallerFixture.adopt(root, "step", stepReady)(episode.native.call)
+          val review = advance()
+          review.work.map(_.kind) shouldBe Some("ReviewStep")
+          review.work.flatMap(_.candidate).map(_.head) shouldBe Some(candidate.get.head)
+          review.work.flatMap(_.candidate).map(_.tree) shouldBe candidateTree
+          review.work.get.completed.size shouldBe 1
+          episode.current(session).history.take(previous.get.history.size) shouldBe previous.get.history
+          review_executions(root).size shouldBe earlierExecutions.size + 1
+          advance().issuedWorkContext shouldBe review.issuedWorkContext
+          review_executions(root).size shouldBe earlierExecutions.size + 1
+        }
+      }
+    }
     "reopen an accepted Step across planning commits, but refuse intervening code" in {
       Vector(true, false).foreach { planning => new GoalPhaseStepReviewRequestFixture {
         override protected def recoveryStrategyFixture: Boolean = true
