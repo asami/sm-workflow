@@ -159,7 +159,9 @@ private[smworkflow] object StandardWorkflowRuntime {
         proposal <- reconstruction.map(value => GoalPhaseDevelopmentReconstruction.proposalC(value).map(Some(_)))
           .getOrElse(goalProposalC(request))
         port <- GoalPhaseNativeWorkContinuation.bindC(initialGoal, catalog.definition)
-        selected <- port.runtimeBindingC(identity, core.copy(executionContext = context), proposal)
+        reviewinventory = Set(GoalPhaseRemainingPlanAdoption.describeOperation,
+          GoalPhaseRemainingPlanAdoption.adoptionOperation)(request.operation)
+        selected <- port.runtimeBindingC(identity, core.copy(executionContext = context), proposal, reviewinventory)
       } yield selected
     }
     current <- goalSettingsC(binding._1, target)

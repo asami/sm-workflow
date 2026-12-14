@@ -2,15 +2,18 @@ package org.simplemodeling.textus.smworkflow.admission
 
 import io.circe.Json
 import io.circe.parser.parse
+import io.circe.syntax.*
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path, StandardOpenOption}
 import java.sql.DriverManager
 import java.time.Instant
 import org.goldenport.Consequence
 import org.goldenport.protocol.Request
+import org.goldenport.protocol.operation.OperationResponse
 import org.goldenport.cncf.processexecution.SbtOperation
 import org.goldenport.cncf.subsystem.GenericSubsystemDescriptor
 import org.goldenport.record.{Record, RecordPresentable}
+import org.goldenport.record.io.RecordDecoder
 import org.scalatest.GivenWhenThen
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
@@ -20,6 +23,7 @@ import NativeWorkflowCliFixture as F
 import GoalPhasePlanRevision as R
 import GoalPhaseCurrentInventoryContinuation as C
 import GoalPhaseAcceptanceBoundary as A
+import GoalPhaseNativeWork as S
 import SplitPhaseExplicitPartitionFixture.take
 
 /** Small isolated normal host, actual native Operations, ordinary Compile/Test
@@ -35,6 +39,7 @@ class NativeGoalCurrentInventoryCliSpec extends AnyWordSpec with Matchers with G
     with ThreeWorkflowManagedRepositoryFixture {
   protected def isolated_review_inventory: Boolean = false
   protected def isolated_human_inventory: Boolean = false
+  protected def isolated_review_inventory_adoption: Boolean = false
   private val _source = "src/main/scala/NeededInventory.scala"
   private val _added = Vector("build.sbt", _source)
   override protected def goal_selected_paths(goal: ThreeWorkflowRuntimeParameters.Goal): Vector[Vector[String]] =
@@ -49,8 +54,10 @@ class NativeGoalCurrentInventoryCliSpec extends AnyWordSpec with Matchers with G
     Files.writeString(path, _read(path).mapObject(_.remove("sm-workflow.runtime.definition")
       .add("textus.assembly.descriptor", Json.fromString(scenario.root.resolve(".textus/assembly.yaml").toString))).noSpaces, UTF_8)
   }
-  private def _fresh(name: String, normal: Boolean = true, configured: Boolean = false): F.Scenario = {
-    val scenario = F.fresh(name, sbtRepair = Some(TypedSbtHostPlanFixture.normalExecutable), repairContinuation = true)
+  private def _fresh(name: String, normal: Boolean = true, configured: Boolean = false,
+    paths: Option[Vector[String]] = None, acceptance: Option[A.Adoption] = None): F.Scenario = {
+    val scenario = F.fresh(name, sbtRepair = Some(TypedSbtHostPlanFixture.normalExecutable), repairContinuation = true,
+      selectedGoalPaths = paths, acceptance = acceptance, bootstrapSelectedInput = paths.isEmpty)
     scenario.selectOfflineAiRuntime(isolateHome = true)
     // The actual packaged normal repository profile supports runtime selections;
     // initial setup adds only the selected ordinary Test effect and its grants.
@@ -228,7 +235,8 @@ class NativeGoalCurrentInventoryCliSpec extends AnyWordSpec with Matchers with G
     }
   }
 
-  if (!isolated_review_inventory && !isolated_human_inventory) "AUTO-FILE-GP ordinary native and installed current inventory" should afterWord(
+  if (!isolated_review_inventory && !isolated_human_inventory && !isolated_review_inventory_adoption)
+    "AUTO-FILE-GP ordinary native and installed current inventory" should afterWord(
     "in spec:goal-phase-current-inventory-continuation, example:E1, rules:R1,R2,R3,R4, phase:AUTO-FILE-GP-01") {
     "append an existing unchanged file and new source without Human and retain them through checks review and actual Step closure" in {
       Given("docs/spec/goal-phase-current-inventory-continuation.md R1–R3 E1: one small isolated normal host and specification-owned semantic inputs")
@@ -548,6 +556,177 @@ class NativeGoalCurrentInventoryCliSpec extends AnyWordSpec with Matchers with G
     }
   }
 
+  if (isolated_review_inventory_adoption) "Review Decision inventory adoption" should {
+    "append 38 paths without spending a repair and resume the current Step once through the normal host" in {
+      Given("a completed predecessor, a checked current Step, and twenty-four adopted Phase conditions")
+      val paths = Vector("value.txt", "docs/phase.md") ++ (1 to 93).map(n => s"src/main/scala/Existing$n.scala")
+      val added = paths.slice(2, 12) ++ (1 to 28).map(n => s"src/main/scala/Needed$n.scala")
+      val conditions = (1 to 24).map(n => A.Condition(s"phase-$n", "phase", true, s"Retain condition $n")).toVector
+      val scenario = _fresh("review-decision-inventory", paths = Some(paths),
+        acceptance = Some(A.Adoption("Preserve the selected implementation", conditions)))
+      val plan = scenario.plan.copy(steps = scenario.plan.steps.updated(1,
+        scenario.plan.steps(1).copy(dependencies = Vector("step-1"))))
+      Files.writeString(scenario.root.resolve("goal-plan.json"), plan.asJson.noSpaces, UTF_8)
+      val assembly = scenario.root.resolve(".textus/assembly.yaml")
+      val standard = Files.readString(Path.of("src/main/car/assembly-descriptor.yaml"), UTF_8)
+      val bindings = standard.linesIterator.dropWhile(!_.startsWith("    capabilities:"))
+        .takeWhile(!_.startsWith("security:")).mkString("", "\n", "\n")
+      Files.writeString(assembly, Files.readString(assembly, UTF_8).replace("security:", bindings + "security:"), UTF_8)
+      val config = scenario.root.resolve(".textus/config.json")
+      val caller = "strategy-fixture-caller"
+      Files.writeString(config, _read(config).mapObject(_.add(GoalPhaseNativeExecution.logicalOrigin.name,
+        Json.fromString(caller))).noSpaces, UTF_8)
+      scenario.selectPreparedImport(scenario.prepareHostInput("prepareGoalStart", scenario.selectedGoalPreparationInput.toRecord()))
+      val task = _start(scenario)
+      val repository = Path.of(scenario.host.target.root)
+      def _advance_designed_(remaining: Int = 2): V.GoalPhaseAdvanceResult = {
+        val response = _advance(scenario, task)
+        val control = response.controlSummary.map { record =>
+          val json = parse(take(record.toJsonStringC)).toOption.get
+          GoalPhaseNativeMetadata.record(GoalPhaseNativeMetadata.normalizePublicJson(json).toOption.get)
+        }
+        val ready = response.copy(controlSummary = control)
+        val kind = ready.controlSummary.filter(_.getString("disposition").contains("caller-ready")).flatMap(_.getString("strategyKind"))
+        kind.fold(response) { selected =>
+          remaining should be > 0
+          GoalPhaseStrategyCallerFixture.adopt(scenario.root, selected, ready, caller) { (operation, parameters) =>
+            val input = parameters.head.value.asInstanceOf[RecordPresentable]
+            val response = scenario.call("command", operation, Vector("--input", _json(input)))
+            if (response.exitCode != 0) Consequence.stateConflict(response.boundedDiagnostic)
+            else new RecordDecoder().json(Files.readString(response.invocation.stdout, UTF_8))
+              .map(OperationResponse.RecordResponse(_))
+          }
+          _advance_designed_(remaining - 1)
+        }
+      }
+      def _execution_(work: V.GoalPhaseAdvanceResult, reference: V.WorkflowArtifactReference,
+        executor: String): V.WorkflowExecutionEvidence = {
+        val requirement = DevelopmentOperationalView.json(work.issuedWorkContext.get.executionRequirement).hcursor.downField("disposition")
+        val dispatch = DevelopmentOperationalView.json(work.work.get.operatingProfile.get).hcursor.downField("dispatch")
+        val observation = V.WorkflowExecutionObservation(requirement.get[String]("placement").toOption.get,
+          requirement.get[String]("origin_context_identity").orElse(requirement.get[String]("originContextIdentity")).toOption.get,
+          executor, dispatch.get[String]("role").toOption.get)
+        V.WorkflowExecutionEvidence(Vector(reference), Some(executor), None, Some(observation))
+      }
+      def _submit_implementation_(work: V.GoalPhaseAdvanceResult, name: String): Unit = {
+        val reference = V.WorkflowArtifactReference(name, "1")
+        val execution = _execution_(work, reference, "specification-implementer")
+        scenario.call("command", work.submitOperation.get, Vector("--sessionId", work.submitSessionId.get,
+          "--result", _json(_result("completed")), "--resultReference", _json(reference), "--executionEvidence", _json(execution)))
+          .business[V.GoalPhaseWorkSubmissionResult].accepted shouldBe true
+      }
+      val first = _advance_designed_()
+      Files.writeString(repository.resolve("value.txt"), "expected\n", UTF_8)
+      _submit_implementation_(first, "review-decision-prefix-implementation")
+      def _review_(checked: F.Result, result: V.GoalPhaseWorkResult, name: String): Unit = {
+        val work = _advance(scenario, checked)
+        work.work.get.kind shouldBe "ReviewStep"
+        val reference = V.WorkflowArtifactReference(name, "1")
+        val execution = _execution_(work, reference, "specification-independent-reviewer")
+        val prepared = scenario.prepareHostInput("prepareEvidence", V.WorkflowEvidencePreparationInput("GoalPhase", "review",
+          _observed_resource(checked), _file(scenario, name + "-result", result), _file(scenario, name + "-reference", reference),
+          _file(scenario, name + "-execution", execution), "normal-development-host", Instant.now().minusSeconds(60).toString,
+          "entity:smworkflow.cli.host_evidence", None).toRecord())
+        scenario.selectPreparedImport(prepared)
+        scenario.call("command", work.submitOperation.get, Vector("--sessionId", work.submitSessionId.get,
+          "--result", _json(result), "--resultReference", _json(reference), "--executionEvidence", _json(execution)))
+          .business[V.GoalPhaseWorkSubmissionResult].accepted shouldBe true
+      }
+      _review_(scenario.advance(task), _result("accept"), "review-decision-prefix-review")
+      val closure = scenario.advance(task)
+      val authority = scenario.prepareHostInput("prepareAuthority", V.WorkflowAuthorityPreparationInput(
+        _observed_resource(closure), _file(scenario, "review-decision-prefix-close", V.WorkflowArtifactReference("review-decision-prefix-close", "1")),
+        "participant", "normal-development-host", Instant.now().minusSeconds(60).toString,
+        "entity:smworkflow.cli.host_evidence").toRecord())
+      scenario.selectPreparedImport(authority)
+      val work = _advance_designed_()
+      work.work.get.stepIdentity shouldBe Some("step-2")
+      work.work.get.completed.size shouldBe 1
+      val file = repository.resolve("docs/phase.md")
+      val original = Files.readString(file, UTF_8) + "\nCurrent Step implementation\n"
+      Files.writeString(file, original, UTF_8)
+      _submit_implementation_(work, "review-decision-current-implementation")
+      val checked = scenario.advance(task)
+      val reviewed = _advance(scenario, checked)
+      _review_(checked, _result("decision-needed").copy(findings = _findings), "review-decision-current-review")
+      val question = _advance(scenario, task)
+      question.kind shouldBe "Human"
+      val before = _stored(scenario).filter(value => value.contains(S.resultCodec.typeIdentity) ||
+        value.contains(GoalPhaseNativeValidation.codec.typeIdentity) || value.contains(GoalPhaseOrderedHumanDecision.inputCodec.typeIdentity))
+      before should not be empty
+      val raw = plan.copy(revision = "review-inventory-2",
+        steps = plan.steps.updated(1, plan.steps(1).copy(ownedPaths = plan.steps(1).ownedPaths ++ added)))
+      val proposal = R.Proposal("review-inventory", "1", "Supply the reviewed implementation files", raw)
+      def _describe_(value: R.Proposal): F.Result = scenario.call("command", GoalPhaseRemainingPlanAdoption.describeOperation,
+        Vector("--input", _json(V.GoalPhaseRemainingPlanDescriptionInput(work.sessionId, R.publicProposal(Some(value)).get))))
+      When("the existing standard host describes the exact same-purpose append of 38 paths")
+      val described = _describe_(proposal)
+      val description = described.business[V.GoalPhaseRemainingPlanDescriptionResult]
+      val target = take(GoalPhaseRemainingPlanAdoption.targetC(description.target))
+      val inventory = target.currentInventory.get
+      Then("the first 95 staging ordinals remain fixed and exactly 28 host paths are added")
+      inventory.appendedPaths shouldBe added
+      inventory.candidatePaths shouldBe (paths ++ added).distinct
+      inventory.candidatePaths.size shouldBe 123
+      inventory.review.get.candidate.tree shouldBe reviewed.work.get.candidate.get.tree
+      target.captured.plan.acceptance.get.conditions shouldBe conditions
+      target.captured.plan.effectiveAcceptance shouldBe target.plan.effectiveAcceptance
+      target.captured.plan.steps.map(_.checks) shouldBe target.plan.steps.map(_.checks)
+      target.completed.size shouldBe 1
+      val altered = raw.copy(acceptance = raw.acceptance.map(a => a.copy(conditions = a.conditions.tail)))
+      _describe_(proposal.copy(plan = altered)).exitCode should not be 0
+      val direction = V.GoalPhaseRemainingPlanAdoptionInput(work.sessionId, description.target, R.publicProposal(Some(proposal)).get,
+        "SPECIFICATION-OWNED independently authorized current Step inventory", V.WorkflowArtifactReference("review-inventory-direction", "1"))
+      val execution = V.WorkflowExecutionEvidence(Vector(direction.reference), Some("participant"), None, None)
+      val prepared = scenario.prepareHostInput("prepareEvidence", V.WorkflowEvidencePreparationInput(
+        "GoalPhase", "remaining-plan-adoption", described.invocation.stdout.toUri.toASCIIString,
+        _file(scenario, "review-inventory-direction", direction), _file(scenario, "review-inventory-reference", direction.reference),
+        _file(scenario, "review-inventory-execution", execution), "normal-development-host",
+        Instant.now().minusSeconds(60).toString, "entity:smworkflow.cli.host_evidence", Some("participant")).toRecord())
+      scenario.selectPreparedImport(prepared)
+      def _adopt_(input: V.GoalPhaseRemainingPlanAdoptionInput): F.Result =
+        scenario.call("command", GoalPhaseRemainingPlanAdoption.adoptionOperation, Vector("--input", _json(input)))
+      val crossed = target.copy(currentInventory = Some(inventory.copy(review = inventory.review.map(r =>
+        r.copy(candidate = r.candidate.copy(tree = "f" * 40))))))
+      _adopt_(direction.copy(target = GoalPhaseRemainingPlanAdoption.targetRecord(crossed))).exitCode should not be 0
+      Files.writeString(file, original + "Unreviewed edits\n", UTF_8)
+      _adopt_(direction).exitCode should not be 0
+      Files.writeString(file, original, UTF_8)
+      _advance(scenario, task) shouldBe question
+      When("the actual independent direction supersedes the unanswered question")
+      _adopt_(direction).business[V.GoalPhaseRemainingPlanAdoptionResult].accepted shouldBe true
+      val normal = _read(config)
+      val reordered = inventory.candidatePaths.take(95) ++ inventory.candidatePaths.drop(95).reverse
+      val mismatched = scenario.host.copy(goal = scenario.host.goal.copy(candidatePaths = reordered))
+      Files.writeString(config, normal.mapObject(_.add("sm-workflow.runtime.definition",
+        Json.fromString(ThreeWorkflowRuntimeParameters.encode(mismatched).noSpaces))).noSpaces, UTF_8)
+      val drifted = scenario.advance(task)
+      drifted.exitCode should not be 0
+      drifted.invocation.logs should include ("recorded ordered candidate prefix")
+      Files.writeString(config, normal.noSpaces, UTF_8)
+      val continued = _advance_designed_()
+      Then("the same Step is issued once with the reviewed issues and the same repair accounting")
+      continued.sessionId shouldBe work.sessionId
+      continued.work.get.kind shouldBe "ImplementStep"
+      continued.work.get.stepIdentity shouldBe work.work.get.stepIdentity
+      continued.work.get.completed shouldBe work.work.get.completed
+      continued.work.get.selectedPlan.steps(1).ownedPaths shouldBe raw.steps(1).ownedPaths
+      continued.repairProgress shouldBe question.repairProgress
+      _findings.foreach(finding => continued.work.get.issues.get.issues.exists(_.summary == finding) shouldBe true)
+      val after = _stored(scenario).map(value => parse(value.stripPrefix("cncf.workflow-json.v1:")).toOption.get)
+      before.foreach { value =>
+        val retained = parse(value.stripPrefix("cncf.workflow-json.v1:")).toOption.get
+        val expected = if (retained.hcursor.downField("continuation").get[String]("continuationId").contains(target.questionIdentity))
+          retained.mapObject(_.add("status", Json.fromString("Superseded"))) else retained
+        after should contain(expected)
+      }
+      _adopt_(direction).exitCode should not be 0
+      _advance(scenario, task) shouldBe continued
+      Files.readString(file, UTF_8) shouldBe original
+      Files.readString(scenario.root.resolve("sbt-executions.txt")).linesIterator.size shouldBe 2
+    }
+  }
+
   if (isolated_review_inventory || isolated_human_inventory)
     (if (isolated_human_inventory) "Human-adopted current inventory through standard CLI processes"
       else "Review-backed current inventory through ordinary CLI processes") should {
@@ -746,4 +925,10 @@ final class NativeGoalReviewInventoryCliSpec extends NativeGoalCurrentInventoryC
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
 final class NativeGoalHumanInventoryCliSpec extends NativeGoalCurrentInventoryCliSpec {
   override protected def isolated_human_inventory: Boolean = true
+}
+
+@org.goldenport.cncf.validation.annotation.ValidationSpecification(
+  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
+final class NativeGoalReviewInventoryAdoptionCliSpec extends NativeGoalCurrentInventoryCliSpec {
+  override protected def isolated_review_inventory_adoption: Boolean = true
 }

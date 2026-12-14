@@ -858,15 +858,15 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       * Fixed host declarations do not use this projection or gain new paths.
       */
     private[admission] def runtimeBindingC(identity: String, core: ActionCall.Core,
-      proposal: Option[GoalPhasePlanRevision.Proposal]): Consequence[(O.Plan, Vector[String])] = for {
+      proposal: Option[GoalPhasePlanRevision.Proposal], reviewInventory: Boolean): Consequence[(O.Plan, Vector[String])] = for {
       source <- F.retainedSessionC(identity, d, definition, core)
       paths <- K.runtimeCandidatePathsC(source, d.candidatePaths, core)
       selected <- new Port(d.copy(candidatePaths = paths), definition, acknowledgement, _projection_mode = true)
-        ._runtime_binding_c(source, core, proposal)
+        ._runtime_binding_c(source, core, proposal, reviewInventory)
     } yield selected
 
     private def _runtime_binding_c(source: F.Session, core: ActionCall.Core,
-      proposal: Option[GoalPhasePlanRevision.Proposal]): Consequence[(O.Plan, Vector[String])] = for {
+      proposal: Option[GoalPhasePlanRevision.Proposal], reviewinventory: Boolean): Consequence[(O.Plan, Vector[String])] = for {
       initial <- _initial_cursor_c(source)
       located <- _walk_c(source, initial, None, None, None, core, historyonly = true)
       controller = located match {
@@ -917,7 +917,13 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           _ <- L.targetForC(value, d.copy(candidatePaths = selected), core)
         } yield selected
       }
-    } yield (controller.plan, extended)
+      reviewpaths <- located match {
+        case Human(human, _, _) if reviewinventory && controller.decisionSource.contains(O.Stage.Review) &&
+            proposal.exists(_.plan.steps.map(_.ownedPaths) != controller.plan.steps.map(_.ownedPaths)) =>
+          GoalPhaseRemainingPlanAdoption.projectReviewInventoryC(human, proposal.get.plan)
+        case _ => Consequence.success(Vector.empty[String])
+      }
+    } yield (controller.plan, (extended ++ reviewpaths).distinct)
 
     def apiReviewWorkC(input: org.simplemodeling.textus.smworkflow.value.GoalPhaseApiReviewInput,
       core: ActionCall.Core): Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = for {
@@ -3401,15 +3407,18 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                 _next_cursor_c(_phase_inventory_cursor(cursor, selected)))
             else adopted match {
               case Some(value) => for {
-                projected <- if (_projection_mode && historyonly && value.currentinventory.nonEmpty) for {
-                  inventory <- value.currentinventory.map(Consequence.success)
-                    .getOrElse(F.invalid("projected current inventory is absent"))
-                  component <- core.component.map(Consequence.success)
-                    .getOrElse(F.invalid("projected current inventory has no component"))
-                  paths <- GoalPhaseRemainingPlanAdoption.currentInventoryPathsC(inventory, d.candidatePaths,
-                    component.core.instanceId.canonicalKey)
-                } yield Some(paths)
-                  else Consequence.success(Option.empty[Vector[String]])
+                projected <- value.currentinventory match {
+                  case Some(inventory) if (_projection_mode && historyonly) || inventory.review.nonEmpty => for {
+                    component <- core.component.map(Consequence.success)
+                      .getOrElse(F.invalid("retained current inventory has no Component"))
+                    paths <- GoalPhaseRemainingPlanAdoption.currentInventoryPathsC(inventory, d.candidatePaths,
+                      component.core.instanceId.canonicalKey)
+                    projection <- if (_projection_mode && historyonly) Consequence.success(Some(paths))
+                      else if (paths == d.candidatePaths) Consequence.success(Option.empty[Vector[String]])
+                      else F.invalid("Current Review inventory is no longer registered at its adopted staging ordinals")
+                  } yield projection
+                  case _ => Consequence.success(Option.empty[Vector[String]])
+                }
                 selectedpaths = projected.getOrElse(d.candidatePaths)
                 _ <- value.dependencySourceDirection.fold(Consequence.unit) { direction =>
                   if (GoalPhaseDependencySourceRevision.isSuccessor(direction.target)) cursor.dependencySourceDirection match {
