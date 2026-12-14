@@ -237,7 +237,6 @@ private[smworkflow] object DelegateTaskRepairContinuation {
     val control = state.repairControl
     state.generation > 0 && state.ordinaryCount <= state.automaticCount &&
       state.candidate.exists(S.validCandidate) && state.validationExecutionError.isEmpty &&
-      state.repairControl.observations.lastOption.exists(_.findings == state.findings.toSet) &&
       payload.includedAi.forall(attempt => Set(BoundedWorkIncludedAi.Status.Accepted, BoundedWorkIncludedAi.Status.NoSend,
         BoundedWorkIncludedAi.Status.Refused, BoundedWorkIncludedAi.Status.Rejected, BoundedWorkIncludedAi.Status.Failed)(attempt.status)) &&
       state.effectiveRepairLimit > 0 && state.automaticCount >= state.effectiveRepairLimit &&

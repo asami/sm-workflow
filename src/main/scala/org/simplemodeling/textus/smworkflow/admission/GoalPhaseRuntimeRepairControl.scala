@@ -65,7 +65,8 @@ private[smworkflow] object GoalPhaseRuntimeRepairControl {
       Option.when(used >= 0 && effectiveLimit > 0 && used <= Int.MaxValue - effectiveLimit)(used + effectiveLimit)
     def observe(scope: String, reference: String, findings: Vector[String]): Context = {
       val comparable = observations.filter(_.scope == scope)
-      copy(observations = (comparable :+ Observation(scope, reference, findings.toSet)).takeRight(window))
+      if (comparable.exists(_.reference == reference)) this
+      else copy(observations = (comparable :+ Observation(scope, reference, findings.toSet)).takeRight(window))
     }
     def stop: Option[String] = {
       val sets = observations.map(_.findings)
@@ -79,6 +80,10 @@ private[smworkflow] object GoalPhaseRuntimeRepairControl {
         reason.map(value => policy + ": " + value + "; evidence=" + observations.map(_.reference).mkString(", "))
       }
     }
+  }
+  object Context {
+    given Encoder[Context] = deriveEncoder
+    given Decoder[Context] = deriveDecoder
   }
   /** One shared finite batch admission; each business unit retains its own
     * existing window and chooses its already-authorized admission boundary. */

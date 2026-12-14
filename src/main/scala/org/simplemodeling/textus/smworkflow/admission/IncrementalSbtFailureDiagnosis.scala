@@ -1,6 +1,6 @@
 package org.simplemodeling.textus.smworkflow.admission
 
-import io.circe.Encoder
+import io.circe.{Encoder, Json}
 import io.circe.generic.semiauto.deriveEncoder
 import io.circe.syntax.*
 
@@ -54,6 +54,43 @@ private[smworkflow] object IncrementalSbtFailureDiagnosis {
   private val _counts = "^Tests: succeeded ([0-9]+), failed ([0-9]+),.*$".r
   private val _suites = "^Suites: completed ([0-9]+), aborted ([0-9]+).*$".r
   private val _expected = "(?is).*expected:\\s*(.*?)\\s*(?:\\n|;)\\s*actual:\\s*(.*)".r
+  private val _assertion_site = "^.+ \\(([A-Za-z_][A-Za-z0-9_$]*\\.scala):([0-9]+)\\)\\s*$".r
+  private val _compiler_code = "^-- \\[(E[0-9]+)\\].*$".r
+
+  def trendFindings(view: View): Vector[String] = {
+    if (view.omittedGroups != 0 || view.sources.exists(_.sourceLoss != "none-observed")) Vector.empty
+    else {
+      val groups = view.groups.filterNot(_.kind == "compilation-failure")
+      val findings = groups.flatMap(group => group.occurrences.map(_trend_finding(view.check, group, _)))
+      if (groups.exists(_.omittedOccurrences != 0) || findings.exists(_.isEmpty)) Vector.empty
+      else findings.flatten.distinct
+    }
+  }
+
+  private def _trend_finding(check: String, group: Group, occurrence: Occurrence): Option[String] = {
+    val detail = if (occurrence.omittedCharacters != 0) None else group.kind match {
+      case "test-failure" => for {
+        suite <- occurrence.precedingSuiteHeader
+        test <- occurrence.test.filter(_.nonEmpty)
+        line <- _lines(occurrence.context).lift(occurrence.firstLine - occurrence.contextFirstLine + 1)
+        site <- _plain(line).trim match {
+          case _assertion_site(file, n) if suite.split("\\.").last + ".scala" == file => _number(n)
+          case _ => None
+        }
+      } yield Vector(suite, test, site.toString)
+      case "compiler-error" => for {
+        location <- occurrence.location
+        code <- group.message match {
+          case _compiler_code(value) => Some(value)
+          case _ => None
+        }
+        offset = location.file.lastIndexOf("/src/")
+        source <- Option.when(offset >= 0)(location.file.drop(offset + 1))
+      } yield Vector(code, source, location.line.toString, location.column.fold("")(_.toString))
+      case _ => None
+    }
+    detail.map(parts => "validation-diagnostic:" + Json.arr((Vector(check, group.kind) ++ parts).map(Json.fromString)*).noSpaces)
+  }
 
   private def _plain(value: String): String =
     _ansi.replaceAllIn(value, "").replaceFirst("^\\[(?:info|error|warn|debug)\\] ?", "")

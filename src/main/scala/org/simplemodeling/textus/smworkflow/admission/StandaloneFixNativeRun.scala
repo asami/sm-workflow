@@ -86,6 +86,24 @@ private[smworkflow] object BoundedWorkRuntime {
   }))
   given Decoder[Payload] = deriveDecoder
 
+  def afterCompletedRepair(payload: Payload, completed: S.State): S.State = {
+    val current = payload.state
+    // Keep the original window in the already-admitted checkpoint until the
+    // Repair completes. This also covers checkpoints saved by older versions.
+    if (completed.automaticCount <= current.automaticCount || current.repairControl.stop.isEmpty) completed
+    else {
+      val target = payload.delegateRepairContinuation.filter(_.choice == "ContinueRepair").map(_.target)
+        .orElse(payload.repairContinuation.filter(_.choice == "ContinueRepair").map(_.target))
+      val acknowledged = target.exists { value =>
+        val state = value.hcursor.downField("business").downField("state")
+        state.get[Long]("generation").contains(current.generation) &&
+          state.get[Int]("automaticCount").contains(current.automaticCount) &&
+          state.get[GoalPhaseRuntimeRepairControl.Context]("repairControl").contains(current.repairControl)
+      }
+      if (acknowledged) completed.copy(repairControl = completed.repairControl.renewed) else completed
+    }
+  }
+
   def managedInventoryAllows(payload: Payload, path: String): Boolean =
     payload.supplementalOwnedPaths.forall { paths =>
       paths.contains(path) || !paths.exists(owner => path.startsWith(owner + "/")) ||
@@ -658,7 +676,8 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
             next <- S.completedC(work, done.result.value, done.resultReference, allowance)
             references <- recordSemanticEvidenceC(h, core, id, current.revision.value,
               payload.state.stage, done.result.value)
-            retained = next.copy(evidenceReferences = next.evidenceReferences ++ references)
+            accepted = if (work.kind == "Repair") BoundedWorkRuntime.afterCompletedRepair(payload, next) else next
+            retained = accepted.copy(evidenceReferences = accepted.evidenceReferences ++ references)
             saved <- saveC(h, storage, current, payload.copy(state = retained, supersededWork = None,
               implementationWorker = if (Set("Repair", "Implement")(payload.state.stage)) done.evidence.workerIdentity else payload.implementationWorker,
               implementationWorkers = if ((task || payload.state.input.reviewOrigin.nonEmpty) && Set("Repair", "Implement")(payload.state.stage))

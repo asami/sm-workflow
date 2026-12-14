@@ -84,6 +84,38 @@ abstract class DelegateTaskRepairContinuationCodecSpec extends AnyWordSpec with 
       val later = _target.copy(frontierRevision = 10L, business = _payload.copy(delegateRepairContinuation = Some(direction)))
       R.decodeTarget(later.asJson) shouldBe Right(later)
     }
+    "start a fresh trend after completing the acknowledged repair without refunding its allowance" in {
+      Given("a reopened legacy ContinueRepair checkpoint with four acknowledged failures and one remaining batch")
+      val original = _payload.state
+      val legacy = original.repairControl.copy(observations =
+        original.repairControl.observations.map(_.copy(findings = Set("check:compile:unclassified-failure"))))
+      val before = original.copy(automaticCount = original.effectiveRepairLimit - 1, repairControl = legacy,
+        message = legacy.stop.get)
+      val target = _target.copy(business = _payload.copy(state = before))
+      val direction = R.Direction(target.asJson, "ContinueRepair", "Address the retained test failure",
+        target.participant, ContextReference("spec-continue-trend", "1"))
+      val resumed = target.business.copy(state = before.copy(stage = "Repair"), delegateRepairContinuation = Some(direction))
+        .asJson.as[BoundedWorkRuntime.Payload].toOption.get
+      When("the authorized repair completes and the same cause is subsequently observed")
+      val completed = resumed.state.copy(stage = "Inspect", generation = before.generation + 1,
+        automaticCount = before.automaticCount + 1, ordinaryCount = before.ordinaryCount + 1)
+      val next = BoundedWorkRuntime.afterCompletedRepair(resumed, completed)
+      val scope = before.input.requestIdentity
+      val findings = before.repairControl.observations.last.findings.toVector
+      val fresh = next.repairControl.observe(scope, "new-1", findings)
+      val repeated = fresh.observe(scope, "new-1", findings)
+      Then("the old evidence is retained and only four distinct fresh observations can stop again")
+      next.effectiveRepairLimit shouldBe before.effectiveRepairLimit
+      next.automaticCount shouldBe before.effectiveRepairLimit
+      next.ordinaryCount shouldBe completed.ordinaryCount
+      R.targetC(direction.target.noSpaces).toOption.get.business.state.repairControl shouldBe before.repairControl
+      repeated shouldBe fresh
+      fresh.stop shouldBe None
+      (2 to 4).foldLeft(fresh)((control, i) => control.observe(scope, s"new-$i", findings))
+        .stop.exists(_.contains("stall")) shouldBe true
+      val deferred = resumed.copy(delegateRepairContinuation = Some(direction.copy(choice = "Defer")))
+      BoundedWorkRuntime.afterCompletedRepair(deferred, completed).repairControl shouldBe before.repairControl
+    }
     "retain a compact successful TestOnly prefix before an inline ended full Test in preparation" in {
       Given("Compile then external successful TestOnly metadata and an inline ended Incomplete full Test")
       val checks = Vector(GoalPhaseNativeValidation.Check("compile", 1, WorkflowSbtValidation.Kind.Compile),
@@ -229,9 +261,7 @@ final class DelegateTaskRepairContinuationOperationSpec extends DelegateTaskRepa
         _take(S.observedC(_take(S.intentC(captured)), compile))
       } else captured
       val check = beforeFailure.selected(beforeFailure.receipts.size)
-      val receipt = RepositorySyncNativeMergeValidation.Receipt(check.identity, "exited", Some(1),
-        "[error] retained specification check failure", "", Some(WorkflowSbtValidation.Facts(check.kind,
-          WorkflowSbtValidation.Outcome.Failed, None, None)))
+      val receipt = GoalTaskRepairContinuationFixture.failedReceipt(check)
       val observed = _take(S.observedC(_take(S.intentC(beforeFailure)), receipt))
       if (ordinal == 4) observed else _take(S.completedC(S.Work("fixture", ordinal.toString, "Repair", observed),
         completed, ContextReference("fixture-repair-" + ordinal, "1")))

@@ -105,8 +105,6 @@ private[smworkflow] object StandaloneFixExecution {
     case _ => true
   }))
   given Decoder[Result] = deriveDecoder
-  private given Encoder[R.Context] = deriveEncoder
-  private given Decoder[R.Context] = deriveDecoder
   // Encode fields individually to avoid Scala 3 inline-depth limits for this wide state.
   given Encoder[State] = Encoder.instance { value =>
     val fields = Vector(
@@ -408,7 +406,8 @@ private[smworkflow] object StandaloneFixExecution {
         case observed => observed
       }
       val control = state.repairControl.observe(state.input.requestIdentity,
-        state.input.requestIdentity + ":generation:" + state.generation + ":" + check.identity, finding)
+        state.input.requestIdentity + ":generation:" + state.generation + ":" + check.identity,
+        diagnostic.toVector.flatMap(IncrementalSbtFailureDiagnosis.trendFindings))
       val reason = control.stop.orElse(Option.when(state.automaticCount >= state.effectiveRepairLimit)(
         exhaustedRepairMessage))
       Consequence.success(state.copy(stage = if (reason.nonEmpty || state.input.kind == "validation") "Human" else "Repair", receipts = all,

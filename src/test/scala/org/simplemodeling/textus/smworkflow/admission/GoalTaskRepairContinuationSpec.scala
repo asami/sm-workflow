@@ -32,6 +32,20 @@ import GoalTaskRepairContinuation as R
   */
 private[smworkflow] object GoalTaskRepairContinuationFixture {
   def take[A](result: Consequence[A]): A = result.toOption.get
+  def failedReceipt(check: GoalPhaseNativeValidation.Check): RepositorySyncNativeMergeValidation.Receipt = {
+    import org.goldenport.cncf.processexecution.*
+    val output = if (check.kind == WorkflowSbtValidation.Kind.Compile)
+      "[error] -- [E007] Type Mismatch Error: /fixture/src/main/scala/Example.scala:21:4\n"
+    else "[info] FixtureSpec:\n[info] - identifies a failure *** FAILED ***\n" +
+      "[info]   expected retained outcome (FixtureSpec.scala:21)\n"
+    val bytes = output.getBytes(java.nio.charset.StandardCharsets.UTF_8).toVector
+    val process = ProcessExecutionResult(ProcessExecutionTermination.Exited(1),
+      ProcessExecutionCapture(bytes, bytes.size.toLong, false),
+      ProcessExecutionCapture(Vector.empty, 0L, false), Vector.empty, 1L, "fixture-failed-check")
+    RepositorySyncNativeMergeValidation.Receipt(check.identity, "exited", Some(1),
+      output, "", Some(WorkflowSbtValidation.Facts(check.kind, WorkflowSbtValidation.Outcome.Failed, None, None)),
+      Some(process))
+  }
   def stopped(initial: S.State, candidate: S.Candidate): S.State = {
     val completed = S.Result("completed", "Specification repair source ready", Vector.empty,
       initial.input.conditions.map(identity => S.Condition(identity, true, "Specification source readiness")), Vector.empty)
@@ -40,10 +54,7 @@ private[smworkflow] object GoalTaskRepairContinuationFixture {
     (1 to 4).foldLeft(implemented) { (state, ordinal) =>
       val captured = take(S.candidateC(state, candidate.copy(diff = "fixture-generation-" + state.generation)))
       val check = captured.selected.head
-      val receipt = RepositorySyncNativeMergeValidation.Receipt(check.identity, "exited", Some(1),
-        "[error] retained specification check failure", "", Some(WorkflowSbtValidation.Facts(check.kind,
-          WorkflowSbtValidation.Outcome.Failed, None, None)))
-      val observed = take(S.observedC(take(S.intentC(captured)), receipt))
+      val observed = take(S.observedC(take(S.intentC(captured)), failedReceipt(check)))
       if (ordinal == 4) observed else take(S.completedC(S.Work("fixture", ordinal.toString, "Repair", observed),
         completed, ContextReference("fixture-repair-" + ordinal, "1")))
     }
@@ -165,10 +176,19 @@ final class GoalTaskRepairContinuationSpec extends AnyWordSpec with GivenWhenThe
         payload.state.stage shouldBe "AdmissionBlocked"
         val intent = take(S.intentC(payload.state.copy(stage = "Validate")))
         val check = intent.selected(intent.receipts.size)
-        val receipt = RepositorySyncNativeMergeValidation.Receipt(check.identity, "exited", Some(1),
-          "[error] retained specification check failure", "", Some(WorkflowSbtValidation.Facts(check.kind,
-            WorkflowSbtValidation.Outcome.Failed, None, None)))
-        payload.copy(state = take(S.observedC(intent, receipt)))
+        val receipt = GoalTaskRepairContinuationFixture.failedReceipt(check)
+        val first = take(S.observedC(intent, receipt))
+        if (intent.automaticCount >= intent.effectiveRepairLimit) payload.copy(state = first)
+        else {
+          first.stage shouldBe "Repair"
+          first.repairControl.observations.size shouldBe 1
+          // Represent a later series of failures within the new trend window.
+          val stopped = (1 until GoalPhaseRuntimeRepairControl.window).foldLeft(first) { (before, _) =>
+            val next = intent.copy(generation = before.generation + 1, repairControl = before.repairControl)
+            take(S.observedC(next, receipt))
+          }
+          payload.copy(state = stopped)
+        }
       })
       advance(session).kind shouldBe "Human"
     }
@@ -569,7 +589,7 @@ final class GoalTaskRepairContinuationSpec extends AnyWordSpec with GivenWhenThe
         target.frontier shouldBe _json(before)
         target.business.state.automaticCount shouldBe 6
         target.business.state.ordinaryCount shouldBe 6
-        target.business.state.generation shouldBe firstpayload.state.generation + 1
+        target.business.state.generation shouldBe firstpayload.state.generation + GoalPhaseRuntimeRepairControl.window
         target.business.repairContinuation shouldBe firstpayload.repairContinuation
         target.business.implementationWorkers.get should contain allElementsOf firstpayload.implementationWorkers.get
         target.business.state.input shouldBe firstpayload.state.input
@@ -577,7 +597,8 @@ final class GoalTaskRepairContinuationSpec extends AnyWordSpec with GivenWhenThe
         target.business.state.candidate.get.head shouldBe firstpayload.state.candidate.get.head
         target.business.state.candidate.get.tree shouldBe firstpayload.state.candidate.get.tree
         target.business.state.candidate.get.paths shouldBe firstpayload.state.candidate.get.paths
-        target.business.state.repairControl.observations.dropRight(1) shouldBe firstpayload.state.repairControl.observations.tail
+        target.business.state.repairControl.observations.map(_.reference).toSet
+          .intersect(firstpayload.state.repairControl.observations.map(_.reference).toSet) shouldBe empty
         target.business.state.repairControl.selectedLimit shouldBe firstpayload.state.repairControl.selectedLimit
         target.business.state.repairControl.policy shouldBe firstpayload.state.repairControl.policy
         val absent = first.get.copy(target = description.target)
