@@ -178,6 +178,43 @@ Operational artifacts stay under
 and [qualification design](../design/phase8-qualification-connection.md) retain
 the original requirements and the distinction between authored and verified work.
 
+## Session and Task configuration isolation
+
+Mac mini owns P22-15 and P22-16 on the existing Phase 22 schedule. These
+Steps carry forward the stabilization work from the former P36-03 and
+P36-04 proposal. Air can proceed with Toolchain Runner P1-07 independently.
+Reuse the fixture and
+verified evidence from the [Cozy Phase 97 startup bug fix](../journal/2026/12/2026-12-14-sm-workflow-repair-candidates.md#expired-workspace-bindings-block-cozy-phase-97-startup).
+These Steps do not delay Cozy Phase 97.
+
+### P22-15 — Eliminate temporary persistent writes
+
+Audit GoalPhase, delegated work and RepositorySync, including callers,
+generated helpers and failure paths. Separate confirmed writers from readers.
+Ordinary operations must never create, patch, replace or restore Home or
+project configuration, even temporarily.
+
+Keep Session choices and durable store references in Session records. Pass
+invocation-specific values through typed operation inputs. Derive Task bindings
+from admitted scope and expire them when their owner finishes. On crash,
+reconcile ownership before reuse or retirement. Do not delete user directories
+or retained evidence. Remove any identified save/edit/restore paths from normal
+callers, examples and helpers. Keep explicit operator provisioning separate.
+Cover concurrent Sessions and preserve unrelated operator changes.
+
+### P22-16 — Qualify the installed path
+
+Exercise a Cozy Phase 97 equivalent on an ordinary checkout and linked worktree
+through prepare, Start and first issued work. Exercise resume, delegated return
+and repository sync separately. Verify no transient writes with a filesystem
+write observer or read-only configuration fixture as well as before/after
+comparison. Document recovery for existing installations and update the
+caller contract. Do not require a project-specific workaround.
+
+Exercise absent, valid and legacy configurations. Cover cancellation, restart,
+concurrent edits and Task retirement. Verify that another Task cannot inherit
+a grant and that operator changes survive interrupted work.
+
 ## Delivery method
 
 Select one coherent failing path. First establish its end-to-end isolated

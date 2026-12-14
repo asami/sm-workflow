@@ -78,3 +78,16 @@ changes neither that history nor any earlier successful or uncertain result.
       and requester adoption/re-entry. Reuse equivalent Phase 17/ordinary-use
       evidence. Retain missing live or recovery provenance as unverified;
       no historical result replay or implicit authority.
+
+- [ ] P22-15: [Eliminate temporary persistent writes](phase-22.md#p22-15--eliminate-temporary-persistent-writes) (Mac mini).
+      Verify Session and Task ownership and expiry across GoalPhase, delegated
+      work and RepositorySync. Prove zero persistent configuration writes or
+      rollback on success, failure, cancellation, restart and concurrent runs.
+      Preserve operator edits, unrelated files and evidence. Reject cross-Task
+      grant reuse.
+- [ ] P22-16: [Qualify the installed path](phase-22.md#p22-16--qualify-the-installed-path) (Mac mini).
+      Verify the packaged CLI on ordinary checkout and linked worktree with
+      absent, valid and legacy configuration. Exercise first work, resume,
+      delegated return and sync without manual cleanup or recreated directories.
+      Observe transient writes as well as final file contents. Update operator
+      guidance and the caller contract.
