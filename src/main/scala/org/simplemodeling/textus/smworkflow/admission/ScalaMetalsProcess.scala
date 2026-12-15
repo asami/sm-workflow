@@ -1190,7 +1190,7 @@ private[smworkflow] object ScalaMetalsProcess {
   private def _discovery_result(initial: Attempt, material: CompilerMaterial, workspace: WorkspaceId,
     validationrequest: String, checkkind: String, observation: ScalaToolBspDiscoveryObservation,
     processes: Vector[ProcessExecutionResult], failure: Option[Conclusion], notstarted: Boolean,
-    binding: Option[String] = None, workspacefailure: Option[Conclusion] = None): Attempt = {
+    binding: => Option[String] = None, workspacefailure: Option[Conclusion] = None): Attempt = {
     import ProcessExecutionTermination as Termination
     import ScalaToolBspDiscoveryDisposition as Disposition
     val terminations = processes.map(_.termination)
@@ -1203,7 +1203,8 @@ private[smworkflow] object ScalaMetalsProcess {
       observation.target.workspace.target.candidate == material.candidate
     val success = !notstarted && failure.isEmpty && terminations.nonEmpty && terminations.forall(_ == Termination.Exited(0)) &&
       observation.disposition == Disposition.Unique && observation.selection.nonEmpty && membership
-    val verified = success && binding.nonEmpty
+    val verifiedbinding = if (success) binding else None
+    val verified = verifiedbinding.nonEmpty
     val comparison = workspacefailure.flatMap(value => boundedObservation(value.show, _discovery_failure_limit))
     val protocol = if (notstarted) None else failure.flatMap(value => boundedObservation(value.show, _discovery_failure_limit))
     val detail = DiscoveryEvidence(material.validationReference, validationrequest, checkkind, material.candidate,
@@ -1229,7 +1230,7 @@ private[smworkflow] object ScalaMetalsProcess {
         observation.disposition == Disposition.Unique) "unknown"
       else if (observation.disposition == Disposition.Absent || observation.disposition == Disposition.Ambiguous) "incompatible"
       else "unavailable"
-    val reason = if (verified) "Compiler receipt and BSP target verified: " + binding.get + "; no repair applied"
+    val reason = if (verified) "Compiler receipt and BSP target verified: " + verifiedbinding.get + "; no repair applied"
       else if (success) "BSP source membership discovered; failed compiler configuration binding unavailable; no repair applied"
       else "BSP discovery: " + observation.reason
     val comparisontext = comparison.fold("")(value => "; workspace comparison failed: " + value)
@@ -1283,10 +1284,10 @@ private[smworkflow] object ScalaMetalsProcess {
       val (evidence, _) = _compiler_discovery_evidence_c(validation, check, material).toOption.flatten.get
       require(evidence.disposition == SbtCompilerEvidenceDisposition.Authoritative)
       val receiptWorkspace = WorkspaceId.parseC(evidence.workspaceId).toOption.get
-      require(SbtCompilerEvidence.verifyWorkspaceC(core.executionContext, receiptWorkspace, evidence).isSuccess)
       require(observation.target.workspace.target.workspaceId == workspace && workspace.value == material.workspace)
       require(evidence.candidateDigest == observation.target.workspace.digest)
       require(observation.disposition == ScalaToolBspDiscoveryDisposition.Unique && observation.selection.nonEmpty && observation.candidates.size == 1)
+      require(SbtCompilerEvidence.verifyWorkspaceC(core.executionContext, receiptWorkspace, evidence).isSuccess)
       val compiler = evidence.configurations.head
       val bsp = observation.candidates.head
       val source = physical(material.document.uri)
