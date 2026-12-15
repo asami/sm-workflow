@@ -1,6 +1,6 @@
 # Phase 36 acceptance checklist
 
-[Phase 36 plan](phase-36.md) · [Phase 17 handoff](phase-17-checklist.md) · [Phase 35 handoff](phase-35.md)
+[Phase 36 plan](phase-36.md) · [Phase 17 handoff](phase-17-checklist.md) · [Phase 37 recovery](phase-37-checklist.md) · [Phase 38 handoff](phase-38-checklist.md) · [Phase 35 handoff](phase-35.md)
 
 ## P36-06 — Interface design before P36-01
 
