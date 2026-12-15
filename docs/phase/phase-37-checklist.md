@@ -1,0 +1,70 @@
+# Phase 37 acceptance checklist
+
+[Phase 37 plan](phase-37.md) · [Phase 17 handoff](phase-17-checklist.md) · [Phase 38 handoff](phase-38.md) · [Phase 36 handoff](phase-36.md)
+
+## P37-01 — Reconstruct obligations from retained facts
+
+- [ ] A current and a supported legacy Session with equivalent facts yield
+  the same next obligation despite different stored stages. The decision
+  identifies its evidence and preserves the original Session and history.
+- [ ] Crossed work, changed purpose and unreadable evidence produce distinct
+  reasons. A missing optional field alone does not block valid work.
+- [ ] A consistent Session follows its ordinary path with no extra revision,
+  validation, provider request or approval.
+
+## P37-02 — Reuse evidence and accept corrections
+
+- [ ] Replay the P254-01 FixCheck selection change and P17-07 strategy
+  revision. Matching Compile and ADMISSION successes survive. No successful
+  check restarts and exactly one independent review is issued.
+- [ ] Add a required suite, change the check program and change the candidate
+  independently. Only uncovered or invalidated obligations run. Evidence
+  from another candidate cannot satisfy the current check by name alone.
+- [ ] Correct a rejected P18-W2-style submission against its original
+  WorkOrder. Both versions remain readable, one effective result is accepted
+  and no worker or repair count is duplicated. Reject a conflicting late
+  correction, fabricated evidence and an attempt to overwrite accepted work.
+- [ ] Preserve applicable independent review findings. A review requiring
+  more implementation returns to the authorized Step with those issues open.
+
+## P37-03 — Resume atomically on ordinary Advance
+
+- [ ] Interrupt before persistence, after claim and after execution before
+  receipt. Concurrent Advance, repeated Submit and restart yield one logical
+  successor, with no duplicate worker, charge, commit, publication or return.
+- [ ] A confirmed prelaunch refusal advances to the next eligible route.
+  A live worker is collected. An uncertain external effect is reconciled
+  against its destination before a repeat is considered.
+- [ ] Recoverable conflicts produce zero Human prompts. A conflicting goal,
+  destructive choice or unresolved duplicate-effect risk presents the actual
+  alternatives and impact. Existing authority is reused within its scope.
+- [ ] Unchanged evidence cannot cause an endless retry or polling loop.
+  The public response identifies the missing fact and recovery owner.
+  Repair totals, window decisions and divergence stops survive restart.
+
+## P37-04 — Apply one policy across workflow owners
+
+- [ ] GoalPhase and GoalTask resume the affected Step or unit, retaining
+  prior acceptance and all outstanding integration checks.
+- [ ] DelegateTask handles a corrected return and a lost acknowledgment.
+  The destination returns once and the requester independently verifies adoption.
+- [ ] RepositorySync reconciles an externally completed sync against the
+  intended refs and candidate, preserves missing checks and refuses unrelated
+  tips. No completed Git effect is repeated.
+- [ ] Both Standalone Fix entry points retain the original failure or finding,
+  applicable checks and owner-specific closure. All five workflows exercise
+  the shared decision path through public operations.
+
+## P37-05 — Qualify recovery on previously unseen combinations
+
+- [ ] Freeze the build and expected actions before revealing held-out cases.
+  Include at least one new combination per workflow, a legacy record with a
+  corrected result, and an interruption during partial validation.
+- [ ] Every recoverable case reaches the expected next action and subsequent
+  acceptance through the installed CLI without code or stored-state edits.
+  Record case counts, actual versus required operations, Human prompts,
+  duplicate effects and false acceptances. Require zero unnecessary prompts,
+  duplicate effects and false acceptances. Keep unresolved cases visible.
+- [ ] Independent review verifies both recovery and refusal cases, including
+  restart on the same Session. Retain the qualification references and the
+  handoffs to Phases 38 and 36 outside the journal.

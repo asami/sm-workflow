@@ -4,7 +4,7 @@ Status: planned; implementation and acceptance pending
 Planned: 2026-10-26 (Asia/Tokyo)
 Owner: sm-workflow development
 Scheduled: immediately after [Phase 34](phase-34.md) in the [current roadmap](README.md#adopted-development-priority--2026-11-24).
-Proceed to [Phase 36](phase-36.md) after formal Phase 17 completion, then [Phase 35](phase-35.md).
+After formal Phase 17 completion, run [Phase 37](phase-37.md) → [Phase 38](phase-38.md) → [Phase 36](phase-36.md) → [Phase 35](phase-35.md).
 Predecessors: [Phase 6.7](phase-6.7.md) shared Task/FIX route and the delivered [Phase 6.8](phase-6.8.md) delegation contract
 Checklist: [P17 acceptance](phase-17-checklist.md)
 
@@ -327,7 +327,10 @@ original IDs, Sessions, accepted results, history and counters.
 | X5 | GTASK-4 / SFIX-4 extended adoption | Publish matching extended caller contracts and prove representative use with preserved 6.7 results and active Sessions |
 
 X5 aligns installed skills and runtime contracts, then verifies the combined
-flow using the preceding units' evidence. [Phase 36](phase-36.md) then
+flow using the preceding units' evidence. [Phase 37](phase-37.md) then
+extends the shared controller with automatic Session reconstruction.
+[Phase 38](phase-38.md) builds runtime-managed chat delivery on P17-08.
+[Phase 36](phase-36.md) subsequently
 compares baseline and enriched compiler diagnostics. [Phase 35](phase-35.md)
 uses those measurements and matched Phase 34 cases to optimize input
 selection, follow-ups, typed admission and accepted work per route.
