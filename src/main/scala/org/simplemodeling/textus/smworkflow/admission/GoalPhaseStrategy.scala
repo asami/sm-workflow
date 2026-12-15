@@ -17,8 +17,7 @@ import GoalPhaseNativeRun as F
 /** One native, revision-bound Phase design. A requested model is never an
   * observation of who returned the design. No provider response grants scope.
   * @since   Dec. 11, 2026
-  *  version Dec. 11, 2026
-  * @version Dec. 14, 2026
+  * @version Dec. 15, 2026
   */
 private[smworkflow] object GoalPhaseStrategy {
   final case class Step(identity: String, outputs: Vector[String], ownedPaths: Vector[String],
@@ -57,10 +56,7 @@ private[smworkflow] object GoalPhaseStrategy {
       pointer <- raw.as[CallerResource].left.map(_.message).fold(F.invalid, Consequence.success)
       _ <- if (pointer.schema == "sm-workflow.phase-design-caller-resource.v1" &&
         pointer.sha256.matches("[0-9a-f]{64}")) Consequence.unit else F.invalid("Invalid Phase caller resource binding")
-      reference <- org.goldenport.cncf.resource.ResourceReference.parseC(pointer.resource).flatMap {
-        case file: org.goldenport.cncf.resource.ResourceReference.Url if file.scheme == "file" => Consequence.success(file)
-        case _ => F.invalid("Phase caller evidence requires a configured file Resource")
-      }
+      reference <- _caller_resource_c(pointer.resource)
       text <- WorkflowArtifactBudget.readTextC(core, reference)
       _ <- if (text.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= 512 * 1024 &&
         sha256(text) == pointer.sha256) Consequence.unit else F.invalid("Phase caller evidence digest or bound mismatch")
@@ -83,8 +79,7 @@ private[smworkflow] object GoalPhaseStrategy {
         receipt.callerIdentity == claim.caller && receipt.participantIdentity == claim.participant)
         Consequence.unit else F.invalid("Phase caller evidence crosses its exact retained claim")
       observed <- _caller_result_c(attempt, receipt.observation)
-      evidence = observed.evidence ++ Map("caller_resource" -> pointer.resource, "caller_resource_sha256" -> pointer.sha256,
-        "provenance" -> receipt.provenance, "claim_revision" -> receipt.claimRevision)
+      evidence = observed.evidence ++ _caller_resource_facts(pointer, receipt.claimRevision)
       result = observed.copy(evidence = evidence, observedDesigner = observed.observedDesigner.map(value =>
         value.copy(metadata = value.metadata ++ Map("provenance" -> receipt.provenance,
           "caller_resource" -> pointer.resource, "caller_resource_sha256" -> pointer.sha256))))
@@ -286,8 +281,70 @@ private[smworkflow] object GoalPhaseStrategy {
       Set("caller", "participant", "phase_strategy_request", "phase_strategy_work", "execution_id", "receipt_source")
         .forall(key => verified.metadata.get(key) == observation.metadata.get(key))).contains(true)
 
-  /** Replay checks every append-only transition; a caller observation never
-    * replaces an API attempt or an unresolved previous caller claim. */
+  private def _caller_resource_c(resource: String): Consequence[org.goldenport.cncf.resource.ResourceReference.Url] =
+    org.goldenport.cncf.resource.ResourceReference.parseC(resource).flatMap {
+      case file: org.goldenport.cncf.resource.ResourceReference.Url if file.scheme == "file" => Consequence.success(file)
+      case _ => F.invalid("Phase caller evidence requires a configured file Resource")
+    }
+
+  private def _caller_resource_facts(pointer: CallerResource, revision: String): Map[String, String] =
+    Map("caller_resource" -> pointer.resource, "caller_resource_sha256" -> pointer.sha256,
+      "provenance" -> "project-caller-observed", "claim_revision" -> revision)
+
+  /** Replay the observation admitted by the Resource bridge without rereading
+    * its original file. The retained observation includes the exact returned bytes. */
+  private def _retained_caller_capture(value: Attempt): Option[(Json, CallerResource, Attempt)] = for {
+    claim <- value.callerClaim
+    pending <- scala.util.Try(BigInt(claim.pendingRevision)).toOption.filter(_ >= 0)
+    resource <- value.evidence.get("caller_resource")
+    digest <- value.evidence.get("caller_resource_sha256").filter(_.matches("[0-9a-f]{64}"))
+    if _caller_resource_c(resource).isSuccess
+    pointer = CallerResource("sm-workflow.phase-design-caller-resource.v1", resource, digest)
+    raw <- value.evidence.get("caller_observation").flatMap(text =>
+      io.circe.jawn.JawnParser(allowDuplicateKeys = false).parse(text).toOption)
+    claimed = value.copy(disposition = "caller-claimed", design = None, stepDesign = None, observedDesigner = None,
+      reason = None, evidence = Map.empty)
+    replay <- _caller_result_c(claimed, raw).toOption
+    if value.evidence == replay.evidence ++ _caller_resource_facts(pointer, (pending + 1).toString)
+  } yield (raw, pointer, replay)
+
+  private def _correction_origin(value: Attempt): Option[(Json, CallerResource)] = for {
+    choice <- value.callerChoice
+    if value.disposition == "uncertain" && value.stepBinding.isEmpty && value.stepDesign.isEmpty &&
+      value.design.isEmpty && value.observedDesigner.isEmpty &&
+      value.reason.contains("phase-design-terminal-result-or-attribution-not-admitted")
+    capture <- _retained_caller_capture(value)
+    (raw, pointer, replay) = capture
+    if replay.disposition == "uncertain"
+    if _matching_attribution(choice, replay.evidence.get("observed_model"), replay.evidence.get("observed_effort"),
+      replay.evidence.get("observed_entitlement"))
+    bytes <- _terminal_design_bytes(raw).filter(_text)
+    if _decode_caller_design(value, bytes).isEmpty
+  } yield (raw, pointer)
+
+  def correctionEligible(value: Attempt): Boolean = _correction_origin(value).nonEmpty
+
+  private def _execution_without_design(raw: Json): Option[Json] = for {
+    execution <- raw.hcursor.downField("rawObservation").focus
+    terminal <- execution.hcursor.downField("terminalReturn").focus
+  } yield raw.mapObject(_.add("rawObservation", execution.mapObject(_.remove("designBytes")
+    .add("terminalReturn", terminal.mapObject(_.remove("resultBytes"))))))
+
+  private def _corrected_design(prior: Attempt, next: Attempt): Boolean =
+    next.disposition == "adopted" && next.reason.isEmpty &&
+      next.callerChoice == prior.callerChoice && next.callerClaim == prior.callerClaim && admitted(next) &&
+      (for {
+        origin <- _correction_origin(prior)
+        (original, oldpointer) = origin
+        capture <- _retained_caller_capture(next)
+        (corrected, newpointer, replay) = capture
+        if newpointer.resource != oldpointer.resource && newpointer.sha256 != oldpointer.sha256
+        if replay.disposition == "adopted" && replay.design == next.design
+        execution <- _execution_without_design(original)
+      } yield _execution_without_design(corrected).contains(execution)).contains(true)
+
+  /** Replay checks every append-only transition. A corrected design attaches
+    * to the same completed execution that returned a structurally unusable design. */
   def follows(prior: Attempt, next: Attempt): Boolean = {
     val same = next.copy(disposition = prior.disposition, design = prior.design,
       observedDesigner = prior.observedDesigner, stepDesign = prior.stepDesign, reason = prior.reason, evidence = prior.evidence,
@@ -298,6 +355,7 @@ private[smworkflow] object GoalPhaseStrategy {
         next.callerClaim.nonEmpty && next.design.isEmpty && next.stepDesign.isEmpty && next.observedDesigner.isEmpty
       case "caller-claimed" => next.callerChoice == prior.callerChoice && next.callerClaim == prior.callerClaim &&
         Set("adopted", "unavailable", "uncertain")(next.disposition)
+      case "uncertain" => _corrected_design(prior, next)
       case _ => false
     })
   }
@@ -425,6 +483,27 @@ private[smworkflow] object GoalPhaseStrategy {
     input.attemptIdentity, input.sourceRevision, input.pendingRevision, saved.record.revision.value.toString,
     input.callerIdentity, session.participantIdentity, designInput)
 
+  private def _terminal_design_bytes(raw: Json): Option[String] = {
+    val cursor = raw.hcursor
+    val execution = cursor.downField("rawObservation")
+    val terminal = execution.downField("terminalReturn")
+    for {
+      bytes <- execution.get[String]("designBytes").toOption
+      if cursor.get[String]("outcome").toOption.contains("completed")
+      if terminal.get[String]("status").toOption.contains("completed")
+      if terminal.get[String]("resultBytes").toOption.contains(bytes)
+    } yield bytes
+  }
+
+  private def _decode_caller_design(value: Attempt, bytes: String): Option[Attempt] =
+    io.circe.jawn.JawnParser(allowDuplicateKeys = false).parse(bytes).toOption.flatMap(acceptDesign(value, _))
+
+  private def _matching_attribution(choice: WorkflowAiDispatch.CallerChoice, model: Option[String],
+    effort: Option[String], entitlement: Option[String]): Boolean =
+    choice.decision.requestedModel.forall(expected => model.forall(_ == expected)) &&
+      choice.decision.requestedEffort.forall(expected => effort.forall(_ == expected)) &&
+      entitlement.forall(_ == "codex-subscription")
+
   /** Caller owns the actual launch/terminal observation, as for ordinary
     * strategic caller reports. Model selection alone is never provenance. */
   private def _caller_result_c(pending: Attempt, raw: Json, legacyReplay: Boolean = false): Consequence[Attempt] = {
@@ -451,26 +530,17 @@ private[smworkflow] object GoalPhaseStrategy {
       model <- actual.hcursor.get[Option[String]]("model").toOption.filter(_.forall(_text))
       effort <- if (legacyReplay) Some(None) else actual.hcursor.get[Option[String]]("effort").toOption.filter(_.forall(_text))
       entitlement <- actual.hcursor.get[Option[String]]("entitlement").toOption.filter(_.forall(_text))
-    } yield (claim, choice, execution, terminal, model, effort, entitlement)
-    binding.map { (claim, choice, execution, terminal, model, effort, entitlement) =>
+    } yield (claim, choice, execution, model, effort, entitlement)
+    binding.map { (claim, choice, execution, model, effort, entitlement) =>
       val metadata = Map("ai.execution.provider" -> "codex", "caller" -> claim.caller, "participant" -> claim.participant,
         "phase_strategy_request" -> pending.request, "phase_strategy_work" -> pending.work,
         "execution_id" -> execution, "receipt_source" -> "project-caller-observed",
         "caller_observation" -> raw.noSpaces)
-      val returned = for {
-        bytes <- c.downField("rawObservation").get[String]("designBytes").toOption
-        if c.get[String]("outcome").toOption.contains("completed")
-        if terminal.hcursor.get[String]("status").toOption.contains("completed")
-        if terminal.hcursor.get[String]("resultBytes").toOption.contains(bytes)
-        raw <- io.circe.jawn.JawnParser(allowDuplicateKeys = false).parse(bytes).toOption
-        designed <- acceptDesign(pending, raw)
-      } yield designed
+      val returned = _terminal_design_bytes(raw).flatMap(_decode_caller_design(pending, _))
       val attribution = metadata ++ model.map("observed_model" -> _) ++ effort.map("observed_effort" -> _) ++
         entitlement.map("observed_entitlement" -> _)
       val outcome = returned match {
-        case Some(designed) if choice.decision.requestedModel.forall(expected => model.forall(_ == expected)) &&
-            choice.decision.requestedEffort.forall(expected => effort.forall(_ == expected)) &&
-            entitlement.forall(_ == "codex-subscription") =>
+        case Some(designed) if _matching_attribution(choice, model, effort, entitlement) =>
           designed.copy(disposition = "adopted",
             observedDesigner = Some(Observation("codex", model, attribution, effort, entitlement)),
             evidence = attribution, reason = None)
@@ -485,6 +555,7 @@ private[smworkflow] object GoalPhaseStrategy {
       input: org.simplemodeling.textus.smworkflow.value.GoalPhaseStrategicObservationInput):
       Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = for {
     _ <- GoalPhaseParticipantAdmission.admitC(session.participantIdentity, core.executionContext)
+    correction = pending.value.disposition == "uncertain"
     _ <- if (session.current == pending.record && pending.value.binding.session == input.sessionId &&
       pending.value.request == input.strategyReference && pending.value.work == input.attemptIdentity &&
       pending.value.sourceRevision == input.sourceRevision && pending.record.revision.value.toString == input.pendingRevision &&
@@ -493,14 +564,21 @@ private[smworkflow] object GoalPhaseStrategy {
           declaration.executionOrigin.map(_.current.contextIdentity)).contains(claim.caller))(_ =>
           _caller_authorized(pending.value, declaration, core, claim.caller)))) Consequence.unit
       else F.invalid("Phase design report crosses its claimed native frontier")
+    _ <- if (pending.value.disposition == "caller-claimed" ||
+      correction && pending.record.suspension.isEmpty && correctionEligible(pending.value)) Consequence.unit
+      else F.invalid("Phase design report requires an active claim or a completed structurally rejected Phase design")
     raw <- io.circe.jawn.JawnParser(allowDuplicateKeys = false).parse(input.observation).fold(e => F.invalid(e.message), Consequence.success)
     sources = core.component.toVector.flatMap(_.port.entries.collect { case value: CallerReceiptSource => value })
     _ <- if (sources.size <= 1) Consequence.unit else F.invalid("Phase design receipt sources are ambiguous")
-    verified <- sources.headOption.fold(Consequence.success(Option.empty[Attempt]))(_.observeC(pending.value, raw, core))
-    value = verified.filter(value => follows(pending.value, value) &&
-      (value.disposition != "adopted" || admitted(value))).getOrElse(
-      pending.value.copy(disposition = "uncertain", reason = Some("phase-design-caller-receipt-source-unavailable"),
-        evidence = Map("caller_observation" -> raw.noSpaces)))
+    claimed = if (correction) pending.value.copy(disposition = "caller-claimed") else pending.value
+    verified <- sources.headOption.fold(Consequence.success(Option.empty[Attempt]))(_.observeC(claimed, raw, core))
+    accepted = verified.filter(value => follows(pending.value, value) &&
+      (value.disposition != "adopted" || admitted(value)))
+    value <- if (correction)
+      accepted.fold(F.invalid[Attempt]("Phase design correction does not match the completed caller execution"))(Consequence.success)
+      else Consequence.success(accepted.getOrElse(pending.value.copy(disposition = "uncertain",
+        reason = Some("phase-design-caller-receipt-source-unavailable"),
+        evidence = Map("caller_observation" -> raw.noSpaces))))
     saved <- _save_c(session, declaration, core, pending.record, value, true)
     response <- waitC(saved.record, value, "Phase design observation retained",
       if (admitted(value)) "Continue with ordinary Advance; implementation remains separately issued."

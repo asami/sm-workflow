@@ -59,7 +59,7 @@ import RepositorySyncManagedGitObservation as G
   *  version Oct. 31, 2026
   *  version Oct. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 14, 2026
+  * @version Dec. 15, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeWorkContinuation {
@@ -1050,7 +1050,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         case Frontier(value) if value.from == source.current && source.current.suspension.isEmpty &&
             _strategy_frontier(value) && Vector(value.phaseStrategy, value.stepStrategy).flatten.exists(pending =>
               pending.record == source.current && pending.value.request == input.strategyReference &&
-              pending.value.disposition == "caller-claimed" && pending.value.binding == GoalPhaseStrategy.Binding(
+              (pending.value.disposition == "caller-claimed" || GoalPhaseStrategy.correctionEligible(pending.value)) &&
+              pending.value.binding == GoalPhaseStrategy.Binding(
                 source.current.identity.value, value.controller.plan, value.controller.base)) => Consequence.success(value)
         case _ => F.invalid("Strategic observation requires the current pending intent")
       }

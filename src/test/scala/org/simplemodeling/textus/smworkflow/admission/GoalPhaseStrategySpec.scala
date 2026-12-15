@@ -27,8 +27,7 @@ import GoalPhaseStrategy.*
   * are specification-owned observations. Ordinary storage, configured receipt
   * reading and issued-work continuation run without contacting a provider.
   * @since   Dec. 11, 2026
-  *  version Dec. 12, 2026
-  * @version Dec. 13, 2026
+  * @version Dec. 15, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
@@ -342,7 +341,8 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with GivenWh
       val expected = mode match {
         case "no-caller" | "caller-family-invalid" => 0
         case "caller" | "caller-difficult" | "caller-unclassified" | "caller-logical" | "caller-profile" |
-            "caller-family-override" | "caller-model-unavailable" | "caller-entitlement-unavailable" | "caller-unattributed" => 2
+            "caller-family-override" | "caller-model-unavailable" | "caller-entitlement-unavailable" | "caller-unattributed" |
+            "caller-structural-correction" => 2
         case _ => 1
       }
       selections.get() shouldBe expected
@@ -426,9 +426,10 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with GivenWh
         _same_instance(current(), retained)
       }
     }
-    "admit versioned Phase and Step strategy claims through normal receipt wiring" in {
+    "admit versioned Phase and Step strategy claims and a proven Phase correction through normal receipt wiring" in {
       val completed = Set("caller", "caller-difficult", "caller-unclassified", "caller-logical",
-        "caller-profile", "caller-family-override", "caller-model-unavailable", "caller-entitlement-unavailable", "caller-unattributed")
+        "caller-profile", "caller-family-override", "caller-model-unavailable", "caller-entitlement-unavailable", "caller-unattributed",
+        "caller-structural-correction")
       val rejectedResults = Vector("caller-nosource", "caller-unknown", "caller-wrong-model",
         "caller-wrong-entitlement", "caller-wrong-effort", "caller-wrong-bytes")
       (completed.toVector.sorted ++ rejectedResults).foreach { mode =>
@@ -526,8 +527,13 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with GivenWh
           val started = adapter("phase_design_launched", Json.obj("state" -> prepared.hcursor.downField("state").focus.get,
             "arguments" -> shortlaunch, "result" -> Json.obj("agent_id" -> Json.fromString("fixture-worker")))).get
           started.hcursor.downField("actualLaunch").focus shouldBe Some(shortlaunch)
+          val reportsCorrection = round == "phase" && Set("caller-structural-correction", "caller-unknown", "caller-wrong-model")(mode)
+          val returnedDesign = if (round == "step") _nativeStepDesign.asJson
+            else if (reportsCorrection) _nativeDesign.copy(steps = _nativeDesign.steps.updated(0,
+              _nativeDesign.steps.head.copy(ownedPaths = Vector.empty))).asJson
+            else _nativeDesign.asJson
           val terminal = Json.obj("status" -> Json.fromString(if (mode == "caller-unknown") "unknown" else "completed"),
-            "executorIdentity" -> Json.fromString("fixture-worker"), "resultBytes" -> Json.fromString((if (round == "step") _nativeStepDesign.asJson else _nativeDesign.asJson).noSpaces))
+            "executorIdentity" -> Json.fromString("fixture-worker"), "resultBytes" -> Json.fromString(returnedDesign.noSpaces))
           val observed = Json.obj("executorIdentity" -> Json.fromString("fixture-worker"),
             "model" -> Json.fromString(if (mode == "caller-wrong-model") "gpt-6.1-sol" else model),
             "effort" -> Json.fromString(if (mode == "caller-wrong-effort") "low" else effort),
@@ -593,7 +599,78 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with GivenWh
             Files.writeString(artifact, changed.noSpaces)
             pointer.mapObject(_.add("sha256", Json.fromString(sha256(changed.noSpaces))))
           } else pointer
-          val retained = read_value[V.GoalPhaseAdvanceResult](invoke("reportGoalPhaseStrategicObservation", report(reportPointer)))
+          val originalReport = report(reportPointer)
+          val initial = read_value[V.GoalPhaseAdvanceResult](invoke("reportGoalPhaseStrategicObservation", originalReport))
+          val (retained, admittedReport) = if (reportsCorrection) {
+            Then("the original observation is retained without issuing new work")
+            initial.work shouldBe None
+            initial.controlSummary.get.getString("disposition") shouldBe Some("uncertain")
+            initial.controlSummary.get.getString("reason") shouldBe Some("phase-design-terminal-result-or-attribution-not-admitted")
+            val held = current()
+            held.history.take(claimRecord.history.size) shouldBe claimRecord.history
+            held.history.drop(claimRecord.history.size).map(_.causation.value) shouldBe Vector(resultCause)
+            advance().work shouldBe None
+            invoke("rejected-claim", input)
+            _same_instance(current(), held)
+
+            Given("another terminal result from the same original worker, captured separately")
+            val correctedTerminal = terminal.mapObject(_.add("status", "completed".asJson)
+              .add("resultBytes", _nativeDesign.asJson.noSpaces.asJson))
+            val correctedObservation = observed.mapObject(_.add("model", model.asJson))
+            val correctedDirectory = Files.createDirectory(directory.resolve("corrected"))
+            val correctedCapture = captureArgs.mapObject(fields => fields.add("evidence_directory", correctedDirectory.toString.asJson)
+              .add("terminal", correctedTerminal)
+              .add("observed", correctedObservation))
+            val correctionPointer = adapter("phase_design_capture", correctedCapture).get
+            val correction = report(correctionPointer).copy(pendingRevision = held.revision.value.toString)
+            def rejectCorrection(input: V.GoalPhaseStrategicObservationInput): Unit = {
+              invoke("rejected-report", input)
+              _same_instance(current(), held)
+            }
+
+            if (mode == "caller-structural-correction") {
+              rejectCorrection(report(correctionPointer))
+              rejectCorrection(correction.copy(sourceRevision = "0"))
+              rejectCorrection(correction.copy(attemptIdentity = "crossed-attempt"))
+              rejectCorrection(originalReport.copy(pendingRevision = correction.pendingRevision))
+              val originalArtifact = Path.of(java.net.URI.create(reportPointer.hcursor.get[String]("resource").toOption.get))
+              val correctedArtifact = Path.of(java.net.URI.create(correctionPointer.hcursor.get[String]("resource").toOption.get))
+              val initialBytes = Files.readString(originalArtifact)
+              val correctedBytes = Files.readString(correctedArtifact)
+              val crossedWorker = "crossed-worker".asJson
+              val crossedState = started.mapObject(_.add("launchReturn", Json.obj("agent_id" -> crossedWorker))
+                .add("executorIdentity", crossedWorker))
+              val crossedDirectory = Files.createDirectory(directory.resolve("crossed-worker"))
+              val crossedCapture = correctedCapture.mapObject(fields => fields.add("evidence_directory", crossedDirectory.toString.asJson)
+                .add("state", crossedState)
+                .add("terminal", correctedTerminal.mapObject(_.add("executorIdentity", crossedWorker)))
+                .add("observed", correctedObservation.mapObject(_.add("executorIdentity", crossedWorker))))
+              val crossedPointer = adapter("phase_design_capture", crossedCapture).get
+              rejectCorrection(correction.copy(observation = crossedPointer.noSpaces))
+              val document = io.circe.parser.parse(correctedBytes).toOption.get
+              val crossedClaim = document.hcursor.downField("state").focus.get
+                .mapObject(_.add("callerIdentity", "crossed-caller".asJson))
+              val crossedBytes = document.mapObject(_.add("state", crossedClaim)).noSpaces
+              val crossedArtifact = Files.writeString(correctedDirectory.resolve("crossed-claim.json"), crossedBytes)
+              val crossedClaimPointer = correctionPointer.mapObject(_.add("resource", crossedArtifact.toUri.toString.asJson)
+                .add("sha256", sha256(crossedBytes).asJson))
+              rejectCorrection(correction.copy(observation = crossedClaimPointer.noSpaces))
+
+              When("the caller reports the valid correction against the current refused revision")
+              val corrected = read_value[V.GoalPhaseAdvanceResult](invoke("reportGoalPhaseStrategicObservation", correction))
+              Then("adoption adds one result after the original refusal and both resources remain readable")
+              val adopted = current()
+              adopted.history.take(held.history.size) shouldBe held.history
+              adopted.history.drop(held.history.size).map(_.causation.value) shouldBe Vector(resultCause)
+              Files.readString(originalArtifact) shouldBe initialBytes
+              Files.readString(correctedArtifact) shouldBe correctedBytes
+              (corrected, correction)
+            } else {
+              When("the correction is reported after incomplete execution or mismatched model attribution")
+              rejectCorrection(correction)
+              (initial, originalReport)
+            }
+          } else (initial, originalReport)
           retained.work shouldBe None
           val outcome = retained.controlSummary.get.getString("disposition").get
           if (completed(mode)) {
@@ -604,7 +681,7 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with GivenWh
               retained.controlSummary.get.getString("observedEntitlement") shouldBe Some("unknown")
             }
             val adopted = current()
-            invoke("rejected-report", report(reportPointer))
+            invoke("rejected-report", admittedReport)
             _same_instance(current(), adopted)
             if (round == "step") {
               val issued = withClue(mode + " " + round + ": ") { advance() }
@@ -615,6 +692,11 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with GivenWh
               application.get[String]("workKind").toOption shouldBe Some("ImplementStep")
               val instructions = application.get[Vector[Json]]("instructions").toOption.get
               instructions.exists(_.hcursor.get[String]("text").toOption.exists(_.contains("Distinctive Step guidance"))) shouldBe true
+              if (mode == "caller-structural-correction") {
+                val issuedRecord = current()
+                advance().issuedWorkContext shouldBe issued.issuedWorkContext
+                _same_instance(current(), issuedRecord)
+              }
             }
           } else {
             outcome shouldBe "uncertain"
