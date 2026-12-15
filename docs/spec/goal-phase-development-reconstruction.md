@@ -143,6 +143,11 @@ frontier IDs, effect receipts, `planSelection`, effective acceptance and claimed
 Human approval are not input authority.
 
 The native owner reads both actual nonempty documents through typed File UoW.
+Reconstruction can select a read-only Phase and checklist outside the Step's
+owned paths and host candidate paths. The optional progress projection requires
+its existing literal write scope when the checklist opts in at top level or the
+Session has a retained successful progress write. The same rule applies when
+Advance reads a retained reconstruction.
 When the Phase has a selected `sm-workflow-plan` block, its owning decoder must
 produce exactly the proposed raw Plan. A plain prose Phase is supported: actual
 paths/text are retained as business evidence and the caller supplies the semantic

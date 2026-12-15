@@ -282,6 +282,17 @@ private[smworkflow] object GoalPhaseOrderedProgression {
         success(Stage.Validation, newChecks = None, newstepreviewrequired = true)
       else invalid("Review follow-up crosses its exact checked Step candidate")
 
+    private[admission] def resumeToolchainValidationC(snapshot: Snapshot, stepIdentity: String): Consequence[State] =
+      if (!phaseWide && step.identity == stepIdentity && validSnapshot(snapshot) &&
+          candidate.forall(_ == snapshot) && snapshot.head == candidateBase.head &&
+          (stage == Stage.Repair && !policyRepairPending ||
+            stage == Stage.Decision && decisionSource.contains(Stage.Validation)) &&
+          !documentDecision && repairControl.flatMap(_.stop).isEmpty && reviewEvidence.isEmpty &&
+          closureIntent.isEmpty && stepAdmission.isEmpty)
+        success(Stage.Validation, newCandidate = Some(snapshot), newChecks = None, reason = None,
+          newDirective = None, newPendingRepair = None, newpolicypending = false, newstepreviewrequired = true)
+      else invalid("Toolchain retry requires the original stopped Step and unchanged candidate")
+
     def selectedRepairLimit: Int = repairControl.map(_.selectedLimit).getOrElse(plan.repairLimit)
     def effectiveRepairLimit: Int = repairControl.map(_.effectiveLimit).getOrElse(plan.repairLimit)
     private[admission] def reconstructionStoppedRepairReservation: Boolean =

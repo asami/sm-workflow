@@ -11,7 +11,7 @@ import scala.util.control.NonFatal
 
 /** Opt-in, exact String value membership migration. No profile enables it.
   * @since   Nov. 27, 2026
-  * @version Nov. 27, 2026
+  * @version Dec. 14, 2026
   * @author  ASAMI, Tomoharu
   */
 final class VectorStringMembershipMigration private (
@@ -69,6 +69,7 @@ final class VectorStringMembershipMigration private (
       ")(using _root_.cats.Eq.fromUniversalEquals[_root_.scala.Predef.String])"
 
   override def fix(implicit doc: SemanticDocument): Patch = {
+    implicit val analysis: SafetySemantic.Analysis = new SafetySemantic.Analysis(doc.synthetics)
     val calls = doc.tree.collect {
       case call @ Term.Apply(Term.Select(receiver, Term.Name("contains")), List(argument)) => (call, receiver, argument)
     }

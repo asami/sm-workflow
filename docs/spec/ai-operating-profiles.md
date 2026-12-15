@@ -10,6 +10,20 @@ recorded effort on readback.
 
 ## Opt-in live review checks
 
+### Air runtime profiles
+
+`air-full` selects qualified loopback Ollama, the host's enabled OpenAI API
+routes and the native Claude Code CLI. `air-local-claude` uses the same local
+model inventory and Claude Code recipe, with OpenAI disabled. Its Home
+selection leaves OpenAI connection and credit settings available to
+`air-full` without initializing or reserving credit for the local profile.
+
+Set `sm-workflow.claude-code.executable` to the absolute installed `claude`
+executable in the same Home `.textus/config.json`. The Air recipe uses the
+ordinary CNCF process driver with fixed no-tools options and the exact
+structured schema. Review and repair keep their existing eligibility and
+result admission. The Codex caller retains workflow control when applicable.
+
 Use one small synthetic Scala change per test Session, with a normal
 `ReviewStep` and a known expected verdict. These checks run outside FULL and
 ADMISSION. The same source, acceptance and check selection apply to each

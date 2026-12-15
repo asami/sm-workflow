@@ -227,6 +227,30 @@ findings. The generic baseline does not require Goldenport to be installed.
 
 ## Equality and identity in collection operations
 
+Within an explicitly typed method, a change wholly inside the body of a
+returned `match` branch affects that branch. The scrutinee, patterns and
+guards retain their enclosing scope. A match whose result is used by other
+expressions retains the method's scope. An inferred local helper inside a
+typed method has that method's scope. These bounds keep unrelated
+declarations out of the blocking scope while retaining the full diagnostics
+and the existing treatment of warnings.
+
+An ordinary private typed method's signature affects its declaration and
+references in the same source. Qualified privacy and implicit methods retain
+enclosing-type attribution. A new single-line explanatory comment contributes
+no blocking range when Git shows only an addition and Scala identifies the
+line as a comment. A new separator has no blocking range if it carries no
+Scala token and the edit's replacement code accounts for any removal.
+Directives, changes inside string literals, legacy deltas and unmatched
+deletions keep their existing coverage.
+
+Semantic queries used by the shared safety rules index compiler synthetics within
+one rule evaluation of one document. An enclosing source range selects its
+original synthetic in compiler order, with full tree traversal and symbol
+resolution for that synthetic. Missing symbol or type analysis keeps the
+existing diagnostic. Analysis state belongs to that evaluation and expires
+with it, including when a different document has the same source offsets.
+
 Distinguish value equality, explicit reference identity and domain identity
 (for example, the same ID at different revisions). CanEqual constrains comparison
 eligibility; it neither chooses domain identity nor changes a library's comparator.

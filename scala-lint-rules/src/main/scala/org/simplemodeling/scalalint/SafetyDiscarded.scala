@@ -4,8 +4,8 @@ import scala.meta._
 import scalafix.v1._
 
 /** Bounded statement and Unit callback adaptation, shared by both profiles.
-  * @since Nov. 19, 2026
-  * @version Nov. 19, 2026
+  * @since   Nov. 19, 2026
+  * @version Dec. 14, 2026
   * @author ASAMI, Tomoharu
   */
 private[scalalint] object SafetyDiscarded {
@@ -15,7 +15,7 @@ private[scalalint] object SafetyDiscarded {
     case _ => false
   }
 
-  private def _argument(function: Term, application: Term.Apply)(implicit doc: SemanticDocument): Boolean = {
+  private def _argument(function: Term, application: Term.Apply)(implicit doc: SemanticDocument, analysis: SafetySemantic.Analysis): Boolean = {
     val Term.Apply(fun, args) = application
     val index = args.indexWhere(_ eq function)
     val foreach = SafetySemantic.method(fun).symbol.info.exists(_.displayName == "foreach") && SafetySemantic.standard(fun)
@@ -25,7 +25,7 @@ private[scalalint] object SafetyDiscarded {
     }))
   }
 
-  private def _callback(function: Term)(implicit doc: SemanticDocument): Boolean = function.parent.exists {
+  private def _callback(function: Term)(implicit doc: SemanticDocument, analysis: SafetySemantic.Analysis): Boolean = function.parent.exists {
     case block @ Term.Block(List(only)) if only eq function => _callback(block)
     case value: Defn.Val => value.pats.exists(pat => SafetySemantic.tpe(pat).exists(_unit_function))
     // Scalameta 4.9 represents the argument list as a parent node of its own.
@@ -38,7 +38,7 @@ private[scalalint] object SafetyDiscarded {
     case _ => false
   }
 
-  def discarded(tree: Tree)(implicit doc: SemanticDocument): Boolean = tree.parent.exists {
+  def discarded(tree: Tree)(implicit doc: SemanticDocument, analysis: SafetySemantic.Analysis): Boolean = tree.parent.exists {
     case Term.Block(stats) => stats.lastOption.exists(last => !(last eq tree)) || discarded(tree.parent.get)
     case definition: Defn.Def => (definition.body eq tree) && definition.name.symbol.info
       .flatMap(info => SafetySemantic.result(info.signature)).exists(_unit)
@@ -61,7 +61,7 @@ private[scalalint] object SafetyDiscarded {
     case _ => false
   }
 
-  def callbacks(accept: SemanticType => Boolean)(implicit doc: SemanticDocument): Patch = Patch.fromIterable(doc.tree.collect {
+  def callbacks(accept: SemanticType => Boolean)(implicit doc: SemanticDocument, analysis: SafetySemantic.Analysis): Patch = Patch.fromIterable(doc.tree.collect {
     case application @ Term.Apply(fun, args) =>
       val signature = SafetySemantic.info(fun).map(_.signature)
       val foreach = SafetySemantic.info(fun).exists(_.displayName == "foreach") && SafetySemantic.standard(fun)
@@ -81,7 +81,7 @@ private[scalalint] object SafetyDiscarded {
       })
   })
 
-  def patches(types: Set[String])(implicit doc: SemanticDocument): Patch = Patch.fromIterable(doc.tree.collect {
+  def patches(types: Set[String])(implicit doc: SemanticDocument, analysis: SafetySemantic.Analysis): Patch = Patch.fromIterable(doc.tree.collect {
     case term: Term if value(term) && discarded(term) => SafetySemantic.tpe(term) match {
       case Some(found) if SafetySemantic.hasType(found, types) =>
         SafetySemantic.finding(term, "Failure-bearing result is discarded; handle, return, compose or hand it to its owner")

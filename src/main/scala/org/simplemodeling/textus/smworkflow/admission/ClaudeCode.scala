@@ -1,20 +1,23 @@
 /**
  * @since   Dec. 10, 2026
- * @version Dec. 10, 2026
+ * @version Dec. 13, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
 import io.circe.Json
 import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.file.{Files, Path}
 import org.goldenport.{Conclusion, Consequence}
 import org.goldenport.cncf.action.{ActionCall, ProcedureActionCall}
 import org.goldenport.cncf.processexecution.*
 import org.goldenport.cncf.datastore.{ComponentRecordStorage, DataStore}
 import org.goldenport.cncf.workflow.*
 import org.goldenport.cncf.workflow.WorkflowProtocolV1.*
+import org.goldenport.configuration.{ConfigurationOrigin, ConfigurationValue, ResolvedConfiguration}
 import org.goldenport.record.Record
 import java.security.MessageDigest
 import java.util.Base64
+import scala.util.Try
 import GoalPhaseNativeReviewAttempt as A
 import GoalPhaseNativeWork as W
 
@@ -28,6 +31,8 @@ private[admission] object ClaudeCode {
     * option, environment variable, working directory or path. */
   val capability = "sm-workflow-claude-code-no-tools-v1"
   val assignedEditCapability = "sm-workflow-claude-code-assigned-edit-v1"
+  val airExecutableKey = "sm-workflow.claude-code.executable"
+  private val _air_program = "sm-workflow-air-claude-no-tools"
   private val inputLimit = 524288
   private val outputLimit = 1048576
   private val limits = ProcessExecutionLimits(
@@ -70,7 +75,7 @@ private[admission] object ClaudeCode {
   def executeC(core: ActionCall.Core, request: ProcessExecutionRequest): Consequence[Execution] = {
     if (!_valid_request(request))
       Consequence.stateConflict("Claude Code request crosses its fixed process recipe")
-    else ProcessExecutionAdmission.resolveC(core.executionContext.scope, request) match {
+    else _resolve_c(core, request) match {
       case Consequence.Failure(reason) => Consequence.success(Execution.NotStarted(reason))
       case Consequence.Success(execution) => new Runner(core).runC(execution) match {
         case Consequence.Success(result) => Consequence.success(Execution.Observed(result))
@@ -85,11 +90,68 @@ private[admission] object ClaudeCode {
   def registeredProgramC(core: ActionCall.Core, request: ProcessExecutionRequest): Consequence[String] = {
     if (core == null || !_valid_request(request))
       Consequence.stateConflict("Claude Code request crosses its fixed process recipe")
-    else ProcessExecutionAdmission.resolveC(core.executionContext.scope, request).flatMap { resolved =>
+    else _resolve_c(core, request).flatMap { resolved =>
       val identity = resolved.definition.safeProgramIdentity
       if (identity != null && identity.matches("[a-z][a-z0-9-]{0,63}")) Consequence.success(identity)
       else Consequence.stateConflict("Claude Code registered program identity is invalid")
     }
+  }
+
+  private def _resolve_c(core: ActionCall.Core, request: ProcessExecutionRequest): Consequence[ResolvedProcessExecution] = {
+    val scope = core.executionContext.scope
+    val air = Option.when(request.capability.value == capability && WorkflowAiDispatch.usesAirClaude(core))(
+      core.component.flatMap(_.subsystem).map(_.configuration)
+        .filter(_.configuration.values.contains(airExecutableKey))).flatten
+    air.fold(ProcessExecutionAdmission.resolveC(scope, request)) { configuration =>
+      ProcessExecutionDriver.resolveC(scope).flatMap(_ => resolveAirProgramC(configuration, request))
+    }
+  }
+
+  /** The Home file selects one executable. All flags are owned by this recipe;
+    * the structured schema is one fixed option value and the prompt is stdin. */
+  private[admission] def resolveAirProgramC(configuration: ResolvedConfiguration,
+      request: ProcessExecutionRequest): Consequence[ResolvedProcessExecution] = {
+    val selected = for {
+      resolution <- configuration.trace.get(airExecutableKey)
+      if resolution.origin == ConfigurationOrigin.Home && resolution.sourceType.contains("file")
+      if configuration.configuration.values.get(airExecutableKey).contains(resolution.finalValue)
+      source <- resolution.sourceId.flatMap(value => Try(Path.of(value)).toOption)
+      if source.isAbsolute && source.endsWith(Path.of(".textus", "config.json"))
+      executable <- resolution.finalValue match {
+        case ConfigurationValue.StringValue(value) => Try(Path.of(value)).toOption.filter(_.isAbsolute)
+        case _ => None
+      }
+      if executable.getFileName.toString == "claude" && Files.isRegularFile(executable) && Files.isExecutable(executable)
+    } yield (executable, source.getParent.getParent)
+
+    for {
+      binding <- selected.map(Consequence.success).getOrElse(Consequence.configurationInvalid(
+        s"$airExecutableKey requires an installed absolute Claude executable selected by the Home config.json"))
+      _ <- if (_valid_request(request) && request.capability.value == capability) Consequence.unit
+        else Consequence.stateConflict("Air Claude Code accepts only the no-tools request")
+      payload <- request.input match {
+        case ProcessExecutionInput.Bytes(data) =>
+          io.circe.jawn.JawnParser(allowDuplicateKeys = false).parse(new String(data.toArray, UTF_8))
+            .fold(_ => Consequence.stateConflict[Json]("Invalid Air Claude request"), Consequence.success)
+        case _ => Consequence.stateConflict[Json]("Air Claude Code requires a structured request")
+      }
+      prompt <- payload.hcursor.get[String]("prompt").toOption.filter(_.nonEmpty)
+        .map(Consequence.success).getOrElse(Consequence.stateConflict("Air Claude Code requires a prompt"))
+      schema <- payload.hcursor.get[Json]("schema").toOption.filter(_.isObject).map(_.noSpaces)
+        .filter(_.getBytes(UTF_8).length <= 65536).map(Consequence.success)
+        .getOrElse(Consequence.stateConflict("Air Claude Code requires a bounded object schema"))
+      fixed = Vector("--print", "--output-format", "json", "--json-schema", schema,
+        "--tools", "", "--disallowed-tools", "mcp__*", "--no-chrome", "--strict-mcp-config",
+        "--mcp-config", "{\"mcpServers\":{}}", "--setting-sources", "", "--disable-slash-commands",
+        "--no-session-persistence")
+      definition <- ProcessProgramDefinition.fromRuntimeC(request.capability, _air_program, binding._1.toString,
+        fixed, ProcessArgumentPolicy(fixed), limits, Set.empty,
+        environment = Map("HOME" -> binding._2.toString, "PATH" -> "/usr/bin:/bin"))
+      _ <- ProcessExternalEffectPolicy.validateGenericDefinitionC(definition)
+      policy <- ProcessExecutionPolicy.createC(Vector(definition))
+      admission <- ProcessExecutionAdmission.createC(policy, Vector(ProcessExecutionGrant(request.capability)))
+      result <- admission.admitC(request.copy(input = ProcessExecutionInput.Bytes(prompt.getBytes(UTF_8).toVector)))
+    } yield result
   }
 
   private final class Runner(val core: ActionCall.Core) extends ProcedureActionCall {

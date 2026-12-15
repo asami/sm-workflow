@@ -570,7 +570,8 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
     checks <- if (requested.exists(_.ordinaryDiscovery)) Consequence.success(requested)
       else RepositorySyncProgramImpact.prepareOrdinaryC(requested, pending, store, retainedselection)
 
-    mergecheck = merge && pending.payload.mergeCheckContinuation.exists(direction => namespace == RepositorySyncMergeCheckContinuation.namespace(direction.target))
+    mergecheck = merge && pending.payload.mergeCheckContinuation.exists(direction => namespace.equals(
+      RepositorySyncMergeCheckContinuation.namespace(direction.target)))
     seed <- if (mergecheck) RepositorySyncMergeCheckContinuation.seedC(store, pending, namespace, policy, checks)
       else if (merge && pending.payload.formalFailure.nonEmpty)
       RepositorySyncFormalFailureContinuation.seedC(store, pending, namespace, policy, checks)
@@ -593,7 +594,9 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
         // approved recovery. A genuinely new candidate must select required
         // lint before its first SBT effect, even under a document-only claim.
         first <- store.loadC(N.candidateKey(namespace, "validation-intent-0"))
-        _ <- if (merge && first.isEmpty && pending.payload.requiredLint.isEmpty && pending.payload.formalFailure.isEmpty && !mergecheck)
+        revised = pending.payload.mergeCheckContinuation.exists(_.target.revised.nonEmpty)
+        _ <- if (merge && first.isEmpty && pending.payload.requiredLint.isEmpty && pending.payload.formalFailure.isEmpty &&
+            (!mergecheck || revised))
           RepositorySyncRequiredLintContinuation.preflightC(store, pending,
             if (impact.exists(_.lintScope.contains(Vector.empty))) None else policy.assessment, inputs, checks)
           else Consequence.unit

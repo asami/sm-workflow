@@ -92,6 +92,37 @@ final class ConfigFreeWorkflowStartupSpec extends AnyWordSpec with Matchers with
       GoalPhaseNativeReleaseClosure.codec.decode(GoalPhaseNativeReleaseClosure.codec.encode(receipt)) shouldBe Right(receipt)
     }
 
+    "compose ordered Step and Phase checks with the selected fixed host bindings" in {
+      Given("a Plan with native application checks and an existing standard compile check")
+      val target = RepositoryGitRuntimePrograms.Target(Path.of("/tmp/app-repository"), "feature", "origin", "main",
+        "https://example.org/app.git")
+      val appcheck = "authenticated-web"
+      val phasecheck = "item-catalog-web"
+      val plan = GoalPhaseOrderedProgression.Plan("app-plan", "1", "APP", "app", Vector(
+        GoalPhaseOrderedProgression.Step("web", "Qualify the app", Vector("test/web.dart"), Vector.empty,
+          Vector(appcheck, "compile"))), Vector(phasecheck))
+      def _binding_(id: String): RepositorySyncNativeMergeValidation.Check = {
+        val row = io.circe.Json.obj("identity" -> io.circe.Json.fromString(id))
+        val request = WorkflowValidation.Request(id, WorkflowValidation.Purpose.Analyze,
+          WorkflowValidation.Selection(WorkflowValidation.SelectionKind.NotApplicable, Vector.empty),
+          id, "app-workspace", None, None, None, "exit-zero", Some(row))
+        RepositorySyncNativeMergeValidation.Check(id, 1, workspace = Some(request.workspace), native = Some(request))
+      }
+      val app = _binding_(appcheck)
+      val phase = _binding_(phasecheck)
+      When("GoalPhase composes the exact native bindings alongside its standard checks")
+      val settings = take(StandardWorkflowRuntime.goalSettingsC(plan, target, Vector(phase, app)))
+      Then("the original check order, fixed host requests, and standard program kind survive")
+      val checks = settings.goal.stepValidation.checks
+      checks.map(c => c.identity -> c.ordinal) shouldBe Vector(appcheck -> 1, "compile" -> 2)
+      checks.head.native shouldBe app.native
+      checks.head.scopeValid shouldBe true
+      checks(1).sbtKind shouldBe Some(WorkflowSbtValidation.Kind.Compile)
+      settings.goal.phaseValidation.checks.map(_.native) shouldBe Vector(phase.native)
+      StandardWorkflowRuntime.goalSettingsC(plan, target, Vector(app)).isSuccess shouldBe false
+      StandardWorkflowRuntime.goalSettingsC(plan, target, Vector(app, app, phase)).isSuccess shouldBe false
+    }
+
     "require an explicit binding for a custom check instead of guessing its command" in {
       Given("a Plan check name that is not one of the standard operations")
       When("the default runtime resolves its check binding")

@@ -1773,7 +1773,9 @@ private[smworkflow] object GoalPhaseNativeValidation {
         inspected <- if (store.controller.stage.toString == store.validationStage &&
             store.controller.candidate.contains(store.initial.candidate)) Consequence.success(store.controller)
           else GoalPhaseNativeCandidate.observedStateC(store.controller, store.candidate.payload, store.documentPolicy, store.recordingPaths)
-        outcome = if (passed) "passed" else if (outputLimited(current.payload)) "incomplete" else if ((!store.whole || inspected.releaseRepairActive) && inspected.effectiveRepairLimit > 0 &&
+        outcome = if (passed) "passed" else if (outputLimited(current.payload)) "incomplete"
+        else if (!store.whole && GoalPhaseToolchainValidationRecovery.failed(current.payload)) "failed"
+        else if ((!store.whole || inspected.releaseRepairActive) && inspected.effectiveRepairLimit > 0 &&
           inspected.generation < Long.MaxValue && repairable(current.payload)) {
           if (inspected.repairs < inspected.effectiveRepairLimit) "repair-required" else "repair-limit-reached"
         } else "failed"

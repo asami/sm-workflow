@@ -19,7 +19,7 @@ import StandaloneFixExecution as S
   * artifact operations. This owns no queue, semantic executor or repair loop.
   * @since   Nov. 12, 2026
   *  version Nov. 29, 2026
-  * @version Dec.  4, 2026
+  * @version Dec. 13, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object ManagedDevelopmentBoundedWork {
@@ -31,6 +31,7 @@ private[smworkflow] object ManagedDevelopmentBoundedWork {
   final case class Captured(capture: ManagedCapture, route: Option[D.Route], phaseStart: Option[String] = None)
   final case class InventoryCorrection(inventory: GoalPhaseDependencyInventoryContinuation.ManagedInventory,
     successor: Option[ManagedCapture])
+  final case class SelectedProvider(member: RepositorySyncDirectoryList.Member, executionPlan: Json)
 
   /** Resolve only explicitly named requester checkpoints. A locator is never
     * itself authority; failed or unavailable observations remain unknown. */
@@ -151,23 +152,28 @@ private[smworkflow] object ManagedDevelopmentBoundedWork {
     * destination owner, never the requester or another repository's Task. */
   def selectC(policy: Option[ManagedDevelopmentRuntime.Policy], repository: String, plan: Json,
     retained: Option[(String, String)]): Consequence[Option[RepositorySyncDirectoryList.Member]] =
+    selectWithPlanC(policy, repository, retained)(Consequence.success(plan)).map(_.map(_.member))
+
+  def selectWithPlanC(policy: Option[ManagedDevelopmentRuntime.Policy], repository: String,
+    retained: Option[(String, String)])(loadPlan: => Consequence[Json]): Consequence[Option[SelectedProvider]] =
     policy.filter(_.dependencyWorkEdge.nonEmpty) match {
       case None => Consequence.success(None)
       case Some(p) => for {
         edge <- edgeC(p)
-        member <- if (edge.provider.repository != repository) Consequence.success(None) else for {
-          workspaces <- plan.hcursor.get[Vector[Json]]("workspaces").fold(e => invalid(e.message), Consequence.success)
+        selection <- if (edge.provider.repository != repository) Consequence.success(None) else for {
+          execution <- loadPlan
+          workspaces <- execution.hcursor.get[Vector[Json]]("workspaces").fold(e => invalid(e.message), Consequence.success)
           selected = workspaces.filter(_.hcursor.get[String]("identity").contains(edge.provider.workspace))
           _ <- if (selected.size == 1) Consequence.unit else invalid("provider workspace is missing or ambiguous")
           root <- selected.head.hcursor.get[String]("root").fold(e => invalid(e.message), Consequence.success)
-          members <- RepositorySyncDirectoryList.resolveC(Vector(root), plan, "managed-dependency-work")
+          members <- RepositorySyncDirectoryList.resolveC(Vector(root), execution, "managed-dependency-work")
           member <- members.headOption.filter(_ => members.size == 1).map(Consequence.success)
             .getOrElse(invalid("provider has no unique native repository binding"))
           _ <- if (member.workspace == edge.provider.workspace && member.repositoryIdentity == edge.provider.repository &&
             retained.forall(_ == (member.root -> member.localBranch))) Consequence.unit
             else invalid("provider differs from the admitted edge or original bounded Session source")
-        } yield Some(member)
-      } yield member
+        } yield Some(SelectedProvider(member, execution))
+      } yield selection
     }
 
   def publicationInputC(policy: ManagedDevelopmentRuntime.Policy, input: S.Input): Consequence[Input] = for {

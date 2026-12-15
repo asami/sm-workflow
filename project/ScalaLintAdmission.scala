@@ -20,7 +20,10 @@ object ScalaLintAdmission {
     * methods, fields, types, headers and imports conservatively expand to the
     * enclosing type/source. No arbitrary cross-file impact is inferred.
     */
-  def affected(source: String, changed: Vector[Int]): Vector[Range] = {
+  def affected(source: String, changed: Vector[Int]): Vector[Range] =
+    _affected(source, changed, Set.empty)
+
+  private def _affected(source: String, changed: Vector[Int], addedtrivia: Set[Int]): Vector[Range] = {
     implicit val dialect: Dialect = dialects.Scala3
     val tree = source.parse[Source] match {
       case Parsed.Success(value) => value
@@ -36,6 +39,22 @@ object ScalaLintAdmission {
       case Some(parent) => enclosing(parent)
       case None => tree
     }
+    def methodBodyContains(method: Defn.Def, line: Int): Boolean =
+      method.decltpe.nonEmpty && line > method.decltpe.fold(method.pos.endLine)(_.pos.endLine) + 1 &&
+        range(method.body).contains(line)
+    def returnedBy(value: Tree, method: Defn.Def): Boolean = value.parent match {
+      case Some(parent) if parent eq method => method.body eq value
+      case Some(block: Term.Block) if block.stats.lastOption.exists(_ eq value) => returnedBy(block, method)
+      case _ => false
+    }
+    val cases = tree.collect { case value: Case => value }.sortBy(value => value.pos.end - value.pos.start)
+    def returnedBranch(method: Defn.Def, line: Int): Option[Case] = cases.find { value =>
+      range(value.body).contains(line) && line > value.cond.fold(value.pat.pos.endLine)(_.pos.endLine) + 1 &&
+        value.parent.exists {
+          case expected: Term.Match => returnedBy(expected, method)
+          case _ => false
+        }
+    }
     // Only a separator outside parsed statements can have no declaration
     // impact. Comments remain meaningful tokens; blank lines within strings,
     // indentation-sensitive statements and declarations retain their context.
@@ -45,33 +64,55 @@ object ScalaLintAdmission {
       case token => token.pos.end > token.pos.start
     }
     val linecount = source.linesIterator.size
-    changed.filter { line =>
+    val methods = tree.collect { case value: Defn.Def => value }.sortBy(value => value.pos.end - value.pos.start)
+    val containers = tree.collect {
+      case value: Defn.Class => value: Tree
+      case value: Defn.Trait => value: Tree
+      case value: Defn.Object => value: Tree
+      case value: Defn.Enum => value: Tree
+    }.sortBy(value => value.pos.end - value.pos.start)
+    def _tokens_at_(line: Int): Vector[Token] =
+      tokens.iterator.filter(token => token.pos.startLine + 1 <= line && line <= token.pos.endLine + 1).toVector
+    def _ordinary_trivia_(line: Int): Boolean = addedtrivia(line) && (_tokens_at_(line) match {
+      case Vector() => true
+      case Vector(comment: Token.Comment) =>
+        val text = comment.text.toLowerCase(java.util.Locale.ROOT)
+        text.startsWith("// ") && !Vector("scalafix", "scalafmt", "noinspection", "nolint", "lint:", "using ", "format:")
+          .exists(text.contains)
+      case _ => false
+    })
+    def _method_at_(line: Int): Option[Defn.Def] = methods.find(value => range(value).contains(line))
+    def _scope_at_(line: Int): Range = methods.find(methodBodyContains(_, line)) match {
+      case Some(method) => returnedBranch(method, line).map(range).getOrElse(range(method))
+      case None => range(_method_at_(line).map(enclosing).orElse(containers.find(range(_).contains(line))).getOrElse(tree))
+    }
+    def _ordinary_private_(method: Defn.Def): Boolean =
+      method.decltpe.nonEmpty && (method.mods match {
+        case List(value: Mod.Private) => value.within.isInstanceOf[Name.Anonymous]
+        case _ => false
+      })
+    def _affected_at_(line: Int): Vector[Range] = _method_at_(line) match {
+      case Some(method) if _ordinary_private_(method) && !methodBodyContains(method, line) =>
+        val name = method.name.value
+        val bounds = range(method)
+        val references = tree.collect {
+          case value: Term.Name if value.value.equals(name) && !bounds.contains(value.pos.startLine + 1) =>
+            _scope_at_(value.pos.startLine + 1)
+        }
+        bounds +: references.toVector
+      case _ => Vector(_scope_at_(line))
+    }
+    changed.filterNot(_ordinary_trivia_).filter { line =>
       line < 1 || line > linecount || statements.exists(_.contains(line)) || tokens.exists { token =>
         token.pos.startLine + 1 <= line &&
           line <= token.pos.endLine + (if (token.pos.endColumn == 0) 0 else 1)
       }
-    }.map { line =>
-      val methods = tree.collect { case value: Defn.Def if range(value).contains(line) => value }
-      methods.sortBy(value => value.pos.end - value.pos.start).headOption match {
-        // A line touching the body's opening line may also change its name,
-        // parameters or result type. With native line ranges that ambiguity
-        // conservatively belongs to the enclosing type, including one-liners.
-        case Some(value) if value.decltpe.nonEmpty && line > value.body.pos.startLine + 1 => range(value)
-        case Some(value) => range(enclosing(value))
-        case None =>
-          val containers = tree.collect {
-            case value: Defn.Class if range(value).contains(line) => value: Tree
-            case value: Defn.Trait if range(value).contains(line) => value: Tree
-            case value: Defn.Object if range(value).contains(line) => value: Tree
-            case value: Defn.Enum if range(value).contains(line) => value: Tree
-          }
-          range(containers.sortBy(value => value.pos.end - value.pos.start).headOption.getOrElse(tree))
-      }
-    }.distinct
+    }.flatMap(_affected_at_).distinct
   }
 
   def affected(source: String, delta: ScalaLintDelta.File): Vector[Range] =
-    affected(source, if (delta.sourceWide) Vector(0) else delta.lines)
+    if (delta.sourceWide) affected(source, Vector(0))
+    else _affected(source, delta.lines, delta.addedTriviaLines.toSet)
 
   final case class DiagnosticRecord(severity: String, disposition: String, age: String, rule: String,
     path: String, line: Int, column: Int, endLine: Int, endColumn: Int, provenance: String)

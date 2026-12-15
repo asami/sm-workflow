@@ -32,7 +32,7 @@ import SplitPhaseExplicitPartitionFixture.take
   * compilation. Fixture setup creates inputs; SBT effects use CNCF's native UoW.
   * @since   Nov. 12, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 12, 2026
+  * @version Dec. 13, 2026
   * @author ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -213,6 +213,22 @@ final class Phase7ManagedDevelopmentSpec extends AnyWordSpec with GivenWhenThen 
       val independent = selectedPolicy.copy(definition = selectedPolicy.definition.copy(edges = Vector(selectedEdge.copy(
         localJar = false, localProject = Some("explicit-project")))))
       take(ManagedDevelopmentBoundedWork.selectC(Some(independent), selectedEdge.provider.repository, plan, None)).get shouldBe member
+    }
+
+    "require the effective execution plan only for a selected provider repository" in {
+      Given("a managed edge and an unavailable execution plan")
+      val selected = policy.copy(dependencyWorkEdge = Some(edge.identity))
+      val unavailable = Consequence.configurationInvalid[Json]("Selected execution plan is unavailable")
+
+      When("ordinary and provider work resolve their managed workspace")
+      val ordinary = ManagedDevelopmentBoundedWork.selectWithPlanC(None, edge.provider.repository, None)(unavailable)
+      val unrelated = ManagedDevelopmentBoundedWork.selectWithPlanC(Some(selected), "unrelated-repository", None)(unavailable)
+      val provider = ManagedDevelopmentBoundedWork.selectWithPlanC(Some(selected), edge.provider.repository, None)(unavailable)
+
+      Then("only provider work requires that execution plan")
+      take(ordinary) shouldBe None
+      take(unrelated) shouldBe None
+      provider shouldBe unavailable
     }
 
     "require an explicit scoped delivery target and exact development coordinates instead of shared publication" in {
