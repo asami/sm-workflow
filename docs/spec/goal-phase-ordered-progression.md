@@ -471,9 +471,13 @@ or Goal acceptance. See [current candidate](https://github.com/asami/sm-workflow
 
 Step design uses the accepted predecessor commit and the retained candidate
 that was checked and closed. When a predecessor was closed on a descendant
-parent, the next Step can use it if the retained lineage matches actual Git
-and every intervening commit only adds or modifies regular Phase planning
-documents outside that predecessor's Step scope. The selected Plan and
+parent, the next Step can use it if the retained lineage matches actual Git.
+Each intervening commit must add or modify regular Phase planning documents
+outside that predecessor's Step scope. A commit with such a planning change
+may also add regular Markdown entries under
+`docs/journal/YYYY/MM/YYYY-MM-DD-topic.md` outside that scope. Journal-only
+commits and changes to existing journal entries remain outside this route.
+The selected Plan and
 accepted review or admission remain bound to their original records. A
 different candidate tree, crossed parent, or intervening code change
 prevents Step design from being issued. Once a design is issued, its claim and

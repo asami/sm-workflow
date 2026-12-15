@@ -93,7 +93,7 @@ private[smworkflow] object GoalPhaseRepairPlanningContinuation {
     actual <- G.commitC(core, value.commit.identity)
     _ <- if (actual.parents == Vector(value.continuation.parent.head) && actual.tree == value.commit.tree) Consequence.unit
       else F.invalid("Step strategy predecessor differs from its accepted Git commit")
-    _ <- _planning_paths_c(core, value.continuation, value.protectedPaths)
+    _ <- _planning_paths_c(core, value.continuation, value.protectedPaths, allowPlanningJournalAdditions = true)
   } yield ()
 
   def valid(proof: Proof, original: O.Snapshot): Boolean =
@@ -130,13 +130,13 @@ private[smworkflow] object GoalPhaseRepairPlanningContinuation {
     value.lineage.zip(value.lineage.drop(1)).forall((next, previous) => next.parents == Vector(previous.identity))
 
   private def _planning_paths_c(core: ActionCall.Core, lineage: O.CandidateContinuation,
-    protectedpaths: Vector[String]): Consequence[Vector[String]] =
+    protectedpaths: Vector[String], allowPlanningJournalAdditions: Boolean = false): Consequence[Vector[String]] =
     if (!_linear(lineage)) F.invalid("Planning continuation requires linear commits")
     else lineage.lineage.zip(lineage.lineage.drop(1)).foldLeft(Consequence.success(Vector.empty[String])) {
       case (previous, (next, parent)) => for {
         retained <- previous
         files <- _changes_c(core, parent.tree, next.tree)
-        _ <- if (files.nonEmpty && files.forall(_planning_change(_, protectedpaths))) Consequence.unit
+        _ <- if (planningChangesAllowed(files, protectedpaths, allowPlanningJournalAdditions)) Consequence.unit
           else F.invalid("Intervening commit changes protected inputs or files outside Phase planning documents")
       } yield (retained ++ files.map(_.path.value)).distinct.sorted
     }
@@ -144,12 +144,21 @@ private[smworkflow] object GoalPhaseRepairPlanningContinuation {
   private def _planning_path(path: String): Boolean =
     path == "docs/phase/README.md" || path.matches("docs/phase/phase-[A-Za-z0-9][A-Za-z0-9.-]*\\.md")
 
-  private def _planning_change(change: GitTreeChange, protectedPaths: Vector[String]): Boolean =
-    _planning_path(change.path.value) && !protectedPaths.exists(path =>
-      B.covers(path, change.path.value) || B.covers(change.path.value, path)) &&
-      change.newMode == "100644" && change.newBlob.nonEmpty &&
-      ((change.status == "A" && change.oldMode == "000000" && change.oldBlob.isEmpty) ||
-        (change.status == "M" && change.oldMode == "100644" && change.oldBlob.nonEmpty))
+  private val _planning_journal_path =
+    """docs/journal/([0-9]{4})/(0[1-9]|1[0-2])/\1-\2-(0[1-9]|[12][0-9]|3[01])-[a-z0-9]+(?:-[a-z0-9]+)*\.md"""
+
+  private[admission] def planningChangesAllowed(files: Vector[GitTreeChange], protectedPaths: Vector[String],
+    allowPlanningJournalAdditions: Boolean): Boolean =
+    files.exists(change => _planning_path(change.path.value)) && files.forall { change =>
+      val path = change.path.value
+      val regular = change.newMode == "100644" && change.newBlob.nonEmpty
+      val added = change.status == "A" && change.oldMode == "000000" && change.oldBlob.isEmpty
+      val modified = change.status == "M" && change.oldMode == "100644" && change.oldBlob.nonEmpty
+      val unprotected = !protectedPaths.exists(owned => B.covers(owned, path) || B.covers(path, owned))
+      regular && unprotected && (
+        (_planning_path(path) && (added || modified)) ||
+          (allowPlanningJournalAdditions && added && path.matches(_planning_journal_path)))
+    }
 
   private def _clean_staged(dirty: Vector[G.DirtyPath], staged: Vector[String]): Boolean =
     dirty.filterNot(_.index == '!').map(_.path).sorted == staged.sorted &&

@@ -1,12 +1,13 @@
 /**
  * @since   Dec. 10, 2026
- * @version Dec. 14, 2026
+ * @version Dec. 16, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
 import io.circe.Json
 import io.circe.syntax.*
 import java.nio.file.{Files, Path}
+import org.goldenport.cncf.processexecution.{GitObjectId, GitPath, GitTreeChange}
 import org.scalatest.GivenWhenThen
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
@@ -340,7 +341,34 @@ final class GoalPhaseStepPlanningContinuationSpec extends AnyWordSpec with Match
     }
 
   "The ordinary next-Step design and implementation" should {
-    "reopen an accepted Step across planning commits, but refuse intervening code" in {
+    "require disjoint planning changes before admitting new dated journal entries" in {
+      val blob = Some(take(GitObjectId.parseC("a" * 40)))
+      def add(path: String): GitTreeChange =
+        GitTreeChange("000000", "100644", None, blob, "A", take(GitPath.parseC(path)))
+      val planning = add("docs/phase/phase-future.md")
+      val journal = add("docs/journal/2026/12/2026-12-15-session-reconstruction.md")
+      def allowed(changes: Vector[GitTreeChange], protectedPaths: Vector[String] = Vector.empty,
+        acceptedPredecessor: Boolean = true): Boolean =
+        GoalPhaseRepairPlanningContinuation.planningChangesAllowed(changes, protectedPaths, acceptedPredecessor)
+
+      allowed(Vector(planning, journal)) shouldBe true
+      allowed(Vector(journal)) shouldBe false
+      allowed(Vector(planning, journal), acceptedPredecessor = false) shouldBe false
+      allowed(Vector(planning, journal), Vector("docs/journal/2026")) shouldBe false
+      allowed(Vector(planning, journal), Vector(planning.path.value)) shouldBe false
+      Vector(
+        journal.copy(status = "M", oldMode = "100644", oldBlob = blob),
+        journal.copy(newMode = "120000"),
+        journal.copy(newMode = "100755"),
+        add("docs/journal/2026/11/2026-12-15-session-reconstruction.md"),
+        add("docs/journal/2026/12/notes.md"),
+        add("docs/unrelated.md"),
+        add("src/Other.scala"),
+        add("project/build.properties")
+      ).foreach(change => allowed(Vector(planning, journal, change)) shouldBe false)
+    }
+
+    "reopen an accepted Step across planning and journal commits, but refuse intervening code" in {
       Vector(true, false).foreach { planning => new GoalPhaseStepReviewRequestFixture {
         override protected def recoveryStrategyFixture: Boolean = true
         override protected def _recovery_plan: O.Plan = {
@@ -355,24 +383,29 @@ final class GoalPhaseStepPlanningContinuationSpec extends AnyWordSpec with Match
         var frontier = Option.empty[org.goldenport.cncf.workflow.WorkflowInstancePersistence.InstanceRecord]
         var acceptedref = ""
         var parent = Option.empty[O.Snapshot]
-        def _commit_input_(path: String, content: String): Unit = {
-          val file = repository.resolve(path)
-          Files.createDirectories(file.getParent)
-          Files.writeString(file, content)
-          take(_run_setup_command_(Vector("-C", repository.toString, "add", "--", path)))
+        def _commit_input_(inputs: (String, String)*): Unit = {
+          inputs.foreach { (path, content) =>
+            val file = repository.resolve(path)
+            Files.createDirectories(file.getParent)
+            Files.writeString(file, content)
+          }
+          val paths = inputs.map(_._1).toVector
+          take(_run_setup_command_(Vector("-C", repository.toString, "add", "--") ++ paths))
           take(_run_setup_command_(Vector("-C", repository.toString, "-c", "user.name=Fixture",
-            "-c", "user.email=fixture@example.invalid", "commit", "--only", "-m", "Commit independent input", "--", path)))
+            "-c", "user.email=fixture@example.invalid", "commit", "--only", "-m", "Commit independent input", "--") ++ paths))
         }
         review_episode(root, initialize = true) { episode =>
           session = episode.start()
           val work = episode.advance(session)
           work.work.flatMap(_.stepIdentity) shouldBe Some("step-1")
           if (planning) {
-            _commit_input_("docs/phase/README.md", "# Roadmap\n")
-            _commit_input_("docs/phase/phase-future.md", "# Future Phase\n")
+            _commit_input_("docs/phase/README.md" -> "# Roadmap\n",
+              "docs/journal/2026/12/2026-12-15-delegate-task-runtime-orchestration.md" -> "# Runtime orchestration\n",
+              "docs/journal/2026/12/2026-12-15-session-reconstruction.md" -> "# Session reconstruction\n")
+            _commit_input_("docs/phase/phase-future.md" -> "# Future Phase\n")
           } else {
             val source = "src/main/scala/CompileConsumer.scala"
-            _commit_input_(source, Files.readString(repository.resolve(source)) + "\n// Separate code change\n")
+            _commit_input_(source -> (Files.readString(repository.resolve(source)) + "\n// Separate code change\n"))
           }
           val intervening = episode.observation()
           parent = Some(O.Snapshot(intervening.head, intervening.tree))
@@ -394,6 +427,11 @@ final class GoalPhaseStepPlanningContinuationSpec extends AnyWordSpec with Match
             val ready = episode.native.invoke[V.GoalPhaseAdvanceResult]("advanceGoalPhase",
               NativeWorkflowOperationInputFixture.advance(session))
             ready.controlSummary.flatMap(_.getString("stepIdentity")) shouldBe Some("step-2")
+            val issued = episode.current(session)
+            val repeated = episode.native.invoke[V.GoalPhaseAdvanceResult]("advanceGoalPhase",
+              NativeWorkflowOperationInputFixture.advance(session))
+            repeated.controlSummary shouldBe ready.controlSummary
+            episode.current(session).history shouldBe issued.history
             val git = Vector("-C", repository.toString)
             val original = reviewed.get.work.get.originalBase.head
             take(_run_setup_command_(git ++ Vector("replace", parent.get.head, original)))
