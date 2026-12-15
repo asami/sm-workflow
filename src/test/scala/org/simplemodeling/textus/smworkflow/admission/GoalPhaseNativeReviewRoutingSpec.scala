@@ -30,7 +30,8 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Executable specification for the actual GoalPhase Advance review route.
   * @since   Nov. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 12, 2026
+  *  version Dec. 12, 2026
+  * @version Dec. 15, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.PackagedRuntimeTestDeclaration])
@@ -281,6 +282,11 @@ final class GoalPhaseProfileDefaultsSpec extends GoalPhaseNativeReviewRoutingFix
 
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.PackagedRuntimeTestDeclaration])
+final class GoalPhaseCodexOnlyReviewRoutingSpec extends GoalPhaseNativeReviewRoutingFixture(false,
+  profileDefaultsOnly = true, codexReviewOnly = true)
+
+@org.goldenport.cncf.validation.annotation.ValidationSpecification(
+  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.PackagedRuntimeTestDeclaration])
 final class GoalPhaseReviewPackageLoggingSpec extends GoalPhaseNativeReviewRoutingFixture(false, reviewOversizeOnly = true)
 
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -325,6 +331,7 @@ private[admission] abstract class GoalPhaseNativeReviewRoutingFixture(continuati
     claudeOnly: Boolean = false, assignedOnly: Boolean = false, prelaunchOnly: Boolean = false,
     groupedFreeOnly: Boolean = false, groupedClaudeOnly: Boolean = false, groupedClaudeRepairOnly: Boolean = false,
     singleFreeOnly: Boolean = false, preflightOnly: Boolean = false, profileDefaultsOnly: Boolean = false,
+    codexReviewOnly: Boolean = false,
     reviewOversizeOnly: Boolean = false, codexObservationOnly: Boolean = false, formattingOnly: Boolean = false,
     repairPreparationOnly: Boolean = false)
     extends AnyWordSpec with Matchers with GivenWhenThen with ThreeWorkflowManagedRepositoryFixture {
@@ -813,7 +820,10 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
         Vector("repair-preparation-no-send", "repair-preparation-legacy", "repair-preparation-unproven",
           "repair-preparation-legacy-retry", "repair-preparation-unproven-retry", "repair-preparation-unproven-prior")
       else if (continuationOnly) continuationModes else originalModes ++ automaticmodes
-    val episodes = if (profileDefaultsOnly) Vector(
+    val episodes = if (codexReviewOnly) Vector(
+      "caller-profile-with-generic-socket" -> Some("codex-cli"),
+      "caller-profile-with-provider-socket" -> Some("codex-cli")
+    ) else if (profileDefaultsOnly) Vector(
       "completed-http-identity" -> Some("mini-full"),
       "compiler-preflight-local" -> Some("mini-full"),
       "compiler-preflight-local" -> Some("mini-local"),
@@ -827,10 +837,12 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
       val fixtureParts = fixture.split("-evidence-", 2)
       val mode = fixtureParts.head
       val scenario = profile.fold(fixture)(name => s"$fixture with $name")
-      val explicitOrigin = mode == "caller-profile-override"
+      val explicitOrigin = mode == "caller-profile-override" || codexReviewOnly
       val resolveRole = mode == "caller-role-resolution" || codexObservationOnly
       val auditRepair = mode == "compiler-preflight-log-join"
-      val callerOnly = mode == "caller-profile-default" || explicitOrigin || resolveRole || auditRepair
+      val genericonly = mode == "caller-profile-with-generic-socket"
+      val disabledproviders = genericonly || mode == "caller-profile-with-provider-socket"
+      val callerOnly = mode == "caller-profile-default" || explicitOrigin || resolveRole || auditRepair || disabledproviders
       s"exercise the $scenario route without replay" in {
         Given("an isolated logical-dispatch Phase with a real candidate and a synthetic bounded OpenAI runner")
         val parent = Files.createDirectories(Path.of("target/sm-workflow/work/native-review-attempt").toAbsolutePath)
@@ -908,6 +920,8 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
           Map(GoalPhaseDispatchPolicy.declaration.name -> GoalPhaseDispatchPolicy.revision,
             GoalPhaseNativeExecution.logicalOrigin.name -> caller)) ++
           Map("textus.resource.url.file.roots" -> root.resolve("repository").toString) ++
+          (if (disabledproviders) Map("textus.ai.bounded-task.openai" -> "false",
+            "textus.ai.bounded-task.local-ollama" -> "false") else Map.empty[String, String]) ++
           Option.when(explicitOrigin)(GoalPhaseNativeExecution.logicalOrigin.name -> caller) ++
           (if (Set("required-generic-only", "required-missing-policy")(mode)) Map(ThreeWorkflowRuntimeParameters.aiRoutingPolicy.name -> "local-complimentary-priority") else Map.empty[String, String]) ++
           Option.when(auditCaller && !auditRepair)(GoalPhaseApiReview.maxBytes.name -> "256") ++
@@ -1373,10 +1387,12 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
               SpiMemberMetadata(contract, provider.name, ComponentInstanceId.default(provider),
                 capabilities = Set(contract), isDefault = true))))
           }
-          val socket = if ((profileDefaultsOnly || codexObservationOnly) && !callerOnly)
+          val socket = if (((profileDefaultsOnly || codexObservationOnly) && !callerOnly) || disabledproviders && !genericonly)
             component.port.get[WorkflowAiDispatch.ProviderRoutingSocket].getOrElse {
             fail("The standard component did not expose its provider-routing socket")
-          } else component.port.entries.collectFirst { case value: AiRunnerSocketSet => value }.getOrElse {
+          } else component.port.entries.collectFirst {
+            case value: AiRunnerSocketSet if !genericonly || value.spiContract.name == "ai-runner" => value
+          }.getOrElse {
             val created = new AiRunnerSocketSet {}
             component.withPort(Component.Port.input(created).orElse(component.port))
             created
@@ -1385,12 +1401,12 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
             SpiMemberMetadata(socket.spiContract.name, provider.name, ComponentInstanceId.default(provider),
               capabilities = Set(if (mode == "legacy-only") "textus-ai.bounded-included-task.v1"
                 else "textus-ai.generic-dispatch.v1") ++
-                Option.when(profileDefaultsOnly || codexObservationOnly)(WorkflowAiDispatch.phaseRoutingCapability) ++
+                Option.when((profileDefaultsOnly || codexObservationOnly) && !genericonly)(WorkflowAiDispatch.phaseRoutingCapability) ++
                 Option.when(Set("completed-http-identity", "generic-repair-timeout", "generic-review-timeout",
                   "grouped-completed")(mode) || preflightOnly || localrepair || canonicalreissue || retainedempty || claudeOnly)("textus-ai.phase-25.4-routing.v1") ++
                 Option.when(Set("configuration-no-send", "daily-uncertain")(mode) || localrepair)("textus-ai.bounded-included-task.v1"),
               isDefault = true)))
-          if (!callerOnly) socket.installSpiMembers(scenariomembers)
+          if (!callerOnly || disabledproviders) socket.installSpiMembers(scenariomembers)
           prepare(call => for {
             _ <- call.setupC(_setup_commands_(root, "Goal").size)
             selection = _goal_selection_(input, "native-review-selection", "native-review-start")
@@ -1434,7 +1450,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
             val summary = ready.controlSummary.get
             summary.getString("disposition") shouldBe Some("caller-ready")
             summary.getString("strategyKind") shouldBe Some(kind)
-            if (repairpreparation)
+            if (repairpreparation || codexReviewOnly)
               summary.getString("requestedDesigner").exists(_.matches("gpt-6(?:\\.[0-9]+)?-astra")) shouldBe true
             else summary.getString("requestedDesigner") shouldBe Some("gpt-6-astra")
             val input = V.GoalPhaseStrategicClaimInput(session.value, summary.getString("strategyReference").get,
@@ -1481,7 +1497,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
             Vector(GoalPhaseStrategy.intentCause, GoalPhaseStrategy.resultCause, GoalPhaseStrategy.resultCause, GoalPhaseStrategy.resultCause)
           // Restore the exact original scenario binding before implementation
           // dispatch; legacy-only and refusal modes retain their own semantics.
-          if (!callerOnly) socket.installSpiMembers(scenariomembers)
+          if (!callerOnly || disabledproviders) socket.installSpiMembers(scenariomembers)
           val implementation = read_value[V.GoalPhaseAdvanceResult](_advance_())
           implementation.work.map(_.kind) shouldBe Some("ImplementStep")
           _strategy_history_().take(stephistory.size) shouldBe stephistory
@@ -1657,12 +1673,20 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
             scala.util.boundary.break(())
           }
           if (callerOnly) {
+            When("the workflow advances the validated candidate to independent review")
             val offered = read_value[V.GoalPhaseAdvanceResult](_advance_())
+            Then("the issued review keeps its candidate and checks and uses the authorized caller")
             offered.work.map(_.kind) shouldBe Some("ReviewStep")
             prepare(call => call.goalWorkC(session).map { retained =>
               val reviewOrder = retained.current.asInstanceOf[WorkflowContinuation.WorkOrder[GoalPhaseNativeWork.Request]]
               reviewOrder.request.input.flatMap(_.value.operatingProfile).flatMap(_.workScope).nonEmpty shouldBe true
               reviewOrder.requirement.disposition.map(_.independence.value) shouldBe Some("REQUIRED")
+              if (disabledproviders) {
+                val review = reviewOrder.request.input.get.value
+                review.candidate.nonEmpty shouldBe true
+                review.checksReceipt.nonEmpty shouldBe true
+                review.operatingProfile.flatMap(_.dispatchDecision).map(_.transport) shouldBe Some("codex")
+              }
               if (resolveRole) {
                 val implementation = order.request.input.flatMap(_.value.operatingProfile).flatMap(_.dispatchDecision).get
                 val review = reviewOrder.request.input.flatMap(_.value.operatingProfile).flatMap(_.dispatchDecision).get

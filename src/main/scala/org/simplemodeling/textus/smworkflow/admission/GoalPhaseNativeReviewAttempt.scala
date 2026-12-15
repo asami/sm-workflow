@@ -18,7 +18,8 @@ import GoalPhaseOrderedProgression as O
 /** Owns the saved dispatch boundary for one independent native GoalPhase review.
   * @since   Nov. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 11, 2026
+  *  version Dec. 11, 2026
+  * @version Dec. 15, 2026
   */
 private[admission] object GoalPhaseNativeReviewAttempt {
   val intentCause = "ordered-native-review-api:intent"
@@ -952,6 +953,8 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       case WorkflowAiDispatch.Disposition.CallerExecution if value.apiDisposition.contains(WorkflowAiDispatch.ApiDisposition.Uncertain) &&
           dailyUncertain(binding, Outcome("uncertain", "provider-result-unconfirmed", receipt)) =>
         Outcome("uncertain", "provider-result-unconfirmed", receipt)
+      case WorkflowAiDispatch.Disposition.CallerExecution if _retained_caller(binding, facts).isEmpty =>
+        Outcome("uncertain", "provider-result-unbound", receipt)
       case WorkflowAiDispatch.Disposition.CallerExecution => Outcome("caller-execution", value.reason.map(_.wire).getOrElse("missing reason"), receipt)
       case WorkflowAiDispatch.Disposition.ApiDeclined => Outcome("not-dispatched", "included-allowance-declined", receipt)
       case WorkflowAiDispatch.Disposition.Unavailable if binding.verifiedFree &&
@@ -1530,10 +1533,9 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       case "not-dispatched" => packagesize || (_no_dispatch(outcome.reason) && outcome.result.isEmpty)
       case "caller-execution" => outcome.result.isEmpty && _text(outcome.reason) && outcome.receipt.exists { receipt =>
         val cursor = receipt.facts.hcursor
-        val fallback = binding.profile.flatMap(_.fallbackDecision)
         _generic_receipt(binding, receipt) && cursor.get[String]("ai.task.disposition").contains("caller-execution") &&
           cursor.get[String]("ai.task.reason").contains(outcome.reason) &&
-          fallback.exists(decision => WorkflowAiDispatch.retainedCaller(decision, receipt.facts).nonEmpty) &&
+          _retained_caller(binding, receipt.facts).nonEmpty &&
           cursor.get[Option[String]]("ai.task.api_disposition").toOption.flatten.forall(
             Set("api-declined", "api-failed", "api-uncertain"))
       }
@@ -1545,6 +1547,9 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       case _ => false
     })
   }
+
+  private def _retained_caller(binding: Binding, facts: Json): Option[WorkflowAiDispatch.Decision] =
+    binding.profile.flatMap(_.fallbackDecision).flatMap(WorkflowAiDispatch.retainedCaller(_, facts))
 
   private def _generic_receipt(binding: Binding, receipt: Receipt): Boolean = {
     val cursor = receipt.facts.hcursor

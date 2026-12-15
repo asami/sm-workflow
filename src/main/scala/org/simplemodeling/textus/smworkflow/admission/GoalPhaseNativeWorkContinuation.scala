@@ -59,7 +59,8 @@ import RepositorySyncManagedGitObservation as G
   *  version Oct. 31, 2026
   *  version Oct. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 12, 2026
+  *  version Dec. 12, 2026
+  * @version Dec. 15, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeWorkContinuation {
@@ -6720,9 +6721,11 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     private def _start_native_review_c(source: F.Session, cursor: Cursor, semantic: O.Semantic,
       core: ActionCall.Core): Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] =
       _provider_configuration_c(source, core).flatMap { block =>
-        if (block.nonEmpty || cursor.reissuedUnknownReview.nonEmpty || cursor.dailyReviewRetry.nonEmpty ||
+        val codexonly = cursor.reissuedUnknownReview.isEmpty && cursor.dailyReviewRetry.isEmpty &&
+          !NativeReviewAttempt.automaticReissue(cursor.from) && WorkflowAiDispatch.selectsCodexOnlyReview(core)
+        if (block.nonEmpty || codexonly || cursor.reissuedUnknownReview.nonEmpty || cursor.dailyReviewRetry.nonEmpty ||
             !_is_review_kind(semantic.key.kind.toString))
-          _start_single_native_review_c(source, cursor, semantic, core, block)
+          _start_single_native_review_c(source, cursor, semantic, core, block, codexonly)
         else _start_grouped_review_c(source, cursor, semantic, core).flatMap {
           case Some(value) => Consequence.success(value)
           case None => _start_single_native_review_c(source, cursor, semantic, core, None)
@@ -6912,7 +6915,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         prior.value.binding.dailyOnly else Some(true)
 
     private def _start_single_native_review_c(source: F.Session, cursor: Cursor, semantic: O.Semantic,
-      core: ActionCall.Core, configurationblock: Option[GoalPhaseOperatingProfiles.ProviderBlock]): Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = for {
+      core: ActionCall.Core, configurationblock: Option[GoalPhaseOperatingProfiles.ProviderBlock],
+      codexonly: Boolean = false): Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = for {
       anticipated <- NativeReviewAttempt.anticipatedC(cursor.from, Some(2))
       current <- cursor.candidate.flatMap(_.payload.candidate).map(Consequence.success)
         .getOrElse(F.invalid("native re-review candidate is missing"))
@@ -6949,7 +6953,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         Consequence.configurationInvalid("GoalPhase review provider preflight: " + block.map(_.detail).getOrElse(reason))
       }
       choice = captured.input.operatingProfile.flatMap(_.dispatch).flatMap(policy =>
-        WorkflowAiDispatch.includedReviewDecision(policy, selection.isRight,
+        WorkflowAiDispatch.includedReviewDecision(policy, !codexonly && selection.isRight,
           independent, captured.input.review.exists(r => r.dependencyValidations.isEmpty)))
       // An approved reissue preserves the original fallback rather than resolving
       // another launch under changed host defaults.
@@ -6977,8 +6981,11 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         unselectedBinding.attempt))
       continuationEnabled = selection.toOption.exists { case (runner, phase) => phase &&
         WorkflowAiDispatch.selectedSupportsContinuation(core, runner) }
-      packet <- block.fold(_native_review_input_c(prepared, unselectedBinding, core, selection))(value =>
-        Consequence.success(Left(NativeReviewAttempt.routePreflight(value))))
+      packet <- block match {
+        case Some(value) => Consequence.success(Left(NativeReviewAttempt.routePreflight(value)))
+        case None if codexonly => Consequence.success(Left(NativeReviewAttempt.skipped("runtime-api-route-not-selected")))
+        case None => _native_review_input_c(prepared, unselectedBinding, core, selection)
+      }
       correction = cursor.reissuedUnknownReview.flatMap(NativeReviewAttempt.rejectedResultRetryCorrection)
       input = packet.flatMap { case (_, text, limit) =>
         GoalPhaseApiReview.nativeReviewPrompt(text, limit, correction).left.map(bytes =>
@@ -6997,7 +7004,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         program <- _claude_review_program(core, prompt, text)
       } yield program
       binding = unselectedBinding.copy(claudeProgram = claude.toOption,
-        verifiedFreePolicy = Option.when(selection.toOption.exists(_._2))(true))
+        verifiedFreePolicy = Option.when(!codexonly && selection.toOption.exists(_._2))(true))
       _ <- if (NativeReviewAttempt.automaticReissue(cursor.from) &&
           (choice.isEmpty || !NativeReviewAttempt.automaticReissueBinding(binding)))
         Consequence.configurationInvalid("Automatic daily review reissue requires the typed phase provider runner and an eligible API review selection")

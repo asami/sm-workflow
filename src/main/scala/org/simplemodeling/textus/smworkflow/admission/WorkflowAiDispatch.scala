@@ -1,7 +1,8 @@
 /**
  * @since   Nov. 29, 2026
  *  version Nov. 30, 2026
- * @version Dec. 13, 2026
+ *  version Dec. 13, 2026
+ * @version Dec. 15, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -105,6 +106,14 @@ private[smworkflow] object WorkflowAiDispatch {
 
   private[admission] def usesAirClaude(core: ActionCall.Core): Boolean =
     selectedRuntimeProfile(core).exists(_air_claude_profiles)
+
+  private[admission] def selectsCodexOnlyReview(core: ActionCall.Core): Boolean =
+    core.component.flatMap(_.subsystem).exists { subsystem =>
+      val configuration = subsystem.configuration
+      _selected_runtime_profile(configuration).exists(Set("codex", "codex-cli")) &&
+        RuntimeConfig.getString(configuration, "textus.ai.bounded-task.openai").contains("false") &&
+        RuntimeConfig.getString(configuration, "textus.ai.bounded-task.local-ollama").contains("false")
+    }
 
   private def _declared(values: Map[String, ConfigurationValue], path: String): Boolean =
     values.contains(path) || values.exists {

@@ -3,6 +3,9 @@ package org.simplemodeling.textus.smworkflow.admission
 import io.circe.Json
 import io.circe.syntax.*
 import org.goldenport.Consequence
+import org.goldenport.cncf.context.ExecutionContext
+import org.goldenport.cncf.spi.ai.runner.{AiChatRequest, AiChatResponse, AiGenerateRequest, AiGenerateResponse,
+  AiRecordRequest, AiRecordResponse, AiRunner}
 import org.goldenport.cncf.workflow.ContextReference
 import org.goldenport.record.Record
 import org.scalatest.GivenWhenThen
@@ -14,7 +17,8 @@ import GoalPhaseNativeReviewAttempt as A
 /**
   * @since   Nov. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec.  5, 2026
+  *  version Dec.  5, 2026
+  * @version Dec. 15, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
@@ -259,6 +263,54 @@ final class GoalPhaseNativeReviewAttemptSpec extends AnyWordSpec with Matchers w
         val retained = A.codec.decode(A.codec.encode(attempt)).toOption.getOrElse(fail("Expected retained attempt"))
         A.route(retained) shouldBe A.Route.Wait
       }
+    }
+
+    "retain an unbound caller recommendation without selecting it" in {
+      Given("an included review with a captured independent Codex fallback")
+      val policy = GoalPhaseDispatchPolicy.Capture(GoalPhaseDispatchPolicy.revision, "ordinary",
+        GoalPhaseDispatchPolicy.chain("ordinary"), "DELEGATED", None, GoalPhaseDispatchPolicy.defaultEdges)
+      val standard = WorkflowAiDispatch.standardDecision(policy).get
+      val fallback = standard.copy(codexLaunch = Some(WorkflowCodexLaunch.resolve(
+        Some(standard.model), Some(standard.effort), None, None)))
+      val selection = GoalPhaseOperatingProfiles.resolveC(None, None).toOption.get
+      val profile = GoalPhaseOperatingProfiles.Capture(selection, None, None, None, None, None,
+        dispatch = Some(policy), dispatchDecision = WorkflowAiDispatch.includedReviewDecision(policy, true, true, true),
+        fallbackDecision = Some(fallback))
+      val binding = _binding.copy(profile = Some(profile))
+
+      When("a bound generic response reports either the issued model or a different caller model")
+      given ExecutionContext = ExecutionContext.create()
+      val reason = "bounded API binding is unavailable"
+      val scope = WorkflowAiDispatch.Scope(binding.attempt, WorkflowAiThinkingPolicy.WorkKind.ReviewStep, "Independent review",
+        Some(binding.candidate.tree), Vector.empty, Vector(binding.checksReceipt), "GoalPhaseWorkResult")
+      val work = WorkflowAiDispatch.GenericWork(scope, binding.continuation, Record.dataAuto("type" -> "object"),
+        fallback.codexRoute, "standard-work", 1000L, 0L, 1024, 4096)
+      val intent = WorkflowAiDispatch._retained_work_c(work,
+        Some(WorkflowAiThinkingPolicy.ThinkingModel.IndependentTechnicalReview)).toOption.get
+      val observations = Vector(fallback.model, "gpt-6.1-sol").map { model =>
+        val facts = Map("ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> binding.attempt,
+          "ai.task.disposition" -> "caller-execution", "ai.task.reason" -> reason,
+          "ai.task.thinking_model" -> "independent-technical-review", "ai.task.caller_model" -> model,
+          "ai.task.caller_effort" -> fallback.effort)
+        val runner = new AiRunner {
+          def generate(request: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] =
+            fail("unexpected generate")
+          def chat(request: AiChatRequest)(using ExecutionContext): Consequence[AiChatResponse] =
+            fail("unexpected chat")
+          def generateRecord(request: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] =
+            Consequence.success(AiRecordResponse(Record.empty, None, facts))
+        }
+        val response = WorkflowAiDispatch.dispatchC(runner, intent, () =>
+          fail("a caller recommendation needs no provider payload")).toOption.get
+        val attempt = A.Attempt(binding, Some(A.genericObservation(binding, response, requireAcceptance = false)))
+        A.codec.decode(A.codec.encode(attempt)).fold(error => fail(error), identity)
+      }
+
+      Then("the matching assignment proceeds and the unbound observation is retained without authorizing review")
+      observations.map(A.route) shouldBe Vector(A.Route.Codex, A.Route.Wait)
+      observations(1).outcome.map(_.reason) shouldBe Some("provider-result-unbound")
+      observations(1).outcome.flatMap(_.receipt).flatMap(_.facts.hcursor.get[String]("ai.task.caller_model").toOption) shouldBe
+        Some("gpt-6.1-sol")
     }
 
     "route only confirmed pre-dispatch exits and terminal provider failures to Codex" in {

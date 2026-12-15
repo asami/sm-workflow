@@ -76,6 +76,18 @@ authorized ordinary Step commit resets `stepReviewRequired` for the next Step or
 whole-Phase inspection. Unrelated conditional Steps keep their normal admission
 behavior. Old successful validation receipts remain immutable historical facts.
 
+For a fresh review, a host configured with `textus.ai.profile=codex-cli`,
+`textus.ai.bounded-task.openai=false` and
+`textus.ai.bounded-task.local-ollama=false` uses the existing independent Codex
+assignment. A registered provider runner cannot select the included review or
+Claude route under this configuration. The ordinary review receives the
+retained candidate and check receipt. An earlier provider intent with an
+unknown effect keeps its existing recovery rules.
+
+A generic provider's caller recommendation must fit the retained independent
+caller assignment. If it disagrees, the workflow retains the returned receipt
+as unbound and does not issue work on that recommendation.
+
 ## R4 — Refusal boundary
 
 PhaseClosing, Decision, current Human or Work suspensions, required-review
