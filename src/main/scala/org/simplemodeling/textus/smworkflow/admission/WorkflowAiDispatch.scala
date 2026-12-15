@@ -102,6 +102,16 @@ private[smworkflow] object WorkflowAiDispatch {
   private[admission] def selectedRuntimeProfile(core: ActionCall.Core): Option[String] =
     Option(core).flatMap(_.component).flatMap(_.subsystem).flatMap(subsystem => _selected_runtime_profile(subsystem.configuration))
 
+  /** Select the ordinary Phase policy. Textus AI authorizes and orders the individual routes. */
+  private[admission] def ordinaryPhasePrepaid(core: ActionCall.Core): Boolean =
+    Option(core).flatMap(_.component).exists { component =>
+      !component.initializationParameters.resolve(ThreeWorkflowRuntimeParameters.aiRoutingPolicy)
+        .toOption.exists(_.value.nonEmpty) &&
+      component.subsystem.exists(subsystem =>
+        RuntimeConfig.getString(subsystem.configuration, "textus.ai.bounded-task.openai-credit-mode")
+          .contains("prepaid-no-auto-recharge"))
+    }
+
   private def _declared(values: Map[String, ConfigurationValue], path: String): Boolean =
     values.contains(path) || values.exists {
       case (prefix, ConfigurationValue.ObjectValue(children)) if path.startsWith(prefix + ".") =>
@@ -639,6 +649,37 @@ private[smworkflow] object WorkflowAiDispatch {
   private val _timeout_reasons = Set("provider-http-timeout", "provider-timeout-before-dispatch",
     "provider-timeout-after-dispatch")
   private val _provider_routes = Set("local-ollama", "openai-daily", "openai-complimentary-monthly", "openai-prepaid-credit")
+
+  private[admission] def unresolvedApi(value: GenericOutcome): Boolean =
+    value.disposition == Disposition.ApiUncertain || value.apiDisposition.contains(ApiDisposition.Uncertain) ||
+      value.metadata.get("ai.task.route_attempts").flatMap(raw => io.circe.parser.parse(raw).toOption)
+        .flatMap(_.hcursor.get[Vector[Json]]("attempts").toOption)
+        .exists(_.exists(_.hcursor.get[String]("disposition").contains("uncertain")))
+
+  private[admission] def prepaidNoSend(value: GenericOutcome, request: String, work: String): Boolean =
+    value.disposition == Disposition.Unavailable && value.apiDisposition.isEmpty &&
+      value.metadata.get("ai.task.contract").contains("textus-ai.generic-dispatch.v1") &&
+      value.metadata.get("ai.task.id").contains(request) &&
+      value.metadata.get("ai.task.routing_policy").contains("default-v1") &&
+      (value.metadata.get("ai.task.route_attempts") match {
+        case None => value.reason.exists(_.wire == "No eligible route")
+        case Some(raw) => io.circe.parser.parse(raw).toOption.exists { json =>
+          val cursor = json.hcursor
+          cursor.get[String]("schema_version").contains("textus-ai.route-attempts.v1") &&
+            cursor.get[String]("request_id").contains(request) &&
+            cursor.get[String]("work_identity").contains(work) &&
+            cursor.get[Option[String]]("active_attempt_id").contains(None) &&
+            cursor.get[Vector[Json]]("attempts").toOption.exists { attempts =>
+              val entries = attempts.map(_.hcursor)
+              val ids = entries.flatMap(_.get[String]("attempt_id").toOption)
+              entries.nonEmpty && ids.size == entries.size && ids.forall(ExternalId.isValidValue) &&
+                ids.distinct.size == ids.size && entries.forall { entry =>
+                  entry.get[String]("route").toOption.exists(_provider_routes) &&
+                    entry.get[String]("disposition").contains("declined")
+                }
+            }
+        }
+      })
 
   def providerTimeout(facts: Json, request: String, work: String, terminalOnly: Boolean = false): Option[String] =
     facts.hcursor.get[String]("ai.task.route_attempts").toOption.flatMap(io.circe.parser.parse(_).toOption)

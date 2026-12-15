@@ -81,8 +81,11 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     intervening: Option[GoalPhaseNativeReview.InterveningEvidence] = None,
     followupSlotsVersion: Option[Int] = None, dailyOnly: Option[Boolean] = None,
     claudeProgram: Option[String] = None, groupedVerifiedFree: Option[Boolean] = None,
-    verifiedFreePolicy: Option[Boolean] = None) {
-    def verifiedFree: Boolean = claudeProgram.nonEmpty || groupedVerifiedFree.contains(true) || verifiedFreePolicy.contains(true)
+    verifiedFreePolicy: Option[Boolean] = None, prepaidRouting: Option[Boolean] = None) {
+    def usesPrepaidRouting: Boolean = prepaidRouting.contains(true)
+    def verifiedFree: Boolean =
+      !usesPrepaidRouting && (claudeProgram.nonEmpty || groupedVerifiedFree.contains(true) || verifiedFreePolicy.contains(true))
+    def managesProviderOrder: Boolean = verifiedFree || usesPrepaidRouting
 
     def matches(input: S.Request): Boolean =
       input.instanceIdentity == session && input.sourceRevision == (revision - 1).toString &&
@@ -99,7 +102,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
   }
   object Binding {
     given Encoder[Binding] = deriveEncoder[Binding].mapJsonObject(fields =>
-      Vector("dailyOnly", "claudeProgram", "groupedVerifiedFree", "verifiedFreePolicy").foldLeft(fields)((current, key) =>
+      Vector("dailyOnly", "claudeProgram", "groupedVerifiedFree", "verifiedFreePolicy", "prepaidRouting").foldLeft(fields)((current, key) =>
         if (current(key).contains(Json.Null)) current.remove(key) else current))
     given Decoder[Binding] = deriveDecoder
   }
@@ -724,7 +727,8 @@ private[admission] object GoalPhaseNativeReviewAttempt {
 
   def timeout(binding: Binding, outcome: Outcome, terminalOnly: Boolean = false): Option[String] =
     Option.when(outcome.status == "timed-out")(outcome.receipt).flatten
-      .flatMap(receipt => WorkflowAiDispatch.providerTimeout(receipt.facts, binding.attempt, binding.continuation, terminalOnly))
+      .flatMap(receipt => WorkflowAiDispatch.providerTimeout(receipt.facts, binding.attempt, binding.continuation,
+        terminalOnly || binding.usesPrepaidRouting))
 
   def configurationStopC(binding: Binding, outcome: Option[Outcome]): Consequence[Unit] =
     configurationDiagnostic(binding, outcome).fold(Consequence.unit)(Consequence.Failure(_))
@@ -935,8 +939,12 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     val facts = Json.obj(metadata.toVector.map { case (key, entry) => key -> Json.fromString(entry) }*)
     val receipt = Some(Receipt(value.metadata.get("ai.execution.provider"), value.model.map(_.wire).orElse(
       value.metadata.get("ai.execution.model")), facts))
+    if (binding.usesPrepaidRouting && value.disposition != WorkflowAiDispatch.Disposition.ApiCompleted &&
+        WorkflowAiDispatch.unresolvedApi(value))
+      return Outcome("uncertain", "provider-result-unconfirmed", receipt)
     if (value.disposition != WorkflowAiDispatch.Disposition.ApiCompleted &&
-        WorkflowAiDispatch.providerTimeout(facts, binding.attempt, binding.continuation, terminalOnly = binding.verifiedFree).nonEmpty)
+        WorkflowAiDispatch.providerTimeout(facts, binding.attempt, binding.continuation,
+          terminalOnly = binding.managesProviderOrder).nonEmpty)
       return Outcome("timed-out", "provider-timeout", receipt)
     value.disposition match {
       case WorkflowAiDispatch.Disposition.CallerExecution if value.apiDisposition.contains(WorkflowAiDispatch.ApiDisposition.Uncertain) &&
@@ -944,6 +952,9 @@ private[admission] object GoalPhaseNativeReviewAttempt {
         Outcome("uncertain", "provider-result-unconfirmed", receipt)
       case WorkflowAiDispatch.Disposition.CallerExecution => Outcome("caller-execution", value.reason.map(_.wire).getOrElse("missing reason"), receipt)
       case WorkflowAiDispatch.Disposition.ApiDeclined => Outcome("not-dispatched", "included-allowance-declined", receipt)
+      case WorkflowAiDispatch.Disposition.Unavailable if binding.usesPrepaidRouting &&
+          WorkflowAiDispatch.prepaidNoSend(value, binding.attempt, binding.continuation) =>
+        Outcome("not-dispatched", "included-allowance-declined", receipt)
       case WorkflowAiDispatch.Disposition.Unavailable if binding.verifiedFree &&
           value.metadata.get("ai.task.routing_policy").contains("verified-free-v1") &&
           value.reason.exists(reason => Set("no-verified-candidate", "known-exhausted")(reason.wire)) =>
@@ -1465,7 +1476,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       Some("ai.usage.allowance_refusal" -> fact)
     case ("ai.usage.settlement_status", fact) if fact.asString.exists(Set("settled", "pending")) =>
       Some("ai.usage.settlement_status" -> fact)
-    case ("ai.task.routing_policy", fact) if fact.asString.contains("verified-free-v1") =>
+    case ("ai.task.routing_policy", fact) if fact.asString.exists(Set("verified-free-v1", "default-v1")) =>
       Some("ai.task.routing_policy" -> fact)
     case (key, fact) if _facts(key) => Some(key -> fact)
     case _ => None
@@ -1475,6 +1486,9 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     binding.sourceRevision > 0 && binding.followupSlotsVersion != null && binding.claudeProgram != null &&
       binding.groupedVerifiedFree != null && binding.groupedVerifiedFree.forall(identity) &&
       binding.verifiedFreePolicy != null && binding.verifiedFreePolicy.forall(identity) &&
+      binding.prepaidRouting != null && binding.prepaidRouting.forall(identity) &&
+      (!binding.usesPrepaidRouting || (binding.groupedVerifiedFree.isEmpty && binding.verifiedFreePolicy.isEmpty &&
+        binding.dailyOnly.isEmpty)) &&
       binding.claudeProgram.forall(_.matches("[a-z][a-z0-9-]{0,63}")) &&
       binding.followupSlotsVersion.forall(_ == 2) && binding.dailyOnly.forall(identity) &&
       binding.sourceRevision <= Long.MaxValue - (if (binding.followupSlotsVersion.contains(2)) 5 else 3) &&
