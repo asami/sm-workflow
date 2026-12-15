@@ -5202,6 +5202,11 @@ on = human-semantic-resumed-Review
 
 ##### TRANSITION
 
+to = Closing
+on = human-step-evidence-deferred
+
+##### TRANSITION
+
 to = PhaseReview
 on = human-semantic-resumed-PhaseReview
 

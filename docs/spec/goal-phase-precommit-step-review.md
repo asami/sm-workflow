@@ -139,3 +139,29 @@ select one exact registered suite with `advanceGoalPhase --sessionId ID
 issued. Then use ordinary `advanceGoalPhase --sessionId ID` with no special
 argument. The existing answer and candidate/check references are verified.
 The old rationale is not parsed as a test request or evidence of success.
+
+### Carry Step evidence into Phase evaluation
+
+Ordinary `advanceGoalPhase` adds `DeferStepEvidenceToPhase` to the exact unanswered
+Step review decision when the retained independent review returned
+`decision-needed` with no findings or separate work proposal, all applicable
+required Step conditions are satisfied, and every unresolved issue belongs to
+the current Step and is an open REVIEW issue explicitly marked `NOT_REVIEWED`.
+The same candidate must have the complete successful selected checks. The
+decision lists every affected issue and the original review reason for it.
+The choice applies to the entire listed batch.
+
+The operator must explicitly confirm that the listed items are evidence gaps.
+Prepare and independently register the exact Human answer using ordinary
+`prepareEvidence` with family `GoalPhase` and kind `human`, then submit the
+answer with its rationale and evidence through `submitGoalPhaseOrderedDecision`.
+Previously issued eligible questions keep the same Session, continuation,
+revision and saved input. Submission rechecks the current candidate and
+required qualification and records the Human direction. A separate ordinary
+Advance uses the normal Step commit authority and closure checks.
+
+The original review verdict and unresolved issue records are retained. The
+ordinary Step commit uses the exact review reference and successful validation
+without reissuing either. The Phase review receives each still-open issue,
+its review reason and the Human direction. Existing Phase checks, acceptance
+conditions and independent review remain applicable.

@@ -124,8 +124,9 @@ private[smworkflow] object NativeHumanDecisionScope {
 
   private def answerTarget(input: JsonObject, purpose: Purpose): Either[String, Json] = for {
     reference <- at(input, "reference").flatMap(referenceTarget)
-    fields <- strings(input, Vector("worker", "choice"))
     choice <- text(input, "choice")
+    stepDeferral = purpose == Purpose.GoalHuman && choice == GoalPhaseOrderedHumanDecision.deferStepEvidenceChoice
+    fields <- strings(input, Vector("worker", "choice") ++ Option.when(stepDeferral)("rationale"))
     resolutions <- if (purpose != Purpose.RepositoryHuman || choice != "ProvideResolution") Right(Vector.empty[Json])
       else input("resolutions").flatMap(_.asArray).toRight("Human resolutions must be an array").flatMap(
         _.foldLeft[Either[String, Vector[Json]]](Right(Vector.empty))((prior, value) => for {

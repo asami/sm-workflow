@@ -33,9 +33,11 @@ private[smworkflow] object GoalPhaseOrderedHumanDecision {
   val closingType = StateMachineResultTypeReference("GoalPhaseOrderedDecisionSubmissionResult")
   val purpose = "goal-phase-ordered-human-answer"
   val holdRepairChoice = "RenewRepairWindowAndHold"
+  val deferStepEvidenceChoice = "DeferStepEvidenceToPhase"
   val choices = Vector("ResumeAssignedWork", "ContinueRepairs", "AdoptPlanRevision", "RejectPlanRevision", "ApproveDependencyScope", "RejectDependencyScope", "AuthorizeNewAttempt", "Defer", "Cancel") ++
-    X.choices.filterNot(Set("Defer", "Cancel")) ++ D.routeChoices :+ holdRepairChoice
+    X.choices.filterNot(Set("Defer", "Cancel")) ++ D.routeChoices ++ Vector(holdRepairChoice, deferStepEvidenceChoice)
   private val _ordinary_choices = Vector("ResumeAssignedWork", "Defer", "Cancel")
+  private val _step_evidence_choices = _ordinary_choices.patch(1, Vector(deferStepEvidenceChoice), 0)
   private val _repair_choices = Vector("ContinueRepairs", "Defer", "Cancel")
   private val _hold_choices = Vector("ContinueRepairs", holdRepairChoice, "Defer", "Cancel")
   private val _stopped_choices = Vector("Defer", "Cancel")
@@ -47,7 +49,8 @@ private[smworkflow] object GoalPhaseOrderedHumanDecision {
       controller.decisionSource.contains(O.Stage.InspectCandidate) && controller.cursor < controller.plan.steps.size)
       _stopped_choices
     else _ordinary_choices
-  private def _choices(controller: O.State, input: Input): Vector[String] =
+  private def _choices(source: Source, input: Input): Vector[String] = {
+    val controller = source.controller
     if (input.developmentReconstruction.nonEmpty) X.choicesFor(input.developmentReconstruction.get)
     else if (input.sourceHistoryRecovery.nonEmpty) GoalPhaseSourceHistoryRecovery.choices
     else if (input.dependencyDelivery.nonEmpty) _delivery_choices(input.dependencyDelivery.get)
@@ -57,7 +60,9 @@ private[smworkflow] object GoalPhaseOrderedHumanDecision {
         input.work.candidate == controller.candidate && input.work.checksReceipt == controller.checksReceipt &&
         input.work.completed == controller.completed && input.work.selectedPlan == controller.plan)
       _hold_choices
+    else if (source.stepEvidenceGaps.nonEmpty) _step_evidence_choices
     else choicesFor(controller)
+  }
 
   private def _delivery_choices(offer: D.Offer): Vector[String] = offer.choices ++ _dependency_choices.tail
 
@@ -76,6 +81,7 @@ private[smworkflow] object GoalPhaseOrderedHumanDecision {
           else if (input.dependencyDelivery.nonEmpty) values == _delivery_choices(input.dependencyDelivery.get)
           else values == _ordinary_choices || values == _repair_choices || values == _stopped_choices ||
             values == _revision_choices || values == _dependency_choices ||
+            (values == _step_evidence_choices && GoalPhaseFixIssues.stepEvidenceGaps(input.work, input.result).nonEmpty) ||
             (values == _hold_choices && input.work.kind == "ReviewPhase" && input.result.outcome == "repair"), values,
           "ordered Human issued choices differ from a declared question")
       } yield admitted
@@ -91,6 +97,31 @@ private[smworkflow] object GoalPhaseOrderedHumanDecision {
     developmentReconstruction: Option[X.Payload] = None,
     dependencyDelivery: Option[D.Offer] = None)
   final case class Answer(choice: String, rationale: String)
+  private[admission] def stepEvidenceNotice(input: Input): String =
+    "Choose DeferStepEvidenceToPhase only if every listed item is an evidence gap. " +
+      "The Step can close with its existing checks and review. The Phase must evaluate these unresolved items: " +
+      GoalPhaseFixIssues.stepEvidenceGaps(input.work, input.result).map(gap =>
+        gap.issueIdentity + " — " + gap.rationale).mkString(" | ")
+
+  private[admission] def projectExtendedQuestionC(
+    prior: WorkflowInteraction[Input, Nothing],
+    offered: WorkflowInteraction[Input, Nothing],
+    previousChoices: Vector[String]
+  ): Consequence[WorkflowInteraction[Input, Nothing]] =
+    issuedChoicesC(prior).map { captured =>
+      if (captured != previousChoices) prior
+      else (prior.current, offered.current) match {
+        // Preserve the issued request and update only its public choices.
+        case (old: WorkflowContinuation.Decision[Input], fresh: WorkflowContinuation.Decision[Input]) =>
+          prior.copy(current = old.copy(presentation = fresh.presentation))
+        case _ => prior
+      }
+    }
+
+  private[smworkflow] def evidenceDirection(choice: String, rationale: String): Json =
+    if (choice == deferStepEvidenceChoice)
+      Json.obj("choice" -> Json.fromString(choice), "rationale" -> Json.fromString(rationale))
+    else Json.obj("choice" -> Json.fromString(choice))
   trait EvidencePort {
     def admitC(core: ActionCall.Core, question: WorkflowInteraction[Input, Nothing],
       result: ContinuationResult[Answer], participant: String): Consequence[Unit]
@@ -106,10 +137,28 @@ private[smworkflow] object GoalPhaseOrderedHumanDecision {
     dependencyInventoryReason: Option[String] = None,
     developmentReconstruction: Option[X.Payload] = None,
     completedCandidates: Vector[GoalPhaseNativeCandidate.Payload] = Vector.empty,
-    managementPaths: Vector[String] = Vector.empty) {
+    managementPaths: Vector[String] = Vector.empty,
+    stepValidation: Option[GoalPhaseNativeValidation.Saved] = None,
+    documentPolicy: Option[GoalPhaseDocumentProgress.Policy] = None,
+    dependencyChain: Option[GoalPhaseNativeWorkContinuation.DependencyChain] = None) {
     def deferralPredecessorsC: Consequence[Option[GoalPhaseNativeCandidate.DeferralPredecessors]] =
       GoalPhaseNativeCandidate.deferralPredecessorsC(controller, input, candidate.map(_.payload),
         completedCandidates, managementPaths)
+
+    def stepEvidenceGaps: Vector[GoalPhaseFixIssues.Disposition] =
+      if (sourceHistoryRecovery.nonEmpty || developmentReconstruction.nonEmpty ||
+          !controller.closeStepWithEvidenceGapsC(input, result.resultReference.identity).isSuccess ||
+          !candidate.exists(_.payload.candidate == input.candidate) ||
+          !stepValidation.exists { saved =>
+            val payload = saved.payload
+            input.stepIdentity.contains(payload.step) && input.candidate.contains(payload.candidate) &&
+              input.checksReceipt.contains(input.instanceIdentity + ":ordered-validation:" + payload.sourceRevision + ":validation") &&
+              payload.outcome.contains("passed") &&
+              payload.receipts.size == payload.selected.size &&
+              controller.stepValidationChecks.forall(id => payload.selected.exists(_.identity == id)) &&
+              GoalPhaseNativeValidation.successful(payload.receipts, payload.selected)
+          }) Vector.empty
+      else GoalPhaseFixIssues.stepEvidenceGaps(input, result.result.value)
   }
 
   private[admission] def admitRevisionSourceC(controller: O.State, kind: String, result: S.Result,
@@ -347,6 +396,16 @@ private[smworkflow] object GoalPhaseOrderedHumanDecision {
       questions <- plan.source.session.storage.bindDecisionC(completionOperation, inputCodec)
       instances <- plan.source.session.storage.bindInstancesC()(using core.executionContext)
       expected <- _completed_c(plan, submitted)
+      _ <- if (submitted.result.value.choice != deferStepEvidenceChoice) Consequence.unit else {
+        val source = plan.source
+        val state = source.controller
+        if (!GoalPhaseQualification.satisfied(d, state, source.stepValidation, core))
+          F.invalid("Step evidence deferral requires the applicable successful qualification")
+        else source.candidate.map(GoalPhaseNativeValidation.preconditionsC(source.session, d, core, _, state,
+          documentPolicy = source.documentPolicy, recordingPaths = source.managementPaths,
+          dependencyChain = source.dependencyChain, retainedReview = source.stepValidation))
+          .getOrElse(F.invalid("Step evidence deferral has no current candidate"))
+      }
       _ <- if (D.routeChoices.contains(submitted.result.value.choice)) for {
         native <- _completion_c(plan.source.session.storage)
         retained <- native.loadRetainedC(identity(plan.source))(using core.executionContext)
@@ -460,11 +519,12 @@ private[smworkflow] object GoalPhaseOrderedHumanDecision {
         ContinuationRuntimePersistence.Record(continuation, ContinuationRuntimePersistence.Status.Available))
       pending <- source.from.appendC(source.from.revision, entry)
       handle <- WorkflowHandle.fromRecordC(SmWorkflowComponent.componentId, source.from)
+      choices = _choices(source, input)
       question = WorkflowInteraction[Input, Nothing](handle, WorkflowContinuation.Decision(
         ContinuationRequest(continuation.runId, continuation.continuationId, continuation.expectedRevision, required.identity,
           required.operation, Some(TypedValue(inputCodec.typeIdentity, input)), required.resultType, bundle,
           required.metadata.completionContract, required.metadata.evidenceContract, completionOperation),
-        MinimalPresentation("Ordered GoalPhase needs Human direction", Json.obj("choices" -> Json.arr(_choices(source.controller, input).map(Json.fromString)*),
+        MinimalPresentation("Ordered GoalPhase needs Human direction", Json.obj("choices" -> Json.arr(choices.map(Json.fromString)*),
           "notice" -> Json.fromString(if (input.developmentReconstruction.nonEmpty) input.reason
           else if (input.sourceHistoryRecovery.nonEmpty) GoalPhaseSourceHistoryRecovery.message
           else if (input.dependencyDelivery.nonEmpty)
@@ -481,28 +541,21 @@ private[smworkflow] object GoalPhaseOrderedHumanDecision {
             "ContinueRepairs explicitly opens a new window for the same positive Step or Release repair scope after its actual runtime budget or convergence stop, and reserves its first batch. Original failure evidence and cumulative history remain; commands, scope, review acceptance and closure need their existing authority."
           else if (source.controller.documentDecision)
             "Resume rechecks current documents at the same frontier; it grants no amendment, command, review acceptance or repair allowance."
+          else if (choices == _step_evidence_choices)
+            stepEvidenceNotice(input)
           else "Resume requests the same semantic work; it grants no commands, review acceptance, Plan amendment or repair allowance.")).noSpaces)))
-      _ <- if (_choices(source.controller, input) != _hold_choices ||
+      _ <- if (!Set(_hold_choices, _step_evidence_choices)(choices) ||
           (input.work == source.input && input.result == source.result.result.value &&
             input.requestingResult == source.result.resultReference &&
             input.repairProgress.contains(GoalPhaseRepairProgress.snapshot(source.controller)))) Consequence.unit
-        else F.invalid("Release hold choice crosses its actual exhausted review and saved window")
+        else F.invalid("Extended Human choice crosses its actual review or saved repair window")
       actual <- selected match {
-        case Some(prior) if _choices(source.controller, input) == _hold_choices =>
-          issuedChoicesC(prior).map { captured =>
-            if (captured != _repair_choices) prior
-            else (prior.current, question.current) match {
-              // The old issued request and offered actions remain in storage.
-              // Only this exact, still eligible question acquires the new public action.
-              case (old: WorkflowContinuation.Decision[Input], fresh: WorkflowContinuation.Decision[Input]) =>
-                prior.copy(current = old.copy(presentation = fresh.presentation))
-              case _ => prior
-            }
-          }
+        case Some(prior) if Set(_hold_choices, _step_evidence_choices)(choices) =>
+          projectExtendedQuestionC(prior, question, if (choices == _hold_choices) _repair_choices else _ordinary_choices)
         case _ => Consequence.success(selected.getOrElse(question))
       }
       offered <- issuedChoicesC(actual)
-      _ <- if (offered == _choices(source.controller, input)) Consequence.unit
+      _ <- if (offered == choices) Consequence.unit
         else F.invalid("ordered Human issued choices differ from the saved business input")
     } yield Prepared(source, actual, intent, pending)
 
@@ -606,7 +659,7 @@ private[smworkflow] object GoalPhaseOrderedHumanDecision {
       _ <- _admit_answer_c(result.result.value)
       input <- NativeWorkflowOperationOutput.decisionInputC(plan.question)
       source = plan.source
-      _ <- if (_choices(source.controller, input).contains(result.result.value.choice)) Consequence.unit
+      _ <- if (_choices(source, input).contains(result.result.value.choice)) Consequence.unit
         else F.invalid("ordered Human choice is not admitted for this actual question")
       state <- result.result.value.choice match {
         case "AdoptDevelopmentReconstruction" | "KeepCurrentRequirements" if input.developmentReconstruction.nonEmpty =>
@@ -618,6 +671,8 @@ private[smworkflow] object GoalPhaseOrderedHumanDecision {
         case choice if D.humanScopeApproval(choice) || Set("RejectPlanRevision", "RejectDependencyScope")(choice) =>
           source.controller.acceptC(O.DecisionResumptionAdmitted(result.resultReference.identity))
         case "ResumeAssignedWork" | "ContinueRepairs" => resumedC(source, result)
+        case `deferStepEvidenceChoice` =>
+          source.controller.closeStepWithEvidenceGapsC(input.work, input.requestingResult.identity)
         case `holdRepairChoice` => source.controller.acceptC(O.RepairWindowHoldAdmitted(result.resultReference.identity))
         case _ => Consequence.success(source.controller)
       }
@@ -634,6 +689,7 @@ private[smworkflow] object GoalPhaseOrderedHumanDecision {
           else "human-semantic-resumed-") + state.stage.toString
         case "Defer" => "human-semantic-deferred"
         case `holdRepairChoice` => "human-phase-repair-window-held"
+        case `deferStepEvidenceChoice` => "human-step-evidence-deferred"
         case _ => "human-semantic-cancelled"
       }
       _ <- if (domain.statemachine.GoalPhaseRunLifecycle.permits(
@@ -651,7 +707,7 @@ private[smworkflow] object GoalPhaseOrderedHumanDecision {
     private def _issued_answer_c(plan: Prepared, result: ContinuationResult[Answer]): Consequence[Unit] = for {
       actual <- issuedChoicesC(plan.question)
       input <- NativeWorkflowOperationOutput.decisionInputC(plan.question)
-      _ <- if (actual == _choices(plan.source.controller, input) && actual.contains(result.result.value.choice)) Consequence.unit
+      _ <- if (actual == _choices(plan.source, input) && actual.contains(result.result.value.choice)) Consequence.unit
         else F.invalid("ordered Human answer differs from its actual issued question and controller")
     } yield ()
   }
@@ -679,7 +735,7 @@ private[smworkflow] object GoalPhaseOrderedHumanDecision {
   def continues(choice: String): Boolean =
     D.humanScopeApproval(choice) || Set("ResumeAssignedWork", "ContinueRepairs", "AdoptPlanRevision", "RejectPlanRevision",
       "RejectDependencyScope", "AuthorizeNewAttempt", "AdoptDevelopmentReconstruction", "KeepCurrentRequirements",
-      holdRepairChoice)(choice)
+      holdRepairChoice, deferStepEvidenceChoice)(choice)
   private def _phase_acceptance_deferral_notice(input: Input): String = {
     val ids = O.phaseAcceptanceDeferralConditionsC(input.work.selectedPlan, input.planRevision.get.plan).toOption.get
     "Answer only the saved Phase acceptance deferral; exact deferred condition IDs: " + ids.mkString(", ") +
@@ -697,6 +753,7 @@ private[smworkflow] object GoalPhaseOrderedHumanDecision {
       case "ResumeAssignedWork" => "Direction retained; only owning advance may issue the same semantic work. No command or closure is authorized."
       case "ContinueRepairs" => "Continuation retained; owning advance may issue the first reserved batch of the renewed Step repair window."
       case `holdRepairChoice` => O.repairWindowHeldMessage
+      case `deferStepEvidenceChoice` => "Unverified Step evidence is retained for Phase evaluation. Ordinary Advance owns Step closure."
       case "AdoptPlanRevision" => "Revision adoption retained; only owning Advance may issue implementation of the saved Plan."
       case "RejectPlanRevision" => "Revision rejection retained; only owning Advance may resume the original Plan with the explicit rejection context."
       case "ApproveDependencyScope" => "Exact dependency scope direction retained; owning Advance resumes the same semantic work. Effect, target and acceptance authorities still apply; review remains read-only."

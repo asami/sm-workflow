@@ -115,6 +115,26 @@ private[smworkflow] object GoalPhaseFixIssues {
   private val _empty = State(Vector.empty, Vector.empty, None)
 
   def unresolved(issue: Issue): Boolean = issue.status != "RESOLVED" && issue.status != "DEFERRED"
+
+  /** A Human can identify this entire batch as evidence gaps. A missing
+    * disposition, actual finding or failed required condition cannot join it. */
+  private[admission] def stepEvidenceGaps(request: W.Request, result: W.Result): Vector[Disposition] = {
+    if (request.kind != "ReviewStep" || result.outcome != "decision-needed" ||
+        result.findings.nonEmpty || result.planRevision.nonEmpty || result.dependencyProposal.nonEmpty ||
+        result.reviewFollowup.nonEmpty || result.completionConditions.nonEmpty ||
+        !GoalPhaseAcceptanceBoundary.admitRequestC(request, result.copy(outcome = "accept")).isSuccess)
+      Vector.empty
+    else {
+      val issues = assigned(request)
+      val report = result.issueReport.toVector.flatMap(_.dispositions)
+      val gaps = issues.flatMap(issue => report.find(_.issueIdentity == issue.identity).filter(entry =>
+        issue.source == "REVIEW" && issue.status == "OPEN" && issue.step == request.stepIdentity.getOrElse("") &&
+          issue.repository == request.selectedPlan.repository && issue.latestDisposition.contains("NOT_REVIEWED") &&
+          entry.disposition == "NOT_REVIEWED" && entry.findingOrdinal.isEmpty))
+      if (gaps.size == issues.size) gaps else Vector.empty
+    }
+  }
+
   def relevant(request: W.Request, issue: Issue): Boolean =
     (issue.repository == request.selectedPlan.repository ||
       (request.checkFailure.toVector.map(_.validation) ++ request.review.toVector.flatMap(_.dependencyValidations))

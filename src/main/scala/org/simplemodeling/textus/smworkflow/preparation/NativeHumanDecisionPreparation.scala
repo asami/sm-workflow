@@ -27,7 +27,8 @@ object NativeHumanDecisionPreparation {
       Consequence.stateConflict("Goal Human preparation requires a declared direction")
     } else _prepare_c(context, NativeExternalEvidence.Purpose.GoalHuman,
       Set(GoalPhaseOrderedHumanDecision.inputCodec.typeIdentity), GoalPhaseOrderedHumanDecision.answerCodec.typeIdentity,
-      Json.obj("choice" -> Json.fromString(answer.choice)), reference, execution, submittingParticipant, issuer, occurredAt)
+      GoalPhaseOrderedHumanDecision.evidenceDirection(answer.choice, answer.rationale),
+      reference, execution, submittingParticipant, issuer, occurredAt)
   }
 
   def repositoryC(context: V.WorkflowHumanDecisionContext, answer: V.RepositorySyncHumanConflictAnswer,

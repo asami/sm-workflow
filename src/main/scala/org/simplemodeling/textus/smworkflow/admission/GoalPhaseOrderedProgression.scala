@@ -624,6 +624,17 @@ private[smworkflow] object GoalPhaseOrderedProgression {
           newstepreviewrequired = true)
       else invalid("Step Admission candidate continuation requires its exact unchecked Step and predecessor proof")
 
+    /** The native owner authenticates the blocked review and its Human answer. */
+    private[admission] def closeStepWithEvidenceGapsC(review: GoalPhaseNativeWork.Request, evidence: String): Consequence[State] =
+      if (stage == Stage.Decision && decisionSource.contains(Stage.Review) && !phaseWide && !documentDecision &&
+          pendingRepair.isEmpty && closureIntent.isEmpty && reviewEvidence.isEmpty &&
+          review.kind == "ReviewStep" && review.stepIdentity.contains(step.identity) && review.generation == generation &&
+          review.selectedPlan == plan && review.originalBase == base && review.completed == completed &&
+          candidate.nonEmpty && candidate == review.candidate && checksReceipt.nonEmpty &&
+          checksReceipt == review.checksReceipt && text(evidence))
+        success(Stage.Closing, newReview = Some(evidence), reason = None)
+      else invalid("Step evidence deferral requires its exact checked independent review Decision")
+
     /** Business context only: this projection grants no issue or execution authority. */
     def protectedStepCount(issued: Boolean): Int = cursor +
       (if (cursor < plan.steps.size && (stage != Stage.Implementation || issued)) 1 else 0)

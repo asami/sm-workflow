@@ -399,6 +399,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     releasecommitreceipt: Option[GoalPhaseNativeReleaseClosure.Saved] = None,
     findings: N.State = N.State(), recordingCandidate: Option[C.Saved] = None,
     adoptedDeferral: Vector[GoalPhaseFixIssues.AdoptedDeferral] = Vector.empty,
+    stepEvidenceDeferrals: Vector[(ContextReference, String, Vector[GoalPhaseFixIssues.Disposition])] = Vector.empty,
     priorReviews: Vector[GoalPhaseNativeReview.Prior] = Vector.empty,
     interveningReview: Option[GoalPhaseNativeReview.InterveningEvidence] = None,
     completedCandidates: Vector[GoalPhaseNativeCandidate.Payload] = Vector.empty,
@@ -3540,6 +3541,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                         next.revision.value, answer.resultReference.identity, "HumanDecision", "human",
                         "selected", choice, input.work.stepIdentity)), semantic = false),
                     adoptedDeferral = adopteddeferral,
+                    stepEvidenceDeferrals = if (choice == H.deferStepEvidenceChoice)
+                      cursor.stepEvidenceDeferrals :+ ((answer.resultReference, answer.result.value.rationale, decision.stepEvidenceGaps))
+                      else cursor.stepEvidenceDeferrals,
                     repairWindow = window,
                     developmentReconstructionAnswer = if (input.developmentReconstruction.nonEmpty)
                       Some(answer.result.value.choice -> answer.resultReference) else cursor.developmentReconstructionAnswer,
@@ -4810,9 +4814,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
 
     private def _human_output_c(source: H.Source, findings: N.State, core: ActionCall.Core):
       Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = {
-      val heldOffer = source.controller.canHoldPhaseRepair && source.session.current.suspension.exists(
+      val extendedOffer = (source.controller.canHoldPhaseRepair || source.stepEvidenceGaps.nonEmpty) && source.session.current.suspension.exists(
         _.continuationIdentity.value == H.identity(source).value)
-      val result = if (source.session.current.suspension.nonEmpty && !heldOffer) for {
+      val result = if (source.session.current.suspension.nonEmpty && !extendedOffer) for {
         reader <- source.session.storage.bindDecisionC(H.completionOperation, H.inputCodec)
         question <- reader.loadC(H.identity(source))(using core.executionContext).flatMap(
           _.map(Consequence.success).getOrElse(F.invalid("pending ordered Human question is absent")))
@@ -6791,7 +6795,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         if (_is_review(input) || input.kind == "TriageStep") cursor.candidate else None, cursor.documentpolicy, cursor.findings,
         cursor.dependencyApprovals, cursor.dependencyAdmission, cursor.dependencyChain, cursor.dependencySourceDirection,
         cursor.consumptionDirection, cursor.stepReviewRequest.map(_.reason), _source_history_failure_provenance(cursor),
-        phasefixcheckdeferred, _admission_reuse_summary(input.kind, cursor.validation))
+        phasefixcheckdeferred, _admission_reuse_summary(input.kind, cursor.validation),
+        _step_evidence_notice(cursor, input.kind))
         .map(_.copy(validation = cursor.validation, nativeReview = cursor.nativeReview,
           nativeProgramRepair = cursor.nativeProgramRepair, compilerNoSendReason = _compiler_no_send_reason(cursor),
           repairPlanning = _repair_planning(cursor, input.kind)))
@@ -8252,6 +8257,19 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       _purpose(semantic, failure, review) + guidance.getOrElse("")
     }
 
+    private def _step_evidence_notice(cursor: Cursor, kind: String): String = {
+      val evidence = if (kind == "ReviewPhase") {
+        val pending = cursor.issues.toVector.flatMap(_.issues).filter(GoalPhaseFixIssues.unresolved).map(_.identity).toSet
+        cursor.stepEvidenceDeferrals.flatMap { case (reference, rationale, gaps) =>
+          gaps.filter(gap => pending(gap.issueIdentity)).map(gap =>
+            gap.issueIdentity + " — " + gap.rationale + " (Human direction " + reference.identity +
+              "@" + reference.revision + ": " + rationale + ")")
+        }
+      } else Vector.empty
+      if (evidence.isEmpty) "" else evidence.mkString(
+        "\nEvaluate unverified evidence carried from accepted Steps. Each issue remains open until evaluated or separately deferred by the Phase acceptance policy:\n", "\n", "\n")
+    }
+
     private def _issued_purpose_matches(input: S.Request, cursor: Cursor, semantic: O.Semantic,
       failure: Option[S.CheckFailureContext], review: Option[GoalPhaseNativeReview.Context]): Boolean = {
       val restored = semantic.key.kind == O.WorkKind.RepairStep && semantic.key.step.exists(cursor.deterministicRestored)
@@ -8601,7 +8619,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           H.Source(source, if (cursor.sourceHistoryRecovery.nonEmpty) input else input.copy(issues = cursor.issues), cursor.controller, cursor.from,
             result, cursor.candidate, cursor.documents, cursor.sourceHistoryRecovery, reason,
             cursor.developmentReconstruction.filter(saved => saved.payload.assessment.reasons.nonEmpty &&
-              saved.payload.humanAnswer.isEmpty).map(_.payload), cursor.completedCandidates, N.managementPaths(cursor.findings)))
+              saved.payload.humanAnswer.isEmpty).map(_.payload), cursor.completedCandidates, N.managementPaths(cursor.findings),
+            cursor.validation, cursor.documentpolicy, Some(cursor.dependencyChain)))
         else F.invalid("Human question has no actual Decision predecessor")
       } yield human }.getOrElse(F.invalid("Human question has no genuine preceding semantic result"))
 
@@ -8673,7 +8692,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       stepreviewreason: Option[String] = None,
       sourcehistoryfailedrepair: Option[T.Observed] = None,
       phasefixcheckdeferred: Boolean = false,
-      admissionreusesummary: String = ""): Consequence[Prepared] = for {
+      admissionreusesummary: String = "",
+      stepevidencenotice: String = ""): Consequence[Prepared] = for {
       _ <- GoalPhaseRepairProgress.validateOptionC(input.repairProgress)
       _ <- GoalPhaseAcceptanceBoundary.savedPlanC(input.selectedPlan)
       required <- S.requiredC(input.kind)
@@ -8709,6 +8729,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         else "Implement only the current Step of the complete selected ordered Phase plan") +
         _step_review_motivation(input.kind, stepreviewreason) +
         admissionreusesummary +
+        stepevidencenotice +
         (if (input.kind == "ImplementStep" && input.repairDirective.exists(_.reason.startsWith("Human-requested reconciliation: ")))
           " This is explicit human-requested reconciliation of current scoped development changes, not an independent reviewer finding. Preserve the index and every completed old stage/history effect; old unresolved observations remain UNKNOWN and termination-unconfirmed. First assess whether the current changes require different adopted requirements: if so, return decision-needed with the existing complete bounded planRevision Proposal before implementation. Otherwise reconcile within the saved Plan, checks, ownership and limits. Never execute old intent or repeat old staging/history. Ordinary follow-on candidate staging belongs only to this newly issued generation after its semantic result."
           else "") +

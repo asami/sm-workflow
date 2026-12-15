@@ -24,8 +24,14 @@ import SplitPhaseExplicitPartitionFixture.take
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
 final class GoalPhaseReviewFollowupSpec extends AnyWordSpec with GivenWhenThen with GoalPhaseValidationRecoveryOperationFixture {
+  override protected def recoveryStrategyFixture: Boolean = true
+
   private var _fail_followup = false
   private val _suite = classOf[qualificationfixture.QualificationProductSpec].getName
+  private def _sbt_launches(root: Path): Int = {
+    // The real Compile may evaluate the marker more than once in one SBT process.
+    Files.readString(root.resolve("sbt-executions.txt")).linesIterator.toVector.distinct.size
+  }
 
   override protected def _prepare_sbt_build_(root: Path, scenario: String): Unit = {
     val path = root.resolve("repository/build.sbt")
@@ -80,6 +86,118 @@ final class GoalPhaseReviewFollowupSpec extends AnyWordSpec with GivenWhenThen w
   }
 
   "Review follow-up through the ordinary GoalPhase owner" should {
+    "carry unverified Step evidence into Phase review without repeating the checked Step" in {
+      import GoalPhaseFixIssues as I
+      val root = freshRecoveryRoot("step-evidence-deferral")
+      var id = ""
+      var finalReview = Option.empty[W.Request]
+      val firstCheckCount = 1
+
+      def answerProperties(episode: RecoveryEpisode, question: V.GoalPhaseAdvanceResult,
+          choice: String, rationale: String, register: Boolean): List[Property] = {
+        val answer = V.GoalPhaseOrderedDecisionAnswer(choice, rationale)
+        val reference = V.WorkflowArtifactReference("fixture-" + choice, "1")
+        val evidence = V.WorkflowExecutionEvidence(Vector(reference), Some("participant"), None, None)
+        if (register) episode.prepare { call => for {
+          prepared <- NativeHumanDecisionPreparation.goalC(question.human.get.humanDecisionContext.get,
+            answer, reference, evidence, "participant", "normal-development-host",
+            call.executionContext.clock.instant().minusSeconds(60))
+          _ <- call.createC("host_evidence", prepared.recordIdentity, prepared.record)
+        } yield () }
+        List(Property("sessionId", question.sessionId, None), Property("answer", answer, None),
+          Property("resultReference", reference, None), Property("executionEvidence", evidence, None))
+      }
+
+      withRecoveryEpisode(root, initialize = true) { episode =>
+        id = episode.start().sessionId
+        episode.submitImplementation(episode.advance(id)).accepted shouldBe true
+        val firstReview = episode.advance(id)
+        firstReview.work.map(_.kind) shouldBe Some("ReviewStep")
+        _submit_(episode, id, W.Result("decision-needed", "Two qualification questions remain",
+          Vector("Missing routing evidence", "Missing usage evidence")), "fixture-earlier-step-review")
+        val earlier = episode.advance(id)
+        earlier.human.get.choices should not contain GoalPhaseOrderedHumanDecision.deferStepEvidenceChoice
+        episode.invoke[V.GoalPhaseOrderedDecisionSubmissionResult]("submitGoalPhaseOrderedDecision",
+          answerProperties(episode, earlier, "ResumeAssignedWork", "Collect the independent decision", register = true)).accepted shouldBe true
+        val review = episode.advance(id)
+        episode.prepare(call => call.goalWorkC(InstanceIdentity(id)).map { work =>
+          finalReview = work.current.asInstanceOf[WorkflowContinuation.WorkOrder[W.Request]].request.input.map(_.value)
+        })
+        review.work.map(_.kind) shouldBe Some("ReviewStep")
+        review.validation.get.outcome shouldBe Some("passed")
+        val report = I.Report(Vector(
+          I.Disposition("issue-1", "NOT_REVIEWED", "Routing comparison was not observed", None),
+          I.Disposition("issue-2", "NOT_REVIEWED", "Usage was not observed", None)))
+        _submit_(episode, id, W.Result("decision-needed", "No confirmed blocker; evidence remains unverified",
+          Vector.empty, issueReport = Some(report)), "fixture-final-step-review")
+        episode.advance(id).kind shouldBe "Human"
+      }
+
+      withRecoveryEpisode(root) { episode =>
+        val question = episode.advance(id)
+        val held = episode.current(id)
+        val choice = GoalPhaseOrderedHumanDecision.deferStepEvidenceChoice
+        val rationale = "Both listed items are evidence gaps for Phase evaluation"
+        question.human.get.choices should contain (choice)
+        question.human.get.rationale should include ("issue-1 — Routing comparison was not observed")
+        episode.prepare(call => call.goalQuestionC(InstanceIdentity(id)).map { offered =>
+          import GoalPhaseOrderedHumanDecision as H
+          val issued = offered.current.asInstanceOf[WorkflowContinuation.Decision[H.Input]]
+          val oldChoices = Vector("ResumeAssignedWork", "Defer", "Cancel")
+          val original = offered.copy(current = issued.copy(presentation = MinimalPresentation(
+            "Ordered GoalPhase needs Human direction", Json.obj("choices" -> oldChoices.asJson).noSpaces)))
+          val projected = take(H.projectExtendedQuestionC(original, offered, oldChoices))
+          projected.handle shouldBe original.handle
+          projected.current.asInstanceOf[WorkflowContinuation.Decision[H.Input]].request shouldBe issued.request
+          take(H.issuedChoicesC(original)) shouldBe oldChoices
+          take(H.issuedChoicesC(projected)) shouldBe question.human.get.choices
+          ()
+        })
+        val missing = answerProperties(episode, question, choice, rationale, register = false)
+        episode.call("submitGoalPhaseOrderedDecision", missing).isSuccess shouldBe false
+        val allowed = answerProperties(episode, question, choice, rationale, register = true)
+        val changedAnswer = V.GoalPhaseOrderedDecisionAnswer(choice, "Changed after independent admission")
+        episode.call("submitGoalPhaseOrderedDecision", allowed.map { property =>
+          if (property.name == "answer") Property("answer", changedAnswer, None) else property
+        }).isSuccess shouldBe false
+        val text = root.resolve("repository/value.txt")
+        Files.writeString(text, "candidate drift\n")
+        episode.call("submitGoalPhaseOrderedDecision", allowed).isSuccess shouldBe false
+        episode.current(id).history shouldBe held.history
+        Files.writeString(text, "selected semantic change\n")
+        episode.invoke[V.GoalPhaseOrderedDecisionSubmissionResult]("submitGoalPhaseOrderedDecision", allowed).accepted shouldBe true
+        val closing = episode.current(id)
+        closing.currentProgression.map(_.value) shouldBe Some("phase.Closing")
+        episode.call("submitGoalPhaseOrderedDecision", allowed)
+        episode.current(id).history shouldBe closing.history
+        compileExecutions(root).size shouldBe firstCheckCount
+      }
+
+      withRecoveryEpisode(root) { episode =>
+        val waiting = episode.advance(id)
+        waiting.authorityContext.nonEmpty shouldBe true
+        waiting.work shouldBe None
+        compileExecutions(root).size shouldBe firstCheckCount
+        val review = finalReview.get
+        val closure = GoalPhaseNativeClosure.Input(id, episode.current(id).revision.value.toString,
+          review.selectedPlan.identity, review.selectedPlan.revision, review.stepIdentity.get, review.generation,
+          review.originalBase, review.candidate.get, "fixture-final-step-review")
+        episode.prepare(call => ThreeWorkflowExternalEvidencePorts.stepClosureBindingC(call.core, closure).flatMap(binding =>
+          call.evidenceC(NativeExternalEvidence.Purpose.StepClosure, ThreeWorkflowExternalEvidencePorts.key(id, closure.sourceRevision),
+            ContextReference("fixture-deferral-step-commit", "1"), "participant", binding)))
+        val phase = episode.advance(id)
+        withClue(phase.message) { phase.work.map(_.kind) shouldBe Some("ReviewPhase") }
+        phase.work.get.issues.get.issues.map(issue => issue.identity -> issue.status) shouldBe
+          Vector("issue-1" -> "OPEN", "issue-2" -> "OPEN")
+        take(phase.issuedWorkContext.get.context.toJsonStringC) should include ("Routing comparison was not observed")
+        take(phase.issuedWorkContext.get.context.toJsonStringC) should include ("Both listed items are evidence gaps for Phase evaluation")
+        compileExecutions(root).size shouldBe firstCheckCount + 1
+        val issued = episode.current(id)
+        episode.advance(id).issuedWorkContext shouldBe phase.issuedWorkContext
+        episode.current(id).history shouldBe issued.history
+      }
+    }
+
     "run only the missing fixed suite, retain successful checks and issue a fresh review of the same candidate" in {
       Given("a retained independent Step review of a candidate with a complete successful validation prefix")
       val root = freshRecoveryRoot("review-followup")
@@ -109,7 +227,7 @@ final class GoalPhaseReviewFollowupSpec extends AnyWordSpec with GivenWhenThen w
         review.issuedWorkContext.get.continuationId should not be issued
         review.repairProgress.get.ordinaryCount shouldBe 0
         review.repairProgress.get.automaticCount shouldBe 0
-        Files.readAllLines(root.resolve("sbt-executions.txt")).size shouldBe 3
+        _sbt_launches(root) shouldBe 3
         val record = episode.current(id)
         val followup = record.history.find(_.causation.value.startsWith(R.causePrefix)).get
         val current = episode.retained(id, followup.revision.value.toString, "validation").get.payload
@@ -120,7 +238,7 @@ final class GoalPhaseReviewFollowupSpec extends AnyWordSpec with GivenWhenThen w
         episode.retained(id, source, "validation").get.payload shouldBe original.get.payload
         episode.advance(id).issuedWorkContext shouldBe review.issuedWorkContext
         episode.current(id).revision shouldBe record.revision
-        Files.readAllLines(root.resolve("sbt-executions.txt")).size shouldBe 3
+        _sbt_launches(root) shouldBe 3
       }
     }
 
@@ -170,7 +288,7 @@ final class GoalPhaseReviewFollowupSpec extends AnyWordSpec with GivenWhenThen w
         tested.candidate shouldBe original.candidate
         tested.receipts.head shouldBe original.receipts.head
         tested.receipts.last.sbt.flatMap(_.selection).get.testClasses shouldBe Vector(_suite)
-        Files.readAllLines(root.resolve("sbt-executions.txt")).size shouldBe 2
+        _sbt_launches(root) shouldBe 2
       }
     }
 
@@ -193,7 +311,8 @@ final class GoalPhaseReviewFollowupSpec extends AnyWordSpec with GivenWhenThen w
         failure.receipts.last.processObservation.nonEmpty shouldBe true
         failure.reviewFollowupFailure shouldBe None
         episode.advance(id).issuedWorkContext shouldBe repair.issuedWorkContext
-        Files.readAllLines(root.resolve("sbt-executions.txt")).size shouldBe 2
+        repair.human shouldBe None
+        _sbt_launches(root) shouldBe 2
       } finally _fail_followup = false
     }
 
@@ -223,7 +342,7 @@ final class GoalPhaseReviewFollowupSpec extends AnyWordSpec with GivenWhenThen w
             stream.close()
           }
           episode.describe(id).choices shouldBe Vector("AuthorizeNewAttempt", "Defer")
-          Files.readAllLines(root.resolve("sbt-executions.txt")).size shouldBe 2
+          _sbt_launches(root) shouldBe 2
         }
         withRecoveryEpisode(root) { episode =>
           val terminal = log.toString(java.nio.charset.StandardCharsets.UTF_8)
@@ -272,7 +391,7 @@ final class GoalPhaseReviewFollowupSpec extends AnyWordSpec with GivenWhenThen w
           completed.payload.receipts.last.processObservation shouldBe None
           episode.retained(id, target.sourceRevision, "check-result-1") shouldBe None
           episode.advance(id).issuedWorkContext shouldBe repair.issuedWorkContext
-          Files.readAllLines(root.resolve("sbt-executions.txt")).size shouldBe 2
+          _sbt_launches(root) shouldBe 2
         }
       } finally _fail_followup = false
     }

@@ -369,7 +369,7 @@ private[smworkflow] object ThreeWorkflowExternalEvidencePorts {
     } else for {
       source <- goalHumanSourceC(question)
       binding <- NativeHumanDecisionScope.bindingC(componentInstance, Purpose.GoalHuman, question, submitted, participant,
-        source, Json.obj("choice" -> Json.fromString(submitted.result.value.choice)))
+        source, GoalPhaseOrderedHumanDecision.evidenceDirection(submitted.result.value.choice, submitted.result.value.rationale))
     } yield binding
   }
   def goalReviewBindingC(core: ActionCall.Core, input: GoalPhaseNativeWork.Request,

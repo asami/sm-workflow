@@ -134,14 +134,16 @@ private[smworkflow] object NativeWorkflowOperationOutput {
     _ <- GoalPhaseRepairProgress.validateOptionC(value.work.repairProgress)
     context <- NativeHumanDecisionContext.goalC(core, question)
     choices <- GoalPhaseOrderedHumanDecision.issuedChoicesC(question)
+    reason = if (choices.contains(GoalPhaseOrderedHumanDecision.deferStepEvidenceChoice))
+      GoalPhaseOrderedHumanDecision.stepEvidenceNotice(value) else value.reason
     _ <- if (value != null && value.work != null && value.result != null && value.work.completed != null &&
         value.work.review != null && value.work.decisionContext != null && value.work.repairDirective != null &&
         value.work.checkFailure != null) Consequence.unit
       else Consequence.stateConflict("Issued Goal Human has no business display input")
-  } yield V.GoalPhaseAdvanceResult(question.handle.instanceIdentity.value, "Human", value.reason,
+  } yield V.GoalPhaseAdvanceResult(question.handle.instanceIdentity.value, "Human", reason,
       Some(GoalPhaseOrderedHumanDecision.completionOperation.operation), Some(question.handle.instanceIdentity.value),
       Some("GoalPhaseOrderedDecisionAnswer"), None, None, None,
-      Some(V.GoalPhaseHumanQuestion(goalWork(value.work), _goal_result(value.result), value.reason,
+      Some(V.GoalPhaseHumanQuestion(goalWork(value.work), _goal_result(value.result), reason,
         choices, Some(context), GoalPhasePlanRevision.publicCaptured(value.planRevision),
         value.sourceHistoryRecovery.map(GoalPhaseSourceHistoryRecovery.targetRecord),
         value.developmentReconstruction.map(context => GoalPhaseNativeMetadata.record(
