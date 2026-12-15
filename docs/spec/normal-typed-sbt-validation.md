@@ -151,13 +151,33 @@ independent capability grants, a real absolute normal `sbtExecutable`, finite
 limits and environment. CNCF owns binding, command rendering and terminal
 interpretation. The exact vector after the executable is
 `--batch -Dsbt.server.autostart=false -Dsbt.supershell=false -Dsbt.color=false test`.
-SBT owns its native locks and legitimate tool/JVM children. Product execution
-requires neither a global wrapper nor scripted, Java/SBT JAR fallback, custom
-executor main, isolated caches or permission-symlink workarounds.
+SBT owns its native locks and legitimate tool/JVM children.
+
+## Host-selected shared SBT wrapper
+
+A CNCF runtime that supports process plan v11 lets the operator set
+`serialWrapper` on each applicable `sbtPrograms` entry. Set it to the
+absolute path of `run-native-sbt-serial.sh` and keep `sbtExecutable` pointing
+to the approved SBT launcher. The native entry prepares the invocation's
+permission metadata and invokes the shared `run-sbt-serial.sh`, which
+consumes the metadata before acquiring the same host lock used by
+standalone SBT. When upgrading a v8 plan, keep the
+existing declarations and supply the v11 `flutterPrograms` and
+`scalaToolPrograms` arrays, using empty arrays when those tools are absent.
+The same Scala tool and Flutter declarations are available on subsequent
+GoalPhase Steps.
+
+Each matching typed validation operation uses the host declaration across
+Steps and Sessions. CNCF issues and observes each invocation. The shared
+wrapper serializes participating invocations for one OS user across
+checkouts while SBT keeps its native locks. A confirmed nonstart, a completed
+nonzero exit, and an unconfirmed termination retain their respective
+outcomes in the ordinary GoalPhase validation path. Existing plans without
+a selected wrapper retain their configured CNCF launch behavior.
 
 Development validation follows AGENTS: the registered `cncf_command_runner`
-uses the stable `run-sbt-serial.sh` entry, while sbt owns required native locks.
-Independent top-level invocations can run concurrently without a global lock.
+uses the stable `run-sbt-serial.sh` entry. Independent top-level SBT launches
+on this workstation follow the shared serialization policy.
 The label adapter applies the same preparation to ordinary `testOnly` and its
 `runtimeTestOnly` alias when selected operations require runtime artifacts.
 Ordinary `test` selects FULL through the
