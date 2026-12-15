@@ -1649,9 +1649,17 @@ it in-process requires an already selected supported interpreter. An unavailable
 managed interpreter is an environment precondition failure. Do not download an
 interpreter, fall back to system Python or treat that failure as model absence.
 
-For the agent route, `prepare` emits `launch` with the exact supported
-`collaboration.spawn_agent` arguments. Invoke that ordinary tool once and feed those exact arguments and
-its actual `task_name` return (or an exposed `agent_id` alias) to `launched`. The adapter copies the matching native
+For artifact-backed agent work eligible for the handoff, retain `prepare` and
+call `claim_launch` with its state and the unchanged Request before spawning.
+Retain the claim and invoke `collaboration.spawn_agent` exactly once with the
+exact short `launch` returned by the claim, including its task name and message.
+That message references a separate retained handoff file containing the complete
+generated instructions, which the worker must read in full before acting. Pass
+those exact arguments and the genuine tool return to `launched`; do not spawn
+from the earlier prepared launch. Applicable direct unpinned, non-artifact work
+uses its original prepared launch arguments. For a direct `supplied_review`
+package, use its prepared launch directly and keep it self-contained without
+asking the reviewer to read an artifact, repository or files. The adapter copies the matching native
 role's execution instructions into a fresh context (`agent_type=default`,
 `fork_turns=none`), preserving selected `model` and `reasoning_effort` instead of
 using a fixed Sol Medium role. This grants no new effects. Retain the whole
@@ -1665,6 +1673,19 @@ the ordinary submission once to `submission_with_caller_route` and submit its re
 payload. If the caller has no actual snapshot, omit the observation honestly; do not
 manufacture one or require a user-supplied property. Retain the launch/result artifact
 under the existing evidence owner; no new workflow loop.
+
+For an interrupted pinned WorkOrder, reconcile the original claim and actual
+launch, a fresh matching public Request, the retained stop and terminal worker
+evidence. Confirm there is no completed result or duplicate active work. Use
+`retry_interrupted_launch` only when its recorded stop and state satisfy the
+adapter's eligibility checks; execute its returned launch exactly once and
+pass its exact arguments and genuine return to `launched`. Retain both attempts
+against the original WorkOrder and bind `complete` to the actual returned
+worker and result. Preserve an original mismatch as unsuccessful: a missing
+directive, altered message, unmatched identity or ambiguous outcome is not a
+successful dispatch, and a later retry cannot establish first-launch fidelity.
+Unknown or possibly active effects require observation and the applicable
+admission route, not a blind retry; confirmed nonstart remains distinct.
 
 The adapter's `rejected` operation permits another captured candidate only for
 `kind=model-effort-unavailable`, `executionStarted=false` and a genuine typed
@@ -1742,16 +1763,20 @@ a genuine nonblank trimmed caller identity of at most 1,024 characters without
 controls. If the legacy concrete origin is also supplied, its context must
 agree. Issued requests retain their original bindings.
 
-For large public Requests pass `request_artifact` to `prepare`/`dispatch`: the
-caller-supplied absolute path of the exact retained public Request JSON file.
-The adapter compares its decoded value with the original Request before emitting
-launch arguments. Requests above 131,072 serialized characters require this
-reference; smaller Requests may use it too. The bounded launch message points to
-that exact file and instructs the semantic worker to read needed fields. The
-whole unchanged Request remains in adapter state for binding/restoration. The
-reference grants no private workflow-store access and must stay available to the
-worker. Never guess a path, rewrite the WorkOrder or paste full logs into a tool
-message to replace the verified reference.
+Pinned reference-only work always requires `request_artifact` in
+`prepare`/`dispatch`. Otherwise, when `supplied_review` is absent, it is required
+if `len(json.dumps(request, ensure_ascii=False)) > 131072`; at or below that
+threshold it is optional. An artifact-backed claim also requires it. Supply an
+accessible absolute regular non-symlink file containing the exact retained
+public Request JSON. The adapter decodes it and compares the selected Request
+with the unchanged issued Request, including selection from an explicit native
+detail response; missing, changed or symlink artifacts are rejected. The retained
+instructions refer to that public Request, which must remain available to the worker. Preserve
+the whole original Request in caller state for binding and restoration. A direct
+supplied-package review remains self-contained even above the threshold and
+must receive the complete package without instructions to inspect a checkout or
+open an artifact. The reference grants no private workflow-store access. Never
+guess a path, rewrite the WorkOrder or paste logs in place of the verified reference.
 
 `launched` preserves the raw tool return and accepts its canonical `task_name`
 or legacy `agent_id`; if both occur, they must agree. Use that actual identity in

@@ -30,7 +30,7 @@ import RepositorySyncNativeProgressStore as N
   * @since   Oct. 15, 2026
   *  version Oct. 24, 2026
   *  version Nov. 29, 2026
-  * @version Dec. 10, 2026
+  * @version Dec. 15, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -489,6 +489,9 @@ final class RepositorySyncNativeMergeRepairContinuationSpec extends AnyWordSpec 
         val oldorder = original.current.asInstanceOf[WorkflowContinuation.WorkOrder[R.Request]]
         val oldinput = oldorder.request.input.get.value
         val oldvalidated = episode.stage("merge-validated").get
+        val sharedReview = RepositorySyncNativeMergeReviewContinuation
+        take(sharedReview.reviewStageC(oldvalidated, oldinput, "repair", "actual-review")) shouldBe "ReviewRepairRequired"
+        sharedReview.reviewStageC(oldvalidated, oldinput.copy(indexTree = "e" * 40), "repair", "actual-review").isSuccess shouldBe false
         Then("the actual first review is ReviewStandard with required separately scoped execution")
         oldorder.requirement.reasoningClass shouldBe Some(ReasoningClassReference("ReviewStandard"))
         oldorder.requirement.disposition shouldBe Some(ExecutionDisposition(ExecutionPlacement.Delegated, ExecutionIndependence.Required,
@@ -622,6 +625,12 @@ final class RepositorySyncNativeMergeRepairContinuationSpec extends AnyWordSpec 
         When("a separate owning Advance materializes, stages and executes the new candidate's actual checks")
         val fresh = episode.advance()
         val pending = episode.stage(N.candidateKey(namespace, "pending-merge")).get
+        pending.payload.requiredLint shouldBe None
+        pending.payload.formalFailure shouldBe None
+        pending.payload.mergeCheckContinuation shouldBe None
+        pending.payload.reviewInputs shouldBe None
+        pending.payload.validationPreparation shouldBe None
+        pending.payload.formatting shouldBe None
         val validated = episode.stage(N.candidateKey(namespace, "merge-validated")).get
         val newreview = episode.work(RepositorySyncNativeMergeReviewContinuation.completionOperation, R.inputCodec)
         val neworder = newreview.current.asInstanceOf[WorkflowContinuation.WorkOrder[R.Request]]

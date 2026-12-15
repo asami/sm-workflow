@@ -27,7 +27,7 @@ import RepositorySyncNativeProgressStore as N
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 10, 2026
+  * @version Dec. 15, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object RepositorySyncNativeMergeReviewContinuation {
@@ -196,7 +196,7 @@ private[smworkflow] object RepositorySyncNativeMergeReviewContinuation {
           independent = order.requirement.disposition.exists(d => d.placement == ExecutionPlacement.Delegated &&
             d.independence == ExecutionIndependence.Required), contextAvailable = input.indexTree.nonEmpty)
         result <- runner.filter(_ => decision.nonEmpty) match {
-          case None => _fallback_c(selected, native, selection.left.toOption.map(_.wire).getOrElse("typed-dispatch-runner-unavailable"))
+          case None => _fallback_c(selected, native, selection.left.toOption.map(_.wire).getOrElse("typed-dispatch-policy-ineligible"))
           case Some(runner) => _provider_prompt_c(selected, decision.get).flatMap {
             case Left(reason) => _fallback_c(selected, native, reason)
             case Right(prompt) => for {
@@ -676,19 +676,47 @@ private[smworkflow] object RepositorySyncNativeMergeReviewContinuation {
   private def completedC(plan: Plan, submitted: ContinuationResult[S.Result], policy: I.Policy): Consequence[InstanceRecord] = for {
     _ <- S.admitC(plan.input, submitted.result.value, policy)
     current = plan.next
-    stage = submitted.result.value.decision match {
+    stage <- reviewStageC(plan.source.validated, plan.input, submitted.result.value.decision,
+      submitted.resultReference.identity)
+    entry = HistoryEntry(HistorySequence(current.history.size.toLong + 1), current.revision.next, Lifecycle.Active,
+      Some(ProgressionReference("sync." + stage)), current.correlation, CausationReference(submitted.resultReference.identity),
+      current.derivedCompositeOccurrence, current.committedPredecessor, None)
+    next <- current.appendC(current.revision, entry)
+  } yield next
+
+  private[admission] def reviewStageC(source: N.Stage, input: I.Request,
+    decision: String, reference: String): Consequence[String] = {
+    val ordinary = decision match {
       case "clean" => "MergeTriageClean"
       case "suspicious" | "decline" => "MergeReviewRequired"
       case "accept" => "ReviewAccepted"
       case "repair" => "ReviewRepairRequired"
       case "decision-needed" => "ReviewDecisionRequired"
       case "reject" => "ReviewRejected"
+      case _ => return invalid("review decision is unknown")
     }
-    entry = HistoryEntry(HistorySequence(current.history.size.toLong + 1), current.revision.next, Lifecycle.Active,
-      Some(ProgressionReference("sync." + stage)), current.correlation, CausationReference(submitted.resultReference.identity),
-      current.derivedCompositeOccurrence, current.committedPredecessor, None)
-    next <- current.appendC(current.revision, entry)
-  } yield next
+    if (!Set("accept", "repair", "decision-needed")(decision)) Consequence.success(ordinary)
+    else {
+      val candidate = source.payload.purposes.flatMap(_.candidate).map(c =>
+        WorkflowDevelopmentController.Candidate(c.parent, c.tree)).orElse(source.payload.indexTree.map(tree =>
+        WorkflowDevelopmentController.Candidate(source.payload.before.head, tree)))
+      val verdict = decision match {
+        case "accept" => WorkflowDevelopmentController.ReviewVerdict.Accept
+        case "repair" => WorkflowDevelopmentController.ReviewVerdict.Repair
+        case _ => WorkflowDevelopmentController.ReviewVerdict.Human
+      }
+      candidate.fold(invalid[String]("Review source has no retained candidate")) { expected =>
+        WorkflowDevelopmentController.reviewC(WorkflowDevelopmentController.Stage.Review, expected,
+          source.record.revision.value.toString,
+          WorkflowDevelopmentController.ReviewFinding(WorkflowDevelopmentController.Candidate(input.localTip, input.indexTree),
+            input.validatedRevision, reference, verdict)).map {
+          case WorkflowDevelopmentController.Next.Accept => "ReviewAccepted"
+          case WorkflowDevelopmentController.Next.Repair => "ReviewRepairRequired"
+          case _ => "ReviewDecisionRequired"
+        }
+      }
+    }
+  }
   private def nativeCompletionC(storage: WorkflowComponentStorage) = storage.bindCompletionC(completionOperation,
     S.inputCodec, S.resultCodec, closingType, (_, _) => Consequence.success(Vector.empty))
   private def _retained_next_c(current: InstanceRecord, completion: WorkflowCompletionRecordJsonV1.Record[S.Result]): Consequence[InstanceRecord] = {

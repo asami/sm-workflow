@@ -15,7 +15,8 @@ import org.simplemodeling.textus.smworkflow.value as V
   * The independent reviewer owns the review and provisioning of the returned row.
   * @since   Oct. 14, 2026
   *  version Oct. 27, 2026
-  * @version Nov. 20, 2026
+  *  version Nov. 20, 2026
+  * @version Dec. 15, 2026
   * @author  ASAMI, Tomoharu
   */
 object NativeReviewPreparation {
@@ -82,19 +83,45 @@ object NativeReviewPreparation {
     import org.simplemodeling.textus.smworkflow.admission.GoalTaskRepairContinuation as R
     for {
       _ <- if (description != null && answer != null && reference != null && execution != null &&
-        description.outcome == "decision-required" && description.choices == R.choices &&
+        description.outcome == "decision-required" &&
         description.resumeOperation == R.resumeOperation && answer.reference == reference &&
         execution.workerIdentity.contains(participant) && participant == answer.participant &&
         org.simplemodeling.textus.smworkflow.admission.GoalPhaseRuntimeRepairControl.exact(issuer) && occurredAt != null)
         Consequence.unit else Consequence.stateConflict("Task continuation preparation requires its actual description, Human reference, participant, worker, issuer and time")
       target <- R.targetC(description.target)
       supplied <- R.targetC(answer.target)
-      _ <- if (target == supplied && description.sessionId == target.sessionId && answer.sessionId == target.sessionId &&
+      _ <- if (target == supplied && description.choices == R.choicesFor(target) && description.sessionId == target.sessionId && answer.sessionId == target.sessionId &&
         description.componentInstance == target.componentInstance) Consequence.unit
         else Consequence.stateConflict("Task continuation preparation crosses the exact opaque target")
       binding <- R.bindingC(target.componentInstance, target, answer.choice, answer.rationale, participant,
         org.goldenport.cncf.workflow.ContextReference(reference.identity, reference.revision))
       purpose = NativeExternalEvidence.Purpose.GoalTaskRepairContinuation
+      identity = ThreeWorkflowExternalEvidencePorts.key(reference.identity, reference.revision)
+      encoded <- NativeExternalEvidence.encodeStorageC(NativeExternalEvidence.Evidence(NativeExternalEvidence.schema,
+        purpose.identity, identity, reference.identity, reference.revision, issuer, participant, binding, occurredAt.toString))
+    } yield Prepared(NativeExternalEvidence.recordIdentity(purpose, identity), Record.data(NativeExternalEvidence.storageField -> encoded))
+  }
+
+  private[smworkflow] def standaloneFixRepairContinuationC(description: V.GoalTaskRepairContinuationDescriptionResult,
+    answer: V.GoalTaskRepairContinuationInput, reference: V.WorkflowArtifactReference,
+    execution: V.WorkflowExecutionEvidence, participant: String, issuer: String,
+    occurredAt: Instant): Consequence[Prepared] = {
+    import org.simplemodeling.textus.smworkflow.admission.GoalTaskRepairContinuation as R
+    for {
+      _ <- if (description != null && answer != null && reference != null && execution != null &&
+        description.outcome == "decision-required" && description.resumeOperation == "resumeStandaloneFixRepair" &&
+        answer.reference == reference && execution.workerIdentity.contains(participant) && participant == answer.participant &&
+        org.simplemodeling.textus.smworkflow.admission.GoalPhaseRuntimeRepairControl.exact(issuer) && occurredAt != null)
+        Consequence.unit else Consequence.stateConflict("Standalone repair preparation requires its exact Human evidence")
+      target <- R.targetC(description.target)
+      supplied <- R.targetC(answer.target)
+      _ <- if (target == supplied && description.choices == R.choicesFor(target) &&
+        description.sessionId == target.sessionId && answer.sessionId == target.sessionId &&
+        description.componentInstance == target.componentInstance) Consequence.unit
+        else Consequence.stateConflict("Standalone repair preparation crosses its exact target")
+      binding <- R.standaloneBindingC(target.componentInstance, target, answer.choice, answer.rationale, participant,
+        org.goldenport.cncf.workflow.ContextReference(reference.identity, reference.revision))
+      purpose = NativeExternalEvidence.Purpose.StandaloneFixRepairContinuation
       identity = ThreeWorkflowExternalEvidencePorts.key(reference.identity, reference.revision)
       encoded <- NativeExternalEvidence.encodeStorageC(NativeExternalEvidence.Evidence(NativeExternalEvidence.schema,
         purpose.identity, identity, reference.identity, reference.revision, issuer, participant, binding, occurredAt.toString))

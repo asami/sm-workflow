@@ -11,7 +11,7 @@ import NativeExternalEvidence.Purpose
   * @since   Oct.  8, 2026
   *  version Oct. 26, 2026
   *  version Nov. 17, 2026
-  * @version Dec.  3, 2026
+  * @version Dec. 15, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object NativeReviewScope {
@@ -25,7 +25,7 @@ private[smworkflow] object NativeReviewScope {
       input <- at(body, "target")
       target <- if (purpose == Purpose.StandaloneReview) {
         Json.fromJsonObject(input).as[StandaloneFixExecution.Work].left.map(_.message).flatMap(work =>
-          Either.cond(work.kind == "Review", _standalone(work).asJson, "Standalone scope is not actual review work"))
+          Either.cond(work.kind == "Review", _standalone_target(_standalone(work).asJson), "Standalone scope is not actual review work"))
       } else if (purpose == Purpose.GoalReview) goal(input) else repository(input)
       result <- at(body, "result").flatMap(resultTarget(_, purpose))
       _ <- if (purpose != Purpose.GoalReview) Right(()) else {
@@ -124,6 +124,30 @@ private[smworkflow] object NativeReviewScope {
   private def _standalone(work: StandaloneFixExecution.Work): StandaloneFixExecution.Work =
     work.copy(state = work.state.copy(receipts = work.state.receipts.map(receipt =>
       receipt.copy(sbt = receipt.sbt.map(_facts)))))
+
+  // The public preparation projection omits null optional Git observation fields.
+  // Normalize only those known fields; every other workspace detail remains bound.
+  private[admission] def _standalone_target(target: Json): Json = target.mapObject { root =>
+    root("operatingProfile").flatMap(_.asObject) match {
+      case None => root
+      case Some(profile) => profile("fixWorkspace").flatMap(_.asObject) match {
+        case None => root
+        case Some(workspace) => workspace("source").flatMap(_.asObject) match {
+          case None => root
+          case Some(source) =>
+            val fields = Vector("trackingTip", "counts", "mergeBase")
+            val cleaned = fields.foldLeft(source)((value, key) =>
+              if (value(key).exists(_.isNull)) value.remove(key) else value)
+            val dirty = cleaned("dirty").flatMap(_.asArray).map(rows => Json.fromValues(rows.map(_.mapObject { item =>
+              if (item("renamedFrom").exists(_.isNull)) item.remove("renamedFrom") else item
+            })))
+            val normalized = dirty.fold(cleaned)(value => cleaned.add("dirty", value))
+            root.add("operatingProfile", Json.fromJsonObject(profile.add("fixWorkspace",
+              Json.fromJsonObject(workspace.add("source", Json.fromJsonObject(normalized))))))
+        }
+      }
+    }
+  }
 
   private def resultTarget(input: JsonObject, purpose: Purpose): Either[String, Json] = for {
     fields <- strings(input, Vector("runId", "continuationId", "typeIdentity", "worker"))

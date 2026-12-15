@@ -25,7 +25,8 @@ import GoalPhaseDependencyValidation.given
   * An intent without its actual recorded result is retained, never replayed.
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 30, 2026
+  *  version Nov. 30, 2026
+  * @version Dec. 15, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeCandidate {
@@ -383,6 +384,76 @@ private[smworkflow] object GoalPhaseNativeCandidate {
     } yield () }}
   } yield ()
 
+  /** A dirty worktree whose index already differs from the retained candidate
+    * can still contain the old bytes. Require the actual comparison in that
+    * mixed case; status alone is not evidence of a new source edit. */
+  private[admission] def repairFormatChanged(indexChanged: Boolean, worktreeChanged: Boolean,
+    currentEqualsPrevious: Option[Boolean]): Boolean =
+    if (!worktreeChanged) indexChanged
+    else if (!indexChanged) true
+    else !currentEqualsPrevious.contains(true)
+
+  private def _fresh_format_paths_c(store: Store, parent: O.Snapshot, observed: G.Observed,
+    paths: Vector[String], previous: Option[O.Snapshot]): Consequence[Vector[String]] = {
+    if (paths.isEmpty) Consequence.success(Vector.empty)
+    else previous match {
+      case None => Consequence.success(paths)
+      case Some(snapshot) => for {
+        index <- G.indexTreeC(store.core)
+        before <- GitObjectId.parseC(snapshot.tree)
+        after <- GitObjectId.parseC(index)
+        changes <- if (snapshot.tree == index) Consequence.success(Vector.empty[org.goldenport.cncf.processexecution.GitTreeChange])
+          else E.executeGitC(store.core, GitOperation.TreeChanges(before, after)).flatMap(_.valueC)
+        _ <- if (changes.map(_.path.value).distinct.size == changes.size) Consequence.unit
+          else F.invalid("Formatting baseline has ambiguous indexed source changes")
+        bypath = changes.map(c => c.path.value -> c).toMap
+        dirty = observed.dirty.map(d => d.path -> d).toMap
+        workspace <- WorkspaceId.parseC(RepositorySyncDirectoryList.workspace(store.core, "sm-workflow-repository"))
+        selected <- paths.foldLeft(Consequence.success(Vector.empty[String])) { (prior, path) => for {
+          values <- prior
+          status <- dirty.get(path).map(Consequence.success).getOrElse(F.invalid("Formatting source is not in the actual dirty inventory"))
+          change = bypath.get(path)
+          worktree = status.worktree != ' '
+          same <- if (!worktree || change.isEmpty) Consequence.success(None)
+            else change.get.oldBlob match {
+              case None => Consequence.success(Some(false))
+              case Some(blob) if Set("100644", "100755")(change.get.oldMode) => for {
+                priorBytes <- E.executeGitC(store.core, GitOperation.BlobContent(blob)).flatMap(_.valueC)
+                file <- WorkspaceFilePath.parseC(path)
+                actual <- WorkflowFileExecution.readBytesC(store.core, FileTarget(workspace), file, FileRepresentation.Identity)
+                currentBytes <- actual.bytes.map(Consequence.success).getOrElse(F.invalid("Current repair source bytes are unavailable"))
+              } yield Some(currentBytes == priorBytes.bytes)
+              case _ => F.invalid("Formatting baseline is not a regular retained source file")
+            }
+        } yield if (repairFormatChanged(change.nonEmpty, worktree, same)) values :+ path else values }
+        current <- store.inspectPinnedC(parent)
+        finalIndex <- G.indexTreeC(store.core)
+        _ <- if (current == observed && finalIndex == index) Consequence.unit
+          else F.invalid("Formatting source changed while comparing its retained candidate")
+      } yield selected
+    }
+  }
+
+  /** Old source-history rows that contain an actual post-write hash can prove
+    * later edits without reinterpreting their successful normalization. */
+  private def _changed_reused_paths_c(core: ActionCall.Core, paths: Vector[String],
+    entries: Vector[GoalPhaseSourceHistoryRecovery.CompletedPrefix]): Consequence[Vector[String]] = for {
+    workspace <- WorkspaceId.parseC(RepositorySyncDirectoryList.workspace(core, "sm-workflow-repository"))
+    selected <- paths.foldLeft(Consequence.success(Vector.empty[String])) { (prior, path) => for {
+      values <- prior
+      hashes = entries.filter(_.result.path == path).flatMap(_.result.change.map(_.after)).distinct
+      _ <- if (hashes.size <= 1) Consequence.unit else F.invalid("Reused source has conflicting retained post-write hashes")
+      changed <- hashes.headOption match {
+        case None => Consequence.success(false)
+        case Some(expected) => for {
+          file <- WorkspaceFilePath.parseC(path)
+          bytes <- WorkflowFileExecution.readBytesC(core, FileTarget(workspace), file, FileRepresentation.Identity)
+          actual <- bytes.bytes.map(Consequence.success).getOrElse(F.invalid("Reused source bytes are unavailable"))
+        } yield GoalPhaseNativeScalaCleanup.hashBytes(actual.toArray) != expected
+      }
+    } yield if (changed) values :+ path else values }
+  } yield selected
+
   def ownershipC(session: F.Session, d: F.Declaration, core: ActionCall.Core, controller: O.State): Consequence[Unit] = for {
     actual <- G.observeC(core)
     owned = if (controller.releaseRepairActive) controller.plan.phaseOwnedPaths
@@ -711,8 +782,29 @@ private[smworkflow] object GoalPhaseNativeCandidate {
       else Consequence.success(cleaned)
     normalized <- GoalPhaseNativeSourceHistory.advanceC(store.session, store.d, store.core, store.from,
       organized, store.controller, store.scopeIdentity, store.inspectionStage, history, store.acknowledgeC, trackcleanup)
-    formatted <- if (toolcleanup) GoalPhaseNativeScalaCleanup.formatC(store.session, store.d, store.core, store.from,
-      normalized, store.scopeIdentity, historypaths, preflight, history) else Consequence.success(normalized)
+    formattingPaths <- if (store.whole) Consequence.success(Vector.empty[String])
+      else if (store.primaryRepair.isEmpty && reused.isEmpty) Consequence.success(historypaths)
+      else for {
+        current <- store.inspectPinnedC(parent)
+        previous = store.primaryRepair.flatMap(_.fact.failure.candidate.candidate).orElse(store.controller.candidate)
+        fresh = current.dirty.filter(p => p.index != 'D' && p.worktree != 'D' &&
+          paths.exists(_covers(_, p.path)) && store.pathsOwned(Vector(p.path)) &&
+          (!reused.contains(p.path) || previous.nonEmpty) &&
+          GoalPhaseNativeScalaCleanup.boundedFormatterPath(p.path)).map(_.path).distinct
+        changed <- _fresh_format_paths_c(store, parent, current, fresh, previous)
+        reusedEntries = store.reconstructionPrefixReuse.toVector.flatMap(_.target.completedPrefix) ++
+          store.sourceHistoryRecovery.toVector.flatMap(_.completedPrefix)
+        changedReused <- if (previous.nonEmpty) Consequence.success(Vector.empty[String])
+          else _changed_reused_paths_c(store.core, current.dirty.filter(d => d.index != 'D' && d.worktree != 'D')
+            .map(_.path).filter(reused.contains), reusedEntries)
+        stable <- store.inspectPinnedC(parent)
+        _ <- if (stable == current) Consequence.unit else F.invalid("Reused source changed while comparing retained history")
+      } yield (changed ++ changedReused.filter(path => paths.exists(_covers(_, path)) &&
+        store.pathsOwned(Vector(path)) && GoalPhaseNativeScalaCleanup.boundedFormatterPath(path))).distinct
+    formatHistory <- if (reused.nonEmpty && formattingPaths.exists(reused.contains))
+      GoalPhaseNativeSourceHistory.prepareC(store.core, formattingPaths) else Consequence.success(history)
+    formatted <- if (formattingPaths.nonEmpty) GoalPhaseNativeScalaCleanup.formatC(store.session, store.d, store.core, store.from,
+      normalized, store.scopeIdentity, formattingPaths, preflight, formatHistory) else Consequence.success(normalized)
     staged <- _stage_primary_c(store, selected.copy(record = formatted), parent)
     candidate <- _capture_after_staging_c(store, staged, parent, historical)
   } yield candidate

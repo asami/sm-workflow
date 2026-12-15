@@ -25,7 +25,7 @@ import RepositorySyncPostReviewValidation as P
   * review. Native references retain the old checks and decision-needed result.
   * @since   Nov.  3, 2026
   *  version Nov. 26, 2026
-  * @version Dec.  3, 2026
+  * @version Dec. 15, 2026
   */
 private[smworkflow] object RepositorySyncReviewInputContinuation {
   val policy = "sm-workflow.repository-sync-review-input-continuation.v3"
@@ -240,7 +240,8 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
     t.candidate != null && _native(t.candidate.pending) && _observed(t.candidate.before, historicalconflict = true) && _observed(t.candidate.after) &&
     _oid(t.candidate.tree) && _oid(t.candidate.mergeHead) && _text(t.candidate.method) && t.candidate.checkpoint != null &&
     (t.candidate.checkpoint.isEmpty || _oid(t.candidate.checkpoint)) && _native(t.validated) &&
-    t.candidate.pending.reference.identity == _identity(t.sessionId, t.namespace, "pending-merge", t.phase) &&
+    N.pendingKeys(t.namespace).exists(key =>
+      t.candidate.pending.reference.identity == t.sessionId + ":native-" + t.phase.fold("")(_ + "-") + key) &&
     t.validated.reference.identity == _identity(t.sessionId, t.namespace, "merge-validated", t.phase) &&
     BigInt(t.candidate.pending.nativeRevision) < BigInt(t.validated.nativeRevision) &&
     t.review != null && t.review.continuationId == t.sessionId + ":native-review:" + t.validated.nativeRevision &&
@@ -440,7 +441,7 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
       (if (definedscope) Vector.empty else Vector("Fixed typed Git ignore and FixCheck bindings must match the candidate repository and configured inputs"))).distinct
     target = Target(identity, session.context, core.component.get.core.instanceId.canonicalKey,
       candidate.pending.payload.root, declaration.target.endpoint, current.revision.value.toString, current.causation.value,
-      candidate.namespace, Candidate(NativeReference(ContextReference(_identity(identity, candidate.namespace, "pending-merge", store.phase), "1"),
+      candidate.namespace, Candidate(NativeReference(ContextReference(identity + ":native-" + store.key(N.pendingKey(candidate.namespace, candidate.pending)), "1"),
         candidate.pending.record.revision.value.toString), candidate.pending.payload.before, candidate.pending.payload.after.get,
         candidate.pending.payload.indexTree.get, candidate.pending.payload.mergeHead.get, candidate.pending.payload.method.getOrElse("merge"),
         candidate.pending.payload.checkpoint.getOrElse("")),

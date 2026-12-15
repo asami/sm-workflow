@@ -16,8 +16,8 @@ import org.simplemodeling.textus.smworkflow.preparation.NativeValidationRepairPr
 import SplitPhaseExplicitPartitionFixture.take
 
 /** Pure exact-contract controls; these values supply no actual execution or Human authority.
-  * @since Oct. 24, 2026
-  * @version Oct. 24, 2026
+  * @since   Oct. 24, 2026
+  * @version Dec. 15, 2026
   * @author ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -48,6 +48,15 @@ final class GoalPhaseValidationRepairAdoptionSpec extends AnyWordSpec with Match
   private val _direction = A.Direction(_target, _proposal, "AdoptRepairPlan", "Actual independent fixture answer", "participant", ContextReference("human", "1"))
 
   "Exact validation repair contract" should afterWord("in spec:goal-phase-validation-repair-adoption, example:E2, rules:R2,R4,R5") {
+    "select a repair formatter only when current candidate bytes differ" in {
+      val changed = GoalPhaseNativeCandidate.repairFormatChanged
+      changed(false, false, None) shouldBe false
+      changed(true, false, None) shouldBe true
+      changed(false, true, None) shouldBe true
+      changed(true, true, Some(true)) shouldBe false
+      changed(true, true, Some(false)) shouldBe true
+      changed(true, true, None) shouldBe true
+    }
     "require the historical-specific Human choice while disclosing the unresolved result effects and caller provenance" in {
       Given("a structural historical snapshot with an explicitly unobserved native result")
       val locator = V.WorkflowCodexSourceLocator("fixture-thread", "fixture-turn", "fixture-item")

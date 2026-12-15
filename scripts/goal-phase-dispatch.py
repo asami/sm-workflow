@@ -250,6 +250,25 @@ def alias(value, camel, snake):
     return value.get(camel, value.get(snake))
 
 
+def fix_boundary_normalized(value):
+    """Normalize only the known public Record names in a FIX source capture."""
+    names = {'index_tree': 'indexTree', 'dirty_contents': 'dirtyContents', 'renamed_from': 'renamedFrom',
+             'byte_count': 'byteCount', 'tracking_tip': 'trackingTip', 'merge_base': 'mergeBase',
+             'local_ahead': 'localAhead', 'remote_ahead': 'remoteAhead'}
+    if isinstance(value, list):
+        return [fix_boundary_normalized(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    result = {}
+    for key, item in value.items():
+        canonical = names.get(key, key)
+        converted = fix_boundary_normalized(item)
+        if canonical in result and result[canonical] != converted:
+            raise ValueError('Contradictory FIX workspace aliases: ' + canonical)
+        result[canonical] = converted
+    return result
+
+
 def selected_request(value):
     """Read the exact Request selected by an explicit native detail response.
 
@@ -442,7 +461,9 @@ def concrete_assignment(mapping, decision, candidate):
     if decision is not None and candidate == decision['role']:
         preference = codex_launch_preference(decision)
         if (decision.get('source') == 'textus-ai' and
-                decision.get('reason') == 'Textus AI resolved the issued Codex role'):
+                (alias(decision, 'roleResolution', 'role_resolution') == 'resolved-role' or
+                 (alias(decision, 'roleResolution', 'role_resolution') is None and
+                  decision.get('reason') == 'Textus AI resolved the issued Codex role'))):
             return {key: decision[key] for key in ('model', 'effort')}
         if preference is not None:
             return preference
@@ -532,7 +553,7 @@ def bounded_scope_pins(request, work, issued, scope, repository):
     task_input = state.get('input') if isinstance(state, dict) else None
     ctx = issued.get('context')
     captured = alias(ctx, 'operatingProfile', 'operating_profile') if isinstance(ctx, dict) else None
-    if not isinstance(task_input, dict) or not isinstance(task_input.get('task'), dict) or not isinstance(captured, dict):
+    if not isinstance(task_input, dict) or not isinstance(captured, dict):
         raise ValueError('Bounded Task scope requires its exact issued input and context')
     profile = alias(work, 'operatingProfile', 'operating_profile')
     if (any(alias(profile, camel, snake) != alias(captured, camel, snake) for camel, snake in (
@@ -542,6 +563,8 @@ def bounded_scope_pins(request, work, issued, scope, repository):
         raise ValueError('Bounded Task dispatch differs from its issued context')
     if any(key in captured for key in ('workScope', 'work_scope')) and alias(captured, 'workScope', 'work_scope') != scope:
         raise ValueError('Bounded Task scope differs from its issued context')
+    if fix_boundary_normalized(alias(profile, 'fixWorkspace', 'fix_workspace')) != fix_boundary_normalized(alias(captured, 'fixWorkspace', 'fix_workspace')):
+        raise ValueError('FIX workspace differs from its issued context')
     # A previously issued row can expose a scope on its detail only. Its old
     # issued context remains unchanged and must still select the same route.
     result = alias(request, 'resultType', 'result_type')
@@ -555,9 +578,12 @@ def bounded_scope_pins(request, work, issued, scope, repository):
     finish = alias(issued, 'completionOperation', 'completion_operation')
     delegation = task_input.get('delegation')
     delegate = result == 'DelegateTaskWorkResult'
-    if (result not in ('GoalTaskWorkResult', 'DelegateTaskWorkResult') or
+    standalone = result == 'StandaloneFixWorkResult'
+    if (result not in ('GoalTaskWorkResult', 'DelegateTaskWorkResult', 'StandaloneFixWorkResult') or
             result != alias(issued, 'resultType', 'result_type') or
             not isinstance(finish, dict) or finish.get('operation') != 'submit' + result or
+            (standalone and (task_input.get('task') is not None or kind not in ('Repair', 'Review'))) or
+            (not standalone and not isinstance(task_input.get('task'), dict)) or
             (delegate and (not isinstance(delegation, dict) or delegation.get('role') != 'destination')) or
             (not delegate and delegation is not None) or
             not isinstance(session, str) or not session or
@@ -628,6 +654,66 @@ def pinned_scope_references(original, scope, repository, retained_resource=None,
             if str(Path(root).resolve()) != repository:
                 raise ValueError('Bounded Task repository must be its admitted Git root')
             if require_current:
+                if alias(request, 'resultType', 'result_type') == 'StandaloneFixWorkResult':
+                    profile = alias(work, 'operatingProfile', 'operating_profile')
+                    boundary = alias(profile, 'fixWorkspace', 'fix_workspace')
+                    if (not isinstance(boundary, dict) or set(boundary) not in ({'branch', 'indexTree', 'source'}, {'branch', 'index_tree', 'source'}) or
+                            not isinstance(boundary.get('branch'), str) or not boundary['branch'] or
+                            not isinstance(alias(boundary, 'indexTree', 'index_tree'), str) or
+                            not re.fullmatch(r'(?:[0-9a-f]{40}|[0-9a-f]{64})', alias(boundary, 'indexTree', 'index_tree'))):
+                        raise ValueError('FIX requires its retained branch and index boundary')
+                    if read_git('branch', '--show-current').decode().strip() != boundary['branch']:
+                        raise ValueError('FIX workspace branch differs from its issued source')
+                    if subprocess.run(['git', '-C', repository, 'diff-index', '--cached', '--quiet',
+                                       alias(boundary, 'indexTree', 'index_tree'), '--'], env=env, timeout=10).returncode != 0:
+                        raise ValueError('FIX workspace index differs from its issued source')
+                    entries = read_git('status', '--porcelain=v1', '-z', '--untracked-files=all').split(b'\0')
+                    position = 0
+                    actual_dirty = []
+                    while position < len(entries) and entries[position]:
+                        entry = entries[position]
+                        if len(entry) < 4 or entry[2:3] != b' ':
+                            raise ValueError('Invalid FIX workspace status')
+                        changed = [entry[3:].decode('utf-8')]
+                        position += 1
+                        if b'R' in entry[:2] or b'C' in entry[:2]:
+                            if position >= len(entries) or not entries[position]:
+                                raise ValueError('Invalid FIX rename status')
+                            changed.append(entries[position].decode('utf-8'))
+                            position += 1
+                        actual_dirty.append({'index': chr(entry[0]), 'worktree': chr(entry[1]), 'path': changed[0],
+                                             'renamedFrom': changed[1] if len(changed) > 1 else None})
+                    source = boundary.get('source')
+                    retained_dirty = source.get('dirty') if isinstance(source, dict) else None
+                    contents = alias(source, 'dirtyContents', 'dirty_contents') if isinstance(source, dict) else None
+                    if not isinstance(retained_dirty, list) or not isinstance(contents, list):
+                        raise ValueError('FIX workspace status differs from its retained source')
+                    retained_dirty = [dict(index=item.get('index'), worktree=item.get('worktree'), path=item.get('path'),
+                                           renamedFrom=alias(item, 'renamedFrom', 'renamed_from'))
+                                      for item in retained_dirty if isinstance(item, dict)]
+                    if sorted(retained_dirty, key=lambda item: str(item['path'])) != sorted(actual_dirty, key=lambda item: item['path']):
+                        raise ValueError('FIX workspace status differs from its retained source')
+                    if (len(contents) != len(actual_dirty) or
+                            [v.get('path') for v in contents if isinstance(v, dict)] != sorted(d['path'] for d in actual_dirty)):
+                        raise ValueError('FIX workspace content inventory differs from its retained source')
+                    for content in contents:
+                        path = content['path']
+                        size, digest = alias(content, 'byteCount', 'byte_count'), content.get('sha256')
+                        target = Path(repository) / path
+                        if any((Path(repository) / Path(*Path(path).parts[:n])).is_symlink()
+                               for n in range(1, len(Path(path).parts) + 1)):
+                            raise ValueError('FIX source contains a symbolic link')
+                        if size is None and digest is None:
+                            if target.exists():
+                                raise ValueError('FIX deleted source reappeared')
+                            continue
+                        if (not isinstance(size, int) or isinstance(size, bool) or size < 0 or size > 16 * 1024 * 1024 or
+                                not isinstance(digest, str) or not re.fullmatch(r'[0-9a-f]{64}', digest)):
+                            raise ValueError('FIX source byte evidence is invalid or exceeds the adapter limit')
+                        with target.open('rb') as stream:
+                            data = stream.read(size + 1)
+                        if len(data) != size or hashlib.sha256(data).hexdigest() != digest:
+                            raise ValueError('FIX source bytes differ from its retained source')
                 commit = work['state'].get('commit')
                 expected_head = base
                 if work['kind'] == 'DeliveryAcceptance' and isinstance(commit, dict):
@@ -744,7 +830,8 @@ def prepare(request, mapping, capabilities, root=None, repository=None, request_
         if (not isinstance(runtime_decision, dict) or
                 not {'transport', 'role', 'model', 'effort', 'reason'} <= set(runtime_decision) or
                 set(runtime_decision) - {'transport', 'role', 'model', 'effort', 'reason', 'executionClass', 'execution_class',
-                                         'source', 'codexLaunch', 'codex_launch', 'familySelection', 'family_selection'} or
+                                         'source', 'codexLaunch', 'codex_launch', 'familySelection', 'family_selection',
+                                         'roleResolution', 'role_resolution'} or
                 alias(runtime_decision, 'executionClass', 'execution_class') is not None or
                 runtime_decision['transport'] != 'codex' or runtime_decision['role'] not in candidates or
                 runtime_decision.get('source') not in (None, 'textus-ai') or
@@ -756,6 +843,11 @@ def prepare(request, mapping, capabilities, root=None, repository=None, request_
             raise ValueError('Runtime dispatch decision contradicts the retained logical mapping')
         codex_launch_preference(runtime_decision)
         validate_family_selection(runtime_decision)
+        resolution = alias(runtime_decision, 'roleResolution', 'role_resolution')
+        if ('roleResolution' in runtime_decision or 'role_resolution' in runtime_decision) and (resolution != 'resolved-role' or
+                runtime_decision.get('source') != 'textus-ai' or
+                alias(runtime_decision, 'familySelection', 'family_selection') is None):
+            raise ValueError('Invalid typed Codex role resolution')
     role = {'ImplementStep': 'implementation', 'RepairStep': 'repair',
             'ReviewStep': 'review', 'ReviewPhase': 'review', 'TriageStep': 'analysis',
             'Implement': 'implementation', 'Repair': 'repair', 'Review': 'review',
@@ -1045,6 +1137,350 @@ def launch_identity(result):
     if not identities or not all(isinstance(x, str) and x.strip() == x and x for x in identities) or len(set(identities)) != 1:
         raise ValueError('Missing or contradictory actual task_name/agent_id launch identities')
     return identities[0]
+
+
+LEGACY_READ_ONLY_INSPECTION = 'Read-only search/file/Git inspection needed for the assignment is permitted.\n'
+INTERRUPTED_LAUNCH_SCHEMA = 'sm-workflow.interrupted-caller-launch.v1'
+MISDIRECTED_LAUNCH_SCHEMA = 'sm-workflow.interrupted-design-handoff.v1'
+
+
+def _launch_worktree(state, require_clean=False, prior_status=None):
+    checkout = Path(state['repository'])
+    env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+    env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull, GIT_OPTIONAL_LOCKS='0',
+               GIT_NO_REPLACE_OBJECTS='1', GIT_NO_LAZY_FETCH='1')
+
+    def read_git(*arguments):
+        return subprocess.run(['git', '-C', str(checkout), '-c', 'core.fsmonitor=false', *arguments],
+                              capture_output=True, check=True, timeout=10, env=env).stdout
+
+    try:
+        if not checkout.is_absolute() or checkout.resolve(strict=True) != checkout:
+            raise ValueError('Launch requires the canonical admitted Git workspace')
+        if Path(os.fsdecode(read_git('rev-parse', '--show-toplevel')).rstrip('\n')).resolve() != checkout:
+            raise ValueError('Launch requires the canonical admitted Git workspace')
+        if prior_status is not None:
+            issued = alias(state['request'], 'issuedWorkContext', 'issued_work_context')
+            assessment = alias(issued['context'], 'contextAssessment', 'context_assessment')
+            status = read_git('status', '--porcelain=v1', '--untracked-files=all').decode()
+            owned = set(state['pinnedWork']['requiredPaths'])
+            if (not prior_status or status != prior_status or
+                    any(not line.startswith(' M ') or line[3:] not in owned for line in status.splitlines()) or
+                    read_git('rev-parse', '--verify', 'HEAD').decode().strip() !=
+                    alias(assessment, 'candidateHead', 'candidate_head') or
+                    read_git('rev-parse', '--verify', 'HEAD^{tree}').decode().strip() !=
+                    alias(assessment, 'candidateTree', 'candidate_tree')):
+                raise ValueError('Recovery requires the issued HEAD and the recorded owned unstaged edits')
+        elif require_clean:
+            pinned = state['pinnedWork']
+            if (read_git('rev-parse', '--verify', 'HEAD').decode().strip() != pinned['baseCommit'] or
+                    (pinned['candidateTree'] is not None and
+                     read_git('rev-parse', '--verify', 'HEAD^{tree}').decode().strip() != pinned['candidateTree']) or
+                    read_git('status', '--porcelain=v1', '-z', '--untracked-files=all')):
+                raise ValueError('Interrupted launch recovery requires the clean pinned Git workspace')
+    except (OSError, subprocess.SubprocessError, UnicodeError) as error:
+        raise ValueError('Admitted Git workspace is inaccessible') from error
+
+
+def _launch_handoff_path(state, ordinal=None, started_retry=False):
+    issued = alias(state['request'], 'issuedWorkContext', 'issued_work_context')
+    work = [alias(issued, 'runId', 'run_id'), alias(issued, 'continuationId', 'continuation_id'),
+            alias(issued, 'expectedRevision', 'expected_revision')]
+    if not all(isinstance(value, str) and value and value == value.strip() for value in work):
+        raise ValueError('Exact issued Session, continuation and revision are required for a launch claim')
+    work.append(len(state['attempts']) if ordinal is None else ordinal)
+    if started_retry:
+        work.append('interrupted-started')
+    key = json.dumps(work, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    return Path(state['repository']) / 'target' / 'sm-workflow' / 'tasks' / ('codex-launch-' + hashlib.sha256(key).hexdigest() + '.txt')
+
+
+def _launch_handoff_directory(path, close, create=False):
+    root, *parts = path.parent.parts
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    directory = os.open(root, flags)
+    close.callback(os.close, directory)
+    for index, part in enumerate(parts):
+        if create and index >= len(parts) - 3:
+            try:
+                os.mkdir(part, mode=0o700, dir_fd=directory)
+            except FileExistsError:
+                pass
+        directory = os.open(part, flags, dir_fd=directory)
+        close.callback(os.close, directory)
+    return directory
+
+
+def _handoff_arguments(state, path, full, retry_number=None):
+    guard = (' This is read-only work. Do not edit files.'
+             if state['role'] in ('review', 'analysis') or _delivery_acceptance(state) else '')
+    message = ('Read the complete issued instructions from this exact handoff file before taking any other action: ' +
+               json.dumps(str(path), ensure_ascii=False) + '. Read it in full and follow it exactly.' + guard)
+    name = full['task_name'] if retry_number is None else f"{full['task_name']}_retry_{retry_number}"
+    return dict(full, task_name=name, message=message)
+
+
+def _handoff_launch(state, path, full, interruption):
+    retry_start = _launch_retry_start(state, interruption)
+    retry_number = _launch_retry_number(len(state['attempts']), retry_start)
+    return _handoff_arguments(state, path, full, retry_number)
+
+
+def _modern_interruption(interruption):
+    return (isinstance(interruption, dict) and isinstance(interruption.get('stop'), dict) and
+            interruption['stop'].get('schemaVersion') in (INTERRUPTED_LAUNCH_SCHEMA, MISDIRECTED_LAUNCH_SCHEMA))
+
+
+def _misdirected_identity(state, full, stop, ordinal):
+    """A claimed implementation worker read only a design handoff before interruption."""
+    issued = alias(state['request'], 'issuedWorkContext', 'issued_work_context')
+    expected = _handoff_arguments(state, _launch_handoff_path(state, ordinal), full)
+    record = stop['record']
+    observation = record['agentObservation']
+    identity = launch_identity(record['actualLaunchReturn'])
+    if (state['request']['work']['kind'] != 'ImplementStep' or
+            record['session'] != alias(issued, 'runId', 'run_id') or
+            record['continuationId'] != alias(issued, 'continuationId', 'continuation_id') or
+            record['revision'] != alias(issued, 'expectedRevision', 'expected_revision') or
+            record['claimStatus'] != 'PREPARED' or record['expectedArguments'] != expected or
+            record['nativeSubmission'] != 'none' or record['knownPreviouslyDirty'] is not True or
+            not isinstance(record['worktreeStatus'], str) or not record['worktreeStatus'] or
+            observation['agent'] != identity or
+            not re.fullmatch(r'/(?:[A-Za-z0-9_]+/)*' + re.escape(full['task_name']), identity)):
+        raise ValueError('Wrong assignment or executor for interrupted design handoff')
+    transcript = stop['transcript']
+    turns = transcript['turns']
+    if (transcript['thread']['id'] != observation['child'] or
+            transcript['thread']['status']['type'] != 'idle' or transcript['page']['hasMore'] is not False or
+            len(turns) != 1 or turns[0]['status'] != 'interrupted' or
+            len(observation['turns']) != 1 or observation['turns'][0]['id'] != turns[0]['id'] or
+            observation['turns'][0]['status'] != 'interrupted'):
+        raise ValueError('Complete interrupted worker observation required')
+    actions = [item for item in turns[0]['items'] if item['type'] != 'reasoning']
+    if (len(actions) != 1 or actions[0]['type'] != 'commandExecution' or
+            actions[0]['status'] != 'completed' or actions[0]['exitCode'] != 0):
+        raise ValueError('The interrupted worker must have performed exactly one successful read')
+    match = re.fullmatch(r"/bin/zsh -lc 'cat (/[a-zA-Z0-9_./-]+/phase-design-handoff-[0-9a-f]{64}\.txt)'",
+                         actions[0]['command'])
+    if not match:
+        raise ValueError('Expected only a read of the misdirected design handoff')
+    path = Path(match[1])
+    if ('..' in path.parts or not path.is_relative_to(Path(state['repository']) / 'target' / 'sm-workflow') or
+            record['actualArguments'] != _handoff_arguments(state, path, full)):
+        raise ValueError('The recorded design reference must be the only launch difference')
+    return identity
+
+
+def _interrupted_launch_identity(state, full, interruption, ordinal=None):
+    modern = _modern_interruption(interruption)
+    stop = interruption['stop'] if modern else interruption
+    if modern and stop['schemaVersion'] == MISDIRECTED_LAUNCH_SCHEMA:
+        return _misdirected_identity(state, full, stop, ordinal)
+    continuation = alias(alias(state['request'], 'issuedWorkContext', 'issued_work_context'),
+                         'continuationId', 'continuation_id')
+    if (not state.get('pinnedWork') or
+            not isinstance(stop, dict) or stop.get('continuationId') != continuation or
+            stop.get('nativeSubmission') != 'none' or stop.get('worktreeStatus') != ''):
+        raise ValueError('Recovery requires the original pinned WorkOrder and a clean, unsubmitted stop')
+    if modern:
+        if (set(stop) != {'schemaVersion', 'continuationId', 'executorIdentity', 'confirmedAgentStatus',
+                          'worktreeStatus', 'nativeSubmission'} or
+                set(interruption) != {'stop', 'actualArguments', 'toolResult'} or
+                stop['confirmedAgentStatus'] != 'interrupted' or
+                interruption['actualArguments'] != _handoff_arguments(state, _launch_handoff_path(state, ordinal), full)):
+            raise ValueError('Recovery requires the confirmed interruption of the exact claimed launch')
+        identity = launch_identity(interruption['toolResult'])
+        if (stop['executorIdentity'] != identity or
+                not re.fullmatch(r'/(?:[A-Za-z0-9_]+/)*' + re.escape(full['task_name']), identity)):
+            raise ValueError('Recovery requires the exact canonical interrupted executor of the claimed launch')
+        return identity
+    if state['request']['work']['kind'] != 'ImplementStep':
+        raise ValueError('Legacy recovery requires the original pinned ImplementStep')
+    first, second = stop.get('firstLaunch'), stop.get('secondLaunch')
+    if (not isinstance(first, dict) or not isinstance(second, dict) or
+            first.get('confirmedAgentStatus') != 'interrupted' or second.get('outcome') != 'rejected' or
+            full['message'].splitlines(keepends=True).count(LEGACY_READ_ONLY_INSPECTION) != 1 or
+            first.get('actualArguments') != dict(full, message=full['message'].replace(LEGACY_READ_ONLY_INSPECTION, '', 1)) or
+            second.get('actualArguments') != full):
+        raise ValueError('Recovery requires the exact observed interrupted launch and exact retry arguments')
+    identity = launch_identity(first.get('toolResult'))
+    if (not re.fullmatch(r'/(?:[A-Za-z0-9_]+/)*' + re.escape(full['task_name']), identity) or
+            second.get('toolResult') != f'agent path `{identity}` already exists'):
+        raise ValueError('Recovery requires the exact canonical interrupted agent and its observed name collision')
+    return identity
+
+
+def _launch_retry_start(state, interruption):
+    attempts = state.get('attempts', [])
+    for index, attempt in enumerate(attempts):
+        recovery = attempt.get('interruptedLaunch')
+        if recovery is not None:
+            if (not isinstance(recovery, dict) or set(recovery) != {'fullLaunch', 'interruption'} or
+                    not isinstance(recovery['fullLaunch'], dict) or
+                    not isinstance(recovery['fullLaunch'].get('task_name'), str) or
+                    not isinstance(recovery['fullLaunch'].get('message'), str)):
+                raise ValueError('Retained interrupted predecessor is incomplete')
+            full = recovery['fullLaunch']
+            if (full.get('model') != attempt['concrete']['model'] or
+                    full.get('reasoning_effort') != attempt['concrete']['effort']):
+                raise ValueError('Retained interrupted predecessor crosses the rejected assignment')
+            _interrupted_launch_identity(state, full, recovery['interruption'], ordinal=index)
+            if interruption is not None:
+                raise ValueError('The interrupted predecessor was already used by this WorkOrder')
+            return index
+    return len(attempts) if interruption is not None else None
+
+
+def _launch_retry_number(index, retry_start):
+    return index - retry_start + 2 if retry_start is not None and index >= retry_start else None
+
+
+def _write_launch_handoff(path, data):
+    try:
+        with ExitStack() as close:
+            directory = _launch_handoff_directory(path, close, create=True)
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+            fd = os.open(path.name, flags, 0o600, dir_fd=directory)
+            with os.fdopen(fd, 'wb') as retained:
+                os.fchmod(retained.fileno(), 0o600)
+                retained.write(data)
+                retained.flush()
+                os.fsync(retained.fileno())
+            os.fsync(directory)
+    except FileExistsError as error:
+        raise ValueError('Launch handoff already exists for this issued WorkOrder candidate') from error
+
+
+def _launch_claim_source(state, request):
+    selected = selected_request(request)
+    if (state.get('request') != selected or not state.get('requestArtifact') or state.get('suppliedReview') or
+            any(state.get(key) is not None for key in ('actualLaunch', 'semanticResult', 'submission',
+                                                      'deliveryClarification', 'observed'))):
+        raise ValueError('Launch claim requires the exact artifact-backed Request without a collected result')
+    state = restore(state, request)
+    artifact = Path(state['requestArtifact'])
+    if (not artifact.is_absolute() or artifact.is_symlink() or not artifact.is_file() or
+            selected_request(json.loads(artifact.read_text(encoding='utf-8'))) != selected):
+        raise ValueError('Launch claim requires the exact accessible retained public Request artifact')
+    return state
+
+
+def _match_prepared_launch(state, full):
+    resolved = state['resolved']
+    available = dict(resolved['concrete'], availability='available', source=resolved['source'])
+    replay = resolve(dict(state, status='READY', launch=None), [available])
+    if replay['launch'] != full or replay['routeSelection'] != state['routeSelection']:
+        raise ValueError('Launch claim contradicts the exact prepared instructions or selected route')
+
+
+def _save_launch_handoff(state, full, interruption):
+    path = _launch_handoff_path(state, started_retry=_modern_interruption(interruption))
+    launch = _handoff_launch(state, path, full, interruption)
+    _write_launch_handoff(path, full['message'].encode('utf-8'))
+    state['launchHandoff'] = dict(path=str(path), fullLaunch=full, interruption=copy.deepcopy(interruption))
+    state['launch'] = launch
+    return state
+
+
+def _claim_launch(state, request, interruption):
+    if (state.get('status') != 'PREPARED' or any(state.get(key) is not None for key in (
+            'launchHandoff', 'launchReturn', 'executorIdentity'))):
+        raise ValueError('Launch claim requires PREPARED work without a launch or prior claim')
+    state = _launch_claim_source(state, request)
+    _launch_worktree(state, require_clean=_launch_retry_start(state, interruption) is not None)
+    full = state['launch']
+    _match_prepared_launch(state, full)
+    if interruption is not None:
+        _interrupted_launch_identity(state, full, interruption)
+    return _save_launch_handoff(state, full, interruption)
+
+
+def claim_launch(state, request):
+    """Claim one fresh artifact-backed launch and retain all its prepared instructions."""
+    return _claim_launch(state, request, None)
+
+
+def retry_interrupted_launch(state, request, stop):
+    """Claim the bounded successor to one recorded, confirmed interruption."""
+    if not isinstance(stop, dict) or not state.get('pinnedWork'):
+        raise ValueError('Recovery requires the recorded stop for the original pinned WorkOrder')
+    if stop.get('schemaVersion') == MISDIRECTED_LAUNCH_SCHEMA:
+        handoff = state.get('launchHandoff')
+        if (state.get('status') != 'PREPARED' or not isinstance(handoff, dict) or
+                handoff.get('interruption') is not None or _launch_retry_start(state, None) is not None or
+                state.get('launchReturn') or state.get('executorIdentity') or
+                request.get('availability') != 'available'):
+            raise ValueError('A pending claimed implementation and fresh retained detail are required')
+        state = _launch_claim_source(state, request)
+        full = handoff['fullLaunch']
+        _match_prepared_launch(state, full)
+        _misdirected_identity(state, full, stop, None)
+        _launch_worktree(state, prior_status=stop['record']['worktreeStatus'])
+        return _save_launch_handoff(state, full, dict(stop=stop))
+    if stop.get('schemaVersion') != INTERRUPTED_LAUNCH_SCHEMA:
+        if set(stop) != {'continuationId', 'firstLaunch', 'secondLaunch', 'worktreeStatus', 'nativeSubmission'}:
+            raise ValueError('Recovery requires the exact saved legacy stop fields')
+        return _claim_launch(state, request, stop)
+    handoff = state.get('launchHandoff')
+    if (state.get('status') != 'STARTED' or not isinstance(handoff, dict) or not state.get('launchReturn') or
+            handoff.get('interruption') is not None or _launch_retry_start(state, None) is not None):
+        raise ValueError('Recovery requires the initial claimed STARTED work without a prior recovery')
+    state = _launch_claim_source(state, request)
+    full = handoff['fullLaunch']
+    interruption = dict(stop=stop, actualArguments=state['launch'], toolResult=state['launchReturn'])
+    if _interrupted_launch_identity(state, full, interruption) != state.get('executorIdentity'):
+        raise ValueError('Retained executor contradicts the confirmed interrupted launch')
+    _launch_worktree(state, require_clean=True)
+    _match_prepared_launch(state, full)
+    for key in ('launchReturn', 'executorIdentity', 'observed'):
+        state.pop(key, None)
+    state['status'] = 'PREPARED'
+    return _save_launch_handoff(state, full, interruption)
+
+
+def _retained_launch_handoff(state):
+    handoff = state['launchHandoff']
+    if not isinstance(handoff, dict) or set(handoff) != {'path', 'fullLaunch', 'interruption'}:
+        raise ValueError('Retained launch handoff is incomplete')
+    path = _launch_handoff_path(state, started_retry=_modern_interruption(handoff['interruption']))
+    if (handoff['path'] != str(path) or not isinstance(handoff['fullLaunch'], dict) or
+            not isinstance(handoff['fullLaunch'].get('message'), str) or not handoff['fullLaunch']['message'] or
+            not isinstance(handoff['fullLaunch'].get('task_name'), str) or
+            state['launch'] != _handoff_launch(state, path, handoff['fullLaunch'], handoff['interruption'])):
+        raise ValueError('Retained launch differs from its exact generated handoff')
+    full = handoff['fullLaunch']
+    if handoff['interruption'] is not None:
+        _interrupted_launch_identity(state, full, handoff['interruption'])
+    if state['status'] != 'PREPARED':
+        return full
+    expected = full['message'].encode('utf-8')
+    try:
+        with ExitStack() as close:
+            directory = _launch_handoff_directory(path, close)
+            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+            with os.fdopen(fd, 'rb') as retained:
+                info = os.fstat(retained.fileno())
+                if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600 or
+                        retained.read(len(expected) + 1) != expected):
+                    raise ValueError('Retained launch handoff no longer contains its exact private instructions')
+    except OSError as error:
+        raise ValueError('Retained launch handoff is inaccessible') from error
+    return full
+
+
+def _require_active_launch(state):
+    handoff = state.get('launchHandoff')
+    if (not handoff or handoff.get('interruption') is not None or _launch_retry_start(state, None) is not None or
+            not state.get('pinnedWork')):
+        return
+    path = _launch_handoff_path(state, started_retry=True)
+    try:
+        with ExitStack() as close:
+            directory = _launch_handoff_directory(path, close)
+            os.stat(path.name, dir_fd=directory, follow_symlinks=False)
+    except FileNotFoundError:
+        return
+    raise ValueError('This interrupted launch has an already claimed successor')
 
 
 def attach_subscription_capabilities(exchange, capabilities):
@@ -1364,6 +1800,11 @@ def launched(state, arguments, result):
     if state['status'] != 'PREPARED' or arguments != state['launch']:
         raise ValueError('Actual launch arguments and returned agent identity are required')
     identity = launch_identity(result)
+    if state.get('launchHandoff') is not None:
+        _retained_launch_handoff(state)
+        _require_active_launch(state)
+        if identity.rsplit('/', 1)[-1] != arguments['task_name']:
+            raise ValueError('Actual returned canonical task differs from the claimed launch')
     if state.get('suppliedReview'):
         issued = alias(state['request'], 'issuedWorkContext', 'issued_work_context')
         disposition = alias(issued, 'executionRequirement', 'execution_requirement')['disposition']
@@ -1414,14 +1855,22 @@ def rejected(state, arguments, rejection, capabilities):
     """Only an explicit model/effort absence proving no execution permits the next edge."""
     if state['status'] != 'PREPARED' or arguments != state['launch']:
         raise ValueError('Rejection must bind the prepared launch')
+    if state.get('launchHandoff') is not None:
+        _retained_launch_handoff(state)
+        _require_active_launch(state)
     state = copy.deepcopy(state)
     state['rejection'] = copy.deepcopy(rejection)
     if rejection.get('kind') != 'model-effort-unavailable' or rejection.get('executionStarted') is not False or not rejection.get('source'):
         state['status'] = 'STOPPED'
         return state
-    state['attempts'].append(dict(candidate=state['resolved']['candidate'], concrete=state['resolved']['concrete'],
-                                  status='UNAVAILABLE', executionStarted=False, reason=rejection))
+    attempt = dict(candidate=state['resolved']['candidate'], concrete=state['resolved']['concrete'],
+                   status='UNAVAILABLE', executionStarted=False, reason=rejection)
+    handoff = state.get('launchHandoff')
+    if handoff is not None and handoff['interruption'] is not None:
+        attempt['interruptedLaunch'] = dict(fullLaunch=handoff['fullLaunch'], interruption=handoff['interruption'])
+    state['attempts'].append(attempt)
     state['launch'] = None
+    state.pop('launchHandoff', None)
     state['status'] = 'READY'
     return resolve(state, capabilities)
 
@@ -1494,6 +1943,7 @@ def returned_result(request, value):
 def complete(state, agent_id, semantic_result, observed=None, resources=None):
     if state['status'] not in ('STARTED', 'UNCERTAIN') or launch_identity(state['launchReturn']) != agent_id:
         raise ValueError('Only the actual launched agent can supply its return')
+    _require_active_launch(state)
     if observed is not None and (not isinstance(observed, dict) or observed.get('executorIdentity', agent_id) != agent_id):
         raise ValueError('Execution observation belongs to another agent')
     semantic_result = returned_result(state['request'], semantic_result)
@@ -1554,6 +2004,7 @@ def uncertain(state, agent_id, reason):
     if (state.get('status') != 'STARTED' or launch_identity(state.get('launchReturn')) != agent_id
             or not isinstance(reason, str) or not reason.strip()):
         raise ValueError('Uncertainty requires the actual started agent and a reason')
+    _require_active_launch(state)
     state = copy.deepcopy(state)
     state.update(status='UNCERTAIN', uncertainty=reason)
     return state
@@ -1781,24 +2232,27 @@ def restore(state, request):
             a.get('status') != 'UNAVAILABLE' or a.get('executionStarted') is not False or
             a.get('concrete') != concrete_assignment(state['mapping'], state.get('runtimeDecision'), a['candidate']) for a in prefix):
         raise ValueError('Retained fallback observations contradict the finite candidate prefix')
-    if state.get('launch') is not None:
+    _launch_retry_start(state, None)
+    retained_launch = _retained_launch_handoff(state) if state.get('launchHandoff') is not None else state.get('launch')
+    if retained_launch is not None:
         resolved = state['resolved']
         if len(prefix) >= len(candidates) or resolved['candidate'] != candidates[len(prefix)] or \
                 resolved['concrete'] != concrete_assignment(state['mapping'], state.get('runtimeDecision'), resolved['candidate']) or \
-                not launch_field_matches(state['launch'], 'model', resolved['concrete']['model']) or \
-                not launch_field_matches(state['launch'], 'reasoning_effort', resolved['concrete']['effort']):
+                not launch_field_matches(retained_launch, 'model', resolved['concrete']['model']) or \
+                not launch_field_matches(retained_launch, 'reasoning_effort', resolved['concrete']['effort']):
             raise ValueError('Retained launch contradicts its concrete resolution')
-    if specification is not None and state.get('launch') is not None:
+    if specification is not None and retained_launch is not None:
         encoded = json.dumps(specification, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
-        if encoded not in state['launch'].get('message', ''):
+        if encoded not in retained_launch.get('message', ''):
             raise ValueError('Retained launch lacks its exact issued task specification')
-    if application is not None and state.get('launch') is not None:
+    if application is not None and retained_launch is not None:
         encoded = json.dumps(application, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
-        if encoded not in state['launch'].get('message', ''):
+        if encoded not in retained_launch.get('message', ''):
             raise ValueError('Retained launch lacks its exact adopted strategy application')
     if state.get('launchReturn') is not None:
         identity = launch_identity(state['launchReturn'])
-        if state.get('executorIdentity', identity) != identity:
+        if (state.get('executorIdentity', identity) != identity or
+                (state.get('launchHandoff') is not None and identity.rsplit('/', 1)[-1] != state['launch']['task_name'])):
             raise ValueError('Retained executor contradicts the actual tool return')
     if 'actualLaunch' in state and (state.get('launchReturn') is None or
             not _delivery_launch_arguments(state, state['actualLaunch']) or
@@ -1814,6 +2268,8 @@ def dispatch(request, mapping, capabilities, launch, root=None, repository=None,
     """Use an ordinary caller-supplied tool, preserving exact arguments/return."""
     state = prepare(request, mapping, capabilities, root, repository, request_artifact)
     if state['status'] == 'PREPARED':
+        if state.get('requestArtifact') and not state.get('suppliedReview'):
+            state = claim_launch(state, request)
         arguments = copy.deepcopy(state['launch'])
         result = launch(**arguments)
         state = launched(state, arguments, result)
@@ -1940,7 +2396,12 @@ def _codex_opportunity_facts(operation, previous, state):
             yield skipped, 'skip', 'model-effort-unavailable', 'not-dispatched'
 
 
-def _append_codex_opportunity_events(scope, facts):
+def _append_codex_opportunity_events(scope, facts, retry_start=None):
+    def attempt_identity(index):
+        attempt = f"{scope['continuation']}:codex:{index + 1}"
+        retry_number = _launch_retry_number(index, retry_start)
+        return attempt if retry_number is None else f'{attempt}:retry:{retry_number}'
+
     directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     with ExitStack() as close:
         root, *parts = Path(scope['checkout']).parts
@@ -1962,7 +2423,7 @@ def _append_codex_opportunity_events(scope, facts):
         info = os.fstat(log)
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise OSError('Codex opportunity log must be a regular file owned by the checkout')
-        pending = {(f"{scope['continuation']}:codex:{index + 1}", event)
+        pending = {(attempt_identity(index), event)
                    for index, event, _, _ in facts}
         with os.fdopen(os.dup(log), 'rb') as retained:
             for line in retained:
@@ -1975,7 +2436,7 @@ def _append_codex_opportunity_events(scope, facts):
                         and isinstance(row.get('attempt'), str) and isinstance(row.get('event'), str)):
                     pending.discard((row['attempt'], row['event']))
         for index, event, reason, disposition in facts:
-            attempt = f"{scope['continuation']}:codex:{index + 1}"
+            attempt = attempt_identity(index)
             if (attempt, event) not in pending:
                 continue
             row = dict(scope, schemaVersion=CODEX_OPPORTUNITY_SCHEMA,
@@ -1996,7 +2457,9 @@ def _record_codex_opportunity_transition(operation, previous, state):
                 kind=scope['workKind'], route='codex', disposition='selected', reason='candidate-available'):
             facts = tuple(_codex_opportunity_facts(operation, previous, state))
             if facts:
-                _append_codex_opportunity_events(scope, facts)
+                handoff = previous.get('launchHandoff') or {}
+                retry_start = _launch_retry_start(previous, handoff.get('interruption'))
+                _append_codex_opportunity_events(scope, facts, retry_start)
     except (OSError, RuntimeError):
         print('sm-workflow could not write a Codex opportunity event', file=sys.stderr)
     except ValueError:
@@ -2006,7 +2469,7 @@ def _record_codex_opportunity_transition(operation, previous, state):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=['prepare', 'review_package', 'assemble_review_package', 'launched', 'recover_delivery_launch', 'rejected', 'complete', 'clarify_delivery_result', 'uncertain', 'api_prepare', 'api_started', 'api_complete', 'api_uncertain', 'api_execution_evidence', 'inline_complete', 'execution_evidence', 'caller_route_observation', 'submission_with_caller_route', 'restore', 'phase_design_prepare', 'phase_design_launched', 'phase_design_capture', 'subscription_prepare', 'subscription_design_launched', 'subscription_design_receipt', 'attach_subscription_capabilities'])
+    parser.add_argument('operation', choices=['prepare', 'review_package', 'assemble_review_package', 'claim_launch', 'retry_interrupted_launch', 'launched', 'recover_delivery_launch', 'rejected', 'complete', 'clarify_delivery_result', 'uncertain', 'api_prepare', 'api_started', 'api_complete', 'api_uncertain', 'api_execution_evidence', 'inline_complete', 'execution_evidence', 'caller_route_observation', 'submission_with_caller_route', 'restore', 'phase_design_prepare', 'phase_design_launched', 'phase_design_capture', 'subscription_prepare', 'subscription_design_launched', 'subscription_design_receipt', 'attach_subscription_capabilities'])
     parser.add_argument('input', help='JSON object containing operation arguments; output is stdout only')
     args = parser.parse_args()
     values = json.loads(Path(args.input).read_text())

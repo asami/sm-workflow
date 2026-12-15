@@ -5,6 +5,7 @@
 """Deterministic adapter contracts; tool returns below are specification-owned."""
 import copy
 import concurrent.futures
+import hashlib
 import importlib.util
 import json
 import os
@@ -388,6 +389,18 @@ class DispatchSpec(unittest.TestCase):
             self.assertEqual(resolved['launch']['reasoning_effort'], 'high')
             self.assertEqual(A.restore(resolved, self.request)['launch'], resolved['launch'])
             decision['reason'] = original_reason
+            decision['role_resolution'] = 'resolved-role'
+            decision['family_selection'] = dict(capability='textus-ai.codex-model-family-resolution.v1',
+                family='luna', source='packaged', revision='textus-ai.model-families.v1', availability='available')
+            typed = prepare([configured])
+            self.assertEqual(typed['launch']['model'], 'configured-executor')
+            self.assertEqual(A.restore(typed, self.request)['launch'], typed['launch'])
+            decision['roleResolution'] = 'conflict'
+            with self.assertRaisesRegex(ValueError, 'Contradictory aliases'):
+                prepare([configured])
+            del decision['roleResolution']
+            del decision['role_resolution']
+            del decision['family_selection']
 
             # New issued Work captures both fields, including explicit inheritance.
             decision = profile['dispatch_decision']
@@ -523,6 +536,56 @@ class DispatchSpec(unittest.TestCase):
                         issued_profile['work_scope'] = copy.deepcopy(repair_scope)
                     with self.assertRaisesRegex(ValueError, 'crosses its admitted workspace or inputs'):
                         A.pinned_scope_references(repair, repair_scope, str(checkout), require_current=True)
+
+                    if fresh:
+                        fix = copy.deepcopy(detail)
+                        response = fix['response']
+                        work = response['work']
+                        work['kind'] = work['state']['stage'] = 'Repair'
+                        work['state']['input']['task'] = None
+                        work['state']['input']['delegation'] = None
+                        result_type = 'StandaloneFixWorkResult'
+                        response['result_type'] = result_type
+                        issued = response['issued_work_context']
+                        issued['result_type'] = result_type
+                        issued['completion_operation']['operation'] = 'submitStandaloneFixWorkResult'
+                        scope = work['operating_profile']['work_scope']
+                        scope['kind'] = 'Repair'
+                        scope['result_type'] = result_type
+                        branch = subprocess.check_output(['git', '-C', str(checkout), 'branch', '--show-current'], text=True).strip()
+                        tree = subprocess.check_output(['git', '-C', str(checkout), 'rev-parse', 'HEAD^{tree}'], text=True).strip()
+                        boundary = {'branch': branch, 'index_tree': tree, 'source': {'dirty': [], 'dirtyContents': []}}
+                        work['operating_profile']['fix_workspace'] = boundary
+                        issued['context']['operating_profile'] = copy.deepcopy(work['operating_profile'])
+                        artifact.unlink(missing_ok=True)
+                        A.pinned_scope_references(fix, scope, str(checkout), require_current=True)
+                        (checkout / 'outside').write_text('foreign', encoding='utf-8')
+                        with self.assertRaisesRegex(ValueError, 'status differs'):
+                            A.pinned_scope_references(fix, scope, str(checkout), require_current=True)
+                        (checkout / 'outside').unlink()
+                        source = checkout / 'src' / 'Core.scala'
+                        source.parent.mkdir()
+                        source.write_bytes(b'actual unstaged bytes\n')
+                        source_evidence = {'dirty': [{'index': '?', 'worktree': '?', 'path': 'src/Core.scala', 'renamedFrom': None}],
+                            'dirtyContents': [{'path': 'src/Core.scala', 'byteCount': source.stat().st_size,
+                                               'sha256': hashlib.sha256(source.read_bytes()).hexdigest()}]}
+                        work['operating_profile']['fix_workspace']['source'] = source_evidence
+                        issued['context']['operating_profile'] = copy.deepcopy(work['operating_profile'])
+                        A.pinned_scope_references(fix, scope, str(checkout), require_current=True)
+                        projected = issued['context']['operating_profile']['fix_workspace']
+                        projected['indexTree'] = projected.pop('index_tree')
+                        projected['source']['dirty_contents'] = projected['source'].pop('dirtyContents')
+                        projected['source']['dirty'][0]['renamed_from'] = projected['source']['dirty'][0].pop('renamedFrom')
+                        projected['source']['dirty_contents'][0]['byte_count'] = projected['source']['dirty_contents'][0].pop('byteCount')
+                        A.pinned_scope_references(fix, scope, str(checkout), require_current=True)
+                        source.write_bytes(b'altered unstaged bytes\n')
+                        with self.assertRaisesRegex(ValueError, 'source bytes differ'):
+                            A.pinned_scope_references(fix, scope, str(checkout), require_current=True)
+                        source.unlink()
+                        source.parent.rmdir()
+                        issued['context']['operating_profile']['fix_workspace']['branch'] = 'different'
+                        with self.assertRaisesRegex(ValueError, 'workspace differs'):
+                            A.pinned_scope_references(fix, scope, str(checkout), require_current=True)
 
     def test_subscription_capabilities_preserve_real_facts_without_discovery(self):
         exchange = {'schema': 'codex.caller-tool-exchange.v1', 'directReply': {'actual': True}}
@@ -1407,6 +1470,51 @@ class DispatchSpec(unittest.TestCase):
             if mutation == 'unknown-model': value['executor']['model'] = 'gpt-6-terra'
             with self.assertRaises(ValueError, msg=mutation):
                 A.prepare(invalid, self.mapping, self.facts, ROOT, ROOT)
+
+    def test_claimed_handoff_preserves_strategy_and_refuses_crossed_launch(self):
+        request = copy.deepcopy(self.request)
+        request['session_id'] = 'session'
+        request['issued_work_context']['run_id'] = 'session'
+        request['work'].update(step_identity='S', candidate={'head': 'h', 'tree': 't'},
+            selected_plan={'identity': 'plan', 'revision': 'v1',
+                           'steps': [{'identity': 'S', 'checks': ['compile', 'test-admission']}]})
+        application = {'schema': 'sm-workflow.strategy-application.v1', 'session': 'session',
+            'planIdentity': 'plan', 'planRevision': 'v1', 'workKind': 'ReviewStep', 'step': 'S',
+            'generation': 1, 'candidate': {'head': 'h', 'tree': 't'}, 'phaseReference': 'phase',
+            'stepReferences': ['step'], 'mandatoryChecks': ['compile', 'test-admission'],
+            'instructions': [{'identity': 'phase', 'text': 'phase instructions'},
+                             {'identity': 'step', 'text': 'step instructions'},
+                             {'identity': 'strategy-safeguards', 'text': 'safeguards'}], 'digest': ''}
+        application['digest'] = hashlib.sha256(json.dumps(application, ensure_ascii=False, sort_keys=True,
+            separators=(',', ':')).encode()).hexdigest()
+        request['issued_work_context']['context'] = {'strategy_context': {'session': 'session',
+            'generation': 1, 'application': application}}
+        with tempfile.TemporaryDirectory() as directory:
+            checkout = (Path(directory) / 'checkout').resolve()
+            checkout.mkdir()
+            subprocess.run(['git', 'init', '-q', str(checkout)], check=True)
+            artifact = (Path(directory) / 'request.json').resolve()
+            artifact.write_text(json.dumps(request), encoding='utf-8')
+            prepared = A.prepare(request, self.mapping, self.facts, ROOT, checkout, str(artifact))
+            full = prepared['launch']['message']
+            claimed = A.claim_launch(prepared, request)
+            self.assertEqual(Path(claimed['launchHandoff']['path']).read_text(), full)
+            self.assertIn(json.dumps(application, ensure_ascii=False, sort_keys=True,
+                                     separators=(',', ':')), full)
+            self.assertIn('This is read-only work. Do not edit files.', claimed['launch']['message'])
+            self.assertEqual(A.restore(claimed, request), claimed)
+            with self.assertRaises(ValueError):
+                A.claim_launch(prepared, request)
+            for changed in (dict(claimed['launch'], message=claimed['launch']['message'].replace(
+                                ' This is read-only work. Do not edit files.', '')),
+                            dict(claimed['launch'], task_name='crossed')):
+                with self.assertRaises(ValueError):
+                    A.launched(claimed, changed, {'task_name': '/root/' + changed['task_name']})
+            with self.assertRaises(ValueError):
+                A.launched(claimed, claimed['launch'], {'task_name': '/root/crossed'})
+            started = A.launched(claimed, claimed['launch'], {'task_name': '/root/' + claimed['launch']['task_name']})
+            self.assertEqual(A.restore(started, request), started)
+            self.assertEqual(A.restore(prepared, request), prepared)
 
     def test_nonavailability_failures_and_unknown_capability_never_fallback(self):
         state = self.prepare()

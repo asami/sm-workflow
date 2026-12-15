@@ -830,3 +830,10 @@ Fresh bounded Step design selects Terra medium; complex or unclassified Step des
 and Phase design select Astra medium. The classification is independent of model
 spelling. Sol remains the role-derived family for hardest work. Historical
 decisions and explicit host selections retain their recorded launch preferences.
+
+A fresh Textus AI role resolution records `roleResolution: resolved-role` with
+its family evidence. The typed marker makes the selected model and effort
+authoritative even if the explanatory reason changes or inherited launch fields
+are present. Historical records without the marker retain their original
+interpretation, including inherited launch settings. Conflicting camel-case and
+snake-case decision aliases are rejected before launch.

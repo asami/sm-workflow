@@ -22,7 +22,8 @@ import RepositorySyncPurposeTestInterruption as T
   * @since   Oct.  7, 2026
   *  version Oct. 27, 2026
   *  version Nov. 20, 2026
-  * @version Nov. 27, 2026
+  *  version Nov. 27, 2026
+  * @version Dec. 15, 2026
   */
 private[smworkflow] object NativeExternalEvidence {
   val prefix = "sm-workflow.external-evidence."
@@ -37,6 +38,7 @@ private[smworkflow] object NativeExternalEvidence {
     case DelegateAdoption extends Purpose("delegate-task-requester-artifact-adoption")
     case StandaloneReview extends Purpose("standalone-fix-independent-review")
     case StandaloneValidationRecovery extends Purpose("standalone-fix-validation-recovery")
+    case StandaloneFixRepairContinuation extends Purpose("standalone-fix-repair-continuation")
     case DelegateTaskValidationRecovery extends Purpose("delegate-task-validation-recovery")
     case GoalTaskMalformedIssuedWorkRecovery extends Purpose("goal-task-malformed-issued-work-recovery")
     case GoalTaskMalformedIssuedWorkNonexecution extends Purpose("goal-task-malformed-issued-work-nonexecution")
@@ -367,6 +369,12 @@ private[smworkflow] object NativeExternalEvidence {
           answer.downField("reference").get[String]("identity").contains(value.reference) &&
           answer.downField("reference").get[String]("revision").contains(value.revision)) Consequence.unit
       else Consequence.securityPermissionDenied("DelegateTask continuation Human evidence crosses its participant or reference")
+    } else if (purpose == Purpose.StandaloneFixRepairContinuation) {
+      val answer = selected.hcursor.downField("standaloneFixRepairContinuation").downField("answer")
+      if (answer.get[String]("participant").contains(value.participant) &&
+          answer.downField("reference").get[String]("identity").contains(value.reference) &&
+          answer.downField("reference").get[String]("revision").contains(value.revision)) Consequence.unit
+      else Consequence.securityPermissionDenied("Standalone repair Human evidence crosses its participant or reference")
     } else if (purpose == Purpose.GoalTaskRepairContinuation) {
       val answer = selected.hcursor.downField("goalTaskRepairContinuation").downField("answer")
       if (answer.get[String]("participant").contains(value.participant) &&
@@ -432,6 +440,7 @@ private[smworkflow] object NativeExternalEvidence {
     val selected = purpose match {
       case Purpose.GoalTaskValidationContinuation => GoalTaskValidationContinuation.selectBinding(value)
       case Purpose.GoalTaskRepairContinuation => GoalTaskRepairContinuation.selectBinding(value)
+      case Purpose.StandaloneFixRepairContinuation => GoalTaskRepairContinuation.selectStandaloneBinding(value)
       case Purpose.DelegateTaskRepairContinuation => DelegateTaskRepairContinuation.selectBinding(value)
       case Purpose.DelegateTaskSemanticContinuation => DelegateTaskSemanticContinuation.selectBinding(value)
       case Purpose.DelegateTaskReviewContinuation => DelegateTaskReviewContinuation.selectBinding(value)

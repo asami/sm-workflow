@@ -59,7 +59,7 @@ import RepositorySyncManagedGitObservation as G
   *  version Oct. 31, 2026
   *  version Oct. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 12, 2026
+  * @version Dec. 15, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeWorkContinuation {
@@ -8235,6 +8235,15 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     }
 
     private def _preissue_c(plan: Prepared, core: ActionCall.Core): Consequence[Unit] = for {
+      _ <- if (Set("ImplementStep", "RepairStep")(plan.input.kind))
+        plan.input.stepIdentity.flatMap(id => plan.input.selectedPlan.steps.find(_.identity == id)).fold(Consequence.unit) { step =>
+          val kind = if (plan.input.kind == "ImplementStep") WorkflowDevelopmentController.WorkKind.Implement
+            else WorkflowDevelopmentController.WorkKind.Repair
+          WorkflowDevelopmentController.workEntryC(WorkflowDevelopmentController.WorkEntry(kind, step.identity,
+            step.ownedPaths, plan.candidate.toVector.flatMap(_.payload.selectedPaths), step.checks,
+            plan.input.candidate.map(c => WorkflowDevelopmentController.Candidate(c.head, c.tree)),
+            plan.controller.stepReviewRequired)).map(_ => ())
+        } else Consequence.unit
       _ <- if (plan.input.checkFailure.exists(_.stepTestReportRepair.nonEmpty)) for {
         _ <- U.beforeIssueC(d, core, plan.controller)
         _ <- GoalPhaseDependencySourceRevision.chainFreshnessC(core, Some(plan.dependencyChain),

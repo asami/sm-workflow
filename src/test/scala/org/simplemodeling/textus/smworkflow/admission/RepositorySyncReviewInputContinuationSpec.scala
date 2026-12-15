@@ -66,12 +66,21 @@ private[admission] object RepositorySyncReviewInputContinuationFixture {
   * production eligibility predicates. Native process evidence is separate.
   * @since   Nov.  3, 2026
   *  version Nov. 26, 2026
-  * @version Dec.  3, 2026
+  * @version Dec. 15, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
 final class RepositorySyncReviewInputContinuationSpec extends AnyWordSpec with Matchers with GivenWhenThen {
   import RepositorySyncReviewInputContinuationFixture.*
+
+  "formatted candidate reference" should {
+    "retain original compatibility and reject crossed namespaces" in {
+      val formatted = target.copy(candidate = target.candidate.copy(pending = target.candidate.pending.copy(reference = ContextReference("session:native-format-pending-merge", "1"))))
+      R.decodeTarget(target.asJson) shouldBe Right(target)
+      R.decodeTarget(formatted.asJson) shouldBe Right(formatted)
+      R.decodeTarget(formatted.copy(candidate = formatted.candidate.copy(pending = formatted.candidate.pending.copy(reference = ContextReference("session:native-repair-1-format-pending-merge", "1")))).asJson).isLeft shouldBe true
+    }
+  }
 
   "Retained input classification" should {
     "retain the actual full checks for corrected documents without adding unselected lint" in {

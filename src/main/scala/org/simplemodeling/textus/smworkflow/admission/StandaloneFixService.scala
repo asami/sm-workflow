@@ -1,6 +1,7 @@
 package org.simplemodeling.textus.smworkflow.admission
 
 import cats.data.NonEmptyVector
+import io.circe.syntax.*
 import org.goldenport.{Consequence, ConsequenceT}
 import org.goldenport.cncf.action.{ActionCall, CommandAction, CommandExecutionMode, ProcedureActionCall}
 import org.goldenport.cncf.component.ComponentCreate
@@ -14,10 +15,11 @@ import org.goldenport.protocol.spec as spec
 import org.simplemodeling.textus.smworkflow.{SmWorkflowComponent, value as V}
 import StandaloneFixNativeRun as N
 import StandaloneFixExecution as S
+import GoalTaskRepairContinuation.given
 
 /** Ordinary public operations around the canonical CNCF continuation engine.
   * @since   Oct. 26, 2026
-  * @version Oct. 26, 2026
+  * @version Dec. 15, 2026
   */
 private[smworkflow] object StandaloneFixService {
   def bindC(creation: ComponentCreate, declaration: GoalPhaseNativeRun.Declaration): Consequence[spec.ServiceDefinition] = for {
@@ -39,10 +41,102 @@ private[smworkflow] object StandaloneFixService {
         NativeExternalEvidence.bindBoundedC(creation.configuration, h).flatMap(reader =>
           new ThreeWorkflowExternalEvidencePorts(reader).standaloneValidationRecovery.admitC(core, reference, binding))
     })
+    renewal = new GoalTaskRepairContinuation.EvidencePort {
+      def admitC(core: ActionCall.Core, reference: ContextReference, binding: io.circe.Json): Consequence[Unit] =
+        NativeExternalEvidence.bindBoundedC(creation.configuration, h).flatMap(reader =>
+          new ThreeWorkflowExternalEvidencePorts(reader).standaloneFixRepairContinuation.admitC(core, reference, binding))
+    }
     service = NativeWorkflowDescriptionMetadata.service(SmWorkflowComponent.StandaloneFixServiceService,
       spec.OperationDefinitionGroup(NonEmptyVector.of(new Operation(true, h, definition, selections),
-        new Operation(false, h, definition, selections), new ReviewOriginStart(h, definition, selections), new InformationOperation(h, definition), wrapped).concat(recovery)))
+        new Operation(false, h, definition, selections), new ReviewOriginStart(h, definition, selections), new InformationOperation(h, definition), wrapped)
+        .concat(recovery).concat(Vector(new RepairRenewal(false, h, definition, renewal),
+          new RepairRenewal(true, h, definition, renewal)))))
   } yield NativeWorkflowResultInput.standalone(service, creation, h, definition)
+
+  private final class RepairRenewal(resume: Boolean, h: N.Host, definition: DefinitionBinding,
+    evidence: GoalTaskRepairContinuation.EvidencePort) extends spec.OperationDefinition {
+    private val R = GoalTaskRepairContinuation
+    val specification = NativeWorkflowDescriptionMetadata.operation(if (resume)
+      SmWorkflowComponent.StandaloneFixServiceService.ResumeStandaloneFixRepairOperation
+      else SmWorkflowComponent.StandaloneFixServiceService.DescribeStandaloneFixRepairContinuationOperation)
+    def createOperationRequest(incoming: Request): Consequence[OperationRequest] = Consequence.success(new CommandAction {
+      val request = incoming
+      override def commandExecutionMode = CommandExecutionMode.Sync
+      def createCall(c: ActionCall.Core): ActionCall = new ProcedureActionCall {
+        val core = c
+        def execute(): Consequence[OperationResponse] = for {
+          input <- if (resume) NativeWorkflowOperationInput.valueC[V.GoalTaskRepairContinuationInput](incoming, "input")
+            .map[Either[V.GoalTaskRepairContinuationInput, V.GoalTaskRepairContinuationDescriptionInput]](Left(_))
+            else NativeWorkflowOperationInput.valueC[V.GoalTaskRepairContinuationDescriptionInput](incoming, "input")
+              .map[Either[V.GoalTaskRepairContinuationInput, V.GoalTaskRepairContinuationDescriptionInput]](Right(_))
+          session = input.fold(_.sessionId, _.sessionId)
+          context <- NativeWorkflowSessionInput.contextC(core.executionContext, Some(session))
+          selected = core.copy(executionContext = context)
+          storage <- N.storageC(h, definition, selected)
+          instances <- storage.bindInstancesC()(using context)
+          current <- instances.loadC(InstanceIdentity(session))(using context).flatMap(
+            _.map(Consequence.success).getOrElse(N.invalid("Standalone repair Session is absent")))
+          _ <- WorkflowForceClosure.requireOpenC(current)
+          _ <- if (current.definition == definition && current.lifecycle == Lifecycle.Active) Consequence.unit
+            else N.invalid("Standalone repair requires its exact active definition")
+          source <- if (current.suspension.nonEmpty) Consequence.success(current.revision.value - 1L)
+            else if (current.causation.value.startsWith("standalone-completed:"))
+              current.causation.value.stripPrefix("standalone-completed:").takeWhile(_ != ':').toLongOption
+                .map(Consequence.success).getOrElse(N.invalid("Standalone completion source is malformed"))
+            else Consequence.success(current.revision.value)
+          payload <- N.loadPayloadC(storage, session, source, selected)
+          _ <- if (payload.state.input.task.isEmpty && payload.state.input.delegation.isEmpty &&
+            !Set("Accepted", "NoChange")(payload.state.stage)) Consequence.unit
+            else N.invalid("Standalone renewal cannot reopen another owner or a terminal result")
+          _ <- GoalPhaseParticipantAdmission.admitC(payload.state.participant, context)
+          owner = selected.component.get.core.instanceId.canonicalKey
+          retained <- R.retainedC(payload, owner, session, current.revision.value).fold(N.invalid(_), Consequence.success)
+          requested <- input.fold(i => R.targetC(i.target).map(Some(_)), _ => Consequence.success(None))
+          previous = requested.flatMap(target => retained.find(_._2 == target))
+          result <- previous match {
+            case Some((direction, target)) => input match {
+              case Left(answer) if R.Direction(target.asJson, answer.choice, answer.rationale, answer.participant,
+                  ContextReference(answer.reference.identity, answer.reference.revision)) == direction =>
+                Consequence.success(_renewal_output(target, "already-resumed", "Original standalone renewal retained"))
+              case _ => N.invalid("Repeated standalone renewal differs from its original direction")
+            }
+            case None if input.isRight && payload.state.stage != "Human" && retained.nonEmpty =>
+              Consequence.success(_renewal_output(retained.head._2, "already-resumed", "Latest standalone renewal retained"))
+            case None => for {
+              _ <- if (current.suspension.isEmpty && R.standaloneEligible(payload)) Consequence.unit
+                else N.invalid("Standalone repair has no exact exhausted window or has pending work")
+              frontier <- WorkflowInstanceRecordJsonV1.encodeC(current).flatMap(text =>
+                io.circe.parser.parse(text).fold(e => N.invalid(e.message), Consequence.success))
+              target = R.Target(owner, session, payload.state.participant, current.revision.value, frontier, payload)
+              result <- input match {
+                case Right(_) => Consequence.success(_renewal_output(target, "decision-required", "Separate exact Human direction is required"))
+                case Left(answer) => for {
+                  _ <- if (requested.contains(target)) Consequence.unit else N.invalid("Standalone renewal target changed")
+                  reference = ContextReference(answer.reference.identity, answer.reference.revision)
+                  _ <- if (!retained.exists(_._1.reference == reference)) Consequence.unit
+                    else N.invalid("Standalone renewal requires a distinct Human reference")
+                  binding <- R.standaloneBindingC(owner, target, answer.choice, answer.rationale, answer.participant, reference)
+                  _ <- evidence.admitC(selected, reference, binding)
+                  response <- if (answer.choice == "Defer") Consequence.success(_renewal_output(target, "deferred", "Human deferred; no checkpoint appended"))
+                    else for {
+                      _ <- if (h.root == payload.root && h.branch == payload.branch && h.repository == payload.state.input.repositoryIdentity)
+                        Consequence.unit else N.invalid("Standalone renewal crosses its host root, branch or repository")
+                      _ <- N.freshC(payload, selected)
+                      direction = R.Direction(target.asJson, answer.choice, answer.rationale, answer.participant, reference)
+                      _ <- N.saveC(h, storage, current, payload.copy(state = payload.state.copy(stage = "Repair"),
+                        repairContinuation = Some(direction)), selected)
+                    } yield _renewal_output(target, "resumed-awaiting-advance", "Same standalone Session retains the renewed repair window")
+                } yield response
+              }
+            } yield result
+          }
+        } yield result
+      }
+    })
+    private def _renewal_output(target: R.Target, outcome: String, message: String): OperationResponse =
+      NativeWorkflowOperationOutput.response(V.GoalTaskRepairContinuationDescriptionResult(target.sessionId,
+        target.componentInstance, outcome, message, target.asJson.noSpaces, R.choicesFor(target), "resumeStandaloneFixRepair"))
+  }
 
   private final class Operation(start: Boolean, h: N.Host, definition: DefinitionBinding,
     selections: ProfileStartAdmission.CallScopedSelectionPort) extends spec.OperationDefinition {
@@ -158,14 +252,20 @@ private[smworkflow] object StandaloneFixService {
       val closing = new WorkflowCompletionServiceOperation.ClosingProgram[S.Result] {
         def selectC(submitted: ContinuationResult[S.Result], current: InstanceRecord) = core.map { call => for {
           actual <- issued.loadC(submitted.continuationId).flatMap(_.map(Consequence.success).getOrElse(N.invalid("Result is not assigned")))
+          _ <- WorkflowProtocolV1.admitResultC(actual, submitted)
           work <- actual.current match {
-            case order: WorkflowContinuation.WorkOrder[S.Work] => order.request.input.map(i => Consequence.success(i.value))
-              .getOrElse(N.invalid("Assigned input missing"))
+            case order: WorkflowContinuation.WorkOrder[S.Work] => N._admit_operating_execution_c(order, submitted.evidence)
+              .flatMap(_ => order.request.input.map(i => Consequence.success(i.value)).getOrElse(N.invalid("Assigned input missing")))
             case _ => N.invalid("Result is not standalone WorkOrder")
           }
           revision <- scala.util.Try(work.sourceRevision.toLong).toOption.map(Consequence.success)
             .getOrElse(N.invalid("Assigned source revision is malformed"))
           payload <- N.loadPayloadC(storage, current.identity.value, revision, call)
+          _ <- if (work.operatingProfile.flatMap(_.fixWorkspace).forall(boundary =>
+              boundary.branch == payload.branch && work.dispatchRoot.contains(payload.root) &&
+              work.operatingProfile.flatMap(_.workScope).exists(scope =>
+                scope.identity == submitted.continuationId.value && scope.base.contains(payload.baseHead)))) Consequence.unit
+            else N.invalid("FIX execution capture crosses its retained workspace or continuation")
           _ <- GoalPhaseParticipantAdmission.admitC(payload.state.participant, call.executionContext)
           _ <- if (payload.state == work.state && work.session == current.identity.value && work.kind == payload.state.stage)
             Consequence.unit else N.invalid("Result crosses the retained standalone request")

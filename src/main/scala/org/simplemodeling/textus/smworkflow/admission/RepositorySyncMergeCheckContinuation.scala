@@ -27,7 +27,7 @@ import RepositorySyncPurposeContentContinuation.{canonical, exact, ordinary, rev
   * No adoption or source preparation performs a Git mutation or executes SBT.
   * @since   Nov.  4, 2026
   *  version Nov. 21, 2026
-  * @version Dec.  4, 2026
+  * @version Dec. 15, 2026
   */
 private[smworkflow] object RepositorySyncMergeCheckContinuation {
   val policy = "sm-workflow.repository-sync-merge-check-continuation.v1"
@@ -199,7 +199,7 @@ private[smworkflow] object RepositorySyncMergeCheckContinuation {
     exact(t.root) && scala.util.Try(java.nio.file.Path.of(t.root).isAbsolute).getOrElse(false) && exact(t.endpoint) &&
     Vector(t.frontierRevision, t.candidateRevision, t.intentRevision).forall(revision) && _namespace(t.sourceNamespace) &&
     t.candidateRevision.toLong < t.intentRevision.toLong && t.intentRevision.toLong <= t.frontierRevision.toLong &&
-    t.candidateKey == N.candidateKey(t.sourceNamespace, "pending-merge") &&
+    N.pendingKeys(t.sourceNamespace).contains(t.candidateKey) &&
     t.intentKey != null && t.intentKey.startsWith(N.candidateKey(t.sourceNamespace, "validation-intent-" + t.checkIndex)) &&
     (_retry_suffix(t).isEmpty || (_retry_suffix(t).matches("-retry-[1-9][0-9]*") &&
       t.check != null && t.check.native != null && t.check.native.nonEmpty && !t.timedOut &&
@@ -403,7 +403,7 @@ private[smworkflow] object RepositorySyncMergeCheckContinuation {
     tree <- G.indexTreeC(core)
     _ <- C.preconditionsC(store, candidate.pending)
     plan <- hostPlanC(core)
-    candidatekey = N.candidateKey(candidate.namespace, "pending-merge")
+    candidatekey = N.pendingKey(candidate.namespace, candidate.pending)
     target = Target(core.component.get.core.instanceId.canonicalKey, identity, session.context, store.original.repositoryRoot,
       d.target.endpoint, current.revision.value.toString, current.causation.value, candidate.namespace, candidatekey,
       candidate.pending.record.revision.value.toString, _reference(identity, store.key(candidatekey)), N.codec.encode(candidate.pending.payload),

@@ -23,7 +23,7 @@ import RepositorySyncPurposeContentContinuation.{canonical, exact, ordinary, rev
   * Formal failure and unknown old-worker effects retain separate provenance.
   * @since   Nov.  3, 2026
   *  version Nov. 20, 2026
-  * @version Dec.  4, 2026
+  * @version Dec. 15, 2026
   */
 private[smworkflow] object RepositorySyncFormalFailureContinuation {
   val policy = "sm-workflow.repository-sync-formal-failure-continuation.v1"
@@ -320,7 +320,8 @@ private[smworkflow] object RepositorySyncFormalFailureContinuation {
     case None =>
       val result = N.phaseKey(phase, t.sourceNamespace, "validation-result-" + (t.checkIndex + 2))
       val suffix = t.failureKey.stripPrefix(result)
-      t.candidateKey == N.phaseKey(phase, t.sourceNamespace, "pending-merge") &&
+      N.pendingKeys(t.sourceNamespace).exists(key =>
+        t.candidateKey == phase.fold("")(_ + "-") + key) &&
         t.failureKey.startsWith(result) && (suffix.isEmpty || (t.check.native.nonEmpty && suffix.matches("-retry-[1-9][0-9]*"))) &&
         t.intentKey == N.phaseKey(phase, t.sourceNamespace, "validation-intent-" + (t.checkIndex + 2) + suffix)
     case Some(progress) => progress.cursor >= 0 && progress.attempt >= 0 && progress.slotCursor >= 0 && t.sourceNamespace.isEmpty &&

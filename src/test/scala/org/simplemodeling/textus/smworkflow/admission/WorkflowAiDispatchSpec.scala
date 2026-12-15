@@ -1,7 +1,7 @@
 /**
  * @since   Nov. 29, 2026
  *  version Nov. 30, 2026
- * @version Dec. 13, 2026
+ * @version Dec. 15, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -437,6 +437,15 @@ final class WorkflowAiDispatchSpec extends AnyWordSpec with Matchers with GivenW
         source = Some(DecisionSource.TextusAi), familySelection = Some(v2))
       val difficult = capture.copy(role = "difficult", candidates = GoalPhaseDispatchPolicy.chain("difficult"))
       decisionValid(difficult, current) shouldBe true
+      val typed = current.copy(reason = "explanation changed", roleResolution = Some("resolved-role"))
+      roleResolved(typed) shouldBe true
+      decisionValid(difficult, typed) shouldBe true
+      io.circe.Encoder[Decision].apply(typed).as[Decision].toOption shouldBe Some(typed)
+      decisionValid(difficult, typed.copy(roleResolution = Some("invalid"))) shouldBe false
+      val snake = io.circe.Encoder[Decision].apply(typed).mapObject(obj =>
+        obj.remove("roleResolution").add("role_resolution", io.circe.Json.fromString("resolved-role")))
+      snake.as[Decision].toOption shouldBe Some(typed)
+      snake.mapObject(_.add("roleResolution", io.circe.Json.fromString("conflict"))).as[Decision].isLeft shouldBe true
       io.circe.Encoder[Decision].apply(current).as[Decision].toOption shouldBe Some(current)
       decisionValid(difficult, current.copy(familySelection = Some(v2.copy(family = "sol")))) shouldBe false
       decisionValid(difficult, current.copy(familySelection = Some(v2.copy(selectionKind = Some("explicit"))))) shouldBe true

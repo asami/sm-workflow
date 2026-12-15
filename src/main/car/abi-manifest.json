@@ -947,6 +947,20 @@
         },
         {
           "service": "StandaloneFixService",
+          "name": "describeStandaloneFixRepairContinuation",
+          "kind": "COMMAND",
+          "input": "GoalTaskRepairContinuationDescriptionInput",
+          "output": "GoalTaskRepairContinuationDescriptionResult"
+        },
+        {
+          "service": "StandaloneFixService",
+          "name": "resumeStandaloneFixRepair",
+          "kind": "COMMAND",
+          "input": "GoalTaskRepairContinuationInput",
+          "output": "GoalTaskRepairContinuationDescriptionResult"
+        },
+        {
+          "service": "StandaloneFixService",
           "name": "describeStandaloneFixValidationRecovery",
           "kind": "COMMAND",
           "input": "StandaloneFixValidationRecoveryDescriptionInput",

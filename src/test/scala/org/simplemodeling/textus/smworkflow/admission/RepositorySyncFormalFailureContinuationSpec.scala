@@ -1,6 +1,6 @@
 /**
  * @since   Dec.  4, 2026
- * @version Dec.  4, 2026
+ * @version Dec. 15, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -54,6 +54,15 @@ private[admission] object RepositorySyncFormalFailureContinuationFixture {
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
 final class RepositorySyncFormalFailureContinuationSpec extends AnyWordSpec with Matchers with GivenWhenThen {
   import RepositorySyncFormalFailureContinuationFixture.*
+  "formatted candidate reference" should {
+    "retain original compatibility and reject crossed namespaces" in {
+      val formatted = target.copy(candidateKey = "format-pending-merge", candidateReference = ContextReference("session:native-format-pending-merge", "1"))
+      N.decodeTarget(target.asJson) shouldBe Right(target)
+      N.decodeTarget(formatted.asJson) shouldBe Right(formatted)
+      N.decodeTarget(formatted.copy(candidateKey = "repair-1-format-pending-merge", candidateReference = ContextReference("session:native-repair-1-format-pending-merge", "1")).asJson).isLeft shouldBe true
+    }
+  }
+
   "RS-FORMAL-02 explicit new attempt" should {
     "decode inline and Resource adoption through the same strict complete business contract" in {
       Given("the existing public adoption DTO and one deferred local Resource")

@@ -1,6 +1,6 @@
 /**
  * @since   Dec.  4, 2026
- * @version Dec.  5, 2026
+ * @version Dec. 15, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -41,6 +41,35 @@ private[smworkflow] object WorkflowValidation {
   final case class Evidence(diagnostics: Vector[String], artifacts: Vector[String], logs: Vector[String],
     coverage: Option[Coverage], tool: String, toolFacts: Json)
   final case class Attempt(request: Request, process: Process, verdict: Verdict, evidence: Evidence)
+
+  /** Optional compiler facts are supplied by the owning validation provider.
+    * This boundary carries exact references only; it neither enriches a
+    * diagnostic nor turns absent provider data into a successful observation. */
+  final case class CompilerEvidenceInput(candidate: WorkflowDevelopmentController.Candidate,
+    buildTarget: String, diagnostics: Vector[String], sourceReferences: Vector[String])
+  trait CompilerEvidenceProvider {
+    def evidenceC(candidate: WorkflowDevelopmentController.Candidate): Consequence[Option[CompilerEvidenceInput]]
+  }
+  def compilerEvidenceC(candidate: WorkflowDevelopmentController.Candidate,
+    provider: Option[CompilerEvidenceProvider]): Consequence[Option[CompilerEvidenceInput]] = {
+    def text(value: String): Boolean = value != null && value.nonEmpty && value == value.trim &&
+      !value.exists(c => c == '\u0000' || c == '\r' || c == '\n')
+    if (candidate == null || !text(candidate.head) || !text(candidate.tree) || provider == null)
+      Consequence.stateConflict("Compiler evidence requires an exact candidate and optional provider")
+    else provider match {
+      case None => Consequence.success(None)
+      case Some(null) => Consequence.stateConflict("Compiler evidence provider is invalid")
+      case Some(source) => source.evidenceC(candidate).flatMap {
+        case None => Consequence.success(None)
+        case null => Consequence.stateConflict("Compiler evidence provider returned an invalid optional result")
+        case Some(value) if value != null && value.candidate == candidate && text(value.buildTarget) &&
+          value.diagnostics != null && value.diagnostics.nonEmpty &&
+          value.diagnostics.forall(d => d != null && d.nonEmpty && !d.contains('\u0000')) &&
+          value.sourceReferences != null && value.sourceReferences.forall(text) => Consequence.success(Some(value))
+        case _ => Consequence.stateConflict("Compiler evidence crosses its candidate or lacks exact facts")
+      }
+    }
+  }
 
   /** Declarations refer to registered bindings; they do not authorize arbitrary commands. */
   final case class Declaration(check: String, applicableInputs: Vector[String], binding: String,

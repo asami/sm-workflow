@@ -16,7 +16,7 @@ import RepositorySyncNativeProgressStore.*
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
   *  version Nov. 30, 2026
-  * @version Dec.  3, 2026
+  * @version Dec. 15, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object RepositorySyncNativeProgression {
@@ -436,12 +436,15 @@ private[smworkflow] object RepositorySyncNativeProgression {
       pending.payload.hygiene.map(h => "Commit hygiene mode=" + h.mode + ": " + h.diagnostic + "; " + h.findings.mkString("; ")).get,
       pending.payload.stage)) else validation match {
     case Some(policy) if policy.assessment.nonEmpty => for {
-      checked <- RepositorySyncNativeMergeValidation.advanceC(store, pending, policy, namespace)
+      formatted <- RepositorySyncNativeMergeValidation.formatPendingC(store, pending, namespace)
+      checked <- if (formatted.payload.stage == "PendingMergePrepared")
+        RepositorySyncNativeMergeValidation.advanceC(store, formatted, policy, namespace)
+        else Consequence.success(formatted)
       setup <- if (checked.payload.validation.exists(_.groups.values.exists(_.refusal.nonEmpty)))
         Consequence.success(checked.payload.validation.toVector.flatMap(_.groups.values.flatMap(_.refusal)).headOption.map("ValidationSetupRequired: " + _))
         else if (checked.payload.stage == "PendingMergePrepared" && store.declaration.runtimeCleanSync)
-        RepositorySyncDocumentInputs.captureC(store, pending).flatMap(
-          RepositorySyncNativeMergeValidation.mergeSetupReasonC(store, pending, policy, _, namespace))
+        RepositorySyncDocumentInputs.captureC(store, formatted).flatMap(
+          RepositorySyncNativeMergeValidation.mergeSetupReasonC(store, formatted, policy, _, namespace))
         else Consequence.success(Option.empty[String])
       assessed <- if (checked.payload.stage == "MergeValidated")
         RepositorySyncMergeAssessment.admitC(store, checked, policy, namespace)
@@ -461,6 +464,10 @@ private[smworkflow] object RepositorySyncNativeProgression {
           else if (assessed.payload.stage == "MergeValidated") "Actual merge uncertainty or selected required review needs the installed independent semantic route."
           else if (setup.nonEmpty) setup.get
           else if (assessed.payload.stage == "ValidationPreparationRejected") RepositorySyncMergeCheckContinuation.preparationMessage
+          else if (assessed.payload.stage == "MergeFormattingIntent" || assessed.payload.stage == "MergeFormattingStageIntent")
+            "Formatter or staging effect has no retained result; observe the original effect before any retry."
+          else if (assessed.payload.stage == "MergeFormatting")
+            "Formatter reported an uncertain or partial effect; retain its evidence and inspect before continuing."
           else "Failed, missing or indeterminate selected checks remain retained; no check replay or merge admission.",
           if (setup.nonEmpty) "ValidationSetupRequired" else assessed.payload.stage))
     } yield wire

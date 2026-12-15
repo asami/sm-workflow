@@ -31,7 +31,7 @@ import RepositorySyncRepairBudgetContinuation as B
   * @since   Oct. 15, 2026
   *  version Oct. 28, 2026
   *  version Nov. 30, 2026
-  * @version Dec.  4, 2026
+  * @version Dec. 15, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object RepositorySyncNativeMergeRepairContinuation {
@@ -39,6 +39,23 @@ private[smworkflow] object RepositorySyncNativeMergeRepairContinuation {
   val closingType = StateMachineResultTypeReference("RepositorySyncNativeMergeRepairSubmissionResult")
   private[admission] final case class Source(session: F.Session, store: N.Store,
     basis: M.Basis, correction: Option[RepositorySyncRepairScopeCorrection.Saved] = None)
+
+  private[admission] def failedCandidateAdmissionC(source: N.Stage,
+    input: RepositorySyncNativeMergeReview.Request, identity: String): Consequence[Unit] = for {
+    tree <- source.payload.indexTree.fold(N.invalid[String]("Failed validation has no candidate tree"))(Consequence.success)
+    receipt <- source.payload.validation.flatMap(_.receipts.lastOption)
+      .filter(r => r.identity == identity && r.termination == "exited" && r.exitCode.exists(_ != 0) &&
+        r.native.forall(_.attempt.verdict == WorkflowValidation.Verdict.Failed))
+      .fold(N.invalid[V.Receipt]("Repair requires the actual terminal failed receipt"))(Consequence.success)
+    _ <- if (input != null && input.checks.lastOption.contains(receipt)) Consequence.unit
+      else N.invalid("Repair input differs from the actual failed receipt")
+    expected = WorkflowDevelopmentController.Candidate(source.payload.before.head, tree)
+    observed = WorkflowDevelopmentController.Candidate(input.localTip, input.indexTree)
+    action <- WorkflowDevelopmentController.validationC(WorkflowDevelopmentController.Stage.Validation, expected,
+      WorkflowDevelopmentController.ValidationReceipt(observed, receipt.identity, WorkflowDevelopmentController.ValidationVerdict.Failed))
+    _ <- if (action == WorkflowDevelopmentController.Next.Repair) Consequence.unit
+      else N.invalid("Failed validation did not admit repair")
+  } yield ()
 
   private final case class LintProposal(input: M.Request, result: M.Result)
   private val _lint_proposal_codec = new WorkflowResultJsonV1.PayloadCodec[LintProposal] {
@@ -335,7 +352,7 @@ private[smworkflow] object RepositorySyncNativeMergeRepairContinuation {
         else if (source.basis.validated.payload.validation.flatMap(_.inputs).exists(inputs =>
             inputs.unknownPaths.nonEmpty || inputs.binaryPaths.nonEmpty || inputs.submoduleChanges))
           Consequence.success(Left("unsupported-work-shape: unresolved input classification or non-text context"))
-        else if (decision.isEmpty) Consequence.success(Left(selection.left.toOption.map(_.wire).getOrElse("typed-dispatch-runner-or-policy-unavailable")))
+        else if (decision.isEmpty) Consequence.success(Left(selection.left.toOption.map(_.wire).getOrElse("typed-dispatch-policy-ineligible")))
         else _provider_packet_c(source, input, decision.get)
         output <- packet match {
           case Left(reason) => _fallback_c(source, input, issued, "Native OpenAI repository repair " + continuation +
@@ -653,6 +670,7 @@ private[smworkflow] object RepositorySyncNativeMergeRepairContinuation {
             case None => RepositorySyncNativeMergeReview.captureCandidateC(store, failure,
               RepositorySyncNativeMergeReview.Policy("check-origin-repair", 1))
           }
+          _ <- failedCandidateAdmissionC(failure, context, failure.payload.validation.get.receipts.last.identity)
         } yield M.Basis(failure, context, Vector.empty, next.record,
           Some(failure.payload.validation.get.receipts.last.identity))
         }
@@ -842,6 +860,10 @@ private[smworkflow] object RepositorySyncNativeMergeRepairContinuation {
     private def _issue_c(source: Source, input: M.Request,
       issued: WorkflowManagedIssuedWork[M.Request], reason: Option[String] = None,
       provider: Boolean = false): Consequence[WorkflowInteraction[M.Request, Nothing]] = for {
+      _ <- WorkflowDevelopmentController.workEntryC(WorkflowDevelopmentController.WorkEntry(
+        WorkflowDevelopmentController.WorkKind.Repair, source.store.identity, input.review.changedPaths,
+        input.files.map(_.path), input.review.checks.map(_.identity),
+        Some(WorkflowDevelopmentController.Candidate(input.review.localTip, input.review.indexTree)), reviewRequired = true)).map(_ => ())
       required <- RepositorySyncDefinitionBinding.nativeRepairOperationC
       from = source.session.started.current
       budget <- budgetC(source)

@@ -1,6 +1,6 @@
 /**
  * @since   Dec.  4, 2026
- * @version Dec.  4, 2026
+ * @version Dec. 15, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -15,6 +15,23 @@ import WorkflowValidation.*
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
 final class WorkflowValidationSpec extends AnyWordSpec with Matchers {
   "A common validation attempt" should {
+    "retain optional compiler facts without enrichment and reject a crossed candidate" in {
+      val candidate = WorkflowDevelopmentController.Candidate("head", "tree")
+      val observed = CompilerEvidenceInput(candidate, "build-target", Vector("first line\nsecond line"),
+        Vector("source-reference"))
+      val provider = new CompilerEvidenceProvider {
+        def evidenceC(value: WorkflowDevelopmentController.Candidate) =
+          org.goldenport.Consequence.success(Some(observed))
+      }
+      compilerEvidenceC(candidate, None).toOption shouldBe Some(None)
+      compilerEvidenceC(candidate, Some(provider)).toOption shouldBe Some(Some(observed))
+      compilerEvidenceC(candidate.copy(tree = "other"), Some(provider)).isSuccess shouldBe false
+      val unavailable = new CompilerEvidenceProvider {
+        def evidenceC(value: WorkflowDevelopmentController.Candidate) =
+          org.goldenport.Consequence.success(Option.empty[CompilerEvidenceInput])
+      }
+      compilerEvidenceC(candidate, Some(unavailable)).toOption shouldBe Some(None)
+    }
     "return the original command failure without replacing its conclusion" in {
       val failure = org.goldenport.Consequence.failure[Unit]("native driver failed")
       val original = failure match {

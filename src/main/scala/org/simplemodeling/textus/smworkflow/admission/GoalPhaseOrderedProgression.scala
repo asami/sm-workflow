@@ -14,7 +14,7 @@ import GoalPhaseRuntimeRepairControl as R
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
   *  version Nov. 29, 2026
-  * @version Dec.  2, 2026
+  * @version Dec. 15, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseOrderedProgression {
@@ -993,12 +993,20 @@ private[smworkflow] object GoalPhaseOrderedProgression {
           plan.steps.forall(step => paths.forall(p => StandaloneFixExecution.owned(p, step.ownedPaths))) =>
         success(Stage.PhaseClosing, newCandidate = Some(value), newPhaseReviewed = Some(reviewed), newPhasePaths = paths)
       case IncompleteChecksObserved(value, selected, receipt) if candidate.contains(value) &&
-          selected == checks && text(receipt) && (stage == Stage.Validation || stage == Stage.PhaseValidation) =>
+          selected == checks && text(receipt) && (stage == Stage.Validation || stage == Stage.PhaseValidation) &&
+          WorkflowDevelopmentController.validationC(WorkflowDevelopmentController.Stage.Validation,
+            WorkflowDevelopmentController.Candidate(candidate.get.head, candidate.get.tree),
+            WorkflowDevelopmentController.ValidationReceipt(WorkflowDevelopmentController.Candidate(value.head, value.tree), receipt,
+              WorkflowDevelopmentController.ValidationVerdict.Incomplete)).toOption.contains(WorkflowDevelopmentController.Next.Decision) =>
         success(Stage.Decision, reason = Some("Selected native checks incomplete: " + receipt))
       case ChecksObserved(value, selected, receipt, passed) if candidate.contains(value) &&
           selected == checks && text(receipt) &&
           (stage == Stage.PhaseValidation || (stage == Stage.Validation && (!passed || step.actionPolicy.isEmpty))) =>
-        if (passed) success(if (phaseWide) Stage.PhaseReview else Stage.Review,
+        if (WorkflowDevelopmentController.validationC(WorkflowDevelopmentController.Stage.Validation,
+            WorkflowDevelopmentController.Candidate(candidate.get.head, candidate.get.tree),
+            WorkflowDevelopmentController.ValidationReceipt(WorkflowDevelopmentController.Candidate(value.head, value.tree), receipt,
+              if (passed) WorkflowDevelopmentController.ValidationVerdict.Passed else WorkflowDevelopmentController.ValidationVerdict.Failed))
+            .toOption.contains(WorkflowDevelopmentController.Next.Review)) success(if (phaseWide) Stage.PhaseReview else Stage.Review,
           newChecks = Some(receipt))
         else success(Stage.Decision, reason = Some("Selected native checks failed: " + receipt))
       case StepAssessed(assessment) if stage == Stage.Validation && !phaseWide && GoalPhaseStepAssessment.validResult(assessment) &&
@@ -1039,7 +1047,11 @@ private[smworkflow] object GoalPhaseOrderedProgression {
         success(Stage.Review, newadmission = None, newstepreviewrequired = true)
       case RepairableChecksObserved(value, selected, receipt, directive, comparable) if
           (stage == Stage.Validation || (stage == Stage.PhaseValidation && releaseRepairActive)) && candidate.contains(value) &&
-          selected == checks && text(receipt) && _valid_directive(directive) =>
+          selected == checks && text(receipt) && _valid_directive(directive) &&
+          WorkflowDevelopmentController.validationC(WorkflowDevelopmentController.Stage.Validation,
+            WorkflowDevelopmentController.Candidate(candidate.get.head, candidate.get.tree),
+            WorkflowDevelopmentController.ValidationReceipt(WorkflowDevelopmentController.Candidate(value.head, value.tree), receipt,
+              WorkflowDevelopmentController.ValidationVerdict.Failed)).toOption.contains(WorkflowDevelopmentController.Next.Repair) =>
         _reserve_repair_c(directive, receipt, "Selected repair window requires a Human decision: " + receipt, comparable)
           .map(state => if (state.stage == Stage.Decision) new State(state.plan, state.stage, state.cursor,
             state.generation, state.repairs, state.base, state.completed, state.candidate, Some(receipt),
@@ -1060,18 +1072,28 @@ private[smworkflow] object GoalPhaseOrderedProgression {
       case ReviewAdmitted(value, snapshot, validation, evidence, outcome, directive, allowphaserepair, question) if
           candidate.contains(snapshot) && checksReceipt.contains(validation) && text(evidence) &&
           ((stage == Stage.Review && value == key(WorkKind.ReviewStep)) ||
-            (stage == Stage.PhaseReview && value == key(WorkKind.ReviewPhase))) => outcome match {
-        case ReviewOutcome.Accept => success(if (phaseWide) Stage.PhaseClosing else Stage.Closing,
+            (stage == Stage.PhaseReview && value == key(WorkKind.ReviewPhase))) =>
+        WorkflowDevelopmentController.reviewC(WorkflowDevelopmentController.Stage.Review,
+          WorkflowDevelopmentController.Candidate(candidate.get.head, candidate.get.tree), checksReceipt.get,
+          WorkflowDevelopmentController.ReviewFinding(WorkflowDevelopmentController.Candidate(snapshot.head, snapshot.tree),
+            validation, evidence, outcome match {
+              case ReviewOutcome.Accept => WorkflowDevelopmentController.ReviewVerdict.Accept
+              case ReviewOutcome.Repair => WorkflowDevelopmentController.ReviewVerdict.Repair
+              case ReviewOutcome.Human => WorkflowDevelopmentController.ReviewVerdict.Human
+              case ReviewOutcome.Followup => WorkflowDevelopmentController.ReviewVerdict.Followup
+              case _ => WorkflowDevelopmentController.ReviewVerdict.Human
+            })).flatMap {
+        case WorkflowDevelopmentController.Next.Accept => success(if (phaseWide) Stage.PhaseClosing else Stage.Closing,
           newReview = Some(evidence))
-        case ReviewOutcome.Repair if (!phaseWide || allowphaserepair) && generation < Long.MaxValue &&
+        case WorkflowDevelopmentController.Next.Repair if (!phaseWide || allowphaserepair) && generation < Long.MaxValue &&
             repairs < effectiveRepairLimit && !directive.exists(_valid_directive) =>
           invalid("repair requires the independent review's assigned reason and findings")
-        case ReviewOutcome.Repair if (!phaseWide || allowphaserepair) && generation < Long.MaxValue &&
+        case WorkflowDevelopmentController.Next.Repair if (!phaseWide || allowphaserepair) && generation < Long.MaxValue &&
             (effectiveRepairLimit > 0 || repairControl.nonEmpty) && directive.exists(_valid_directive) =>
           _reserve_repair_c(directive.get, evidence, "Independent review exhausted the selected repair window: " + evidence)
-        case ReviewOutcome.Followup if stage == Stage.Review && generation < Long.MaxValue =>
+        case WorkflowDevelopmentController.Next.Followup if stage == Stage.Review && generation < Long.MaxValue =>
           success(Stage.Review, newGeneration = generation + 1, newstepreviewrequired = true)
-        case ReviewOutcome.Followup => invalid("bounded review follow-up requires a current Step Review")
+        case WorkflowDevelopmentController.Next.Followup => invalid("bounded review follow-up requires a current Step Review")
         case _ => success(Stage.Decision, reason = Some(question.filter(text).fold(
           "Independent review requires a Human decision: " + evidence)(_ + " (" + evidence + ")")))
       }

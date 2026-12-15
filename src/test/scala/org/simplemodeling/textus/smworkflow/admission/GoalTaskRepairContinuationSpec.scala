@@ -71,7 +71,7 @@ private[smworkflow] object GoalTaskRepairContinuationFixture {
 /** Managed same-Task continuation behavior.
   * @since   Nov.  5, 2026
   *  version Nov. 30, 2026
-  * @version Dec.  1, 2026
+  * @version Dec. 15, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
@@ -225,6 +225,23 @@ final class GoalTaskRepairContinuationSpec extends AnyWordSpec with GivenWhenThe
   private def _json(record: InstanceRecord): Json = io.circe.parser.parse(take(WorkflowInstanceRecordJsonV1.encodeC(record))).toOption.get
 
   "Same Task repair-trend continuation" should {
+    "retain an interrupted formatter intent without issuing it again" in {
+      val directory = _root()
+      _episode(directory) { episode =>
+        val session = episode.start()
+        episode.save(session, payload => payload.copy(state = payload.state.copy(stage = "FormattingIntent"),
+          formatting = Some(BoundedWorkRuntime.FormattingProgress("fixture-index", "sm-workflow-repository",
+            Vector("src/main/scala/Example.scala"), 0, Vector.empty, Some("src/main/scala/Example.scala"),
+            Some("a" * 64), Some("b" * 64)))))
+        val before = episode.current(session)
+        val retained = episode.payload(session, before.revision.value)
+        retained.asJson.as[BoundedWorkRuntime.Payload] shouldBe Right(retained)
+        episode.advance(session).kind shouldBe "Wait"
+        _json(episode.current(session)) shouldBe _json(before)
+        episode.advance(session).kind shouldBe "Wait"
+        _json(episode.current(session)) shouldBe _json(before)
+      }
+    }
     "admit one exact scoped exhaustion direction and charge only its native Repair completion across reopen" in {
       val directory = _root()
       var session = ""
@@ -245,8 +262,8 @@ final class GoalTaskRepairContinuationSpec extends AnyWordSpec with GivenWhenThe
         val description = episode.describe(session)
         val target = take(R.targetC(description.target))
         val source = episode.source()
-        description.choices shouldBe R.choices
-        description.message should include ("one scoped additional repair batch")
+        description.choices shouldBe Vector("ContinueRepair", R.renewWindowChoice, "Defer")
+        description.message should include ("renew the finite repair window")
         R.eligible(target.business) shouldBe false
         R.eligibleScoped(target.business) shouldBe true
         target.business.state.automaticCount shouldBe 10
@@ -374,8 +391,7 @@ final class GoalTaskRepairContinuationSpec extends AnyWordSpec with GivenWhenThe
         exhausted.state.automaticCount shouldBe 11
         R.eligible(exhausted) shouldBe false
         R.eligibleScoped(exhausted) shouldBe false
-        episode.call("describeGoalTaskRepairContinuation", List(Property("input",
-          V.GoalTaskRepairContinuationDescriptionInput(session), None))).isSuccess shouldBe false
+        episode.describe(session).choices shouldBe Vector(R.renewWindowChoice, "Defer")
         val second = exhausted.copy(state = exhausted.state.copy(automaticCount = 10))
         R.eligibleScoped(second) shouldBe false
         R.decodeTarget(original.get.copy(frontierRevision = stopped.revision.value, business = second).asJson).isLeft shouldBe true
@@ -396,17 +412,29 @@ final class GoalTaskRepairContinuationSpec extends AnyWordSpec with GivenWhenThe
         episode.advance(session).kind shouldBe "Human"
         _json(episode.current(session)) shouldBe _json(before)
         episode.payload(session, before.revision.value).state.automaticCount shouldBe 11
+        val description = episode.describe(session)
+        val renewal = episode.provision(description, R.renewWindowChoice, "renew-after-scoped")
+        episode.resume(renewal).outcome shouldBe "resumed-awaiting-advance"
+        episode.resume(renewal).outcome shouldBe "already-resumed"
+        val issuedRenewal = episode.advance(session)
+        issuedRenewal.kind shouldBe "Request"
+        episode.completeRepair(session, issuedRenewal, "renewed-first")
+        episode.advance(session).kind shouldBe "Wait"
+        val afterRenewal = episode.payload(session, episode.current(session).revision.value)
+        afterRenewal.state.automaticCount shouldBe 12
+        afterRenewal.state.ordinaryCount shouldBe 12
+        afterRenewal.repairContinuation.get.choice shouldBe R.renewWindowChoice
       }
     }
 
-    "offer unchanged public choices with scoped eligibility only for the exact exhausted terminal failed Task qualification" in {
+    "offer distinct renewal and scoped directions only for the exact exhausted terminal failed Task qualification" in {
       Given("a specification-owned terminal failed qualification at the unchanged native ten-batch limit")
       val base = GoalTaskRepairContinuationFixture.payload
       val payload = base.copy(state = GoalTaskRepairContinuationFixture.exhausted(base.state))
       val target = GoalTaskRepairContinuationFixture.target.copy(business = payload)
       When("the target is described and all other Human reasons, budgets and incomplete effects are considered")
       R.decodeTarget(target.asJson) shouldBe Right(target)
-      R.choicesFor(target) shouldBe R.choices
+      R.choicesFor(target) shouldBe Vector("ContinueRepair", R.renewWindowChoice, "Defer")
       R.eligible(payload) shouldBe false
       R.eligibleScoped(payload) shouldBe true
       Vector(
@@ -431,6 +459,39 @@ final class GoalTaskRepairContinuationSpec extends AnyWordSpec with GivenWhenThe
         "ContinueScopedRepair", "Unsupported public choice at ordinary trend stop", base.state.participant,
         ContextReference("fixture-human", "1")).isSuccess shouldBe false
       R.choicesFor(GoalTaskRepairContinuationFixture.target) shouldBe R.choices
+    }
+
+    "bind review-window renewal to the actual reviewed candidate and complete successful checks" in {
+      val base = GoalTaskRepairContinuationFixture.payload
+      val state = base.state
+      val review = S.Result("repair", "blocking review", Vector("blocking finding"), Vector.empty, Vector.empty)
+      val receipts = state.selected.map(check => RepositorySyncNativeMergeValidation.Receipt(check.identity,
+        "exited", Some(0), "", "", Some(WorkflowSbtValidation.Facts(check.kind,
+          WorkflowSbtValidation.Outcome.Succeeded, None, None))))
+      val reviewed = base.copy(state = state.copy(stage = "Human", automaticCount = 10, ordinaryCount = 10,
+        generation = 13, receipts = receipts, findings = review.findings, priorReview = Some(review),
+        priorReviewCandidate = state.candidate, reviewReference = Some(ContextReference("review", "1")),
+        input = state.input.copy(repairLimit = 10),
+        repairControl = state.repairControl.copy(selectedLimit = 10, observations = Vector.empty)))
+      val target = GoalTaskRepairContinuationFixture.target.copy(business = reviewed)
+      R.decodeTarget(target.asJson) shouldBe Right(target)
+      R.choicesFor(target) shouldBe Vector(R.renewWindowChoice, "Defer")
+      R.bindingC(target.componentInstance, target, R.renewWindowChoice, "Renew exact reviewed work",
+        target.participant, ContextReference("human-renewal", "1")).isSuccess shouldBe true
+      val stale = target.copy(business = reviewed.copy(state = reviewed.state.copy(
+        priorReviewCandidate = reviewed.state.candidate.map(_.copy(tree = "c" * 40)))))
+      R.decodeTarget(stale.asJson).isLeft shouldBe true
+      val incomplete = target.copy(business = reviewed.copy(state = reviewed.state.copy(receipts = Vector.empty)))
+      R.decodeTarget(incomplete.asJson).isLeft shouldBe true
+      val first = R.Direction(target.asJson, R.renewWindowChoice, "Renew exact reviewed work",
+        target.participant, ContextReference("human-renewal", "1"))
+      val next = target.copy(frontierRevision = target.frontierRevision + 20,
+        business = reviewed.copy(state = reviewed.state.copy(automaticCount = 20, ordinaryCount = 20,
+          generation = 23), repairContinuation = Some(first)))
+      R.decodeTarget(next.asJson) shouldBe Right(next)
+      R.choicesFor(next) shouldBe Vector(R.renewWindowChoice, "Defer")
+      val crossed = next.copy(business = next.business.copy(repairContinuation = Some(first.copy(participant = "other"))))
+      R.decodeTarget(crossed.asJson).isLeft shouldBe true
     }
 
     "append only Repair, preserve the stop and collect the same direction after ordinary Advance and physical reopen" in {

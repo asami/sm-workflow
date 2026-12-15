@@ -12,7 +12,8 @@ import org.simplemodeling.textus.smworkflow.value as V
   * No observation, direction or context value grants execution authority.
   * @since   Oct. 25, 2026
   *  version Oct. 26, 2026
-  * @version Nov. 28, 2026
+  *  version Nov. 28, 2026
+  * @version Dec. 15, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseRuntimeRepairControl {
@@ -82,10 +83,8 @@ private[smworkflow] object GoalPhaseRuntimeRepairControl {
   final case class Counts(automatic: Int, ordinary: Int)
   def admitBatchC(automatic: Int, ordinary: Int, selectedLimit: Int,
     ordinaryExempt: Boolean = false): Consequence[Counts] =
-    if (automatic < 0 || ordinary < 0 || selectedLimit <= 0 || automatic >= selectedLimit ||
-        (!ordinaryExempt && ordinary == Int.MaxValue))
-      Consequence.stateConflict("Runtime repair batch allowance is exhausted or invalid")
-    else Consequence.success(Counts(automatic + 1, ordinary + (if (ordinaryExempt) 0 else 1)))
+    WorkflowDevelopmentController.admitRepairC(automatic, ordinary, selectedLimit, ordinaryExempt)
+      .map(counts => Counts(counts.automatic, counts.ordinary))
 
   def exact(value: String): Boolean = value != null && value.nonEmpty && value.trim == value && !value.exists(_.isControl)
   def validLink(value: RestorationLink): Boolean = value != null &&

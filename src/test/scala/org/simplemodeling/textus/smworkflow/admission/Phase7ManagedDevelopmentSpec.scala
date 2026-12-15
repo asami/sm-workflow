@@ -32,7 +32,7 @@ import SplitPhaseExplicitPartitionFixture.take
   * compilation. Fixture setup creates inputs; SBT effects use CNCF's native UoW.
   * @since   Nov. 12, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 12, 2026
+  * @version Dec. 15, 2026
   * @author ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -2871,7 +2871,7 @@ allowedKinds = ["text"]
       val codexAdmission = managedIncludedAi.contains(BoundedWorkIncludedAiSpec.Scenario.CodexAdmission)
       val codexStrategyModes = Set("Connected", "PhaseDelivery", "AssignedPhaseFirst", "AssignedPhaseBoundedFirst",
         "Assigned", "RouteSubtree", "RouteAssignedChat", "RoutePlanWorktree", "RouteFixed", "RouteMissingEdge",
-        "RouteMissingRepository", "RouteMissingChat", "PhasePolicy", "PhasePolicyEnable", "CanonicalAliases", "FailB", "DirtyPostCommit")
+        "RouteMissingRepository", "RouteMissingChat", "PhasePolicy", "PhasePolicyEnable", "CanonicalAliases", "FailB", "DirtyPostCommit", _included_ai_mode)
       val executionParameters = if (codexAdmission) BoundedWorkExecutionAdmissionFixture.logicalParameters
         else if (codexStrategyModes(mode)) {
           // The test-owned caller claims and reports the design; this only attributes the

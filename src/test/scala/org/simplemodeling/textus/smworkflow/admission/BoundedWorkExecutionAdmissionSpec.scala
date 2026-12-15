@@ -2,7 +2,7 @@
  * @since   Oct. 26, 2026
  *  version Oct. 27, 2026
  *  version Nov. 30, 2026
- * @version Dec.  5, 2026
+ * @version Dec. 15, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -113,6 +113,40 @@ final class BoundedWorkExecutionAdmissionSpec extends AnyWordSpec with GivenWhen
   }
 
   "Fresh bounded work execution admission" should {
+    "allow the Claude slot only after a bound, conclusive provider decline" in {
+      val identity = "session:attempt"
+      def evidence(disposition: String, active: Json, request: String = identity) = Some(Json.obj(
+        "ai.task.contract" -> Json.fromString("textus-ai.generic-dispatch.v1"),
+        "ai.task.id" -> Json.fromString(identity),
+        "ai.task.disposition" -> Json.fromString("api-declined"),
+        "ai.task.route_attempts" -> Json.fromString(Json.obj(
+          "schema_version" -> Json.fromString("textus-ai.route-attempts.v1"),
+          "request_id" -> Json.fromString(request),
+          "work_identity" -> Json.fromString(identity + ":continuation"),
+          "active_attempt_id" -> active,
+          "attempts" -> Json.arr(Json.obj("disposition" -> Json.fromString(disposition)))
+        ).noSpaces)))
+      BoundedWorkIncludedAi.claudeAfterDecline(evidence("declined", Json.Null), identity) shouldBe true
+      BoundedWorkIncludedAi.claudeAfterDecline(evidence("uncertain", Json.Null), identity) shouldBe false
+      BoundedWorkIncludedAi.claudeAfterDecline(evidence("declined", Json.fromString("active")), identity) shouldBe false
+      BoundedWorkIncludedAi.claudeAfterDecline(evidence("declined", Json.Null, "other"), identity) shouldBe false
+      BoundedWorkIncludedAi.claudeAfterDecline(None, identity) shouldBe false
+    }
+    "bind Claude completion to the admitted process and complete captured result" in {
+      import org.goldenport.cncf.processexecution.*
+      val text = """{"type":"result","subtype":"success","is_error":false,"structured_output":{"outcome":"accept","summary":"qualified","findings":[],"conditions":[],"unresolvedQuestions":[]}}"""
+      val bytes = text.getBytes(java.nio.charset.StandardCharsets.UTF_8).toVector
+      val output = ProcessExecutionCapture(bytes, bytes.size.toLong, false)
+      val empty = ProcessExecutionCapture(Vector.empty, 0L, false)
+      val process = ProcessExecutionResult(ProcessExecutionTermination.Exited(0), output, empty, Vector.empty, 42L, "claude-code")
+      val observed = BoundedWorkIncludedAi.claudeObservation("claude-code", ClaudeCode.Execution.Observed(process))
+      observed.map(_.status) shouldBe Some("completed")
+      observed.flatMap(_.program) shouldBe Some("claude-code")
+      observed.flatMap(_.result).flatMap(_.hcursor.get[String]("outcome").toOption) shouldBe Some("accept")
+      BoundedWorkIncludedAi.claudeObservation("other", ClaudeCode.Execution.Observed(process)) shouldBe None
+      val incomplete = process.copy(stdout = output.copy(byteCount = output.byteCount + 1))
+      BoundedWorkIncludedAi.claudeObservation("claude-code", ClaudeCode.Execution.Observed(incomplete)).map(_.status) shouldBe Some("uncertain")
+    }
     "resolve only the closed standard check IDs with their actual typed ordinal bindings" in {
       Given("standard check IDs without request-supplied classes or command arguments")
       val ids = Vector("compile", "test-only", "test", "fix-check")
@@ -175,7 +209,7 @@ final class BoundedWorkExecutionAdmissionSpec extends AnyWordSpec with GivenWhen
       result.isSuccess shouldBe false
     }
 
-    "admit logical destinations without invented models while keeping standalone semantic and validation-only routes unchanged" in {
+    "admit logical Task and standalone FIX without invented models while retaining validation-only behavior" in {
       Given("the real logical context and standard policy, with no concrete execution pair")
       val logical = _host(None, None).copy(operatingContext = Some(logicalContext))
       Vector("code", "documentation").foreach { kind =>
@@ -186,7 +220,9 @@ final class BoundedWorkExecutionAdmissionSpec extends AnyWordSpec with GivenWhen
           logicalContext.copy(logicalOrigin = Some(" ")), logicalContext.copy(logicalOrigin = null)).foreach { context =>
           GoalTaskNativeRun._preflight_execution_c(_input(kind, true), logical.copy(operatingContext = Some(context))).isSuccess shouldBe false
         }
-        StandaloneFixNativeRun._preflight_execution_c(_input(kind, false), logical).isSuccess shouldBe false
+        StandaloneFixNativeRun._preflight_execution_c(_input(kind, false), logical).isSuccess shouldBe true
+        val unbound = logical.copy(operatingContext = Some(logicalContext.copy(logicalOrigin = None)))
+        StandaloneFixNativeRun._preflight_execution_c(_input(kind, false), unbound).isSuccess shouldBe false
       }
       val concrete = _take(mappingC())
       GoalTaskNativeRun._preflight_execution_c(_input("code", true), _host(Some(concrete), Some(origin))

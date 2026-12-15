@@ -52,12 +52,22 @@ private[admission] object RepositorySyncRequiredLintContinuationFixture {
 /** Strict v2 append-only selection and independent evidence ingress, with v1
   * decoding preserved. Fixture facts never authenticate real native provenance.
   * @since   Nov.  3, 2026
-  * @version Nov. 26, 2026
+  *  version Nov. 26, 2026
+  * @version Dec. 15, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
 final class RepositorySyncRequiredLintContinuationSpec extends AnyWordSpec with Matchers with GivenWhenThen {
   import RepositorySyncRequiredLintContinuationFixture.*
+
+  "formatted candidate reference" should {
+    "retain original compatibility and reject crossed namespaces" in {
+      val formatted = target.copy(candidateReference = target.candidateReference.copy(identity = "session:native-repair-2-format-pending-merge"))
+      L.decodeTarget(target.asJson) shouldBe Right(target)
+      L.decodeTarget(formatted.asJson) shouldBe Right(formatted)
+      L.decodeTarget(formatted.copy(candidateReference = formatted.candidateReference.copy(identity = "session:native-repair-3-format-pending-merge")).asJson).isLeft shouldBe true
+    }
+  }
 
   "DEV-RS-RETAINED-REQUIRED-LINT explicit versioned contracts" should {
     "retain the selected Test scope while appending lint and reject crossed receipt scopes" in {

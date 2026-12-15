@@ -23,7 +23,7 @@ import WorkflowScalaToolProcess as Tool
 /** Ordered formatter effects in the candidate inspection that owns the selected sources.
   * @since   Nov. 24, 2026
   *  version Nov. 27, 2026
-  * @version Dec. 12, 2026
+  * @version Dec. 15, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeScalaCleanup {
@@ -323,8 +323,32 @@ private[smworkflow] object GoalPhaseNativeScalaCleanup {
 
   private def _handwritten(path: String): Boolean =
     GoalPhasePurposeRepair.path(path) && path.endsWith(".scala") &&
-      (path.startsWith("src/main/scala/") || path.startsWith("src/test/scala/")) &&
+      (path.startsWith("src/main/scala/") || path.startsWith("src/test/scala/") ||
+        path.contains("/src/main/scala/") || path.contains("/src/test/scala/")) &&
       !path.split('/').exists(Set("generated", "src_managed", "target"))
+
+  private[admission] def boundedFormatterPath(path: String): Boolean = path != null && _handwritten(path)
+  private[admission] def boundedFormatterConfiguredC(core: ActionCall.Core, workspace: String): Consequence[Boolean] =
+    _managed_formatter_c(core, workspace)
+
+  /** Read-only target preparation for owners with their own checkpoint protocol.
+    * The returned target is bound to the admitted workspace and source bytes;
+    * the caller must retain its own intent before the typed apply effect. */
+  private[admission] def boundedFormatterTargetC(core: ActionCall.Core, root: java.nio.file.Path,
+    workspace: String, candidate: String, path: String): Consequence[Option[ScalafmtEffectivePreviewTarget]] = for {
+    managed <- _managed_formatter_c(core, workspace)
+    target <- if (!managed) Consequence.success(None) else for {
+      enabled <- WorkflowScalaLintAction.formatterEnabledC(core, root, workspace)
+      selected <- if (!enabled) Consequence.success(None) else for {
+        id <- WorkspaceId.parseC(workspace)
+        selected <- _formatter_target_c(core, id, candidate, path)
+        config <- WorkflowScalaLintAction.formatterConfigurationC(core, root, workspace,
+          selected.evidence.scalaVersion, verifyVersionByEngine = true)
+        files = Vector(selected.source.path)
+        resolved <- ScalafmtResolvedConfiguration.createC(selected.target.workspace, files, config.getBytes(UTF_8).toVector)
+      } yield Some(ScalafmtEffectivePreviewTarget(selected.target.workspace, "local", files, resolved))
+    } yield selected
+  } yield target
 
   /** The caller passes only paths owned by its current Step and actually selected
     * for staging. Same-workspace File reads and conditional writes own the source. */

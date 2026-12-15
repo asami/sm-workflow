@@ -6438,6 +6438,12 @@ subject-type = RepositorySyncPolicyDecisionRequest
 
 ##### PendingMergePrepared
 
+##### MergeFormatting
+
+##### MergeFormattingIntent
+
+##### MergeFormattingStageIntent
+
 ##### MergeConflicted
 
 ##### MergeResolutionAdmitted
@@ -6726,6 +6732,21 @@ when = sync.ConflictDecisionRequired, conflict.Retained, nativeReview.Retained, 
 
 state = PendingMergePrepared
 when = sync.PendingMergePrepared, conflict.Retained, nativeReview.Retained, nativeRepair.Retained, humanConflict.Retained, policyDecision.Retained, purpose.Retained
+
+##### merge-formatting
+
+state = MergeFormatting
+when = sync.MergeFormatting, conflict.Retained, nativeReview.Retained, nativeRepair.Retained, humanConflict.Retained, policyDecision.Retained, purpose.Retained
+
+##### merge-formatting-intent
+
+state = MergeFormattingIntent
+when = sync.MergeFormattingIntent, conflict.Retained, nativeReview.Retained, nativeRepair.Retained, humanConflict.Retained, policyDecision.Retained, purpose.Retained
+
+##### merge-formatting-stage-intent
+
+state = MergeFormattingStageIntent
+when = sync.MergeFormattingStageIntent, conflict.Retained, nativeReview.Retained, nativeRepair.Retained, humanConflict.Retained, policyDecision.Retained, purpose.Retained
 
 ##### merge-validated
 
@@ -7419,8 +7440,44 @@ on = native-review-inputs-validation-retained
 
 ##### TRANSITION
 
+to = MergeFormatting
+on = native-format-started
+
+##### TRANSITION
+
 to = ValidationChecking
 on = native-check-prepared
+
+#### MergeFormatting
+
+##### TRANSITION
+
+to = MergeFormattingIntent
+on = native-format-prepared
+
+##### TRANSITION
+
+to = MergeFormattingStageIntent
+on = native-format-stage-prepared
+
+##### TRANSITION
+
+to = PendingMergePrepared
+on = native-format-candidate-observed
+
+#### MergeFormattingIntent
+
+##### TRANSITION
+
+to = MergeFormatting
+on = native-format-recorded
+
+#### MergeFormattingStageIntent
+
+##### TRANSITION
+
+to = MergeFormatting
+on = native-format-stage-recorded
 
 #### ValidationChecking
 
@@ -14814,6 +14871,62 @@ Standalone bounded repair. Native WorkOrder, managed checks, diagnosis and repai
 
 ### OPERATION
 
+#### describeStandaloneFixRepairContinuation
+
+##### DESCRIPTION
+
+Describe an exact exhausted standalone repair window with a retained failed check or blocking review. This read-only operation preserves the same candidate, checks, counts and history.
+
+##### TYPE
+
+COMMAND
+
+##### INPUT
+
+###### TYPE
+
+GoalTaskRepairContinuationDescriptionInput
+
+##### PARAMETER
+
+| name | type | multiplicity |
+|------+------|--------------|
+| input | GoalTaskRepairContinuationDescriptionInput | 1 |
+
+##### OUTPUT
+
+###### TYPE
+
+GoalTaskRepairContinuationDescriptionResult
+
+#### resumeStandaloneFixRepair
+
+##### DESCRIPTION
+
+Admit an independently evidenced RenewRepairWindow direction for the exact described standalone candidate. Defer writes nothing. The same Session retains cumulative counts and prior results; separate ordinary Advance owns the Repair and standalone acceptance remains uncommitted.
+
+##### TYPE
+
+COMMAND
+
+##### INPUT
+
+###### TYPE
+
+GoalTaskRepairContinuationInput
+
+##### PARAMETER
+
+| name | type | multiplicity |
+|------+------|--------------|
+| input | GoalTaskRepairContinuationInput | 1 |
+
+##### OUTPUT
+
+###### TYPE
+
+GoalTaskRepairContinuationDescriptionResult
+
 #### describeStandaloneFixValidationRecovery
 
 ##### DESCRIPTION
@@ -15519,7 +15632,7 @@ GoalTaskScopeCorrectionView
 
 ##### DESCRIPTION
 
-Same active GoalTask repair-trend Human stop with remaining allowance, or one exact exhausted-ten target with its own independently admitted scoped Human exception. Complete opaque native target and independently admitted exact Human direction. The scoped exception preserves the original ten-batch policy, input and full history; only its one actual completed native Repair may increment cumulative counts from ten to eleven. It cannot renew itself or authorize another automatic repair. Before appending one Repair checkpoint, ContinueRepair compares the current host source root/branch/repository and performs existing native read-only Git observation of root/HEAD/index/scoped working tree against the saved candidate; changed source or crossed host refuses without append or counter change. Zero Git/source mutation, staging, work, checks, commit or publication. Defer writes nothing; describe and repeated collection read storage. A separate ordinary Advance owns the next Repair and normal allowance. Repeated collection retains the original direction and target.
+Describe or continue the same active GoalTask repair-trend stop or exhausted finite repair window. ContinueRepair preserves its existing scoped behavior. RenewRepairWindow requires a distinct independently admitted Human direction for the exact exhausted candidate and opens the next configured finite window without resetting cumulative counts, validation or history. Defer writes nothing. Before a new Repair checkpoint, the current host root, branch, repository, HEAD, index and owned candidate are checked. Separate ordinary Advance issues the repair and subsequent checks; repeated exact admission collects the original direction.
 
 ##### TYPE
 
@@ -15547,7 +15660,7 @@ GoalTaskRepairContinuationDescriptionResult
 
 ##### DESCRIPTION
 
-Same active GoalTask repair-trend Human stop with remaining allowance, or one exact exhausted-ten target with its own independently admitted scoped Human exception. Complete opaque native target and independently admitted exact Human direction. The scoped exception preserves the original ten-batch policy, input and full history; only its one actual completed native Repair may increment cumulative counts from ten to eleven. It cannot renew itself or authorize another automatic repair. Before appending one Repair checkpoint, ContinueRepair compares the current host source root/branch/repository and performs existing native read-only Git observation of root/HEAD/index/scoped working tree against the saved candidate; changed source or crossed host refuses without append or counter change. Zero Git/source mutation, staging, work, checks, commit or publication. Defer writes nothing; describe and repeated collection read storage. A separate ordinary Advance owns the next Repair and normal allowance. Repeated collection retains the original direction and target.
+Describe or continue the same active GoalTask repair-trend stop or exhausted finite repair window. ContinueRepair preserves its existing scoped behavior. RenewRepairWindow requires a distinct independently admitted Human direction for the exact exhausted candidate and opens the next configured finite window without resetting cumulative counts, validation or history. Defer writes nothing. Before a new Repair checkpoint, the current host root, branch, repository, HEAD, index and owned candidate are checked. Separate ordinary Advance issues the repair and subsequent checks; repeated exact admission collects the original direction.
 
 ##### TYPE
 
@@ -16707,7 +16820,7 @@ DelegateTaskReviewContinuationDescriptionResult
 
 ##### DESCRIPTION
 
-Describe the exact retained target of an active destination Task with no pending work or unresolved current effects. A Human repair-trend stop with remaining allowance offers ContinueRepair and Defer. A formally failed check at the exact exhausted automatic limit can offer ContinueOneRepair and Defer through exhausted-budget.v1 once per Task. A formal TestOnly failure in the immediately following generation after that scoped Repair completed can offer ContinueOneTestOnlyRepair and Defer through successor-test-only.v1. A correctly bound actual known-ended Incomplete Test or TestOnly at Wait with a successful prefix offers RepairBeforeRetry and Defer through the explicit recorded-incomplete.v1 source. TerminationUnconfirmed and validation-only Tasks do not qualify. Native loading reopens actual external captures; description and repeated collection are read-only. Preserve legacy target encoding, historical UNKNOWN results and all native history. Return the source-specific choices and existing resume operation.
+Describe the exact retained target of an active destination Task with no pending work or unresolved current effects. A Human repair-trend stop with remaining allowance offers ContinueRepair and Defer. A formally failed check at the exact exhausted automatic limit can offer ContinueOneRepair or the separately admitted RenewRepairWindow. A formal TestOnly failure immediately following the scoped Repair can offer ContinueOneTestOnlyRepair or a distinct renewal. An exact exhausted matching blocking review or later exhausted window can offer RenewRepairWindow through window-exhausted.v1. A correctly bound actual known-ended Incomplete Test or TestOnly at Wait with a successful prefix offers RepairBeforeRetry and Defer through the explicit recorded-incomplete.v1 source. TerminationUnconfirmed and validation-only Tasks do not qualify. Native loading reopens actual external captures; description and repeated collection are read-only. Preserve legacy target encoding, historical UNKNOWN results and all native history. Return the source-specific choices and existing resume operation.
 
 ##### TYPE
 
@@ -16735,7 +16848,7 @@ GoalTaskRepairContinuationDescriptionResult
 
 ##### DESCRIPTION
 
-Require the complete exact target, source-specific choice and independently admitted Human reference through existing repair-continuation evidence. ContinueRepair, ContinueOneRepair and ContinueOneTestOnlyRepair require the same retained candidate. Each scoped direction admits one completed Repair beyond the unchanged policy limit, without resetting counts or renewing automatic allowance. ContinueOneTestOnlyRepair requires a separate Human answer after the completed first scoped Repair and a formal TestOnly failure in its next generation. RepairBeforeRetry uses common reconstruction of the same root, branch, repository and ownership; compatible source movement is recaptured by ordinary Advance, while incompatible source or unresolved effects refuse. Defer writes nothing. Adoption appends only Repair, retaining Incomplete receipts, capture, successful prefix, original input/base/conditions, counts, generation and history; clear only finished validationRecovery and validationCaptureReservation for RepairBeforeRetry. Repeated exact admission returns already-resumed. Separate ordinary Advance issues Repair with diagnostics; normal completion alone admits its batch, and changed candidates run normal selected checks. No adoption runs source mutation, staging, work, validation, commit or publication.
+Require the complete exact target, source-specific choice and independently admitted Human reference through existing repair-continuation evidence. ContinueRepair, ContinueOneRepair, ContinueOneTestOnlyRepair and RenewRepairWindow require the same retained candidate. Scoped directions admit one completed Repair; a distinct RenewRepairWindow direction admits the next configured finite window while preserving cumulative counts and the original history. ContinueOneTestOnlyRepair requires a separate Human answer after the completed first scoped Repair and a formal TestOnly failure in its next generation. RepairBeforeRetry uses common reconstruction of the same root, branch, repository and ownership; compatible source movement is recaptured by ordinary Advance, while incompatible source or unresolved effects refuse. Defer writes nothing. Adoption appends only Repair, retaining Incomplete receipts, capture, successful prefix, original input/base/conditions, counts, generation and history; clear only finished validationRecovery and validationCaptureReservation for RepairBeforeRetry. Repeated exact admission returns already-resumed. Separate ordinary Advance issues Repair with diagnostics; normal completion alone admits its batch, and changed candidates run normal selected checks. No adoption runs source mutation, staging, work, validation, commit or publication.
 
 ##### TYPE
 

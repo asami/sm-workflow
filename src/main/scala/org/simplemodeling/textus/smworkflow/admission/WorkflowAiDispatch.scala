@@ -1,7 +1,7 @@
 /**
  * @since   Nov. 29, 2026
  *  version Nov. 30, 2026
- * @version Dec. 13, 2026
+ * @version Dec. 15, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -772,7 +772,16 @@ private[smworkflow] object WorkflowAiDispatch {
     availability: String, selectionKind: Option[String] = None)
   object FamilySelection {
     given Codec.AsObject[FamilySelection] = Codec.AsObject.from(
-      io.circe.generic.semiauto.deriveDecoder[FamilySelection],
+      io.circe.Decoder.instance { cursor =>
+        val fields = cursor.value.asObject
+        if (fields.exists(obj => obj("selectionKind").nonEmpty && obj("selection_kind").nonEmpty))
+          Left(io.circe.DecodingFailure("Duplicate family selection aliases", cursor.history))
+        else {
+          val normalized = cursor.value.mapObject(obj => obj("selection_kind").fold(obj)(value =>
+            obj.remove("selection_kind").add("selectionKind", value)))
+          io.circe.generic.semiauto.deriveDecoder[FamilySelection].decodeJson(normalized)
+        }
+      },
       io.circe.generic.semiauto.deriveEncoder[FamilySelection].mapJsonObject(fields =>
         if (fields("selectionKind").contains(Json.Null)) fields.remove("selectionKind") else fields))
   }
@@ -786,7 +795,7 @@ private[smworkflow] object WorkflowAiDispatch {
       Consequence.configurationInvalid("Textus AI assignment resolver is unavailable")) { runner =>
       resolveAssignmentC(runner, "explicit", family, effort)(using core.executionContext).map { selected =>
         fallback.copy(model = selected.model, effort = selected.effort, reason = _resolved_role_reason,
-          source = Some(DecisionSource.TextusAi), codexLaunch = None, familySelection = Some(v2Family(selected)))
+          source = Some(DecisionSource.TextusAi), codexLaunch = None, familySelection = Some(v2Family(selected)), roleResolution = Some("resolved-role"))
       }
     }
 
@@ -816,7 +825,8 @@ private[smworkflow] object WorkflowAiDispatch {
 
   final case class Decision(transport: String, role: String, model: String, effort: String, reason: String,
     executionClass: Option[String] = None, source: Option[DecisionSource] = None,
-    codexLaunch: Option[WorkflowCodexLaunch.Selection] = None, familySelection: Option[FamilySelection] = None) {
+    codexLaunch: Option[WorkflowCodexLaunch.Selection] = None, familySelection: Option[FamilySelection] = None,
+    roleResolution: Option[String] = None) {
     def requestedModel: Option[String] =
       if (roleResolved(this)) Option(model) else codexLaunch.fold(Option(model))(_.model.value)
     def requestedEffort: Option[String] =
@@ -828,9 +838,24 @@ private[smworkflow] object WorkflowAiDispatch {
   }
   object Decision {
     given Codec.AsObject[Decision] = Codec.AsObject.from(
-      io.circe.generic.semiauto.deriveDecoder[Decision],
+      io.circe.Decoder.instance { cursor =>
+        val aliases = Vector("executionClass" -> "execution_class", "codexLaunch" -> "codex_launch",
+          "familySelection" -> "family_selection", "roleResolution" -> "role_resolution")
+        val fields = cursor.value.asObject
+        if (fields.exists(obj => aliases.exists { case (camel, snake) =>
+          obj(camel).nonEmpty && obj(snake).nonEmpty && obj(camel) != obj(snake)
+        })) Left(io.circe.DecodingFailure("Contradictory decision aliases", cursor.history))
+        else if (fields.exists(obj => Vector("roleResolution", "role_resolution").exists(key => obj(key).contains(Json.Null))))
+          Left(io.circe.DecodingFailure("Null role resolution", cursor.history))
+        else {
+          val normalized = aliases.foldLeft(cursor.value) { case (json, (camel, snake)) =>
+            json.mapObject(obj => obj(snake).fold(obj)(value => obj.remove(snake).add(camel, value)))
+          }
+          io.circe.generic.semiauto.deriveDecoder[Decision].decodeJson(normalized)
+        }
+      },
       io.circe.generic.semiauto.deriveEncoder[Decision].mapJsonObject(fields =>
-        Vector("source", "codexLaunch", "familySelection").foldLeft(fields) { (current, key) =>
+        Vector("source", "codexLaunch", "familySelection", "roleResolution").foldLeft(fields) { (current, key) =>
           if (current(key).contains(Json.Null)) current.remove(key) else current
         }))
   }
@@ -838,7 +863,9 @@ private[smworkflow] object WorkflowAiDispatch {
   private val _resolved_role_reason = "Textus AI resolved the issued Codex role"
 
   private[admission] def roleResolved(decision: Decision): Boolean =
-    decision != null && decision.source.contains(DecisionSource.TextusAi) && decision.reason == _resolved_role_reason
+    decision != null && decision.source.contains(DecisionSource.TextusAi) &&
+      (decision.roleResolution.contains("resolved-role") ||
+        (decision.roleResolution.isEmpty && decision.reason == _resolved_role_reason))
 
   /** Use the registered resolver only for a fresh assignment. Legacy assembly
     * owners without this socket and retained decisions keep their existing path. */
@@ -849,7 +876,7 @@ private[smworkflow] object WorkflowAiDispatch {
     case Some(runner) => resolveAssignmentC(runner, "role", fallback.role, fallback.codexLaunch.flatMap(_.effort.value).getOrElse(fallback.effort))(using core.executionContext)
       .map(selected => fallback.copy(model = selected.model, effort = selected.effort,
         reason = _resolved_role_reason, source = Some(DecisionSource.TextusAi), codexLaunch = None,
-        familySelection = Some(v2Family(selected))))
+        familySelection = Some(v2Family(selected)), roleResolution = Some("resolved-role")))
     case None => _caller_selection_runner(core) match {
     case None =>
       core.component.flatMap(_.subsystem).flatMap(_.descriptor).fold(Consequence.success(fallback)) { descriptor =>
@@ -871,7 +898,7 @@ private[smworkflow] object WorkflowAiDispatch {
             familySelection(value.metadata, fallback.role).fold[Consequence[Decision]](
               Consequence.configurationInvalid("Textus AI model-family evidence is absent, invalid or unavailable")) { family =>
               Consequence.success(fallback.copy(model = caller.model.wire, effort = caller.effort.wire,
-                reason = _resolved_role_reason, source = Some(DecisionSource.TextusAi), familySelection = Some(family)))
+                reason = _resolved_role_reason, source = Some(DecisionSource.TextusAi), familySelection = Some(family), roleResolution = Some("resolved-role")))
             }
           case _ => Consequence.configurationInvalid("Textus AI did not resolve the issued Codex role")
         }
@@ -989,7 +1016,9 @@ private[smworkflow] object WorkflowAiDispatch {
     standardDecisionMatches(dispatch, decision) || (roleResolved(decision) && decisionValid(dispatch, decision))
 
   def decisionValid(dispatch: GoalPhaseDispatchPolicy.Capture, decision: Decision): Boolean =
-    decision != null && decision.codexLaunch != null && decision.familySelection != null &&
+    decision != null && decision.codexLaunch != null && decision.familySelection != null && decision.roleResolution != null &&
+      decision.roleResolution.forall(value => value == "resolved-role" && decision.source.contains(DecisionSource.TextusAi) &&
+        decision.transport == "codex" && decision.familySelection.nonEmpty) &&
       decision.familySelection.forall(f => validFamily(f, decision)) &&
       decision.codexLaunch.forall(selection => decision.transport == "codex" && selection.valid) &&
       (standardDecisionMatches(dispatch, decision) ||

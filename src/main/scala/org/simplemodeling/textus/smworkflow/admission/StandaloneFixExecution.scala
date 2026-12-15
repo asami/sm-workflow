@@ -15,7 +15,7 @@ import GoalPhaseRuntimeRepairControl as R
   * @since   Oct. 26, 2026
   *  version Oct. 27, 2026
   *  version Nov. 29, 2026
-  * @version Dec.  4, 2026
+  * @version Dec. 15, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object StandaloneFixExecution {
@@ -374,7 +374,9 @@ private[smworkflow] object StandaloneFixExecution {
 
   val exhaustedRepairMessage = "The existing automatic repair limit is exhausted"
 
-  def observedC(state: State, receipt: Receipt): Consequence[State] = for {
+  def observedC(state: State, receipt: Receipt, admittedRepairLimit: Option[Int] = None): Consequence[State] = for {
+    _ <- if (state != null && admittedRepairLimit != null && admittedRepairLimit.forall(_ > state.repairControl.effectiveLimit))
+      Consequence.unit else invalid("Renewed validation limit is invalid")
     _ <- if (state != null && state.stage == "ValidationIntent" && receipt != null && state.pendingCheck.contains(receipt.identity) &&
       state.selected.lift(state.receipts.size).exists(check =>
         RepositorySyncNativeMergeValidation.receiptMatches(receipt, check.repositoryCheck) &&
@@ -387,12 +389,21 @@ private[smworkflow] object StandaloneFixExecution {
     terminalFailure = receipt.termination == "exited" && receipt.exitCode.exists(_ != 0) &&
       (receipt.sbt.exists(_.outcome == WorkflowSbtValidation.Outcome.Failed) ||
         receipt.native.exists(_.attempt.verdict == WorkflowValidation.Verdict.Failed))
-    next <- if (!passed && !terminalFailure) Consequence.success(state.copy(stage = "Wait", receipts = all,
+    candidate <- state.candidate.fold(invalid[Candidate]("Validation requires the current candidate"))(Consequence.success)
+    _ <- if (receipt.compilerEvidence.forall(e => e.head == candidate.head && e.tree == candidate.tree))
+      Consequence.unit else invalid("Compiler evidence crosses the current candidate")
+    binding = WorkflowDevelopmentController.Candidate(candidate.head, candidate.tree)
+    action <- WorkflowDevelopmentController.validationC(WorkflowDevelopmentController.Stage.Validation, binding,
+      WorkflowDevelopmentController.ValidationReceipt(binding, receipt.identity,
+        if (passed) WorkflowDevelopmentController.ValidationVerdict.Passed
+        else if (terminalFailure) WorkflowDevelopmentController.ValidationVerdict.Failed
+        else WorkflowDevelopmentController.ValidationVerdict.Incomplete))
+    next <- if (action == WorkflowDevelopmentController.Next.Decision) Consequence.success(state.copy(stage = "Wait", receipts = all,
       pendingCheck = None, message = if (receipt.native.exists(_.attempt.evidence.toolFacts.hcursor
         .get[String]("unavailablePrerequisite").isRight))
         "Python validation prerequisite unavailable or unverified; the original execution receipt is retained and no source repair is inferred"
       else "Incomplete or unverified validation retained; observe before any new attempt"))
-    else if (!passed) {
+    else if (action == WorkflowDevelopmentController.Next.Repair) {
       val diagnostic = check.sbtKind.map(_ => diagnosticFor(state, receipt, check,
         state.generation.toString, state.candidate.get))
       val finding = diagnostic.toVector.flatMap(_.groups.map(g => "check:" + check.identity + ":" + g.kind + ":" + g.message)).distinct match {
@@ -401,7 +412,7 @@ private[smworkflow] object StandaloneFixExecution {
       }
       val control = state.repairControl.observe(state.input.requestIdentity,
         state.input.requestIdentity + ":generation:" + state.generation + ":" + check.identity, finding)
-      val reason = control.stop.orElse(Option.when(state.automaticCount >= control.effectiveLimit)(
+      val reason = control.stop.orElse(Option.when(state.automaticCount >= admittedRepairLimit.getOrElse(control.effectiveLimit))(
         exhaustedRepairMessage))
       Consequence.success(state.copy(stage = if (reason.nonEmpty || state.input.kind == "validation") "Human" else "Repair", receipts = all,
         pendingCheck = None, findings = finding, repairControl = control,
@@ -492,12 +503,27 @@ private[smworkflow] object StandaloneFixExecution {
   /** Called only by the native completion owner after actual independent
     * provenance admission for Review. There is no caller repair loop/counter. */
   def completedC(work: Work, result: Result, reference: ContextReference,
-    scopedAllowance: Option[BoundedWorkRepairAllowance.Allowance] = None): Consequence[State] = for {
+    scopedAllowance: Option[BoundedWorkRepairAllowance.Allowance] = None,
+    admittedRepairLimit: Option[Int] = None): Consequence[State] = for {
     _ <- admitResultC(work, result)
     _ <- if (reference != null && text(reference.identity) && text(reference.revision)) Consequence.unit
       else invalid("semantic completion lacks its actual result reference")
     limit <- scopedAllowance.fold(Consequence.success(work.state.repairControl.effectiveLimit))(_.limitForC(work))
     s = work.state.copy(reviewDispositions = result.reviewDispositions.orElse(work.state.reviewDispositions))
+    reviewAction <- if (work.kind != "Review" || result.outcome == "decision-needed") Consequence.success(None)
+      else (s.candidate, s.receipts.lastOption) match {
+      case (Some(candidate), Some(receipt)) =>
+        val validation = receipt.identity
+        val binding = WorkflowDevelopmentController.Candidate(candidate.head, candidate.tree)
+        WorkflowDevelopmentController.reviewC(WorkflowDevelopmentController.Stage.Review, binding, validation,
+          WorkflowDevelopmentController.ReviewFinding(binding, validation, reference.identity,
+            if (result.outcome == "accept") WorkflowDevelopmentController.ReviewVerdict.Accept
+            else WorkflowDevelopmentController.ReviewVerdict.Repair)).map(Some(_))
+      // Historical states can lack a receipt projection; preserve their existing
+      // admission contract rather than inventing a candidate-bound receipt.
+      case _ => Consequence.success(Some(if (result.outcome == "accept") WorkflowDevelopmentController.Next.Accept
+        else WorkflowDevelopmentController.Next.Repair))
+      }
     next <- if (result.outcome == "decision-needed") Consequence.success(s.copy(stage = "Human",
       findings = result.findings, message = result.summary,
       semanticReference = if (Set("Repair", "Implement")(work.kind)) Some(reference) else s.semanticReference,
@@ -505,13 +531,13 @@ private[smworkflow] object StandaloneFixExecution {
     else if (work.kind == "DeliveryAcceptance") Consequence.success(s.copy(stage = "ReturnReady",
       conditionReport = result.conditions, evidenceReferences = (s.evidenceReferences :+ reference).distinct,
       message = "All retained delivery conditions evaluated after actual validation, commit and publication; return remains distinct"))
-    else if (work.kind == "Review" && result.outcome == "accept") Consequence.success(s.copy(stage = if (s.input.task.isEmpty) "Accepted" else if (s.candidate.exists(_.paths.isEmpty)) "NoChange" else "CommitReady",
+    else if (reviewAction.contains(WorkflowDevelopmentController.Next.Accept)) Consequence.success(s.copy(stage = if (s.input.task.isEmpty) "Accepted" else if (s.candidate.exists(_.paths.isEmpty)) "NoChange" else "CommitReady",
       reviewReference = Some(reference), priorReview = Some(result), priorReviewCandidate = s.candidate, conditionReport = result.conditions, findings = Vector.empty, unresolvedQuestions = Vector.empty,
       message = if (s.input.task.isEmpty) "Independent scoped review accepted; standalone changes remain uncommitted"
         else "Integrated Task review accepted; actual selected commit is still required unless there is no change"))
-    else if (work.kind == "Review") {
+    else if (reviewAction.contains(WorkflowDevelopmentController.Next.Repair)) {
       val control = s.repairControl.observe(s.input.requestIdentity, reference.identity + "@" + reference.revision, result.findings)
-      Consequence.success(s.copy(stage = if (control.stop.nonEmpty || s.automaticCount >= control.effectiveLimit) "Human" else "Repair",
+      Consequence.success(s.copy(stage = if (control.stop.nonEmpty || s.automaticCount >= admittedRepairLimit.getOrElse(control.effectiveLimit)) "Human" else "Repair",
         findings = result.findings, priorReview = Some(result), priorReviewCandidate = s.candidate, reviewReference = Some(reference), repairControl = control,
         unresolvedQuestions = result.unresolvedQuestions, message = control.stop.getOrElse(result.summary)))
     } else if (work.kind == "Implement") {

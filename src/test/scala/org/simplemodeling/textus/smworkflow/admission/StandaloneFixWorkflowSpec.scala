@@ -17,7 +17,7 @@ import RepositorySyncNativeMergeValidation as V
   * These do not assert installed delivery or execution of a real SBT process.
   * @since   Oct. 26, 2026
   *  version Nov.  6, 2026
-  * @version Dec.  4, 2026
+  * @version Dec. 15, 2026
   * @author ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -52,6 +52,66 @@ final class StandaloneFixWorkflowSpec extends AnyWordSpec with Matchers with Giv
     take(S.completedC(work, result, ContextReference("actual-semantic-result", "1")))
   }
   private def passed(s: S.State) = checks.foldLeft(s)((state, check) => observe(state, receipt(check)))
+
+  "Standalone source references" should {
+    "admit only an explicit current workspace file whose bytes belong to the candidate tree" in {
+      val root = java.nio.file.Path.of("/fixture/repository")
+      val head = "a" * 40
+      def ref(path: java.nio.file.Path, revision: String = head) = ContextReference(path.toUri.toString, revision)
+      def selected(reference: ContextReference) = BoundedWorkIncludedAi.standaloneSourcePath(root.toString,
+        root.toString, Some(head), reference)
+      val source = root.resolve("src/main/scala/Example.scala")
+      val path = "src/main/scala/Example.scala"
+      selected(ref(source)) shouldBe Some(path)
+      selected(ref(source, "b" * 40)) shouldBe None
+      selected(ref(root.resolve("../foreign.scala").normalize)) shouldBe None
+      selected(ref(root.resolve(".git/config"))) shouldBe None
+      val bytes = "candidate contents"
+      BoundedWorkIncludedAi.standaloneCandidateFile(path, bytes, Vector(path -> bytes)) shouldBe true
+      BoundedWorkIncludedAi.standaloneCandidateFile(path, bytes, Vector.empty) shouldBe false
+      BoundedWorkIncludedAi.standaloneCandidateFile(path, bytes, Vector(path -> "other contents")) shouldBe false
+    }
+  }
+
+  "Included standalone repair context and response" should {
+    "include the admitted clean candidate source and refuse missing or oversized material" in {
+      val path = "src/main/scala/Example.scala"
+      val source = "object Example { val value = 1 }\n"
+      val complete = BoundedWorkIncludedAi.cleanRepairMaterial(Vector(path), Vector(path -> source), 10000)
+      complete.files shouldBe Some(Vector(path -> source))
+      BoundedWorkIncludedAi.cleanRepairMaterial(Vector(path), Vector.empty, 10000).files shouldBe None
+      BoundedWorkIncludedAi.cleanRepairMaterial(Vector(path), Vector("other.scala" -> source), 10000).files shouldBe None
+      val oversized = BoundedWorkIncludedAi.cleanRepairMaterial(Vector(path), Vector(path -> source), 2)
+      oversized.files shouldBe None
+      oversized.minimumBytes.get should be > 2L
+    }
+
+    "retain changed candidate assembly and require the full advertised completed response" in {
+      import org.goldenport.cncf.processexecution.GitBlobContent
+      val path = "Example.scala"
+      val source = "object Example { val value = 1 }\n"
+      val diff = s"diff --git a/$path b/$path\nindex 1234..aaaa 100644\n--- a/$path\n+++ b/$path\n" +
+        "@@ -1 +1 @@\n-object Example { val value = 0 }\n+" + source
+      val blob = GitBlobContent(source.getBytes(java.nio.charset.StandardCharsets.UTF_8).toVector, Some(source))
+      val material = take(GoalPhaseNativeReviewPackage.assembleMeasuredC(Vector(path), diff, 10000,
+        _ => Consequence.success(Vector(Some(("100644", "a" * 40, blob)))), Vector(path)))
+      material.files.get.toMap.apply(path) shouldBe source
+      val schema = io.circe.parser.parse(take(BoundedWorkIncludedAi.repairSchema.toJsonStringC)).toOption.get
+      schema.hcursor.get[Vector[String]]("required").toOption.get.toSet shouldBe
+        Set("outcome", "summary", "findings", "conditions", "unresolvedQuestions", "path", "replacement")
+      val reply = io.circe.Json.obj("outcome" -> "completed".asJson, "summary" -> "proposed".asJson,
+        "findings" -> Vector.empty[String].asJson,
+        "conditions" -> Vector(S.Condition("behavior", true, "addressed from source")).asJson,
+        "unresolvedQuestions" -> Vector.empty[String].asJson, "path" -> path.asJson,
+        "replacement" -> "object Example { val value = 2 }\n".asJson)
+      val files = Map(path -> source)
+      BoundedWorkIncludedAi.decodeRepair(reply, files) shouldBe true
+      BoundedWorkIncludedAi.decodeRepair(reply.mapObject(_.remove("conditions")), files) shouldBe false
+      BoundedWorkIncludedAi.decodeRepair(reply.mapObject(_.add("extra", true.asJson)), files) shouldBe false
+      BoundedWorkIncludedAi.decodeRepair(reply.mapObject(_.add("path", "foreign.scala".asJson)), files) shouldBe false
+      BoundedWorkIncludedAi.decodeRepair(reply.mapObject(_.add("replacement", source.asJson)), files) shouldBe false
+    }
+  }
 
   "Retained confirmed terminal validation" should {
     "admit only an attributable passing native observation and retain an unresolved intent" in {

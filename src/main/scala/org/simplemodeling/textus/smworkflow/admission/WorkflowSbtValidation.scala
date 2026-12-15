@@ -12,7 +12,7 @@ import org.goldenport.cncf.processexecution.*
   * @since   Oct. 15, 2026
   *  version Oct. 25, 2026
   *  version Nov. 28, 2026
-  * @version Dec.  4, 2026
+  * @version Dec. 15, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object WorkflowSbtValidation {
@@ -280,6 +280,31 @@ private[smworkflow] object WorkflowSbtValidation {
       else Consequence.stateConflict("SBT observation has invalid capture or contradictory facts")
   } yield WorkflowValidation.Attempt(request, commonProcess(result.processResult.termination),
     commonVerdict(facts.outcome), commonEvidence(facts))
+
+  /** Translate only authoritative same-process compiler observations; retain
+    * the original sidecar separately so absent and non-authoritative evidence
+    * remain distinguishable in the owning receipt. */
+  def compilerEvidenceC(candidate: WorkflowDevelopmentController.Candidate,
+    result: SbtExecutionResult): Consequence[Option[WorkflowValidation.CompilerEvidenceInput]] = {
+    if (result == null || result.processResult == null || result.compilerEvidenceJson == null)
+      Consequence.stateConflict("SBT compiler evidence has no actual process")
+    else result.compilerEvidenceJson match {
+      case None => WorkflowValidation.compilerEvidenceC(candidate, None)
+      case Some(raw) => SbtCompilerEvidence.decodeRetainedC(raw, result.processResult).flatMap { evidence =>
+        if (evidence.disposition != SbtCompilerEvidenceDisposition.Authoritative ||
+          evidence.configurations.size != 1 || evidence.diagnostics.isEmpty)
+          WorkflowValidation.compilerEvidenceC(candidate, None)
+        else {
+          val provider = new WorkflowValidation.CompilerEvidenceProvider {
+            def evidenceC(current: WorkflowDevelopmentController.Candidate) = Consequence.success(Some(
+              WorkflowValidation.CompilerEvidenceInput(candidate, evidence.configurations.head.identity,
+                evidence.diagnostics.map(_.message), evidence.diagnostics.map(_.source.path).distinct)))
+          }
+          WorkflowValidation.compilerEvidenceC(candidate, Some(provider))
+        }
+      }
+    }
+  }
 
   /** Independently retained fields observed on the actual SBT target. */
   final case class ObservedTarget(workspace: String, selectionInput: Option[WorkflowValidation.SelectionInput],

@@ -11,7 +11,8 @@ import org.goldenport.cncf.action.ActionCall
 import org.goldenport.cncf.component.{ComponentCreate, ComponentOrigin}
 import org.goldenport.cncf.datastore.DataStore
 import org.goldenport.cncf.processexecution.{GitObjectId, GitOperation, GitSelectionId, GitExecutionOutcome, SbtExecutionAttempt, SbtOperation, SbtExecutionOutcome, ValidationCheckId, ValidationCheckTarget, ValidationCheckExecutionAttempt}
-import org.goldenport.cncf.workspace.WorkspaceId
+import org.goldenport.cncf.processexecution.{ScalaToolApplyTarget, ScalaToolExecutionAttempt, ScalaToolOperation, ScalaToolDisposition, ProcessExecutionTermination}
+import org.goldenport.cncf.workspace.*
 import org.goldenport.cncf.unitofwork.UnitOfWorkOp
 import org.goldenport.cncf.workflow.*
 import org.goldenport.cncf.workflow.WorkflowInstancePersistence.{ContinuationIdentity as NativeIdentity, *}
@@ -24,6 +25,74 @@ import WorkflowManagedProcessExecution as E
 
 /** Shared retained runtime data. Existing standalone identity and schema stay unchanged. */
 private[smworkflow] object BoundedWorkRuntime {
+  /** Retain observed preimages even when the application is partial. */
+  private[admission] def _format_result(target: ScalaToolApplyTarget, hash: String,
+    attempt: ScalaToolExecutionAttempt): (String, Vector[FormattingEffect]) = {
+    val path = target.authorizedPaths.head.value
+    def encoded(bytes: Vector[Byte]): String = java.util.Base64.getEncoder.encodeToString(bytes.toArray)
+    val configuration = target.tool match {
+      case selected: org.goldenport.cncf.processexecution.ScalafmtEffectivePreviewTarget => Some(selected.configuration.sha256)
+      case _ => None
+    }
+    def effects(receipt: org.goldenport.cncf.processexecution.ScalaToolEffectReceipt, status: String,
+      diagnostic: Option[String], processes: Vector[String]): Vector[FormattingEffect] = {
+      val changed = receipt.changes.map(c => FormattingEffect(c.path.value, status, c.originalBytes.map(encoded),
+        c.originalSha256, c.postSha256, Some(c.appliedDiff), diagnostic, configuration, processes))
+      val missing = receipt.unobservedFiles.map(c => FormattingEffect(c.path.value, "unobserved", Some(encoded(c.originalBytes)),
+        Some(c.originalSha256), None, None, diagnostic, configuration, processes))
+      if (changed.isEmpty && missing.isEmpty) Vector(FormattingEffect(path, status, None, Some(hash), None, None, diagnostic, configuration, processes))
+      else changed ++ missing
+    }
+    attempt match {
+      case ScalaToolExecutionAttempt.Observed(result) =>
+        val o = result.observation
+        val receipt = result.effectReceipt
+        val terminal = result.processReceipts.nonEmpty && result.processReceipts.forall(_.termination match {
+          case ProcessExecutionTermination.Exited(_) => true
+          case _ => false
+        })
+        val successful = terminal && result.processReceipts.forall(_.termination == ProcessExecutionTermination.Exited(0))
+        val processes = result.processReceipts.map(p => p.safeProgramIdentity + ":" + p.termination.toString)
+        val bound = result.target == target && result.operation == ScalaToolOperation.ScalafmtApply &&
+          result.protocolFailure.isEmpty && terminal && configuration.nonEmpty && o.configurationSha256 == configuration &&
+          receipt.exists(r => r.target == target && r.operation == ScalaToolOperation.ScalafmtApply && r.complete && r.unobservedFiles.isEmpty)
+        val file = o.files.find(_.path.value == path)
+        val unchanged = bound && successful && o.files.size == 1 && file.exists(f => f.sourceSha256 == hash &&
+          Set("unchanged", "excluded")(f.disposition)) && o.disposition == ScalaToolDisposition.Empty && receipt.exists(_.changes.isEmpty)
+        val parse = bound && o.reason == "formatter-parse-error" && o.disposition == ScalaToolDisposition.Failed &&
+          o.files.size == 1 && file.exists(f => f.sourceSha256 == hash && f.disposition == "parse-error") && receipt.exists(_.changes.isEmpty)
+        val changed = bound && successful && o.disposition == ScalaToolDisposition.Proposed && o.files.size == 1 &&
+          file.exists(f => f.sourceSha256 == hash && f.disposition == "changed" && f.proposedText.nonEmpty) &&
+          receipt.exists(r => r.changes.size == 1 && r.changes.head.path.value == path &&
+            r.changes.head.originalSha256.contains(hash) && r.changes.head.originalBytes.exists(bytes =>
+              GoalPhaseNativeScalaCleanup.hashBytes(bytes.toArray) == hash) &&
+            r.changes.head.postSha256 == file.flatMap(_.proposedText).map(GoalPhaseNativeScalaCleanup.hashText) &&
+            r.changes.head.appliedDiff.nonEmpty)
+        val status = if (changed) "changed" else if (unchanged) file.get.disposition else if (parse) "parse-error" else "uncertain"
+        (status, receipt.map(effects(_, status, Some(o.reason), processes)).getOrElse(Vector(FormattingEffect(path, status, None, Some(hash), None, None, Some(o.reason), configuration, processes))))
+      case ScalaToolExecutionAttempt.UncertainEffects(_, _, reason, receipt, processes) =>
+        ("uncertain", effects(receipt, "uncertain", Some(reason.show), processes.map(p => p.safeProgramIdentity + ":" + p.termination.toString)))
+      case _ => ("uncertain", Vector(FormattingEffect(path, "uncertain", None, Some(hash), None, None, Some("Formatter did not return an attributable result"), configuration)))
+    }
+  }
+
+
+  private[admission] def formattingPaths(previousTree: Option[String], index: String,
+    dirty: Vector[G.DirtyPath], owns: String => Boolean): Vector[String] = {
+    val changed = previousTree.forall(_ != index) || dirty.exists(d => owns(d.path) && d.worktree != ' ')
+    if (!changed) Vector.empty else dirty.filter(d => owns(d.path) && d.index != 'D' && d.worktree != 'D' &&
+      GoalPhaseNativeScalaCleanup.boundedFormatterPath(d.path)).map(_.path).distinct
+  }
+  final case class FormattingEffect(path: String, disposition: String, original: Option[String],
+    before: Option[String], after: Option[String], diff: Option[String], diagnostic: Option[String],
+    configuration: Option[String] = None, processes: Vector[String] = Vector.empty)
+  final case class FormattingProgress(index: String, workspace: String, paths: Vector[String],
+    next: Int, effects: Vector[FormattingEffect], pendingPath: Option[String] = None,
+    pendingHash: Option[String] = None, configurationHash: Option[String] = None)
+  given Encoder[FormattingEffect] = deriveEncoder
+  given Decoder[FormattingEffect] = deriveDecoder
+  given Encoder[FormattingProgress] = deriveEncoder
+  given Decoder[FormattingProgress] = deriveDecoder
   final case class ValidationCaptureReservation(association: WorkflowSbtCapture.Association,
     workspace: String, path: String, artifactBytes: Int)
   private given Encoder[ValidationCaptureReservation] = deriveEncoder
@@ -63,7 +132,8 @@ private[smworkflow] object BoundedWorkRuntime {
     supplementalOwnedPaths: Option[Vector[String]] = None,
     deliveryContinuations: Option[Vector[DelegateTaskDeliveryContinuation.Admission]] = None,
     includedAi: Option[BoundedWorkIncludedAi.Attempt] = None,
-    phaseWorktreeStart: Option[String] = None)
+    phaseWorktreeStart: Option[String] = None,
+    formatting: Option[FormattingProgress] = None)
   private given Encoder[DelegateTaskCandidateContinuation.Checkpoint] = deriveEncoder
   private given Decoder[DelegateTaskCandidateContinuation.Checkpoint] = deriveDecoder
   private given Encoder[EstimatedValidationExecution.Compilation] = deriveEncoder[EstimatedValidationExecution.Compilation]
@@ -81,7 +151,7 @@ private[smworkflow] object BoundedWorkRuntime {
         "validationCompilations" | "candidateContinuation" | "repairContinuation" | "delegateRepairContinuation" |
         "delegateSemanticContinuation" | "delegateReviewContinuation" | "validationContinuation" | "validationRecovery" |
         "validationCaptureReservation" | "managedDependency" | "requestReconstruction" | "dependencyDelivery" |
-        "queueActivated" | "supplementalOwnedPaths" | "deliveryContinuations" | "includedAi" | "phaseWorktreeStart", value) => !value.isNull
+        "queueActivated" | "supplementalOwnedPaths" | "deliveryContinuations" | "includedAi" | "phaseWorktreeStart" | "formatting", value) => !value.isNull
     case _ => true
   }))
   given Decoder[Payload] = deriveDecoder
@@ -98,7 +168,7 @@ private[smworkflow] object BoundedWorkRuntime {
   * @since   Oct. 26, 2026
   *  version Oct. 28, 2026
   *  version Nov. 30, 2026
-  * @version Dec.  5, 2026
+  * @version Dec. 15, 2026
   */
 private[smworkflow] object StandaloneFixNativeRun extends BoundedWorkNativeRun(false) {
   type Host = BoundedWorkRuntime.Host
@@ -347,13 +417,14 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
 
   /** Requesters dispatch the admitted input; only destinations preflight semantic execution. */
   private[admission] def _preflight_execution_c(input: S.Input, h: Host, core: Option[ActionCall.Core] = None): Consequence[Unit] =
-    if (!task || input.kind == "validation") preflightExecutionC(input, h.profiles, h.origin)
+    if (input.kind == "validation") preflightExecutionC(input, h.profiles, h.origin)
     else for {
       _ <- S.inputC(input)
       context <- _operating_context_c(h, core)
-      _ <- if (input.delegation.exists(_.role == "requester")) Consequence.unit else for {
+      _ <- if (!task && context.dispatchPolicy.isEmpty) preflightExecutionC(input, h.profiles, h.origin)
+      else if (input.delegation.exists(_.role == "requester")) Consequence.unit else for {
         _ <- _execution_ready_c(context)
-        _ <- Vector("Implement", "Repair", "Review", "DeliveryAcceptance").foldLeft(Consequence.unit) { (prior, stage) => prior.flatMap { _ => for {
+        _ <- (if (task) Vector("Implement", "Repair", "Review", "DeliveryAcceptance") else Vector("Repair", "Review")).foldLeft(Consequence.unit) { (prior, stage) => prior.flatMap { _ => for {
           requirement <- executionRequirementC(input, stage)
           classification <- _classification_c(input, stage)
           _ <- GoalPhaseOperatingProfiles.captureFreshC(context, stage, Some(classification), requirement, None, stage == "Review")
@@ -361,17 +432,16 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
       } yield ()
     } yield ()
 
-  /** Called solely for a fresh Task row, retaining requirement and capture atomically. */
+  /** Called solely for a fresh executing row, retaining requirement and capture atomically. */
   private[admission] def _bind_fresh_task_c(work: WorkflowInteraction[S.Work, Nothing], h: Host, payload: Payload,
     core: Option[ActionCall.Core] = None):
     Consequence[WorkflowInteraction[S.Work, Nothing]] = for {
-    _ <- if (task) Consequence.unit else invalid("Standalone FIX retains its concrete issuance route")
     order <- work.current match {
       case order: WorkflowContinuation.WorkOrder[S.Work] => Consequence.success(order)
       case _ => invalid("Fresh Task capture requires its actual WorkOrder")
     }
     input <- order.request.input.map(i => Consequence.success(i.value)).getOrElse(invalid("Fresh Task input is absent"))
-    _ <- if (input.operatingProfile != null && input.operatingProfile.isEmpty && input.state.input.task.nonEmpty &&
+    _ <- if (input.operatingProfile != null && input.operatingProfile.isEmpty && input.state.input.task.nonEmpty == task &&
         !input.state.input.delegation.exists(_.role == "requester")) Consequence.unit else invalid("Already issued or dispatch-only work cannot be selected")
     _ <- S.inputC(input.state.input)
     context <- _operating_context_c(h, core)
@@ -379,7 +449,25 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
     classification <- _classification_c(input.state.input, if (input.deliveryReevaluation.nonEmpty) "Review" else input.kind)
     selected <- GoalPhaseOperatingProfiles.captureFreshC(context, input.kind, Some(classification), order.requirement, None,
       input.kind == "Review" || input.deliveryReevaluation.nonEmpty)
-    captured <- _task_dispatch_work_c(input.copy(operatingProfile = Some(selected._2)), order.request.continuationId, payload)
+    profile <- if (!task && selected._2.dispatchDecision.nonEmpty) core.map { current => for {
+      _ <- implementationFreshC(payload, current)
+      observed <- G.observeC(current)
+      root <- ManagedDevelopmentRuntime.workspaceRootC(current, "sm-workflow-repository")
+      _ <- if (root == payload.root) Consequence.unit else invalid("FIX File workspace crosses the admitted repository")
+      workspace <- WorkspaceId.parseC("sm-workflow-repository")
+      source <- ManagedDevelopmentRuntime.sourceContentsC(observed, name => for {
+        path <- WorkspaceFilePath.parseC(name)
+        actual <- WorkflowFileExecution.readBytesC(current, FileTarget(workspace), path, FileRepresentation.Identity)
+        _ <- if (actual.target == FileTarget(workspace) && actual.path == path && actual.representation == FileRepresentation.Identity)
+          Consequence.unit else invalid("FIX File observation crosses its admitted source")
+      } yield actual.bytes)
+      index <- G.indexTreeC(current)
+      after <- G.observeC(current)
+      indexAfter <- G.indexTreeC(current)
+      _ <- if (after == observed && indexAfter == index) Consequence.unit else invalid("FIX source changed while capturing its bytes")
+    } yield selected._2.copy(fixWorkspace = Some(GoalPhaseOperatingProfiles.FixWorkspace(payload.branch, index, source)))
+    }.getOrElse(invalid("FIX capture requires its actual workspace")) else Consequence.success(selected._2)
+    captured <- _task_dispatch_work_c(input.copy(operatingProfile = Some(profile)), order.request.continuationId, payload)
     resolved <- _resolve_fresh_task_caller_c(captured, core)
   } yield work.copy(current = order.copy(requirement = selected._1,
     request = order.request.copy(input = order.request.input.map(_.copy(value = resolved)))))
@@ -402,7 +490,7 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
     work.operatingProfile.filter(_.dispatchDecision.nonEmpty) match {
       case None => Consequence.success(work)
       case Some(profile) => for {
-        _ <- if (continuation.value.nonEmpty && work.state.input.task.nonEmpty && work.state.input == payload.state.input &&
+        _ <- if (continuation.value.nonEmpty && work.state.input.task.nonEmpty == task && work.state.input == payload.state.input &&
             work.state.candidate == payload.state.candidate &&
             (work.kind == "Repair" || work.state.candidate.forall(_.head == payload.baseHead))) Consequence.unit
           else invalid("Task dispatch scope differs from its retained source")
@@ -645,10 +733,16 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
             scopedRepair = work.kind == "Repair" && (if (delegation)
               DelegateTaskRepairContinuation.hasScopedDirection(payload) else task &&
               GoalTaskRepairContinuation.hasScopedDirection(payload))
-            allowance <- if (scopedRepair)
+            windowRepair = work.kind == "Repair" && (if (delegation)
+              payload.delegateRepairContinuation.exists(_.choice == DelegateTaskRepairContinuation.renewWindowChoice)
+              else payload.repairContinuation.exists(_.choice == GoalTaskRepairContinuation.renewWindowChoice))
+            allowance <- if (windowRepair)
+              BoundedWorkRepairAllowance.windowCompletionC(this, storage, current, core, work)
+              else if (scopedRepair)
               BoundedWorkRepairAllowance.completionC(this, storage, current, core, work)
               else Consequence.success(None)
-            next <- S.completedC(work, done.result.value, done.resultReference, allowance)
+            windowLimit <- _goal_task_window_limit_c(storage, current, payload, core)
+            next <- S.completedC(work, done.result.value, done.resultReference, allowance, windowLimit)
             references <- recordSemanticEvidenceC(h, core, id, current.revision.value,
               payload.state.stage, done.result.value)
             retained = next.copy(evidenceReferences = next.evidenceReferences ++ references)
@@ -688,7 +782,7 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
         else invalid("Validation result differs from its selected workspace")
       facts <- WorkflowSbtValidation.factsC(kind, result)
       p = result.processResult
-      receipt <- payload.validationCaptureReservation match {
+      baseReceipt <- payload.validationCaptureReservation match {
         case None => Consequence.success(RepositorySyncNativeMergeValidation.Receipt(check.identity, WorkflowSbtCapture.termination(p),
           WorkflowSbtCapture.exitCode(p), WorkflowSbtCapture.text(p.stdout).value, WorkflowSbtCapture.text(p.stderr).value,
           Some(facts), Some(p)))
@@ -709,7 +803,19 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
         } yield compact
       }
       _ <- freshC(payload, core)
-      observed <- S.observedC(payload.state.copy(stage = "ValidationIntent"), receipt)
+      candidate <- payload.state.candidate.map(Consequence.success).getOrElse(invalid("Validation compiler evidence has no candidate"))
+      compiler <- if (kind == check.kind &&
+          Set(WorkflowSbtValidation.Kind.Compile, WorkflowSbtValidation.Kind.TestCompile)(kind)) for {
+        _ <- WorkflowSbtValidation.compilerEvidenceC(WorkflowDevelopmentController.Candidate(candidate.head, candidate.tree), result)
+        sidecar <- result.compilerEvidenceJson match {
+          case Some(raw) => org.goldenport.cncf.processexecution.SbtCompilerEvidence.decodeRetainedC(raw, p)
+            .map(_ => Some(RepositorySyncNativeMergeValidation.CompilerEvidence(candidate.head, candidate.tree, raw)))
+          case None => Consequence.success(None)
+        }
+      } yield sidecar else Consequence.success(None)
+      receipt = baseReceipt.copy(compilerEvidence = compiler)
+      windowLimit <- _goal_task_window_limit_c(store, record, payload, core)
+      observed <- S.observedC(payload.state.copy(stage = "ValidationIntent"), receipt, windowLimit)
       references <- recordCheckEvidenceC(h, core, record.identity.value, record.revision.value, receipt)
       next = observed.copy(evidenceReferences = observed.evidenceReferences ++ references)
       saved <- saveC(h, store, record, payload.copy(state = next,
@@ -1126,14 +1232,44 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
       case "Inspect" => for {
         source <- _implementation_source_c(h, store, record, payload, core)
         active = source._2
+        observed <- G.observeC(core)
+        index <- G.indexTreeC(core)
+        paths = formattingPaths(active.state.candidate.map(_.tree), index, observed.dirty,
+          path => S.owned(path, active.state.input.ownedPaths) && S.permitted(path, active.state.input) &&
+            managedInventoryAllows(active, path))
+        workspace = RepositorySyncDirectoryList.workspace(core, "sm-workflow-repository")
+        progress = FormattingProgress(index, workspace, paths, 0, Vector.empty)
+        prepared <- saveC(h, store, source._1, active.copy(state = active.state.copy(stage = "FormattingReady"),
+          formatting = Some(progress)), core)
+        retained <- loadPayloadC(store, prepared.identity.value, prepared.revision.value, core)
+        result <- _progress_c(h, definition, store, prepared, retained, core, depth + 1)
+      } yield result
+      case "FormattingReady" => _format_candidate_c(h, definition, store, record, payload, core, depth)
+      case "FormattingIntent" => Consequence.success(view(record, s, "Wait",
+        "Formatter application was issued without a retained result; observe the original effect before any retry"))
+      case "FormattingComplete" => for {
+        _ <- implementationFreshC(payload, core)
+        progress <- payload.formatting.map(Consequence.success).getOrElse(invalid("Formatting completion has no checkpoint"))
+        index <- G.indexTreeC(core)
+        _ <- if (index == progress.index) Consequence.unit else invalid("Formatting completion crosses the candidate index")
+        workspace <- WorkspaceId.parseC(progress.workspace)
+        _ <- progress.effects.filter(e => Set("changed", "unchanged", "excluded", "parse-error")(e.disposition))
+          .foldLeft(Consequence.unit) { (prior, effect) => prior.flatMap { _ => for {
+            path <- WorkspaceFilePath.parseC(effect.path)
+            bytes <- WorkflowFileExecution.readBytesC(core, FileTarget(workspace), path, FileRepresentation.Identity,
+              FileReadPolicy(org.goldenport.cncf.resource.ResourceReadLimits(1048576)))
+            expected = if (effect.disposition == "changed") effect.after else effect.before
+            _ <- if (bytes.bytes.exists(value => expected.contains(GoalPhaseNativeScalaCleanup.hashBytes(value.toArray)))) Consequence.unit
+              else invalid("Formatted source changed before candidate capture")
+          } yield () }}
         // Persist before any staging/read effect. A loaded intent cannot replay it.
-        intent <- saveC(h, store, source._1, active.copy(state = s.copy(stage = "CandidateIntent")), core)
-        observed <- captureC(h, active, core)
+        intent <- saveC(h, store, record, payload.copy(state = s.copy(stage = "CandidateIntent")), core)
+        observed <- captureC(h, payload, core)
         next <- observed match {
           case Right(candidate) => S.candidateC(s.copy(stage = "Inspect"), candidate)
           case Left(reason) => Consequence.success(s.copy(stage = "Human", message = reason))
         }
-        saved <- saveC(h, store, intent, active.copy(state = next), core)
+        saved <- saveC(h, store, intent, payload.copy(state = next), core)
         retained <- loadPayloadC(store, saved.identity.value, saved.revision.value, core)
         result <- _progress_c(h, definition, store, saved, retained, core, depth + 1)
       } yield result
@@ -1194,7 +1330,8 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
               case None => Consequence.unit
             }
             receipt = RepositorySyncNativeMergeValidation.nativeReceipt(check.identity, observation)
-            next <- S.observedC(intent, receipt)
+            windowLimit <- _goal_task_window_limit_c(store, savedIntent, executing, core)
+            next <- S.observedC(intent, receipt, windowLimit)
             references <- recordCheckEvidenceC(h, core, record.identity.value, savedIntent.revision.value, receipt)
             retained = executing.copy(state = next.copy(evidenceReferences = next.evidenceReferences ++ references))
             saved <- saveC(h, store, savedIntent, retained, core)
@@ -1259,7 +1396,9 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
           savedIntent <- saveC(h, store, record, executing, core)
           actual <- E.repositoryValidationAttemptC(core, check.ordinal, check.kind, check.managedWorkspace, estimate = ready.map(_.estimate),
             lintBase = Some(payload.baseHead), expectedWorkspaceRoot = check.managedWorkspace.map(_ => java.nio.file.Paths.get(payload.root)),
-            testScope = if (check.managedWorkspace.nonEmpty) check.effectiveTestScope else org.goldenport.cncf.processexecution.SbtTestScope.Full)
+            testScope = if (check.managedWorkspace.nonEmpty) check.effectiveTestScope else org.goldenport.cncf.processexecution.SbtTestScope.Full,
+            compilerEvidenceRequested = check.managedWorkspace.nonEmpty &&
+              Set(WorkflowSbtValidation.Kind.Compile, WorkflowSbtValidation.Kind.TestCompile)(check.kind))
           response <- observeValidationC(h, definition, store, savedIntent, executing, check, check.kind, actual, core, depth)
         } yield response
       } yield response
@@ -1353,6 +1492,74 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
     core: ActionCall.Core): Consequence[V.StandaloneFixView] =
     BoundedWorkIncludedAi.routeC(this, h, store, from, payload, core,
       (record, selected, exclusion) => _issue_c(h, store, record, selected, core, exclusion))
+
+  private def _format_candidate_c(h: Host, definition: DefinitionBinding, store: WorkflowComponentStorage,
+    record: InstanceRecord, payload: Payload, core: ActionCall.Core, depth: Int): Consequence[V.StandaloneFixView] = for {
+    progress <- payload.formatting.map(Consequence.success).getOrElse(invalid("Formatting checkpoint is absent"))
+    _ <- if (progress.next >= 0 && progress.next <= progress.paths.size && progress.paths.distinct == progress.paths &&
+      progress.pendingPath.isEmpty && progress.pendingHash.isEmpty && progress.configurationHash.isEmpty &&
+      progress.paths.forall(path => GoalPhaseNativeScalaCleanup.boundedFormatterPath(path) &&
+        S.owned(path, payload.state.input.ownedPaths) && S.permitted(path, payload.state.input) && managedInventoryAllows(payload, path)))
+      Consequence.unit else invalid("Formatting checkpoint crosses its selected source paths")
+    _ <- implementationFreshC(payload, core)
+    index <- G.indexTreeC(core)
+    _ <- if (index == progress.index) Consequence.unit else invalid("Formatting candidate index changed")
+    configured <- if (progress.next < progress.paths.size)
+      GoalPhaseNativeScalaCleanup.boundedFormatterConfiguredC(core, progress.workspace) else Consequence.success(false)
+    result <- if (progress.next == progress.paths.size || !configured) {
+      val next = payload.copy(state = payload.state.copy(stage = "FormattingComplete"))
+      for {
+        saved <- saveC(h, store, record, next, core)
+        response <- _progress_c(h, definition, store, saved, next, core, depth + 1)
+      } yield response
+    } else if (depth >= 28) Consequence.success(view(record, payload.state, "Wait",
+      "Formatting progress retained; continue the remaining selected files"))
+    else for {
+      plan <- RepositorySyncPurposeMaterializationContinuation.hostPlanC(core)
+      workspaces <- plan.hcursor.get[Vector[Json]]("workspaces").fold(e => invalid(e.message), Consequence.success)
+      _ <- if (workspaces.count(row => row.hcursor.get[String]("identity").contains(progress.workspace) &&
+        row.hcursor.get[String]("root").contains(payload.root)) == 1) Consequence.unit
+        else invalid("Formatting workspace does not match the admitted physical worktree")
+      path = progress.paths(progress.next)
+      target <- GoalPhaseNativeScalaCleanup.boundedFormatterTargetC(core, java.nio.file.Paths.get(payload.root),
+        progress.workspace, record.identity.value + ":bounded-format:" + record.revision.value, path)
+      response <- target match {
+        case None =>
+          val next = payload.copy(state = payload.state.copy(stage = "FormattingComplete"))
+          for {
+            saved <- saveC(h, store, record, next, core)
+            response <- _progress_c(h, definition, store, saved, next, core, depth + 1)
+          } yield response
+        case Some(preview) => for {
+          _ <- if (preview.files.size == 1 && preview.files.head.value == path &&
+            preview.configuration.sources.size == 1 && preview.configuration.sources.head.path.value == path)
+            Consequence.unit else invalid("Formatter target crosses the selected source")
+          _ <- implementationFreshC(payload, core)
+          before <- G.indexTreeC(core)
+          _ <- if (before == progress.index) Consequence.unit else invalid("Formatter target became stale")
+          hash = preview.configuration.sources.head.sha256
+          intentProgress = progress.copy(pendingPath = Some(path), pendingHash = Some(hash),
+            configurationHash = Some(preview.configuration.sha256))
+          intent = payload.copy(state = payload.state.copy(stage = "FormattingIntent"), formatting = Some(intentProgress))
+          savedIntent <- saveC(h, store, record, intent, core)
+          application = ScalaToolApplyTarget(preview, preview.files)
+          attempt <- WorkflowScalaToolProcess.scalafmtApplyC(core, application)
+          outcome = BoundedWorkRuntime._format_result(application, hash, attempt)
+          (status, effects) = outcome
+          nextProgress = progress.copy(next = if (status == "parse-error") progress.paths.size else progress.next + 1,
+            effects = progress.effects ++ effects)
+          next = payload.copy(state = payload.state.copy(stage = if (status == "uncertain") "Human" else "FormattingReady",
+            message = if (status == "uncertain") "Formatter result or partial effect is uncertain; inspect retained facts before continuing"
+              else if (status == "parse-error") "Formatter reported a syntax error; obtain compiler diagnostics before repair"
+              else payload.state.message), formatting = Some(nextProgress))
+          saved <- saveC(h, store, savedIntent, next, core)
+          response <- if (status == "uncertain") Consequence.success(view(saved, next.state, "Human", next.state.message))
+            else _progress_c(h, definition, store, saved, next, core, depth + 1)
+        } yield response
+      }
+    } yield response
+  } yield result
+
 
   private def captureC(h: Host, payload: Payload, core: ActionCall.Core, remainingOnly: Boolean = false): Consequence[Either[String, S.Candidate]] = for {
     native <- G.inspectC(core)
@@ -1451,9 +1658,26 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
   /** Unissued semantic work and fresh candidate capture consume current source.
     * Earlier bases and results remain diagnostic history, not restart gates.
     */
+  private def _goal_task_window_limit_c(storage: WorkflowComponentStorage, current: InstanceRecord,
+    payload: Payload, core: ActionCall.Core): Consequence[Option[Int]] =
+    if (delegation && payload.delegateRepairContinuation.exists(_.choice == DelegateTaskRepairContinuation.renewWindowChoice))
+      DelegateTaskRepairContinuation.retainedWindowLimitC(storage, current, payload,
+        core.component.get.core.instanceId.canonicalKey, core).map(Some(_))
+    else if (!delegation && payload.repairContinuation.exists(_.choice == GoalTaskRepairContinuation.renewWindowChoice))
+      GoalTaskRepairContinuation.retainedWindowLimitC(storage, current, payload,
+        core.component.get.core.instanceId.canonicalKey, core, this).map(Some(_))
+    else Consequence.success(None)
+
   private def _repair_source_c(h: Host, storage: WorkflowComponentStorage, from: InstanceRecord,
     payload: Payload, core: ActionCall.Core): Consequence[(InstanceRecord, Payload)] =
-    if (delegation && DelegateTaskRepairContinuation.hasScopedDirection(payload)) for {
+    if ((delegation && payload.delegateRepairContinuation.exists(_.choice == DelegateTaskRepairContinuation.renewWindowChoice)) ||
+        (!delegation && payload.repairContinuation.exists(_.choice == GoalTaskRepairContinuation.renewWindowChoice))) for {
+      limit <- _goal_task_window_limit_c(storage, from, payload, core)
+      _ <- if (limit.exists(payload.state.automaticCount < _)) Consequence.unit
+        else invalid("Renewed Task repair window is exhausted")
+      _ <- freshC(payload, core)
+    } yield (from, payload)
+    else if (delegation && DelegateTaskRepairContinuation.hasScopedDirection(payload)) for {
       _ <- BoundedWorkRepairAllowance.delegateSourceC(storage, from, payload, core)
       _ <- freshC(payload, core)
     } yield (from, payload)
@@ -1720,6 +1944,15 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
   }
   private def _issue_c(h: Host, store: WorkflowComponentStorage, from: InstanceRecord, payload: Payload,
     core: ActionCall.Core, exclusion: Option[BoundedWorkIncludedAi.CallerOnly]): Consequence[V.StandaloneFixView] = for {
+    _ <- if (Set("Implement", "Repair")(payload.state.stage)) {
+      val kind = if (payload.state.stage == "Implement") WorkflowDevelopmentController.WorkKind.Implement
+        else WorkflowDevelopmentController.WorkKind.Repair
+      val candidate = payload.state.candidate.map(c => WorkflowDevelopmentController.Candidate(c.head, c.tree))
+      WorkflowDevelopmentController.workEntryC(WorkflowDevelopmentController.WorkEntry(kind,
+        payload.state.input.requestIdentity, payload.state.input.ownedPaths,
+        payload.state.candidate.toVector.flatMap(_.paths), payload.state.selected.map(_.identity), candidate,
+        payload.state.input.reviewRequired)).map(_ => ())
+    } else Consequence.unit
     _ <- payload.supersededWork.fold(Consequence.unit)(old =>
       GoalTaskMalformedIssuedWorkRecovery.correctionCurrentC(h, store, old, from.identity.value, core))
     _ <- if (Set("Implement", "Repair")(payload.state.stage)) Consequence.unit
@@ -1769,7 +2002,9 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
         required.operation, Some(TypedValue(inputCodec.typeIdentity, work)), required.resultType, bundle,
         required.metadata.completionContract, required.metadata.evidenceContract, completionOperation),
       requirement, MinimalPresentation(entry + " " + work.kind, payload.state.input.objective, reason = nosend)))
-    selected <- if (task) _bind_fresh_task_c(interaction, h, payload, Some(core))
+    operating <- if (!task && payload.state.input.kind != "validation") _operating_context_c(h, Some(core)).map(_.dispatchPolicy.nonEmpty)
+      else Consequence.success(false)
+    selected <- if (task || operating) _bind_fresh_task_c(interaction, h, payload, Some(core))
       else GoalPhaseNativeExecution.bindIssuedC(interaction, h.profiles, h.origin)
     issued <- store.bindIssuedC(completionOperation, inputCodec)
     _ <- issued.suspendC(WorkflowInstanceAtomicTransitionV1.SuspensionIntent(WorkflowInstanceAtomicTransitionV1.schemaVersion,

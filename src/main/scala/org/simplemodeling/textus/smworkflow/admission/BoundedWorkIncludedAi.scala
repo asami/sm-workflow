@@ -17,6 +17,7 @@ import org.goldenport.cncf.workspace.*
 import org.goldenport.record.Record
 import org.simplemodeling.textus.smworkflow.value as V
 import scala.util.control.NonFatal
+import scala.jdk.CollectionConverters.*
 import BoundedWorkRuntime.{Host, Payload}
 import GoalPhaseApiReview.BoundedRecordTask
 import GoalPhaseRepairExecutionLog as OpportunityLog
@@ -26,7 +27,7 @@ import S.given
 /** The bounded Task owner retains the provider and file intents before either effect.
   * @since   Nov. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec.  4, 2026
+  * @version Dec. 15, 2026
   */
 private[admission] object BoundedWorkIncludedAi {
   enum Status {
@@ -117,7 +118,7 @@ private[admission] object BoundedWorkIncludedAi {
     val common = Vector("outcome" -> Record.dataAuto("type" -> "string", "enum" -> outcomes), "summary" -> _string,
       "findings" -> _strings, "conditions" -> Record.dataAuto("type" -> "array", "items" -> _condition), "unresolvedQuestions" -> _strings)
     val fields = if (repair) common ++ Vector("path" -> _string, "replacement" -> _string) else common
-    Record.dataAuto("type" -> "object", "additionalProperties" -> false, "required" -> Vector("outcome", "summary"),
+    Record.dataAuto("type" -> "object", "additionalProperties" -> false, "required" -> (if (repair) _verdictfields ++ Vector("path", "replacement") else Vector("outcome", "summary")),
       "properties" -> Record.dataAuto(fields*))
   }
   private val _review_schema = _schema(false)
@@ -337,10 +338,10 @@ private[admission] object BoundedWorkIncludedAi {
         prior.flatMap {
           case left @ Left(_) => Consequence.success(left)
           case Right((observations, usedbytes)) =>
-            val sourcefile = plan.owner.wire == "goal-task" && state.input.sourceReferences.contains(reference) &&
+            val sourcefile = (plan.owner.wire == "goal-task" || plan.owner.wire == "standalone-fix") && state.input.sourceReferences.contains(reference) &&
               !state.evidenceReferences.contains(reference) && reference.identity.startsWith("file:")
             val reason = if (sourcefile) Reason.SourceReferenceUnavailable else Reason.ReferenceContextUnavailable
-            val observation = if (sourcefile) _source_observation_c(plan, record, reference, limit)
+            val observation = if (sourcefile) _source_observation_c(plan, record, payload, reference, limit)
               else _reference_observation_c(plan, record, payload, reference)
             observation.map(_.toRight(reason).flatMap { item =>
               val size = usedbytes + _bytes(item.noSpaces)
@@ -351,25 +352,72 @@ private[admission] object BoundedWorkIncludedAi {
     } yield included.map(_._1)).recoverWith(_ => Consequence.success(Left(Reason.ReferenceContextUnavailable)))
   }
 
-  private def _source_observation_c(plan: Execution, record: InstanceRecord,
+  private def _source_observation_c(plan: Execution, record: InstanceRecord, payload: Payload,
     reference: ContextReference, limit: Int): Consequence[Option[Json]] = plan.host.evidence match {
     case Some(policy) =>
       val store = CommonEvidence.storage(plan.core, policy)
       val digest = java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(reference.identity.getBytes(UTF_8)))
       val session = record.identity.value
-      val source = CommonEvidence.Source(ContextReference(session + ":goal-task-source:" + digest, reference.revision),
+      val standalone = plan.owner.wire == "standalone-fix"
+      val candidateKey = if (standalone) payload.state.candidate.map(_.tree).getOrElse("missing") + ":" else ""
+      val source = CommonEvidence.Source(ContextReference(session + ":goal-task-source:" + candidateKey + digest, reference.revision),
         plan.host.repository, plan.owner.wire, None, session, "source-document", "passed")
-      retainedSourceC(store, policy, source, reference, limit, plan.core.executionContext.clock, () => for {
-        resource <- ResourceReference.parseC(reference.identity).flatMap {
-          case file: ResourceReference.Url if file.scheme == "file" => Consequence.success(file)
-          case _ => Consequence.stateConflict("GoalTask source document must be an admitted local file URI")
-        }
+      for {
+        _ <- if (!standalone || payload.state.candidate.exists(_.head == reference.revision)) Consequence.unit
+          else Consequence.stateConflict("Standalone source reference has a stale candidate revision")
+        result <- retainedSourceC(store, policy, source, reference, limit, plan.core.executionContext.clock, () => for {
         configured <- WorkflowArtifactBudget.limitsC(plan.core)
         limits <- ResourceReadLimits.createC(math.min(limit, configured.maximumBytes))
-        text <- plan.core.executionContext.readResourceText(resource, limits, Some(UTF_8))
-      } yield text)
+        text <- if (standalone) _standalone_source_c(plan, payload, reference, limits) else for {
+          resource <- ResourceReference.parseC(reference.identity).flatMap {
+            case file: ResourceReference.Url if file.scheme == "file" => Consequence.success(file)
+            case _ => Consequence.stateConflict("GoalTask source document must be an admitted local file URI")
+          }
+          text <- plan.core.executionContext.readResourceText(resource, limits, Some(UTF_8))
+        } yield text
+        } yield text)
+        _ <- if (standalone) plan.owner.freshC(payload, plan.core) else Consequence.unit
+      } yield result
     case None => Consequence.success(None)
   }
+
+  private def _standalone_source_c(plan: Execution, payload: Payload, reference: ContextReference,
+    limits: ResourceReadLimits): Consequence[String] = for {
+    _ <- plan.owner.freshC(payload, plan.core)
+    root <- ManagedDevelopmentRuntime.workspaceRootC(plan.core, "sm-workflow-repository")
+    relative <- standaloneSourcePath(root, payload.root, payload.state.candidate.map(_.head), reference)
+      .map(Consequence.success(_)).getOrElse(Consequence.stateConflict("Standalone source reference crosses its candidate workspace"))
+    workspace <- WorkspaceId.parseC("sm-workflow-repository")
+    path <- WorkspaceFilePath.parseC(relative)
+    before <- RepositorySyncManagedGitObservation.observeC(plan.core)
+    _ <- if (!before.dirty.exists(d => (d.path == relative || d.renamedFrom.contains(relative)) && d.worktree != ' '))
+      Consequence.unit else Consequence.stateConflict("Standalone referenced source has unbound worktree changes")
+    tree <- payload.state.candidate.map(c => Consequence.success(c.tree))
+      .getOrElse(Consequence.stateConflict("Standalone source has no candidate"))
+    candidateFiles <- GoalPhaseNativeReviewPackage.completeFilesC(plan.core, tree, Vector(relative))
+    _ <- if (candidateFiles.map(_._1) == Vector(relative)) Consequence.unit
+      else Consequence.stateConflict("Standalone source is absent from the candidate tree")
+    read <- WorkflowFileExecution.readTextC(plan.core, FileTarget(workspace), path, FileReadPolicy(limits))
+    text <- read.text.map(Consequence.success(_)).getOrElse(Consequence.stateConflict("Standalone source reference is unavailable"))
+    _ <- if (standaloneCandidateFile(relative, text, candidateFiles)) Consequence.unit
+      else Consequence.stateConflict("Standalone source is not the candidate tree file")
+    after <- RepositorySyncManagedGitObservation.observeC(plan.core)
+    _ <- plan.owner.freshC(payload, plan.core)
+    _ <- if (before == after) Consequence.unit else Consequence.stateConflict("Standalone source changed while reading")
+  } yield text
+
+  private[admission] def standaloneSourcePath(root: String, admittedRoot: String,
+    candidateHead: Option[String], reference: ContextReference): Option[String] = try {
+    val base = Path.of(root).toAbsolutePath.normalize
+    val uri = java.net.URI.create(reference.identity)
+    val source = Path.of(uri).toAbsolutePath.normalize
+    val relative = base.relativize(source)
+    Option.when(uri.getScheme == "file" && root == admittedRoot && source.startsWith(base) && source != base &&
+      !relative.iterator().asScala.exists(_.toString == ".git") && candidateHead.contains(reference.revision))(relative.toString)
+  } catch { case NonFatal(_) => None }
+
+  private[admission] def standaloneCandidateFile(path: String, text: String,
+    files: Vector[(String, String)]): Boolean = files == Vector(path -> text)
 
   private[admission] def retainedSourceC(store: CommonEvidence.Storage, policy: CommonEvidence.Policy,
     source: CommonEvidence.Source, reference: ContextReference, limit: Int, clock: java.time.Clock,
@@ -555,7 +603,8 @@ private[admission] object BoundedWorkIncludedAi {
       "for a re-review compare the original and current diffs and assess the retained findings and affected meaning. " +
       "For a verdict return findings, conditions and unresolvedQuestions. Do not claim any unobserved checks."
     val prefix = instructions + " Return every condition in its original order and keep deferred conditions false. " +
-      "When the supplied evidence is insufficient, return outcome insufficient-context and a summary.\n"
+      "When the supplied evidence is insufficient, return outcome insufficient-context and a summary. " +
+      (if (repair) "Include all required fields; use empty arrays and empty path and replacement for insufficient-context.\n" else "\n")
     val packagevalue = Json.obj("objective" -> state.input.objective.asJson,
       "conditions" -> state.input.conditions.asJson, "submissionConditions" -> state.input.submissionConditions.asJson,
       "candidate" -> candidate.asJson, "checks" -> checks.asJson, "findings" -> state.findings.asJson,
@@ -567,8 +616,11 @@ private[admission] object BoundedWorkIncludedAi {
     if (base > limit) Consequence.success(Left(Skip(Reason.Oversize, Some(limit), Some(base))))
     else {
       val required = state.input.ownedPaths.filter(path => path.split('/').lastOption.exists(_.contains('.')))
-      GoalPhaseNativeReviewPackage.measuredMaterialC(core, candidate.tree, candidate.paths, candidate.diff,
-        limit - base.toInt + 2, required).map { material =>
+      val materialC = if (repair && candidate.paths.isEmpty && candidate.diff.isEmpty)
+        Consequence.success(cleanRepairMaterial(required, patchable, limit - base.toInt + 2))
+      else GoalPhaseNativeReviewPackage.measuredMaterialC(core, candidate.tree, candidate.paths, candidate.diff,
+        limit - base.toInt + 2, required)
+      materialC.map { material =>
         material.files match {
           case None if material.minimumBytes.nonEmpty =>
             Left(Skip(Reason.Oversize, Some(limit), material.minimumBytes.map(_ + base - 2)))
@@ -582,6 +634,24 @@ private[admission] object BoundedWorkIncludedAi {
       }
     }
   }
+
+  private[admission] def cleanRepairMaterial(required: Vector[String], patchable: Vector[(String, String)],
+    limit: Int): GoalPhaseNativeReviewPackage.MaterialObservation = {
+    val byPath = patchable.toMap
+    val paths = required.distinct
+    if (paths.isEmpty || paths.exists(path => !byPath.contains(path)))
+      GoalPhaseNativeReviewPackage.MaterialObservation(None, None)
+    else {
+      val files = paths.map(path => path -> byPath(path))
+      val size = _bytes(_files(files).noSpaces)
+      if (size <= limit) GoalPhaseNativeReviewPackage.MaterialObservation(Some(files), Some(size))
+      else GoalPhaseNativeReviewPackage.MaterialObservation(None, Some(size))
+    }
+  }
+
+  private[admission] def repairSchema: Record = _repair_schema
+  private[admission] def decodeRepair(json: Json, files: Map[String, String]): Boolean =
+    _reply(json, "fixture", repair = true, files = files).nonEmpty
 
   private def _files(values: Vector[(String, String)]): Json =
     Json.fromValues(values.map((path, content) => Json.obj("name" -> path.asJson, "content" -> content.asJson)))
@@ -617,10 +687,111 @@ private[admission] object BoundedWorkIncludedAi {
     reason = if (outcome.status == Status.Returned) "included-provider-result" else outcome.reason.code
     _ = OpportunityLog.providerOutcome(plan.core, opportunity, task.continuation, initial.identity,
       status, reason, outcome.resultReference.identity, outcome.evidence)
-    next <- if (fallback) plan.fallback(saved, selected, None)
+    next <- if (fallback && phaserouting && claudeAfterDecline(outcome.evidence, initial.identity))
+      _claude_c(plan, saved, selected, outcome, prepared, repair)
+      else if (fallback) plan.fallback(saved, selected, None)
       else if (outcome.status == Status.Returned) _complete_c(plan, saved, payload, outcome)
       else Consequence.success(plan.owner.view(saved, payload.state, "Wait", _message(outcome)))
   } yield next
+
+  /** Only a complete, identity-bound, conclusively declined route can advance
+    * to the separately registered process. Unknown sends never authorize it. */
+  private[admission] def claudeAfterDecline(evidence: Option[Json], identity: String): Boolean =
+    evidence.exists { facts =>
+      val c = facts.hcursor
+      val raw = c.get[String]("ai.task.route_attempts").toOption
+      val safeAttempts = raw match {
+        // Textus AI omits the envelope when no provider attempt was made.
+        case None => c.downField("ai.task.route_attempts").focus.isEmpty
+        case Some(text) => io.circe.parser.parse(text).toOption.exists { value =>
+          val a = value.hcursor
+          a.get[String]("schema_version").contains("textus-ai.route-attempts.v1") &&
+            a.get[String]("request_id").contains(identity) &&
+            a.get[String]("work_identity").contains(identity + ":continuation") &&
+            a.get[Option[String]]("active_attempt_id").contains(None) &&
+            a.get[Vector[Json]]("attempts").toOption.exists(entries => entries.nonEmpty && entries.forall { entry =>
+              entry.hcursor.get[String]("disposition").contains("declined")
+            })
+        }
+      }
+      c.get[String]("ai.task.contract").contains("textus-ai.generic-dispatch.v1") &&
+        c.get[String]("ai.task.id").contains(identity) &&
+        c.get[String]("ai.task.disposition").contains("api-declined") && safeAttempts
+    }
+
+  private[admission] def claudeObservation(program: String, execution: ClaudeCode.Execution): Option[ClaudeCode.RepairObservation] =
+    ClaudeCode.repairObservationC(program, execution).toOption
+
+  private def _claude_c(plan: Execution, record: InstanceRecord, payload: Payload, prior: Attempt,
+    prepared: Prepared, repair: Boolean): Consequence[V.StandaloneFixView] = {
+    val schema = if (repair) _repair_schema else _review_schema
+    val request = for {
+      text <- schema.toJsonStringC
+      json <- io.circe.parser.parse(text).fold(_ => Consequence.stateConflict("Invalid bounded Claude schema"), Consequence.success)
+      value <- ClaudeCode.requestC(prepared.prompt, json)
+      program <- ClaudeCode.registeredProgramC(plan.core, value)
+    } yield (value, program)
+    request match {
+      case Consequence.Failure(_) => plan.fallback(record, payload, None)
+      case Consequence.Success((recipe, program)) => for {
+        _ <- plan.owner.freshC(payload, plan.core)
+        digest = recipe.input match {
+          case org.goldenport.cncf.processexecution.ProcessExecutionInput.Bytes(bytes) =>
+            MessageDigest.getInstance("SHA-256").digest(bytes.toArray).map(b => f"${b & 0xff}%02x").mkString
+          case _ => ""
+        }
+        facts = Json.obj("priorProvider" -> prior.evidence.getOrElse(Json.Null), "route" -> Json.fromString("claude-code"),
+          "program" -> Json.fromString(program), "requestSha256" -> Json.fromString(digest),
+          "attempt" -> Json.fromString(prior.identity + ":claude"), "event" -> Json.fromString("intent"))
+        intent = prior.copy(status = Status.ProviderIntent, reason = Reason.ProviderSelected, evidence = Some(facts), reply = None)
+        intended <- plan.owner.saveC(plan.host, plan.storage, record, payload.copy(includedAi = Some(intent)), plan.core)
+        opportunity = _opportunity(plan.owner, prior.boundary, prior.identity)
+        continuation = prior.identity + ":continuation"
+        claudeAttempt = prior.identity + ":claude"
+        _ = Vector("candidate", "selected").foreach(event => OpportunityLog.claudeEvaluation(plan.core, opportunity,
+          continuation, claudeAttempt, event, "registered-repair-claim", Some(_checkpoint_reference(intended)), Some(facts)))
+        execution = ClaudeCode.executeC(plan.core, recipe) match {
+          case Consequence.Success(value) => value
+          case Consequence.Failure(reason) => ClaudeCode.Execution.Uncertain(reason)
+        }
+        _ = execution match {
+          case ClaudeCode.Execution.Observed(process) if process != null && !Set(
+              org.goldenport.cncf.processexecution.ProcessExecutionTermination.NotStarted,
+              org.goldenport.cncf.processexecution.ProcessExecutionTermination.LaunchFailed,
+              org.goldenport.cncf.processexecution.ProcessExecutionTermination.TerminationUnconfirmed).contains(process.termination) =>
+            OpportunityLog.claudeEvaluation(plan.core, opportunity, continuation, claudeAttempt,
+              "launched", "process-observed", Some(_checkpoint_reference(intended)))
+          case _ => ()
+        }
+        observation = claudeObservation(program, execution)
+        resultFacts = facts.deepMerge(Json.obj("event" -> Json.fromString("result"),
+          "status" -> Json.fromString(observation.fold("uncertain")(_.status)),
+          "reason" -> Json.fromString(observation.fold("unconfirmed")(_.reason))))
+        witnessed = intent.copy(evidence = Some(resultFacts), resultRevision = intended.revision.next.value)
+        outcome = observation match {
+          case Some(value) if value.status == "completed" && value.program.contains(program) && value.exitCode.contains(0) =>
+            _returned_json(payload, witnessed, prepared, value.result, Some("claude-code:" + program + ":" + prior.identity + ":claude"), repair)
+          case Some(value) if value.status == "not-started" =>
+            witnessed.copy(status = Status.Refused, reason = Reason.ProviderDeclined)
+          case Some(value) if Set("refused", "timed-out")(value.status) =>
+            witnessed.copy(status = Status.Failed, reason = Reason.ProviderFailed)
+          case _ => witnessed.copy(status = Status.Uncertain, reason = Reason.ProviderUncertain)
+        }
+        selected = payload.copy(includedAi = Some(outcome))
+        saved <- plan.owner.saveC(plan.host, plan.storage, intended, selected, plan.core)
+        _ = OpportunityLog.claudeEvaluation(plan.core, opportunity, continuation, claudeAttempt,
+          observation.fold("outcome-unknown")(value => value.status match {
+            case "completed" => "result"
+            case "not-started" => "not-dispatched"
+            case "refused" | "timed-out" => "result"
+            case _ => "outcome-unknown"
+          }), observation.fold("provider-result-unconfirmed")(_.reason), Some(_checkpoint_reference(saved)), Some(resultFacts))
+        next <- if (outcome.status == Status.Returned) _complete_c(plan, saved, payload, outcome)
+          else if (Set(Status.Refused, Status.Rejected, Status.Failed)(outcome.status)) plan.fallback(saved, selected, None)
+          else Consequence.success(plan.owner.view(saved, payload.state, "Wait", _message(outcome)))
+      } yield next
+    }
+  }
 
   private def _invoke_phase(plan: Execution, payload: Payload, initial: Attempt, prepared: Prepared,
     runner: AiRunner, task: BoundedRecordTask, repair: Boolean, phaseRouting: Boolean): Attempt = try {
@@ -677,24 +848,27 @@ private[admission] object BoundedWorkIncludedAi {
       }
     }
     val witnessed = initial.copy(evidence = evidence)
-    worker match {
-      case None => witnessed.copy(status = Status.Uncertain, reason = Reason.ProviderUnbound)
-      case Some(identity) if prepared.origin == identity || payload.implementationWorker.contains(identity) ||
-          payload.implementationWorkers.getOrElse(Vector.empty).contains(identity) =>
-        witnessed.copy(status = Status.Rejected, reason = Reason.IndependentReviewUnavailable)
-      case Some(identity) =>
-        val raw = response.record.toJsonStringC.toOption.flatMap(io.circe.parser.parse(_).toOption)
-        raw.flatMap(_.hcursor.get[String]("outcome").toOption) match {
-          case Some("insufficient-context") => witnessed.copy(status = Status.Rejected, reason = Reason.ProviderContextIncomplete)
-          case Some("decision-needed") => witnessed.copy(status = Status.Rejected, reason = Reason.ExternalReviewRequired)
-          case _ if repair && raw.flatMap(_.hcursor.get[String]("path").toOption).exists(path => !prepared.files.contains(path)) =>
-            witnessed.copy(status = Status.Rejected, reason = Reason.RepairScopeUnavailable)
-          case _ => raw.flatMap(_reply(_, identity, repair, prepared.files)) match {
-            case None => witnessed.copy(status = Status.Rejected, reason = Reason.InvalidResult)
-            case Some(reply) => witnessed.copy(status = Status.Returned, reply = Some(reply))
-          }
+    _returned_json(payload, witnessed, prepared,
+      response.record.toJsonStringC.toOption.flatMap(io.circe.parser.parse(_).toOption), worker, repair)
+  }
+
+  private def _returned_json(payload: Payload, witnessed: Attempt, prepared: Prepared,
+    raw: Option[Json], worker: Option[String], repair: Boolean): Attempt = worker match {
+    case None => witnessed.copy(status = Status.Uncertain, reason = Reason.ProviderUnbound)
+    case Some(identity) if prepared.origin == identity || payload.implementationWorker.contains(identity) ||
+        payload.implementationWorkers.getOrElse(Vector.empty).contains(identity) =>
+      witnessed.copy(status = Status.Rejected, reason = Reason.IndependentReviewUnavailable)
+    case Some(identity) =>
+      raw.flatMap(_.hcursor.get[String]("outcome").toOption) match {
+        case Some("insufficient-context") => witnessed.copy(status = Status.Rejected, reason = Reason.ProviderContextIncomplete)
+        case Some("decision-needed") => witnessed.copy(status = Status.Rejected, reason = Reason.ExternalReviewRequired)
+        case _ if repair && raw.flatMap(_.hcursor.get[String]("path").toOption).exists(path => !prepared.files.contains(path)) =>
+          witnessed.copy(status = Status.Rejected, reason = Reason.RepairScopeUnavailable)
+        case _ => raw.flatMap(_reply(_, identity, repair, prepared.files)) match {
+          case None => witnessed.copy(status = Status.Rejected, reason = Reason.InvalidResult)
+          case Some(reply) => witnessed.copy(status = Status.Returned, reply = Some(reply))
         }
-    }
+      }
   }
 
   private def _reply(json: Json, worker: String, repair: Boolean, files: Map[String, String]): Option[Reply] = for {

@@ -7,10 +7,10 @@ import io.circe.generic.auto.*
 import io.circe.generic.semiauto.{deriveDecoder, deriveEncoder}
 import io.circe.syntax.*
 import org.goldenport.Consequence
-import org.goldenport.cncf.processexecution.{GitExecutionOutcome, GitIndexCheck, GitObjectId, GitOperation,
+import org.goldenport.cncf.processexecution.{GitExecutionOutcome, GitIndexCheck, GitObjectId, GitOperation, GitTreeChange,
   ProcessExecutionResult, ProcessExecutionTermination, SbtExecutionAttempt, SbtExecutionResult, SbtTarget, SbtTestScope,
-  ValidationCheckExecutionAttempt, ValidationCheckId, ValidationCheckTarget}
-import org.goldenport.cncf.workspace.WorkspaceId
+  ValidationCheckExecutionAttempt, ValidationCheckId, ValidationCheckTarget, ScalaToolApplyTarget}
+import org.goldenport.cncf.workspace.*
 import org.goldenport.cncf.workflow.*
 import org.goldenport.cncf.validation.ValidationDiscoveryV1 as D
 import GoalPhaseNativeMetadata.given
@@ -26,7 +26,7 @@ import WorkflowValidation.given
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
   *  version Nov. 29, 2026
-  * @version Dec.  5, 2026
+  * @version Dec. 15, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object RepositorySyncNativeMergeValidation {
@@ -128,7 +128,9 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
     common: Option[WorkflowValidation.Attempt] = None,
     executionWorkspace: Option[String] = None,
     observedTarget: Option[WorkflowSbtValidation.ObservedTarget] = None,
-    native: Option[WorkflowValidation.NativeObservation] = None)
+    native: Option[WorkflowValidation.NativeObservation] = None,
+    compilerEvidence: Option[CompilerEvidence] = None)
+  final case class CompilerEvidence(head: String, tree: String, sidecar: String) derives io.circe.Codec.AsObject
   object Receipt {
     private val _car_lint_schema = "sm-workflow.native-car-lint-receipt.v1"
 
@@ -162,7 +164,8 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
           val lint = value.lintAttestation.fold(fields)(attestation => fields.add("lintAttestation", attestation.asJson))
           val common = value.common.fold(lint)(attempt => lint.add("common", attempt.asJson))
           val workspace = value.executionWorkspace.fold(common)(w => common.add("executionWorkspace", w.asJson))
-          value.observedTarget.fold(workspace)(target => workspace.add("observedTarget", target.asJson))
+          val target = value.observedTarget.fold(workspace)(target => workspace.add("observedTarget", target.asJson))
+          value.compilerEvidence.fold(target)(evidence => target.add("compilerEvidence", evidence.asJson))
         }
       else {
       val fields = Json.obj("identity" -> value.identity.asJson, "termination" -> value.termination.asJson,
@@ -208,7 +211,7 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
         Set(Set("schemaVersion", "identity", "sbt", "process"),
           Set("schemaVersion", "identity", "sbt", "process", "lintAttestation"),
           Set("schemaVersion", "identity", "sbt", "process", "common", "executionWorkspace", "observedTarget"),
-          Set("schemaVersion", "identity", "sbt", "process", "lintAttestation", "common", "executionWorkspace", "observedTarget"))(keys.toSet)), (), DecodingFailure("Unknown or malformed raw SBT receipt", cursor.history))
+          Set("schemaVersion", "identity", "sbt", "process", "lintAttestation", "common", "executionWorkspace", "observedTarget"))(keys.toSet - "compilerEvidence")), (), DecodingFailure("Unknown or malformed raw SBT receipt", cursor.history))
       identity <- cursor.get[String]("identity")
       facts <- cursor.get[WorkflowSbtValidation.Facts]("sbt")
       raw <- cursor.get[Json]("process")
@@ -217,6 +220,11 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
       common <- GoalPhaseNativeMetadata.optional[WorkflowValidation.Attempt](cursor, "common")
       workspace <- GoalPhaseNativeMetadata.optional[String](cursor, "executionWorkspace")
       target <- GoalPhaseNativeMetadata.optional[WorkflowSbtValidation.ObservedTarget](cursor, "observedTarget")
+      compiler <- GoalPhaseNativeMetadata.optional[CompilerEvidence](cursor, "compilerEvidence")
+      _ <- Either.cond(compiler.forall(e => e.head != null && e.head.nonEmpty && e.tree != null && e.tree.nonEmpty &&
+        cursor.downField("compilerEvidence").focus.contains(e.asJson) &&
+        org.goldenport.cncf.processexecution.SbtCompilerEvidence.decodeRetainedC(e.sidecar, process).isSuccess), (),
+        DecodingFailure("Invalid retained compiler evidence", cursor.history))
       _ <- Either.cond(target.forall(t => cursor.downField("observedTarget").focus.contains(t.asJson)), (),
         DecodingFailure("Malformed observed SBT target", cursor.history))
       _ <- Either.cond(workspace.forall(w => WorkspaceId.parseC(w).isSuccess), (),
@@ -229,7 +237,7 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
       _ <- Either.cond(common.forall(WorkflowSbtValidation.commonObservationMatches(_, identity, facts, process, workspace, target)), (),
         DecodingFailure("Contradictory common SBT observation", cursor.history))
     } yield Receipt(identity, WorkflowSbtCapture.termination(process), WorkflowSbtCapture.exitCode(process),
-      WorkflowSbtCapture.text(process.stdout).value, WorkflowSbtCapture.text(process.stderr).value, Some(facts), Some(process), lintAttestation = attestation, common = common, executionWorkspace = workspace, observedTarget = target)
+      WorkflowSbtCapture.text(process.stdout).value, WorkflowSbtCapture.text(process.stderr).value, Some(facts), Some(process), lintAttestation = attestation, common = common, executionWorkspace = workspace, observedTarget = target, compilerEvidence = compiler)
     else for {
       identity <- cursor.get[String]("identity")
       termination <- cursor.get[String]("termination")
@@ -339,6 +347,216 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
     else _selected_c(store, pending, policy, merge = true, namespace = namespace, inputs = actualInputs,
       impact = prepared._1, reused = prepared._2)
   } yield result
+
+  /** Select only files present in the retained index tree. PendingPaths alone
+    * includes deletions; tree changes provide the candidate-side file mode. */
+  private[admission] def formatterCandidatePathsC(paths: Vector[String],
+    changes: Vector[GitTreeChange]): Consequence[Vector[String]] = {
+    val selected = paths.filter(GoalPhaseNativeScalaCleanup.boundedFormatterPath).distinct
+    val byPath = changes.groupBy(_.path.value)
+    if (selected.exists(path => byPath.get(path).forall(_.size != 1)))
+      N.invalid("Formatter selection lacks unique candidate tree evidence")
+    else if (selected.exists(path => !Set("000000", "100644", "100755")(byPath(path).head.newMode)))
+      N.invalid("Formatter selection has an unsupported candidate file mode")
+    else Consequence.success(selected.filter(path => byPath(path).head.newMode != "000000"))
+  }
+
+  /** Format a newly selected merge before any selected validation. Each
+    * worktree mutation and each index mutation has its own native intent. */
+  private[admission] def formatPendingC(store: N.Store, pending: N.Stage, namespace: String): Consequence[N.Stage] = {
+    if (pending.payload.formatting.exists(p => p.next == p.paths.size && p.pendingPath.isEmpty &&
+          pending.payload.indexTree.contains(p.index)) ||
+        !(namespace.isEmpty || namespace.matches("(?:repair|push-continuation)-[1-9][0-9]*"))) return Consequence.success(pending)
+    def key(name: String) = N.candidateKey(namespace, "format-" + name)
+    for {
+      existingCheck <- store.loadC(N.candidateKey(namespace, "validation-intent-0"))
+      complete <- store.loadC(key("pending-merge"))
+      result <- complete match {
+        case Some(value) => store.currentMergeCandidateC(value.record).flatMap { actual =>
+          if (actual.namespace == namespace && actual.pending == value &&
+              value.record.history.exists(_.revision == pending.record.revision) &&
+              value.record.history.take(pending.record.history.size) == pending.record.history)
+            Consequence.success(value)
+          else N.invalid("Retained formatted merge crosses its selected original candidate")
+        }
+        case None if existingCheck.nonEmpty => Consequence.success(pending)
+        case None => for {
+          started <- store.loadC(key("started"))
+          selected <- started match {
+            case Some(value) =>
+              if (value.payload.stage == "MergeFormatting" && value.record.history.dropRight(1) == pending.record.history &&
+                  value.payload.copy(stage = pending.payload.stage, formatting = pending.payload.formatting) == pending.payload)
+                Consequence.success(value)
+              else N.invalid("Retained merge formatting selection crosses its original candidate")
+            case None => for {
+              _ <- preconditionsC(store, pending)
+              workspace = RepositorySyncDirectoryList.workspace(store.core, "sm-workflow-repository")
+              configured <- GoalPhaseNativeScalaCleanup.boundedFormatterConfiguredC(store.core, workspace)
+              result <- if (!configured) Consequence.success(pending) else for {
+                plan <- RepositorySyncPurposeMaterializationContinuation.hostPlanC(store.core)
+                workspaces <- plan.hcursor.get[Vector[Json]]("workspaces").fold(e => N.invalid(e.message), Consequence.success)
+                _ <- if (workspaces.count(row => row.hcursor.get[String]("identity").contains(workspace) &&
+                  row.hcursor.get[String]("root").contains(pending.payload.root)) == 1) Consequence.unit
+                  else N.invalid("Formatter workspace crosses the retained merge worktree")
+                enabled <- WorkflowScalaLintAction.formatterEnabledC(store.core, java.nio.file.Paths.get(pending.payload.root),
+                  workspace)
+                result <- if (!enabled) Consequence.success(pending) else for {
+                parent <- GitObjectId.parseC(pending.payload.before.head)
+                paths <- E.executeGitC(store.core, GitOperation.PendingPaths(parent)).flatMap(_.valueC)
+                index <- pending.payload.indexTree.map(GitObjectId.parseC).getOrElse(N.invalid("Merge formatting has no candidate index"))
+                beforeTree <- GitObjectId.parseC(pending.payload.before.tree)
+                changes <- E.executeGitC(store.core, GitOperation.TreeChanges(beforeTree, index)).flatMap(_.valueC)
+                scalaPaths <- formatterCandidatePathsC(paths.map(_.value), changes)
+                _ <- _format_merge_parents_c(store, pending, index.value, None)
+                _ <- scalaPaths.zipWithIndex.foldLeft(Consequence.unit) { case (prior, (path, index)) =>
+                  prior.flatMap(_ => E.preflightGoalCandidateStageC(store.core, index + 1, path))
+                }
+                result <- if (scalaPaths.isEmpty) Consequence.success(pending) else for {
+                  index <- pending.payload.indexTree.map(Consequence.success).getOrElse(N.invalid("Merge formatting has no candidate index"))
+                  progress = BoundedWorkRuntime.FormattingProgress(index, workspace, scalaPaths, 0, Vector.empty)
+                  saved <- store.saveC(key("started"), "native-format-started", pending.record,
+                    pending.payload.copy(stage = "MergeFormatting", formatting = Some(progress)))
+                } yield saved
+                } yield result
+              } yield result
+            } yield result
+          }
+          result <- if (selected.payload.stage == "PendingMergePrepared") Consequence.success(selected)
+            else _format_merge_files_c(store, pending, selected, namespace)
+        } yield result
+      }
+    } yield result
+  }
+
+  private def _format_merge_parents_c(store: N.Store, pending: N.Stage,
+    index: String, allowWorktreePath: Option[String]): Consequence[G.Native] = for {
+    native <- G.inspectC(store.core)
+    _ <- store.scopeC(native.observed)
+    tree <- G.indexTreeC(store.core)
+    _ <- if (pending.payload.after.exists(a => a.head == native.observed.head && a.tree == native.observed.tree &&
+      a.branch == native.observed.branch && a.trackingTip == native.observed.trackingTip) &&
+      pending.payload.mergeHead == native.mergeHead && native.mergeHead == native.observed.trackingTip &&
+      native.observed.head == pending.payload.before.head && tree == index &&
+      native.observed.dirty.forall(d => !d.unmerged && d.index != '?' && d.index != '!' &&
+        (d.worktree == ' ' || allowWorktreePath.contains(d.path)))) Consequence.unit
+      else N.invalid("Formatter crossed the retained merge parents, index or worktree")
+  } yield native
+
+  private def _format_merge_files_c(store: N.Store, pending: N.Stage, started: N.Stage,
+    namespace: String): Consequence[N.Stage] = {
+    def key(name: String) = N.candidateKey(namespace, "format-" + name)
+    val count = started.payload.formatting.map(_.paths.size).getOrElse(0)
+    (0 until count).foldLeft(Consequence.success(started)) { (prior, ordinal) => prior.flatMap { current =>
+      if (current.payload.stage != "MergeFormatting") Consequence.success(current)
+      else for {
+        progress <- current.payload.formatting.map(Consequence.success).getOrElse(N.invalid("Merge formatting progress is absent"))
+        result <- if (progress.pendingPath.nonEmpty && progress.effects.lastOption.forall(_.disposition != "changed")) Consequence.success(current)
+          else if (ordinal < progress.next) Consequence.success(current)
+          else if (ordinal != progress.next || !progress.paths.isDefinedAt(ordinal)) N.invalid("Merge formatting path order changed")
+          else for {
+            observed <- store.loadC(key("result-" + ordinal))
+            selected <- observed match {
+              case Some(value) => Consequence.success(value)
+              case None => for {
+                intent <- store.loadC(key("intent-" + ordinal))
+                next <- intent match {
+                  case Some(value) => Consequence.success(value) // Original effect remains unknown; never replay.
+                  case None => for {
+                    _ <- _format_merge_parents_c(store, pending, progress.index, None)
+                    path = progress.paths(ordinal)
+                    target <- GoalPhaseNativeScalaCleanup.boundedFormatterTargetC(store.core,
+                      java.nio.file.Paths.get(pending.payload.root), progress.workspace,
+                      store.identity + ":merge-format:" + current.record.revision.value, path)
+                    selected <- target match {
+                      case None => N.invalid("Formatter configuration changed after its retained merge selection")
+                      case Some(preview) => for {
+                        _ <- if (preview.files.size == 1 && preview.files.head.value == path &&
+                          preview.configuration.sources.size == 1 && preview.configuration.sources.head.path.value == path)
+                          Consequence.unit else N.invalid("Formatter target crosses its selected merge source")
+                        hash = preview.configuration.sources.head.sha256
+                        intentProgress = progress.copy(pendingPath = Some(path), pendingHash = Some(hash),
+                          configurationHash = Some(preview.configuration.sha256))
+                        prepared <- store.saveC(key("intent-" + ordinal), "native-format-prepared", current.record,
+                          current.payload.copy(stage = "MergeFormattingIntent", formatting = Some(intentProgress)))
+                        target = ScalaToolApplyTarget(preview, preview.files)
+                        attempt <- WorkflowScalaToolProcess.scalafmtApplyC(store.core, target)
+                        actual = BoundedWorkRuntime._format_result(target, hash, attempt)
+                        (status, effects) = actual
+                        nextProgress = if (status == "changed" || status == "uncertain") intentProgress.copy(effects = progress.effects ++ effects)
+                          else progress.copy(next = if (status == "parse-error") progress.paths.size else ordinal + 1,
+                            effects = progress.effects ++ effects)
+                        recorded <- store.saveC(key("result-" + ordinal), "native-format-recorded", prepared.record,
+                          current.payload.copy(stage = "MergeFormatting", formatting = Some(nextProgress)))
+                      } yield recorded
+                    }
+                  } yield selected
+                }
+              } yield next
+            }
+            staged <- if (selected.payload.stage != "MergeFormatting" || selected.payload.formatting.isEmpty ||
+                selected.payload.formatting.get.pendingPath.isEmpty ||
+                selected.payload.formatting.get.effects.lastOption.forall(_.disposition != "changed")) Consequence.success(selected)
+              else _stage_formatted_merge_c(store, pending, selected, namespace, ordinal)
+          } yield staged
+      } yield result
+    }}.flatMap { current => current.payload.formatting match {
+      case Some(progress) if current.payload.stage == "MergeFormatting" && progress.next == progress.paths.size && progress.pendingPath.isEmpty => for {
+        native <- _format_merge_parents_c(store, pending, progress.index, None)
+        saved <- store.saveC(key("pending-merge"), "native-format-candidate-observed", current.record,
+          current.payload.copy(stage = "PendingMergePrepared", indexTree = Some(progress.index), after = Some(native.observed),
+            validation = None, assessment = None))
+      } yield saved
+      case _ => Consequence.success(current)
+    }}
+  }
+
+  private def _stage_formatted_merge_c(store: N.Store, pending: N.Stage, selected: N.Stage,
+    namespace: String, ordinal: Int): Consequence[N.Stage] = {
+    def key(name: String) = N.candidateKey(namespace, "format-" + name)
+    for {
+      result <- store.loadC(key("stage-result-" + ordinal))
+      value <- result match {
+        case Some(retained) => Consequence.success(retained)
+        case None => for {
+          intent <- store.loadC(key("stage-intent-" + ordinal))
+          staged <- intent match {
+            case Some(value) => Consequence.success(value) // Stage may have happened; do not replay.
+            case None => for {
+              progress <- selected.payload.formatting.map(Consequence.success).getOrElse(N.invalid("Formatted merge lost its progress"))
+              path <- progress.pendingPath.map(Consequence.success).getOrElse(N.invalid("Formatted merge has no selected path"))
+              effect <- progress.effects.lastOption.filter(e => e.path == path && e.disposition == "changed" && e.after.nonEmpty)
+                .map(Consequence.success).getOrElse(N.invalid("Formatted merge has no exact applied effect"))
+              _ <- _format_merge_parents_c(store, pending, progress.index, Some(path))
+              workspace <- WorkspaceId.parseC(progress.workspace)
+              file <- WorkspaceFilePath.parseC(path)
+              bytes <- WorkflowFileExecution.readBytesC(store.core, FileTarget(workspace), file, FileRepresentation.Identity,
+                FileReadPolicy(org.goldenport.cncf.resource.ResourceReadLimits(1048576)))
+              _ <- if (bytes.bytes.exists(value => effect.after.contains(GoalPhaseNativeScalaCleanup.hashBytes(value.toArray)))) Consequence.unit
+                else N.invalid("Formatted merge bytes changed before staging")
+              _ <- E.preflightGoalCandidateStageC(store.core, ordinal + 1, path)
+              prepared <- store.saveC(key("stage-intent-" + ordinal), "native-format-stage-prepared", selected.record,
+                selected.payload.copy(stage = "MergeFormattingStageIntent"))
+              _ <- E.stageGoalCandidateC(store.core, ordinal + 1, path).flatMap(_.valueC)
+              native <- G.inspectC(store.core)
+              _ <- store.scopeC(native.observed)
+              _ <- if (pending.payload.mergeHead == native.mergeHead && native.observed.head == pending.payload.before.head &&
+                pending.payload.after.exists(a => a.branch == native.observed.branch && a.trackingTip == native.observed.trackingTip) &&
+                native.observed.dirty.forall(d => !d.unmerged && d.worktree == ' ' && d.index != '?' && d.index != '!'))
+                Consequence.unit else N.invalid("Formatted merge staging changed its parents or left unknown worktree changes")
+              tree <- G.indexTreeC(store.core)
+              after <- WorkflowFileExecution.readBytesC(store.core, FileTarget(workspace), file, FileRepresentation.Identity,
+                FileReadPolicy(org.goldenport.cncf.resource.ResourceReadLimits(1048576)))
+              _ <- if (after.bytes.exists(value => effect.after.contains(GoalPhaseNativeScalaCleanup.hashBytes(value.toArray)))) Consequence.unit
+                else N.invalid("Formatted merge bytes changed during staging")
+              next = progress.copy(index = tree, next = ordinal + 1, pendingPath = None, pendingHash = None, configurationHash = None)
+              recorded <- store.saveC(key("stage-result-" + ordinal), "native-format-stage-recorded", prepared.record,
+                selected.payload.copy(stage = "MergeFormatting", formatting = Some(next)))
+            } yield recorded
+          }
+        } yield staged
+      }
+    } yield value
+  }
 
   private def _with_consumed_inputs(store: N.Store, inputs: RepositorySyncDocumentInputs.Assessment):
       RepositorySyncDocumentInputs.Assessment = {
@@ -556,6 +774,8 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
     state <- value.payload.validation.map(Consequence.success).getOrElse(N.invalid("retained validation facts are missing"))
     _ <- if (state.sourceRevision == source.record.revision.value.toString && applies(state, policy)) Consequence.unit
       else N.invalid("retained checks belong to a different candidate or selected policy")
+    _ <- if (state.receipts.forall(_.compilerEvidence.forall(e => e.head == source.payload.before.head &&
+      source.payload.indexTree.contains(e.tree)))) Consequence.unit else N.invalid("Compiler evidence belongs to another candidate")
     _ <- if (state.receipts.size == state.selected.size + (if (merge) 2 else 1) && successful(state.receipts, merge, state.selected))
       Consequence.unit else N.invalid("required executed checks are missing or did not pass")
   } yield ()
@@ -646,6 +866,7 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
           case (Some(value), None) =>
             if (value.payload.validation.exists(state => state.sourceRevision == selection.sourceRevision &&
                 state.receipts.size == index + 1 && state.selected == selection.selected && applies(state, policy) &&
+                state.receipts.last.compilerEvidence.forall(e => e.head == pending.payload.before.head && pending.payload.indexTree.contains(e.tree)) &&
                 state.receipts.last.identity == check.identity && (index < structural ||
                   receiptMatches(state.receipts.last, check)))) Consequence.success(value)
             else N.invalid("retained check result crosses the selected candidate/check")
@@ -703,7 +924,8 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
                     } yield payload
                     case None if merge || RepositorySyncConsumedInputs.related(store.core) =>
                       E.repositoryValidationTargetedAttemptC(store.core, check.ordinal, check.kind, check.workspace,
-                        lintBase = Some(pending.payload.before.head), testScope = check.effectiveTestScope, lintPaths = check.lintPaths).flatMap { (target, attempt) =>
+                        lintBase = Some(pending.payload.before.head), testScope = check.effectiveTestScope, lintPaths = check.lintPaths,
+                        compilerEvidenceRequested = Set(WorkflowSbtValidation.Kind.Compile, WorkflowSbtValidation.Kind.TestCompile)(check.kind)).flatMap { (target, attempt) =>
                         _product_attempt_payload_c(prepared.payload, check, attempt, target, allowPreparedLint = true)
                       }
                     case None => E.repositoryValidationC(store.core, check.ordinal, check.kind,
@@ -731,6 +953,16 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
       current.payload.validation match {
         case Some(state) if state.receipts.size == checks.size && successful(state.receipts, merge, state.selected) => for {
           _ <- preconditionsC(store, pending)
+          tree <- pending.payload.indexTree.fold(N.invalid[String]("Validation requires the selected candidate tree"))(Consequence.success)
+          currentTree <- current.payload.indexTree.fold(N.invalid[String]("Validation lost the selected candidate tree"))(Consequence.success)
+          expected = WorkflowDevelopmentController.Candidate(pending.payload.before.head, tree)
+          observed = WorkflowDevelopmentController.Candidate(current.payload.before.head, currentTree)
+          _ <- state.receipts.lastOption.fold(Consequence.unit) { receipt =>
+            WorkflowDevelopmentController.validationC(WorkflowDevelopmentController.Stage.Validation, expected,
+              WorkflowDevelopmentController.ValidationReceipt(observed, receipt.identity, WorkflowDevelopmentController.ValidationVerdict.Passed))
+              .flatMap(action => if (action == WorkflowDevelopmentController.Next.Review) Consequence.unit
+                else N.invalid("Validation did not admit review of the candidate"))
+          }
           validated <- store.saveC(N.candidateKey(namespace, if (merge) "merge-validated" else "integration-validated"), "native-validation-admitted", current.record,
             pending.payload.copy(stage = if (merge) "MergeValidated" else "IntegrationValidated", validation = Some(state)))
           _ <- store.acknowledgeC(if (merge) "merge-validated" else "integration-validated")
@@ -848,7 +1080,8 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
       N.invalid("SBT target requires an actual SBT check")
     else if (check.invocation.nonEmpty) RepositorySyncProgramImpact.operationC(check).map(_.intent.target)
     else org.goldenport.cncf.workspace.WorkspaceId.parseC(check.workspaceIdentity)
-      .flatMap(workspace => if (check.scopeValid) Consequence.success(SbtTarget(workspace, testScope = check.effectiveTestScope))
+      .flatMap(workspace => if (check.scopeValid) Consequence.success(SbtTarget(workspace, testScope = check.effectiveTestScope,
+        compilerEvidenceRequested = Set(WorkflowSbtValidation.Kind.Compile, WorkflowSbtValidation.Kind.TestCompile)(check.kind)))
         else N.invalid("Selected repository Test scope is invalid"))
 
   private[admission] def productAttemptPayloadC(prepared: N.Payload, check: Check,
@@ -883,10 +1116,19 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
       else N.invalid("product attempt expected target differs from its selected check")
     _ <- E.attemptTargetC(actual, target, WorkflowManagedProcessExecution.validationOperation(check.kind))
     result <- actual match {
-      case SbtExecutionAttempt.Observed(result) => sbtReceiptC(check.identity, check.kind, result)
-        .map(receipt => prepared.copy(validation = Some(state.copy(receipts = state.receipts :+
-          receipt.copy(lintAttestation = if (check.sbtKind.contains(WorkflowSbtValidation.Kind.FixCheck))
-            target.lintInput.flatMap(ScalaLintRepair.attest(check.identity, _)) else None)))))
+      case SbtExecutionAttempt.Observed(result) => for {
+        receipt <- sbtReceiptC(check.identity, check.kind, result)
+        candidate <- prepared.indexTree.map(tree => WorkflowDevelopmentController.Candidate(prepared.before.head, tree))
+          .map(Consequence.success).getOrElse(N.invalid("SBT evidence requires the selected candidate"))
+        _ <- WorkflowSbtValidation.compilerEvidenceC(candidate, result)
+        compiler <- result.compilerEvidenceJson match {
+          case Some(raw) => org.goldenport.cncf.processexecution.SbtCompilerEvidence.decodeRetainedC(raw, result.processResult)
+            .map(_ => Some(CompilerEvidence(candidate.head, candidate.tree, raw)))
+          case None => Consequence.success(None)
+        }
+      } yield prepared.copy(validation = Some(state.copy(receipts = state.receipts :+
+        receipt.copy(lintAttestation = if (check.sbtKind.contains(WorkflowSbtValidation.Kind.FixCheck))
+          target.lintInput.flatMap(ScalaLintRepair.attest(check.identity, _)) else None, compilerEvidence = compiler))))
       case rejection: SbtExecutionAttempt.AdmissionRejected => RepositorySyncMergeCheckContinuation.preparationRefusalC(check, rejection, target)
         .map(refusal => prepared.copy(stage = "ValidationPreparationRejected", validationPreparation = Some(refusal)))
       case SbtExecutionAttempt.Uncertain(_, _, conclusion) if conclusion != null =>
@@ -1061,7 +1303,9 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
   /** CNCF bounds acquisition; retained historical and typed text preserve complete results. */
   private[admission] def storedProductOutputValid(receipt: Receipt): Boolean =
     receipt != null && receipt.sbt != null && receipt.processObservation != null && receipt.group != null &&
-      receipt.externalCapture != null && receipt.carLint != null &&
+      receipt.externalCapture != null && receipt.carLint != null && receipt.compilerEvidence != null &&
+      receipt.compilerEvidence.forall(e => e != null && e.head != null && e.head.nonEmpty && e.tree != null && e.tree.nonEmpty &&
+        receipt.processObservation.exists(p => org.goldenport.cncf.processexecution.SbtCompilerEvidence.decodeRetainedC(e.sidecar, p).isSuccess)) &&
       (if (receipt.carLint.nonEmpty) receipt.carLint.exists(observation =>
         scala.util.Try(java.nio.file.Path.of(observation.root)).toOption.exists(root =>
           carLintReceiptC(receipt.identity, root, observation.process).toOption.contains(receipt)))

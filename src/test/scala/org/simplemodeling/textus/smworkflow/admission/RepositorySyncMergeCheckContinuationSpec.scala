@@ -69,12 +69,22 @@ private[admission] object RepositorySyncMergeCheckContinuationFixture {
 /** Executable specification of same-Session pending merge validation.
   * @since   Nov.  4, 2026
   *  version Nov. 21, 2026
-  * @version Dec.  4, 2026
+  * @version Dec. 15, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
 final class RepositorySyncMergeCheckContinuationSpec extends AnyWordSpec with Matchers with GivenWhenThen {
   import RepositorySyncMergeCheckContinuationFixture.*
+
+  "formatted candidate reference" should {
+    "retain original compatibility and reject crossed namespaces" in {
+      val key = N.candidateKey(sourceNamespace, "format-pending-merge")
+      val formatted = target.copy(candidateKey = key, candidateReference = ContextReference("session:native-" + key, "1"))
+      M.decodeTarget(target.asJson) shouldBe Right(target)
+      M.decodeTarget(formatted.asJson) shouldBe Right(formatted)
+      M.decodeTarget(formatted.copy(candidateKey = "foreign-format-pending-merge").asJson).isLeft shouldBe true
+    }
+  }
 
   "C01 same-candidate merge check continuation" should {
     "retain a resultless native retry identity without authorizing its replay" in {
