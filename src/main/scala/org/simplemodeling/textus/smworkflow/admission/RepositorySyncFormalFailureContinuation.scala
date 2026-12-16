@@ -739,7 +739,8 @@ private[smworkflow] object RepositorySyncFormalFailureContinuation {
     actual <- G.inspectC(store.core)
     tree <- G.indexTreeC(store.core)
     _ <- store.scopeC(actual.observed)
-    _ <- if (host == target.processPlan && validation == target.validationPolicy && actual == target.actual && tree == target.indexTree &&
+    _ <- if (host == target.processPlan && validation.matchesRetained(target.validationPolicy) &&
+        actual == target.actual && tree == target.indexTree &&
         store.core.component.get.core.instanceId.canonicalKey == target.componentInstance)
       Consequence.unit else N.invalid("formal host, candidate, index or selected policy changed after description")
     _ <- if (target.continuationPolicy == reconstructionPolicy) {
@@ -774,7 +775,7 @@ private[smworkflow] object RepositorySyncFormalFailureContinuation {
       current <- instances.loadC(candidate.record.identity)(using store.core.executionContext)
         .flatMap(_.map(Consequence.success).getOrElse(N.invalid("formal candidate current instance is absent")))
       _ <- authenticateCandidateC(store, current, candidate, selected)
-      _ <- if (checks == direction.target.selectedChecks && validation == direction.target.validationPolicy) Consequence.unit
+      _ <- if (checks == direction.target.selectedChecks && validation.matchesRetained(direction.target.validationPolicy)) Consequence.unit
         else N.invalid("formal attempt changed its selected checks or policy")
     } yield direction.target.successfulPrefix
   }

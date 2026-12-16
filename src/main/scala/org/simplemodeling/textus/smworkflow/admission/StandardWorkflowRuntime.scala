@@ -332,7 +332,9 @@ private[smworkflow] object StandardWorkflowRuntime {
     publication = shared.publication
     ordinaryValidation = if (passive) documentValidation else if (selectedInput._2) normalRepositoryValidation(programInputs, initialized.declarationReadFailure,
       initialized.projectProvidesFixCheck, ordinaryMergeSources = explicitProgramInputs.isEmpty,
-      pythonDefaultInputs = initialized.pythonDefaultInputs)
+      pythonDefaultInputs = initialized.pythonDefaultInputs,
+      pythonDefaultUnregistered = initialized.pythonDefaultUnregistered,
+      ordinaryDiscoveryInputs = initialized.ordinaryDiscoveryInputs)
       else repositoryValidation
     validation = ordinaryValidation.copy(dependencyInputs = RepositorySyncConsumedInputs.subject(call))
     programEvidence <- if (passive) Consequence.success(Option.empty[RepositorySyncProgramImpact.EvidencePort]) else for {
@@ -909,13 +911,16 @@ private[smworkflow] object StandardWorkflowRuntime {
     declarationReadFailure: Option[WorkflowProjectDeclaration.ReadFailure] = None,
     projectProvidesFixCheck: Boolean = false,
     ordinaryMergeSources: Boolean = false,
-    pythonDefaultInputs: Option[Vector[String]] = None): RepositorySyncNativeMergeValidation.Policy = {
+    pythonDefaultInputs: Option[Vector[String]] = None,
+    pythonDefaultUnregistered: Boolean = false,
+    ordinaryDiscoveryInputs: Option[Vector[String]] = None): RepositorySyncNativeMergeValidation.Policy = {
     val mergeinputs = programInputs.map(policy => policy.copy(ordinaryMergeSources = ordinaryMergeSources || policy.ordinaryMergeSources))
     val validation = mergeinputs.fold(documentValidation.copy(setupRequired =
       declarationReadFailure.map(failure => s"ValidationSetupRequired: ${failure.diagnostic}")))(p => documentValidation.copy(
       identity = "impact-repository-sync", mode = "required", reason = p.reason, checks = p.checks, impact = Some(p),
       assessment = documentValidation.assessment.map(_.copy(lintReason = p.reason)),
-      pythonDefaultInputs = pythonDefaultInputs))
+      pythonDefaultInputs = pythonDefaultInputs)).copy(skipUnregistered = true, pythonDefaultUnregistered = pythonDefaultUnregistered,
+      ordinaryDiscoveryInputs = ordinaryDiscoveryInputs)
     if (projectProvidesFixCheck) validation.copy(assessment = validation.assessment.map(_.copy(
       scalaLint = RepositorySyncMergeAssessment.projectScalaLint,
       lintReason = "The project's project.yaml declares validation.fixCheck for Scala changes"))) else validation

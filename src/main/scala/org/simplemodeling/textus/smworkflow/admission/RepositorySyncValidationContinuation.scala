@@ -684,7 +684,7 @@ private[smworkflow] object RepositorySyncValidationContinuation {
     convergence: Option[RepositorySyncNativeConvergence.AuthorityPort]): Consequence[V.RepositorySyncAdvanceResult] = for {
     _ <- if (current.lifecycle == Lifecycle.Active && current.suspension.isEmpty) Consequence.unit
       else N.invalid("continuation requires an active unsuspended Session; use the existing owner route")
-    _ <- if (policy == selected.direction.target.validationPolicy) Consequence.unit
+    _ <- if (policy.matchesRetained(selected.direction.target.validationPolicy)) Consequence.unit
       else N.invalid("continuation selected validation policy changed")
     store = base.scoped(selected.namespace, Some(selected.direction))
     integrated <- store.loadC("integrated").flatMap {

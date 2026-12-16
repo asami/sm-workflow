@@ -65,7 +65,7 @@ private[smworkflow] object RepositorySyncSessionWorkspace {
     // The merge owner already distinguishes declared document exemptions from
     // missing program coverage. Use that same rule before allocating a slot:
     // supplying the ordinary prerequisite can then resume PurposePrepared.
-    reason = if (progress.sessionWorkspace.nonEmpty && progress.batchAdmission.nonEmpty && !document)
+    reason = if (!selectedPolicy.skipUnregistered && progress.sessionWorkspace.nonEmpty && progress.batchAdmission.nonEmpty && !document)
       selectedPolicy.setupRequired.orElse(Option.when(selectedPolicy.impact.isEmpty)("Ordinary project coverage is unavailable"))
       else V.setupReason(selectedPolicy, inputs)
     _ <- reason.fold(Consequence.unit)(N.invalid[Unit])
@@ -75,11 +75,11 @@ private[smworkflow] object RepositorySyncSessionWorkspace {
       assessment.detailedReview, if (assessment.scalaLint == "required") "required" else "off", "off", Vector.empty)
     _ <- GoalPhaseStepAssessment.validatePurposePolicyC(action)
     checks = selectedPolicy.checks
-    nativebatch = !document && selectedPolicy.impact.exists(impact =>
-      RepositorySyncProgramImpact.select(impact, inputs).checks.exists(_.native.nonEmpty))
+    effective = V.ordinarySelection(selectedPolicy, inputs).toVector.flatMap(_.checks)
+    nativebatch = effective.exists(_.native.nonEmpty)
     hadbatch = progress.batchAdmission.nonEmpty || progress.selection.exists(_.checks.exists(_.native.nonEmpty))
-    sbtbatch = progress.sessionWorkspace.nonEmpty || selectedPolicy.impact.exists(impact =>
-      RepositorySyncProgramImpact.select(impact, inputs).checks.exists(check => check.setupRequired.isEmpty && check.sbtKind.nonEmpty))
+    sbtbatch = progress.sessionWorkspace.exists(_.slot.checks.exists(_.identity == "purpose-compile")) ||
+      effective.exists(check => check.setupRequired.isEmpty && check.sbtKind.nonEmpty)
     compile = if (hadbatch && sbtbatch && !document && !checks.exists(_.sbtKind.contains(WorkflowSbtValidation.Kind.Compile)))
       plan.hcursor.get[Vector[io.circe.Json]]("sbtPrograms").toOption.toVector.flatten.filter(row =>
         row.hcursor.get[String]("target").contains(alias) && row.hcursor.get[String]("operation").contains("compile")) match {

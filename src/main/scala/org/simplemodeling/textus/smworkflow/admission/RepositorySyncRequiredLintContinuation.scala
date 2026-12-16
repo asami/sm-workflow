@@ -406,7 +406,7 @@ private[smworkflow] object RepositorySyncRequiredLintContinuation {
     case None => Consequence.success(Vector.empty)
     case Some(direction) => for {
       _ <- authenticateCandidateC(store, pending.record, pending, namespace)
-      _ <- if (direction.target.validationPolicy == validation && direction.target.expandedChecks == selected) Consequence.unit
+      _ <- if (validation.matchesRetained(direction.target.validationPolicy) && direction.target.expandedChecks == selected) Consequence.unit
         else N.invalid("required-lint selected current policy or fixed checks changed")
       original <- _load_c(store, direction.target.namespace, "merge-validated")
     } yield original.payload.validation.get.receipts
@@ -442,7 +442,7 @@ private[smworkflow] object RepositorySyncRequiredLintContinuation {
       .getOrElse(N.invalid("required-lint adoption receipt is absent")))
     direction <- saved.payload.requiredLint.map(Consequence.success).getOrElse(N.invalid("required-lint direction is absent"))
     actual <- _authenticate_c(store, current, direction)
-    _ <- if (actual.record == current && validation == direction.target.validationPolicy) Consequence.unit
+    _ <- if (actual.record == current && validation.matchesRetained(direction.target.validationPolicy)) Consequence.unit
       else N.invalid("required-lint Advance requires its actual adoption frontier and unchanged current policy")
     original <- _load_c(store, direction.target.namespace, "pending-merge")
     _ <- C.preconditionsC(store, original)

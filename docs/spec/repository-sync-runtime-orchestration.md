@@ -116,12 +116,15 @@ text reviews. Missing relevant information must remain visible.
    grouping rule. One purpose may span files; one file may contain several
    purposes. If splitting produces invalid intermediate states, propose a
    coherent combined unit with its reason.
-3. Compile each code Purpose before its commit. Keep the applicable structural,
-   lint and conditional review requirements and reuse applicable compile results.
-   Declared non-consumed documents need their structural checks only.
-4. After committing the selected Purposes in dependency order, run one typed
-   `ADMISSION` Test on the resulting clean checkout if the batch contained code
-   Purposes. A valid empty admission selection completes this check. Failure or
+3. Select the registered checks that cover the actual Purpose paths. Keep the
+   structural, declared lint and conditional review requirements. Record any
+   paths with no registered validation in the candidate selection as skipped.
+   A skipped check has no product result. An applicable declared check with a
+   missing or invalid binding remains a configuration stop.
+4. When the registered SBT validation plan permits batching, Compile before
+   installation and run one typed `ADMISSION` Test for the selected SBT batch
+   on the resulting clean checkout. Other selected checks keep their normal
+   pre-commit execution. A valid empty admission selection completes this check. Failure or
    an unknown result keeps the local commits and stops before integration or
    push. A successful batch joins the existing clean synchronization route,
    where validation of an actual merge follows the merge rules above.
@@ -479,8 +482,11 @@ supplies the SBT command `fixCheck`. Explicit check policies keep their selected
 checks. The fallback never guesses a TestOnly selector or a suite's precise
 consumption scope. Source/build scopes and a declared `cml.source` are consumed inputs.
 README, LICENSE, CHANGELOG and development notes/journals are standard document
-scopes; explicit project consumption overrides these defaults. Other paths remain
-unknown and require FULL coverage when integrated in a merge.
+scopes; explicit project consumption overrides these defaults. An actual path
+outside all registered validation scopes is recorded as skipped. Mixed merges
+run checks for the covered inputs without widening the selection because of
+skipped paths. Conflict, overlap, binary or unavailable evidence and required
+review continue to use the ordinary semantic assessment.
 
 RepositorySync selects FixCheck when both `sm-workflow.fix-check` and
 `sm-workflow.repository-sync.fix-check` are enabled. A sync owned by a
@@ -499,9 +505,10 @@ results. A current workflow or owning Phase master set to `false` also
 prevents a saved unexecuted FixCheck selection from launching.
 
 Explicit `document-inputs` and `program-inputs` each take precedence independently.
-An unknown project or unavailable declaration does not create authority, a PASS,
-or an initialization refusal for a light sync. Actual fetched parent/index deltas
-still determine whether a merge needs product validation. Equal, local-ahead and
+An unregistered validation method does not produce a PASS. RepositorySync keeps
+the skipped paths and reason. An unreadable declared validation policy retains
+its setup error. Actual fetched parent/index deltas determine which registered
+checks a merge needs. Equal, local-ahead and
 fast-forward retain their existing structural-only integration policy.
 
 When a declaration read failure prevents required validation from being

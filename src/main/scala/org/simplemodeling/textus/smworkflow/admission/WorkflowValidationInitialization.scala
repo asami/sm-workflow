@@ -19,7 +19,8 @@ import WorkflowSbtValidation.Kind
 private[smworkflow] object WorkflowValidationInitialization {
   final case class Repository(program: Option[RepositorySyncProgramImpact.Policy], documents: Option[RepositorySyncDocumentInputs.Policy],
     declarationReadFailure: Option[WorkflowProjectDeclaration.ReadFailure] = None, projectProvidesFixCheck: Boolean = false,
-    pythonDefaultInputs: Option[Vector[String]] = None)
+    pythonDefaultInputs: Option[Vector[String]] = None, pythonDefaultUnregistered: Boolean = false,
+    ordinaryDiscoveryInputs: Option[Vector[String]] = None)
   final case class Context(configuration: ResolvedConfiguration, parameters: ComponentInitializationParameters) {
     def repositoryC(root: Path, core: ActionCall.Core, fixCheckEnabled: Boolean = true): Consequence[Repository] = for {
       program <- RepositorySyncProgramImpact.resolveC(parameters)
@@ -46,7 +47,8 @@ private[smworkflow] object WorkflowValidationInitialization {
           request.profile.nonEmpty || request.environment.isEmpty || request.fixedBinding.exists(fixed =>
             WorkflowValidation.pythonEnvironmentHostValid(request.environment, fixed)))) Consequence.unit
         else Consequence.configurationInvalid("Named Python environment does not resolve to its registered environment interpreter")
-    } yield bound.copy(declarationReadFailure = discovery.swap.toOption)
+    } yield bound.copy(declarationReadFailure = discovery.swap.toOption,
+      ordinaryDiscoveryInputs = project.filter(_ => ordinary.exists(_.fullChecks.exists(_.ordinaryDiscovery))).map(_.inputs))
   }
 
   /** This inventory narrows existing declarations. Managed execution remains the
@@ -107,14 +109,16 @@ private[smworkflow] object WorkflowValidationInitialization {
       None, Vector.empty, "unittest-complete", Some(WorkflowValidation.Purpose.Test), Some(WorkflowValidation.SelectionKind.All)) }
     val selectedChecks = if (pythonDefault) defaults else explicitChecks
     def deferred(check: String, ordinal: Int, inputs: Vector[String], scope: String, problem: String) = {
-      val reason = s"ValidationSetupRequired: Python check $check ($scope): $problem. " +
-        "Correct the fixed Python binding in the host. For a different layout, configure sm-workflow.repository-sync.program-inputs " +
+      val tool = if (pythonDefault || scope.startsWith("python-")) "Python " else ""
+      val reason = s"ValidationSetupRequired: ${tool}check $check ($scope): $problem. " +
+        s"Correct the fixed ${tool}binding in the host. For a different layout, configure sm-workflow.repository-sync.program-inputs " +
         "for the current candidate, then resume this Session."
       RepositorySyncProgramImpact.Coverage(V.Check(check, ordinal, setupRequired = Some(reason)), inputs, inputs, "Python validation setup")
     }
+    val hasDefaultBinding = localCandidates.nonEmpty || candidates.exists(row => !workspaces.exists(workspace =>
+      workspace.hcursor.get[String]("identity").toOption.exists(row.hcursor.get[String]("target").contains(_))))
     val defaultProblem = if (defaults.size > 1) "ambiguous unittest discovery bindings"
-      else if (localCandidates.nonEmpty || candidates.exists(row => !workspaces.exists(workspace =>
-          workspace.hcursor.get[String]("identity").toOption.exists(row.hcursor.get[String]("target").contains(_)))))
+      else if (hasDefaultBinding)
         "unittest discovery binding does not match the checkout, purpose or fixed command"
       else "missing unittest discovery binding"
     val declaredCoverage: Consequence[Vector[RepositorySyncProgramImpact.Coverage]] = if (pythonDefault && defaults.size != 1) {
@@ -198,7 +202,7 @@ private[smworkflow] object WorkflowValidationInitialization {
               else Consequence.configurationInvalid("Named Python environment does not resolve to its registered interpreter")
             check = V.Check(declaration.check, index + 1, workspace = Some(declaration.workspace), native = Some(request))
           } yield RepositorySyncProgramImpact.Coverage(check, declaration.applicableInputs, declaration.applicableInputs, "Declared fixed validation")
-          val check = if (repositorySync && Set("python-unittest", "python-pytest")(declaration.binding) && declaration.profile.isEmpty)
+          val check = if (repositorySync && (pythonDefault || explicitChecks.nonEmpty))
             bound.recover(conclusion => deferred(declaration.check, index + 1, declaration.applicableInputs,
               s"${declaration.binding} in workspace ${declaration.workspace}, inputs=${declaration.applicableInputs.mkString(",")}",
               conclusion.show.map(c => if (c.isControl) ' ' else c)))
@@ -207,8 +211,10 @@ private[smworkflow] object WorkflowValidationInitialization {
         }
       }
     val declaredChecks = declaredCoverage.map { coverage =>
-        val paths = coverage.flatMap(_.inputPaths).distinct
-        Option.when(coverage.nonEmpty)(RepositorySyncProgramImpact.Policy(coverage, coverage.map(_.check), paths,
+        val inputs = coverage.flatMap(_.inputPaths).distinct
+        val broad = if (repositorySync && explicitChecks.nonEmpty && !coverage.forall(c =>
+            inputs.forall(RepositorySyncProgramImpact.covers(c.inputPaths, _)))) Vector.empty else inputs
+        Option.when(coverage.nonEmpty)(RepositorySyncProgramImpact.Policy(coverage, coverage.map(_.check), broad,
           if (pythonDefault) "Default Python unittest discovery" else "Explicit project validation", Vector.empty))
     }
     val declaredProgramC = declaredChecks.map(checks => explicitProgram.orElse(checks).orElse(inferred))
@@ -232,6 +238,7 @@ private[smworkflow] object WorkflowValidationInitialization {
       _ <- if (fixCheckEnabled) Consequence.unit else program.fold(Consequence.unit)(RepositorySyncProgramImpact.validateC)
       _ <- documents.fold(Consequence.unit)(RepositorySyncDocumentInputs.validateC)
     } yield Repository(program, documents, projectProvidesFixCheck = fixCheckEnabled && project.exists(_.providesFixCheck),
-      pythonDefaultInputs = Option.when(repositorySync && pythonDefault)(pythonInputs))
+      pythonDefaultInputs = Option.when(repositorySync && pythonDefault)(pythonInputs),
+      pythonDefaultUnregistered = repositorySync && pythonDefault && !hasDefaultBinding)
   }
 }

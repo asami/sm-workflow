@@ -224,7 +224,9 @@ private[smworkflow] object RepositorySyncProgramImpact {
   final case class Reuse(check: String, validation: String, closure: String, review: Option[String])
   final case class CommentParent(tip: String, tree: String, changedPaths: Vector[String])
   final case class Selection(depth: String, reason: String, checks: Vector[V.Check], reused: Vector[Reuse],
-    lintScope: Option[Vector[String]] = None, commentParent: Option[CommentParent] = None) {
+    lintScope: Option[Vector[String]] = None, commentParent: Option[CommentParent] = None,
+    skippedInputs: Option[Vector[String]] = None) {
+    def skippedAll: Boolean = depth == "SKIPPED" && checks.isEmpty && skippedInputs.exists(_.nonEmpty)
     def fullCoverageSetupReason: Option[String] = Option.when(depth == "FULL" && checks.isEmpty)(
       "ValidationSetupRequired: this candidate requires FULL coverage but no checks remain for FULL")
     def setupReason: Option[String] = fullCoverageSetupReason.orElse(
@@ -253,13 +255,24 @@ private[smworkflow] object RepositorySyncProgramImpact {
   private given Encoder[CommentParent] = deriveEncoder
   private given Decoder[CommentParent] = deriveDecoder
   given Encoder[Selection] = deriveEncoder[Selection].mapJson(_.mapObject(_.filter {
-    case ("lintScope" | "commentParent", value) => !value.isNull
+    case ("lintScope" | "commentParent" | "skippedInputs", value) => !value.isNull
     case _ => true
   }))
   private val _selection_decoder: Decoder[Selection] = deriveDecoder
   given Decoder[Selection] = _selection_decoder.emap(value =>
-    if (value.commentParent.forall(proof => validCommentParent(proof) && retainedCommentChecks(value)))
+    if (value.commentParent.forall(proof => validCommentParent(proof) && retainedCommentChecks(value)) &&
+        value.skippedInputs.forall(paths => paths.nonEmpty && paths.distinct.sorted == paths &&
+          paths.forall(RepositorySyncNativeConflictInput.relative)) &&
+        (value.depth != "SKIPPED" || value.skippedAll && value.reused.isEmpty && value.commentParent.isEmpty))
       Right(value) else Left("Comment-only reuse requires the verified parent and all original successful check references"))
+
+  private[admission] def withSkipped(selection: Selection, paths: Vector[String]): Selection =
+    if (paths.isEmpty) selection
+    else selection.copy(reason = selection.reason +
+      "; skipped unregistered product validation for: " + paths.mkString(", "), skippedInputs = Some(paths))
+
+  private[admission] def skipped(paths: Vector[String]): Selection =
+    withSkipped(Selection("SKIPPED", "No product check is applicable; no product PASS is claimed", Vector.empty, Vector.empty), paths)
 
   val declaration: ComponentParameterKey[Policy] = ComponentParameterKey.optional(
     "sm-workflow.repository-sync.program-inputs", ComponentParameterDecoder {

@@ -84,7 +84,15 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
     impact: Option[RepositorySyncProgramImpact.Policy] = None,
     setupRequired: Option[String] = None,
     dependencyInputs: Option[Json] = None,
-    pythonDefaultInputs: Option[Vector[String]] = None) {
+    pythonDefaultInputs: Option[Vector[String]] = None,
+    skipUnregistered: Boolean = false, pythonDefaultUnregistered: Boolean = false,
+    ordinaryDiscoveryInputs: Option[Vector[String]] = None) {
+    /** Already selected effects retain their original obligations on upgrade.
+      * All fields describing those obligations continue to compare exactly. */
+    def matchesRetained(retained: Policy): Boolean = this == retained ||
+      (!retained.skipUnregistered && skipUnregistered &&
+        copy(skipUnregistered = false, pythonDefaultUnregistered = false, ordinaryDiscoveryInputs = None) == retained)
+
     def validateC: Consequence[Unit] = if (id(identity) && revision > 0 && reason != null &&
         reason.trim.nonEmpty && checks != null &&
         checks.forall(c => c != null && id(c.identity) && !Set("index-local", "index-remote")(c.identity) &&
@@ -93,6 +101,9 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
         assessment != null && impact != null && setupRequired != null && dependencyInputs != null &&
         pythonDefaultInputs != null && pythonDefaultInputs.forall(paths => paths != null && paths.nonEmpty &&
           paths.distinct == paths && paths.forall(RepositorySyncNativeConflictInput.relative) && impact.nonEmpty) &&
+        ordinaryDiscoveryInputs != null && ordinaryDiscoveryInputs.forall(paths => paths != null && paths.nonEmpty &&
+          paths.distinct == paths && paths.forall(RepositorySyncNativeConflictInput.relative) && impact.nonEmpty) &&
+        (!pythonDefaultUnregistered || skipUnregistered && pythonDefaultInputs.nonEmpty) &&
         setupRequired.forall(value => value != null && value.trim.nonEmpty && !value.exists(_.isControl)) &&
         ((mode == "explicit-no-product-tests" && checks.isEmpty) || (mode == "required" && checks.nonEmpty)))
       assessment.fold(Consequence.unit)(RepositorySyncMergeAssessment.validateC)
@@ -100,12 +111,17 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
   }
   object Policy {
     given Encoder[Policy] = deriveEncoder[Policy].mapJson(_.mapObject(_.filter {
-      case ("assessment" | "impact" | "setupRequired" | "dependencyInputs" | "pythonDefaultInputs", value) => !value.isNull
+      case ("assessment" | "impact" | "setupRequired" | "dependencyInputs" | "pythonDefaultInputs" | "ordinaryDiscoveryInputs", value) =>
+        !value.isNull
+      case ("skipUnregistered" | "pythonDefaultUnregistered", value) => value.asBoolean.contains(true)
       case _ => true
     }))
     private val _decoder: Decoder[Policy] = deriveDecoder
     given Decoder[Policy] = Decoder.instance(cursor => for {
-      value <- _decoder(cursor)
+      value <- _decoder.tryDecode(cursor.value.mapObject(fields =>
+        Vector("skipUnregistered", "pythonDefaultUnregistered").foldLeft(fields) { (current, field) =>
+          if (current.contains(field)) current else current.add(field, Json.False)
+        }).hcursor)
       setup <- GoalPhaseNativeMetadata.optional[String](cursor, "setupRequired")
     } yield value.copy(setupRequired = setup))
   }
@@ -380,17 +396,25 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
       pending.payload.requiredLint.isEmpty && pending.payload.formalFailure.isEmpty &&
       pending.payload.mergeCheckContinuation.isEmpty && pending.payload.repairContext.isEmpty &&
       pending.payload.continuation.isEmpty && pending.payload.pushContinuation.isEmpty
-    val supplement = pending.payload.requiredLint.nonEmpty || pending.payload.formalFailure.nonEmpty ||
-      pending.payload.mergeCheckContinuation.nonEmpty
+    val retainedPolicy = pending.payload.requiredLint.map(_.target.validationPolicy)
+      .orElse(pending.payload.formalFailure.map(_.target.validationPolicy))
+      .orElse(pending.payload.mergeCheckContinuation.map(_.target.validationPolicy))
+    val retainedInputs = pending.payload.requiredLint.flatMap(_.target.retainedSelection.inputs)
+      .orElse(pending.payload.formalFailure.flatMap(_.target.mergeState).flatMap(_.inputs))
+      .orElse(pending.payload.mergeCheckContinuation.filter(_.target.revised.isEmpty).flatMap(direction =>
+        N.codec.decode(direction.target.intentPayload).toOption.flatMap(_.validation).flatMap(_.inputs)))
+    val supplement = retainedPolicy.nonEmpty
+    val scope = applicableProgram(selectionPolicy(policy, retainedPolicy, retainedInputs), inputs)
     def _native_(selection: RepositorySyncProgramImpact.Selection): Boolean = selection.reused.exists(reuse =>
       reuse.validation.startsWith(store.identity + ":native-local-main-local-") &&
         reuse.closure == store.identity + ":native-local-main-local-commit-observed")
     for {
       current <- if (inputs.documentOnly) Consequence.success(Option.empty[RepositorySyncProgramImpact.Selection])
-        else policy.impact match {
-          case Some(value) => RepositorySyncProgramImpact.validateC(value).flatMap(_ =>
-            RepositorySyncProgramImpact.selectMergeC(store, pending, value, inputs)).map(Some(_))
-          case None => Consequence.success(Option.empty[RepositorySyncProgramImpact.Selection])
+        else scope.program match {
+          case Some(value) => RepositorySyncProgramImpact.validateC(policy.impact.get).flatMap(_ =>
+            RepositorySyncProgramImpact.selectMergeC(store, pending, value, scope.inputs))
+            .map(selection => Some(RepositorySyncProgramImpact.withSkipped(selection, scope.skipped)))
+          case None => Consequence.success(Option.when(scope.skipped.nonEmpty)(RepositorySyncProgramImpact.skipped(scope.skipped)))
         }
       first <- store.loadC(N.candidateKey(namespace, "validation-intent-0"))
       retained = first.flatMap(_.payload.validation).flatMap(_.impact)
@@ -416,7 +440,8 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
                 retainedLegacySelection(state, policy, inputs, pending.record.revision.value.toString,
                   store.declaration.hop.exists(_.cursor.phase == "remote"))))
           for {
-            _ <- if (retained.forall(old => current.exists(now => old.depth == now.depth && (old.checks == now.checks || (old.lintScope.isEmpty &&
+            _ <- if (retained.forall(old => current.exists(now => old.depth == now.depth &&
+                (old.skippedInputs.isEmpty || old.skippedInputs == now.skippedInputs) && (old.checks == now.checks || (old.lintScope.isEmpty &&
                 old.checks.filterNot(c => now.lintScope.contains(Vector.empty) && c.sbtKind.contains(WorkflowSbtValidation.Kind.FixCheck)).map(_.copy(lintPaths = None)) == now.checks.map(_.copy(lintPaths = None)))))) || legacy) Consequence.unit
               else N.invalid("Retained merge selection crosses the current parent/index logic or typed Test scope")
             effective = if (legacy || retained.exists(_.lintScope.isEmpty)) retained else current
@@ -439,7 +464,7 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
                       else N.invalid("Retained prior reuse no longer matches its actual evidence references")
                     }
                 case (Some(selection), Some(value)) if selection.checks.nonEmpty && retained.isEmpty && !supplement && policy.dependencyInputs.isEmpty &&
-                    policy.setupRequired.isEmpty && _python_layout_setup(policy, inputs).isEmpty &&
+                    policy.setupRequired.isEmpty && (policy.skipUnregistered || _python_layout_setup(policy, inputs).isEmpty) &&
                     !selection.checks.exists(_.setupRequired.nonEmpty) =>
                   RepositorySyncProgramImpact.reuseForTreeC(store, pending.payload.indexTree.get, value, selection,
                     missingEvidenceIsOptional = true)
@@ -453,28 +478,83 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
 
   private[admission] def setupReason(policy: Policy, inputs: RepositorySyncDocumentInputs.Assessment): Option[String] =
     if (inputs.documentOnly) None
+    else if (policy.skipUnregistered) policy.setupRequired.orElse(ordinarySelection(policy, inputs).flatMap(_.setupReason))
     else policy.setupRequired.orElse(_python_layout_setup(policy, inputs)).orElse(policy.impact match {
       case None => Some("ValidationSetupRequired: required ordinary project impact/FULL coverage is unavailable; " +
         "consumed=" + inputs.consumedPaths.mkString(",") + "; unknown=" + inputs.unknownPaths.mkString(","))
       case Some(impact) => RepositorySyncProgramImpact.select(impact, inputs).setupReason
     })
 
+  private[admission] final case class ApplicableProgram(program: Option[RepositorySyncProgramImpact.Policy],
+    inputs: RepositorySyncDocumentInputs.Assessment, skipped: Vector[String])
+
+  private[admission] def selectionPolicy(policy: Policy, retained: Option[Policy],
+    retainedInputs: Option[RepositorySyncDocumentInputs.Assessment] = None): Policy =
+    if (policy.dependencyInputs.nonEmpty || retained.exists(p => !p.skipUnregistered) ||
+      retainedInputs.exists(_.ordinaryUnknownPaths.isEmpty))
+      policy.copy(skipUnregistered = false)
+    else policy
+
+  private def _default_python_covers(scope: Vector[String], path: String): Boolean = {
+    val parts = path.split("/")
+    val name = parts.last
+    val root = parts.length == 1 && name.matches("(?U)test\\w*\\.py")
+    val nested = parts.length > 1 && (parts.exists(part => part == "test" || part == "tests") ||
+      name.endsWith(".py") && (name.startsWith("test") || name.endsWith("_test.py") || name.endsWith("_spec.py")))
+    root || !nested && RepositorySyncProgramImpact.covers(scope, path)
+  }
+
+  /** Only attributed changes outside the registered scopes are exempt. An
+    * admitted declaration stays required even when its binding is broken. */
+  private[admission] def applicableProgram(policy: Policy, inputs: RepositorySyncDocumentInputs.Assessment): ApplicableProgram = {
+    import RepositorySyncProgramImpact.covers
+    if (!policy.skipUnregistered || inputs.documentOnly) ApplicableProgram(policy.impact, inputs, Vector.empty)
+    else {
+      val affected = (inputs.consumedPaths ++ inputs.unknownPaths).distinct.sorted
+      def ordinaryFullPaths(p: RepositorySyncProgramImpact.Policy): Vector[String] =
+        policy.ordinaryDiscoveryInputs.toVector.flatten.filterNot(path =>
+          p.coverage.exists(c => covers(c.affectedPaths, path)))
+      def covered(path: String): Boolean = policy.pythonDefaultInputs match {
+        case Some(scope) => !policy.pythonDefaultUnregistered && _default_python_covers(scope, path)
+        case None => policy.impact.exists(p =>
+          p.coverage.isEmpty && p.fullPaths.isEmpty && policy.ordinaryDiscoveryInputs.isEmpty && p.fullChecks.nonEmpty ||
+          covers(p.fullPaths ++ ordinaryFullPaths(p), path) ||
+          p.coverage.exists(c => covers(c.affectedPaths, path) || covers(c.inputPaths, path)))
+      }
+      val (applicable, skipped) = affected.partition(covered)
+      val program = policy.impact.filter(_ => applicable.nonEmpty).map { p =>
+        val matched = p.coverage.filter(c => applicable.exists(path => covers(c.affectedPaths, path) || covers(c.inputPaths, path)))
+        val broad = policy.pythonDefaultInputs.nonEmpty || applicable.exists(covers(p.fullPaths ++ ordinaryFullPaths(p), _))
+        val full = if (broad) p.fullChecks
+          else p.fullChecks.filter(check => matched.exists(_.check == check) || !p.coverage.exists(_.check == check))
+        p.copy(coverage = matched, fullChecks =
+          if (!broad && full.isEmpty && p.fullChecks.nonEmpty) matched.map(_.check).distinct else full)
+      }
+      def keep(path: String): Boolean = !skipped.contains(path)
+      ApplicableProgram(program, inputs.copy(changedPaths = inputs.changedPaths.filter(keep),
+        consumedPaths = inputs.consumedPaths.filter(keep), unknownPaths = inputs.unknownPaths.filter(keep),
+        binaryPaths = inputs.binaryPaths.filter(keep), gitlinkPaths = inputs.gitlinkPaths.filter(keep),
+        ordinaryUnknownPaths = inputs.ordinaryUnknownPaths.map(_.filter(keep))), skipped)
+    }
+  }
+
+  private[admission] def ordinarySelection(policy: Policy,
+    inputs: RepositorySyncDocumentInputs.Assessment): Option[RepositorySyncProgramImpact.Selection] = {
+    val selected = applicableProgram(policy, inputs)
+    if (inputs.documentOnly) None
+    else selected.program.map(p => RepositorySyncProgramImpact.withSkipped(
+      RepositorySyncProgramImpact.select(p, selected.inputs), selected.skipped))
+      .orElse(Option.when(selected.skipped.nonEmpty)(RepositorySyncProgramImpact.skipped(selected.skipped)))
+  }
+
   private def _python_layout_setup(policy: Policy, inputs: RepositorySyncDocumentInputs.Assessment): Option[String] =
     policy.pythonDefaultInputs.flatMap { scope =>
       // Root unittest discovery uses test*.py and does not guarantee traversal
       // into nested test directories. Counts from an unrelated suite cannot
       // show that changed tests in those directories were discovered.
-      def covered(path: String): Boolean = {
-        val parts = path.split("/")
-        val name = parts.last
-        val rootTest = parts.length == 1 && name.matches("(?U)test\\w*\\.py")
-        val nestedTest = parts.length > 1 && (parts.exists(part => part == "test" || part == "tests") ||
-          name.endsWith(".py") && (name.startsWith("test") || name.endsWith("_test.py") || name.endsWith("_spec.py")))
-        rootTest || !nestedTest && RepositorySyncProgramImpact.covers(scope, path)
-      }
       val affected = (inputs.consumedPaths ++ inputs.unknownPaths).distinct
-      val outside = affected.filterNot(covered)
-      val python = affected.exists(path => covered(path) || path.endsWith(".py") || path.endsWith(".pyi") ||
+      val outside = affected.filterNot(_default_python_covers(scope, _))
+      val python = affected.exists(path => _default_python_covers(scope, path) || path.endsWith(".py") || path.endsWith(".pyi") ||
         RepositorySyncProgramImpact.covers(scope, path))
       val reason = if (!python) "ValidationSetupRequired: no registered check covers these changed inputs. " +
         "Configure sm-workflow.repository-sync.program-inputs and its fixed check for this candidate, then resume this Session."
@@ -505,7 +585,8 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
   private def _setup_reason_for_selection(store: N.Store, pending: N.Stage, policy: Policy,
     inputs: RepositorySyncDocumentInputs.Assessment, namespace: String,
     selection: Option[RepositorySyncProgramImpact.Selection]): Consequence[Option[String]] = {
-    val setup = if (inputs.documentOnly) None else policy.setupRequired.orElse(_python_layout_setup(policy, inputs)).orElse(selection match {
+    val setup = if (inputs.documentOnly) None else policy.setupRequired.orElse(
+      if (policy.skipUnregistered && policy.dependencyInputs.isEmpty) None else _python_layout_setup(policy, inputs)).orElse(selection match {
       case Some(value) => value.setupReason
       case None => setupReason(policy, inputs)
     }).orElse(_scoped_validation_setup(store.core, selection.toVector.flatMap(_.checks)))
@@ -534,7 +615,7 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
     else for {
       source <- integrationSourceC(integrated)
       inputs <- RepositorySyncDocumentInputs.captureIntegratedC(store, source)
-    } yield setupReason(policy, inputs).orElse(if (inputs.documentOnly) None
+    } yield setupReason(policy.copy(skipUnregistered = false), inputs).orElse(if (inputs.documentOnly) None
       else _scoped_validation_setup(store.core, policy.impact.toVector.flatMap(impact =>
         RepositorySyncProgramImpact.select(impact, inputs).checks)))
 
@@ -567,7 +648,7 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
       case Some(actual) => policy.impact.map(impact => RepositorySyncProgramImpact.validateC(impact)
         .flatMap { _ =>
           val selected = RepositorySyncProgramImpact.select(impact, actual)
-          setupReason(policy, actual).fold(Consequence.success(Option(selected)))(
+          setupReason(policy.copy(skipUnregistered = false), actual).fold(Consequence.success(Option(selected)))(
             N.invalid[Option[RepositorySyncProgramImpact.Selection]])
         })
         .getOrElse(N.invalid("ValidationSetupRequired: changed integrated consumed inputs require the ordinary program-impact policy"))
