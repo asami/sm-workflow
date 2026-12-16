@@ -113,7 +113,9 @@ private[smworkflow] object WorkflowValidationInitialization {
       RepositorySyncProgramImpact.Coverage(V.Check(check, ordinal, setupRequired = Some(reason)), inputs, inputs, "Python validation setup")
     }
     val defaultProblem = if (defaults.size > 1) "ambiguous unittest discovery bindings"
-      else if (localCandidates.nonEmpty || candidates.nonEmpty) "unittest discovery binding does not match the checkout, purpose or fixed command"
+      else if (localCandidates.nonEmpty || candidates.exists(row => !workspaces.exists(workspace =>
+          workspace.hcursor.get[String]("identity").toOption.exists(row.hcursor.get[String]("target").contains(_)))))
+        "unittest discovery binding does not match the checkout, purpose or fixed command"
       else "missing unittest discovery binding"
     val declaredCoverage: Consequence[Vector[RepositorySyncProgramImpact.Coverage]] = if (pythonDefault && defaults.size != 1) {
       if (repositorySync) Consequence.success(Vector(deferred("python-unittest", 1, pythonInputs, "default discovery", defaultProblem)))

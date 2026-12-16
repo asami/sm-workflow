@@ -83,11 +83,12 @@ final class WorkflowValidationInitializationSpec extends AnyWordSpec with Matche
       val row = Json.obj("target" -> "project".asJson, "checkIdentity" -> "python-tests".asJson,
         "identity" -> "python-unittest".asJson, "purpose" -> "behavior".asJson,
         "executable" -> "/usr/bin/python3".asJson, "fixedArguments" -> Vector("-m", "unittest", "discover").asJson)
-      def policy(rows: Json*) = {
-        val host = Json.obj("workspaces" -> Json.arr(workspace), "validationChecks" -> Json.arr(rows*))
+      def _policy_for_(workspaces: Vector[Json], rows: Vector[Json]) = {
+        val host = Json.obj("workspaces" -> Json.arr(workspaces*), "validationChecks" -> Json.arr(rows*))
         val initialized = take(I.assembleC(root, host, Some(marker), None, None, repositorySync = true))
         StandardWorkflowRuntime.normalRepositoryValidation(initialized.program, pythonDefaultInputs = initialized.pythonDefaultInputs)
       }
+      def policy(rows: Json*) = _policy_for_(Vector(workspace), rows.toVector)
       def assessment(changed: String, consumed: Boolean = false, unknown: Boolean = false) =
         RepositorySyncDocumentInputs.Assessment(Vector(changed), Vector(changed).filter(_ => consumed),
           Vector(changed).filter(_ => unknown), Vector.empty, "Observed paths")
@@ -100,6 +101,9 @@ final class WorkflowValidationInitializationSpec extends AnyWordSpec with Matche
       setup(policy(), source).get should include ("missing unittest discovery binding")
       setup(policy(row, row), source).get should include ("ambiguous")
       setup(policy(row.mapObject(_.add("target", "other".asJson))), source).get should include ("does not match")
+      val foreign = Json.obj("identity" -> "other".asJson, "root" -> root.resolveSibling("other").toString.asJson)
+      val foreignRow = row.mapObject(_.add("target", "other".asJson))
+      setup(_policy_for_(Vector(workspace, foreign), Vector(foreignRow)), source).get should include ("missing unittest discovery binding")
       val working = policy(row)
       working.checks.head.native.get.binding shouldBe "python-unittest"
       setup(working, source) shouldBe None
