@@ -13,7 +13,18 @@ import RepositorySyncPurpose as P
   * @version Dec.  2, 2026
   */
 private[smworkflow] object RepositorySyncSessionWorkspace {
-  def resolveC(store: N.Store, progress: P.Progress, policy: Option[V.Policy]): Consequence[P.SessionWorkspace] = for {
+  private final case class ResolvedWorkspace(current: P.SessionWorkspace, legacySlot: Option[P.Slot])
+
+  def resolveC(store: N.Store, progress: P.Progress, policy: Option[V.Policy]): Consequence[P.SessionWorkspace] =
+    _resolve_c(store, progress, policy).map(_.current)
+
+  private[admission] def slots(base: P.Slot, fallback: Vector[V.Check], nativeBatch: Boolean):
+      (P.Slot, Option[P.Slot]) = {
+    val extended = base.copy(checks = base.checks ++ fallback)
+    if (nativeBatch) (base, Option.when(fallback.nonEmpty)(extended)) else (extended, None)
+  }
+
+  private def _resolve_c(store: N.Store, progress: P.Progress, policy: Option[V.Policy]): Consequence[ResolvedWorkspace] = for {
     plan <- RepositorySyncPurposeMaterializationContinuation.hostPlanC(store.core)
     rows <- plan.hcursor.get[Option[Vector[io.circe.Json]]]("sessionCandidateWorkspaces")
       .fold(e => N.invalid(e.message), values => Consequence.success(values.getOrElse(Vector.empty)))
@@ -64,18 +75,24 @@ private[smworkflow] object RepositorySyncSessionWorkspace {
       assessment.detailedReview, if (assessment.scalaLint == "required") "required" else "off", "off", Vector.empty)
     _ <- GoalPhaseStepAssessment.validatePurposePolicyC(action)
     checks = selectedPolicy.checks
-    compile = if (progress.batchAdmission.nonEmpty && !document && !checks.exists(_.kind == WorkflowSbtValidation.Kind.Compile))
+    nativebatch = !document && selectedPolicy.impact.exists(impact =>
+      RepositorySyncProgramImpact.select(impact, inputs).checks.exists(_.native.nonEmpty))
+    hadbatch = progress.batchAdmission.nonEmpty || progress.selection.exists(_.checks.exists(_.native.nonEmpty))
+    compile = if (hadbatch && !document && !checks.exists(_.sbtKind.contains(WorkflowSbtValidation.Kind.Compile)))
       plan.hcursor.get[Vector[io.circe.Json]]("sbtPrograms").toOption.toVector.flatten.filter(row =>
         row.hcursor.get[String]("target").contains(alias) && row.hcursor.get[String]("operation").contains("compile")) match {
         case Vector(_) => Vector(V.Check("purpose-compile", 1, WorkflowSbtValidation.Kind.Compile, Some(alias)))
         case _ => Vector.empty
       }
       else Vector.empty
-    slot = P.Slot(alias, checks ++ compile, action)
+    // Older native candidates retained an unused SBT fallback in their slot.
+    // Reconstruct that exact slot from the current policy without selecting the fallback.
+    slotspec = slots(P.Slot(alias, checks, action), compile, nativebatch)
+    (slot, legacyslot) = slotspec
     result = P.SessionWorkspace(component, source, parent, alias, store.identity,
       allocationIdentity(store.phase, progress), slot)
     _ <- SessionCandidateWorkspaceReference.fromRecordC(record(result))
-  } yield result
+  } yield ResolvedWorkspace(result, legacyslot)
 
   def record(value: P.SessionWorkspace): SessionCandidateWorkspaceRecord =
     SessionCandidateWorkspaceRecord(value.component, value.source, value.parent, value.alias, value.session, value.candidate)
@@ -88,12 +105,13 @@ private[smworkflow] object RepositorySyncSessionWorkspace {
   def requireCurrentBindingC(store: N.Store, progress: P.Progress): Consequence[P.SessionWorkspace] = for {
     retained <- progress.sessionWorkspace.map(Consequence.success)
       .getOrElse(N.invalid("Retained Session candidate binding is absent"))
-    selected <- resolveC(store, progress, store.declaration.purposeValidation)
+    resolved <- _resolve_c(store, progress, store.declaration.purposeValidation)
+    selected = resolved.current
     // Older Sessions already allocated their unprefixed directory. Its source,
     // Session and slot must still match before reopening it.
     legacy = selected.copy(candidate = RepositorySyncPurposeRuntime.allocationIdentity(progress))
     _ <- if ((record(selected) == record(retained) || record(legacy) == record(retained)) &&
-      selected.slot == retained.slot) Consequence.unit
+      (selected.slot == retained.slot || resolved.legacySlot.contains(retained.slot))) Consequence.unit
       else N.invalid("Retained Session candidate differs from current ordinary validation or host policy")
   } yield retained
 
