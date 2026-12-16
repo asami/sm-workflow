@@ -11,7 +11,8 @@ import RepositorySyncPurposeContentContinuation.exact
 
 /** Staged amendments after a settled FixCheck timeout or stopped repair.
   * @since   Dec. 14, 2026
-  * @version Dec. 14, 2026
+  *  version Dec. 14, 2026
+  * @version Dec. 16, 2026
   */
 private[smworkflow] object RepositorySyncRevisedMergeCandidate {
   val revisedChoice = "AuthorizeRevisedMergeValidation"
@@ -21,26 +22,29 @@ private[smworkflow] object RepositorySyncRevisedMergeCandidate {
   final case class RevisedCandidate(actual: G.Native, indexTree: String, paths: Vector[String])
 
   def message(target: M.Target, timeoutMessage: String): String =
-    if (target.repairStopped)
+    if (target.canDeferFixCheck)
+      "The selected FixCheck exited with a recorded failure. DeferFailedFixCheck retains that result and authorizes the remaining checks on the same candidate. Defer writes nothing."
+    else if (target.repairStopped)
       "FixCheck exited with a recorded failure and its deterministic repair stopped. Authorize the exact revised staged tree and listed amendments for fresh validation in the same Session. Defer writes nothing."
     else if (target.revised.nonEmpty) _revised_message else if (target.timedOut) timeoutMessage else M.message
 
   def availableChoices(target: M.Target): Vector[String] =
-    if (target.revised.nonEmpty) Vector(revisedChoice, "Defer") else M.choices
+    if (target.canDeferFixCheck) Vector(M.deferFailedFixCheck, "Defer")
+    else if (target.revised.nonEmpty) Vector(revisedChoice, "Defer") else M.choices
 
   def knownChoice(choice: String): Boolean =
-    M.choices.contains(choice) || choice == revisedChoice
+    M.choices.contains(choice) || choice == revisedChoice || choice == M.deferFailedFixCheck
 
   def checkDirectionUsesNoConflictPaths(operation: String, progression: Option[String]): Boolean =
     Set(RepositorySyncValidationContinuation.describeOperation, RepositorySyncValidationContinuation.adoptionOperation)(operation) &&
-      progression.exists(Set("sync.ValidationChecking", "sync.ValidationPreparationRejected", "sync.RepairDecisionRequired"))
+      progression.exists(Set("sync.ValidationChecking", "sync.ValidationPreparationRejected", "sync.ValidationRepairRequired",
+        "sync.RepairDecisionRequired"))
 
   def pathDiscoveryRequiresOriginalIndex(progression: Option[String]): Boolean =
     !progression.contains("sync.MergeCheckContinuationAdmitted")
 
   def valid(target: M.Target, resolved: G.Observed => Boolean): Boolean =
-    Option(target.revised).exists(values => (!target.repairStopped || values.nonEmpty) &&
-      values.forall(value => Option(value).exists(revised =>
+    Option(target.revised).exists(values => values.forall(value => Option(value).exists(revised =>
       _eligible_revision(target.timedOut || target.repairStopped, target.check, target.context) &&
         _valid_revision(target.actual, target.indexTree, revised, resolved))))
 

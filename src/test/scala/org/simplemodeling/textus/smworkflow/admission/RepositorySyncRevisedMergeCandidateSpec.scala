@@ -18,7 +18,8 @@ import SplitPhaseExplicitPartitionFixture.take
 
 /** Executable specification of a revised candidate after an ended FixCheck.
   * @since   Dec. 14, 2026
-  * @version Dec. 14, 2026
+  *  version Dec. 14, 2026
+  * @version Dec. 16, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
@@ -128,7 +129,15 @@ final class RepositorySyncRevisedMergeCandidateSpec extends AnyWordSpec with Mat
       decoded.toOption shouldBe Some(stopped)
       decision shouldBe Right(approved)
       R.successfulSeed(stopped) shouldBe empty
-      M.validTarget(stopped.copy(revised = None)) shouldBe false
+      val unchanged = stopped.copy(revised = None)
+      M.validTarget(unchanged) shouldBe true
+      R.availableChoices(unchanged) shouldBe Vector(M.deferFailedFixCheck, "Defer")
+      V.decodeAnyAnswer(V.MergeCheckTarget(unchanged), approved.asJson).isLeft shouldBe true
+      val deferred = approved.copy(choice = M.deferFailedFixCheck)
+      V.decodeAnyAnswer(V.MergeCheckTarget(unchanged), deferred.asJson) shouldBe Right(deferred)
+      V.decodeAnyAnswer(V.MergeCheckTarget(stopped), deferred.asJson).isLeft shouldBe true
+      V.decodeAnyAnswer(V.MergeCheckTarget(unchanged), deferred.copy(priorExecutionEnded = false).asJson).isLeft shouldBe true
+      V.decodeAnyAnswer(V.MergeCheckTarget(unchanged), deferred.copy(acceptOriginalUncertainty = true).asJson).isLeft shouldBe true
       M.validTarget(stopped.copy(timedOut = true)) shouldBe false
       M.validTarget(stopped.copy(frontierCause = "native-repository:session:unrelated-repair")) shouldBe false
       V.decodeAnyAnswer(V.MergeCheckTarget(stopped), approved.copy(acceptOriginalUncertainty = true).asJson).isLeft shouldBe true

@@ -97,7 +97,7 @@ private[smworkflow] object RepositorySyncNativeConvergence {
         value = Result(store.identity, finalstage.payload.root, store.declaration.target.localBranch,
           store.declaration.target.remote, store.declaration.target.remoteBranch,
           finalstage.payload.finalTip.get, finalstage.payload.indexTree.get)
-      } yield NativeWorkflowOperationOutput.repositoryComplete(completed.identity.value, value)
+      } yield NativeWorkflowOperationOutput.repositoryComplete(completed.identity.value, value, finalstage.payload.mergeCheckContinuation)
   } yield result
 
   private def recordsC(store: N.Store, accepted: N.Stage, authority: AuthorityPort): Consequence[N.Stage] = for {

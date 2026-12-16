@@ -428,6 +428,28 @@ plan. On the local-main hop the new attempt stays in the same participant and
 phase as the retained candidate. Both the original timeout and the successful
 prefix remain in native history.
 
+### Defer one completed FixCheck for the pending merge
+
+When the active pending merge has a complete typed nonzero FixCheck result
+and no unfinished repair assignment, the existing validation continuation
+offers `DeferFailedFixCheck` for the unchanged candidate. The description
+identifies the original Session, candidate, selected check and native failure
+lineage. It offers passive `Defer` separately.
+
+Prepare the existing independent `validation-continuation` evidence with the
+described target, the user’s rationale, `priorExecutionEnded: true` and
+`acceptOriginalUncertainty: false`. Adopt that exact decision with
+`adoptRepositorySyncValidationContinuation`. Adoption records the direction
+only and reports `fix-check-deferred`. A separate `advanceRepositorySync`
+reuses applicable passing receipts and runs the remaining checks, required
+review and ordinary convergence. The terminal summary identifies the deferred
+check. The original failure and diagnostics remain available through their
+original native records.
+
+The decision expires with a different merge candidate or check selection.
+An incomplete, unconfirmed or unstarted execution follows its existing
+recovery path. Later candidates keep their selected FixCheck policy.
+
 ### Revised candidate after a FixCheck timeout or a stopped repair
 
 After a typed, ended FixCheck timeout in a Full State merge, the operator may

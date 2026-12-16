@@ -7437,6 +7437,11 @@ on = native-review-inputs-validation-retained
 to = ValidationChecking
 on = native-check-prepared
 
+##### TRANSITION
+
+to = MergeValidated
+on = native-validation-admitted
+
 #### ValidationChecking
 
 ##### TRANSITION
@@ -7681,6 +7686,11 @@ to = RepairDecisionRequired
 on = native-repair-decision-required
 
 #### ValidationRepairRequired
+
+##### TRANSITION
+
+to = MergeCheckContinuationAdmitted
+on = native-merge-check-continuation-admitted
 
 ##### TRANSITION
 
@@ -10216,6 +10226,8 @@ RepositorySyncAdvanceResult
 
 ##### DESCRIPTION
 
+For a pending merge with a complete typed nonzero FixCheck result and no outstanding repair assignment, offer DeferFailedFixCheck or passive Defer for the unchanged candidate. Bind the decision to the original Session, selected check, candidate and failed attempt. Other check types or unconfirmed executions keep their original continuation choices.
+
 Explicit continuationPolicy dispatch also supports actual Purpose/pending-merge formal product failures and unanswered Purpose content refresh. Formal targets preserve complete diagnostics and original successful checks, authenticate native intent/result lineage, and bind the unchanged candidate and current resolved host process plan. Content refresh binds full old/current requests and refuses extra/missing paths, changed metadata/provenance, unexamined content or accepted grouping. Pending issues must be available, unclaimed and incomplete; claim absence does not prove external effects absent. Adoption supersedes only the exact old issue or stores a result-only direction, without check/stage/commit effects. Invoke description with --sessionId and adopt using --input; separate normal Advance owns subsequent work. Malformed or unsupported discriminators never fall through to historical decoders.
 
 Observe the exact active unsuspended nonmerge IntegrationValidationChecking resultless intent under equal, local-ahead or fast-forward integration. Bind current Session revision/causation, original root/branch/remote/endpoint and FULL_STATE scope, selected checks/policy, actual candidate and intent references/revisions, successful receipt prefix, HEAD/tree/tracking/index and complete dirty paths including index/worktree and rename codes. Return AuthorizeNewValidation, AdoptCurrentFullState and Defer plus the separate ordinary Advance route. Refuse merge/unmerged state, changed HEAD/tracking, known failure results, checkpoint/materialization interruption, later review/Human/mutation and completed/cancelled Session with the existing owner route. No storage mutation or continuation adoption follows description.
@@ -10519,6 +10531,8 @@ RepositorySyncRepairScopeCorrectionAdoptionResult
 #### adoptRepositorySyncValidationContinuation
 
 ##### DESCRIPTION
+
+DeferFailedFixCheck requires the described unchanged merge target, genuine independent validation-continuation evidence, a rationale, priorExecutionEnded=true and acceptOriginalUncertainty=false. Return fix-check-deferred after retaining the direction. Separate Advance retains the original failure and inherited passing prefix, runs the remaining checks and continues ordinary review and merge. The result identifies the deferred FixCheck. A later changed candidate uses its normal selection.
 
 Supply exactly one of input or inputResource. inputResource is an absolute local file URI containing the complete identical adoption business record. The executing call reads it through normal CNCF Resource authorization and finite UTF-8 acquisition, then applies the shared strict duplicate/null/unknown-field decoder before evidence admission or effects. No application byte cap or truncation is applied; the normal configured finite Resource limit must admit the whole record.
 

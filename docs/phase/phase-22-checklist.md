@@ -91,3 +91,13 @@ changes neither that history nor any earlier successful or uncertain result.
       delegated return and sync without manual cleanup or recreated directories.
       Observe transient writes as well as final file contents. Update operator
       guidance and the caller contract.
+- [ ] P22-17: [Repository-wide FixCheck cleanup](phase-22.md#p22-17--repository-wide-fixcheck-cleanup).
+      Resolve `NoOptionGet` and the remaining findings under the active
+      profile. Run whole-source FixCheck across production and test Scala,
+      including shared fixtures, and confirm coverage and successful results.
+- [ ] P22-18: [Defer a failed FixCheck after RepositorySync Start](phase-22.md#p22-18--defer-a-failed-fixcheck-after-repositorysync-start).
+      Verify that explicit deferral on a known failed FixCheck preserves the
+      same Session, candidate, conflict resolution, prior receipts and
+      diagnostics. Verify remaining validation and ordinary merge progression,
+      an explicit deferred disposition, and rejection of stale decisions,
+      other checks and unconfirmed execution.

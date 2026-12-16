@@ -283,7 +283,8 @@ private[smworkflow] object RepositorySyncNativeProgression {
     journal <- DevelopmentJournalMergeAssessment.recordC(store, saved.payload, saved.record)
     result = RepositorySyncNativeConvergence.Result(current.identity.value, saved.payload.root,
       session.context.localBranch, session.context.trackingRemote, session.context.trackingBranch, tip, tree)
-  } yield NativeWorkflowOperationOutput.repositoryComplete(current.identity.value, result).copy(journalRecording = journal)
+  } yield NativeWorkflowOperationOutput.repositoryComplete(current.identity.value, result, saved.payload.mergeCheckContinuation)
+    .copy(journalRecording = journal)
 
   /** The native suspension is the already selected assignment. Fetch and
     * completed-stage discovery do not run merely to display pending work.
