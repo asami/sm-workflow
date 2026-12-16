@@ -17,6 +17,7 @@ Strengthen Scala static quality analysis and Bad Smell detection without multipl
 ## Scope and ownership
 - Inventory actual Scala lint rules, Scalafix, Scapegoat, WartRemover, existing Phase 8.1 profile work and car-lint boundaries. Reuse existing accepted capabilities; do not reimplement duplicate rules.
 - Strengthen detection for unsafe casts/null/partial operations, exception handling, mutability, blocking/concurrency, complexity, deep nesting, excessive file/function size, unused code and unnecessary dependencies.
+- Add semantic detection of string-only test `fail(...)` calls, including imported aliases. Preserve valid structured failure builders and unrelated overloads. Follow the [structured failure rationale](../journal/2026/12/2026-12-16-fixcheck-and-structured-failures.md#model-absence-and-retain-structured-failure-information).
 - Add bounded heuristic Bad Smell candidates for redundant defensive checks, unnecessary abstraction, duplicated state and needless fallback. Context-dependent design judgements remain AI/human decisions, not unconditional Errors.
 - Normalize rule IDs, severity, location and diagnostic evidence; configure thresholds and project profiles, including configurable 512 KiB source-size hygiene.
 - Support source-local justified acceptance annotations readable by the standalone linter. Validate rule/target scope, stale/unused annotations and syntax; do not claim static analysis proves a rationale remains semantically correct.

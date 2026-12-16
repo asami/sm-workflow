@@ -9,6 +9,8 @@ Plan: [Phase 29](phase-29.md)
   Include actual nullable-boundary declarations and normalization before internal
   use. Distinguish legitimate guards from redundant checks on non-null values;
   direct null comparison and Objects.nonNull do not evade the same policy.
+  Qualify string-only test `fail(...)` detection for direct and aliased calls,
+  valid structured builders and unrelated methods with the same name.
 - [ ] P29-04: Detect selected overdefensive/overabstracted Bad Smell candidates without categorical bans.
 - [ ] P29-05: Validate source-local accepted-warning annotations in standalone linter (valid/invalid/stale/unnecessary).
   For boundary exceptions, validate the supported semantic contract, rule/target,

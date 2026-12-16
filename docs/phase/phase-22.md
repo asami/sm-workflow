@@ -215,6 +215,30 @@ Exercise absent, valid and legacy configurations. Cover cancellation, restart,
 concurrent edits and Task retirement. Verify that another Task cannot inherit
 a grant and that operator changes survive interrupted work.
 
+## P22-17 — Repository-wide FixCheck cleanup
+
+Run FixCheck on all sm-workflow Scala production and test sources, including
+untouched lines and shared fixtures. Resolve `NoOptionGet` (including paths
+that can reach `None.get`) and the other active FixCheck findings. Investigate
+unavailable analysis so the findings can be evaluated. Correct the owning
+code or rule and qualify the complete source set with the active profile.
+Follow the [structured failure and FixCheck rationale](../journal/2026/12/2026-12-16-fixcheck-and-structured-failures.md#model-absence-and-retain-structured-failure-information).
+Phase 29 owns qualification of the new string-only `fail(...)` check.
+
+## P22-18 — Defer a failed FixCheck after RepositorySync Start
+
+Deliver this as immediate RepositorySync maintenance for operational use.
+Phase 22 carries the resulting acceptance record.
+
+Add an explicit decision to the existing public validation continuation that
+defers a completed FixCheck failure for the current Session and candidate.
+Preserve the failure, diagnostics, conflict resolution and applicable passing
+checks. Record the user decision and continue the remaining validation and
+ordinary merge progression through Advance. Show the deferral in the result.
+Verify that the decision cannot carry over to another candidate, an unconfirmed
+check execution or another type of check. Follow the
+[RepositorySync deferral rationale](../journal/2026/12/2026-12-16-fixcheck-and-structured-failures.md#defer-one-failed-fixcheck-in-repositorysync).
+
 ## Delivery method
 
 Select one coherent failing path. First establish its end-to-end isolated
