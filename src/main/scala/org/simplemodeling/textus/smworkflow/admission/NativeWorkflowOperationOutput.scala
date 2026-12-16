@@ -334,8 +334,10 @@ private[smworkflow] object NativeWorkflowOperationOutput {
   def repositoryConvergence(value: RepositorySyncNativeConvergence.Result): V.RepositorySyncNativeConvergenceResult =
     V.RepositorySyncNativeConvergenceResult(value.repositoryRoot, value.localBranch, value.remote, value.remoteBranch, value.tip, value.tree)
 
-  def repositoryComplete(session: String, value: RepositorySyncNativeConvergence.Result): V.RepositorySyncAdvanceResult =
-    V.RepositorySyncAdvanceResult(session, "Terminal", "Actual local, tracking and remote tips converged with a clean repository.",
+  def repositoryComplete(session: String, value: RepositorySyncNativeConvergence.Result,
+    direction: Option[RepositorySyncMergeCheckContinuation.Direction] = None): V.RepositorySyncAdvanceResult =
+    V.RepositorySyncAdvanceResult(session, "Terminal", "Actual local, tracking and remote tips converged with a clean repository." +
+      RepositorySyncMergeCheckContinuation.deferredMessage(direction),
       None, None, None, None, Some("converged"), None, None, None, Some(repositoryConvergence(value)), None, None, None, None, None, None, Vector.empty)
 
   private def _goal_plan(value: GoalPhaseOrderedProgression.Plan): V.GoalPhaseOrderedPlan =

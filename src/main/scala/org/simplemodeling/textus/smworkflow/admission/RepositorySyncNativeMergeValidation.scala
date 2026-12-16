@@ -567,11 +567,15 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
     requested = if (store.declaration.runtimeCleanSync && merge) impact.map(_.checks).getOrElse(Vector.empty) else policy.checks
     _ <- _scoped_validation_setup(store.core, requested).map(N.invalid[Unit]).getOrElse(Consequence.unit)
     retainedselection <- store.loadC(N.candidateKey(namespace, "validation-intent-0"))
-    checks <- if (requested.exists(_.ordinaryDiscovery)) Consequence.success(requested)
-      else RepositorySyncProgramImpact.prepareOrdinaryC(requested, pending, store, retainedselection)
-
-    mergecheck = merge && pending.payload.mergeCheckContinuation.exists(direction => namespace.equals(
-      RepositorySyncMergeCheckContinuation.namespace(direction.target)))
+    direction = pending.payload.mergeCheckContinuation.filter(value => merge && namespace.equals(
+      RepositorySyncMergeCheckContinuation.namespace(value.target)))
+    mergecheck = direction.nonEmpty
+    deferred = RepositorySyncMergeCheckContinuation.deferredCheck(direction)
+    planned <- if (requested.exists(_.ordinaryDiscovery)) Consequence.success(requested)
+      else RepositorySyncProgramImpact.prepareOrdinaryC(requested, pending, store, retainedselection.filter(_ => deferred.isEmpty))
+    _ <- if (deferred.isEmpty || direction.exists(_.target.selectedChecks == planned)) Consequence.unit
+      else N.invalid("FixCheck deferral crosses the current selected checks")
+    checks = planned.filterNot(deferred.contains)
     seed <- if (mergecheck) RepositorySyncMergeCheckContinuation.seedC(store, pending, namespace, policy, checks)
       else if (merge && pending.payload.formalFailure.nonEmpty)
       RepositorySyncFormalFailureContinuation.seedC(store, pending, namespace, policy, checks)
@@ -608,7 +612,8 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
           else RepositorySyncValidationContinuation.validPrefix(seed, policy))) Consequence.unit
           else N.invalid("continuation seed is not a successful contiguous selected prefix")
         selected <- _checks_c(store, pending, policy,
-          State(policy.mode, impact.map(_.reason).getOrElse(policy.reason),
+          State(policy.mode, impact.map(_.reason).getOrElse(policy.reason) +
+            RepositorySyncMergeCheckContinuation.deferredMessage(direction),
             checks,
             pending.record.revision.value.toString, seed, inputs, impact, dependencyInputs = policy.dependencyInputs), merge, namespace, reused)
       } yield selected
@@ -923,7 +928,7 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
     namespace: String): Consequence[Option[N.Stage]] = for {
     seed <- if (pending.payload.mergeCheckContinuation.exists(direction => namespace == RepositorySyncMergeCheckContinuation.namespace(direction.target)))
       RepositorySyncMergeCheckContinuation.retainedSeedC(store, pending, namespace, policy,
-        pending.payload.mergeCheckContinuation.get.target.selectedChecks)
+        RepositorySyncMergeCheckContinuation.remainingChecks(pending.payload.mergeCheckContinuation.get))
       else if (pending.payload.formalFailure.nonEmpty)
       RepositorySyncFormalFailureContinuation.retainedSeedC(store, pending, namespace, policy,
         pending.payload.formalFailure.get.target.selectedChecks)

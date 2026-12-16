@@ -613,7 +613,8 @@ private[admission] trait ThreeWorkflowManagedRepositoryFixture extends Matchers 
                 sync <- RepositorySyncManagedServiceAssembly.bindRuntimeC(creation, repository.declaration,
                   nativeProgression = true, nativeAcknowledgement = acknowledge, conflictPolicy = repository.conflicts,
                   validationPolicy = Some(repository.validation), nativeReview = repository.review,
-                  convergence = Some(repository.convergence), humanConflict = repository.humanConflict)
+                  convergence = Some(repository.convergence), humanConflict = repository.humanConflict,
+                  repositoryContinuation = repository.repositoryContinuation)
                 definition <- RepositorySyncDefinitionBinding.bindC
               } yield services.map(service => if (service.name == "RepositorySyncService")
                 NativeWorkflowSessionInput.repository(NativeWorkflowResultInput.repository(sync, creation, repository.declaration, definition),

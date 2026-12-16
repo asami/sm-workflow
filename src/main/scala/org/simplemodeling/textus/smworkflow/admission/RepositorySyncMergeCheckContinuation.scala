@@ -27,11 +27,13 @@ import RepositorySyncPurposeContentContinuation.{canonical, exact, ordinary, rev
   * No adoption or source preparation performs a Git mutation or executes SBT.
   * @since   Nov.  4, 2026
   *  version Nov. 21, 2026
-  * @version Dec.  4, 2026
+  *  version Dec.  4, 2026
+  * @version Dec. 16, 2026
   */
 private[smworkflow] object RepositorySyncMergeCheckContinuation {
   val policy = "sm-workflow.repository-sync-merge-check-continuation.v1"
   val choices = Vector("AuthorizeNewMergeValidation", "Defer")
+  val deferFailedFixCheck = "DeferFailedFixCheck"
   val preparationMessage = "Actual typed SBT admission was rejected before a process was launched. The complete preparation refusal is retained. " +
     "Correct the fixed host registration, then use describeRepositorySyncValidationContinuation and genuine Human direction for a new attempt. No automatic retry."
   val message = "The selected pending-merge check has no process result. Historical resultless effects remain UNKNOWN; " +
@@ -79,7 +81,9 @@ private[smworkflow] object RepositorySyncMergeCheckContinuation {
     successfulPrefix: Vector[C.Receipt], validationPolicy: C.Policy, actual: G.Native, indexTree: String,
     processPlan: Json, pushDirection: Option[P.Direction], preparationRefusal: Option[PreparationRefusal], continuationPolicy: String,
     timedOut: Boolean = false, phase: Option[String] = None, revised: Option[RepositorySyncRevisedMergeCandidate.RevisedCandidate] = None,
-    repairStopped: Boolean = false)
+    repairStopped: Boolean = false, failureFrontier: Option[String] = None) {
+    def canDeferFixCheck: Boolean = revised.isEmpty && (repairStopped || failureFrontier.nonEmpty)
+  }
   object Target {
     given Encoder[Target] = Encoder.instance(value => canonical(Json.obj(
       "componentInstance" -> value.componentInstance.asJson, "sessionId" -> value.sessionId.asJson,
@@ -96,7 +100,8 @@ private[smworkflow] object RepositorySyncMergeCheckContinuation {
       "pushDirection" -> value.pushDirection.asJson, "preparationRefusal" -> value.preparationRefusal.asJson,
       "continuationPolicy" -> value.continuationPolicy.asJson,
       "timedOut" -> Option.when(value.timedOut)(true).asJson, "phase" -> value.phase.asJson,
-      "revised" -> value.revised.asJson, "repairStopped" -> Option.when(value.repairStopped)(true).asJson)).mapObject(_.add("candidatePayload", value.candidatePayload)
+      "revised" -> value.revised.asJson, "repairStopped" -> Option.when(value.repairStopped)(true).asJson,
+      "failureFrontier" -> value.failureFrontier.asJson)).mapObject(_.add("candidatePayload", value.candidatePayload)
         .add("intentPayload", value.intentPayload).add("processPlan", value.processPlan)))
     private val _raw: Decoder[Target] = Decoder.instance(c => for {
       componentinstance <- c.get[String]("componentInstance")
@@ -130,11 +135,12 @@ private[smworkflow] object RepositorySyncMergeCheckContinuation {
       phase <- c.get[Option[String]]("phase")
       revised <- c.get[Option[RepositorySyncRevisedMergeCandidate.RevisedCandidate]]("revised")
       repairstopped <- c.getOrElse[Boolean]("repairStopped")(false)
+      failurefrontier <- c.get[Option[String]]("failureFrontier")
     } yield Target(componentinstance, sessionid, context, root, endpoint, frontierrevision, frontiercause,
       sourcenamespace, candidatekey, candidaterevision, candidatereference, candidatepayload,
       intentkey, intentrevision, intentreference, intentpayload, checkindex, check, selectedchecks,
       successfulprefix, validationpolicy, actual, indextree, processplan, pushdirection, preparationrefusal, continuationpolicy,
-      timedout, phase, revised, repairstopped))
+      timedout, phase, revised, repairstopped, failurefrontier))
     given Decoder[Target] = Decoder.instance(c => for {
       restored <- _restore(c.value).left.map(DecodingFailure(_, c.history))
       value <- _raw.decodeJson(restored)
@@ -195,7 +201,8 @@ private[smworkflow] object RepositorySyncMergeCheckContinuation {
     "repair-" + (target.frontierRevision.toLong - 1L) + "-deterministic-lint-blocked"
   else N.candidateKey(target.sourceNamespace,
     if (target.preparationRefusal.nonEmpty) "validation-preparation-rejected-" + target.checkIndex
-    else if (target.timedOut) "validation-result-" + target.checkIndex
+    else if (target.failureFrontier.contains("ValidationRepairRequired")) "validation-repair-required"
+    else if (target.timedOut || target.failureFrontier.nonEmpty) "validation-result-" + target.checkIndex
     else "validation-intent-" + target.checkIndex + _retry_suffix(target))
   private def _phase_key(phase: Option[String], key: String): String = phase.fold(key)(_ + "-" + key)
   private[admission] def recordedTimeout(check: C.Check, receipt: C.Receipt): Boolean =
@@ -208,9 +215,16 @@ private[smworkflow] object RepositorySyncMergeCheckContinuation {
           }
         })
   private[admission] def recordedRepairFailure(check: C.Check, receipt: C.Receipt): Boolean =
-    check.kind == WorkflowSbtValidation.Kind.FixCheck && check.lintPaths.exists(_.nonEmpty) &&
+    check.lintPaths.exists(_.nonEmpty) && recordedFixCheckFailure(check, receipt)
+
+  private[admission] def recordedFixCheckFailure(check: C.Check, receipt: C.Receipt): Boolean =
+    check.kind == WorkflowSbtValidation.Kind.FixCheck && receipt.processObservation.nonEmpty &&
       receipt.sbt.exists(_.outcome == WorkflowSbtValidation.Outcome.Failed) &&
       RepositorySyncFormalFailureContinuation.completeFailure(receipt, check)
+
+  private[admission] def failedFixCheck(stage: N.Stage): Boolean =
+    stage.payload.validation.exists(state => state.receipts.lastOption.exists(receipt =>
+      state.selected.lift(state.receipts.size - 3).exists(recordedFixCheckFailure(_, receipt))))
   def validPrefix(receipts: Vector[C.Receipt], checks: Vector[C.Check]): Boolean = Option(receipts).exists { saved =>
     Option(checks).exists { selected =>
       val vectorspresent = saved.forall(Option(_).nonEmpty) && selected.forall(Option(_).nonEmpty)
@@ -229,6 +243,7 @@ private[smworkflow] object RepositorySyncMergeCheckContinuation {
     Option(t.intentKey).exists(_.startsWith(N.candidateKey(t.sourceNamespace, "validation-intent-" + t.checkIndex))) &&
     (_retry_suffix(t).isEmpty || (_retry_suffix(t).matches("-retry-[1-9][0-9]*") &&
       Option(t.check).exists(check => Option(check.native).exists(_.nonEmpty)) && !t.timedOut && !t.repairStopped &&
+      Option(t.failureFrontier).exists(_.isEmpty) &&
       Option(t.preparationRefusal).exists(_.isEmpty))) &&
     Option(t.phase).exists(_.forall(Set("local-main-local", "local-main-remote"))) &&
     t.candidateReference == _reference(t.sessionId, _phase_key(t.phase, t.candidateKey)) &&
@@ -250,9 +265,13 @@ private[smworkflow] object RepositorySyncMergeCheckContinuation {
     (!t.timedOut || (t.preparationRefusal.isEmpty && t.checkIndex >= 2)) &&
     (!t.repairStopped || (!t.timedOut && t.preparationRefusal.isEmpty && t.checkIndex >= 2 &&
       t.check.kind == WorkflowSbtValidation.Kind.FixCheck && t.check.lintPaths.exists(_.nonEmpty))) &&
+    Option(t.failureFrontier).exists(_.forall(stage => Set("ValidationChecking", "ValidationRepairRequired")(stage) &&
+      !t.repairStopped && !t.timedOut && t.preparationRefusal.isEmpty && t.revised.isEmpty &&
+      t.checkIndex >= 2 && t.check.kind == WorkflowSbtValidation.Kind.FixCheck)) &&
     RepositorySyncRevisedMergeCandidate.valid(t, _observed(_, true)) &&
     t.frontierRevision.toLong == t.intentRevision.toLong +
-      (if (t.repairStopped) 3 else if (t.preparationRefusal.nonEmpty || t.timedOut) 1 else 0) &&
+      (if (t.repairStopped) 3 else if (t.failureFrontier.contains("ValidationRepairRequired")) 2
+       else if (t.preparationRefusal.nonEmpty || t.timedOut || t.failureFrontier.nonEmpty) 1 else 0) &&
     t.continuationPolicy == policy && (for {
       candidate <- N.codec.decode(t.candidatePayload)
       intent <- N.codec.decode(t.intentPayload)
@@ -291,7 +310,7 @@ private[smworkflow] object RepositorySyncMergeCheckContinuation {
   private[admission] def admitsAnswer(target: Target, choice: String, ended: Boolean, accepted: Boolean): Boolean = {
     val choices: Vector[String] = RepositorySyncRevisedMergeCandidate.availableChoices(target)
     choices.exists(_.equals(choice)) &&
-      (choice == "Defer" || (ended && accepted != target.repairStopped))
+      (choice == "Defer" || (ended && accepted != (target.repairStopped || target.failureFrontier.nonEmpty)))
   }
 
   def bindingC(component: String, target: Target, choice: String, rationale: String, participant: String,
@@ -357,21 +376,23 @@ private[smworkflow] object RepositorySyncMergeCheckContinuation {
     case _ => false
   }
 
-  private def _repair_stop_c(store: N.Store, target: Target, intent: N.Stage, result: N.Stage,
+  private def _failed_fix_check_c(store: N.Store, target: Target, intent: N.Stage, result: N.Stage,
     frontier: N.Stage): Consequence[Unit] = for {
-    required <- _load_c(store, N.candidateKey(target.sourceNamespace, "validation-repair-required"))
-    state <- result.payload.validation.map(Consequence.success).getOrElse(N.invalid("FixCheck repair stop has no retained result"))
-    failedpayload: N.Payload = result.payload
-    expected: N.Payload = intent.payload.copy(validation = intent.payload.validation.map(_.copy(
-      receipts = target.successfulPrefix ++ state.receipts.lastOption.toVector)))
-    requiredpayload: N.Payload = required.payload
-    expectedrequired: N.Payload = failedpayload.copy(stage = "ValidationRepairRequired")
-    stoppedpayload: N.Payload = frontier.payload
-    expectedstopped: N.Payload = failedpayload.copy(stage = "RepairDecisionRequired")
-    _ <- if (_adjacent(intent, result) && _adjacent(result, required) && _adjacent(required, frontier) &&
-        state.receipts.lastOption.exists(recordedRepairFailure(target.check, _)) &&
-        failedpayload.equals(expected) && requiredpayload.equals(expectedrequired) && stoppedpayload.equals(expectedstopped)) Consequence.unit
-      else N.invalid("FixCheck repair stop crosses its failed result or native repair history")
+    state <- result.payload.validation.map(Consequence.success).getOrElse(N.invalid("FixCheck has no retained failure"))
+    failure <- state.receipts.lastOption.filter(recordedFixCheckFailure(target.check, _)).map(Consequence.success)
+      .getOrElse(N.invalid("FixCheck deferral requires a complete typed failure"))
+    expected = intent.payload.copy(validation = intent.payload.validation.map(_.copy(receipts = target.successfulPrefix :+ failure)))
+    _ <- if (_adjacent(intent, result) && result.payload == expected) Consequence.unit
+      else N.invalid("FixCheck failure crosses its exact intent or successful prefix")
+    _ <- if (target.failureFrontier.contains("ValidationChecking") && result == frontier) Consequence.unit
+      else for {
+        required <- _load_c(store, N.candidateKey(target.sourceNamespace, "validation-repair-required"))
+        _ <- if (_adjacent(result, required) && required.payload == result.payload.copy(stage = "ValidationRepairRequired") &&
+            (if (target.repairStopped)
+              _adjacent(required, frontier) && frontier.payload == result.payload.copy(stage = "RepairDecisionRequired")
+             else required == frontier)) Consequence.unit
+          else N.invalid("FixCheck failure crosses its native repair history")
+      } yield ()
   } yield ()
   private def _inherited_c(store: N.Store, candidate: N.Stage, namespace: String, validation: C.Policy,
     checks: Vector[C.Check]): Consequence[Vector[C.Receipt]] =
@@ -402,7 +423,7 @@ private[smworkflow] object RepositorySyncMergeCheckContinuation {
         target.frontierCause.equals(before.causation.value) && target.candidateRevision.equals(candidate.record.revision.value.toString) &&
         target.intentRevision.equals(intent.record.revision.value.toString) && N.codec.encode(candidate.payload).equals(target.candidatePayload) &&
         N.codec.encode(intent.payload).equals(target.intentPayload) &&
-        (if (target.repairStopped) result.nonEmpty
+        (if (target.repairStopped || target.failureFrontier.nonEmpty) result.nonEmpty
         else if (target.timedOut) result.contains(frontier) && _adjacent(intent, frontier) && frontier.payload.validation.exists { state =>
             state.receipts.lastOption.exists(receipt => recordedTimeout(target.check, receipt)) &&
               frontier.payload.equals(intent.payload.copy(validation = intent.payload.validation.map(_.copy(
@@ -414,8 +435,8 @@ private[smworkflow] object RepositorySyncMergeCheckContinuation {
             val expected: N.Payload = intent.payload.copy(stage = "ValidationPreparationRejected", validationPreparation = Some(refusal))
             _adjacent(intent, frontier) && frontier.payload.equals(expected)
         }))) Consequence.unit else N.invalid("merge check source, original result or typed refusal is crossed")
-    _ <- if (target.repairStopped)
-      result.map(_repair_stop_c(store, target, intent, _, frontier))
+    _ <- if (target.repairStopped || target.failureFrontier.nonEmpty)
+      result.map(_failed_fix_check_c(store, target, intent, _, frontier))
         .getOrElse(N.invalid("FixCheck repair stop has no actual result"))
     else Consequence.unit
     selected <- store.scoped("").currentMergeCandidateC(before)
@@ -458,7 +479,8 @@ private[smworkflow] object RepositorySyncMergeCheckContinuation {
     session <- F.sessionC(identity, d, definition, core)
     current = session.started.current
     _ <- if (_active(current) && current.suspension.isEmpty && current.currentProgression.exists(p =>
-        Set("sync.ValidationChecking", "sync.ValidationPreparationRejected", "sync.RepairDecisionRequired")(p.value))) Consequence.unit
+        Set("sync.ValidationChecking", "sync.ValidationPreparationRejected", "sync.ValidationRepairRequired",
+          "sync.RepairDecisionRequired")(p.value))) Consequence.unit
       else N.invalid("merge check continuation requires an active unsuspended check interruption or scoped FixCheck repair stop")
     store <- N.bindC(session, d, core, acknowledge)
     candidate <- store.currentMergeCandidateC(current)
@@ -468,7 +490,11 @@ private[smworkflow] object RepositorySyncMergeCheckContinuation {
     timedout = state.selected.lift(state.receipts.size - 3).exists(check =>
       state.receipts.lastOption.exists(receipt => recordedTimeout(check, receipt)))
     repairstopped = frontier.payload.stage == "RepairDecisionRequired"
-    succeeded = if (timedout || repairstopped) state.receipts.dropRight(1) else state.receipts
+    failurefrontier = Option.when(Set("ValidationChecking", "ValidationRepairRequired")(frontier.payload.stage) &&
+      failedFixCheck(frontier))(frontier.payload.stage)
+    _ <- if (frontier.payload.stage != "ValidationRepairRequired" || failurefrontier.nonEmpty) Consequence.unit
+      else N.invalid("Merge check repair requires an attributable FixCheck failure")
+    succeeded = if (timedout || repairstopped || failurefrontier.nonEmpty) state.receipts.dropRight(1) else state.receipts
     index = succeeded.size
     check <- (Vector(C.Check("index-local", 0), C.Check("index-remote", 0)) ++ state.selected).lift(index)
       .map(Consequence.success).getOrElse(N.invalid("merge check frontier has no missing selected check"))
@@ -488,8 +514,8 @@ private[smworkflow] object RepositorySyncMergeCheckContinuation {
       .getOrElse(N.invalid("merge check original candidate has no observation"))
     originaltree <- candidate.pending.payload.indexTree.map(Consequence.success)
       .getOrElse(N.invalid("merge check original candidate has no index tree"))
-    _ <- if (!repairstopped || (tree != originaltree && state.receipts.lastOption.exists(recordedRepairFailure(check, _)))) Consequence.unit
-      else N.invalid("this repair stop requires a revised tree and a complete scoped FixCheck failure")
+    _ <- if (!repairstopped || state.receipts.lastOption.exists(recordedRepairFailure(check, _))) Consequence.unit
+      else N.invalid("this repair stop requires a complete scoped FixCheck failure")
     revised <- RepositorySyncRevisedMergeCandidate.observeC(store, candidate.pending, original, originaltree, actual, tree,
       timedout || repairstopped, check, _observed(_, true))
     plan <- hostPlanC(core)
@@ -500,7 +526,8 @@ private[smworkflow] object RepositorySyncMergeCheckContinuation {
       candidate.pending.record.revision.value.toString, _reference(identity, store.key(candidatekey)), N.codec.encode(candidate.pending.payload),
       intentkey, intent.record.revision.value.toString, _reference(identity, store.key(intentkey)), N.codec.encode(intent.payload), index, check,
       state.selected, succeeded, validation, if (revised.isEmpty) actual else original, originaltree, plan,
-      candidate.pending.payload.pushContinuation, frontier.payload.validationPreparation, policy, timedout, store.phase, revised, repairstopped)
+      candidate.pending.payload.pushContinuation, frontier.payload.validationPreparation, policy, timedout, store.phase, revised,
+      repairstopped, failurefrontier)
     authenticated <- _authenticate_c(store, current, target)
   } yield Source(session, store, authenticated._1, authenticated._2, authenticated._3, target)
   def selectedC(store: N.Store, current: InstanceRecord): Consequence[Option[Saved]] =
@@ -555,8 +582,19 @@ private[smworkflow] object RepositorySyncMergeCheckContinuation {
             actual.frontier.payload.copy(stage = "MergeCheckContinuationAdmitted", mergeCheckContinuation = Some(direction))).map(_ => "adopted")
       } yield result
     }
-  } yield V.RepositorySyncValidationContinuationAdoptionResult(input.sessionId, outcome != "deferred", outcome,
-    RepositorySyncRevisedMergeCandidate.message(target, _timeout_message))
+  } yield V.RepositorySyncValidationContinuationAdoptionResult(input.sessionId, outcome != "deferred",
+    if (outcome == "adopted" && input.choice == deferFailedFixCheck) "fix-check-deferred" else outcome,
+    if (input.choice == deferFailedFixCheck) "FixCheck deferred for this candidate. Advance will run the remaining checks."
+    else RepositorySyncRevisedMergeCandidate.message(target, _timeout_message))
+
+  private[admission] def deferredCheck(direction: Option[Direction]): Option[C.Check] =
+    direction.filter(_.choice == deferFailedFixCheck).map(_.target.check)
+
+  private[admission] def remainingChecks(direction: Direction): Vector[C.Check] =
+    direction.target.selectedChecks.filterNot(deferredCheck(Some(direction)).contains)
+
+  private[admission] def deferredMessage(direction: Option[Direction]): String =
+    deferredCheck(direction).fold("")(check => " FixCheck deferred (" + check.identity + ").")
 
   def requireCurrentContextC(store: N.Store, target: Target, validation: C.Policy): Consequence[Unit] = for {
     actual <- G.inspectC(store.core)
@@ -585,7 +623,7 @@ private[smworkflow] object RepositorySyncMergeCheckContinuation {
     case Some(direction) => for {
       _ <- authenticateCandidateC(store, candidate.record, candidate, selected)
       _ <- if (validation == direction.target.validationPolicy &&
-          (direction.target.revised.nonEmpty || checks == direction.target.selectedChecks)) Consequence.unit
+          (direction.target.revised.nonEmpty || checks == remainingChecks(direction))) Consequence.unit
         else N.invalid("merge check attempt changed its selected check identities, kinds or policy")
     } yield RepositorySyncRevisedMergeCandidate.successfulSeed(direction.target)
   }
