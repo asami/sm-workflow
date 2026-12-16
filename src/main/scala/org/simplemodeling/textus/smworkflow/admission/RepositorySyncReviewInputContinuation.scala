@@ -236,7 +236,7 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
     t.context.productIterator.forall(v => v.isInstanceOf[String] && _text(v.asInstanceOf[String])) &&
     _text(t.componentInstance) && _text(t.root) && scala.util.Try(java.nio.file.Path.of(t.root).isAbsolute).getOrElse(false) &&
     _text(t.endpoint) && _revision(t.frontierRevision) && _text(t.frontierCause) && t.namespace != null &&
-    (t.namespace.isEmpty || t.namespace.matches("(?:repair-|required-lint-|merge-check-continuation-)[1-9][0-9]*")) &&
+    (t.namespace.isEmpty || t.namespace.matches("(?:repair-|required-lint-|merge-check-continuation-|push-continuation-)[1-9][0-9]*")) &&
     t.candidate != null && _native(t.candidate.pending) && _observed(t.candidate.before, historicalconflict = true) && _observed(t.candidate.after) &&
     _oid(t.candidate.tree) && _oid(t.candidate.mergeHead) && _text(t.candidate.method) && t.candidate.checkpoint != null &&
     (t.candidate.checkpoint.isEmpty || _oid(t.candidate.checkpoint)) && _native(t.validated) &&

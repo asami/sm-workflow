@@ -590,6 +590,21 @@ private[smworkflow] object RepositorySyncPushContinuation {
 
   def waitC(store: N.Store, stage: String): Consequence[V.RepositorySyncAdvanceResult] = Consequence.success(
     NativeWorkflowOperationOutput.repositoryWait(store.identity, message + " Use " + describeOperation + " --sessionId " + store.identity + ".", stage))
+
+  // Retained review-input qualification can add observed input coverage to
+  // already completed programs. It cannot change a push's execution binding.
+  private[admission] def reviewInputPolicyMatches(original: C.Policy, current: C.Policy): Boolean =
+    original == current || ((original.impact, current.impact) match {
+      case (Some(before), Some(after)) =>
+        current.copy(impact = Some(before)) == original &&
+          after.copy(coverage = before.coverage) == before &&
+          before.coverage.size == after.coverage.size &&
+          before.coverage.zip(after.coverage).forall { (prior, actual) =>
+            actual.copy(inputPaths = prior.inputPaths) == prior && actual.inputPaths.startsWith(prior.inputPaths)
+          }
+      case _ => false
+    })
+
   /** Dispatch before old Purpose and original merge/fetch caches. */
   def advanceC(base: N.Store, selected: Saved, current: InstanceRecord,
     conflicts: Option[RepositorySyncNativeConflictContinuation.Port], validation: Option[C.Policy],

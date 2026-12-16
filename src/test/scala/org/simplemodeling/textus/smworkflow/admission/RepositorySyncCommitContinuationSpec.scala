@@ -71,5 +71,26 @@ final class RepositorySyncCommitContinuationSpec extends AnyWordSpec with Matche
       K.observedC(scope, trace, started + "\n" + terminal + "\n" + terminal).isSuccess shouldBe false
       K.observedC(scope.copy(session = "different"), trace, started + "\n" + terminal).isSuccess shouldBe false
     }
+
+    "retain review inputs for the exact push-refresh candidate and unchanged programs" in {
+      val fixture = RepositorySyncReviewInputContinuationFixture
+      val target = fixture.target
+      val namespace = "push-continuation-49"
+      def _reference_(stage: String): String = target.sessionId + ":native-" + namespace + "-" + stage
+      val selected = target.copy(namespace = namespace, candidate = target.candidate.copy(
+        pending = target.candidate.pending.copy(reference =
+          target.candidate.pending.reference.copy(identity = _reference_("pending-merge")))),
+        validated = target.validated.copy(reference = target.validated.reference.copy(identity = _reference_("merge-validated"))))
+      RepositorySyncReviewInputContinuation.validTarget(selected) shouldBe true
+      RepositorySyncReviewInputContinuation.validTarget(selected.copy(namespace = "push-continuation-50")) shouldBe false
+      val old = target.validationPolicy
+      val impact = old.impact.get
+      val recorded = old.copy(impact = Some(impact.copy(coverage = impact.coverage.updated(1,
+        impact.coverage(1).copy(inputPaths = impact.coverage(1).inputPaths :+ "docs/packaged.md")))))
+      val compare = RepositorySyncPushContinuation.reviewInputPolicyMatches
+      compare(old, recorded) shouldBe true
+      compare(old, recorded.copy(checks = recorded.checks.dropRight(1))) shouldBe false
+      compare(recorded, old) shouldBe false
+    }
   }
 }
