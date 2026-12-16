@@ -16,7 +16,7 @@ import org.scalatest.wordspec.AnyWordSpec
   * This diagnostic neither selects an installation nor operates on a Session.
   * @since   Oct. 22, 2026
   *  version Oct. 24, 2026
-  * @version Dec. 10, 2026
+  * @version Dec. 16, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -350,8 +350,7 @@ final class NativeInstalledClaudeDiagnosticSpec extends AnyWordSpec with Matcher
       val invalid = """{"type":"result","subtype":"success","is_error":false,"structured_output":{"reply":42}}"""
       val cases = Vector((ping, success, "completed", "completed"), (prompt, success, "completed", "completed"),
         (ping, authentication, "refused", "authentication"), (prompt, invalid, "refused", "schema-mismatch"))
-      cases.zipWithIndex.foreach { case ((input, response, disposition, reason), index) =>
-        Files.writeString(fakeResponse, response)
+      def _run_(input: Json, index: Int): io.circe.HCursor = {
         val stdout = evidence.resolve(s"result-$index.json")
         val stderr = evidence.resolve(s"result-$index.stderr")
         val builder = new ProcessBuilder((prefix ++ Vector("--input", input.noSpaces, "--json")).asJava)
@@ -369,7 +368,11 @@ final class NativeInstalledClaudeDiagnosticSpec extends AnyWordSpec with Matcher
           process.destroyForcibly()
           process.waitFor(10, TimeUnit.SECONDS)
         }
-        val output = parse(Files.readString(stdout)).fold(e => fail(e.message), identity).hcursor
+        parse(Files.readString(stdout)).fold(e => fail(e.message), identity).hcursor
+      }
+      cases.zipWithIndex.foreach { case ((input, response, disposition, reason), index) =>
+        Files.writeString(fakeResponse, response)
+        val output = _run_(input, index)
         output.get[String]("target").toOption shouldBe Some("claude-code")
         output.get[String]("workKind").toOption shouldBe input.hcursor.get[String]("workKind").toOption
         output.get[String]("program").toOption shouldBe Some("fixture-claude-diagnostic")
@@ -396,6 +399,17 @@ final class NativeInstalledClaudeDiagnosticSpec extends AnyWordSpec with Matcher
         Some("Respond with the single field reply set to pong."), Some("Return a reply."))
       requests.head.downField("schema").downField("properties").downField("reply").get[Vector[String]]("enum").toOption shouldBe
         Some(Vector("pong"))
+      val homeClaude = Files.writeString(home.resolve("claude"),
+        "#!/bin/sh\n[ \"$USER\" = \"$(/usr/bin/id -un)\" ] || exit 10\ncat >/dev/null\ncat '" + fakeResponse + "'\n")
+      homeClaude.toFile.setExecutable(true) shouldBe true
+      Files.writeString(Files.createDirectory(home.resolve(".textus")).resolve("config.json"),
+        Json.obj("textus.ai.claude-code.executable" -> Json.fromString(homeClaude.toString)).noSpaces)
+      Files.writeString(fakeResponse, success)
+      val homeResult = _run_(prompt, cases.size)
+      homeResult.get[String]("program").toOption shouldBe Some("textus-ai-claude-no-tools")
+      homeResult.get[String]("disposition").toOption shouldBe Some("completed")
+      homeResult.downField("output").get[String]("reply").toOption shouldBe Some("pong")
+      Files.readAllLines(trace).size shouldBe cases.size
       Files.readString(candidate) shouldBe "unchanged candidate\n"
       Files.exists(host.resolve(".codex-workflow")) shouldBe false
       val database = host.resolve("workflow.sqlite")

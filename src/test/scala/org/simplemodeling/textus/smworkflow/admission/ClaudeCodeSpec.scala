@@ -1,6 +1,6 @@
 /**
  * @since   Dec. 10, 2026
- * @version Dec. 13, 2026
+ * @version Dec. 16, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -13,47 +13,25 @@ import io.circe.Json
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.AdmissionTestDeclaration])
 final class ClaudeCodeSpec extends AnyWordSpec with Matchers with GivenWhenThen {
   "The Claude Code response boundary" should {
-    "launch the Air no-tools recipe only from a selected Home executable" in {
-      import java.nio.file.Files
-      import org.goldenport.cncf.processexecution.*
-      import org.goldenport.configuration.{Configuration, ConfigurationOrigin, ConfigurationResolution, ConfigurationTrace, ConfigurationValue, ResolvedConfiguration}
+    "use the shared structured observation for workflow and diagnostic evidence" in {
+      Given("a schema-checked Claude Code reply from Textus AI")
+      val observation = io.circe.jawn.JawnParser(allowDuplicateKeys = false).parse(
+        """{"disposition":"completed","reason":"completed","program":"textus-ai-claude-no-tools","provider":"claude-code","elapsedMillis":12,"exitCode":0,"output":{"reply":"pong"},"model":"claude-fixture","inputTokens":4}""").toOption.get
+      val execution = ClaudeCode.Execution.Shared(observation)
 
-      Given("an isolated Home and a controlled Claude executable")
-      val root = Files.createTempDirectory("air-claude-controlled-")
-      val source = Files.createDirectories(root.resolve(".textus")).resolve("config.json")
-      val cli = Files.writeString(root.resolve("claude"),
-        """#!/bin/sh
-          |[ "$1" = '--print' ] && [ "$2" = '--output-format' ] && [ "$3" = 'json' ] || exit 10
-          |[ "$4" = '--json-schema' ] && [ "$6" = '--tools' ] && [ -z "$7" ] || exit 11
-          |[ "$8" = '--disallowed-tools' ] && [ "$9" = 'mcp__*' ] || exit 12
-          |read -r prompt
-          |[ "$prompt" = 'Synthetic review' ] || exit 13
-          |printf '%s' '{"type":"result","subtype":"success","is_error":false,"structured_output":{"outcome":"accept"}}'
-          |""".stripMargin)
-      cli.toFile.setExecutable(true) shouldBe true
-      val key = ClaudeCode.airExecutableKey
-      val value = ConfigurationValue.StringValue(cli.toString)
-      val resolution = ConfigurationResolution(key, value, ConfigurationOrigin.Home, Nil, Some("file"), Some(source.toString))
-      val config = ResolvedConfiguration(Configuration(Map(key -> value)), ConfigurationTrace(Map(key -> resolution)))
-      val schema = Json.obj("type" -> Json.fromString("object"))
-      val request = ClaudeCode.requestC("Synthetic review\n", schema).toOption.get
+      When("the workflow projects the admitted producer result")
+      val diagnostic = ClaudeCode.diagnosticResult(execution, None, true).hcursor
+      val workflow = ClaudeCode.repairObservationC("textus-ai-claude-no-tools", execution).toOption.get
 
-      When("the managed recipe resolves the Home path and executes the controlled command")
-      val admitted = ClaudeCode.resolveAirProgramC(config, request).toOption.get
-      val driver = new LocalProcessExecutionDriver()
-      val result = try driver.startC(admitted).flatMap(_.awaitC).toOption.get finally driver.close()
-
-      Then("the response is structured and the recipe grants no tools, caller arguments, or workspace access")
-      admitted.definition.safeProgramIdentity shouldBe "sm-workflow-air-claude-no-tools"
-      admitted.definition.fixedArguments should contain allOf ("--strict-mcp-config", "--setting-sources", "--no-session-persistence")
-      admitted.request.arguments shouldBe empty
-      admitted.definition.allowsWorkingDirectory shouldBe false
-      admitted.definition.allowedInputFiles shouldBe empty
-      ClaudeCode.observe(ClaudeCode.Execution.Observed(result)) shouldBe ClaudeCode.Result.Completed(
-        Json.obj("outcome" -> Json.fromString("accept")))
-      ClaudeCode.resolveAirProgramC(config, request.copy(arguments = Vector("--tools", "Bash"))).isSuccess shouldBe false
-      ClaudeCode.resolveAirProgramC(config.copy(trace = ConfigurationTrace(Map(key ->
-        resolution.copy(origin = ConfigurationOrigin.Cwd)))), request).isSuccess shouldBe false
+      Then("both retain the actual result and the workflow binds it to the selected program")
+      diagnostic.get[String]("disposition").toOption shouldBe Some("completed")
+      diagnostic.get[String]("model").toOption shouldBe Some("claude-fixture")
+      diagnostic.get[Long]("inputTokens").toOption shouldBe Some(4L)
+      workflow.program shouldBe Some("textus-ai-claude-no-tools")
+      workflow.exitCode shouldBe Some(0)
+      workflow.result.flatMap(_.hcursor.get[String]("reply").toOption) shouldBe Some("pong")
+      ClaudeCode.wasLaunched(execution) shouldBe true
+      ClaudeCode.repairObservationC("other-program", execution).isSuccess shouldBe false
     }
 
     "construct only the bounded no-tools capability request" in {

@@ -59,8 +59,7 @@ import RepositorySyncManagedGitObservation as G
   *  version Oct. 31, 2026
   *  version Oct. 29, 2026
   *  version Nov. 30, 2026
-  *  version Dec. 12, 2026
-  * @version Dec. 15, 2026
+  * @version Dec. 16, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeWorkContinuation {
@@ -6535,9 +6534,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                 _claude_repair_event(core, claudeBinding, step, request, event, "registered-repair-claim",
                   Some(intended.causation.value))),
               {
-                case ClaudeCode.Execution.Observed(p)
-                    if !Set(ProcessExecutionTermination.NotStarted, ProcessExecutionTermination.LaunchFailed,
-                      ProcessExecutionTermination.TerminationUnconfirmed).contains(p.termination) =>
+                case observed if ClaudeCode.wasLaunched(observed) =>
                   _claude_repair_event(core, claudeBinding, step, request, "launched", "process-observed", None)
                 case _ => ()
               })
@@ -6565,9 +6562,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
               _claude_repair_event(core, claudeBinding, step, request, event, "registered-repair-claim",
                 Some(intended.causation.value))),
             {
-              case ClaudeCode.Execution.Observed(p)
-                  if !Set(ProcessExecutionTermination.NotStarted, ProcessExecutionTermination.LaunchFailed,
-                    ProcessExecutionTermination.TerminationUnconfirmed).contains(p.termination) =>
+              case observed if ClaudeCode.wasLaunched(observed) =>
                 _claude_repair_event(core, claudeBinding, step, request, "launched", "process-observed", None)
               case _ => ()
             })
@@ -7531,15 +7526,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             nonce <- ClaudeCode.ReviewStore.claimC(core, policy, scope)
             _ = Vector("candidate", "selected").foreach(event => _claude_event(plan, scope.prior.binding, nonce,
               event, "registered-review-claim", None, core))
-            execution <- ClaudeCode.executeC(core, request)
-            _ = execution match {
-              case ClaudeCode.Execution.Observed(process) => process.termination match {
-                case ProcessExecutionTermination.NotStarted | ProcessExecutionTermination.LaunchFailed |
-                    ProcessExecutionTermination.TerminationUnconfirmed => ()
-                case _ => _claude_event(plan, scope.prior.binding, nonce, "launched", "process-observed", None, core)
-              }
-              case _ => ()
-            }
+            execution <- ClaudeCode.executeC(core, request, Some(scope.program))
+            _ = if (ClaudeCode.wasLaunched(execution))
+              _claude_event(plan, scope.prior.binding, nonce, "launched", "process-observed", None, core)
             terminal <- ClaudeCode.ReviewStore.saveC(core, policy, scope, nonce, execution)
             _ = _claude_event(plan, scope.prior.binding, nonce, _claude_terminal_event(terminal.status), terminal.reason,
               Some(ClaudeCode.ReviewStore.resultReference(scope).identity), core)

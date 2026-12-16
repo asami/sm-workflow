@@ -18,7 +18,7 @@ import GoalPhaseApiReview.{BoundedRecordResult, BoundedRecordTask}
 /** Retains the provider attempt at the owning native workflow frontier.
   * @since   Nov. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 10, 2026
+  * @version Dec. 16, 2026
   */
 private[admission] object NativeIncludedWorkAttempt {
   final case class Binding(session: String, sourceRevision: Long, kind: String, continuation: String,
@@ -248,7 +248,7 @@ private[admission] object NativeIncludedWorkAttempt {
     adapter <- storage.bindMechanicalC(operation, _claudeCodec)
     intended <- _save_claude_c(adapter, configuration, core, original, initial, "intent")
     _ = selected(intended)
-    execution = ClaudeCode.executeC(core, request) match {
+    execution = ClaudeCode.executeC(core, request, Some(program)) match {
       case Consequence.Success(value) => value
       case Consequence.Failure(reason) => ClaudeCode.Execution.Uncertain(reason)
     }

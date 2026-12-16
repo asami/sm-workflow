@@ -9,10 +9,11 @@ import org.goldenport.Consequence
 import org.goldenport.cncf.component.{Component, ComponentId, ComponentInstanceId}
 import org.goldenport.cncf.context.ExecutionContext
 import org.goldenport.cncf.context.{ScopeContext, ScopeKind}
-import org.goldenport.cncf.processexecution.{ProcessExecutionCapture, ProcessExecutionDriver, ProcessExecutionHandle, ProcessExecutionResult, ProcessExecutionTermination, ProcessExecutionWorkArea, ResolvedProcessExecution}
+import org.goldenport.cncf.processexecution.{ProcessExecutionAdmission, ProcessExecutionCapture, ProcessExecutionDriver, ProcessExecutionHandle, ProcessExecutionResult, ProcessExecutionTermination, ProcessExecutionWorkArea, ResolvedProcessExecution}
 import org.goldenport.cncf.spi.{ResolvedSpiMember, SpiMemberMetadata}
 import org.goldenport.cncf.spi.ai.runner.{AiChatRequest, AiChatResponse, AiGenerateRequest, AiGenerateResponse,
   AiRecordRequest, AiRecordResponse, AiRunner, AiRunnerSocketSet}
+import org.goldenport.cncf.unitofwork.UnitOfWorkOp
 import org.goldenport.cncf.workflow.{ContextReference, WorkflowMechanicalTransition}
 import org.goldenport.cncf.workflow.WorkflowInstancePersistence.{HistoryEntry, InstanceIdentity, InstanceRecord}
 import org.goldenport.cncf.workflow.WorkflowProtocolV1.{ContinuationResult, ExecutionEvidence, ExecutionObservation, TypedValue, WorkflowContinuation, WorkflowInteraction}
@@ -30,8 +31,7 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Executable specification for the actual GoalPhase Advance review route.
   * @since   Nov. 29, 2026
   *  version Nov. 30, 2026
-  *  version Dec. 12, 2026
-  * @version Dec. 15, 2026
+  * @version Dec. 16, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.PackagedRuntimeTestDeclaration])
@@ -1446,6 +1446,46 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
               parent.observabilityContext, processexecutiondriveroption = Some(driver)))
             actor
           } else actor
+          val claudeSocket = component.port.get[ClaudeCode.StructuredSocket]
+            .getOrElse(fail("The component lacks the shared Claude Code socket"))
+          val claudeRunner = new AiRunner {
+            def generate(req: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] =
+              Consequence.operationInvalid("The fixture accepts structured requests")
+            def chat(req: AiChatRequest)(using ExecutionContext): Consequence[AiChatResponse] =
+              Consequence.operationInvalid("The fixture accepts structured requests")
+            override def generateRecord(req: AiRecordRequest)(using context: ExecutionContext): Consequence[AiRecordResponse] = {
+              req.metadata.get("ai.task.contract") shouldBe Some(ClaudeCode.structuredContract)
+              val schema = req.schema.getString("schemaJson").flatMap(parse(_).toOption).get
+              val request = take(ClaudeCode.requestC(req.prompt, schema))
+              val result = ProcessExecutionAdmission.resolveC(context.scope, request) match {
+                case Consequence.Failure(_) => ClaudeCode.RepairObservation("not-started", "not-started", None, None, None, None)
+                case Consequence.Success(resolved) =>
+                  val program = resolved.definition.safeProgramIdentity
+                  req.metadata("ai.task.operation") match {
+                    case "preflight" => ClaudeCode.RepairObservation("ready", "ready", Some(program), None, None, None)
+                    case "execute" =>
+                      req.metadata.get("ai.task.expected_program") shouldBe Some(program)
+                      val execution = context.unitOfWorkInterpreter(UnitOfWorkOp.ProcessExec(resolved)) match {
+                        case Consequence.Success(observed) => ClaudeCode.Execution.Observed(observed)
+                        case Consequence.Failure(reason) => ClaudeCode.Execution.Uncertain(reason)
+                      }
+                      take(ClaudeCode.repairObservationC(program, execution))
+                    case operation => fail(s"Unexpected Claude Code operation $operation")
+                  }
+              }
+              val observation = Json.obj("provider" -> Json.fromString("claude-code"),
+                "disposition" -> Json.fromString(result.status), "reason" -> Json.fromString(result.reason),
+                "program" -> result.program.fold(Json.Null)(Json.fromString),
+                "elapsedMillis" -> result.elapsedMillis.fold(Json.Null)(Json.fromLong),
+                "exitCode" -> result.exitCode.fold(Json.Null)(Json.fromInt), "output" -> result.result.getOrElse(Json.Null))
+              Consequence.success(AiRecordResponse(Record.data("observationJson" -> observation.noSpaces), None,
+                Map("ai.task.contract" -> ClaudeCode.structuredContract)))
+            }
+          }
+          val claudeContract = claudeSocket.spiContract.name
+          claudeSocket.installSpiMembers(Vector(ResolvedSpiMember[AiRunner](claudeRunner,
+            SpiMemberMetadata(claudeContract, provider.name, ComponentInstanceId.default(provider),
+              capabilities = Set(claudeContract), isDefault = true))))
           if (resolveRole) {
             val callerSocket = component.port.get[WorkflowAiDispatch.CodexCallerSelectionSocket]
               .getOrElse(fail("The component lacks the normal caller selection socket"))
@@ -1458,7 +1498,8 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
             component.port.get[WorkflowAiDispatch.ProviderRoutingSocket].getOrElse {
             fail("The standard component did not expose its provider-routing socket")
           } else component.port.entries.collectFirst {
-            case value: AiRunnerSocketSet if !genericonly || value.spiContract.name == "ai-runner" => value
+            case value: AiRunnerSocketSet if !value.isInstanceOf[ClaudeCode.StructuredSocket] &&
+              (!genericonly || value.spiContract.name == "ai-runner") => value
           }.getOrElse {
             val created = new AiRunnerSocketSet {}
             component.withPort(Component.Port.input(created).orElse(component.port))

@@ -16,7 +16,7 @@ import org.simplemodeling.textus.smworkflow.impl.SmWorkflowParticipantFactoryBas
   * @since   Oct.  6, 2026
   *  version Oct.  8, 2026
   *  version Nov. 29, 2026
-  * @version Dec. 10, 2026
+  * @version Dec. 16, 2026
   */
 private[smworkflow] final class SmWorkflowConfiguredComponentFactory(
   declarations: Vector[ComponentParameterKey[?]],
@@ -45,7 +45,8 @@ private[smworkflow] final class SmWorkflowConfiguredComponentFactory(
       val sourcePort = strategicSources.map(value => Component.Port.input(value.assessment, value.receipt))
         .getOrElse(Component.Port.empty)
       component.withPort(sourcePort.orElse(Component.Port.input(new AiRunnerSocketSet {},
-        new WorkflowAiDispatch.ProviderRoutingSocket, new WorkflowAiDispatch.CodexCallerSelectionSocket, new GoalPhaseStrategy.NormalCallerReceiptSource)).orElse(component.port))
+        new WorkflowAiDispatch.ProviderRoutingSocket, new WorkflowAiDispatch.CodexCallerSelectionSocket,
+        new ClaudeCode.StructuredSocket, new GoalPhaseStrategy.NormalCallerReceiptSource)).orElse(component.port))
     }
 
     override protected def create_Core(params: ComponentCreate, component: Component): Component.Core =

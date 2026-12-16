@@ -1,23 +1,22 @@
 /**
  * @since   Dec. 10, 2026
- * @version Dec. 13, 2026
+ * @version Dec. 16, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
 import io.circe.Json
 import java.nio.charset.StandardCharsets.UTF_8
-import java.nio.file.{Files, Path}
 import org.goldenport.{Conclusion, Consequence}
 import org.goldenport.cncf.action.{ActionCall, ProcedureActionCall}
 import org.goldenport.cncf.processexecution.*
+import org.goldenport.cncf.spi.{ComponentSelector, SpiContract}
+import org.goldenport.cncf.spi.ai.runner.{AiRecordRequest, AiRunner, AiRunnerSocketSet}
 import org.goldenport.cncf.datastore.{ComponentRecordStorage, DataStore}
 import org.goldenport.cncf.workflow.*
 import org.goldenport.cncf.workflow.WorkflowProtocolV1.*
-import org.goldenport.configuration.{ConfigurationOrigin, ConfigurationValue, ResolvedConfiguration}
 import org.goldenport.record.Record
 import java.security.MessageDigest
 import java.util.Base64
-import scala.util.Try
 import GoalPhaseNativeReviewAttempt as A
 import GoalPhaseNativeWork as W
 
@@ -31,8 +30,10 @@ private[admission] object ClaudeCode {
     * option, environment variable, working directory or path. */
   val capability = "sm-workflow-claude-code-no-tools-v1"
   val assignedEditCapability = "sm-workflow-claude-code-assigned-edit-v1"
-  val airExecutableKey = "sm-workflow.claude-code.executable"
-  private val _air_program = "sm-workflow-air-claude-no-tools"
+  val structuredContract = "textus-ai.claude-structured.v1"
+  final class StructuredSocket extends AiRunnerSocketSet {
+    override def spiContract: SpiContract[AiRunner] = SpiContract(structuredContract, classOf[AiRunner])
+  }
   private val inputLimit = 524288
   private val outputLimit = 1048576
   private val limits = ProcessExecutionLimits(
@@ -44,6 +45,7 @@ private[admission] object ClaudeCode {
   enum Execution {
     case NotStarted(reason: Conclusion)
     case Observed(result: ProcessExecutionResult)
+    case Shared(observation: Json)
     case Uncertain(reason: Conclusion)
   }
 
@@ -72,10 +74,16 @@ private[admission] object ClaudeCode {
     })
   }
 
-  def executeC(core: ActionCall.Core, request: ProcessExecutionRequest): Consequence[Execution] = {
+  def executeC(core: ActionCall.Core, request: ProcessExecutionRequest,
+      expectedProgram: Option[String] = None): Consequence[Execution] = {
     if (!_valid_request(request))
       Consequence.stateConflict("Claude Code request crosses its fixed process recipe")
-    else _resolve_c(core, request) match {
+    else if (request.capability.value == capability) {
+      _structured_runner_c(core).flatMap { runner =>
+        _shared_observation_c(core, runner, request, "execute", expectedProgram)
+          .map(Execution.Shared(_)).recoverWith(reason => Consequence.success(Execution.Uncertain(reason)))
+      }.recoverWith(reason => Consequence.success(Execution.NotStarted(reason)))
+    } else ProcessExecutionAdmission.resolveC(core.executionContext.scope, request) match {
       case Consequence.Failure(reason) => Consequence.success(Execution.NotStarted(reason))
       case Consequence.Success(execution) => new Runner(core).runC(execution) match {
         case Consequence.Success(result) => Consequence.success(Execution.Observed(result))
@@ -84,74 +92,71 @@ private[admission] object ClaudeCode {
     }
   }
 
-  /** Resolve the host-owned recipe before creating an execution claim. The
-    * returned logical identity comes from the admitted CNCF program, not from
-    * the assistant's response. Execution still resolves the request again. */
+  /** Resolve the admitted program before recording a workflow execution claim. */
   def registeredProgramC(core: ActionCall.Core, request: ProcessExecutionRequest): Consequence[String] = {
     if (core == null || !_valid_request(request))
       Consequence.stateConflict("Claude Code request crosses its fixed process recipe")
-    else _resolve_c(core, request).flatMap { resolved =>
-      val identity = resolved.definition.safeProgramIdentity
-      if (identity != null && identity.matches("[a-z][a-z0-9-]{0,63}")) Consequence.success(identity)
-      else Consequence.stateConflict("Claude Code registered program identity is invalid")
-    }
+    else if (request.capability.value == capability) for {
+      runner <- _structured_runner_c(core)
+      observation <- _shared_observation_c(core, runner, request, "preflight")
+      identity <- observation.hcursor.get[String]("program").toOption
+        .filter(_ => observation.hcursor.get[String]("disposition").contains("ready"))
+        .map(Consequence.success).getOrElse(Consequence.configurationInvalid("Claude Code structured program is not admitted"))
+    } yield identity
+    else ProcessExecutionAdmission.resolveC(core.executionContext.scope, request).map(_.definition.safeProgramIdentity)
   }
 
-  private def _resolve_c(core: ActionCall.Core, request: ProcessExecutionRequest): Consequence[ResolvedProcessExecution] = {
-    val scope = core.executionContext.scope
-    val air = Option.when(request.capability.value == capability && WorkflowAiDispatch.usesAirClaude(core))(
-      core.component.flatMap(_.subsystem).map(_.configuration)
-        .filter(_.configuration.values.contains(airExecutableKey))).flatten
-    air.fold(ProcessExecutionAdmission.resolveC(scope, request)) { configuration =>
-      ProcessExecutionDriver.resolveC(scope).flatMap(_ => resolveAirProgramC(configuration, request))
+  private def _structured_runner_c(core: ActionCall.Core): Consequence[AiRunner] =
+    core.component.flatMap(_.port.get[StructuredSocket])
+      .map(_.aiRunner(ComponentSelector())(using core.executionContext))
+      .getOrElse(Consequence.configurationInvalid("Textus AI Claude Code structured capability is unavailable"))
+
+  private def _shared_observation_c(core: ActionCall.Core, runner: AiRunner, request: ProcessExecutionRequest,
+      operation: String, expectedProgram: Option[String] = None): Consequence[Json] = for {
+    payload <- request.input match {
+      case ProcessExecutionInput.Bytes(bytes) => io.circe.jawn.JawnParser(allowDuplicateKeys = false)
+        .parse(new String(bytes.toArray, UTF_8)).fold(_ => Consequence.valueInvalid[Json](
+          "Invalid Claude Code structured payload"), Consequence.success)
+      case _ => Consequence.valueInvalid[Json]("Claude Code requires a structured payload")
     }
+    prompt <- payload.hcursor.get[String]("prompt").toOption.map(Consequence.success)
+      .getOrElse(Consequence.valueInvalid("Claude Code prompt is missing"))
+    schema <- payload.hcursor.get[Json]("schema").toOption.filter(_.isObject).map(Consequence.success)
+      .getOrElse(Consequence.valueInvalid("Claude Code schema is missing"))
+    metadata = Map("ai.task.contract" -> structuredContract, "ai.task.operation" -> operation) ++
+      expectedProgram.map("ai.task.expected_program" -> _)
+    response <- runner.generateRecord(AiRecordRequest(prompt, Record.data("schemaJson" -> schema.noSpaces),
+      metadata = metadata))(using core.executionContext)
+    observation <- response.record.getString("observationJson")
+      .filter(_ => response.metadata.get("ai.task.contract").contains(structuredContract))
+      .flatMap(io.circe.jawn.JawnParser(allowDuplicateKeys = false).parse(_).toOption)
+      .filter(_valid_shared(_, operation)).map(Consequence.success)
+      .getOrElse(Consequence.valueInvalid("Invalid Textus AI Claude Code observation"))
+  } yield observation
+
+  private def _valid_shared(observation: Json, operation: String): Boolean = {
+    val cursor = observation.hcursor
+    val program = cursor.get[String]("program").toOption.exists(_.matches("[a-z][a-z0-9-]{0,63}"))
+    val elapsed = cursor.get[Long]("elapsedMillis").toOption.exists(_ >= 0)
+    val code = cursor.get[Int]("exitCode").toOption
+    val output = cursor.get[Json]("output").toOption
+    cursor.get[String]("provider").contains("claude-code") && (cursor.get[String]("disposition").toOption match {
+      case Some("ready") => operation == "preflight" && program && output.contains(Json.Null)
+      case Some("completed") => operation == "execute" && program && elapsed && code.contains(0) && output.exists(_.isObject)
+      case Some("refused") => operation == "execute" && program && elapsed && code.nonEmpty && output.contains(Json.Null)
+      case Some("timed-out") => operation == "execute" && program && elapsed && code.isEmpty && output.contains(Json.Null)
+      case Some("not-started" | "uncertain") => code.isEmpty && output.contains(Json.Null)
+      case _ => false
+    })
   }
 
-  /** The Home file selects one executable. All flags are owned by this recipe;
-    * the structured schema is one fixed option value and the prompt is stdin. */
-  private[admission] def resolveAirProgramC(configuration: ResolvedConfiguration,
-      request: ProcessExecutionRequest): Consequence[ResolvedProcessExecution] = {
-    val selected = for {
-      resolution <- configuration.trace.get(airExecutableKey)
-      if resolution.origin == ConfigurationOrigin.Home && resolution.sourceType.contains("file")
-      if configuration.configuration.values.get(airExecutableKey).contains(resolution.finalValue)
-      source <- resolution.sourceId.flatMap(value => Try(Path.of(value)).toOption)
-      if source.isAbsolute && source.endsWith(Path.of(".textus", "config.json"))
-      executable <- resolution.finalValue match {
-        case ConfigurationValue.StringValue(value) => Try(Path.of(value)).toOption.filter(_.isAbsolute)
-        case _ => None
-      }
-      if executable.getFileName.toString == "claude" && Files.isRegularFile(executable) && Files.isExecutable(executable)
-    } yield (executable, source.getParent.getParent)
-
-    for {
-      binding <- selected.map(Consequence.success).getOrElse(Consequence.configurationInvalid(
-        s"$airExecutableKey requires an installed absolute Claude executable selected by the Home config.json"))
-      _ <- if (_valid_request(request) && request.capability.value == capability) Consequence.unit
-        else Consequence.stateConflict("Air Claude Code accepts only the no-tools request")
-      payload <- request.input match {
-        case ProcessExecutionInput.Bytes(data) =>
-          io.circe.jawn.JawnParser(allowDuplicateKeys = false).parse(new String(data.toArray, UTF_8))
-            .fold(_ => Consequence.stateConflict[Json]("Invalid Air Claude request"), Consequence.success)
-        case _ => Consequence.stateConflict[Json]("Air Claude Code requires a structured request")
-      }
-      prompt <- payload.hcursor.get[String]("prompt").toOption.filter(_.nonEmpty)
-        .map(Consequence.success).getOrElse(Consequence.stateConflict("Air Claude Code requires a prompt"))
-      schema <- payload.hcursor.get[Json]("schema").toOption.filter(_.isObject).map(_.noSpaces)
-        .filter(_.getBytes(UTF_8).length <= 65536).map(Consequence.success)
-        .getOrElse(Consequence.stateConflict("Air Claude Code requires a bounded object schema"))
-      fixed = Vector("--print", "--output-format", "json", "--json-schema", schema,
-        "--tools", "", "--disallowed-tools", "mcp__*", "--no-chrome", "--strict-mcp-config",
-        "--mcp-config", "{\"mcpServers\":{}}", "--setting-sources", "", "--disable-slash-commands",
-        "--no-session-persistence")
-      definition <- ProcessProgramDefinition.fromRuntimeC(request.capability, _air_program, binding._1.toString,
-        fixed, ProcessArgumentPolicy(fixed), limits, Set.empty,
-        environment = Map("HOME" -> binding._2.toString, "PATH" -> "/usr/bin:/bin"))
-      _ <- ProcessExternalEffectPolicy.validateGenericDefinitionC(definition)
-      policy <- ProcessExecutionPolicy.createC(Vector(definition))
-      admission <- ProcessExecutionAdmission.createC(policy, Vector(ProcessExecutionGrant(request.capability)))
-      result <- admission.admitC(request.copy(input = ProcessExecutionInput.Bytes(prompt.getBytes(UTF_8).toVector)))
-    } yield result
+  def wasLaunched(execution: Execution): Boolean = execution match {
+    case Execution.Observed(process) =>
+      !Set(ProcessExecutionTermination.NotStarted, ProcessExecutionTermination.LaunchFailed,
+        ProcessExecutionTermination.TerminationUnconfirmed).contains(process.termination)
+    case Execution.Shared(observation) =>
+      observation.hcursor.get[String]("disposition").toOption.exists(Set("completed", "refused", "timed-out"))
+    case _ => false
   }
 
   private final class Runner(val core: ActionCall.Core) extends ProcedureActionCall {
@@ -170,6 +175,14 @@ private[admission] object ClaudeCode {
   def observe(execution: Execution, assignedEdit: Boolean = false): Result = execution match {
     case Execution.NotStarted(_) => Result.NotStarted("Claude Code capability was not admitted")
     case Execution.Uncertain(_) => Result.Uncertain("Claude Code process outcome is unconfirmed")
+    case Execution.Shared(observation) =>
+      val cursor = observation.hcursor
+      cursor.get[String]("disposition").toOption match {
+        case Some("completed") => Result.Completed(cursor.downField("output").focus.getOrElse(Json.Null))
+        case Some("refused" | "timed-out") => Result.Refused("Claude Code structured execution did not complete")
+        case Some("not-started") => Result.NotStarted("Claude Code capability was not admitted")
+        case _ => Result.Uncertain("Claude Code process outcome is unconfirmed")
+      }
     case Execution.Observed(result) => result.termination match {
       case ProcessExecutionTermination.NotStarted =>
         Result.NotStarted("Claude Code did not start")
@@ -210,7 +223,37 @@ private[admission] object ClaudeCode {
     }
   }
 
-  private[admission] def diagnosticResult(execution: Execution, schema: Option[WorkflowAiOutputSchema], ping: Boolean): Json = {
+  private[admission] def diagnosticResult(execution: Execution, schema: Option[WorkflowAiOutputSchema], ping: Boolean): Json =
+    execution match {
+      case shared: Execution.Shared => _shared_diagnostic(shared, schema, ping)
+      case _ => _legacy_diagnostic(execution, schema, ping)
+    }
+
+  private def _shared_diagnostic(execution: Execution.Shared, schema: Option[WorkflowAiOutputSchema], ping: Boolean): Json = {
+    val observation = execution.observation
+    val failure = observe(execution) match {
+      case Result.Completed(record) if ping &&
+          !(record.asObject.exists(_.keys.toSet == Set("reply")) && record.hcursor.get[String]("reply").contains("pong")) =>
+        Some("unexpected-ping-response")
+      case Result.Completed(record) if !ping && !schema.exists(s => diagnosticMatches(record, s.root)) =>
+        Some("schema-mismatch")
+      case _ => None
+    }
+    observation.mapObject { obj =>
+      val reason = observation.hcursor.get[String]("reason").toOption.collect {
+        case "invalid-response" | "process-failed" => "execution-or-response-error"
+        case "not-started" => "capability-unavailable"
+        case "unconfirmed" => "execution-unconfirmed"
+        case "schema-mismatch" if ping => "unexpected-ping-response"
+      }
+      val projected = obj.remove("exitCode").add("attempts", Json.arr())
+      val fields = reason.fold(projected)(value => projected.add("reason", Json.fromString(value)))
+      failure.fold(fields)(reason => fields.add("disposition", Json.fromString("refused"))
+        .add("reason", Json.fromString(reason)).add("output", Json.Null))
+    }
+  }
+
+  private def _legacy_diagnostic(execution: Execution, schema: Option[WorkflowAiOutputSchema], ping: Boolean): Json = {
     val observed = execution match {
       case Execution.Observed(p) => Some(p)
       case _ => None
@@ -278,6 +321,21 @@ private[admission] object ClaudeCode {
     assignedEdit: Boolean = false): Consequence[RepairObservation] = execution match {
     case Execution.NotStarted(_) => Consequence.success(RepairObservation("not-started", "not-started", None, None, None, None))
     case Execution.Uncertain(_) => Consequence.success(RepairObservation("uncertain", "unconfirmed", None, None, None, None))
+    case Execution.Shared(observation) =>
+      val cursor = observation.hcursor
+      val actual = cursor.get[String]("program").toOption
+      val elapsed = cursor.get[Long]("elapsedMillis").toOption
+      val exit = cursor.get[Int]("exitCode").toOption
+      val status = cursor.get[String]("disposition").getOrElse("uncertain")
+      val reason = cursor.get[String]("reason").toOption match {
+        case _ if status == "completed" => "structured-proposal"
+        case Some("schema-mismatch") => "invalid-response"
+        case Some("authentication" | "usage-limit") if exit.contains(0) => "invalid-response"
+        case value => value.getOrElse("unconfirmed")
+      }
+      if (actual.exists(_ != program)) Consequence.stateConflict("Claude observation crosses its registered program")
+      else Consequence.success(RepairObservation(status, reason,
+        actual, elapsed, exit, cursor.get[Json]("output").toOption.filter(_.isObject)))
     case Execution.Observed(p) if p == null || p.safeProgramIdentity != program || p.elapsedMillis < 0 =>
       Consequence.stateConflict("Claude repair observation crosses its registered program")
     case Execution.Observed(p) if p.stdout == null || p.stderr == null || p.stdout.content == null ||
@@ -664,6 +722,14 @@ private[admission] object ClaudeCode {
     private def terminalC(scope: Scope, execution: Execution): Consequence[Terminal] = execution match {
       case Execution.NotStarted(_) => Consequence.success(Terminal("not-started", "not-started", None, None, None, None))
       case Execution.Uncertain(_) => Consequence.success(Terminal("uncertain", "unconfirmed", None, None, None, None))
+      case Execution.Shared(_) => repairObservationC(scope.program, execution).map { observed =>
+        val result = observed.result.flatMap(record =>
+          A.claudeReviewResult(record, scope.prior.binding.attempt, scope.prior.binding.continuation, scope.criteria).toOption)
+        val (status, reason) = if (observed.status == "completed") {
+          if (result.nonEmpty) ("completed", "typed-review") else ("refused", "invalid-response")
+        } else (observed.status, observed.reason)
+        Terminal(status, reason, result, observed.program, observed.elapsedMillis, observed.exitCode)
+      }
       case Execution.Observed(p) if p == null || p.safeProgramIdentity != scope.program || p.elapsedMillis < 0 =>
         invalid("process observation crosses its registered program")
       case Execution.Observed(p) if p.stdout == null || p.stderr == null || p.stdout.content == null ||
