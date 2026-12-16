@@ -97,6 +97,7 @@ final class WorkflowValidationInitializationSpec extends AnyWordSpec with Matche
       val docs = assessment("README.md")
       val source = assessment("src/example.py", consumed = true)
       val distributed = assessment("scripts/test/example_spec.py", unknown = true)
+      val lisp = assessment("machines/mac-mini/emacs/workbench.el", unknown = true)
       setup(policy(), docs) shouldBe None
       setup(policy(), source).get should include ("missing unittest discovery binding")
       setup(policy(row, row), source).get should include ("ambiguous")
@@ -111,6 +112,9 @@ final class WorkflowValidationInitializationSpec extends AnyWordSpec with Matche
       setup(working, assessment("test-bad-name.py", unknown = true)).get should include ("test-bad-name.py")
       setup(working, assessment("tests/nested/example_spec.py", consumed = true)).get should include ("tests/nested/example_spec.py")
       setup(working, distributed).get should include ("scripts/test/example_spec.py")
+      setup(policy(), lisp).get should include ("no registered check covers")
+      setup(policy(), lisp).get should not include ("missing unittest discovery binding")
+      setup(working, lisp).get should include ("no registered check covers")
       val custom = row.mapObject(_.add("checkIdentity", "targeted-discovery".asJson)
         .add("fixedArguments", Vector("-m", "unittest", "discover", "-s", "tests").asJson))
       setup(policy(row, custom), source) shouldBe None

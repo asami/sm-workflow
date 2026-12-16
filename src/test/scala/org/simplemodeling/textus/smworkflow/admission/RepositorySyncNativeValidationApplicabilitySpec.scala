@@ -62,7 +62,16 @@ final class RepositorySyncNativeValidationApplicabilitySpec extends AnyWordSpec 
       val actual = take(RepositorySyncPurposeRuntime.selectPurposeBatchC(selection, slot, Vector(native),
         Some(RepositorySyncPurpose.BatchAdmission())))
       actual._1 shouldBe selection
-      actual._2 shouldBe None
+      actual._2 shouldBe Some(RepositorySyncPurpose.BatchAdmission())
+    }
+    "leave an unavailable inferred check outside the SBT batch and preserve prior Admission obligations" in {
+      val unavailable = V.Check("python-unittest", 1, setupRequired = Some("Missing Python binding"))
+      val fallback = V.Check("purpose-compile", 1, WorkflowSbtValidation.Kind.Compile)
+      val selection = RepositorySyncProgramImpact.Selection("FULL", "Unavailable default", Vector(unavailable), Vector.empty)
+      val slot = RepositorySyncPurpose.Slot("candidate", Vector(unavailable, fallback),
+        GoalPhaseStepAssessment.Policy("purpose", "code", "conditional", "off", "off", Vector.empty))
+      val batch = Some(RepositorySyncPurpose.BatchAdmission(Some(V.Check("earlier-test", 2, testScope = Some("admission")))))
+      take(RepositorySyncPurposeRuntime.selectPurposeBatchC(selection, slot, Vector(unavailable), batch)) shouldBe (selection -> batch)
     }
     "compile each Purpose and carry one Admission Test forward to the committed batch" in {
       Given("two code Purposes with a broad Test, a focused TestOnly and required lint in their declared checks")

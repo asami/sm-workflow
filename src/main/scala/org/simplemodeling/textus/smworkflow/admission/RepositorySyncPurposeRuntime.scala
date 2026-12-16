@@ -71,11 +71,17 @@ private[smworkflow] object RepositorySyncPurposeRuntime {
 
   private def _drive_c(store: N.Store, source: N.Stage, policy: Option[C.Policy],
     authority: Option[RepositorySyncNativeConvergence.AuthorityPort], review: Option[RepositorySyncNativeMergeReviewContinuation.Port], finish: Finish): Consequence[V.RepositorySyncAdvanceResult] =
-    if (Set("PurposeMaterialized", "PurposeChecked", "PurposeRepairRequired")(source.payload.stage))
-      source.payload.purposes.get.sessionWorkspace.fold(
-        RepositorySyncPurposeWorkspace.scopedStoreC(store, source.payload.purposes.get))(_ =>
-        RepositorySyncSessionWorkspace.requireCurrentBindingC(store, source.payload.purposes.get).map(_ => store))
-        .flatMap(selected => _execute_c(selected, source, policy, authority, review, finish))
+    if (Set("PurposeMaterialized", "PurposeChecked", "PurposeRepairRequired")(source.payload.stage)) {
+      val progress = source.payload.purposes.get
+      progress.sessionWorkspace match {
+        case None => RepositorySyncPurposeWorkspace.scopedStoreC(store, progress)
+          .flatMap(selected => _execute_c(selected, source, policy, authority, review, finish))
+        case Some(_) => RepositorySyncSessionWorkspace.requireCurrentBindingC(store, progress).flatMap { bound =>
+          val selected = source.copy(payload = source.payload.copy(purposes = Some(progress.copy(sessionWorkspace = Some(bound)))))
+          _execute_c(store, selected, policy, authority, review, finish)
+        }
+      }
+    }
     else _execute_c(store, source, policy, authority, review, finish)
 
   private def _execute_c(store: N.Store, source: N.Stage, policy: Option[C.Policy],
@@ -260,41 +266,47 @@ private[smworkflow] object RepositorySyncPurposeRuntime {
         assessment = RepositorySyncDocumentInputs.Assessment(changed,
           consumed, unknown, Vector.empty,
           if (document) "Actual candidate paths are declared non-consumed documents" else "Actual candidate consumed inputs require covered product validation")
-        choice <- if (document) Consequence.success((RepositorySyncProgramImpact.Selection("DOCUMENT", assessment.reason,
-          Vector.empty, Vector.empty), Map.empty[String, C.Receipt], progress.batchAdmission))
-          else policy.flatMap(_.impact).map { impact =>
-            val ordinary = RepositorySyncProgramImpact.select(impact, assessment)
-            for {
-              deferred <- selectPurposeBatchC(ordinary, selected, impact.checks, progress.batchAdmission)
-              chosen <- RepositorySyncProgramImpact.reuseForTreeC(store, candidate.tree, impact, deferred._1)
-            } yield (chosen._1, chosen._2, deferred._2)
-          }.getOrElse(N.invalid("purpose program impact has no declared coverage; no FULL or acceptance is inferred"))
-        original = choice._1
-        _ <- if (original.checks.forall(check => selected.checks.exists(actual => actual.identity == check.identity && actual.sbtKind == check.sbtKind &&
-          actual.effectiveTestScope == check.effectiveTestScope && ((check.native, actual.native) match {
-            case (None, None) => true
-            case (Some(from), Some(to)) => from.copy(workspace = to.workspace, fixedBinding = to.fixedBinding) == to &&
-              from.fixedBinding.exists(source => to.fixedBinding.exists(destination =>
-                source.mapObject(_.remove("target")) == destination.mapObject(_.remove("target"))))
-            case _ => false
-          }))) &&
-          selected.actionPolicy.kind == (if (document) "documentation" else "code")) Consequence.unit
-          else N.invalid("purpose candidate checks or assessment kind differ from the fixed slot contract")
-        nativeIds = original.checks.filter(_.native.nonEmpty).map(_.identity).toSet
-        chosen = original.copy(checks = original.checks.map(check => selected.checks.find(_.identity == check.identity).get),
-          reused = original.reused.filterNot(reuse => nativeIds(reuse.check)))
-        reusable = choice._2.filterNot((identity, _) => nativeIds(identity))
-        prepared = progress.copy(selection = Some(chosen), batchAdmission = choice._3)
-        intent <- _save_("structural-intent", "PurposeChecking", source, prepared)
-        result <- E.executeGitC(scoped, GitOperation.CheckPendingIndex(parent), selected.workspace)
-        receipt <- C.receiptC("index-local", result.processResult)
-        output <- if (result.outcome != GitExecutionOutcome.Succeeded || receipt.exitCode != Some(0))
-          _failed_c(store, intent, prefix + "-structural-result", result, "Actual purpose structural check failed or is unknown")
-          else for {
-            checked <- _save_("structural", "PurposeMaterialized", intent,
-              prepared.copy(receipts = Vector(receipt), reusable = reusable.values.toVector))
-            output <- _checks_c(store, checked, selected, reusable, policy, authority, review, finish)
-          } yield output
+        setup = policy.flatMap(C.setupReason(_, assessment))
+        output <- setup match {
+          case Some(reason) => _wait_(reason, "ValidationSetupRequired")
+          case None => for {
+            choice <- if (document) Consequence.success((RepositorySyncProgramImpact.Selection("DOCUMENT", assessment.reason,
+              Vector.empty, Vector.empty), Map.empty[String, C.Receipt], progress.batchAdmission))
+              else policy.flatMap(_.impact).map { impact =>
+                val ordinary = RepositorySyncProgramImpact.select(impact, assessment)
+                for {
+                  deferred <- selectPurposeBatchC(ordinary, selected, impact.checks, progress.batchAdmission)
+                  chosen <- RepositorySyncProgramImpact.reuseForTreeC(store, candidate.tree, impact, deferred._1)
+                } yield (chosen._1, chosen._2, deferred._2)
+              }.getOrElse(N.invalid("purpose program impact has no declared coverage; no FULL or acceptance is inferred"))
+            original = choice._1
+            _ <- if (original.checks.forall(check => selected.checks.exists(actual => actual.identity == check.identity && actual.sbtKind == check.sbtKind &&
+              actual.effectiveTestScope == check.effectiveTestScope && ((check.native, actual.native) match {
+                case (None, None) => true
+                case (Some(from), Some(to)) => from.copy(workspace = to.workspace, fixedBinding = to.fixedBinding) == to &&
+                  from.fixedBinding.exists(source => to.fixedBinding.exists(destination =>
+                    source.mapObject(_.remove("target")) == destination.mapObject(_.remove("target"))))
+                case _ => false
+              }))) &&
+              selected.actionPolicy.kind == (if (document) "documentation" else "code")) Consequence.unit
+              else N.invalid("purpose candidate checks or assessment kind differ from the fixed slot contract")
+            nativeIds = original.checks.filter(_.native.nonEmpty).map(_.identity).toSet
+            chosen = original.copy(checks = original.checks.map(check => selected.checks.find(_.identity == check.identity).get),
+              reused = original.reused.filterNot(reuse => nativeIds(reuse.check)))
+            reusable = choice._2.filterNot((identity, _) => nativeIds(identity))
+            prepared = progress.copy(selection = Some(chosen), batchAdmission = choice._3)
+            intent <- _save_("structural-intent", "PurposeChecking", source, prepared)
+            result <- E.executeGitC(scoped, GitOperation.CheckPendingIndex(parent), selected.workspace)
+            receipt <- C.receiptC("index-local", result.processResult)
+            next <- if (result.outcome != GitExecutionOutcome.Succeeded || receipt.exitCode != Some(0))
+              _failed_c(store, intent, prefix + "-structural-result", result, "Actual purpose structural check failed or is unknown")
+              else for {
+                checked <- _save_("structural", "PurposeMaterialized", intent,
+                  prepared.copy(receipts = Vector(receipt), reusable = reusable.values.toVector))
+                output <- _checks_c(store, checked, selected, reusable, policy, authority, review, finish)
+              } yield output
+          } yield next
+        }
       } yield output
       case "PurposeChecked" =>
         if (!progress.assessment.exists(_.branch == "admit") && progress.review.isEmpty) review match {
@@ -367,7 +379,8 @@ private[smworkflow] object RepositorySyncPurposeRuntime {
     available: Vector[C.Check], batch: Option[P.BatchAdmission]): Consequence[(RepositorySyncProgramImpact.Selection, Option[P.BatchAdmission])] =
     batch match {
       case None => Consequence.success(selection -> None)
-      case Some(_) if selection.checks.exists(_.native.nonEmpty) => Consequence.success(selection -> None)
+      case Some(_) if selection.checks.exists(_.native.nonEmpty) || !selection.checks.exists(check =>
+          check.setupRequired.isEmpty && check.sbtKind.nonEmpty) => Consequence.success(selection -> batch)
       case Some(value) => batchChecksC(selection, slot, available, value).map { case (checks, admission) => checks -> Some(admission) }
     }
 
@@ -566,7 +579,7 @@ private[smworkflow] object RepositorySyncPurposeRuntime {
         selected.map(check => GoalPhaseNativeValidation.Check(check.identity, check.ordinal, check.kind, testScope = check.testScope,
           managedWorkspace = check.workspace, native = check.native)), progress.receipts.drop(1),
         ordinaryFull = progress.sessionWorkspace.nonEmpty && progress.selection.exists(_.depth == "FULL"),
-        batchCompile = progress.batchAdmission.nonEmpty)
+        batchCompile = progress.batchAdmission.exists(_.check.nonEmpty) && !selected.exists(_.native.nonEmpty))
       priorReview <- if (assessment.branch == "admit") Consequence.success(Option.empty[org.goldenport.cncf.workflow.ContextReference])
         else policy.flatMap(_.impact).map(p => RepositorySyncProgramImpact.reusableReviewC(store, progress.candidate.get.tree, p))
           .getOrElse(Consequence.success(Option.empty[org.goldenport.cncf.workflow.ContextReference]))

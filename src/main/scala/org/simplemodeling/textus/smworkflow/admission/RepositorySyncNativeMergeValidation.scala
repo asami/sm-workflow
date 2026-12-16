@@ -472,8 +472,13 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
           name.endsWith(".py") && (name.startsWith("test") || name.endsWith("_test.py") || name.endsWith("_spec.py")))
         rootTest || !nestedTest && RepositorySyncProgramImpact.covers(scope, path)
       }
-      val outside = (inputs.consumedPaths ++ inputs.unknownPaths).distinct.filterNot(covered)
-      val reason = policy.checks.flatMap(_.setupRequired).headOption.getOrElse(
+      val affected = (inputs.consumedPaths ++ inputs.unknownPaths).distinct
+      val outside = affected.filterNot(covered)
+      val python = affected.exists(path => covered(path) || path.endsWith(".py") || path.endsWith(".pyi") ||
+        RepositorySyncProgramImpact.covers(scope, path))
+      val reason = if (!python) "ValidationSetupRequired: no registered check covers these changed inputs. " +
+        "Configure sm-workflow.repository-sync.program-inputs and its fixed check for this candidate, then resume this Session."
+      else policy.checks.flatMap(_.setupRequired).headOption.getOrElse(
         "ValidationSetupRequired: Python check python-unittest (default discovery) requires declared coverage. " +
           "Configure sm-workflow.repository-sync.program-inputs and the matching fixed check for this candidate, then resume this Session.")
       Option.when(outside.nonEmpty)(reason + " Changed inputs outside the default discovery scope: " + outside.take(12).mkString(", "))
