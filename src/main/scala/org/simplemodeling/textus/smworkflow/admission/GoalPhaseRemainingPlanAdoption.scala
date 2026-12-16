@@ -22,6 +22,8 @@ import GoalPhaseOrderedProgression as O
 import GoalPhaseOrderedHumanDecision as H
 import GoalPhasePlanRevision as R
 import GoalPhaseDocumentSource as D
+import GoalPhaseNativeCandidateBoundary as B
+import RepositorySyncManagedGitObservation as G
 
 /** New Human direction for future work, separately from the unanswered old
   * question. All effects belong to the owning native guarded transaction.
@@ -41,19 +43,22 @@ private[smworkflow] object GoalPhaseRemainingPlanAdoption {
     "Separate ordinary Advance can issue a new independent Phase review of the same checked candidate."
   val message = "Adopt only the remaining unaccepted work using an independently admitted actual Human directive, or a covering retained legacy inventory authority source. " +
     "The original unanswered question is retained as superseded-by-adoption, without an answer. " +
-    "Accepted Steps, commits, reviews, base and repair history remain. Review continuation adds one required Step condition " +
+    "Accepted Steps, commits, reviews, base and repair history remain. Review condition adoption adds one required Step condition " +
     "for newly issued and future unaccepted work and consumes one ordinary repair. Current primary-Component inventory adoption " +
     "only appends explicitly registered literal paths to the current Step, preserves all conditions and consumes no repair. " +
     "Ordinary same-purpose inventory-only semantic results use native automatic continuation before Human; this manual contract remains readable for past receipts and actual concerns. No check, Submit, Advance or commit runs here."
 
+  final case class CheckedReview(candidate: O.Snapshot, checksReceipt: String) derives io.circe.Codec.AsObject
   final case class CurrentInventoryTarget(componentInstance: String, stepIdentity: String,
-    appendedPaths: Vector[String], candidatePaths: Vector[String])
+    appendedPaths: Vector[String], candidatePaths: Vector[String], review: Option[CheckedReview] = None)
   object CurrentInventoryTarget {
-    given Encoder[CurrentInventoryTarget] = deriveEncoder
+    given Encoder[CurrentInventoryTarget] = deriveEncoder[CurrentInventoryTarget].mapJsonObject(fields =>
+      if (fields("review").contains(Json.Null)) fields.remove("review") else fields)
     private val _decoder: Decoder[CurrentInventoryTarget] = deriveDecoder
     given Decoder[CurrentInventoryTarget] = Decoder.instance(cursor => _decoder(cursor).flatMap(value =>
       if (_valid_inventory_target(value) && cursor.value.asObject.exists(_.keys.toSet ==
-          Set("componentInstance", "stepIdentity", "appendedPaths", "candidatePaths"))) Right(value)
+          (Set("componentInstance", "stepIdentity", "appendedPaths", "candidatePaths") ++ value.review.map(_ => "review"))) &&
+          value.review.forall(r => cursor.downField("review").focus.contains(r.asJson))) Right(value)
       else Left(DecodingFailure("Current inventory target is incomplete", cursor.history))))
   }
 
@@ -302,9 +307,16 @@ private[smworkflow] object GoalPhaseRemainingPlanAdoption {
         _ <- validateDocumentsC(source.controller, target.captured, source.documents)
         _ <- if (target.currentInventory.isEmpty || target.captured.documents == source.documents) Consequence.unit
           else F.invalid("Current inventory adoption cannot revise document acceptance")
-        review <- _review_target_c(source, target.captured.plan)
-        _ <- if (review == target.reviewRepair) Consequence.unit
-          else F.invalid("retained remaining Plan adoption crosses its actual Review issue, condition, candidate or checks")
+        _ <- target.currentInventory match {
+          case Some(inventory) => _checked_review_c(source).flatMap { actual =>
+            if (actual == inventory.review) Consequence.unit
+            else F.invalid("Retained current inventory crosses its actual Review candidate or checks")
+          }
+          case None => _review_target_c(source, target.captured.plan).flatMap { review =>
+            if (review == target.reviewRepair) Consequence.unit
+            else F.invalid("retained remaining Plan adoption crosses its actual Review issue, condition, candidate or checks")
+          }
+        }
         state <- _adopted_c(source, target, payload.directive.identity, payload.rationale)
         next <- GoalPhaseNativeHistory.completionC(source.session.current, pending, payload.directive, state.stage.toString)
         _ <- if (next.revision == nextRevision && nextRevision == sourceRevision.next) Consequence.unit
@@ -325,20 +337,31 @@ private[smworkflow] object GoalPhaseRemainingPlanAdoption {
       else F.invalid("Current inventory projection crosses the recorded ordered candidate prefix")
   } yield paths
 
+  private[admission] def projectReviewInventoryC(source: H.Source, proposed: O.Plan): Consequence[Vector[String]] = for {
+    review <- _checked_review_c(source)
+    _ <- if (review.nonEmpty) Consequence.unit else F.invalid("Review inventory requires its checked current Step")
+    captured = proposed.copy(effectiveAcceptance = source.controller.plan.effectiveAcceptance)
+    _ <- _inventory_state_c(source, captured, "review-inventory-projection", checkedreview = true)
+    paths <- O.currentInventoryPathsC(source.controller.plan, captured, source.controller.step.identity)
+  } yield paths
+
   private def _target_c(source: H.Source, d: F.Declaration, core: ActionCall.Core, raw: Record): Consequence[Target] = for {
     pending <- _pending_c(source)
     proposal <- R.fromPublicProposalC(Some(raw)).flatMap(_.map(Consequence.success).getOrElse(F.invalid("remaining Plan proposal is absent")))
-    plan <- if (source.controller.decisionSource.contains(O.Stage.Review)) for {
+    inventorychange = proposal.plan.steps.map(_.ownedPaths) != source.controller.plan.steps.map(_.ownedPaths)
+    plan <- if (inventorychange)
+      Consequence.success(proposal.plan.copy(effectiveAcceptance = source.controller.plan.effectiveAcceptance))
+    else if (source.controller.decisionSource.contains(O.Stage.Review)) for {
       condition <- O.reviewRepairConditionC(source.controller.plan, proposal.plan)
       // This explicit saved capture deliberately does not recapture current host
       // defaults. Every old effective condition, including its source, survives.
     } yield proposal.plan.copy(effectiveAcceptance = source.controller.plan.effectiveAcceptance.map(boundary =>
       boundary.copy(conditions = boundary.conditions :+ GoalPhaseAcceptanceBoundary.EffectiveCondition(
         condition.identity, condition.scope, condition.required, condition.description, "adopted"))))
-      else if (proposal.plan.steps.map(_.ownedPaths) != source.controller.plan.steps.map(_.ownedPaths))
-        Consequence.success(proposal.plan.copy(effectiveAcceptance = source.controller.plan.effectiveAcceptance))
       else GoalPhaseAcceptanceBoundary.captureC(d.projectAcceptance, proposal.plan)
-    documents <- source.documents match {
+    documents <- if (inventorychange && source.controller.decisionSource.contains(O.Stage.Review))
+      Consequence.success(source.documents)
+    else source.documents match {
       case None => Consequence.success(Option.empty[D.Bound])
       case Some(previous) => D.loadForCallC(previous.source, core).flatMap { imported =>
         if (imported.plan == proposal.plan) Consequence.success(Some(D.Bound(previous.source, imported.bindings, imported.items)))
@@ -347,15 +370,17 @@ private[smworkflow] object GoalPhaseRemainingPlanAdoption {
     }
     captured = R.Captured(proposal, plan, documents)
     _ <- validateDocumentsC(source.controller, captured, source.documents)
-    review <- _review_target_c(source, plan)
-    inventory <- if (plan.steps.map(_.ownedPaths) == source.controller.plan.steps.map(_.ownedPaths))
+    review <- if (inventorychange) Consequence.success(Option.empty[ReviewRepairTarget]) else _review_target_c(source, plan)
+    inventory <- if (!inventorychange)
       Consequence.success(Option.empty[CurrentInventoryTarget]) else for {
       _ <- if (source.controller.cursor == source.controller.completed.size && source.controller.cursor < plan.steps.size &&
           review.isEmpty && d.input.repositoryIdentity == source.controller.plan.repository)
         Consequence.unit else F.invalid("Current inventory requires the actual current Step and same host repository")
       step = source.controller.plan.steps(source.controller.cursor).identity
       added <- O.currentInventoryPathsC(source.controller.plan, plan, step)
-      metadata = CurrentInventoryTarget(core.component.get.core.instanceId.canonicalKey, step, added, d.candidatePaths)
+      checked <- _checked_review_c(source)
+      _ <- checked.fold(Consequence.unit)(value => _review_candidate_current_c(source, d, core, value))
+      metadata = CurrentInventoryTarget(core.component.get.core.instanceId.canonicalKey, step, added, d.candidatePaths, checked)
       _ <- if (_valid_inventory_target(metadata)) Consequence.unit
         else F.invalid("Every appended current inventory path requires explicit finite host candidatePaths registration")
     } yield Some(metadata)
@@ -379,7 +404,8 @@ private[smworkflow] object GoalPhaseRemainingPlanAdoption {
       case (None, None) if target.captured.revisionScope.contains(R.phaseAcceptanceDeferralScope) &&
           source.controller.awaitingHeldPhaseDeferral =>
         R.adoptedC(source.controller, target.captured, evidence, source.deferralPredecessorsC)
-      case (None, Some(_)) => source.controller.adoptCurrentInventoryRevisionC(target.captured.plan, evidence)
+      case (None, Some(inventory)) =>
+        _inventory_state_c(source, target.captured.plan, evidence, inventory.review.nonEmpty)
       case (Some(_), None) if source.controller.decisionSource.contains(O.Stage.Review) =>
         val result = source.result.result.value
         source.controller.adoptRemainingReviewRevisionC(target.captured.plan, evidence,
@@ -388,6 +414,48 @@ private[smworkflow] object GoalPhaseRemainingPlanAdoption {
         source.controller.adoptRemainingRevisionC(target.captured.plan, evidence)
       case _ => F.invalid("remaining Plan adoption requires Review repair metadata exactly on the Review branch")
     }
+
+  private def _inventory_state_c(source: H.Source, plan: O.Plan, evidence: String,
+    checkedreview: Boolean): Consequence[O.State] = for {
+    state <- source.controller.adoptCurrentInventoryRevisionC(plan, evidence, fromCheckedReview = checkedreview)
+    _ <- if (checkedreview) GoalPhaseStrategy.validateBindingC(
+      GoalPhaseStrategy.Binding(source.from.identity.value, state.plan, state.base)) else Consequence.unit
+  } yield state
+
+  private def _checked_review_c(source: H.Source): Consequence[Option[CheckedReview]] =
+    if (!source.controller.decisionSource.contains(O.Stage.Review)) Consequence.success(None)
+    else {
+      val state = source.controller
+      val input = source.input
+      val result = source.result.result.value
+      if (source.sourceHistoryRecovery.isEmpty && source.developmentReconstruction.isEmpty &&
+          input.instanceIdentity == source.from.identity.value && input.kind == "ReviewStep" &&
+          source.result.result.typeIdentity == GoalPhaseNativeWork.resultCodec.typeIdentity &&
+          state.plan.steps.lift(state.cursor).exists(step => input.stepIdentity.contains(step.identity)) &&
+          input.selectedPlan == state.plan && input.originalBase == state.base && input.completed == state.completed &&
+          input.generation == state.generation && input.candidate == state.candidate && input.checksReceipt == state.checksReceipt &&
+          input.candidate.nonEmpty && input.checksReceipt.exists(_exact) && input.review.nonEmpty && input.checkFailure.isEmpty &&
+          source.candidate.exists(saved => saved.record.identity == source.from.identity &&
+            saved.payload.candidate == state.candidate && input.stepIdentity.contains(saved.payload.step) &&
+            GoalPhaseQualification.noConsumption(saved.payload) && saved.payload.committedWork.isEmpty) &&
+          result.outcome == "decision-needed" && result.findings.nonEmpty && result.findings.forall(_text) &&
+          result.planRevision.isEmpty && result.dependencyProposal.isEmpty && result.reviewFollowup.isEmpty)
+        GoalPhaseAcceptanceBoundary.admitC(state.plan, input.kind, result)
+          .map(_ => Some(CheckedReview(input.candidate.get, input.checksReceipt.get)))
+      else F.invalid("Review inventory requires its actual current independent decision-needed review, candidate and successful checks")
+    }
+
+  private def _review_candidate_current_c(source: H.Source, d: F.Declaration, core: ActionCall.Core,
+    review: CheckedReview): Consequence[Unit] = for {
+    saved <- source.candidate.map(Consequence.success).getOrElse(F.invalid("Review inventory candidate is absent"))
+    root <- G.rootC(core)
+    actual <- G.observeC(core)
+    index <- G.indexTreeC(core)
+    _ <- if (root == d.target.root.toString && actual.branch == d.target.localBranch &&
+        actual.head == review.candidate.head && index == review.candidate.tree &&
+        B.scopedDirty(actual.dirty, saved.payload.stagedPaths, staged = true)) Consequence.unit
+      else F.invalid("Review inventory crosses the actual reviewed worktree candidate")
+  } yield ()
 
   /** Uses the current reconstructed ledger supplied by the walker, rather than
     * the issue set captured before this independent review produced its finding.
@@ -467,7 +535,9 @@ private[smworkflow] object GoalPhaseRemainingPlanAdoption {
     value.appendedPaths.distinct == value.appendedPaths && value.candidatePaths != null &&
     value.candidatePaths.nonEmpty && value.candidatePaths.size <= 256 && value.candidatePaths.distinct == value.candidatePaths &&
     value.candidatePaths.forall(path => _exact(path) && RepositorySyncNativeConflictInput.relative(path) &&
-      !path.exists(c => "*?[]{}".contains(c))) && value.appendedPaths.forall(value.candidatePaths.contains)
+      !path.exists(c => "*?[]{}".contains(c))) && value.appendedPaths.forall(value.candidatePaths.contains) &&
+    value.review != null && value.review.forall(r => r != null && r.candidate != null && _exact(r.checksReceipt) &&
+      Vector(r.candidate.head, r.candidate.tree).forall(oid => oid != null && oid.matches("(?:[0-9a-f]{40}|[0-9a-f]{64})")))
 
   private def _valid_review_target(value: ReviewRepairTarget): Boolean = value != null &&
     value.issueIdentity != null && value.issueIdentity.matches("issue-[1-9][0-9]{0,4}") &&

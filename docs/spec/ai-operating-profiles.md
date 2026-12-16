@@ -37,6 +37,14 @@ request and normal route selection stay the same.
 | `mini-claude-cli` | Built-in `codex-cli` policy, local classification-only inventory, OpenAI disabled, fixed no-tools Claude recipe | Claude Code CLI |
 | `mini-full` | Built-in `mini-full`, with ordinary verified-free review routing | Ollama on the small eligible change |
 
+For ordinary new GoalPhase reviews and repairs, the effective
+`prepaid-no-auto-recharge` credit setting lets Textus AI evaluate its
+configured credit route after local Ollama. A host with a trusted 0% daily
+share omits daily routing. Eligible provider outcomes can continue to the
+registered Claude Code CLI, then Codex. The explicit
+`sm-workflow.ai.routing-policy=local-complimentary-priority` restriction and
+previously issued routing choices remain effective.
+
 Generate the overlay with `python3 scripts/check-live-ai-profile.py
 configuration <profile> --origin-context <caller-context-id>` and apply it to the
 isolated test host before Start. Keep the dispatch policy and the caller's

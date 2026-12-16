@@ -2,7 +2,7 @@
 
 Status: planned, execution not started
 Planned: 2026-12-14 (Asia/Tokyo)
-Schedule: [Phase 17](phase-17.md) → Phase 36 → [Phase 35](phase-35.md) → [Phase 28.3](phase-28.3.md). The March 10 demo retains priority.
+Schedule: [Phase 17](phase-17.md) → [Phase 37](phase-37.md) → [Phase 38](phase-38.md) → Phase 36 → [Phase 35](phase-35.md) → [Phase 28.3](phase-28.3.md). The March 10 demo retains priority.
 Checklist: [Phase 36 acceptance](phase-36-checklist.md)
 
 ## Goal

@@ -31,7 +31,10 @@ private[admission] object GoalPhaseNativeProgramRepair {
   final case class Material(head: String, tree: String, candidateRevision: Long, validationRevision: Long,
     dirty: Vector[G.DirtyPath], files: Vector[SourceFile], work: String, maximumBytes: Int,
     promptForm: Option[String] = None, issuedPrompt: Option[String] = None,
-    followupSlotsVersion: Option[Int] = None)
+    followupSlotsVersion: Option[Int] = None, prepaidRouting: Option[Boolean] = None) {
+    def usesPrepaidRouting: Boolean = prepaidRouting.contains(true)
+    def verifiedFreeRouting: Boolean = !usesPrepaidRouting && verifiedFree(followupSlotsVersion)
+  }
   final case class Proposal(result: S.Result, files: Vector[P.File])
   final case class Application(attempt: String, request: P.Request, status: Option[String])
   final case class Applied(record: InstanceRecord, value: Application)
@@ -68,8 +71,9 @@ private[admission] object GoalPhaseNativeProgramRepair {
     val encoded = deriveEncoder[Material].apply(value)
     encoded.mapObject { fields =>
       val prior = if (value.promptForm.isEmpty) fields.remove("promptForm") else fields
-      val withPrompt = if (value.issuedPrompt.isEmpty) prior.remove("issuedPrompt") else prior
-      if (value.followupSlotsVersion.isEmpty) withPrompt.remove("followupSlotsVersion") else withPrompt
+      val withprompt = if (value.issuedPrompt.isEmpty) prior.remove("issuedPrompt") else prior
+      val withslots = if (value.followupSlotsVersion.isEmpty) withprompt.remove("followupSlotsVersion") else withprompt
+      if (value.prepaidRouting.isEmpty) withslots.remove("prepaidRouting") else withslots
     }
   }
   private[admission] given Decoder[Material] = deriveDecoder
@@ -106,6 +110,9 @@ private[admission] object GoalPhaseNativeProgramRepair {
 
   def verifiedFree(version: Option[Int]): Boolean =
     version.contains(7) || hasClaudeSlot(version) || hasGroupedClaude(version) || version.exists(value => groupedVersion(value - 20).contains(value))
+
+  def usesPrepaidRouting(input: Json): Boolean =
+    Option(input).exists(_.hcursor.get[Boolean]("prepaidRouting").contains(true))
 
   def providerSlots(version: Option[Int]): Int = version match {
     case grouped if hasGroupedClaude(grouped) => 6 * groupCount(grouped).get
@@ -147,7 +154,8 @@ private[admission] object GoalPhaseNativeProgramRepair {
 
   def preflightC(source: F.Session, d: F.Declaration, core: ActionCall.Core, original: InstanceRecord,
     controller: O.State, candidate: GoalPhaseNativeCandidate.Saved, validation: GoalPhaseNativeValidation.Saved,
-    work: WorkflowInteraction[S.Request, Nothing], version: Int, discoverGroups: Boolean): Consequence[Either[String, Preflight]] = for {
+    work: WorkflowInteraction[S.Request, Nothing], version: Int, discoverGroups: Boolean,
+    prepaidRouting: Boolean = false): Consequence[Either[String, Preflight]] = for {
     input <- NativeWorkflowOperationOutput.workInputC(work)
     raw <- WorkflowWorkOrderJsonV1.encodeC(work, S.inputCodec)
     result <- candidate.payload.candidate match {
@@ -159,14 +167,16 @@ private[admission] object GoalPhaseNativeProgramRepair {
         if (paths.isEmpty || paths.distinct != paths || !GoalPhaseNativeCandidateBoundary.pathsOwned(paths, step.ownedPaths) ||
             !retained.exists((actual, diff) => actual == paths && GoalPhaseNativeCandidate.workDiff(candidate.payload).contains(diff)))
           Consequence.success(Left("incomplete-context: retained candidate does not cover the repair files"))
-        else _prepare_c(d, core, source, original, controller, candidate, validation, raw, input, snapshot, paths, retained.get._2, Some(version), discoverGroups)
+        else _prepare_c(d, core, source, original, controller, candidate, validation, raw, input, snapshot,
+          paths, retained.get._2, Some(version), discoverGroups, prepaidRouting)
       case _ => Consequence.success(Left("unsupported-work-shape: no ordinary failed check or original review finding"))
     }
   } yield result
 
   private def _prepare_c(d: F.Declaration, core: ActionCall.Core, source: F.Session, original: InstanceRecord,
     controller: O.State, candidate: GoalPhaseNativeCandidate.Saved, validation: GoalPhaseNativeValidation.Saved,
-    raw: String, input: S.Request, snapshot: O.Snapshot, paths: Vector[String], diff: String, version: Option[Int], discoverGroups: Boolean):
+    raw: String, input: S.Request, snapshot: O.Snapshot, paths: Vector[String], diff: String, version: Option[Int],
+    discovergroups: Boolean, prepaidrouting: Boolean):
     Consequence[Either[String, Preflight]] = for {
     limit <- GoalPhaseApiReview.packageLimitC(core)
     observed <- {
@@ -199,8 +209,8 @@ private[admission] object GoalPhaseNativeProgramRepair {
         val assigned = continuation(original, version)
         val grouped = groupCount(version)
         val reviewfinding = input.checkFailure.isEmpty && input.review.nonEmpty
-        val units = if (discoverGroups || grouped.nonEmpty) independentUnits(input, material, d.target.root) else Vector.empty
-        val groupVersion = if (discoverGroups && units.forall(unitPrompt(_, material, assigned).nonEmpty))
+        val units = if (discovergroups || grouped.nonEmpty) independentUnits(input, material, d.target.root) else Vector.empty
+        val groupVersion = if (discovergroups && units.forall(unitPrompt(_, material, assigned).nonEmpty))
           groupedVersion(units.size) else None
         val scoped = if (grouped.isEmpty) _bounded_prompt(input, material, assigned)
           else units.headOption.flatMap(unitPrompt(_, material, assigned))
@@ -212,7 +222,8 @@ private[admission] object GoalPhaseNativeProgramRepair {
         else {
           val (prompt, bounded) = selectFirstPrompt(_prompt(input, material, diff), scoped, limit)
           val issued = material.copy(promptForm = Some(if (bounded) "bounded" else "full"),
-            issuedPrompt = Option.when(bounded)(prompt), followupSlotsVersion = version)
+            issuedPrompt = Option.when(bounded)(prompt), followupSlotsVersion = version,
+            prepaidRouting = Option.when(prepaidrouting)(true))
           val bytes = prompt.getBytes(UTF_8).length
           if (bytes > limit) Consequence.success(Left(s"package-size-limit: request=$bytes bytes, limit=$limit bytes"))
           else GoalPhaseNativeReviewPackage.materialC(core, snapshot.tree, paths, diff, Int.MaxValue).map {
@@ -232,6 +243,8 @@ private[admission] object GoalPhaseNativeProgramRepair {
     attempt.binding.input.as[Material].toOption.filter(material => material.asJson == attempt.binding.input &&
       material.tree == attempt.binding.candidate && material.maximumBytes > 0 &&
       material.promptForm.forall(Set("full", "bounded")) && material.followupSlotsVersion != null &&
+      material.prepaidRouting != null && material.prepaidRouting.forall(identity) &&
+      (!material.usesPrepaidRouting || verifiedFree(material.followupSlotsVersion)) &&
       material.followupSlotsVersion.forall(v => Set(2, 3, 5, 6, 7)(v) || groupCount(Some(v)).nonEmpty) && material.issuedPrompt != null &&
       material.issuedPrompt.forall(prompt => material.promptForm.contains("bounded") &&
         prompt.getBytes(UTF_8).length <= material.maximumBytes) && material.files.nonEmpty &&

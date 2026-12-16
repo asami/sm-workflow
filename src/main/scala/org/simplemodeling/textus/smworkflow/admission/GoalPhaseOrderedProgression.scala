@@ -712,12 +712,16 @@ private[smworkflow] object GoalPhaseOrderedProgression {
       * execution and complete semantic inventory-only result, or the retained
       * manual authority/Human contract. This method performs no file effects.
       */
-    private[admission] def adoptCurrentInventoryRevisionC(proposed: Plan, evidence: String): Consequence[State] = for {
+    private[admission] def adoptCurrentInventoryRevisionC(proposed: Plan, evidence: String,
+      fromCheckedReview: Boolean = false): Consequence[State] = for {
+      origin <- Consequence.success(if (fromCheckedReview) decisionSource.contains(Stage.Review) &&
+        candidate.exists(validSnapshot) && checksReceipt.exists(text) && phaseRecordingPaths.isEmpty &&
+        !policyRepairPending && repairControl.flatMap(_.stop).isEmpty
+      else decisionSource.exists(Set(Stage.Implementation, Stage.Repair)))
       _ <- if (text(evidence) && !evidence.exists(_.isControl) && stage == Stage.Decision &&
           !documentDecision && pendingRepair.isEmpty && closureIntent.isEmpty && phaseReviewedCandidate.isEmpty &&
-          cursor == completed.size && cursor < plan.steps.size && generation < Long.MaxValue &&
-          decisionSource.exists(Set(Stage.Implementation, Stage.Repair))) Consequence.unit
-        else invalid("Current inventory adoption requires its actual current implementation or repair Decision")
+          cursor == completed.size && cursor < plan.steps.size && generation < Long.MaxValue && origin) Consequence.unit
+        else invalid("Current inventory adoption requires its actual current implementation, repair or checked Review Decision")
       _ <- currentInventoryPathsC(plan, proposed, step.identity)
     } yield new State(proposed, Stage.Implementation, cursor, generation + 1, repairs, base, completed,
       None, None, None, None, None, repositoryReceipt, None, None,

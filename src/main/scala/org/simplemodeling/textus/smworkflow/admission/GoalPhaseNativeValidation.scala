@@ -202,6 +202,8 @@ private[smworkflow] object GoalPhaseNativeValidation {
   private[admission] val resumeKey = "admission-current-candidate"
   private[admission] val fixCheckResumeCause = "ordered-step-fix-check-resumed:"
   private[admission] val fixCheckResumeKey = "fix-check-resumption"
+  private[admission] val reconstructionReuseCause = "ordered-step-reconstructed-validation:"
+  private val _reconstruction_reuse_key = "reconstructed-validation"
 
   private[admission] def stepFixCheckUnstartedC(session: F.Session, core: ActionCall.Core,
     from: InstanceRecord, checkCount: Int): Consequence[Unit] = for {
@@ -214,7 +216,46 @@ private[smworkflow] object GoalPhaseNativeValidation {
 
   private[admission] def isCarriedPrefix(cause: String): Boolean =
     isAdmissionPrefix(cause) || cause.startsWith(fixCheckResumeCause) ||
-      cause.startsWith(GoalPhaseReviewFollowup.causePrefix)
+      cause.startsWith(GoalPhaseReviewFollowup.causePrefix) || cause.startsWith(reconstructionReuseCause)
+
+  private def _ordinary_reconstruction_check(check: Check): Boolean =
+    check.sbtKind.exists(kind => kind == WorkflowSbtValidation.Kind.Compile || kind == WorkflowSbtValidation.Kind.Test) &&
+      check.metadata.isEmpty && check.operation.isEmpty && check.hostIdentity.isEmpty &&
+      check.dependency.isEmpty && !check.carLint
+
+  private[admission] def reconstructionSource(saved: Saved): Boolean = {
+    val p = saved.payload
+    p.outcome.contains("passed") && p.selected.nonEmpty && p.selected.forall(_ordinary_reconstruction_check) &&
+      p.receipts.size == p.selected.size && successful(p.receipts, p.selected) &&
+      p.receipts.forall(_.processObservation.exists(_.termination == ProcessExecutionTermination.Exited(0))) &&
+      p.qualification.isEmpty && p.dependency.isEmpty && p.dependencySource.isEmpty &&
+      p.sourceConsumption.isEmpty && p.admissionReuse.isEmpty && p.fixCheckResumption.isEmpty
+  }
+
+  private[admission] def reconstructionPrefixC(original: Saved, current: Payload): Consequence[Payload] = {
+    val old = original.payload
+    val currentById = current.selected.map(check => check.identity -> check).toMap
+    val shared = old.selected.zip(old.receipts).filter { case (check, _) => currentById.contains(check.identity) }
+    val checks = shared.map(_._1)
+    if (!reconstructionSource(original) || old.step != current.step || old.candidate != current.candidate ||
+        current.qualification.nonEmpty || current.dependency.nonEmpty || current.dependencySource.nonEmpty ||
+        current.sourceConsumption.nonEmpty)
+      F.invalid("Reconstructed validation crosses its original successful Step, candidate or binding")
+    else if (checks.exists(check => !currentById.get(check.identity).contains(check)))
+      F.invalid("A successful reconstructed Step check has a different current selection")
+    else if (checks.isEmpty) Consequence.success(current)
+    else if (current.selected.exists(_.metadata.nonEmpty))
+      F.invalid("Reconstructed validation cannot carry successful checks into test metadata discovery")
+    else if (!current.selected.startsWith(checks))
+      F.invalid("Successful reconstructed Step checks are not an ordered prefix of the current selection")
+    else {
+      val receipts = shared.map(_._2)
+      val evidence = old.compilerEvidence.filter(entry => checks.exists(_.identity == entry.check))
+      val result = current.copy(receipts = receipts, compilerEvidence = evidence)
+      if (_valid_payload(result) && successful(receipts, current.selected)) Consequence.success(result)
+      else F.invalid("Reconstructed validation cannot carry the original typed check receipts")
+    }
+  }
 
   /** A corrected interpretation carries the same capture and successful prefix. */
   private[admission] def reassessedAdmissionPrefix(payload: Payload, successorSourceRevision: String): Option[Payload] = for {
@@ -981,6 +1022,107 @@ private[smworkflow] object GoalPhaseNativeValidation {
     case Execution, ReadRetained, UnstartedPrimaryPublication
   }
 
+  private[admission] def associateReconstructionC(session: F.Session, d: F.Declaration, core: ActionCall.Core,
+    candidate: GoalPhaseNativeCandidate.Saved, controller: O.State, from: InstanceRecord, original: Saved,
+    documentPolicy: Option[GoalPhaseDocumentProgress.Policy], recordingPaths: Vector[String],
+    chain: GoalPhaseNativeWorkContinuation.DependencyChain, replay: Option[InstanceRecord] = None):
+      Consequence[Option[Saved]] = for {
+    _ <- if (controller.stage == O.Stage.Validation && controller.checksReceipt.isEmpty &&
+        original.record.identity == from.identity && original.record.revision.value < candidate.record.revision.value &&
+        candidate.payload.candidate.contains(original.payload.candidate) &&
+        (replay.nonEmpty || reconstructionScopeAvailable(d, candidate, controller, from))) Consequence.unit
+      else F.invalid("Reconstructed validation requires its current ordinary Step candidate and check scope")
+    cause = reconstructionReuseCause + original.payload.sourceRevision + ":" + original.record.revision.value
+    entry = F.history(from, "phase.Validation", cause)
+    next <- from.appendC(from.revision, entry)
+    adapter <- session.storage.bindMechanicalC(F.advanceOperation, codec)
+    result <- replay match {
+      case Some(record) if record == next =>
+        _load_c(adapter, session, core, next, _reconstruction_reuse_key).flatMap {
+          case Some(saved) if saved.record == next && saved.payload.receipts.nonEmpty => Consequence.success(Some(saved))
+          case _ => F.invalid("Retained reconstructed validation has no original check association")
+        }
+      case Some(_) => F.invalid("Reconstructed validation crosses its exact successor")
+      case None => for {
+        _ <- if (session.current == from) Consequence.unit
+          else F.invalid("Reconstructed validation has an active successor")
+        store <- _store_c(session, d, core, candidate, controller, _ => Consequence.unit, Some(from),
+          documentPolicy, recordingPaths, Some(chain), StorePurpose.UnstartedPrimaryPublication)
+        prefix <- reconstructionPrefixC(original,
+          store.initial.copy(sourceRevision = next.revision.value.toString, selected = store.requested))
+        result <- if (prefix.receipts.isEmpty) Consequence.success(Option.empty[Saved])
+          else for {
+            _ <- store.preconditionsC
+            _ <- _reconstruction_programs_c(d, core, prefix)
+            saved <- adapter.executeC(WorkflowMechanicalTransition.Intent(d.configuration,
+              _reference(next, _reconstruction_reuse_key), from, from.revision, entry, TypedValue(codec.typeIdentity, prefix)),
+              ConsequenceT.pure[[X] =>> org.goldenport.cncf.Program[UnitOfWorkOp, X], Unit](()))(using core.executionContext)
+            _ <- if (saved.receipt.next == next && saved.receipt.payload.value == prefix) Consequence.unit
+              else F.invalid("Reconstructed validation changed its original successful check association")
+          } yield Some(Saved(next, prefix))
+      } yield result
+    }
+  } yield result
+
+  private[admission] def reconstructionScopeAvailable(d: F.Declaration, candidate: GoalPhaseNativeCandidate.Saved,
+    controller: O.State, from: InstanceRecord): Boolean =
+    GoalPhaseQualification.noConsumption(candidate.payload) && candidate.payload.committedWork.isEmpty &&
+      GoalPhaseQualification.configured(d, controller).isEmpty &&
+      !from.causation.value.startsWith("ordered-qualification-selected:") &&
+      !isCarriedPrefix(from.causation.value) &&
+      !d.localPublication.exists(_.targets.exists(t => t.beforeChecks && t.dependency.isEmpty))
+
+  private def _reconstruction_programs_c(d: F.Declaration, core: ActionCall.Core, prefix: Payload): Consequence[Unit] = for {
+    host <- RepositorySyncPurposeMaterializationContinuation.hostPlanC(core)
+    workspaces <- host.hcursor.get[Vector[Json]]("workspaces").fold(e => F.invalid(e.message), Consequence.success)
+    programs <- host.hcursor.get[Vector[Json]]("sbtPrograms").fold(e => F.invalid(e.message), Consequence.success)
+    _ <- prefix.selected.zip(prefix.receipts).foldLeft(Consequence.unit) { case (prior, (check, receipt)) => for {
+      _ <- prior
+      workspace <- WorkspaceId.parseC(check.workspaceIdentity)
+      target <- RepositorySyncConsumedInputs.targetC(core, SbtTarget(workspace, testScope = check.effectiveTestScope))
+      observed = WorkflowSbtValidation.observedTarget(check.kind, target)
+      _ <- if (target.scopedInput.isEmpty && receipt.executionWorkspace.forall(_ == workspace.value) &&
+          receipt.observedTarget.forall(old => old.workspace == observed.workspace &&
+            old.selectionInput == observed.selectionInput && old.validationMode.forall(observed.validationMode.contains)))
+        Consequence.unit else F.invalid("Reconstructed validation target changed for " + check.identity)
+      root <- workspaces.filter(_.hcursor.get[String]("identity").contains(workspace.value)) match {
+        case Vector(row) => row.hcursor.get[String]("root").fold(e => F.invalid(e.message), Consequence.success)
+        case _ => F.invalid("Reconstructed validation has no unique workspace for " + check.identity)
+      }
+      _ <- E.validationWorkspaceRootC(d.target.root, root)
+      rows = programs.filter(row => row.hcursor.get[String]("target").contains(workspace.value) &&
+        row.hcursor.get[String]("operation").contains(check.kind.wire))
+      _ <- rows match {
+        case Vector(row) if receipt.processObservation.exists(process =>
+          row.hcursor.get[String]("identity").contains(process.safeProgramIdentity)) => Consequence.unit
+        case _ => F.invalid("Reconstructed validation program changed or is unavailable for " + check.identity)
+      }
+    } yield () }
+  } yield ()
+
+  private def _reconstructed_seed_c(adapter: WorkflowManagedMechanicalTransition[Payload], session: F.Session,
+    core: ActionCall.Core, current: InstanceRecord, frontier: InstanceRecord, initial: Payload): Consequence[Payload] = for {
+    revisions <- frontier.causation.value.stripPrefix(reconstructionReuseCause).split(":", -1).toVector match {
+      case Vector(source, completed) => (for {
+        a <- _positive_revision(source)
+        b <- _positive_revision(completed) if a < b && b < frontier.revision.value - 1
+      } yield (a, b)).map(Consequence.success).getOrElse(F.invalid("Reconstructed validation has invalid source revisions"))
+      case _ => F.invalid("Reconstructed validation has no original source")
+    }
+    source <- GoalPhaseNativeHistory.prefixC(current, InstanceRevision(revisions._1))
+    original <- _load_c(adapter, session, core, source, "validation").flatMap {
+      case Some(saved) if saved.record.revision.value == revisions._2 => Consequence.success(saved)
+      case _ => F.invalid("Reconstructed validation has no original successful check completion")
+    }
+    expected <- reconstructionPrefixC(original, initial)
+    seed <- _load_c(adapter, session, core, frontier, _reconstruction_reuse_key).flatMap {
+      case Some(saved) if saved.record == frontier && expected.receipts.nonEmpty && saved.payload == expected =>
+        Consequence.success(saved.payload)
+      case _ => F.invalid("Reconstructed validation differs from its original typed checks")
+    }
+    _ <- _carried_slots_empty_c(adapter, session, core, frontier, seed.receipts.size)
+  } yield seed
+
   private def _store_c(session: F.Session, d: F.Declaration, core: ActionCall.Core,
     candidate: GoalPhaseNativeCandidate.Saved, controller: O.State, acknowledgement: String => Consequence[Unit],
     from: Option[InstanceRecord], documentpolicy: Option[GoalPhaseDocumentProgress.Policy], recordingpaths: Vector[String],
@@ -1105,6 +1247,8 @@ private[smworkflow] object GoalPhaseNativeValidation {
           else F.invalid("Review follow-up seed differs from the selected Step")
         _ <- _carried_slots_empty_c(adapter, session, core, frontier, seed.receipts.size)
       } yield seed
+      else if (frontier.causation.value.startsWith(reconstructionReuseCause))
+        _reconstructed_seed_c(adapter, session, core, current, frontier, initial.copy(selected = selected))
       else if (frontier.causation.value.startsWith(fixCheckResumeCause)) for {
         seed <- _load_c(adapter, session, core, frontier, fixCheckResumeKey).flatMap(
           _.filter(_.record == frontier).map(Consequence.success)
@@ -1966,6 +2110,8 @@ private[smworkflow] object GoalPhaseNativeValidation {
         Some(ProgressionReference("phase." + state.stage.toString)))
     } yield saved
     def preconditionsC: Consequence[Unit] = for {
+      _ <- if (frontier.causation.value.startsWith(reconstructionReuseCause))
+        _reconstruction_programs_c(d, core, initial) else Consequence.unit
       _ <- initial.qualification.filter(q => GoalPhaseReviewFollowup.applies(q.target)).fold(Consequence.unit) { q =>
         selectedChecksC(d, plan, Some(initial.step), stepFixCheckSuppression = controller.stepFixCheckSuppression).flatMap { selected =>
           if (selected == q.target.required && GoalPhaseQualification.configured(d, controller).isEmpty)

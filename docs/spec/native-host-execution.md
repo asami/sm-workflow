@@ -2498,6 +2498,19 @@ Record the actual tool arguments and return through `phase_design_launched` and
 Advance. A pending claim or unresolved effect requires its original outcome
 before any replacement. Preserve accepted predecessor Steps and their evidence.
 
+If a completed Phase design was retained but failed structural validation,
+the same worker may return a corrected design for the original claim. Capture
+the actual corrected terminal return with `phase_design_capture`, using the
+original `STARTED` state and a new private evidence directory. Submit its
+Resource pointer through `reportGoalPhaseStrategicObservation`, with the
+current rejected result revision as `pendingRevision` and the original Session,
+source revision, strategy reference and attempt identity. The Resource still
+names the original claim revision. The runtime verifies that both captures
+belong to the same execution and that the corrected design covers the current
+Plan. It appends the accepted result once and retains the earlier rejection.
+Ordinary Advance then issues any pending work. Unknown execution, attribution
+failure and Step design results are ineligible for this correction path.
+
 The selection, claim and report use the same effective origin as ordinary
 GoalPhase work, with explicit origins and participant authorization still
 effective. Ordinary Advance can replace a conclusively unsent historical

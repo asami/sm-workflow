@@ -6,8 +6,10 @@ Use the existing GTASK/SFIX requirements and applicable Phase 6.7 evidence.
 All items are required. Run X10 (14–15), X6 (07), X11 (16), X12 (17–18),
 X7 (08), X9 (11–13), X8 (09–10),
 X1/X2 (01–02), X3/X4 (03–05), then X5 (06). Use controlled installed
-scenarios and retain evidence for each ID. [Phase 36](phase-36.md) follows
-Phase 17 and measures diagnostic enrichment before Phase 35 optimizes routing.
+scenarios and retain evidence for each ID. [Phase 37](phase-37.md) follows
+Phase 17 for automatic Session reconstruction. [Phase 38](phase-38.md)
+centralizes delegated delivery and continuation. [Phase 36](phase-36.md)
+then measures diagnostic enrichment before Phase 35 optimizes routing.
 
 - [ ] P17-01 (GTASK-A02 remainder): Specification/Issue/review and combined
   inputs retain attributable adopted requirements without silent scope growth.

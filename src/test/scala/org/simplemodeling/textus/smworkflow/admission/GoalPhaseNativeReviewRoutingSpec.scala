@@ -278,6 +278,15 @@ final class GoalPhaseSingleVerifiedFreeRoutingSpec extends GoalPhaseNativeReview
 
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.PackagedRuntimeTestDeclaration])
+final class GoalPhasePrepaidReviewRepairRoutingSpec extends GoalPhaseNativeReviewRoutingFixture(false, prepaidOnly = true)
+
+@org.goldenport.cncf.validation.annotation.ValidationSpecification(
+  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.PackagedRuntimeTestDeclaration])
+final class GoalPhaseExplicitFreeRoutingConstraintSpec extends GoalPhaseNativeReviewRoutingFixture(false,
+  singleFreeOnly = true, explicitFreeOnly = true)
+
+@org.goldenport.cncf.validation.annotation.ValidationSpecification(
+  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.PackagedRuntimeTestDeclaration])
 final class GoalPhaseProfileDefaultsSpec extends GoalPhaseNativeReviewRoutingFixture(false, profileDefaultsOnly = true)
 
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -333,7 +342,7 @@ private[admission] abstract class GoalPhaseNativeReviewRoutingFixture(continuati
     singleFreeOnly: Boolean = false, preflightOnly: Boolean = false, profileDefaultsOnly: Boolean = false,
     codexReviewOnly: Boolean = false,
     reviewOversizeOnly: Boolean = false, codexObservationOnly: Boolean = false, formattingOnly: Boolean = false,
-    repairPreparationOnly: Boolean = false)
+    repairPreparationOnly: Boolean = false, prepaidOnly: Boolean = false, explicitFreeOnly: Boolean = false)
     extends AnyWordSpec with Matchers with GivenWhenThen with ThreeWorkflowManagedRepositoryFixture {
   private val _source_path = "src/main/scala/RepairExample.scala"
   private val _support_path = "src/main/scala/RepairSupport.scala"
@@ -394,6 +403,41 @@ private[admission] abstract class GoalPhaseNativeReviewRoutingFixture(continuati
 
   private def _id(request: AiRecordRequest): String =
     _generic(request).get[String]("id").fold(error => fail(error.message), identity)
+
+  private def _prepaid_response(request: AiRecordRequest, local: Boolean, decline: Boolean,
+    result: => Record): AiRecordResponse = {
+    val wire = _generic(request)
+    val identity = _id(request)
+    val prefix = identity + ":fixture:"
+    val model = if (local) "fixture-local" else "gpt-6.2-sol"
+    val active = prefix + (if (local) "ollama" else "prepaid")
+    val metadata = Map("ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> identity,
+      "ai.task.routing_policy" -> "default-v1", "ai.task.thinking_model" -> wire.get[String]("thinkingModel").toOption.get)
+    def _declined_(attempt: String, route: String, reason: String): Json = Json.obj(
+      "attempt_id" -> Json.fromString(prefix + attempt), "route" -> Json.fromString(route),
+      "disposition" -> Json.fromString("declined"), "reason" -> Json.fromString(reason))
+    def _routes_(selected: Option[String], attempts: Vector[Json]): String = Json.obj(
+      "schema_version" -> Json.fromString("textus-ai.route-attempts.v1"), "request_id" -> Json.fromString(identity),
+      "work_identity" -> Json.fromString(wire.get[String]("workIdentity").toOption.get),
+      "active_attempt_id" -> selected.fold(Json.Null)(Json.fromString), "attempts" -> Json.fromValues(attempts)).noSpaces
+    val prior = Option.unless(local)(_declined_("ollama", "local-ollama", "no-verified-candidate")).toVector
+    if (decline) {
+      val reason = "prepaid-credit-exhausted-until-next-utc-day"
+      val attempts = prior :+ _declined_("prepaid", "openai-prepaid-credit", reason)
+      AiRecordResponse(Record.empty, None, metadata ++ Map("ai.task.disposition" -> "api-declined",
+        "ai.task.reason" -> reason, "ai.task.route_attempts" -> _routes_(None, attempts)))
+    } else {
+      val observed = Map("ai.execution.provider" -> (if (local) "ollama" else "openai"), "ai.execution.model" -> model) ++
+        (if (local) Map.empty else Map("ai.usage.reservation_basis" -> "provider-prepaid-balance",
+          "ai.provider.http.request-id" -> ("req_fixture_prepaid_" + identity.split(":").last)))
+      val receipt = Json.obj(observed.toVector.map((key, value) => key -> Json.fromString(value))*)
+      val completed = Json.obj("attempt_id" -> Json.fromString(active),
+        "route" -> Json.fromString(if (local) "local-ollama" else "openai-prepaid-credit"),
+        "disposition" -> Json.fromString("completed"), "receipt" -> receipt)
+      AiRecordResponse(result, Some(model), metadata ++ observed ++ Map("ai.task.disposition" -> "api-completed",
+        "ai.task.route_attempts" -> _routes_(Some(active), prior :+ completed)))
+    }
+  }
 
   private def _repairPacket(request: AiRecordRequest): Json = {
     val envelope = _packet(request).hcursor
@@ -809,6 +853,9 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
       else if (preflightOnly) Vector("default-policy-review", "compiler-preflight-no-policy", "required-missing-policy",
         "compiler-preflight-local", "compiler-preflight-daily", "compiler-preflight-excluded",
         "compiler-preflight-provider-config", "configuration-no-send")
+      else if (prepaidOnly) Vector("completed-http-identity", "compiler-preflight-local", "compiler-preflight-daily",
+        "claude-fake-review", "claude-compiler-refused")
+      else if (explicitFreeOnly) Vector("completed-http-identity")
       else if (singleFreeOnly) Vector("completed-http-identity", "local-repair")
       else if (groupedClaudeOnly) Vector("grouped-claude-review", "grouped-claude-review-first", "grouped-claude-review-both", "grouped-claude-review-adverse")
       else if (groupedClaudeRepairOnly) Vector("grouped-claude-repair", "grouped-claude-repair-refused")
@@ -836,7 +883,15 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
     episodes.foreach { (fixture, profile) =>
       val fixtureParts = fixture.split("-evidence-", 2)
       val mode = fixtureParts.head
-      val scenario = profile.fold(fixture)(name => s"$fixture with $name")
+      val scenario = if (prepaidOnly) mode match {
+        case "completed-http-identity" => "prepaid review without Claude registration"
+        case "compiler-preflight-local" => "local compiler repair before prepaid credit"
+        case "compiler-preflight-daily" => "prepaid compiler repair after a local decline"
+        case "claude-fake-review" => "Claude review after local and prepaid declines"
+        case "claude-compiler-refused" => "Codex compiler repair after local, prepaid and Claude declines"
+        case _ => fixture
+      } else if (explicitFreeOnly) "verified-free review with prepaid credit and an explicit free-only policy"
+      else profile.fold(fixture)(name => s"$fixture with $name")
       val explicitOrigin = mode == "caller-profile-override" || codexReviewOnly
       val resolveRole = mode == "caller-role-resolution" || codexObservationOnly
       val auditRepair = mode == "compiler-preflight-log-join"
@@ -852,6 +907,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
         val excluded = mode == "compiler-preflight-excluded"
         val compileconfig = mode == "compiler-preflight-provider-config"
         val shortcompile = Set("compiler-preflight-local", "compiler-preflight-daily")(mode)
+        val prepaidfallback = prepaidOnly && Set("claude-fake-review", "claude-compiler-refused")(mode)
         val groupedReview = mode == "grouped-completed" || groupedClaudeOnly
         val input = V.GoalPhaseStartInput("native-review-fixture", "sm-workflow")
         val check = GoalPhaseNativeValidation.Check("compile", 1, WorkflowSbtValidation.Kind.Compile)
@@ -915,6 +971,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
             Vector(GoalPhaseAcceptanceBoundary.Condition("source-ready", if (retainedempty) "phase" else "step",
               true, "Verify the changed source")))))
         val caller = "fixture-native-review-origin"
+        if (explicitFreeOnly) And("the host configures prepaid credit and explicitly requires free routing")
         val parameters = (if (profile.nonEmpty) profile.map("textus.ai.profile" -> _).toMap
           else if (defaultprofile) Map.empty[String, String] else
           Map(GoalPhaseDispatchPolicy.declaration.name -> GoalPhaseDispatchPolicy.revision,
@@ -934,8 +991,11 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
             Map("textus.subsystem.storage.plan" -> storage.noSpaces)
           } else Map.empty[String, String]) ++
           (if (canonicalreissue) _evidence_parameters(root, host.goal) else Map.empty[String, String]) ++
-          (if (claudeOnly || formattingOnly && mode.startsWith("claude-compiler")) _claude_parameters(root, host.goal)
-           else Map.empty[String, String])
+          (if (claudeOnly || prepaidfallback || formattingOnly && mode.startsWith("claude-compiler"))
+            _claude_parameters(root, host.goal) else Map.empty[String, String]) ++
+          Option.when(prepaidOnly || explicitFreeOnly)("textus.ai.bounded-task.openai-credit-mode" -> "prepaid-no-auto-recharge") ++
+          Option.when(prepaidOnly)("textus.ai.bounded-task.openai-daily-machine-share-percent" -> "0") ++
+          Option.when(explicitFreeOnly)(ThreeWorkflowRuntimeParameters.aiRoutingPolicy.name -> "local-complimentary-priority")
         val provider = ComponentId("org.example.NativeReviewFixture")
         var calls = Vector.empty[AiRecordRequest]
         var sentReviews = Vector.empty[AiRecordRequest]
@@ -1093,6 +1153,13 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
                 "Synthetic producer confirms no send").conclusion
               return Consequence.Failure(
                 if (mode == "repair-preparation-unproven") preparation ++ dispatch else preparation ++ proof ++ dispatch)
+            }
+            if (prepaidOnly) {
+              wire.downField("routingPolicy").focus shouldBe None
+              wire.get[Boolean]("callerEligible").toOption shouldBe Some(false)
+              return Consequence.success(_prepaid_response(req, mode == "compiler-preflight-local", prepaidfallback,
+                if (program) _repaired_(_repairPacket(req)) else Record.dataAuto("outcome" -> "accept",
+                  "summary" -> "The provider accepts the isolated candidate.", "findings" -> Vector.empty[String])))
             }
             if (mode == "expanded-uncertain-repair" && program && typedId.endsWith(":followup-1"))
               return Consequence.operationInvalid("Fixture local evidence follow-up has an unresolved send")
@@ -1403,7 +1470,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
                 else "textus-ai.generic-dispatch.v1") ++
                 Option.when((profileDefaultsOnly || codexObservationOnly) && !genericonly)(WorkflowAiDispatch.phaseRoutingCapability) ++
                 Option.when(Set("completed-http-identity", "generic-repair-timeout", "generic-review-timeout",
-                  "grouped-completed")(mode) || preflightOnly || localrepair || canonicalreissue || retainedempty || claudeOnly)("textus-ai.phase-25.4-routing.v1") ++
+                  "grouped-completed")(mode) || preflightOnly || prepaidOnly || localrepair || canonicalreissue || retainedempty || claudeOnly)("textus-ai.phase-25.4-routing.v1") ++
                 Option.when(Set("configuration-no-send", "daily-uncertain")(mode) || localrepair)("textus-ai.bounded-included-task.v1"),
               isDefault = true)))
           if (!callerOnly || disabledproviders) socket.installSpiMembers(scenariomembers)
@@ -1452,7 +1519,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
             summary.getString("strategyKind") shouldBe Some(kind)
             if (repairpreparation || codexReviewOnly)
               summary.getString("requestedDesigner").exists(_.matches("gpt-6(?:\\.[0-9]+)?-astra")) shouldBe true
-            else summary.getString("requestedDesigner") shouldBe Some("gpt-6-astra")
+            else summary.getString("requestedDesigner") shouldBe Some("gpt-6.3-astra")
             val input = V.GoalPhaseStrategicClaimInput(session.value, summary.getString("strategyReference").get,
               summary.getString("sourceRevision").get, summary.getString("pendingRevision").get,
               summary.getString("attemptIdentity").get, caller)
@@ -1564,6 +1631,71 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
             take(NativeWorkflowOperationInputFixture.submissionC(implemented))).accepted shouldBe true
 
           When("ordinary Advance validates this Step and is then called again on the same Session")
+          if (prepaidOnly) {
+            val response = _advance_()
+            val first = read_value[V.GoalPhaseAdvanceResult](response)
+            val second = read_value[V.GoalPhaseAdvanceResult](_advance_())
+
+            Then("the first eligible route acts once and every fallback belongs to the same opportunity")
+            withClue(s"Fixture provider errors for $mode: ") { fixtureErrors shouldBe empty }
+            val kind = if (compiler) "RepairStep" else "ReviewStep"
+            val dispatches = calls.filter(request => if (compiler) _isRepair(request) else !_isRepair(request) &&
+              _packet(request).hcursor.get[String]("kind").contains(kind))
+            dispatches.size shouldBe 1
+            dailyAttempts shouldBe empty
+            val attempt = _id(dispatches.head)
+            val log = checkout.resolve("target/sm-workflow/logs/ai-opportunities.jsonl")
+            val rows = Files.readString(log).linesIterator.map(line => parse(line).fold(error => fail(error.message), _.hcursor))
+              .filter(row => row.get[String]("session").contains(session.value) && row.get[String]("workKind").contains(kind)).toVector
+            val dispatch = rows.find(row => row.get[String]("tool").contains("included-ai") &&
+              row.get[String]("event").contains("dispatch") && row.get[String]("attempt").contains(attempt))
+              .getOrElse(fail("The ordinary provider dispatch was not retained"))
+            val opportunity = dispatch.get[String]("opportunityId").fold(error => fail(error.message), identity)
+            val events = rows.filter(_.get[String]("opportunityId").contains(opportunity))
+            events.flatMap(_.get[String]("tool").toOption) should not contain "openai-daily"
+            val decisions = events.flatMap { row =>
+              for {
+                tool <- row.get[String]("tool").toOption
+                event <- row.get[String]("event").toOption
+                if (Set("local-ollama", "openai-prepaid-credit", "claude-code")(tool) && Set("skip", "launched")(event)) ||
+                  (tool == "codex" && event == "selected")
+              } yield tool -> event
+            }
+            val local = "local-ollama" -> "skip"
+            val credit = "openai-prepaid-credit" -> "launched"
+            val declined = Vector(local, "openai-prepaid-credit" -> "skip", "claude-code" -> "launched")
+            decisions shouldBe (mode match {
+              case "compiler-preflight-local" => Vector("local-ollama" -> "launched")
+              case "claude-fake-review" => declined
+              case "claude-compiler-refused" => declined :+ ("codex" -> "selected")
+              case _ => Vector(local, credit)
+            })
+            if (prepaidfallback) {
+              Files.readAllLines(root.resolve("fake-claude-review.trace")).size should be >= 1
+              events.count(row => row.get[String]("tool").contains("claude-code") &&
+                row.get[String]("event").contains("route-result")) shouldBe 1
+            }
+            if (mode == "claude-compiler-refused") {
+              first.work.map(_.kind) shouldBe Some("RepairStep")
+              second.issuedWorkContext shouldBe first.issuedWorkContext
+              Files.readAllLines(root.resolve("fake-claude-review.trace")).size shouldBe 1
+              Files.readString(checkout.resolve(_source_path)) shouldBe sources.head._2
+            } else if (compiler) {
+              Files.readString(checkout.resolve(_source_path)) shouldBe expected
+              prepare(call => call.goalCurrentC(session).map { current =>
+                current.history.count(_.causation.value.endsWith(":file-result")) shouldBe 1
+              })
+            } else {
+              first.work.map(_.kind) should not contain "ReviewStep"
+              second.work.map(_.kind) should not contain "ReviewStep"
+              val admitted = if (prepaidfallback) "claude-code" else "included-ai"
+              events.count(row => row.get[String]("tool").contains(admitted) &&
+                row.get[String]("event").contains("result-admitted")) shouldBe 1
+              if (!prepaidfallback)
+                read_control_value[V.GoalPhaseAdvanceResult](response).message should include ("allowance=provider-prepaid-balance")
+            }
+            scala.util.boundary.break(())
+          }
           if (auditCaller) {
             val response = _advance_()
             val offered = read_value[V.GoalPhaseAdvanceResult](response)

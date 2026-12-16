@@ -169,3 +169,97 @@ evidence qualifies. Verify the tenth actual repair still exhausts the
 budget. Exercise duplicate delivery, repeated setup failure, a changed
 test assertion and an inconclusive tool result. Preserve the historical
 10/10 decision and its existing continuation options during migration.
+
+## 6. RepositorySync asks a Human to accept unknown effects on repair reassignment
+
+**Open — 2026-12-14, RepositorySync.** In FULL_STATE Session
+`510e9f0cc045c5978cdf6accac08798c:repository-1`, the merged candidate
+passed Compile and failed 11 tests across five suites. The initial diagnosis
+identified ten fixtures missing an execution observation and one test reporting
+that admission still succeeded after removal of an authorized origin or policy.
+The failure count alone establishes neither a breaking change nor its impact.
+
+The v2 inventory qualified seven additional paths for `native-repair:52`.
+`RepositorySyncRepairScopeCorrection` observed an available, unclaimed order
+and offered `ContinueAfterPriorWorkerEndedAcceptingUnknown` or `Defer`.
+The chat showed no launch of the original repair worker before preparation.
+An absent launch record alone cannot establish that no external work occurred.
+The prompt asked the user to attest termination and accept unknown effects
+without identifying an actual outstanding operation. After approval, ordinary
+Advance issued `native-repair:52:scope:54`. The original uncertainty remained
+in history. The trigger was the lifecycle rule for an available order.
+
+**Proposed repair.** Separate file eligibility, execution state and compatibility
+decisions. Record a durable claim and launch attempt before dispatch, tied to
+the order, candidate and executor. Require every launch path to honor that
+claim. When non-dispatch is established, atomically supersede the old order
+at its observed revision and issue the expanded assignment once. Reject late
+claims and duplicate submissions. For a running worker, collect its result.
+For an ended worker, reconcile its actual edits, submitted result and external
+effects against the retained candidate. Reuse valid work and continue the
+remaining authorized repair automatically. Reconcile legacy or incomplete
+records before retrying. Preserve the original failure, checks, repair counts
+and any historical UNKNOWN without synthesizing a Human answer.
+
+Ask only when a material choice remains after investigation. For a suspected
+incompatibility, show the previous and proposed behavior, affected callers or
+stored data, a concrete failing example, migration cost and the consequence
+of each option. For unresolved execution effects, identify the operation,
+evidence checked, what could be repeated and how to recover. Recommend an
+action in Japanese and explain why the user must decide. Keep the internal
+choice identifier in the evidence. A fixture update within the approved
+contract can proceed automatically. Investigate the admission failure against
+the existing contract before proposing any change to that contract.
+
+**Regression.** Replay the seven-path expansion with proven non-dispatch and
+expect one successor and zero Human prompts. Exercise a concurrent claim,
+late result, restart, duplicate Advance, an ended worker with recoverable
+edits and a legacy record lacking launch evidence. Verify no duplicate effects.
+Test a genuine incompatible change and an unresolved external effect separately.
+Require a concrete impact and actionable options in each decision prompt.
+
+## 7. BSP discovery can invalidate the candidate before Metals starts
+
+**Open — 2026-12-15, P17-07.** Item 3 covers refusal before BSP starts.
+Here BSP can exit successfully and the subsequent workspace check can
+still fail before Metals receives a Quick Fix request. The development
+checkout exposes two independent problems in the shared repair path.
+
+**CNCF — identifying generated output.** The scope-v7 change in `3e3183e2`
+infers module roots from tracked source paths and local build files.
+The root build defines `scala-lint-rules/consumer-input` with both source
+sets in a sibling fixture. Its own `target/` therefore escapes the module
+output exclusion. Refreshing sbt update caches there could change the
+fingerprint. The precise cause remains unconfirmed because
+`stale-workspace-after-bsp-discovery` covers both a digest mismatch and
+failure to observe the workspace, and identifies no differing path.
+
+Use sbt's resolved module bases and output directories for the checkout.
+Apply the same mapping at compiler capture and before and after BSP
+discovery. Exclude transient products under those roots while guarding
+tracked inputs, sources, build definitions, links and workspace boundaries.
+Per-cache exceptions miss new outputs, and ignoring every directory named
+`target` can hide real inputs. Report which comparison failed, with bounded
+relative paths and change kinds for a mismatch or the observation error
+when comparison was impossible.
+
+**sm-workflow — continuing repair.** Treating a failed target lookup as
+an unknown edit can leave ordinary Advance waiting indefinitely. Record
+BSP termination, target binding, Metals launch and edit application
+separately. When discovery has ended, the candidate is confirmed unchanged
+and the execution record proves no edit started, consume the failed lookup
+once. Pass the compiler diagnostics and discovery reason to eligible
+Scalafix work or ordinary AI repair on the same Step. Preserve the original
+failure, applicable successes, repair counts and any historical `UNKNOWN`.
+For legacy attempts, missing fields alone do not prove non-execution.
+Reconcile uncertain effects or refresh changed inputs before using a fix.
+
+**Regression.** Exercise the external-source module in the real development
+worktree. Refresh only its update caches and verify stable identity, correct
+BSP binding and a Metals request for an eligible diagnostic. Separately
+exercise a refresh of `target/sbt-cozy/generation-state.properties`, a
+changed fixture source, a changed root build and an unreadable observation.
+Verify that genuine changes prevent stale edits and observation failures
+retain their own cause. Replay a proven pre-Metals stop through ordinary
+Advance and restart. Expect one successor repair, no duplicate tool launch
+and no new Session.

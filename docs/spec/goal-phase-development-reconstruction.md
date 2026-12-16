@@ -252,6 +252,32 @@ stage proven to have stopped before launch uses the existing native
 They bind the proven refusal and current scoped repository observations to one
 new ordinary candidate attempt in the same Session.
 
+### Strategy adoption after current candidate capture
+
+When an adopted reconstruction changes a Plan with an existing design and
+ordinary candidate capture reaches unchecked Step Validation, Advance issues
+the current Phase design and any affected Step design through the ordinary
+strategy Claim and Report operations. The strategy transitions stay at
+Validation. They preserve the captured index, accepted predecessors, check and
+review history, and repair accounting. Re-entry recollects the same pending
+design. A changed candidate or an unresolved prior design can stop this path
+before another assignment is issued. Validation and independent review use the
+current Plan and strategy after adoption.
+
+Complete the current strategy before selecting supplemental qualification for
+the reconstructed candidate. The strategy refresh does not replace an already
+selected validation source or a before-check prerequisite publication source.
+
+For an unchanged candidate at the same Step, ordinary Advance can associate
+the previous successful ordinary Compile and Test receipts after the current
+strategies are adopted. It checks the original Session history, exact candidate
+HEAD and tree, ordered check descriptors, workspace, and recorded program
+identity. An older receipt can omit resolved executable or environment details.
+Known differences in the check or executable binding prevent reuse. A new check
+after the retained prefix runs through the normal validation path. The original
+receipts and review remain in history, and the current Plan gets a fresh
+independent review.
+
 ### Completed primary staging before dependency capture
 
 If that authorized attempt completes every primary stage and stops before any

@@ -1,6 +1,6 @@
 /**
  * @since   Dec. 10, 2026
- * @version Dec. 12, 2026
+ * @version Dec. 14, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -154,19 +154,20 @@ private[smworkflow] object GoalPhaseStepStrategy {
   private def texts(values: Vector[String]): Boolean = Option(values).exists(items => items.nonEmpty && items.forall(text))
 
   def bindingC(state: O.State, phase: GoalPhaseStrategy.Attempt): Consequence[Binding] =
-    _binding_c(state, phase, if (O.acceptedPredecessorsValid(state)) Consequence.unit
+    _binding_c(state, phase, false, if (O.acceptedPredecessorsValid(state)) Consequence.unit
       else F.invalid("Step strategy requires legitimately accepted ordered predecessors"))
 
   def bindingWithPlanningC(state: O.State, phase: GoalPhaseStrategy.Attempt,
-    candidates: Vector[GoalPhaseNativeCandidate.Payload]):
+    candidates: Vector[GoalPhaseNativeCandidate.Payload], reconstructedValidation: Boolean = false):
     Consequence[(Binding, Vector[GoalPhaseRepairPlanningContinuation.AcceptedPredecessor])] = for {
     predecessors <- GoalPhaseRepairPlanningContinuation.acceptedPredecessorsC(state, candidates)
-    binding <- _binding_c(state, phase, Consequence.unit)
+    binding <- _binding_c(state, phase, reconstructedValidation, Consequence.unit)
   } yield binding -> predecessors
 
-  private def _binding_c(state: O.State, phase: GoalPhaseStrategy.Attempt,
+  private def _binding_c(state: O.State, phase: GoalPhaseStrategy.Attempt, reconstructedValidation: Boolean,
     predecessors: => Consequence[Unit]): Consequence[Binding] = for {
-    _ <- if (state.stage == O.Stage.Implementation && state.cursor < state.plan.steps.size &&
+    _ <- if ((state.stage == O.Stage.Implementation || reconstructedValidation && state.stage == O.Stage.Validation) &&
+      state.cursor < state.plan.steps.size &&
       state.completed.map(_.step) == state.plan.steps.take(state.cursor).map(_.identity) &&
       GoalPhaseStrategy.adopted(phase,
         GoalPhaseStrategy.Binding(phase.binding.session, state.plan, state.base))) Consequence.unit

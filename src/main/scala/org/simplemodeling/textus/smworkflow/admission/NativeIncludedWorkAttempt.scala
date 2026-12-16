@@ -68,7 +68,8 @@ private[admission] object NativeIncludedWorkAttempt {
   def interrupted(outcome: Outcome): Boolean = outcome.status == "uncertain"
 
   def timeout(retained: Retained, terminalOnly: Boolean = false): Option[String] = retained.outcome.filter(_.status == "timed-out")
-    .flatMap(_.evidence).flatMap(WorkflowAiDispatch.providerTimeout(_, identity(retained.binding), retained.binding.continuation, terminalOnly))
+    .flatMap(_.evidence).flatMap(WorkflowAiDispatch.providerTimeout(_, identity(retained.binding), retained.binding.continuation,
+      terminalOnly || _uses_prepaid(retained.binding)))
 
   def summary(retained: Retained): String = {
     val provider = retained.outcome.flatMap(_.evidence).flatMap(_.hcursor.get[String]("ai.execution.provider").toOption)
@@ -114,7 +115,8 @@ private[admission] object NativeIncludedWorkAttempt {
     onDispatch: InstanceRecord => Unit = _ => (), retainRejected: RejectionCapture = _skip_capture): Consequence[Retained] = for {
     _ <- if (_valid_binding(binding) && original.identity.value == binding.session &&
       original.revision.value == binding.sourceRevision && work.scope.identity == identity(binding) &&
-      work.workIdentity == binding.continuation && work.scope.candidate.contains(binding.candidate)) Consequence.unit
+      work.workIdentity == binding.continuation && work.scope.candidate.contains(binding.candidate) &&
+      (!_uses_prepaid(binding) || _prepaid_work(work))) Consequence.unit
       else _conflict("generic dispatch crosses its source or task binding")
     adapter <- storage.bindMechanicalC(operation, _codec)
     initial = Attempt(binding, None)
@@ -422,13 +424,14 @@ private[admission] object NativeIncludedWorkAttempt {
   private[admission] def invokeRepairFollowup(core: ActionCall.Core, runner: AiRunner,
     intent: RepairFollowup, work: WorkflowAiDispatch.GenericWork, encode: () => Consequence[String],
     retainRejected: RejectionCapture = _skip_capture): Outcome = {
+    val prepaid = Option(intent.second).exists(_uses_prepaid)
     if (intent.verifiedDailyTerra.nonEmpty || !repairFirstUsageKnown(intent) || work.scope.identity != identity(intent.second) ||
-      work.workIdentity != intent.first.continuation || !work.scope.candidate.contains(intent.first.candidate))
+      work.workIdentity != intent.first.continuation || !work.scope.candidate.contains(intent.first.candidate) ||
+      prepaid && !_prepaid_work(work))
       Outcome("not-dispatched", "followup-first-usage-unavailable")
     else try WorkflowAiDispatch.dispatchRetainedC(runner, work, encode, core)(using core.executionContext) match {
       case Consequence.Success(value) => _generic_outcome(value, intent.second, retainRejected)
-      case Consequence.Failure(conclusion) => Outcome("uncertain", "provider-result-unconfirmed",
-        Some(WorkflowAiDispatch.conclusionEvidence(conclusion)))
+      case Consequence.Failure(conclusion) => _generic_failure(conclusion, prepaid)
     } catch { case NonFatal(_) => Outcome("uncertain", "provider-result-unconfirmed") }
   }
 
@@ -443,7 +446,8 @@ private[admission] object NativeIncludedWorkAttempt {
       value.first.kind == "phase-repair" && value.first.requestSuffix.isEmpty && _valid_binding(value.first) &&
       _valid_outcome(value.first, value.firstOutcome) && value.second == value.first.copy(requestSuffix = Some("followup-1")) &&
       _valid_binding(value.second) && value.verifiedDailyTerra != null && value.verifiedDailyTerra.forall(enabled =>
-        enabled && value.editEvidenceSha256.isEmpty && _local_repair_needs_context(value.first, value.firstOutcome)) &&
+        enabled && !_uses_prepaid(value.first) && value.editEvidenceSha256.isEmpty &&
+          _local_repair_needs_context(value.first, value.firstOutcome)) &&
       ((value.phase == "intent" && value.result.isEmpty) ||
         (value.phase == "result" && value.result.exists(result =>
           _valid_outcome(value.second, result) && _daily_repair_receipt(value, result))))
@@ -612,6 +616,13 @@ private[admission] object NativeIncludedWorkAttempt {
   private def _daily_slot(suffix: String): Boolean =
     (1 to GoalPhaseNativeProgramRepair.maximumUnits).exists(n => suffix == s"repair-daily-$n")
 
+  private def _uses_prepaid(binding: Binding): Boolean =
+    binding.kind == "phase-repair" && GoalPhaseNativeProgramRepair.usesPrepaidRouting(binding.input)
+
+  private def _prepaid_work(work: WorkflowAiDispatch.GenericWork): Boolean =
+    work.phaseRoutingCapability.contains(WorkflowAiDispatch.phaseRoutingCapability) &&
+      !work.verifiedFreeOnly && work.caller.isEmpty
+
   private def _claude_slot(suffix: String): Boolean = suffix == "repair-claude-1" ||
     (1 to GoalPhaseNativeProgramRepair.maximumUnits).exists(n => suffix == s"repair-claude-group-$n")
 
@@ -629,7 +640,7 @@ private[admission] object NativeIncludedWorkAttempt {
       _task_kinds.get(binding.kind).contains(task.kind) && task.attempt == identity(binding) &&
         task.continuation == binding.continuation && task.inputReference == identity(binding) + ":input" &&
         (!binding.requestSuffix.exists(_daily_slot) ||
-          (task.verifiedDaily && task.includedOnly && task.requestedModel.contains(repairTerraModel))) &&
+          (!_uses_prepaid(binding) && task.verifiedDaily && task.includedOnly && task.requestedModel.contains(repairTerraModel))) &&
         binding.decision.forall(d => d.transport == "api" && task.requestedModel.contains(d.model) &&
           task.executionClass == d.executionClass)
   }
@@ -646,7 +657,8 @@ private[admission] object NativeIncludedWorkAttempt {
         outcome.result.exists(missingEvidence(binding, _).nonEmpty))) &&
       (outcome.reason == "provider-terminal-failure" || _included_receipt(outcome) || _phase_receipt(binding, outcome))
     case "timed-out" => outcome.reason == "provider-timeout" && outcome.result.isEmpty &&
-      outcome.evidence.exists(WorkflowAiDispatch.providerTimeout(_, identity(binding), binding.continuation).nonEmpty)
+      outcome.evidence.exists(WorkflowAiDispatch.providerTimeout(_, identity(binding), binding.continuation,
+        terminalOnly = _uses_prepaid(binding)).nonEmpty)
     case "uncertain" => _uncertain_reasons(outcome.reason) && outcome.result.isEmpty
     case "configuration-error" => binding.kind == "phase-repair" && _configuration(outcome).nonEmpty
     case "caller-execution" => _text(outcome.reason) && outcome.result.isEmpty && outcome.evidence.nonEmpty
@@ -688,21 +700,22 @@ private[admission] object NativeIncludedWorkAttempt {
     }.map { case (key, entry) => key -> Json.fromString(entry) }.toVector*)
     val evidence = Some(facts)
     val version = binding.input.hcursor.get[Int]("followupSlotsVersion").toOption
+    val prepaid = _uses_prepaid(binding)
+    val unresolved = WorkflowAiDispatch.unresolvedApi(value)
+    if (prepaid && unresolved) return Outcome("uncertain", "provider-result-unconfirmed", evidence)
     if (binding.kind == "phase-repair" && value.disposition != WorkflowAiDispatch.Disposition.ApiCompleted &&
         WorkflowAiDispatch.providerTimeout(facts, identity(binding), binding.continuation,
-          terminalOnly = GoalPhaseNativeProgramRepair.verifiedFree(version)).nonEmpty)
+          terminalOnly = prepaid || GoalPhaseNativeProgramRepair.verifiedFree(version)).nonEmpty)
       return Outcome("timed-out", "provider-timeout", evidence)
-    val unresolved = value.apiDisposition.contains(WorkflowAiDispatch.ApiDisposition.Uncertain) ||
-      value.metadata.get("ai.task.route_attempts").flatMap(io.circe.parser.parse(_).toOption)
-        .flatMap(_.hcursor.get[Vector[Json]]("attempts").toOption)
-        .exists(_.exists(_.hcursor.get[String]("disposition").contains("uncertain")))
     if (binding.kind == "phase-repair" &&
         (GoalPhaseNativeProgramRepair.groupCount(version).nonEmpty || version.exists(Set(3, 5, 6, 7))) && unresolved)
       return Outcome("uncertain", "provider-result-unconfirmed", evidence)
-    if (binding.kind == "phase-repair" && GoalPhaseNativeProgramRepair.verifiedFree(version) &&
-        value.disposition == WorkflowAiDispatch.Disposition.Unavailable &&
-        !value.reason.exists(reason => Set("no-verified-candidate", "known-exhausted")(reason.wire)))
-      return Outcome("uncertain", "provider-result-unconfirmed", evidence)
+    if (binding.kind == "phase-repair" && value.disposition == WorkflowAiDispatch.Disposition.Unavailable) {
+      val unavailable = if (prepaid) WorkflowAiDispatch.prepaidNoSend(value, identity(binding), binding.continuation)
+        else !GoalPhaseNativeProgramRepair.verifiedFree(version) ||
+          value.reason.exists(reason => Set("no-verified-candidate", "known-exhausted")(reason.wire))
+      if (!unavailable) return Outcome("uncertain", "provider-result-unconfirmed", evidence)
+    }
     value.disposition match {
       case WorkflowAiDispatch.Disposition.CallerExecution => Outcome("caller-execution", value.reason.map(_.wire).getOrElse("missing reason"), evidence)
       case WorkflowAiDispatch.Disposition.ApiCompleted =>
@@ -720,6 +733,12 @@ private[admission] object NativeIncludedWorkAttempt {
       case _ => Outcome("uncertain", "provider-result-unconfirmed", evidence)
     }
   }
+
+  private def _generic_failure(conclusion: Conclusion, configuration: Boolean): Outcome =
+    Option.when(configuration)(WorkflowAiDispatch.configurationPreflight(conclusion)).flatten
+      .map(value => Outcome("configuration-error", _configuration_error, Some(value.asJson)))
+      .getOrElse(Outcome("uncertain", "provider-result-unconfirmed",
+        Some(WorkflowAiDispatch.conclusionEvidence(conclusion))))
 
   private def _phase_receipt(binding: Binding, outcome: Outcome): Boolean = outcome.evidence.exists { evidence =>
     val metadata = evidence.asObject.toVector.flatMap(_.toVector).flatMap { case (key, value) => value.asString.map(key -> _) }.toMap

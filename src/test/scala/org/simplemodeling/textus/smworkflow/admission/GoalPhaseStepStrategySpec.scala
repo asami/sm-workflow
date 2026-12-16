@@ -1,12 +1,12 @@
 /**
  * @since   Dec. 10, 2026
- * @version Dec. 11, 2026
+ * @version Dec. 14, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
 import io.circe.Json
 import io.circe.syntax.*
-import java.nio.file.Files
+import java.nio.file.{Files, Path}
 import org.scalatest.GivenWhenThen
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
@@ -134,6 +134,211 @@ final class GoalPhaseStepStrategySpec extends AnyWordSpec with Matchers {
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
 final class GoalPhaseStepPlanningContinuationSpec extends AnyWordSpec with Matchers with GivenWhenThen {
+  "The ordinary next-Step design and implementation" should {
+    "claim and report the new Phase and Step designs at retained reconstructed Validation before checking once" in {
+      reconstructedValidation(previousChecks = false)
+    }
+    "reuse the original successful Step checks after both reconstructed strategies are adopted" in {
+      reconstructedValidation(previousChecks = true)
+    }
+  }
+
+  private def reconstructedValidation(previousChecks: Boolean): Unit = {
+      new GoalPhaseStepReviewRequestFixture {
+        private val admission = GoalPhaseNativeValidation.Check("test-admission", 2, testScope = Some("admission"))
+        private val admissionSource = "src/test/scala/ReconstructedValidationAdmissionSpec.scala"
+        private var replacedProgram = false
+
+        override protected def recoveryStrategyFixture: Boolean = true
+        override protected def _recovery_plan: O.Plan = {
+          val selected = super._recovery_plan
+          selected.copy(steps = selected.steps.take(2).zipWithIndex.map { case (step, index) =>
+            step.copy(actionPolicy = None, checks = step.checks ++
+              Option.when(previousChecks && index == 1)(admission.identity))
+          })
+        }
+        override protected def recoveryHost(root: Path): ThreeWorkflowRuntimeParameters.Definition = {
+          val host = super.recoveryHost(root)
+          if (!previousChecks) host
+          else host.copy(goal = host.goal.copy(stepValidation = host.goal.stepValidation.copy(
+            checks = host.goal.stepValidation.checks :+ admission)))
+        }
+        override protected def process_plan(root: Path, scenario: String, goal: ThreeWorkflowRuntimeParameters.Goal): Json = {
+          val plan = super.process_plan(root, scenario, goal)
+          if (!previousChecks) plan else plan.mapObject(_.add("sbtPrograms", Json.fromValues(
+            plan.hcursor.get[Vector[Json]]("sbtPrograms").toOption.get.map { row =>
+              if (row.hcursor.get[String]("target").contains(admission.workspaceIdentity))
+                row.mapObject(fields => fields.add("operation", "test".asJson).add("identity",
+                  (if (replacedProgram) "substitute-admission-program" else "fixture-admission-program").asJson))
+              else row
+            })))
+        }
+        override protected def _prepare_sbt_build_(root: Path, scenario: String): Unit = {
+          super._prepare_sbt_build_(root, scenario)
+          if (previousChecks) {
+            val repository = root.resolve("repository")
+            TypedSbtHostPlanFixture.buildMetadata(root)
+            val build = repository.resolve("build.sbt")
+            Files.writeString(build, Files.readString(build).replace(
+              "org.simplemodeling.textus.smworkflow.admission.metafixture.SelectedMetadataFixtureSpec",
+              "org.simplemodeling.textus.smworkflow.fixture.ReconstructedValidationAdmissionSpec"))
+            TypedSbtHostPlanFixture.appendAdmissionTask(repository)
+            Files.writeString(repository.resolve("src/main/scala/CompileConsumer.scala"),
+              "object CompileConsumer { val value: Int = 42 }\n")
+            Files.createDirectories(repository.resolve(admissionSource).getParent)
+            Files.writeString(repository.resolve(admissionSource), """package org.simplemodeling.textus.smworkflow.fixture
+              |final class ReconstructedValidationAdmissionDeclaration extends org.simplemodeling.textus.smworkflow.testing.AdmissionTestDeclaration
+              |@org.goldenport.cncf.validation.annotation.ValidationSpecification(declaration = classOf[ReconstructedValidationAdmissionDeclaration])
+              |final class ReconstructedValidationAdmissionSpec extends org.scalatest.wordspec.AnyWordSpec with org.scalatest.GivenWhenThen {
+              |  "The candidate" should {
+              |    "retain the selected content" in {
+              |      Given("the staged implementation")
+              |      When("the admitted suite reads its output")
+              |      val actual = java.nio.file.Files.readString(java.nio.file.Path.of("value.txt"))
+              |      Then("the output matches the implemented value")
+              |      assert(actual == "Current staged value\n")
+              |    }
+              |  }
+              |}
+              |""".stripMargin)
+          }
+        }
+        override protected def review_executions(root: Path): Vector[Long] = {
+          val log = root.resolve("sbt-executions.txt")
+          if (!previousChecks) super.review_executions(root)
+          else if (Files.exists(log)) Files.readString(log).linesIterator.map(_.toLong).toVector
+          else Vector.empty
+        }
+        val root = new_review_root(if (previousChecks) "strategy-reconstructed-retained-checks" else "strategy-reconstructed-validation")
+        val repository = root.resolve("repository")
+        val phase = "docs/phase/phase.md"
+        val checklist = "docs/phase/phase-checklist.md"
+        val git = Vector("-C", repository.toString)
+        var session = ""
+        var previous = Option.empty[org.goldenport.cncf.workflow.WorkflowInstancePersistence.InstanceRecord]
+        var candidate = Option.empty[RepositorySyncManagedGitObservation.Observed]
+        var candidateTree = Option.empty[String]
+        var earlierExecutions = Vector.empty[Long]
+        Given("an existing Phase strategy and an independently accepted predecessor")
+        review_episode(root, initialize = true) { episode =>
+          Files.createDirectories(repository.resolve(phase).getParent)
+          Files.writeString(repository.resolve(phase), "# Fixture requirements\n")
+          Files.writeString(repository.resolve(checklist), "- [ ] requirement: Preserve the fixture output\n")
+          val additions = Vector(phase, checklist) ++
+            (if (previousChecks) Vector("project/LabelledTests.scala", admissionSource) else Vector.empty)
+          take(_run_setup_command_(git ++ Vector("add", "--") ++ additions))
+          take(_run_setup_command_(git ++ Vector("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+            "commit", "--only", "-m", "Add fixture requirements", "--") ++ additions))
+          session = episode.start()
+          episode.complete(episode.advance(session), "First accepted value\n", "strategy-reconstruction-first")
+          val firstReview = episode.advance(session)
+          val accepted = episode.review(firstReview, "accept", "strategy-reconstruction-first-review")
+          episode.authorizeReviewed(firstReview, accepted, "strategy-reconstruction-first-authority")
+          val work = episode.advance(session)
+          work.work.flatMap(_.stepIdentity) shouldBe Some("step-2")
+          episode.complete(work, "Current staged value\n", "strategy-reconstruction-second")
+          if (previousChecks) {
+            val oldReview = episode.advance(session)
+            oldReview.work.map(_.kind) shouldBe Some("ReviewStep")
+            val record = episode.current(session)
+            val oldSource = record.history.filter(_.causation.value == "ordered-validation:check-intent-0").last.revision.value - 1
+            val original = episode.native.retained(session, oldSource.toString, "validation").get
+            original.payload.selected.map(_.identity) shouldBe Vector("compile", admission.identity)
+            original.payload.receipts.last.sbt.get.admissionCases.get should not be empty
+            val pending = GoalPhaseNativeValidation.Check("later-compile", 3, WorkflowSbtValidation.Kind.Compile)
+            val initial = original.payload.copy(sourceRevision = (record.revision.value + 10).toString,
+              selected = original.payload.selected :+ pending, receipts = Vector.empty, outcome = None,
+              compilerEvidence = Vector.empty)
+            val carried = take(GoalPhaseNativeValidation.reconstructionPrefixC(original, initial))
+            carried.receipts shouldBe original.payload.receipts
+            GoalPhaseNativeValidation.mayRunCheck(carried.receipts, carried.selected, 2) shouldBe true
+            GoalPhaseNativeValidation.reconstructionPrefixC(original, initial.copy(
+              selected = initial.selected.updated(1, admission.copy(testScope = Some("full"))))).isSuccess shouldBe false
+            episode.review(oldReview, "accept", "strategy-reconstruction-second-review")
+          }
+          earlierExecutions = review_executions(root)
+          val changed = _recovery_plan.copy(revision = "current-requirements",
+            steps = _recovery_plan.steps.updated(1, _recovery_plan.steps(1).copy(purpose = "Retain the revised output boundary")))
+          val proposal = GoalPhasePlanRevision.Proposal("strategy-reconstruction", "1", "Clarify the current Step output", changed)
+          val input = V.GoalPhaseDevelopmentReconstructionInput(session, phase, checklist,
+            GoalPhaseNativeMetadata.record(proposal.asJson), "Use the actual current fixture requirements")
+          episode.native.invoke[V.GoalPhaseAdvanceResult](GoalPhaseDevelopmentReconstruction.operation,
+            List(org.goldenport.protocol.Property("input", input.toRecord(), None))).condition shouldBe Some("phase.InspectCandidate")
+        }
+        When("the candidate is retained before the invocation is interrupted and the same Session resumes")
+        review_episode(root, acknowledgement = Some(point =>
+          if (point == "goal-candidate-observed") org.goldenport.Consequence.stateConflict("Fixture interruption after candidate capture")
+          else org.goldenport.Consequence.unit)) { episode =>
+          val interrupted = episode.native.call("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(session))
+          interrupted.isSuccess shouldBe false
+          interrupted.toString should include ("retained intent is not replayed: goal-candidate-observed")
+          previous = Some(episode.current(session))
+          previous.get.currentProgression.map(_.value) shouldBe Some("phase.Validation")
+          candidate = Some(episode.observation())
+          episode.native.prepare(call => RepositorySyncManagedGitObservation.indexTreeC(call.core)
+            .map(tree => { candidateTree = Some(tree); () }))
+          review_executions(root) shouldBe earlierExecutions
+        }
+        Then("the normal public operations retain the candidate and use fresh designs before one validation and review")
+        review_episode(root) { episode =>
+          def advance() = episode.native.invoke[V.GoalPhaseAdvanceResult]("advanceGoalPhase",
+            NativeWorkflowOperationInputFixture.advance(session))
+          def revision = episode.current(session).revision
+          val phaseReady = advance()
+          val pendingPhase = revision
+          advance().controlSummary shouldBe phaseReady.controlSummary
+          revision shouldBe pendingPhase
+          val input = phaseReady.controlSummary.get
+          val claim = V.GoalPhaseStrategicClaimInput(session, input.getString("strategyReference").get,
+            input.getString("sourceRevision").get, input.getString("pendingRevision").get,
+            input.getString("attemptIdentity").get, "strategy-fixture-caller")
+          Files.writeString(repository.resolve("value.txt"), "Changed after candidate capture\n")
+          val refused = episode.native.call("claimGoalPhaseStrategicAttempt",
+            List(org.goldenport.protocol.Property("input", claim, None)))
+          refused.isSuccess shouldBe false
+          revision shouldBe pendingPhase
+          Files.writeString(repository.resolve("value.txt"), "Current staged value\n")
+          GoalPhaseStrategyCallerFixture.adopt(root, "phase", phaseReady)(episode.native.call)
+          val stepReady = advance()
+          stepReady.controlSummary.flatMap(_.getString("stepIdentity")) shouldBe Some("step-2")
+          review_executions(root) shouldBe earlierExecutions
+          episode.observation() shouldBe candidate.get
+          GoalPhaseStrategyCallerFixture.adopt(root, "step", stepReady)(episode.native.call)
+        }
+        if (previousChecks) {
+          replacedProgram = true
+          review_episode(root) { episode =>
+            val before = episode.current(session)
+            val refused = episode.native.call("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(session))
+            refused.isSuccess shouldBe false
+            refused.toString should include ("Reconstructed validation program changed or is unavailable for test-admission")
+            val after = episode.current(session)
+            after.revision shouldBe before.revision
+            after.history shouldBe before.history
+            review_executions(root) shouldBe earlierExecutions
+          }
+          replacedProgram = false
+        }
+        review_episode(root) { episode =>
+          def advance() = episode.native.invoke[V.GoalPhaseAdvanceResult]("advanceGoalPhase",
+            NativeWorkflowOperationInputFixture.advance(session))
+          val review = advance()
+          review.work.map(_.kind) shouldBe Some("ReviewStep")
+          review.work.flatMap(_.candidate).map(_.head) shouldBe Some(candidate.get.head)
+          review.work.flatMap(_.candidate).map(_.tree) shouldBe candidateTree
+          review.work.get.completed.size shouldBe 1
+          episode.current(session).history.take(previous.get.history.size) shouldBe previous.get.history
+          val expectedExecutions = earlierExecutions.size + (if (previousChecks) 0 else 1)
+          review_executions(root).size shouldBe expectedExecutions
+          val associations = episode.current(session).history.count(
+            _.causation.value.startsWith(GoalPhaseNativeValidation.reconstructionReuseCause))
+          associations shouldBe (if (previousChecks) 1 else 0)
+          advance().issuedWorkContext shouldBe review.issuedWorkContext
+          review_executions(root).size shouldBe expectedExecutions
+        }
+      }
+    }
+
   "The ordinary next-Step design and implementation" should {
     "reopen an accepted Step across planning commits, but refuse intervening code" in {
       Vector(true, false).foreach { planning => new GoalPhaseStepReviewRequestFixture {
