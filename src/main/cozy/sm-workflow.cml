@@ -7773,6 +7773,16 @@ on = native-review-input-continuation-admitted
 
 ##### TRANSITION
 
+to = NativeCommitPreparing
+on = native-commit-failure-observed
+
+##### TRANSITION
+
+to = NativeCommitPreparing
+on = native-commit-retried
+
+##### TRANSITION
+
 to = NativeCommitObserved
 on = native-commit-observed
 
@@ -14420,6 +14430,8 @@ RepositorySync evidence kind `purpose-preparation-continuation` passively encode
 RepositorySync evidence kind `repair-budget-continuation` passively encodes the actual RepositorySyncRepairBudgetContinuationDescriptionResult and strict RepositorySyncRepairBudgetContinuationAnswer. Require the described Component, Session and exact choices, actual matching participant and execution worker, existing direction artifact reference, issuer and time. Bind the complete target and finite choice/additionalRepairs/rationale under dedicated repository-sync-repair-budget-continuation evidence. Preparation invokes no AI or workflow operation and neither provisions evidence nor asserts approval or process termination.
 
 RepositorySync evidence kind `push-continuation` passively encodes the exact RepositorySyncPushContinuationDescriptionResult and strict RepositorySyncPushContinuationAnswer. Require the described Component, Session, availableChoices and principal, matching independent execution worker, existing direction reference, issuer and time. Bind the complete target and supplied choice/rationale/priorExecutionEnded/acceptOriginalUncertainty under dedicated repository-sync-push-continuation evidence. The trusted independent host owns actual Human provenance and prior-worker terminal observation; preparation never proves termination, manufactures consent, provisions evidence, advances the Workflow or changes files.
+
+RepositorySync evidence kind `legacy-commit-failure` prepares a trusted host observation for an older pending merge commit intent. The request gives the actual component, Session, participant, intent, native revision, repository root, both parents and index tree. The result is the original CLI trace with one CNCF runtime start and one returned typed commit-pending nonzero Git exit. The reference identifies that trace at revision 1, and executionEvidence references both the trace and scope resources at revision 1. The independently trusted StartupImport provisioning owns attribution to the original invocation. Preparation performs no commit or native state change. Ordinary Advance binds the observation and verifies the exact pending merge before one retry under the existing commit authority. It retains the original intent and validation and does not reconstruct missing stderr text.
 
 Passively prepare the explicitly selected Evidence input. Read only the declared absolute local file: URI references in the executing call. GoalPhase kind candidate-recovery requires participant, the actual GoalPhaseCandidateRecoveryDescriptionResult as request and GoalPhaseCandidateRecoveryAnswer as result, with matching execution worker and actual reference, for a separately bound new remaining candidate observation that retains the old UNKNOWN termination-unconfirmed status. GoalPhase kind source-history-recovery requires participant, the actual GoalPhaseSourceHistoryRecoveryDescriptionResult as request and GoalPhaseSourceHistoryRecoveryAnswer as result, with matching execution worker and actual reference, for a separately bound new normalization attempt. GoalPhase kind validation-recovery requires participant, the actual generated recovery description as request and a supplied GoalPhaseValidationRecoveryAnswer as result, with matching execution worker and actual reference. Decode the actual target and require its complete ordered description choices: AuthorizeNewAttempt and Defer for unknown/known-failed, or AuthorizeNewAttempt, LimitedRepair, Defer only for confirmed timeout. The exact unissued Phase FixCheck deferral target instead accepts only DeferPhaseFixCheck. Reject LimitedRepair for non-timeout and any broadened, omitted or reordered supplied choices. Encode the exact independently observed Human target/answer/participant/reference binding; LimitedRepair only prepares bounded investigation authorization and grants no retry or Plan adoption. Preserve strict canonical timeout fields and independent issuer/time/provenance admission. GoalPhase kind remaining-plan-adoption requires participant, the actual GoalPhaseRemainingPlanDescriptionResult as request and GoalPhaseRemainingPlanAdoptionInput as result, with matching directive reference and execution worker. It encodes a separately observed new directive, never an answer to the old question. The trusted host remains responsible for real Human provenance and independent provisioning. Return existing structured datastore rows without provisioning or workflow transition. Supplied metadata grants no authority, and preparation alone grants no adoption, recovery or execution.
 

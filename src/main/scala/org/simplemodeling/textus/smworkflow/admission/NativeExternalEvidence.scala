@@ -14,6 +14,7 @@ import org.goldenport.configuration.{ConfigurationValue, ResolvedConfiguration}
 import org.simplemodeling.model.datatype.EntityCollectionId
 import org.simplemodeling.textus.smworkflow.SmWorkflowComponent
 import RepositorySyncPurposeTestInterruption as T
+import RepositorySyncLegacyCommitFailure as K
 
 /** Read-only ingress for independently issued development-host evidence.
   * The owning host provisions records through normal Subsystem storage setup.
@@ -64,6 +65,7 @@ private[smworkflow] object NativeExternalEvidence {
     case RepositoryRepairScopeCorrection extends Purpose(RepositorySyncRepairScopeCorrection.purpose)
     case RepositoryRepairBudgetContinuation extends Purpose(RepositorySyncRepairBudgetContinuation.purpose)
     case RepositoryPushContinuation extends Purpose(RepositorySyncPushContinuation.purpose)
+    case RepositoryLegacyCommitFailure extends Purpose(K.purpose)
     case CandidateRecovery extends Purpose(GoalPhaseCandidateRecovery.purpose)
     case CandidateObservationContinuation extends Purpose(GoalPhaseCandidateObservationContinuation.purpose)
     case WholePhaseCandidateRecovery extends Purpose(GoalPhaseWholePhaseCandidateRecovery.purpose)
@@ -154,6 +156,28 @@ private[smworkflow] object NativeExternalEvidence {
       if (declared.storeName == store && declared.collection == collection) Consequence.unit
       else Consequence.stateConflict("Native host evidence read differs from the owning host declaration")
     }
+
+  def legacyCommitFailureC(core: ActionCall.Core, scope: K.Scope): Consequence[Option[K.Observation]] = for {
+    configured <- core.component.flatMap(_.subsystem).map(s => Consequence.success(s.configuration))
+      .getOrElse(Consequence.configurationInvalid("Legacy commit evidence requires the owning host configuration"))
+    declaration <- decodeDeclarationC(configured)
+    purpose = Purpose.RepositoryLegacyCommitFailure
+    key = K.key(scope)
+    row <- ManagedInputRecordRead.loadNativeEvidenceC(core, declaration.storeName, declaration.collection, recordIdentity(purpose, key))
+    result <- row match {
+      case None => Consequence.success(Option.empty[K.Observation])
+      case Some(record) => for {
+        raw <- record.getString(storageField).map(Consequence.success)
+          .getOrElse(Consequence.stateConflict("Legacy commit failure evidence has no typed payload"))
+        value <- decodeStorageC(raw)
+        _ <- observeValidatedC(value, declaration, purpose, key, value.binding, core.executionContext.clock.instant())
+        observation <- K.fromJson(value.binding).fold(Consequence.stateConflict(_), Consequence.success)
+        _ <- if (observation.scope == scope && value.participant == scope.participant &&
+            value.reference == observation.trace && value.revision == "1") Consequence.unit
+          else Consequence.securityPermissionDenied("Legacy commit failure evidence crosses its original scope and trace")
+      } yield Some(observation)
+    }
+  } yield result
 
   final class Reader private[NativeExternalEvidence] (val declaration: Declaration) {
     /** Exact request/frontier discovery inside the independently installed
@@ -461,6 +485,7 @@ private[smworkflow] object NativeExternalEvidence {
       case Purpose.RepositoryRepairScopeCorrection => RepositorySyncRepairScopeCorrection.selectBinding(value)
       case Purpose.RepositoryRepairBudgetContinuation => RepositorySyncRepairBudgetContinuation.selectBinding(value)
       case Purpose.RepositoryPushContinuation => RepositorySyncPushContinuation.selectBinding(value)
+      case Purpose.RepositoryLegacyCommitFailure => K.select(value)
       case Purpose.CandidateRecovery => GoalPhaseCandidateRecovery.selectBinding(value)
       case Purpose.CandidateObservationContinuation => GoalPhaseCandidateObservationContinuation.selectBinding(value)
       case Purpose.WholePhaseCandidateRecovery => GoalPhaseWholePhaseCandidateRecovery.selectBinding(value)

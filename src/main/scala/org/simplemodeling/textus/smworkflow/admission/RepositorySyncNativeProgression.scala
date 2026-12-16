@@ -223,6 +223,11 @@ private[smworkflow] object RepositorySyncNativeProgression {
           case (Some(source), Some(policy), Some(_)) if session.started.current.currentProgression.exists(p =>
               Set("sync.MergeValidated", "sync.MergeAdmitted")(p.value)) =>
             RepositorySyncReviewInputContinuation.admitExaminedC(store, session.started.current, source, policy)
+          case (Some(source), policy, _) if session.started.current.currentProgression.exists(p =>
+              Set("sync.NativeCommitPreparing", "sync.NativeCommitObserved")(p.value)) =>
+            if (policy.isEmpty) invalid("retained merge commit requires current selected validation bindings")
+            else RepositorySyncNativeConvergence.retainedExaminedCommitC(store, session.started.current, candidate, source)
+              .map(Some(_))
           case _ => Consequence.success(Option.empty[Stage])
         }
         accepted <- examined match {

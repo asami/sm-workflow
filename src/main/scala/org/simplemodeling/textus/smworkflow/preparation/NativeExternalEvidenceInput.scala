@@ -9,7 +9,7 @@ import org.goldenport.record.Record
 import org.simplemodeling.textus.smworkflow.admission.{GoalPhaseDependencySourceRevision as R,
   GoalPhasePrerequisitePublicationUnknownRecovery as U, GoalPhaseNativeMetadata as M}
 import org.simplemodeling.textus.smworkflow.admission.{RepositorySyncPurposeTestInterruption as T,
-  RepositorySyncValidationContinuation as A}
+  RepositorySyncValidationContinuation as A, RepositorySyncLegacyCommitFailure as K}
 import org.simplemodeling.textus.smworkflow.admission.{GoalPhaseNativeWork, NativeExternalEvidence,
   RepositorySyncNativeMergeReview, SplitPhaseNativeHumanDirection, SplitPhaseReasoningHumanDirection,
   StandaloneFixValidationRecovery, ThreeWorkflowExternalEvidencePorts}
@@ -39,6 +39,8 @@ private[smworkflow] object NativeExternalEvidenceInput {
       _repair_budget_c(supplied, readText)
     else if (supplied.get("family").contains("RepositorySync") && supplied.get("kind").contains("push-continuation"))
       _push_continuation_c(supplied, readText)
+    else if (supplied.get("family").contains("RepositorySync") && supplied.get("kind").contains("legacy-commit-failure"))
+      _legacy_commit_failure_c(supplied, readText)
     else if (supplied.get("family").contains("RepositorySync") &&
         supplied.get("kind").exists(Set(T.observationKind, T.legacyObservationKind)))
       _purpose_test_termination_c(supplied, readText)
@@ -177,6 +179,32 @@ private[smworkflow] object NativeExternalEvidenceInput {
       T.observationBinding(observed), occurred.toString))
     row = Record.data("id" -> NativeExternalEvidence.recordIdentity(purpose, identity), NativeExternalEvidence.storageField -> encoded)
   } yield Record.data("datastore" -> Vector(Record.data("collection" -> options("collection"), "records" -> Vector(row))))
+
+  private def _legacy_commit_failure_c(supplied: Map[String, String], readtext: String => Consequence[String]): Consequence[Record] = {
+    import io.circe.syntax.*
+    for {
+      options <- NativePreparationInput.optionsC(supplied, _required + "participant", readtext)
+      occurred <- NativePreparationInput.instantC(options("occurred-at"))
+      _ <- NativePreparationInput.collectionC(options("collection"))
+      source <- readtext(options("request"))
+      scope <- _legacy_observation_parser.decode[K.Scope](source).fold(e => _invalid(e.getMessage), Consequence.success)
+      trace <- readtext(options("result"))
+      observed <- K.observedC(scope, options("result"), trace)
+      reference <- NativePreparationInput.readC(options("reference"), readtext)
+        .flatMap(summon[ValueReader[V.WorkflowArtifactReference]].readC)
+      execution <- NativePreparationInput.readC(options("execution-evidence"), readtext)
+        .flatMap(summon[ValueReader[V.WorkflowExecutionEvidence]].readC)
+      _ <- if (options("participant") == scope.participant && reference.identity == observed.trace &&
+          reference.revision == "1" && execution.references.contains(reference) &&
+          execution.references.exists(r => r.identity == options("request") && r.revision == "1"))
+        Consequence.unit else _invalid("Legacy Git failure evidence crosses the trace, scope or participant")
+      purpose = NativeExternalEvidence.Purpose.RepositoryLegacyCommitFailure
+      key = K.key(scope)
+      encoded <- NativeExternalEvidence.encodeStorageC(NativeExternalEvidence.Evidence(NativeExternalEvidence.schema,
+        purpose.identity, key, observed.trace, "1", options("issuer"), scope.participant, observed.asJson, occurred.toString))
+      row = Record.data("id" -> NativeExternalEvidence.recordIdentity(purpose, key), NativeExternalEvidence.storageField -> encoded)
+    } yield Record.data("datastore" -> Vector(Record.data("collection" -> options("collection"), "records" -> Vector(row))))
+  }
 
   private def _standalone_publication_c(supplied: Map[String, String], readtext: String => Consequence[String]): Consequence[Record] = for {
     options <- NativePreparationInput.optionsC(supplied, _required, readtext, Set("participant"))

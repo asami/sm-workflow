@@ -5,13 +5,15 @@ import io.circe.generic.semiauto.{deriveDecoder, deriveEncoder}
 import io.circe.syntax.*
 import org.goldenport.Consequence
 import org.goldenport.cncf.action.ActionCall
-import org.goldenport.cncf.processexecution.{GitBranchName, GitObjectId, GitOperation}
+import org.goldenport.cncf.processexecution.{GitBranchName, GitExecutionOutcome, GitObjectId, GitOperation, ProcessExecutionTermination}
 import org.goldenport.cncf.workflow.*
+import org.goldenport.cncf.workflow.WorkflowInstancePersistence.InstanceRecord
 import org.goldenport.cncf.workflow.WorkflowProtocolV1.*
 import org.simplemodeling.textus.smworkflow.SmWorkflowComponent
 import org.simplemodeling.textus.smworkflow.runtime.RepositoryGitRuntimePrograms.Target
 import RepositorySyncNativeProgressStore as N
 import RepositorySyncManagedGitObservation as G
+import RepositorySyncLegacyCommitFailure as K
 import WorkflowManagedProcessExecution as E
 
 /** Managed effects after actual formal merge admission or paired review acceptance. Native intent is
@@ -40,6 +42,108 @@ private[smworkflow] object RepositorySyncNativeConvergence {
       Option(value).toRight("Native convergence result is missing").flatMap(_.as[Result].left.map(_.message))
   }
 
+  /** Recover the merge admission that owns the current commit intent, without
+    * re-entering the revised validation or its independent review frontier. */
+  def retainedExaminedCommitC(store: N.Store, current: InstanceRecord, candidate: N.Candidate,
+    revised: N.Stage): Consequence[N.Stage] = for {
+    scoped <- RepositorySyncPushContinuation.activeStoreC(store, current)
+    intent <- scoped.loadC("commit-intent").flatMap(_.map(Consequence.success)
+      .getOrElse(N.invalid("current merge commit has no retained intent")))
+    attempt <- _pending_commit_c(scoped, intent)
+    admitted <- store.loadC(N.candidateKey(candidate.namespace, "merge-admitted")).flatMap(_.map(Consequence.success)
+      .getOrElse(N.invalid("current merge commit has no retained examined-coverage admission")))
+    observed <- scoped.loadC("commit-observed")
+    owned = attempt.frontier.record == current || observed.exists { value =>
+      value.record == current && follows(value.record, attempt.frontier.record) &&
+        value.payload.finalTip.nonEmpty && value.payload.after.exists(after =>
+          value.payload.finalTip.contains(after.head) && intent.payload.indexTree.contains(after.tree) && after.dirty.isEmpty) &&
+        value.payload == intent.payload.copy(stage = "NativeCommitObserved", finalTip = value.payload.finalTip, after = value.payload.after)
+    }
+    _ <- if (owned && matchesExaminedCommit(intent.record, revised, admitted, intent)) Consequence.unit
+      else N.invalid("current merge commit crosses its retained examined-coverage admission or reviewed candidate")
+  } yield admitted
+
+  private[admission] def matchesExaminedCommit(current: InstanceRecord, revised: N.Stage,
+    admitted: N.Stage, intent: N.Stage): Boolean =
+    intent.record == current && intent.payload.stage == "NativeCommitPreparing" &&
+      admitted.payload.stage == "MergeAdmitted" && admitted.payload.assessment.exists(_.branch == "admit") &&
+      revised.payload.stage == "MergeValidated" && revised.payload.reviewInputs.nonEmpty &&
+      revised.payload.copy(stage = "MergeAdmitted", assessment = admitted.payload.assessment) == admitted.payload &&
+      follows(admitted.record, revised.record) && follows(intent.record, admitted.record) &&
+      intent.payload == admitted.payload.copy(stage = "NativeCommitPreparing")
+
+  private def follows(next: InstanceRecord, previous: InstanceRecord): Boolean =
+    next.identity == previous.identity && next.revision == previous.revision.next &&
+      next.history.dropRight(1) == previous.history
+
+  private[admission] def failedCommitCapture(value: Json): Boolean = WorkflowSbtCapture.decode(value).exists { p =>
+    p.termination match {
+      case ProcessExecutionTermination.Exited(code) => code != 0 && WorkflowSbtCapture.encode(p) == value
+      case _ => false
+    }
+  }
+
+  private[admission] def validCommitFailure(value: Json): Boolean =
+    failedCommitCapture(value) || K.fromJson(value).isRight
+
+  private final case class PendingCommit(frontier: N.Stage, firstFailure: Option[N.Stage], retry: Option[N.Stage])
+
+  private def _pending_commit_c(store: N.Store, intent: N.Stage): Consequence[PendingCommit] = for {
+    failed <- store.loadC("commit-failure")
+    retry <- store.loadC("commit-retry-intent")
+    retryfailure <- store.loadC("commit-retry-failure")
+    _ <- failed.flatMap(_.payload.commitFailure).flatMap(K.fromJson(_).toOption) match {
+      case None => Consequence.unit
+      case Some(observed) => K.scopeC(store, intent).flatMap { scope =>
+        if (observed.scope == scope) Consequence.unit
+        else N.invalid("Retained legacy Git exit crosses the original pending merge")
+      }
+    }
+    _ <- if (failed.forall(value => _failure_follows(value, intent)) &&
+        retry.forall(value => failed.exists(parent => follows(value.record, parent.record)) && value.payload == intent.payload) &&
+        retryfailure.forall(value => value.payload.commitFailure.exists(failedCommitCapture) &&
+          retry.exists(parent => _failure_follows(value, parent)))) Consequence.unit
+      else N.invalid("pending Git commit result crosses its actual attempt")
+  } yield PendingCommit(retryfailure.orElse(retry).orElse(failed).getOrElse(intent), failed, retry)
+
+  private def _failure_follows(failure: N.Stage, intent: N.Stage): Boolean =
+    follows(failure.record, intent.record) && failure.payload.commitFailure.exists(validCommitFailure) &&
+      failure.payload.copy(commitFailure = None) == intent.payload
+
+  private def _retained_commit_attempt_c(store: N.Store, intent: N.Stage): Consequence[PendingCommit] = for {
+    pending <- _pending_commit_c(store, intent)
+    selected <- if (pending.firstFailure.nonEmpty || intent.payload.mergeHead.isEmpty) Consequence.success(pending)
+      else for {
+        scope <- K.scopeC(store, intent)
+        observed <- NativeExternalEvidence.legacyCommitFailureC(store.core, scope)
+        result <- observed match {
+          case None => Consequence.success(pending)
+          case Some(failure) => for {
+            _ <- RepositorySyncNativeMergeValidation.preconditionsC(store, intent)
+            saved <- store.saveC("commit-failure", "native-commit-failure-observed", intent.record,
+              intent.payload.copy(commitFailure = Some(failure.asJson)))
+          } yield PendingCommit(saved, Some(saved), None)
+        }
+      } yield result
+  } yield selected
+
+  private type ObservedMerge = (G.Native, G.Commit)
+
+  private def _committed_merge_c(store: N.Store, accepted: N.Stage): Consequence[Option[ObservedMerge]] =
+    store.loadC("commit-intent").flatMap {
+      case Some(intent) if accepted.payload.mergeHead.nonEmpty && follows(intent.record, accepted.record) &&
+          intent.payload == accepted.payload.copy(stage = "NativeCommitPreparing") => for {
+        native <- G.inspectC(store.core)
+        _ <- store.scopeC(native.observed)
+        observed <- if (native.mergeHead.isEmpty && native.observed.dirty.isEmpty &&
+            intent.payload.indexTree.contains(native.observed.tree)) G.commitC(store.core, native.observed.head).map { actual =>
+          Option.when(actual.parents == Vector(accepted.payload.before.head, accepted.payload.mergeHead.get) &&
+            intent.payload.indexTree.contains(actual.tree))(native -> actual)
+        } else Consequence.success(Option.empty[ObservedMerge])
+      } yield observed
+      case _ => Consequence.success(None)
+    }
+
   def advanceC(store: N.Store, accepted: N.Stage, authority: AuthorityPort,
     validation: Option[RepositorySyncNativeMergeValidation.Policy] = None): Consequence[org.simplemodeling.textus.smworkflow.value.RepositorySyncAdvanceResult] =
     RepositorySyncPushContinuation.convergenceStoreC(store, accepted).flatMap(actual =>
@@ -52,21 +156,26 @@ private[smworkflow] object RepositorySyncNativeConvergence {
         (accepted.payload.stage == "IntegrationValidated" && accepted.payload.mergeHead.isEmpty &&
           accepted.payload.after.nonEmpty))) Consequence.unit
       else N.invalid("convergence requires actual paired merge acceptance or clean integration validation and host authority")
-    _ <- if (accepted.payload.stage != "MergeAdmitted") Consequence.unit else for {
+    observed <- if (accepted.payload.stage != "MergeAdmitted") Consequence.success(Option.empty[ObservedMerge]) else for {
       policy <- validation.map(Consequence.success).getOrElse(N.invalid("merge admission requires selected validation bindings"))
       candidate <- store.scoped("").currentMergeCandidateC(accepted.record)
       checked <- store.scoped("").loadC(N.candidateKey(candidate.namespace, "merge-validated")).flatMap(
         _.map(Consequence.success).getOrElse(N.invalid("merge admission has no saved native validation")))
       _ <- RepositorySyncNativeMergeValidation.completedC(checked, candidate.pending, policy, merge = true)
-      saved <- RepositorySyncMergeAssessment.admitC(store.scoped(""), checked, policy, candidate.namespace)
-      _ <- if (saved == accepted) Consequence.unit else N.invalid("convergence crosses its actual saved merge admission")
-    } yield ()
+      actual <- _committed_merge_c(store, accepted)
+      _ <- if (actual.nonEmpty) store.scoped("").loadC(N.candidateKey(candidate.namespace, "merge-admitted")).flatMap {
+        case Some(saved) if saved == accepted => Consequence.unit
+        case _ => N.invalid("observed commit crosses its actual saved merge admission")
+      } else RepositorySyncMergeAssessment.admitC(store.scoped(""), checked, policy, candidate.namespace).flatMap { saved =>
+        if (saved == accepted) Consequence.unit else N.invalid("convergence crosses its actual saved merge admission")
+      }
+    } yield actual
     publicationBase <- RepositorySyncPublication.retainedBaseC(store)
     committed <- if (publicationBase.nonEmpty) Consequence.success(publicationBase.get)
       else if (accepted.payload.stage == "IntegrationValidated" &&
         CompletionRecords.selected(store.declaration.completionRecords, "repository-sync", store.context.repositoryIdentity).isEmpty)
       Consequence.success(accepted.copy(payload = accepted.payload.copy(finalTip = Some(accepted.payload.after.get.head))))
-      else commitC(store, accepted, authority)
+      else commitC(store, accepted, authority, observed)
     publication <- if (store.declaration.hop.exists(_.cursor.phase == "local")) Consequence.success(Right(committed))
       else RepositorySyncPublication.advanceC(store, committed, authority)
     result <- publication match {
@@ -154,7 +263,7 @@ private[smworkflow] object RepositorySyncNativeConvergence {
     }
   } yield result
 
-  private def commitC(store: N.Store, accepted: N.Stage, authority: AuthorityPort): Consequence[N.Stage] = for {
+  private def commitC(store: N.Store, accepted: N.Stage, authority: AuthorityPort, alreadyCommitted: Option[ObservedMerge]): Consequence[N.Stage] = for {
     observed <- store.loadC("commit-observed")
     intent <- store.loadC("commit-intent")
     result <- observed match {
@@ -163,20 +272,30 @@ private[smworkflow] object RepositorySyncNativeConvergence {
         records <- if (intent.nonEmpty) Consequence.success(intent.get) else recordsC(store, accepted, authority)
         result <- if (accepted.payload.mergeHead.isEmpty && records.payload.indexTree == accepted.payload.indexTree)
           Consequence.success(records.copy(payload = records.payload.copy(finalTip = Some(acceptedHead(accepted)))))
-        else commitPreparedC(store, accepted, records, intent, authority)
+        else commitPreparedC(store, accepted, records, intent, authority, alreadyCommitted)
       } yield result
     }
   } yield result
 
   private def commitPreparedC(store: N.Store, accepted: N.Stage, records: N.Stage,
-    retained: Option[N.Stage], authority: AuthorityPort): Consequence[N.Stage] = for {
+    retained: Option[N.Stage], authority: AuthorityPort, alreadyCommitted: Option[ObservedMerge]): Consequence[N.Stage] = for {
     prepared <- retained match {
-      case Some(value) => Consequence.success(value)
+      case Some(value) => for {
+        actual <- if (alreadyCommitted.nonEmpty) _pending_commit_c(store, value) else _retained_commit_attempt_c(store, value)
+        next <- if (accepted.payload.mergeHead.nonEmpty && actual.firstFailure.nonEmpty && actual.retry.isEmpty && alreadyCommitted.isEmpty) for {
+          // A known failed command need not be replayed until the ordinary
+          // caller advances. Bind this one successor to the exact pending merge.
+          _ <- RepositorySyncNativeMergeValidation.preconditionsC(store, value)
+          _ <- authorizeC(store, authority, Effect.CommitPending)
+          retry <- store.saveC("commit-retry-intent", "native-commit-retried", actual.frontier.record, value.payload)
+          _ <- _commit_pending_c(store, retry, "commit-retry-failure")
+        } yield retry else Consequence.success(actual.frontier)
+      } yield next
       case None => for {
         _ <- authorizeC(store, authority, Effect.CommitPending)
         saved <- store.saveC("commit-intent", "native-commit-prepared", records.record,
           records.payload.copy(stage = "NativeCommitPreparing"))
-        _ <- if (accepted.payload.mergeHead.nonEmpty) E.executeGitC(store.core, GitOperation.CommitPending).flatMap(_.valueC)
+        _ <- if (accepted.payload.mergeHead.nonEmpty) _commit_pending_c(store, saved, "commit-failure")
           else for {
             selection <- org.goldenport.cncf.processexecution.GitSelectionId.parseC("repository-completion-records")
             parent <- GitObjectId.parseC(acceptedHead(accepted))
@@ -187,16 +306,36 @@ private[smworkflow] object RepositorySyncNativeConvergence {
           } yield ()
       } yield saved
     }
-    native <- G.inspectC(store.core)
-    _ <- store.scopeC(native.observed)
-    actual <- G.commitC(store.core, native.observed.head)
+    observed <- alreadyCommitted.map(Consequence.success).getOrElse(for {
+      native <- G.inspectC(store.core)
+      _ <- store.scopeC(native.observed)
+      actual <- G.commitC(store.core, native.observed.head)
+    } yield native -> actual)
+    (native, actual) = observed
     _ <- if (native.mergeHead.isEmpty && native.observed.dirty.isEmpty &&
       actual.parents == (if (accepted.payload.mergeHead.nonEmpty) Vector(accepted.payload.before.head, accepted.payload.mergeHead.get)
         else Vector(acceptedHead(accepted))) && prepared.payload.indexTree.contains(actual.tree)) Consequence.unit
-      else N.uncertain("Selected commit is unfinished or UNKNOWN; retain the existing intent without replay")
+      else if (prepared.payload.commitFailure.nonEmpty)
+        N.invalid("Git commit failed at retained result " + prepared.record.causation.value + "@" + prepared.record.revision.value)
+      else N.uncertain("No completed commit with the selected parents and index tree was observed for retained intent " +
+        prepared.record.causation.value + "@" + prepared.record.revision.value + "; no commit was replayed")
     saved <- store.saveC("commit-observed", "native-commit-observed", prepared.record,
-      prepared.payload.copy(stage = "NativeCommitObserved", finalTip = Some(actual.identity), after = Some(native.observed)))
+      prepared.payload.copy(stage = "NativeCommitObserved", finalTip = Some(actual.identity), after = Some(native.observed), commitFailure = None))
   } yield saved
+
+  private def _commit_pending_c(store: N.Store, intent: N.Stage, failureKey: String): Consequence[Unit] = for {
+    executed <- E.executeGitC(store.core, GitOperation.CommitPending)
+    _ <- executed.outcome match {
+      case GitExecutionOutcome.Failed(code) if code != 0 && executed.value.isEmpty &&
+          executed.processResult.termination == ProcessExecutionTermination.Exited(code) =>
+        val capture = WorkflowSbtCapture.encode(executed.processResult)
+        if (failedCommitCapture(capture)) store.saveC(failureKey, "native-commit-failure-observed", intent.record,
+          intent.payload.copy(commitFailure = Some(capture))).map(_ => ())
+        else N.invalid("Git commit failure capture cannot be retained for " + intent.record.causation.value)
+      case _ => Consequence.unit
+    }
+    result <- executed.valueC
+  } yield result
 
   private def pushC(store: N.Store, accepted: N.Stage, committed: N.Stage, authority: AuthorityPort): Consequence[N.Stage] = for {
     retained <- store.loadC("push-observed")
