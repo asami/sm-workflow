@@ -53,6 +53,47 @@ final class StandaloneFixWorkflowSpec extends AnyWordSpec with Matchers with Giv
   }
   private def passed(s: S.State) = checks.foldLeft(s)((state, check) => observe(state, receipt(check)))
 
+  "Repair trend from failed ScalaTest executions" should {
+    "compare attributed assertion sites and keep an unclassified check failure unknown" in {
+      import org.goldenport.cncf.processexecution.*
+      val check = checks.last
+      val initial = checks.dropRight(1).foldLeft(selected)((state, check) => observe(state, receipt(check)))
+      def _capture_(value: String): ProcessExecutionCapture = {
+        val bytes = value.getBytes(java.nio.charset.StandardCharsets.UTF_8).toVector
+        ProcessExecutionCapture(bytes, bytes.size.toLong, false)
+      }
+      def _replay_(batches: Vector[Vector[Int]]) = batches.zipWithIndex.foldLeft(initial) { case (prior, (sites, i)) =>
+        val output = sites.map(site => s"[info] BehaviorSpec:\n[info] - discovers then validates *** FAILED ***\n" +
+          s"""[info]   "/private/tmp/attempt-$i" did not exist (BehaviorSpec.scala:$site)""").mkString("\n") +
+          (if (sites.isEmpty) "[error] test failed without a site" else "")
+        val process = ProcessExecutionResult(ProcessExecutionTermination.Exited(1), _capture_(output), _capture_(""),
+          Vector.empty, 1L, "fixture-failed-test")
+        val state = initial.copy(generation = i.toLong + 1, repairControl = prior.repairControl)
+        observe(state, receipt(check, false, output).copy(processObservation = Some(process)))
+      }
+
+      Given("the same test exercises successive milestones in a single selected check")
+      When("each execution fails at a different assertion or lacks a comparable diagnostic")
+      val progress = _replay_(Vector(Vector(10), Vector(20), Vector(30), Vector(40)))
+      val unknown = _replay_(Vector.fill(4)(Vector.empty[Int]))
+      Then("the named test and generic check failure alone do not stop the repair")
+      progress.stage shouldBe "Repair"
+      progress.findings.head should include("discovers then validates")
+      unknown.stage shouldBe "Repair"
+      unknown.repairControl.observations.map(_.findings).forall(_.isEmpty) shouldBe true
+
+      When("four retained results establish recurrence, oscillation, or unresolved set growth")
+      val repeated = _replay_(Vector.fill(4)(Vector(10)))
+      val alternating = _replay_(Vector(Vector(10), Vector(20), Vector(10), Vector(20)))
+      val growing = _replay_((1 to 4).map(n => (1 to n).map(_ * 10).toVector).toVector)
+      Then("only the stable divergence patterns stop despite changing temporary paths")
+      Vector(repeated -> "stall", alternating -> "oscillation", growing -> "regression").foreach { (state, reason) =>
+        state.stage shouldBe "Human"
+        state.message should include(reason)
+      }
+    }
+  }
+
   "Retained confirmed terminal validation" should {
     "admit only an attributable passing native observation and retain an unresolved intent" in {
       import org.goldenport.cncf.processexecution.*

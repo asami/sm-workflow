@@ -198,6 +198,9 @@ retained direction. The same Session and complete old history prefix remain;
 only current stage and the optional retained direction change. The original stop
 reason remains in the payload and original opaque target. Counters, observations,
 limit, failed receipts, candidate, generation and frozen input remain unchanged.
+When that Repair completes, a new trend uses fresh observations. The original
+direction still retains the acknowledged trend and the cumulative repair
+allowance is unchanged.
 Before the append, ContinueRepair requires the current host repository/root/branch
 to match the retained payload, then uses the existing native read-only Git/root,
 HEAD, index and scoped working-tree observation (`freshC`) against the saved

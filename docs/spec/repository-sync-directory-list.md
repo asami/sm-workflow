@@ -263,6 +263,12 @@ executed successful test and no failures, cancellations or aborted suites.
 Every selected check and any required lint or review still applies. Assessment
 consumes the retained check receipts for the current candidate.
 
+A selected native check batch uses its declared checks without allocating an
+extra SBT Compile fallback. Leaving SBT batch admission therefore keeps the
+candidate slot stable. A previously allocated native candidate with the old
+unused fallback can reopen if its exact legacy slot is still derivable from
+the current host policy. The fallback is not selected for execution.
+
 Every known managed continuation independently derives its logical binding and
 Slot from the current ordinary per-call validation and assessment policy. The
 logical reference and complete derived Slot must equal the retained selection

@@ -116,6 +116,13 @@ The generic sentence identifying a failed SBT check is not a complete unresolved
 finding catalog. Repeated failure of that check alone cannot distinguish
 improving diagnostics from a stall; this coarse case retains unknown trend and
 the ordinary automatic budget. No extra AI classification call is required.
+For StandaloneFix and DelegateTask, a retained ScalaTest failure contributes
+the selected check, attributed suite, test and assertion site from the
+reporter. A Scala 3 compiler error contributes its code and source-relative
+site when both are available. A missing or clipped diagnostic keeps the
+observation unknown. Rendered findings remain available for repair and
+reporting. A repeated read of the same observation does not extend the
+trend window.
 Four equal nonempty sets establish sustained recurrence; alternating distinct
 sets A/B/A/B establish oscillation; three successive strict set expansions
 across four observations establish sustained regression. These are runtime

@@ -751,13 +751,15 @@ private[admission] object BoundedWorkIncludedAi {
       else S.completedC(work, reply.result, attempt.resultReference) match {
         case Consequence.Failure(_) => _fallback_c(plan, record, payload,
           attempt.copy(status = Status.Rejected, reason = Reason.InvalidResult, reply = None))
-        case Consequence.Success(next) => reply.patch match {
-          case None => _accept_c(plan, record, payload, attempt, reply, next)
-          case Some(patch) if S.submissionSatisfied(payload.state, reply.result.conditions) &&
-            reply.result.unresolvedQuestions.isEmpty => _apply_c(plan, record, payload, attempt, reply, patch, next)
-          case _ => _fallback_c(plan, record, payload,
-            attempt.copy(status = Status.Rejected, reason = Reason.InvalidResult, reply = None))
-        }
+        case Consequence.Success(completed) =>
+          val next = if (work.kind == "Repair") BoundedWorkRuntime.afterCompletedRepair(payload, completed) else completed
+          reply.patch match {
+            case None => _accept_c(plan, record, payload, attempt, reply, next)
+            case Some(patch) if S.submissionSatisfied(payload.state, reply.result.conditions) &&
+              reply.result.unresolvedQuestions.isEmpty => _apply_c(plan, record, payload, attempt, reply, patch, next)
+            case _ => _fallback_c(plan, record, payload,
+              attempt.copy(status = Status.Rejected, reason = Reason.InvalidResult, reply = None))
+          }
       }
     case _ => plan.owner.invalid("Retained included AI result has no typed reply at the recorded checkpoint")
   }

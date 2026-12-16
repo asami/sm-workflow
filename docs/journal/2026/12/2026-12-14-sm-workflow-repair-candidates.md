@@ -210,3 +210,23 @@ The timeout continuation authenticates the original pending merge. A change
 to the rule sources or the validated application source needs a fresh
 candidate in the same Session, with the timeout and previous checks retained
 as history. [Candidate qualification and exact continuation boundary](/Users/asami/backup/work.d/2026/12/14/sm-workflow/repository-sync-lint-qualification/qualification.md).
+
+## Cozy P97-01 — review preparation and exact TestOnly coverage
+
+The provider owns evidence of whether it sent a request. A generic dispatch
+can fail during route preparation and return without ever invoking a provider.
+Retaining that distinction lets the Workflow use an already admitted
+independent alternate. An attempt with uncertain effects stays unresolved.
+Diagnostic route logs can explain where processing stopped, while the recorded
+producer outcome determines which recovery the Workflow may perform.
+
+A successful check describes the selected program and the suites observed
+in its report. The Step's later review can require a particular suite that the
+original fixed TestOnly program omitted. Carry the original receipts forward and
+select a registered program for the additional suite on the retained candidate.
+Require positive evidence for that suite before issuing the next review. This
+avoids rerunning Compile or interpreting a different suite's success as coverage.
+
+[Provider result handling](../../../spec/native-host-execution.md#phase-and-step-design-caller)
+and [focused review follow-up](../../../spec/goal-phase-precommit-step-review.md#incomplete-independent-review)
+describe the operating contracts.

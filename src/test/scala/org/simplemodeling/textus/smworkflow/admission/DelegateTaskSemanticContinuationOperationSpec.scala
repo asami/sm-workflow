@@ -514,7 +514,7 @@ class DelegateTaskSemanticContinuationOperationSpec extends AnyWordSpec with org
         val work = GoalPhaseNativeMetadata.normalizePublicJson(raw).toOption.get.as[S.Work].toOption.get
         work.session shouldBe retainedsession
         work.kind shouldBe "Repair"
-        work.state.generation shouldBe 3
+        work.state.generation shouldBe original.state.generation
         work.state.automaticCount shouldBe 2
         work.state.ordinaryCount shouldBe 2
         work.state.candidate shouldBe original.state.candidate
@@ -612,14 +612,18 @@ class DelegateTaskSemanticContinuationOperationSpec extends AnyWordSpec with org
           val delivered = _take(S.completedC(work, result, ContextReference(implementationreference.identity, "1")))
             .copy(generation = 3, automaticCount = 2, ordinaryCount = 2)
           val candidate = S.Candidate(payload.baseHead, actualtree, Vector.empty, "")
-          val stopped = (1 to 4).foldLeft(delivered) { (state, _) =>
-            val captured = _take(S.candidateC(state.copy(stage = "Inspect"), candidate))
+          val stopped = (0 until 4).foldLeft(delivered) { (state, offset) =>
+            val generation = delivered.generation + offset
+            val captured = _take(S.candidateC(state.copy(stage = "Inspect", generation = generation), candidate))
             val check = captured.selected.head
-            val receipt = RepositorySyncNativeMergeValidation.Receipt(check.identity, "exited", Some(1),
-              "[error] SPEC fixture-owned failure diagnostic; no test executed\n" * 800, "",
-              Some(WorkflowSbtValidation.Facts(check.kind, WorkflowSbtValidation.Outcome.Failed, None, None)))
+            val observed = GoalTaskRepairContinuationFixture.failedReceipt(check)
+            val stdout = ("[info] SPEC fixture-owned log padding\n" * 800) + observed.stdout
+            val bytes = stdout.getBytes(java.nio.charset.StandardCharsets.UTF_8).toVector
+            val receipt = observed.copy(stdout = stdout, processObservation = observed.processObservation.map(
+              _.copy(stdout = ProcessExecutionCapture(bytes, bytes.size.toLong, false))))
             _take(S.observedC(_take(S.intentC(captured)), receipt))
           }
+          stopped.repairControl.observations.map(_.reference).distinct.size shouldBe 4
           stopped.stage shouldBe "Human"
           stopped.repairControl.stop should not be empty
           payload.copy(state = stopped)
@@ -752,7 +756,7 @@ class DelegateTaskSemanticContinuationOperationSpec extends AnyWordSpec with org
         Then("the actual pending Repair retains the original semantic facts, both directions and cumulative allowance")
         collectionrevision should be > target.frontierRevision
         current.state.stage shouldBe "Repair"
-        current.state.generation shouldBe 3
+        current.state.generation shouldBe original.state.generation
         current.state.automaticCount shouldBe 2
         current.state.ordinaryCount shouldBe 2
         current.state.candidate shouldBe original.state.candidate

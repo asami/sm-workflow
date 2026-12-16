@@ -87,6 +87,12 @@ private[smworkflow] object GoalPhaseReviewFollowup {
 
   def applies(target: GoalPhaseQualification.Target): Boolean = target.policyIdentity == _policy
 
+  private[admission] def missingCandidateSuite(suite: String, candidate: Vector[String],
+    receipts: Vector[RepositorySyncNativeMergeValidation.Receipt]): Boolean =
+    suitesValid(Vector(suite)) && candidate.contains("src/test/scala/" + suite.replace('.', '/') + ".scala") &&
+      !receipts.exists(_.sbt.filter(_.outcome == WorkflowSbtValidation.Outcome.Succeeded)
+        .flatMap(_.selection).exists(selection => selection.testsRun > 0 && selection.testClasses.contains(suite)))
+
   def check(program: Program): V.Check =
     V.Check("review-test-only-" + program.ordinal, program.ordinal, WorkflowSbtValidation.Kind.TestOnly)
 

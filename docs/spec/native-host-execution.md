@@ -823,6 +823,22 @@ Keep the original diagnostic and the tool or rollback outcome distinct from
 final validation. The approved Phase 28.1 local release and its focused
 qualification leave production-project qualification separate.
 
+#### Repair provider preparation
+
+GoalPhase uses the retained generic dispatch conclusion to distinguish a
+preparation failure with proof of non-dispatch from an unconfirmed attempt.
+Exact non-dispatch on the first ordinary RepairStep provider attempt gives
+control back to the already selected Codex fallback when available. The
+owner restores the same candidate, Plan, review and repair count. Advance
+can apply this interpretation to an older retained unconfirmed outcome
+after checking its native intent, result and work binding. If old software
+already retained consecutive ordinary attempts at the same repair boundary,
+each must prove non-dispatch and bind to the same candidate and check.
+Advance then issues the retained Codex assignment from the latest result.
+Historical rows and the repair count stay intact. Missing or crossed
+evidence prevents that handback, and a repeated Advance issues no further
+provider or caller work.
+
 #### Bounded API review and provider usage
 
 Ordinary Advance owns execution routing for a fresh independent ReviewStep or
@@ -2524,6 +2540,13 @@ attempts and their actual outcomes. A second unusable response may lead to the
 retained independent Codex assignment when its route remains authorized.
 The caller handles only an issued Request. Exceptional eligible reissues may
 still use the separately authorized `reissueUnknownReview` operation option.
+
+For a routed review whose producer explicitly attests that the complete
+preparation stopped before dispatch, retain the structured causes and make the
+existing admitted independent alternate eligible. Keep the separate daily
+configuration diagnostic. A route-local failure, an adapter failure without
+the producer attestation, or an unresolved dispatch retains the existing
+unknown behavior. Provider diagnostics alone do not change a saved attempt.
 
 New GoalTask and destination DelegateTask Starts preflight their prospective
 semantic stages through the same pure operating-profile capture used by GoalPhase.

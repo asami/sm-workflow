@@ -76,6 +76,18 @@ authorized ordinary Step commit resets `stepReviewRequired` for the next Step or
 whole-Phase inspection. Unrelated conditional Steps keep their normal admission
 behavior. Old successful validation receipts remain immutable historical facts.
 
+For a fresh review, a host configured with `textus.ai.profile=codex-cli`,
+`textus.ai.bounded-task.openai=false` and
+`textus.ai.bounded-task.local-ollama=false` uses the existing independent Codex
+assignment. A registered provider runner cannot select the included review or
+Claude route under this configuration. The ordinary review receives the
+retained candidate and check receipt. An earlier provider intent with an
+unknown effect keeps its existing recovery rules.
+
+A generic provider's caller recommendation must fit the retained independent
+caller assignment. If it disagrees, the workflow retains the returned receipt
+as unbound and does not issue work on that recommendation.
+
 ## R4 — Refusal boundary
 
 PhaseClosing, Decision, current Human or Work suspensions, required-review
@@ -139,6 +151,19 @@ select one exact registered suite with `advanceGoalPhase --sessionId ID
 issued. Then use ordinary `advanceGoalPhase --sessionId ID` with no special
 argument. The existing answer and candidate/check references are verified.
 The old rationale is not parsed as a test request or evidence of success.
+
+Before a reviewer is issued, the same operation can select a registered suite
+whose conventional Scala test source is in the checked Step candidate. A
+passed TestOnly check for another suite does not cover this request. The runtime
+retains the original receipts and selects only the missing suite. The
+supplemental TestOnly must demonstrate actual execution of the selected suite.
+
+The owner can also select that missing suite after the bounded provider call
+has returned an explicitly retained unknown result without an issued review
+worker. The old attempt remains unknown in history. The supplemental
+validation creates a distinct check receipt, and only its success can lead
+to a new review of the augmented evidence. An outstanding provider intent
+with no returned outcome does not qualify.
 
 ### Carry Step evidence into Phase evaluation
 

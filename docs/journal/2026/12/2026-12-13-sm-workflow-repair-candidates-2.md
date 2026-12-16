@@ -8,7 +8,7 @@ learns of the delivery. Each decision needs evidence specific to that boundary.
 
 ## 1. A recurring test name hides progress inside the test
 
-**Open — repair trend classification.** In the CNCF delegation
+**Implemented — repair trend classification.** In the CNCF delegation
 `P17-15-CNCF-SCALA-WORKSPACE-20261213`, the same large-worktree test
 covered BSP discovery, Metals, recompilation, Scalafix and Scalafmt.
 Metals added the missing import and the changed source compiled. Later
@@ -32,6 +32,11 @@ detection of a persistent cause, alternating causes and sustained growth
 of unresolved findings. Splitting one fixture into more tests would only
 address this particular producer.
 
+The [repair trend policy](../../../spec/runtime-owned-repair-control.md#minimal-runtime-policy-v1)
+uses the selected check and retained assertion site or compiler diagnostic site
+for comparison. The complete report remains available to the repair. A report
+without a comparable site leaves the trend unknown.
+
 **Regression.** Replay the P17-15 sequence under a single test name.
 Expect automatic continuation through the distinct failures. Also exercise
 four repetitions of one cause with changing temporary paths, an A/B/A/B
@@ -39,7 +44,7 @@ cycle and a growing unresolved set. Each genuine divergence must still stop.
 
 ## 2. One new failure reopens an acknowledged trend
 
-**Open — DelegateTask continuation.** At 5/10 the generation 6 decision
+**Implemented — DelegateTask continuation.** At 5/10 the generation 6 decision
 covered observations from generations 3–6. After `ContinueRepair`, the
 generation 7 decision at 6/10 used generations 4–7. Three observations
 had already contributed to the previous decision. Only one was new.
@@ -60,6 +65,10 @@ all counters, applicable successful checks and failed attempts across
 continuations. Separate unresolved process effects and genuinely new
 authority from trend decisions. An existing pending Human decision still
 requires its supported admission path.
+
+GoalTask and DelegateTask keep the acknowledged observations in the admitted
+direction. Completion of its authorized Repair starts a fresh trend with the
+same cumulative allowance. This works with previously stored directions.
 
 **Regression.** Admit the generation 6 direction, restart the host and
 replay generation 7. Expect no new trend question from the overlapping

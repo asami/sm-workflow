@@ -66,7 +66,7 @@ private[admission] object RepositorySyncReviewInputContinuationFixture {
   * production eligibility predicates. Native process evidence is separate.
   * @since   Nov.  3, 2026
   *  version Nov. 26, 2026
-  * @version Dec.  3, 2026
+  * @version Dec. 14, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
@@ -292,6 +292,29 @@ final class RepositorySyncReviewInputContinuationSpec extends AnyWordSpec with M
       direction.asJson.as[R.Direction] shouldBe Right(direction)
       invalidtargets.foreach(_.isLeft shouldBe true)
       invaliddirections.foreach(_.isSuccess shouldBe false)
+    }
+
+    "continue technical input review after a retained merge check continuation" in {
+      Given("a staged successor with its own pending and validated references")
+      def _with_namespace_(namespace: String): R.Target = {
+        val pending = target.candidate.pending.copy(reference =
+          ContextReference("session:native-" + S.phaseKey(target.phase, namespace, "pending-merge"), "1"))
+        val validated = target.validated.copy(reference =
+          ContextReference("session:native-" + S.phaseKey(target.phase, namespace, "merge-validated"), "1"))
+        target.copy(namespace = namespace, candidate = target.candidate.copy(pending = pending), validated = validated)
+      }
+      val successor = _with_namespace_("merge-check-continuation-614")
+      val result = M.Result("decision-needed", "Technical mapping for the successor", Vector.empty, Some(mapping))
+
+      When("the saved review is bound to the actual successor and the same original validation")
+      val direction = take(R.semanticDirectionC(successor, result, successor.review.result))
+
+      Then("the successor is accepted and crossed or malformed namespaces are rejected")
+      direction.target shouldBe successor
+      direction.reference shouldBe successor.review.result
+      R.decodeTarget(successor.asJson) shouldBe Right(successor)
+      R.decodeTarget(successor.copy(validated = target.validated).asJson).isLeft shouldBe true
+      R.decodeTarget(_with_namespace_("merge-check-continuation-0").asJson).isLeft shouldBe true
     }
   }
 

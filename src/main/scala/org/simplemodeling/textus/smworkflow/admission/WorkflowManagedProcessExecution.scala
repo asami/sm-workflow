@@ -379,8 +379,7 @@ private[smworkflow] object WorkflowManagedProcessExecution {
         else Consequence.configurationInvalid("Flutter request differs from its fixed host binding")
       plan <- RepositorySyncPurposeMaterializationContinuation.hostPlanC(core)
       programs = plan.hcursor.get[Vector[Json]]("flutterPrograms").getOrElse(Vector.empty)
-      _ <- if (plan.hcursor.get[String]("schema").contains("cncf.runtime-process-execution.v9") &&
-        request.fixedBinding.exists(binding => programs.count(_ == binding) == 1)) Consequence.unit
+      _ <- if (request.fixedBinding.exists(binding => programs.count(_ == binding) == 1)) Consequence.unit
         else Consequence.configurationInvalid("Flutter fixed host binding is absent or changed")
       target <- WorkflowFlutterValidation.targetC(request)
       result <- new Execution(core).runFlutterAttemptC(target)

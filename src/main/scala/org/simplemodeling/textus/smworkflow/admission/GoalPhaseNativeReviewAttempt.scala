@@ -18,7 +18,8 @@ import GoalPhaseOrderedProgression as O
 /** Owns the saved dispatch boundary for one independent native GoalPhase review.
   * @since   Nov. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 11, 2026
+  *  version Dec. 11, 2026
+  * @version Dec. 15, 2026
   */
 private[admission] object GoalPhaseNativeReviewAttempt {
   val intentCause = "ordered-native-review-api:intent"
@@ -193,6 +194,11 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       (value.value.outcome.exists(o => o.status == "uncertain" && o.reason == "provider-result-unconfirmed") ||
         returnedResultRejection(value)) &&
       _reissue_boundary(value, returnedResultRejection(value))
+
+  private[admission] def returnedUnconfirmed(value: Retained): Boolean =
+    value.grouped.isEmpty && value.value.outcome.exists(outcome =>
+      outcome.status == "uncertain" && outcome.reason == "provider-result-unconfirmed") &&
+      _reissue_boundary(value, allowFollowupRejection = false)
 
   def automaticReturnedDailyReissue(value: Retained): Boolean = {
     val effective = _effective_result_attempt(value)
@@ -699,6 +705,11 @@ private[admission] object GoalPhaseNativeReviewAttempt {
 
   def dispatchFailure(conclusion: Conclusion, dailyProperty: Option[String] = None): Outcome =
     WorkflowAiDispatch.configurationPreflight(conclusion, dailyProperty) match {
+      case Some(preflight) if preflight.stage == "daily-provider-preparation" => Outcome("configuration-error", _provider_configuration,
+        Some(Receipt(None, None, preflight.asJson)))
+      case _ if WorkflowAiDispatch.preparationNotDispatched(conclusion) =>
+        Outcome("not-dispatched", _preparation_not_dispatched,
+          Some(Receipt(None, None, WorkflowAiDispatch.conclusionEvidence(conclusion))))
       case Some(preflight) => Outcome("configuration-error", _provider_configuration,
         Some(Receipt(None, None, preflight.asJson)))
       case None => Outcome("uncertain", "provider-result-unconfirmed",
@@ -950,6 +961,8 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       case WorkflowAiDispatch.Disposition.CallerExecution if value.apiDisposition.contains(WorkflowAiDispatch.ApiDisposition.Uncertain) &&
           dailyUncertain(binding, Outcome("uncertain", "provider-result-unconfirmed", receipt)) =>
         Outcome("uncertain", "provider-result-unconfirmed", receipt)
+      case WorkflowAiDispatch.Disposition.CallerExecution if _retained_caller(binding, facts).isEmpty =>
+        Outcome("uncertain", "provider-result-unbound", receipt)
       case WorkflowAiDispatch.Disposition.CallerExecution => Outcome("caller-execution", value.reason.map(_.wire).getOrElse("missing reason"), receipt)
       case WorkflowAiDispatch.Disposition.ApiDeclined => Outcome("not-dispatched", "included-allowance-declined", receipt)
       case WorkflowAiDispatch.Disposition.Unavailable if binding.usesPrepaidRouting &&
@@ -1440,6 +1453,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
   private val _source_followup_failures = Set("source-evidence-unavailable-or-crossed", "crossed-context", "invalid-context",
     "invalid-range", "duplicate-evidence", "source-unavailable", "crossed-source", "source-identity-mismatch",
     "range-unavailable", "encoded-limit-exceeded", "unsupported-round")
+  private val _preparation_not_dispatched = "provider-preparation-not-dispatched"
   private val _no_dispatch = _source_followup_failures ++ Set(
     GoalPhaseOperatingProfiles.providerPolicyMissing, GoalPhaseOperatingProfiles.providerPolicyExcluded,
     WorkflowAiDispatch.RunnerRefusal.RequiredUnavailable.wire, WorkflowAiDispatch.RunnerRefusal.InvalidPolicy.wire, "runtime-api-route-not-selected", "bounded-runner-unavailable", "typed-dispatch-runner-unavailable", "independent-disposition-unavailable",
@@ -1524,13 +1538,18 @@ private[admission] object GoalPhaseNativeReviewAttempt {
         })
       case "completed" => outcome.reason == "included-provider-result" && outcome.result.exists(_valid_result) &&
         outcome.receipt.exists(_completed_receipt(binding, _, None))
+      case "not-dispatched" if outcome.reason == _preparation_not_dispatched => outcome.result.isEmpty &&
+        outcome.receipt.exists { receipt =>
+          val codes = receipt.facts.hcursor.get[Vector[Json]]("conclusionCauses").toOption.toVector.flatten
+            .flatMap(_.hcursor.get[String]("code").toOption)
+          receipt.provider.isEmpty && receipt.model.isEmpty && WorkflowAiDispatch.preparationCodesNotDispatched(codes)
+        }
       case "not-dispatched" => packagesize || (_no_dispatch(outcome.reason) && outcome.result.isEmpty)
       case "caller-execution" => outcome.result.isEmpty && _text(outcome.reason) && outcome.receipt.exists { receipt =>
         val cursor = receipt.facts.hcursor
-        val fallback = binding.profile.flatMap(_.fallbackDecision)
         _generic_receipt(binding, receipt) && cursor.get[String]("ai.task.disposition").contains("caller-execution") &&
           cursor.get[String]("ai.task.reason").contains(outcome.reason) &&
-          fallback.exists(decision => WorkflowAiDispatch.retainedCaller(decision, receipt.facts).nonEmpty) &&
+          _retained_caller(binding, receipt.facts).nonEmpty &&
           cursor.get[Option[String]]("ai.task.api_disposition").toOption.flatten.forall(
             Set("api-declined", "api-failed", "api-uncertain"))
       }
@@ -1542,6 +1561,9 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       case _ => false
     })
   }
+
+  private def _retained_caller(binding: Binding, facts: Json): Option[WorkflowAiDispatch.Decision] =
+    binding.profile.flatMap(_.fallbackDecision).flatMap(WorkflowAiDispatch.retainedCaller(_, facts))
 
   private def _generic_receipt(binding: Binding, receipt: Receipt): Boolean = {
     val cursor = receipt.facts.hcursor

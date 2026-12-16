@@ -64,6 +64,7 @@ final class NativeSemanticResultProjectionCliSpec extends AnyWordSpec with Match
       val runtime = sys.props.get("smworkflow.spec.cncfRuntime").orElse(sys.env.get("SM_WORKFLOW_SPEC_CNCF_RUNTIME"))
         .orElse(Some(candidateRuntime(car)))
       scenario.selectPackagedInstalled(F.PackagedInstalled(fixtureExecutable, car, runtime))
+      scenario.selectOfflineAiRuntime(isolateHome = true)
       val prepared = scenario.prepareHostInput("prepareGoalStart", scenario.selectedGoalPreparationInput.toRecord())
       withClue(prepared.invocation.logs) { prepared.exitCode shouldBe 0 }
       scenario.selectPreparedImport(prepared)
