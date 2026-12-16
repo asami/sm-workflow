@@ -133,15 +133,16 @@ private[smworkflow] object RepositorySyncPurposeWorkspace {
     _ <- policy.validateC
     assessment <- policy.assessment.map(Consequence.success).getOrElse(N.invalid("Managed Purpose ordinary assessment policy is absent"))
     _ <- RepositorySyncMergeAssessment.validateC(assessment)
-    _ <- if (document) Consequence.unit else policy.setupRequired.fold(Consequence.unit)(N.invalid[Unit])
+    inputs = RepositorySyncDocumentInputs.Assessment(changed,
+      changed.filter(path => store.declaration.documentInputs.exists(p => RepositorySyncProgramImpact.covers(p.consumedPaths, path))),
+      changed.filterNot(path => store.declaration.documentInputs.exists(p =>
+        RepositorySyncProgramImpact.covers(p.documentPaths, path) || RepositorySyncProgramImpact.covers(p.consumedPaths, path))),
+      Vector.empty, "Actual prepared Purpose tree changes")
+    _ <- C.setupReason(policy, inputs).fold(Consequence.unit)(N.invalid[Unit])
     checks <- if (document) Consequence.success(Vector.empty[C.Check]) else for {
       impact <- policy.impact.map(Consequence.success).getOrElse(N.invalid("Managed Purpose program inputs require ordinary declared coverage; no FULL is inferred"))
       _ <- RepositorySyncProgramImpact.validateC(impact)
-      selected = RepositorySyncProgramImpact.select(impact, RepositorySyncDocumentInputs.Assessment(changed,
-        changed.filter(path => store.declaration.documentInputs.exists(p => RepositorySyncProgramImpact.covers(p.consumedPaths, path))),
-        changed.filterNot(path => store.declaration.documentInputs.exists(p =>
-          RepositorySyncProgramImpact.covers(p.documentPaths, path) || RepositorySyncProgramImpact.covers(p.consumedPaths, path))),
-        Vector.empty, "Actual prepared Purpose tree changes"))
+      selected = RepositorySyncProgramImpact.select(impact, inputs)
       _ <- if (selected.checks.nonEmpty) Consequence.unit else N.invalid("Managed Purpose program inputs have no covered ordinary checks")
     } yield selected.checks
     _ <- if (checks.exists(check => check.ordinaryDiscovery || check.metadata.nonEmpty || check.invocation.nonEmpty))

@@ -420,7 +420,8 @@ private[smworkflow] object RepositorySyncNativeProgression {
         setup <- RepositorySyncNativeMergeValidation.integratedSetupReasonC(store, integrated, policy)
         checked <- if (setup.nonEmpty) Consequence.success(integrated)
           else RepositorySyncNativeMergeValidation.advanceIntegratedC(store, integrated, policy)
-        refusal = setup.orElse(checked.payload.validation.toVector.flatMap(_.groups.values.flatMap(_.refusal)).headOption)
+        refusal = setup.orElse(RepositorySyncNativeMergeValidation.pythonAdmissionSetup(checked.payload))
+          .orElse(checked.payload.validation.toVector.flatMap(_.groups.values.flatMap(_.refusal)).headOption)
         wire <- if (refusal.nonEmpty) Consequence.success(NativeWorkflowOperationOutput.repositoryWait(store.identity,
           refusal.get, "ValidationSetupRequired"))
           else if (checked.payload.stage == "IntegrationValidated" && convergence.nonEmpty)
@@ -458,7 +459,9 @@ private[smworkflow] object RepositorySyncNativeProgression {
       pending.payload.stage)) else validation match {
     case Some(policy) if policy.assessment.nonEmpty => for {
       checked <- RepositorySyncNativeMergeValidation.advanceC(store, pending, policy, namespace)
-      setup <- if (checked.payload.validation.exists(_.groups.values.exists(_.refusal.nonEmpty)))
+      pythonSetup = RepositorySyncNativeMergeValidation.pythonAdmissionSetup(checked.payload)
+      setup <- if (pythonSetup.nonEmpty) Consequence.success(pythonSetup)
+        else if (checked.payload.validation.exists(_.groups.values.exists(_.refusal.nonEmpty)))
         Consequence.success(checked.payload.validation.toVector.flatMap(_.groups.values.flatMap(_.refusal)).headOption.map("ValidationSetupRequired: " + _))
         else if (checked.payload.stage == "PendingMergePrepared" && store.declaration.runtimeCleanSync)
         RepositorySyncDocumentInputs.captureC(store, pending).flatMap(
