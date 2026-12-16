@@ -105,7 +105,7 @@ private[admission] abstract class NativeRepositoryPurposeFullReportCases(multire
 
   private def _call_car(scenario: F.Scenario, car: Path, operation: String, arguments: Vector[String]): F.Result = {
     val launcher = Path.of(sys.env("SM_WORKFLOW_SPEC_PURPOSE_CNCF"))
-    scenario.callInstalledCar(launcher, car, "0.5.6-SNAPSHOT", "RepositorySyncService", operation, arguments)
+    scenario.callInstalledCar(launcher, car, org.goldenport.cncf.CncfVersion.current, "RepositorySyncService", operation, arguments)
   }
 
   private def _capture(car: Option[Path] = None): (F.Scenario, String, F.Result) = {

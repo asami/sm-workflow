@@ -808,9 +808,11 @@ final class NativePrivateSbtPluginDeliveryCliSpec extends AnyWordSpec with Nativ
     Path.of(sys.env("SM_WORKFLOW_SPEC_INSTALLED_COMMAND")).resolveSibling("cncf")
   override protected def commonDelegateComponentFile: Option[Path] =
     Some(Path.of(sys.env("SM_WORKFLOW_SPEC_COMPONENT_FILE")))
-  override protected def commonDelegateCall(scenario: F.Scenario, service: String, operation: String, arguments: Vector[String]): F.Result =
-    scenario.callInstalledCar(commonDelegateExecutable, commonDelegateComponentFile.get, "0.5.6-SNAPSHOT",
+  override protected def commonDelegateCall(scenario: F.Scenario, service: String, operation: String, arguments: Vector[String]): F.Result = {
+    val car = commonDelegateComponentFile.getOrElse(fail("Select the packaged component for private plugin delivery"))
+    scenario.callInstalledCar(commonDelegateExecutable, car, org.goldenport.cncf.CncfVersion.current,
       service, operation, Vector("--component-file=" + sys.env("SM_WORKFLOW_SPEC_AI_RUNTIME_COMPONENT_FILE")) ++ arguments)
+  }
 
   "Installed private sbt plugin delivery" should {
     "publish the accepted plugin with its fixed producer and retain it through normal Return" in {
