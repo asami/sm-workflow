@@ -119,18 +119,28 @@ lazy val strictGeneratedQualification = settingKey[Boolean]("Explicitly qualify 
 lazy val strictCoreQualification = settingKey[Boolean]("Explicitly qualify C04 consumers of the adopted Core collection API")
 lazy val strictCoreGeneratedSourceDir = settingKey[Option[File]]("Explicit adopted Cozy C3 generated-output resource")
 lazy val strictCoreGeneratedSources = taskKey[Seq[File]]("Verify and stage the adopted Cozy C3 compiler and its direct ABI")
+lazy val declaredCncfVersion = settingKey[String]("CNCF compile dependency declared in project.yaml")
 lazy val cncfSourceSettings: Seq[Def.Setting[_]] = cncfSourceProject.toSeq.flatMap { source => Seq(
+  declaredCncfVersion := {
+    ProjectYamlBuild.dependencies(cozyProjectMetadata.value).collect {
+      case module if module.organization == "org.goldenport" && module.name == "goldenport-cncf" &&
+        module.configurations.isEmpty => module.revision
+    } match {
+      case Seq(revision) => revision
+      case _ => sys.error("Expected exactly one CNCF compile dependency in project.yaml")
+    }
+  },
   cozyDevelopmentProjectReferences := Some(Seq(
     ProjectReference(ProjectRef(thisProjectRef.value.build, "scalaLintRules"),
       Coordinate("org.simplemodeling", "scala-lint-rules_2.13", "0.1.0-SNAPSHOT"), "scalafix", "scalafix"),
     ProjectReference((source / thisProjectRef).value,
-      Coordinate("org.goldenport", "goldenport-cncf_3", "0.5.7-SNAPSHOT"),
+      Coordinate("org.goldenport", "goldenport-cncf_3", declaredCncfVersion.value),
       "compile->compile;runtime->runtime", "source")
   )),
   libraryDependencies ~= (_.filterNot(m => m.organization == "org.goldenport" && m.name == "goldenport-cncf")),
   validateCncfSource := {
     require((source / organization).value == "org.goldenport" && (source / moduleName).value == "goldenport-cncf" &&
-      (source / version).value == "0.5.7-SNAPSHOT" && (source / scalaVersion).value == scalaVersion.value,
+      (source / version).value == declaredCncfVersion.value && (source / scalaVersion).value == scalaVersion.value,
       "Selected CNCF source coordinates differ from project.yaml")
   },
   Compile / compile := ((Compile / compile) dependsOn validateCncfSource).value,
@@ -139,7 +149,8 @@ lazy val cncfSourceSettings: Seq[Def.Setting[_]] = cncfSourceProject.toSeq.flatM
   Compile / dependencyClasspath := SmWorkflowCncfDevelopmentBuild.runtimeClasspath(
     (Compile / dependencyClasspath).value, (source / Compile / classDirectory).value,
     (source / Compile / packageBin).value, (source / organization).value,
-    (source / moduleName).value, (source / scalaBinaryVersion).value, (source / version).value),
+    (source / moduleName).value, (source / scalaBinaryVersion).value, (source / version).value,
+    declaredCncfVersion.value),
   validateCncfPublicationClasspath := {
     val classpath = (Compile / dependencyClasspath).value
     val archive = (source / Compile / packageBin).value.getCanonicalFile

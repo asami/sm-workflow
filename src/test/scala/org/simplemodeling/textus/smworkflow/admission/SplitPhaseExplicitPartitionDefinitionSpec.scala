@@ -4,9 +4,10 @@ import io.circe.Json
 import io.circe.generic.auto.*
 import io.circe.syntax.*
 import java.net.URLClassLoader
-import java.nio.file.{Files, Path}
+import java.nio.file.Files
 import org.goldenport.Consequence
 import org.goldenport.cncf.workflow.StateMachineOperationIdentity
+import org.simplemodeling.textus.smworkflow.PackagingInputs
 import org.scalatest.GivenWhenThen
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
@@ -21,7 +22,8 @@ import SplitPhasePartitionEnumeration.EdgeDisposition
 /**
   * @since Oct.  2, 2026
   *  version Oct. 24, 2026
-  * @version Nov.  6, 2026
+  *  version Nov.  6, 2026
+  * @version Dec. 17, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
@@ -95,7 +97,7 @@ final class SplitPhaseExplicitPartitionDefinitionSpec extends AnyWordSpec with M
     }
     "retain the converted Judgment policy and every Required correlation in the actual component JAR" in {
       Given("the normal packageBin artifact containing the complete official ABI resources")
-      val jar = Path.of("target/scala-3.3.8/textus-sm-workflow_3-0.1.1-SNAPSHOT.jar")
+      val jar = PackagingInputs.jar
       Files.isRegularFile(jar) shouldBe true
       val loader = new URLClassLoader(Array(jar.toUri.toURL), null)
       try {
