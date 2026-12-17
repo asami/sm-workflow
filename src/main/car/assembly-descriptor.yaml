@@ -1,14 +1,14 @@
 # Component-owned standard declarations. User configuration overrides them.
 # Run-specific Phase, Plan, paths, checks and Step programs enter at Start.
 subsystem: sm-workflow
-version: 0.1.1-SNAPSHOT
+version: 0.1.1
 components:
   - namespace: org.simplemodeling.textus
     id: SmWorkflow
-    version: 0.1.1-SNAPSHOT
+    version: 0.1.1
   - namespace: org.simplemodeling.textus
     id: AiRuntime
-    version: 0.2.3-SNAPSHOT
+    version: 0.2.3
     capabilities: [textus-ai.bounded-task.v1, textus-ai.bounded-included-task.v1, textus-ai.generic-dispatch.v1, textus-ai.provider-routing.v1, textus-ai.codex-caller-selection.v1, textus-ai.claude-structured.v1]
 spi:
   bindings:

@@ -10,7 +10,7 @@ project:
     name: "SmWorkflow"
     className: "SmWorkflowComponent"
     displayName: "SM Workflow"
-    version: "0.1.1-SNAPSHOT"
+    version: "0.1.1"
 
 build:
   scalaVersion: "3.3.8"
