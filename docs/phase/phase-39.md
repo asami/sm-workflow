@@ -23,7 +23,8 @@ default; an explicit false is not treated as omission.
 
 | Option | Default | Explicit alternatives |
 | --- | --- | --- |
-| `autoCommit` | `true`: commit in-scope pending changes without per-project prompts. | `false`: ask the Human separately for each dirty project before committing. |
+| `previewOnly` | `false`: output the full read-only preflight, then ask for one Human OK for the complete plan. | `true`: output the same preflight and exit without a prompt or any mutation. It is not unattended execution. |
+| `autoCommit` | `true`: after the plan is approved, commit the listed in-scope changes without further per-project prompts. | `false`: require an explicit decision for each dirty project within the initial review; a generic OK does not supply a missing decision. |
 | `publishDependencies` | `true`: prepare and publish required workspace dependencies recursively, dependency-first. | `false`: publish only the selected root; verify required dependency releases already exist without mutating dependency projects. |
 | `stopOnUncommitted` | `false` | `true`: error if a selected input has pending changes; do not prompt or auto-commit. Takes precedence over `autoCommit`. |
 | `stopOnUnpublishedDependency` | `false` | `true`: error if a required dependency release cannot be verified as already public; do not initiate recursive publication. Takes precedence over `publishDependencies`. |
@@ -35,6 +36,38 @@ during read-only preflight before any relevant commit or upload. A verified
 public dependency satisfies the root-only path; a missing dependency never
 permits a broken release. With recursive publishing disabled, any dependency
 discovery needed to verify the root remains read-only.
+
+## P39-00A — Show the complete plan and get one OK up front
+
+Before any commit, Git synchronization, release build, tag, upload or catalog
+change, run read-only discovery. Output the complete release plan in human-readable
+and retained structured form: root, recursive release order, every planned
+project and artifact (including the already-public, verified-only or blocked
+cases), exact versions, source refs and worktrees, destination and publication
+route, pending changes per project (files/status and intended disposition),
+and intended commit, merge, build, validation and publication steps. Include
+effective option values and whether each came from a default or explicit
+selection, release-pair treatment, blockers, decisions and any expected result
+not knowable in preflight. Record exact inputs, a plan identifier and evidence
+sufficient to detect changed refs or diffs. Do not fetch or write merely to make
+a preview look complete; report anything not determinable.
+
+In normal mode, show this plan once and ask for one Human OK covering the
+listed preparation and public release effects. With `autoCommit=false`,
+collect any explicit dirty-project selections in that same review; do not
+apply a generic OK to unspecified changes. Decline, missing decisions or
+a blocked plan cause no unauthorized effect. Once approved, execute the
+listed steps without a routine second approval after synchronization. A
+material deviation from the approved scope (changed pending diff, a different
+release/dependency, destination, or unexpected merge requiring a new decision)
+stops the affected release before further effects: regenerate the plan and
+obtain a new OK if it is to proceed. Revision changes that are the expected
+result of the listed commit or merge are verified and recorded, not a reason
+to ask twice. Existing conflict and validation gates remain in force.
+
+With `previewOnly=true`, return the same complete report and exit without
+requesting OK and without commits, synchronization or publication. A subsequent
+execution is a separate request and verifies that the reviewed inputs still match.
 
 ## P39-00 — Prepare approved local changes and merge before publication
 
@@ -49,8 +82,8 @@ dirty, or on the wrong branch.
 
 For uncommitted changes, the default is automatic commit through the existing
 commit route for the participating projects and authorized change scope. If
-`autoCommit` is false, show each dirty project's proposed changes and wait for
-a separate Human decision before committing. If `stopOnUncommitted` is true,
+`autoCommit` is false, apply only the per-project decisions collected in the
+initial review. If `stopOnUncommitted` is true,
 report an error without a commit or approval prompt. Preflight and log the
 exact files/diff and commit per project. Ambiguous scope,
 changed inputs, or lack of a safe commit stops that project and dependent
@@ -66,9 +99,9 @@ remote and local release refs and record the verified result. A deferred, partia
 or failed sync is not a publication input, even if Phase closure succeeded.
 Do not begin release publication or promote any artifact until this gate is
 verified. With zero local worktrees, use the configured GitHub release inputs
-without requiring a local commit or merge. A preflight may inspect and preview
-the sync separately, but the final approval binds to a release plan assembled
-from the verified post-sync revisions, not the earlier preview.
+without requiring a local commit or merge. Bind the verified synchronized
+revisions to the approved initial plan and check the resulting release scope
+before proceeding. Request another decision only for a material deviation.
 
 ## P39-01 — Plan the exact releases, without writes
 
@@ -93,8 +126,9 @@ and verified artifact. A required dependency that is not verified blocks its
 consumers; stop on a graph or revision change and recompute the plan. Verify external
 dependencies as prerequisites; do not publish them. Report unresolved versions,
 ownership, destinations, conflicting revisions and undeclared cycles before writes.
-By default use plan/preview; applying the exact release plan requires separate
-Human authorization.
+Run this discovery before the initial approval and reconcile it against the
+verified post-sync results. Do not use a later plan to expand the scope of the
+initial OK.
 
 ## P39-02 — Select the artifact-specific publisher
 
@@ -130,8 +164,8 @@ not prescribe unverified current release mechanics or change version policy.
 
 ## P39-04 — Execute, resume, and verify formal release
 
-Before effects, verify the approved plan still matches revisions, artifacts
-and destinations and gate each publish on applicable producer validation.
+Before effects, verify the approved plan and the recorded synchronization results
+still match revisions, artifacts and destinations and gate each publish on applicable producer validation.
 Reuse an existing identical public version after readback; block same-version
 content conflicts rather than overwrite. Record per-artifact receipts, digests
 and published, already-present, blocked or partial status. On interruption,
