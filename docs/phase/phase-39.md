@@ -15,6 +15,26 @@ packaging and publication mechanisms. This is not RepositorySync, Phase 21 Git
 catch-up, Phase 15 workspace upgrade, or a site-wide upload. Neither local
 Phase closure nor Git synchronization authorizes publication.
 
+## P39-00 — Prepare approved local changes and merge before publication
+
+For the explicitly selected local worktrees, inspect identity, target branch,
+and pending changes without mutation. If any selected worktree has uncommitted
+changes, present the proposed commit scope to the Human and wait for explicit
+approval before committing. Commit only the approved changes through the
+existing commit route. Refusal, ambiguous scope, or a changed diff stops the
+affected release. Never sweep unrelated edits into a release commit.
+
+Invoke the existing `sm-repository-sync` merge route for GitHub and the selected
+worktrees after approved commits. Reuse its authority, validation and
+Continuation contracts for conflicts and synchronization. Read back the effective
+remote and local release refs and record the verified result. A deferred, partial,
+or failed sync is not a publication input, even if Phase closure succeeded.
+Do not begin release publication or promote any artifact until this gate is
+verified. With zero local worktrees, use the configured GitHub release inputs
+without requiring a local commit or merge. A preflight may inspect and preview
+the sync separately, but the final approval binds to a release plan assembled
+from the verified post-sync revisions, not the earlier preview.
+
 ## P39-01 — Plan the exact releases, without writes
 
 Start from a selected registered root and release version. Resolve each release
@@ -25,9 +45,9 @@ points to a main worktree, but its branch name is neither an input selector nor
 proof of identity. Record its canonical path, repository identity, exact HEAD,
 worktree state and selected artifact provenance. Never scan for, switch, or
 synchronize unlisted worktrees implicitly. Require an explicit source selection
-when GitHub and a listed worktree offer different revisions for the same release;
-do not silently prefer one or use dirty inputs. Verify the selected input and
-artifact digest again before any public effects.
+when GitHub and a listed worktree still disagree after synchronization;
+stop rather than publishing from either by precedence. Do not use dirty inputs.
+Verify the selected input and artifact digest again before any public effects.
 
 Traverse explicit release/build/assembly dependencies recursively;
 reuse registered workspace relationships where applicable, but do not treat
