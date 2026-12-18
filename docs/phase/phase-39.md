@@ -9,15 +9,27 @@ Checklist: [Phase 39 acceptance](phase-39-checklist.md)
 
 Provide one sm-workflow Operation, working name `publishProjectRelease`, to
 formally publish a selected project release and its required publishable
-dependencies to SimpleModeling.org. Reuse existing producer build, validation,
+dependencies to SimpleModeling.org, with a project-specific BoK as a future
+publication destination. Reuse existing producer build, validation,
 packaging and publication mechanisms. This is not RepositorySync, Phase 21 Git
 catch-up, Phase 15 workspace upgrade, or a site-wide upload. Neither local
 Phase closure nor Git synchronization authorizes publication.
 
 ## P39-01 — Plan the exact releases, without writes
 
-Start from a selected registered root, immutable source revision and release
-version. Traverse explicit release/build/assembly dependencies recursively;
+Start from a selected registered root and release version. Resolve each release
+input from configured GitHub repositories at pinned commits or from an explicitly
+supplied list of worktrees on the machine running sm-workflow. The local list may
+be empty, in which case the entire plan is GitHub-backed. A local entry normally
+points to a main worktree, but its branch name is neither an input selector nor
+proof of identity. Record its canonical path, repository identity, exact HEAD,
+worktree state and selected artifact provenance. Never scan for, switch, or
+synchronize unlisted worktrees implicitly. Require an explicit source selection
+when GitHub and a listed worktree offer different revisions for the same release;
+do not silently prefer one or use dirty inputs. Verify the selected input and
+artifact digest again before any public effects.
+
+Traverse explicit release/build/assembly dependencies recursively;
 reuse registered workspace relationships where applicable, but do not treat
 a local checkout, local JAR or unrelated transitive library as a publication
 instruction. Record version, source revision, dependency reason, artifact kind,
@@ -38,7 +50,9 @@ paths and catalogs. A SAR must resolve its declared component releases. Route
 ordinary JVM libraries to the configured SimpleModeling Maven-compatible release
 repository with coordinates, descriptors and applicable checksums. Verify the
 actual producer/destination configuration rather than inferring one storage
-prefix from the public site navigation. An unclassified or mismatched output
+prefix from the public site navigation. Keep the destination selection separate
+from source selection: qualify SimpleModeling.org first, without making a future
+project BoK a prerequisite or an implicit alternate target. An unclassified or mismatched output
 blocks rather than falling through to a generic upload. Reuse the
 [Component Repository](https://www.simplemodeling.org/en/repository/index.html)
 and existing producer tools as contracts to qualify, not as authority for a
@@ -70,5 +84,10 @@ reconcile actual remote state before continuing; avoid duplicate uploads, tags
 or catalog promotion. Verify downloads, digests, catalog/metadata and clean
 consumer resolution. Keep catalog changes and any cache invalidation scoped
 to the approved plan; use no delete or broad invalidation. Use a non-production
-target and simulated partial delivery for routine qualification. Actual public
+target and simulated partial delivery for routine qualification. The normal path
+from preview through verified completion uses deterministic operations and zero
+AI calls. Stop for unresolved decisions instead of sending them to AI implicitly.
+Measure build/validation time separately from orchestration waiting, repeated
+work and AI calls when comparing against the manual multiple-project release.
+Actual public
 publication requires its own approved release, not this plan or a qualification run.
