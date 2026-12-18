@@ -41,9 +41,9 @@ has a user-approved formal local release with comparison work carried to Phase 2
 | --- | --- | --- |
 | 1–5 | Immediate AI-cost reductions and Scala comparison follow-up | [25](phase-25.md) (OpenAI Task API, locally released) → [28.1](phase-28.1.md) (Metals and deterministic Scala fixes, locally released) → [25.1](phase-25.1.md) (OpenAI daily allowance sizing and settlement) → [25.2](phase-25.2.md) (completion metrics and short Step validation through CNCF) → [28.2](phase-28.2.md) (strict Scala comparison migration) |
 | 6–21 | OpenAI routing, AI task design and instruction reuse, worktree retirement, validation, convergence, and output contracts | [25.3](phase-25.3.md) (ordinary OpenAI routing and dual daily allowances) → [25.4](phase-25.4.md) (strategic judgement, task design, and operational validation of 25.3) → [7.2](phase-7.2.md) (temporary dependency worktree retirement) → [30](phase-30.md) (bounded AI review and repair inputs) → [18](phase-18.md) (tool-neutral validation and Flutter) → [32](phase-32.md) (purpose-specific review prompts and spot Claude work) → [33](phase-33.md) (Phase and Step strategy, per-task selection) → [34](phase-34.md) (project-aware Scala repair and formatting) → [17](phase-17.md) (Task, Standalone Fix and delegated delivery) → [37](phase-37.md) (automatic Session reconstruction and recovery) → [38](phase-38.md) (runtime-managed chat delegation) → [36](phase-36.md) (semantic diagnostics for compiler repair) → [35](phase-35.md) (review and repair routing effectiveness) → [28.3](phase-28.3.md) (Scala equality diagnostics) → [23](phase-23.md) (strategic convergence) → [31](phase-31.md) (generated standard, OpenAI and Claude Code schemas, provisional) |
-| 22–24 | Routine development operations and investigation | [21](phase-21.md) (recursive repository catch-up) → [15](phase-15.md) (workspace operations) → [14](phase-14.md) (investigation) |
-| 25–28 | AI and runtime stabilization, instruction reuse, and Scala lint | [25.6](phase-25.6.md) (AI processing stabilization) → [25.5](phase-25.5.md) (hierarchical instruction generation and caching) → [22](phase-22.md) (runtime stabilization) → [29](phase-29.md) (Scala lint quality) |
-| 29–32 | AI measurement and provider expansion | [13](phase-13.md) (usage baseline) → [26](phase-26.md) (shared-server, two-CLI baseline) → [27](phase-27.md) (forecasting and dynamic cross-provider allocation) → [20](phase-20.md) (Phase-total usage) |
+| 22–26 | Routine development operations, publication, investigation, and shared work | [21](phase-21.md) (recursive repository catch-up) → [15](phase-15.md) (workspace operations) → [39](phase-39.md) (project release publication) → [14](phase-14.md) (investigation) → [40](phase-40.md) (shared routine-work intake and delivery) |
+| 27–30 | AI and runtime stabilization, instruction reuse, and Scala lint | [25.6](phase-25.6.md) (AI processing stabilization) → [25.5](phase-25.5.md) (hierarchical instruction generation and caching) → [22](phase-22.md) (runtime stabilization) → [29](phase-29.md) (Scala lint quality) |
+| 31–34 | AI measurement and provider expansion | [13](phase-13.md) (usage baseline) → [26](phase-26.md) (shared-server, two-CLI baseline) → [27](phase-27.md) (forecasting and dynamic cross-provider allocation) → [20](phase-20.md) (Phase-total usage) |
 
 Scheduling update — 2026-11-27: Phase 25.3 follows Phase 28.2. Run Phase 25.4
 next and use its ordinary development work for
@@ -95,7 +95,12 @@ slot immediately after [Phase 23](phase-23.md). Phase 31 adopts the generator
 once Cozy Phase 95 qualifies it, and covers both OpenAI and Claude Code.
 
 Scheduling update — 2026-12-19 (JST): after Phase 31, run **[Phase 21](phase-21.md) →
-[Phase 15](phase-15.md) → [Phase 14](phase-14.md)** before [Phase 25.6](phase-25.6.md).
+[Phase 15](phase-15.md) → [Phase 39](phase-39.md) → [Phase 14](phase-14.md) →
+[Phase 40](phase-40.md)** before [Phase 25.6](phase-25.6.md).
+Phase 39 owns formal publication to SimpleModeling.org; it is separate from
+Git catch-up, workspace upgrade, and RepositorySync. Phase 40 collects recurring
+work found during earlier phases and implements a bounded first batch; its
+intake can start as soon as an item is found.
 Prioritize moving routine repository catch-up, workspace operations and
 investigation into sm-workflow to reduce repeated AI work. Prefer deterministic
 operations for known steps and reserve AI for cases that need interpretation.

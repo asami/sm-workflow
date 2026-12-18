@@ -1,0 +1,74 @@
+# Phase 39: Formal Project Release Publication
+
+Status: planned; execution not started
+Planned: 2026-12-19 (Asia/Tokyo)
+Schedule: after [Phase 15](phase-15.md), before [Phase 14](phase-14.md).
+Checklist: [Phase 39 acceptance](phase-39-checklist.md)
+
+## Goal
+
+Provide one sm-workflow Operation, working name `publishProjectRelease`, to
+formally publish a selected project release and its required publishable
+dependencies to SimpleModeling.org. Reuse existing producer build, validation,
+packaging and publication mechanisms. This is not RepositorySync, Phase 21 Git
+catch-up, Phase 15 workspace upgrade, or a site-wide upload. Neither local
+Phase closure nor Git synchronization authorizes publication.
+
+## P39-01 — Plan the exact releases, without writes
+
+Start from a selected registered root, immutable source revision and release
+version. Traverse explicit release/build/assembly dependencies recursively;
+reuse registered workspace relationships where applicable, but do not treat
+a local checkout, local JAR or unrelated transitive library as a publication
+instruction. Record version, source revision, dependency reason, artifact kind,
+target coordinate or URL and destination per artifact. Deduplicate shared
+dependencies, select dependency-first order, and identify newly required
+publication versus an already public and verified artifact. Verify external
+dependencies as prerequisites; do not publish them. Report unresolved versions,
+ownership, destinations, conflicting revisions and undeclared cycles before writes.
+By default use plan/preview; applying the exact release plan requires separate
+Human authorization.
+
+## P39-02 — Select the artifact-specific publisher
+
+Classify each declared output from authoritative producer metadata, not file
+extensions alone; a project may publish multiple kinds. Route component CAR
+and subsystem SAR to their respective SimpleModeling.org Component Repository
+paths and catalogs. A SAR must resolve its declared component releases. Route
+ordinary JVM libraries to the configured SimpleModeling Maven-compatible release
+repository with coordinates, descriptors and applicable checksums. Verify the
+actual producer/destination configuration rather than inferring one storage
+prefix from the public site navigation. An unclassified or mismatched output
+blocks rather than falling through to a generic upload. Reuse the
+[Component Repository](https://www.simplemodeling.org/en/repository/index.html)
+and existing producer tools as contracts to qualify, not as authority for a
+particular production write.
+
+## P39-03 — Treat CNCF and Cozy as a qualified release pair
+
+Register an explicit joint release recipe for CNCF and Cozy, whose generator
+and runtime dependencies may form a cycle. Do not teach the generic traversal
+to ignore cycles. Pin the known compatible prior artifacts used to bootstrap
+each build, the target pair of source revisions and versions, and the planned
+build, compatibility and publication order. Use an isolated staging route and
+verify the final pair can regenerate, build and load a representative output
+without relying on the working tree or a hidden SNAPSHOT. Before updating
+recommendation pointers, verify that the required artifacts for both sides are
+available and that a clean consumer resolves the intended pair. Record any
+artifact already published if the later step fails; do not call a partial pair
+complete. Unproven bootstrap or mismatched pins blocks the pair. The recipe does
+not prescribe unverified current release mechanics or change version policy.
+
+## P39-04 — Execute, resume, and verify formal release
+
+Before effects, verify the approved plan still matches revisions, artifacts
+and destinations and gate each publish on applicable producer validation.
+Reuse an existing identical public version after readback; block same-version
+content conflicts rather than overwrite. Record per-artifact receipts, digests
+and published, already-present, blocked or partial status. On interruption,
+reconcile actual remote state before continuing; avoid duplicate uploads, tags
+or catalog promotion. Verify downloads, digests, catalog/metadata and clean
+consumer resolution. Keep catalog changes and any cache invalidation scoped
+to the approved plan; use no delete or broad invalidation. Use a non-production
+target and simulated partial delivery for routine qualification. Actual public
+publication requires its own approved release, not this plan or a qualification run.

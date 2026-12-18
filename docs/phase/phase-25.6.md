@@ -2,7 +2,7 @@
 
 Status: planned; execution not started
 Planned: 2026-12-01 (Asia/Tokyo)
-Scheduled: after [Phase 14](phase-14.md) and before [Phase 25.5](phase-25.5.md) in the [current roadmap](README.md#adopted-development-priority--2026-11-24).
+Scheduled: after [Phase 40](phase-40.md) and before [Phase 25.5](phase-25.5.md) in the [current roadmap](README.md#adopted-development-priority--2026-11-24).
 Depends on: [Phase 25.4](phase-25.4.md) common AI dispatch
 Checklist: [Phase 25.6 acceptance](phase-25.6-checklist.md)
 
