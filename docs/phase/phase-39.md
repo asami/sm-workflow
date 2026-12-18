@@ -15,6 +15,27 @@ packaging and publication mechanisms. This is not RepositorySync, Phase 21 Git
 catch-up, Phase 15 workspace upgrade, or a site-wide upload. Neither local
 Phase closure nor Git synchronization authorizes publication.
 
+## Operation options
+
+Field names are provisional. Resolve and display effective values in the
+preview and retained release plan. An omitted flag uses the documented
+default; an explicit false is not treated as omission.
+
+| Option | Default | Explicit alternatives |
+| --- | --- | --- |
+| `autoCommit` | `true`: commit in-scope pending changes without per-project prompts. | `false`: ask the Human separately for each dirty project before committing. |
+| `publishDependencies` | `true`: prepare and publish required workspace dependencies recursively, dependency-first. | `false`: publish only the selected root; verify required dependency releases already exist without mutating dependency projects. |
+| `stopOnUncommitted` | `false` | `true`: error if a selected input has pending changes; do not prompt or auto-commit. Takes precedence over `autoCommit`. |
+| `stopOnUnpublishedDependency` | `false` | `true`: error if a required dependency release cannot be verified as already public; do not initiate recursive publication. Takes precedence over `publishDependencies`. |
+| `onError` | `stop`: stop the operation on the first execution error and preserve receipts for explicit resumption. | `continue-independent`: continue only independent, already approved branches where safe. Never publish a failed project's consumers. Authorization, integrity and stale-plan errors always stop. |
+
+These options do not authorize a release or publication outside the approved
+destination and scope. In strict stop modes, detect the blocking condition
+during read-only preflight before any relevant commit or upload. A verified
+public dependency satisfies the root-only path; a missing dependency never
+permits a broken release. With recursive publishing disabled, any dependency
+discovery needed to verify the root remains read-only.
+
 ## P39-00 — Prepare approved local changes and merge before publication
 
 Discover the root and its release dependencies recursively, then inspect each
@@ -26,11 +47,12 @@ this default; an explicit empty list selects GitHub only. Do not search
 unregistered paths or silently ignore a configured worktree that is missing,
 dirty, or on the wrong branch.
 
-For uncommitted changes, the default is a separate Human decision per project.
-Show that project's proposed changes and wait before committing them through
-the existing commit route. An explicitly selected auto-commit option may skip
-these individual prompts for that run's authorized projects and change scope.
-Preflight and log the exact files/diff and commit per project. Ambiguous scope,
+For uncommitted changes, the default is automatic commit through the existing
+commit route for the participating projects and authorized change scope. If
+`autoCommit` is false, show each dirty project's proposed changes and wait for
+a separate Human decision before committing. If `stopOnUncommitted` is true,
+report an error without a commit or approval prompt. Preflight and log the
+exact files/diff and commit per project. Ambiguous scope,
 changed inputs, or lack of a safe commit stops that project and dependent
 publication. Never sweep unrelated edits into a release commit. Auto-commit does
 not authorize publication, extend synchronization permissions, or weaken
@@ -64,7 +86,7 @@ reuse registered workspace relationships where applicable, but do not treat
 a local checkout, local JAR or unrelated transitive library as a publication
 instruction. Record version, source revision, dependency reason, artifact kind,
 target coordinate or URL and destination per artifact. Traverse the same graph
-for release execution, publishing required dependencies recursively before
+for release execution when enabled, publishing required dependencies recursively before
 their consumers and publishing the selected root last. Deduplicate shared
 dependencies and identify newly required publication versus an already public
 and verified artifact. A required dependency that is not verified blocks its
