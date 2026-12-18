@@ -17,15 +17,28 @@ Phase closure nor Git synchronization authorizes publication.
 
 ## P39-00 — Prepare approved local changes and merge before publication
 
-For the explicitly selected local worktrees, inspect identity, target branch,
-and pending changes without mutation. If any selected worktree has uncommitted
-changes, present the proposed commit scope to the Human and wait for explicit
-approval before committing. Commit only the approved changes through the
-existing commit route. Refusal, ambiguous scope, or a changed diff stops the
-affected release. Never sweep unrelated edits into a release commit.
+Discover the root and its release dependencies recursively, then inspect each
+participating project's source before mutation. By default, select the
+registered main worktree on the machine running sm-workflow for each project
+where a local main is available, and synchronize it with its configured GitHub
+ref before publication. An explicitly supplied worktree selection overrides
+this default; an explicit empty list selects GitHub only. Do not search
+unregistered paths or silently ignore a configured worktree that is missing,
+dirty, or on the wrong branch.
 
-Invoke the existing `sm-repository-sync` merge route for GitHub and the selected
-worktrees after approved commits. Reuse its authority, validation and
+For uncommitted changes, the default is a separate Human decision per project.
+Show that project's proposed changes and wait before committing them through
+the existing commit route. An explicitly selected auto-commit option may skip
+these individual prompts for that run's authorized projects and change scope.
+Preflight and log the exact files/diff and commit per project. Ambiguous scope,
+changed inputs, or lack of a safe commit stops that project and dependent
+publication. Never sweep unrelated edits into a release commit. Auto-commit does
+not authorize publication, extend synchronization permissions, or weaken
+conflict and validation gates.
+
+Invoke the existing `sm-repository-sync` merge route for each project with
+a selected local worktree after its reviewed or explicitly authorized automatic
+commit, if any. Reuse its authority, validation and
 Continuation contracts for conflicts and synchronization. Read back the effective
 remote and local release refs and record the verified result. A deferred, partial,
 or failed sync is not a publication input, even if Phase closure succeeded.
@@ -38,13 +51,10 @@ from the verified post-sync revisions, not the earlier preview.
 ## P39-01 — Plan the exact releases, without writes
 
 Start from a selected registered root and release version. Resolve each release
-input from configured GitHub repositories at pinned commits or from an explicitly
-supplied list of worktrees on the machine running sm-workflow. The local list may
-be empty, in which case the entire plan is GitHub-backed. A local entry normally
-points to a main worktree, but its branch name is neither an input selector nor
-proof of identity. Record its canonical path, repository identity, exact HEAD,
-worktree state and selected artifact provenance. Never scan for, switch, or
-synchronize unlisted worktrees implicitly. Require an explicit source selection
+input from the verified source selection and post-sync revisions from P39-00.
+A local entry's branch name is not proof of identity. Record its canonical path,
+repository identity, exact HEAD, worktree state and selected artifact provenance.
+Never scan for, switch, or synchronize worktrees outside the resolved selection. Require an explicit source selection
 when GitHub and a listed worktree still disagree after synchronization;
 stop rather than publishing from either by precedence. Do not use dirty inputs.
 Verify the selected input and artifact digest again before any public effects.
@@ -53,9 +63,12 @@ Traverse explicit release/build/assembly dependencies recursively;
 reuse registered workspace relationships where applicable, but do not treat
 a local checkout, local JAR or unrelated transitive library as a publication
 instruction. Record version, source revision, dependency reason, artifact kind,
-target coordinate or URL and destination per artifact. Deduplicate shared
-dependencies, select dependency-first order, and identify newly required
-publication versus an already public and verified artifact. Verify external
+target coordinate or URL and destination per artifact. Traverse the same graph
+for release execution, publishing required dependencies recursively before
+their consumers and publishing the selected root last. Deduplicate shared
+dependencies and identify newly required publication versus an already public
+and verified artifact. A required dependency that is not verified blocks its
+consumers; stop on a graph or revision change and recompute the plan. Verify external
 dependencies as prerequisites; do not publish them. Report unresolved versions,
 ownership, destinations, conflicting revisions and undeclared cycles before writes.
 By default use plan/preview; applying the exact release plan requires separate
