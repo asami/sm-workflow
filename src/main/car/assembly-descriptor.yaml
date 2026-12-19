@@ -8,7 +8,7 @@ components:
     version: 0.1.2-SNAPSHOT
   - namespace: org.simplemodeling.textus
     id: AiRuntime
-    version: 0.2.3
+    version: 0.2.3-SNAPSHOT
     capabilities: [textus-ai.bounded-task.v1, textus-ai.bounded-included-task.v1, textus-ai.generic-dispatch.v1, textus-ai.provider-routing.v1, textus-ai.codex-caller-selection.v1, textus-ai.claude-structured.v1]
 spi:
   bindings:
