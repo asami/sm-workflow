@@ -162,12 +162,12 @@ checks, ordered conditions and original source references as `StandaloneFixInput
 management files are required. Freeze that input; later suggestions do not expand
 scope. Existing Phase repair stays in its current Session. Preserve other edits.
 
-The authorized caller uses `NativeWorkflowPreparationService.prepareStandaloneFixStart` to prepare
-the selected import; a trusted host separately provisions actual selection and
-authority. Start through `StandaloneFixService.startStandaloneFix` with that same input and selected participant,
-selectionId and idempotencyKey. Preparation, authentication and a pasted reference
-are not Human consent. Missing host/check/Git registration is a concrete setup gap.
-Never substitute a GoalPhase, private store access or a caller-owned executor.
+Pass the selected `StandaloneFixInput` to the installed sm-workflow caller
+`native-goal-command.py --action start-standalone-fix` through the
+[normal StandaloneFix start](../../docs/spec/standalone-fix-runtime.md#public-route).
+The owning host supplies its attributable approval, executable, runtime root,
+task and output. The start action returns the Session and first native result.
+If Start is retained and validation stops, continue that Session.
 
 Use `StandaloneFixService.advanceStandaloneFix` on the retained Session. The
 runtime owns candidate capture, typed checks through their registered bindings,
