@@ -2168,6 +2168,7 @@ OperationResult
 | stderr | string | 1 |
 | sbt | WorkflowSbtValidationFacts | ? |
 | processObservation | record | ? |
+| reviewEvidence | record | ? |
 
 ## WorkflowSbtTestSelection
 
@@ -3720,6 +3721,7 @@ OperationResult
 | stdout | string | 1 |
 | stderr | string | 1 |
 | processObservation | record | ? |
+| reviewEvidence | record | ? |
 
 ## RepositorySyncNativeMergeReviewRequest
 
@@ -12910,6 +12912,8 @@ Explicitly retrieve only the selected retained issued work as its original full 
 
 The optional `native-review-outcome` view selects the retained native provider outcome for an exact GoalPhase ReviewStep or ReviewPhase. It returns the observed status and reason, any sanitized provider receipt, and the typed result JSON and sidecar reference when available. A completed suspended review also reports eligibility for existing deterministic issue-scope correction. The observed provider outcome is independent of native result admission.
 
+Ordinary GoalPhase and RepositorySync review responses include compact check evidence. The view `review-check-excerpt` requires `range` as JSON with the exact check, stream, firstLine and lastLine from the issued review. It reads at most 128 requested lines from that retained check, with no validation or replay. The view `legacy-review-body` explicitly retrieves the legacy full check fields for those original review clients.
+
 ##### TYPE
 
 COMMAND
@@ -12926,6 +12930,7 @@ WorkflowRetainedWorkReference
 |------+------|--------------|
 | input | WorkflowRetainedWorkReference | 1 |
 | view | string | ? |
+| range | string | ? |
 
 ##### OUTPUT
 

@@ -165,6 +165,26 @@ validation creates a distinct check receipt, and only its success can lead
 to a new review of the augmented evidence. An outstanding provider intent
 with no returned outcome does not qualify.
 
+### Read review check evidence
+
+Ordinary issued and retained GoalPhase reviews carry the exact check identity,
+termination, typed verdict, selection and available counts. Check stream
+metadata names the Session, candidate tree, native validation receipt and
+revision, and reports capture lengths and prefix status. The public review
+body omits raw successful stream data. A bounded diagnostic excerpt on a
+failed check is explanatory evidence. Native validation and review admission
+continue to use their authoritative receipts.
+
+Use the exact issued `retained_work` reference with
+`WorkflowRetainedWorkService.readWorkflowRetainedWork`, view
+`review-check-excerpt`, and `range` with `check`, `stream`, `firstLine` and
+`lastLine` as a JSON object. Include `validationReceipt` to select an exactly
+bound dependency check. This reads only the requested retained stream
+range under the original participant and candidate binding. Missing, crossed,
+truncated and oversized ranges are unavailable. For a legacy client requiring
+the original public fields, the explicit `legacy-review-body` view retains the
+old representation. These views neither validate nor decide the work.
+
 ### Reselect an ended supplemental TestOnly
 
 For a completed failed Step Decision where one fixed supplemental TestOnly

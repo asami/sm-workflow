@@ -1,6 +1,7 @@
 package org.simplemodeling.textus.smworkflow.admission
 
 import io.circe.generic.auto.*
+import io.circe.Json
 import io.circe.syntax.*
 import org.goldenport.Consequence
 import org.goldenport.cncf.action.ActionCall
@@ -289,15 +290,30 @@ private[smworkflow] object GoalPhaseNativeDependencyValidation {
         .map(c => Consequence.success(Some(c.admission.binding.dependency.workspace)))
         .getOrElse(D.invalid("check has no exact captured dependency binding"))
     }
+  private[admission] def reviewEvidenceOwner(session: String, payload: GoalPhaseNativeValidation.Payload): ReviewCheckEvidence.Owner =
+    ReviewCheckEvidence.Owner(session, payload.candidate.tree,
+      session + ":ordered-validation:" + payload.sourceRevision + ":validation", "1")
+
+  private[admission] def reviewReceipts(payload: GoalPhaseNativeValidation.Payload): Vector[RepositorySyncNativeMergeValidation.Receipt] =
+    payload.receipts.filter(receipt => payload.selected.exists(check => check.identity == receipt.identity && check.dependency.nonEmpty))
+
   def publicView(payload: GoalPhaseNativeValidation.Payload): Option[org.goldenport.record.Record] =
+    publicView(payload, None)
+
+  private[admission] def publicView(payload: GoalPhaseNativeValidation.Payload,
+    evidenceOwner: Option[ReviewCheckEvidence.Owner]): Option[org.goldenport.record.Record] =
     payload.dependency.map(_.asJson).orElse(payload.dependencySource.map(_.asJson)).map { capture =>
     import D.given
     val indices = payload.selected.zipWithIndex.filter(_._1.dependency.nonEmpty)
-    val value = io.circe.Json.obj("capture" -> capture,
+    val receipts = indices.flatMap((_, i) => payload.receipts.lift(i))
+    val stopped = payload.stopped.filter(r => indices.exists(_._1.identity == r.identity))
+    def project(values: Vector[RepositorySyncNativeMergeValidation.Receipt]): Json =
+      evidenceOwner.fold(values.asJson)(owner => Json.fromValues(values.map(ReviewCheckEvidence.summaryJson(owner, _))))
+    val value = Json.obj("capture" -> capture,
       "selectedChecks" -> indices.map(_._1).asJson,
-      "checks" -> indices.flatMap((_, i) => payload.receipts.lift(i)).asJson,
+      "checks" -> project(receipts),
       "executions" -> payload.dependencyExecutions.asJson,
-      "stopped" -> payload.stopped.filter(r => indices.exists(_._1.identity == r.identity)).asJson,
+      "stopped" -> project(stopped),
       "admissionFailures" -> payload.admissionFailures.filter(r => indices.exists(_._1.identity == r.checkIdentity)).asJson,
       "uncertainties" -> payload.uncertainties.filter(r => indices.exists(_._1.identity == r.checkIdentity)).asJson,
       "newAttempts" -> payload.newAttempts.filter(r => indices.exists(_._1.identity == r.checkIdentity)).asJson)

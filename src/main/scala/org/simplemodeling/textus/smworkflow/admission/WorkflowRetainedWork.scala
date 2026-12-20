@@ -124,7 +124,8 @@ private[smworkflow] object WorkflowRetainedWork {
   def readResourceC(text: String, core: ActionCall.Core): Consequence[String] =
     decodeResourceC(text).flatMap(readC(_, core)).flatMap(_.toJsonStringC)
 
-  def readC(reference: Reference, call: ActionCall.Core, nativeReviewOutcome: Boolean = false): Consequence[Record] = for {
+  def readC(reference: Reference, call: ActionCall.Core, nativeReviewOutcome: Boolean = false,
+    legacyReview: Boolean = false, excerpt: Option[ReviewCheckEvidence.Range] = None): Consequence[Record] = for {
     _ <- if (valid(reference) && call.component.exists(_.core.instanceId.canonicalKey == reference.componentInstance))
       Consequence.unit else invalid("foreign Component or malformed reference")
     context <- NativeWorkflowSessionInput.contextC(call.executionContext, Some(reference.sessionId))
@@ -141,7 +142,7 @@ private[smworkflow] object WorkflowRetainedWork {
       .flatMap(_.map(Consequence.success).getOrElse(invalid("owning Session is unavailable")))
     _ <- if (current.definition == definition) Consequence.unit else invalid("Session belongs to another Workflow definition")
     _ <- participantC(reference.owner, reference.sessionId, storage, core)
-    response <- renderC(reference, storage, current, core, p, nativeReviewOutcome)
+    response <- renderC(reference, storage, current, core, p, nativeReviewOutcome, legacyReview, excerpt)
   } yield response
 
   private[admission] def participantC(owner: String, sessionId: String, storage: WorkflowComponentStorage, core: ActionCall.Core): Consequence[Unit] = owner match {
@@ -175,7 +176,8 @@ private[smworkflow] object WorkflowRetainedWork {
   }
 
   private def renderC(r: Reference, storage: WorkflowComponentStorage, current: InstanceRecord,
-    core: ActionCall.Core, persistence: GoalPhaseRuntimeParameters.Persistence, nativeoutcome: Boolean = false): Consequence[Record] = {
+    core: ActionCall.Core, persistence: GoalPhaseRuntimeParameters.Persistence, nativeoutcome: Boolean,
+    legacyReview: Boolean, excerpt: Option[ReviewCheckEvidence.Range]): Consequence[Record] = {
     def issued[A](operation: StateMachineOperationIdentity, codec: WorkflowResultJsonV1.PayloadCodec[A]):
         Consequence[WorkflowInteraction[A, Nothing]] = for {
       _ <- if (r.completionOperation == operation.operation && r.materialType == codec.typeIdentity)
@@ -194,8 +196,8 @@ private[smworkflow] object WorkflowRetainedWork {
     def load[A](operation: StateMachineOperationIdentity, codec: WorkflowResultJsonV1.PayloadCodec[A])(
       render: WorkflowInteraction[A, Nothing] => Consequence[? <: RecordPresentable]): Consequence[Record] =
       issued(operation, codec).flatMap(actual => render(actual).map(_.toRecord()))
-    def decision[A](operation: StateMachineOperationIdentity, codec: WorkflowResultJsonV1.PayloadCodec[A])(
-      render: WorkflowInteraction[A, Nothing] => Consequence[? <: RecordPresentable]): Consequence[Record] = for {
+    def issuedDecision[A](operation: StateMachineOperationIdentity, codec: WorkflowResultJsonV1.PayloadCodec[A]):
+        Consequence[WorkflowInteraction[A, Nothing]] = for {
       _ <- if (r.completionOperation == operation.operation && r.materialType == codec.typeIdentity)
         Consequence.unit else invalid("reference crosses its decision operation or input type")
       owner <- storage.bindDecisionC(operation, codec)
@@ -207,19 +209,65 @@ private[smworkflow] object WorkflowRetainedWork {
             selected.request.continuationId.value == r.identity && selected.request.expectedRevision.value == r.revision => Consequence.unit
         case _ => invalid("Human decision crosses its exact Workflow, Session, identity or revision")
       }
-      response <- render(actual)
-    } yield response.toRecord()
+    } yield actual
+    def decision[A](operation: StateMachineOperationIdentity, codec: WorkflowResultJsonV1.PayloadCodec[A])(
+      render: WorkflowInteraction[A, Nothing] => Consequence[? <: RecordPresentable]): Consequence[Record] =
+      issuedDecision(operation, codec).flatMap(actual => render(actual).map(_.toRecord()))
+
+    def _goal_excerpt_c(input: GoalPhaseNativeWork.Request, range: ReviewCheckEvidence.Range): Consequence[Record] = for {
+      context <- input.review.filter(_ => Set("ReviewStep", "ReviewPhase")(input.kind))
+        .map(Consequence.success).getOrElse(invalid("excerpt requires an issued GoalPhase review"))
+      owner <- NativeWorkflowOperationOutput.goalReviewEvidenceOwner(r.sessionId, input)
+        .map(Consequence.success).getOrElse(invalid("issued review has no exact candidate and check receipt"))
+      dependencies = context.dependencyValidations.map(payload =>
+        GoalPhaseNativeDependencyValidation.reviewEvidenceOwner(r.sessionId, payload) ->
+          (GoalPhaseNativeDependencyValidation.reviewReceipts(payload) ++ payload.stopped.filter(receipt =>
+            payload.selected.exists(c => c.dependency.nonEmpty && c.identity == receipt.identity))))
+      bindings = if (range.validationReceipt.isEmpty) Vector(owner -> context.checks)
+        else (Vector(owner -> context.checks) ++ dependencies).filter { (binding, checks) =>
+          range.validationReceipt.contains(binding.validation) && checks.exists(_.identity == range.check)
+        }.distinct
+      target = bindings match {
+        case Vector(value) => value
+        case _ => owner -> Vector.empty
+      }
+      selected <- ReviewCheckEvidence.excerptC(core, target._1, target._2, range)
+    } yield selected
+
+    def _excerpt_c(range: ReviewCheckEvidence.Range): Consequence[Record] = r.owner match {
+      case "GoalPhaseWorkflow" if r.completionOperation == GoalPhaseNativeRun.completionOperation.operation => for {
+        actual <- issued(GoalPhaseNativeRun.completionOperation, GoalPhaseNativeWork.inputCodec)
+        _ <- GoalPhaseNativeReviewAttempt.publiclyReadableC(storage, current, actual, core)
+        input <- NativeWorkflowOperationOutput.workInputC(actual)
+        selected <- _goal_excerpt_c(input, range)
+      } yield selected
+      case "GoalPhaseWorkflow" if r.completionOperation == GoalPhaseOrderedHumanDecision.completionOperation.operation => for {
+        actual <- issuedDecision(GoalPhaseOrderedHumanDecision.completionOperation, GoalPhaseOrderedHumanDecision.inputCodec)
+        input <- NativeWorkflowOperationOutput.decisionInputC(actual)
+        selected <- _goal_excerpt_c(input.work, range)
+      } yield selected
+      case "RepositorySyncWorkflow" if r.completionOperation == "submitNativeMergeReview" => for {
+        actual <- issued(RepositorySyncNativeMergeReviewContinuation.completionOperation, RepositorySyncNativeMergeReview.inputCodec)
+        _ <- if (!RepositorySyncNativeMergeReviewContinuation.providerSelected(actual)) Consequence.unit
+          else invalid("review is owned by an in-flight provider")
+        input <- NativeWorkflowOperationOutput.workInputC(actual)
+        owner = NativeWorkflowOperationOutput.repositoryReviewEvidenceOwner(r.sessionId, input)
+        selected <- ReviewCheckEvidence.excerptC(core, owner, input.checks, range)
+      } yield selected
+      case _ => invalid("excerpt requires a supported exact issued review")
+    }
+    if (excerpt.nonEmpty) return _excerpt_c(excerpt.get)
     r.owner match {
       case "GoalPhaseWorkflow" if nativeoutcome && r.completionOperation == GoalPhaseNativeRun.completionOperation.operation =>
         issued(GoalPhaseNativeRun.completionOperation, GoalPhaseNativeWork.inputCodec).flatMap(work =>
           GoalPhaseRetainedReviewOutcome.readC(r, persistence, storage, current, work, core))
       case _ if nativeoutcome => invalid("native-review-outcome requires an exact issued GoalPhase review")
       case "GoalPhaseWorkflow" if r.completionOperation == GoalPhaseOrderedHumanDecision.completionOperation.operation =>
-        decision(GoalPhaseOrderedHumanDecision.completionOperation, GoalPhaseOrderedHumanDecision.inputCodec)(NativeWorkflowOperationOutput.goalHumanC(_, core))
+        decision(GoalPhaseOrderedHumanDecision.completionOperation, GoalPhaseOrderedHumanDecision.inputCodec)(NativeWorkflowOperationOutput.goalHumanC(_, core, compactReview = !legacyReview))
       case "GoalPhaseWorkflow" if r.completionOperation == GoalPhaseNativeRun.completionOperation.operation =>
         load(GoalPhaseNativeRun.completionOperation, GoalPhaseNativeWork.inputCodec) { work => for {
           _ <- GoalPhaseNativeReviewAttempt.publiclyReadableC(storage, current, work, core)
-          response <- NativeWorkflowOperationOutput.goalWorkRequestC(work, core)
+          response <- NativeWorkflowOperationOutput.goalWorkRequestC(work, core, compactReview = !legacyReview)
           projected <- _phase_opportunity_c(storage, current, work, response, core)
         } yield projected }
       case "GoalPhaseWorkflow" if r.completionOperation == GoalPhaseNativeFindingRecording.completionOperation.operation =>
@@ -230,7 +278,7 @@ private[smworkflow] object WorkflowRetainedWork {
         case "submitRepositoryConflictDecision" => decision(RepositorySyncHumanConflict.completionOperation, RepositorySyncHumanConflict.inputCodec)(NativeWorkflowOperationOutput.repositoryHumanC(_, core))
         case "submitRepositoryPurposeResult" => load(RepositorySyncPurposeContinuation.completionOperation, RepositorySyncPurpose.inputCodec)(NativeWorkflowOperationOutput.repositoryPurposeRequestC)
         case "submitRepositorySyncWorkResult" => load(RepositorySyncNativeConflictContinuation.completionOperation, RepositorySyncConflictSemantic.inputCodec)(NativeWorkflowOperationOutput.repositoryConflictRequestC)
-        case "submitNativeMergeReview" => load(RepositorySyncNativeMergeReviewContinuation.completionOperation, RepositorySyncNativeMergeReview.inputCodec)(NativeWorkflowOperationOutput.repositoryReviewRequestC(_, core))
+        case "submitNativeMergeReview" => load(RepositorySyncNativeMergeReviewContinuation.completionOperation, RepositorySyncNativeMergeReview.inputCodec)(NativeWorkflowOperationOutput.repositoryReviewRequestC(_, core, compactReview = !legacyReview))
         case "submitNativeMergeRepair" => load(RepositorySyncNativeMergeRepairContinuation.completionOperation, RepositorySyncNativeMergeRepair.inputCodec)(NativeWorkflowOperationOutput.repositoryRepairRequestC)
         case _ => invalid("unsupported RepositorySync retained work")
       }
@@ -289,15 +337,19 @@ private[smworkflow] object WorkflowRetainedWork {
         input <- NativeWorkflowOperationInput.valueC[V.WorkflowRetainedWorkReference](incoming, "input")
         reference <- fromPublicC(input)
         view <- NativeWorkflowOperationInput.optionalTextC(incoming, "view")
-        _ <- if (view.forall(_ == GoalPhaseRetainedReviewOutcome.view)) Consequence.unit
-          else invalid("view must be native-review-outcome when supplied")
+        rawRange <- NativeWorkflowOperationInput.optionalTextC(incoming, "range")
+        _ <- if (view.forall(Set(GoalPhaseRetainedReviewOutcome.view, ReviewCheckEvidence.view,
+            ReviewCheckEvidence.legacyView)) && rawRange.isDefined == view.contains(ReviewCheckEvidence.view))
+          Consequence.unit else invalid("unsupported retained-work view or misplaced review excerpt range")
+        range <- rawRange.fold(Consequence.success(Option.empty[ReviewCheckEvidence.Range]))(
+          value => ReviewCheckEvidence.rangeC(value).map(Some(_)))
       } yield new CommandAction {
         val request = incoming
         override def commandExecutionMode = CommandExecutionMode.Sync
         def createCall(c: ActionCall.Core): ActionCall = new ProcedureActionCall {
           val core = c
-          def execute(): Consequence[OperationResponse] = readC(reference, core, view.contains(GoalPhaseRetainedReviewOutcome.view))
-            .map(record => NativeWorkflowOperationOutput.response(V.WorkflowRetainedWorkReadResult("available", input, record)))
+          def execute(): Consequence[OperationResponse] = readC(reference, core, view.contains(GoalPhaseRetainedReviewOutcome.view),
+            view.contains(ReviewCheckEvidence.legacyView), range).map(record => NativeWorkflowOperationOutput.response(V.WorkflowRetainedWorkReadResult("available", input, record)))
         }
       }
     }, WorkflowRetainedSnapshot.operation)))

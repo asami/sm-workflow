@@ -72,7 +72,7 @@ final class Phase610PhaseMetricsSpec extends AnyWordSpec with Matchers with Give
       val absent = io.circe.parser.parse(noIntent.toJsonStringC.toOption.get).toOption.get
       absent.hcursor.get[Vector[io.circe.Json]]("validationAttempts").toOption.get shouldBe empty
       val receipt = V.GoalPhaseNativeCheckReceipt("test", "exited", Some(0), "", "",
-        Some(V.WorkflowSbtValidationFacts("test", "succeeded", None, None, None)), None)
+        Some(V.WorkflowSbtValidationFacts("test", "succeeded", None, None, None)), None, None)
       val current = M.withInvocationValidationEvents(_session, None, view.copy(checks = Vector(receipt)),
         Vector(10L -> "ordered-validation:check-intent-1", 11L -> "ordered-validation:check-result-1",
           12L -> "ordered-validation:check-intent-1-retry-1", 13L -> "ordered-validation:check-result-1-retry-1"))
@@ -85,7 +85,7 @@ final class Phase610PhaseMetricsSpec extends AnyWordSpec with Matchers with Give
     "attribute an incomplete receipt only across the confirmed same-call history boundary" in {
       import org.simplemodeling.textus.smworkflow.value as V
       val receipt = V.GoalPhaseNativeCheckReceipt("compile", "termination-unconfirmed", None, "", "",
-        Some(V.WorkflowSbtValidationFacts("compile", "incomplete", None, None, None)), None)
+        Some(V.WorkflowSbtValidationFacts("compile", "incomplete", None, None, None)), None, None)
       val view = V.GoalPhaseNativeValidationView("4", "one", V.GoalPhaseNativeSnapshot("a", "b"),
         Vector(V.GoalPhaseNativeValidationCheck("compile", "compile", None, None)), Vector(receipt), None,
         Vector.empty, Vector.empty, None, None, None, Vector.empty, None)
