@@ -113,6 +113,11 @@ and verified daily completion and to qualify Claude independently of the API
 input ceiling. See the [checklist](phase-35-checklist.md) and
 [implementation rationale](../journal/2026/12/2026-12-13-review-repair-routing.md).
 
+The December 18 [Phase 35 follow-up](phase-35-checklist.md#mini-follow-up-qualification)
+uses Phase 38 destination references and Phase 36 repair evidence to measure
+ordinary Claude CLI routing, validated local repairs, API admission and
+avoidable Codex fallback across GoalPhase and DelegateTask.
+
 [Phase 32 acceptance](phase-32-checklist.md) covers purpose-specific prompts
 and spot work under a Codex parent. The eligible opportunity order is local
 LLM → verified free OpenAI API → Claude Code Pro → Codex.
