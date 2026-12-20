@@ -1685,6 +1685,13 @@ Use only the returned `launch` with `launched` and continue with the original
 WorkOrder. If a worker may still be running or a launch or Submit outcome is
 unknown, collect its existing state before taking further action.
 
+For an exact claimed `ImplementStep` that received a task-name collision
+before starting, use `retry_launch_name_collision` with the saved claimed
+`PREPARED` state and a fresh read of the same issued Request. Provide the exact
+tool refusal and the observed terminal status of the unrelated occupant in
+the [caller recovery contract](../../docs/spec/native-host-execution.md#forward-goalphase-and-bounded-task-logical-dispatch).
+Use the returned launch once with the normal `launched` and `complete` route.
+
 For `sm-workflow.phase-design-state.v1` with `disposition=caller-ready`,
 follow the [Phase and Step design caller](../../docs/spec/native-host-execution.md#phase-and-step-design-caller)
 using the runtime's captured caller identity, versioned model and reasoning
