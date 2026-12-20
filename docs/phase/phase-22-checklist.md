@@ -101,3 +101,13 @@ changes neither that history nor any earlier successful or uncertain result.
       diagnostics. Verify remaining validation and ordinary merge progression,
       an explicit deferred disposition, and rejection of stale decisions,
       other checks and unconfirmed execution.
+- [ ] P22-19: [Automatic cleanup and retention after completion](phase-22.md#p22-19--automatic-cleanup-and-retention-after-completion).
+      Verify automatic cleanup after completion and expiry across GoalPhase,
+      delegated Tasks and RepositorySync with a controlled clock. Check
+      documented defaults, overrides, holds, delayed consumers and restart.
+      Confirm that dry runs leave files intact and that concurrent use,
+      uncertain outcomes, user edits, symlink escapes and unknown ownership
+      prevent removal. Exercise partial failure and idempotent retry. Verify
+      that retained evidence remains readable, suspended work resumes and
+      completed work stays closed. Compare estimated bytes with observed
+      free-space change on repeated runs using disposable fixtures.

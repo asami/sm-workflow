@@ -239,6 +239,34 @@ Verify that the decision cannot carry over to another candidate, an unconfirmed
 check execution or another type of check. Follow the
 [RepositorySync deferral rationale](../journal/2026/12/2026-12-16-fixcheck-and-structured-failures.md#defer-one-failed-fixcheck-in-repositorysync).
 
+## P22-19 — Automatic cleanup and retention after completion
+
+Prevent completed work from accumulating disposable files across GoalPhase,
+delegated Tasks and RepositorySync. Record the owning Session or Task, the
+exact output location and its purpose when creating a scratch directory,
+validation copy, intermediate build output or temporary runtime. Identify
+which outputs a later Step, consumer or recovery operation still needs.
+
+After recording completion and securing required evidence, automatically
+release disposable outputs with no remaining consumers. Apply configurable
+retention periods by output class and outcome to the rest. Measure age from
+recorded completion. Define and document defaults during implementation.
+Revisit due items in bounded batches on subsequent runs, including after a
+restart. Missing ownership, completion or policy information means retain.
+
+Recheck ownership, leases, references and path containment before removal.
+Protect active, paused, resumable and uncertain work, unresolved failures,
+operator holds, user changes and delivery inputs. Do not follow symlinks or
+sweep entire `target`, `.codex-workflow` or temporary directories. Report
+unattributed legacy files for inspection. Use [Phase 7.2](phase-7.2.md) for
+Git worktree retirement, [Phase 6.4](phase-6.4.md) for evidence retention
+and the owning cache manager for shared CAR caches.
+
+Provide a dry run with candidate paths, owners, reasons, retention deadlines
+and estimated bytes. Record removals, skips, failures and observed free-space
+change separately. A partial cleanup must be retryable without replaying work,
+changing the recorded result or reopening a completed Phase.
+
 ## Delivery method
 
 Select one coherent failing path. First establish its end-to-end isolated
