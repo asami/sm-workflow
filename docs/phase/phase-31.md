@@ -3,7 +3,7 @@
 Status: planned; execution not started
 Planned: 2026-12-05 (Asia/Tokyo)
 Schedule — provisionally after [Phase 23](phase-23.md) and before
-[Phase 25.6](phase-25.6.md), after the March 10 demo. See the
+[Phase 21](phase-21.md), after the March 10 demo. See the
 [roadmap](README.md#adopted-development-priority--2026-11-24).
 Checklist: [Phase 31 acceptance](phase-31-checklist.md)
 Design handoff — [Cozy Phase 95 multi-provider structured outputs](https://github.com/asami/sm-workflow/blob/c9a6ef77d12701a55ec867da6808ae116d8c3155/docs/journal/2026/12/2026-12-09-cozy-multi-provider-structured-outputs.md).
