@@ -197,6 +197,14 @@ their actual paths and rationale. Merge/UPDATED and metadata alone select no
 FULL, and this route adds no HEAVY selection. Known consumed paths are distinct
 from unknown semantic inputs.
 
+For the default sbt checks, `project.yaml` can list repository-relative
+resource sources under `build.packagedResources`. The build consumes that
+same list when packaging resources. RepositorySync adds the listed sources to
+its ordinary input scopes, even when they contain Markdown. Unlisted files
+keep their existing classification. The declaration does not register
+programs or grant execution access. Explicitly configured check coverage
+retains precedence.
+
 Prior evidence is read from actual managed GoalPhase Start, validation and
 committed accepted Step closure records under the same repository/branch and
 principal. Exact typed consumed-input deltas govern reuse; original receipts and

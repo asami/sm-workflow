@@ -38,6 +38,21 @@ final class WorkflowValidationInitializationSpec extends AnyWordSpec with Matche
   private def assessment(paths: String*) = RepositorySyncDocumentInputs.Assessment(paths.toVector, Vector.empty, paths.toVector, Vector.empty, "actual merge delta")
 
   "Shared validation initialization" should {
+    "register exact packaged resources with ordinary sbt validation" in {
+      Given("a Markdown resource packaged by the build and a sibling document")
+      val path = "docs/spec/embedded.md"
+      val yaml = s"build:\n  packagedResources:\n    - $path\n"
+      val declared = take(WorkflowProjectDeclaration.fromC(Some("fixture build"), Some(yaml)))
+      When("the runtime initializes the ordinary repository checks")
+      val initialized = take(I.assembleC(root, normal, declared, None, None, repositorySync = true))
+      Then("the exact packaged source is consumed by registered checks")
+      initialized.documents.get.consumedPaths should contain (path)
+      initialized.documents.get.consumedPaths should not contain "docs/spec"
+      initialized.program.get.fullPaths should contain (path)
+      initialized.program.get.coverage.foreach(_.inputPaths should contain (path))
+      WorkflowProjectDeclaration.fromC(Some(""), Some("build:\n  packagedResources: [../escape.md]\n")).isSuccess shouldBe false
+    }
+
     "bind Flutter declarations to exactly one matching host profile and workspace" in {
       import WorkflowValidation.*
       // Given a declared web build and a matching v9 program
