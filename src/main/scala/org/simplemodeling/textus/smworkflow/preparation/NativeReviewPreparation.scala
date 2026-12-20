@@ -107,7 +107,6 @@ object NativeReviewPreparation {
     occurredAt: Instant): Consequence[Prepared] = {
     import org.simplemodeling.textus.smworkflow.admission.DelegateTaskSemanticContinuation as R
     import org.simplemodeling.textus.smworkflow.admission.DelegateTaskDeliveryContinuation as D
-    import org.goldenport.cncf.workflow.ContextReference
     for {
       _ <- if (description != null && answer != null && reference != null && execution != null &&
         description.outcome == "decision-required" &&
@@ -118,7 +117,7 @@ object NativeReviewPreparation {
       binding <- D.fromText(description.target) match {
         case Some(raw) => for {
           target <- D.targetC(raw)
-          _ <- if (description.choices == D.choices && description.sessionId == target.sessionId &&
+          _ <- if (description.choices == D.choices && answer.revisedConditions.isEmpty && description.sessionId == target.sessionId &&
             description.componentInstance == target.componentInstance) Consequence.unit
             else Consequence.stateConflict("Delivery continuation preparation crosses its target")
           admitted <- D.inputC(target, answer)
@@ -126,12 +125,13 @@ object NativeReviewPreparation {
         case None => for {
           target <- R.targetC(description.target)
           supplied <- R.targetC(answer.target)
-          _ <- if (description.choices == R.choices && answer.deliveryQualification.isEmpty && target == supplied &&
+          _ <- if ((description.choices == R.choicesFor(target) ||
+              (description.choices == R.choices && answer.revisedConditions.isEmpty)) &&
+            answer.deliveryQualification.isEmpty && target == supplied &&
             description.sessionId == target.sessionId && answer.sessionId == target.sessionId &&
             description.componentInstance == target.componentInstance) Consequence.unit
             else Consequence.stateConflict("Semantic continuation preparation crosses its target")
-          direction = R.Direction(target.asJson, answer.choice, answer.rationale, participant,
-            ContextReference(reference.identity, reference.revision), answer.upstream.map(r => ContextReference(r.identity, r.revision)))
+          direction = R.directionFor(target, answer)
           selected <- R.bindingC(target.componentInstance, target, direction)
         } yield selected
       }

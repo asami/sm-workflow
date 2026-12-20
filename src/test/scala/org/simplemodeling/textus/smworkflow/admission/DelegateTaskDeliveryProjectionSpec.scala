@@ -1,6 +1,7 @@
 package org.simplemodeling.textus.smworkflow.admission
 
 import io.circe.Json
+import io.circe.syntax.*
 import org.goldenport.cncf.workflow.ContextReference
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
@@ -78,6 +79,41 @@ final class DelegateTaskDeliveryProjectionSpec extends AnyWordSpec with Matchers
       proof should not be DelegateTaskDeliveryProjection.receiptReference(reused, "8")
       DelegateTaskDeliveryProjection.reconcileC(actual.copy(ownedPaths = actual.ownedPaths :+ "other.scala"),
         Vector(reused)).isSuccess shouldBe false
+    }
+    "verify revised Return criteria in order against the original requester input" in {
+      val original = input.copy(submissionConditions = Some(Vector.empty))
+      val checks = Vector(
+        GoalPhaseNativeValidation.Check("compile", 1, WorkflowSbtValidation.Kind.Compile),
+        GoalPhaseNativeValidation.Check("test-only", 2, WorkflowSbtValidation.Kind.TestOnly))
+      val receipts = checks.map(check => RepositorySyncNativeMergeValidation.Receipt(check.identity, "exited", Some(0),
+        "", "", Some(WorkflowSbtValidation.Facts(check.kind, WorkflowSbtValidation.Outcome.Succeeded,
+          Option.when(check.kind == WorkflowSbtValidation.Kind.TestOnly)(
+            WorkflowSbtValidation.Selection(Vector("example.ExactSpec"), 1, 2L)), None))))
+      val paths = Vector("src/main/scala/Exact.scala")
+      val candidate = S.Candidate("a" * 40, "b" * 40, paths, "SPEC verified source")
+      val previous = state.copy(input = original, candidate = Some(candidate), selected = checks, receipts = receipts)
+      val amended = take(DelegateTaskAcceptanceRevision.stateC(previous, "same-session", 7, correction,
+        Vector("behavior under the revised condition")))
+      val returned = amended.copy(stage = "ReturnReady",
+        conditionReport = Vector(S.Condition(amended.input.conditions.head, true, "SPEC independent judgment")),
+        commit = Some(S.Commit("c" * 40, candidate.head, candidate.tree)),
+        commitExecution = Some(S.CommitExecution("committed", paths, "exited", Some(0), "", "")),
+        reviewReference = Some(ContextReference("review-of-revised-conditions", "1")),
+        delivery = Some(DelegateTask.Delivery(destinationSessionId = Some("same-session"))))
+      val requester = original.copy(delegation = Some(contract.copy(role = "requester")))
+      DelegateTask.returnedC(requester, returned.asJson).isSuccess shouldBe false
+      val admitted: DelegateTask.AcceptanceEvidence = value =>
+        if (value.acceptanceRevisions == returned.acceptanceRevisions) org.goldenport.Consequence.unit
+        else org.goldenport.Consequence.securityPermissionDenied("SPEC rejected amendment evidence")
+      take(DelegateTask.returnedC(requester, returned.asJson, acceptanceEvidence = admitted)).input shouldBe amended.input
+      returned.input.submissionConditions shouldBe Some(Vector.empty)
+      val prior = returned.acceptanceRevisions.get.head
+      Vector(returned.copy(acceptanceRevisions = None),
+        returned.copy(acceptanceRevisions = Some(Vector(prior.copy(session = "foreign-session")))),
+        returned.copy(acceptanceRevisions = Some(Vector(prior.copy(previous = Vector("foreign-condition"))))),
+        returned.copy(conditionReport = Vector(S.Condition("behavior", true, "SPEC older judgment")))).foreach { crossed =>
+        DelegateTask.returnedC(requester, crossed.asJson, acceptanceEvidence = admitted).isSuccess shouldBe false
+      }
     }
   }
 }

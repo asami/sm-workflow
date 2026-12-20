@@ -55,24 +55,31 @@ private[smworkflow] object DelegateTaskDeliveryProjection {
   /** This pure reconciliation is called only after every checkpoint has been
     * read and authenticated through the native supersession owner below.
     */
-  private[admission] def reconcileC(actual: S.Input, checkpoints: Vector[Checkpoint]): Consequence[S.Input] = {
+  private[admission] def reconcileC(actual: S.Input, checkpoints: Vector[Checkpoint],
+    amendments: Vector[DelegateTaskAcceptanceRevision.Amendment] = Vector.empty): Consequence[S.Input] = {
     checkpoints.headOption match {
       case None => S.inputC(actual).map(_ => actual)
-      case Some(first) => for {
-        accumulated <- checkpoints.foldLeft(Consequence.success(first.target.business.state.input -> Vector.empty[ContextReference])) {
-          case (prior, checkpoint) => for {
-            previous <- prior
-            (expected, references) = previous
-            _ <- if (_restore_(checkpoint.target.business.state.input, references) == expected)
-              Consequence.unit else invalid("correction input does not continue the exact ordered admitted input")
-            next <- correctedC(expected, checkpoint)
-          } yield next -> (references ++ _correction_references_(checkpoint)).distinct
-        }
-        (expected, references) = accumulated
-        _ <- if (_restore_(actual, references) == expected) Consequence.unit
-          else invalid("delivery differs by more than missing genuine correction references")
-        _ <- S.inputC(expected)
-      } yield expected
+      case Some(first) =>
+        val initial = (first.target.business.state.input, Vector.empty[ContextReference],
+          amendments.dropWhile(_.frontier < first.target.frontierRevision))
+        for {
+          accumulated <- checkpoints.foldLeft(Consequence.success(initial)) {
+            case (prior, checkpoint) => for {
+              previous <- prior
+              (input, references, remaining) = previous
+              (applyNow, later) = remaining.span(_.frontier < checkpoint.target.frontierRevision)
+              expected <- DelegateTaskAcceptanceRevision.applyC(input, applyNow, first.target.sessionId, first.target.participant)
+              _ <- if (_restore_(checkpoint.target.business.state.input, references) == expected)
+                Consequence.unit else invalid("correction input does not continue the exact ordered admitted input")
+              next <- correctedC(expected, checkpoint)
+            } yield (next, (references ++ _correction_references_(checkpoint)).distinct, later)
+          }
+          (input, references, outstanding) = accumulated
+          expected <- DelegateTaskAcceptanceRevision.applyC(input, outstanding, first.target.sessionId, first.target.participant)
+          _ <- if (_restore_(actual, references) == expected) Consequence.unit
+            else invalid("delivery differs by more than missing genuine correction references")
+          _ <- S.inputC(expected)
+        } yield expected
     }
   }
 
@@ -110,7 +117,7 @@ private[smworkflow] object DelegateTaskDeliveryProjection {
         case _ => invalid("scope source is not an original DelegateTask WorkOrder")
       }
       revision <- work.sourceRevision.toLongOption.map(Consequence.success).getOrElse(invalid("invalid source revision"))
-      business <- N.loadPayloadC(storage, current.identity.value, revision, core)
+      business <- N.loadCheckpointC(storage, current.identity.value, revision, core)
       // The original checkpoint has verified its captures; the issued work and
       // supersession receipt carry their compact references.
       _ <- if (retained.current == current && receipt.identity.value == old &&
@@ -143,9 +150,10 @@ private[smworkflow] object DelegateTaskDeliveryProjection {
       Set("ReturnReady", "Returned")(payload.state.stage)) Consequence.unit
       else invalid("requires an actual same-owner completed destination delivery source prefix")
     _ <- GoalPhaseParticipantAdmission.admitC(payload.state.participant, core.executionContext)
+    _ <- DelegateTaskSemanticContinuation.verifyAcceptanceHistoryC(storage, current, source, payload, core)
     retainedCheckpoints <- checkpointsC(storage, current, source, payload, core, 0L)
     checkpoints = retainedCheckpoints.map(_._1)
-    input <- reconcileC(payload.state.input, checkpoints)
+    input <- reconcileC(payload.state.input, checkpoints, payload.state.acceptanceRevisions.getOrElse(Vector.empty))
     // A reused Human reference cannot establish an order-preserving extension
     // at the receiver. Add a distinct address of the confirmed native receipt.
     proofs = retainedCheckpoints.filter { case (c, _) => c.target.additionalOwnedPaths.nonEmpty &&

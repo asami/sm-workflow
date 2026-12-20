@@ -358,20 +358,35 @@ private[smworkflow] object DelegateTask {
   /** Validate producer facts at their demonstrated scope. The source locator is
     * retained by receipt; this does not authenticate another runtime's storage.
     */
+  type AcceptanceEvidence = S.State => Consequence[Unit]
+  private val _missing_acceptance_evidence: AcceptanceEvidence = _ =>
+    Consequence.securityPermissionDenied("Returned acceptance revisions require the native destination history or independently admitted Human evidence")
+
   def returnedC(expected: S.Input, json: Json,
-    hydrate: S.State => Consequence[S.State] = (s: S.State) => Consequence.success(s)): Consequence[S.State] = for {
+    hydrate: S.State => Consequence[S.State] = (s: S.State) => Consequence.success(s),
+    acceptanceEvidence: AcceptanceEvidence = _missing_acceptance_evidence): Consequence[S.State] = for {
     normalized <- GoalPhaseNativeMetadata.normalizePublicJson(json).fold(invalid(_), Consequence.success)
     decoded <- normalized.as[S.State].fold(e => invalid(e.message), Consequence.success)
     state <- hydrate(decoded)
     _ <- S.inputC(state.input)
     contract <- state.input.delegation.map(Consequence.success).getOrElse(invalid("returned result is not delegation"))
     _ <- if (state.stage == "ReturnReady" || state.stage == "Returned") Consequence.unit else invalid("producer delivery is unfinished")
+    effective <- state.acceptanceRevisions match {
+      case None => Consequence.success(expected)
+      case Some(revisions) if revisions.nonEmpty => for {
+        destination <- state.delivery.flatMap(_.destinationSessionId).map(Consequence.success)
+          .getOrElse(invalid("condition history requires the retained destination Session"))
+        revised <- DelegateTaskAcceptanceRevision.applyC(expected, revisions, destination, state.participant)
+        _ <- acceptanceEvidence(state)
+      } yield revised
+      case Some(_) => invalid("returned condition history is empty")
+    }
     _ <- if (returnedInventoryValid(expected, state.input) &&
       state.input.copy(ownedPaths = expected.ownedPaths, sourceReferences = expected.sourceReferences,
-        delegation = expected.delegation, submissionConditions = expected.submissionConditions) == expected &&
+        delegation = expected.delegation, submissionConditions = effective.submissionConditions) == effective &&
       expected.delegation.exists(c => c.copy(role = "destination") == contract)) Consequence.unit
       else invalid("returned request, owners, scope or authorization differs")
-    _ <- if (state.input.submissionConditions == expected.submissionConditions || expected.submissionConditions.isEmpty)
+    _ <- if (state.input.submissionConditions == effective.submissionConditions || expected.submissionConditions.isEmpty)
       Consequence.unit else invalid("returned condition timing differs from the original explicit request")
     _ <- deliveryEffectsC(state)
     _ <- if (state.conditionReport.map(_.identity) == state.input.conditions && state.conditionReport.forall(_.satisfied) &&
@@ -393,7 +408,8 @@ private[smworkflow] object DelegateTask {
 
   def observeC(state: S.State, observation: Observation,
     hydrate: S.State => Consequence[S.State] = (s: S.State) => Consequence.success(s),
-    chatCompletion: Boolean = false): Consequence[S.State] = for {
+    chatCompletion: Boolean = false,
+    acceptanceEvidence: AcceptanceEvidence = _missing_acceptance_evidence): Consequence[S.State] = for {
     c <- state.input.delegation.filter(valid).map(Consequence.success).getOrElse(invalid("observation has no admitted delegation"))
     _ <- if (observation != null && reference(observation.sourceReference) && exact(observation.rationale) &&
       observation.destinationSessionId != null && observation.destinationSessionId.forall(exact) && observation.result != null &&
@@ -420,7 +436,7 @@ private[smworkflow] object DelegateTask {
             observations = d.observations :+ observation)), message = "Dispatch observed; no destination acceptance or work result is implied"))
         case "result-received" if c.role == "requester" && state.stage == "AwaitResult" &&
             observation.destinationSessionId == d.destinationSessionId && observation.result.nonEmpty && observation.artifactSelection.isEmpty => for {
-          producer <- returnedC(state.input, observation.result.get, hydrate)
+          producer <- returnedC(state.input, observation.result.get, hydrate, acceptanceEvidence)
           _ <- if (producer.delivery.flatMap(_.destinationSessionId) == d.destinationSessionId) Consequence.unit
             else invalid("returned producer Session differs from the observed dispatch")
         } yield state.copy(stage = "ResultReceived", delivery = Some(d.copy(returned = observation.result,
@@ -432,7 +448,7 @@ private[smworkflow] object DelegateTask {
         case "adopt" if c.role == "requester" && state.stage == "ResultReceived" && observation.result.isEmpty &&
             observation.destinationSessionId == d.destinationSessionId && observation.artifactSelection.nonEmpty => for {
           producer <- if (d.phaseDelivery.nonEmpty) Consequence.success(Option.empty[S.State])
-            else d.returned.map(value => returnedC(state.input, value, hydrate).map(Some(_)))
+            else d.returned.map(value => returnedC(state.input, value, hydrate, acceptanceEvidence).map(Some(_)))
               .getOrElse(invalid("Adoption has no actual received producer result"))
           selected <- observation.artifactSelection.get.as[ArtifactSelection].fold(e => invalid(e.message), Consequence.success)
           _ <- if (selected.sourceCommit == d.phaseDelivery.map(_.phase.input.candidate.head).getOrElse(producer.get.commit.get.identity) && selected.coordinates == c.artifactCoordinates &&

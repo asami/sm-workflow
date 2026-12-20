@@ -105,7 +105,10 @@ private[smworkflow] object ManagedDevelopmentBoundedWork {
           if observation.destinationSessionId.contains(destination)
           raw <- delivery.returned.filter(observation.result.contains)
           returned <- (if (scopedLocalRequester(h, state)) producer.map(_.state)
-            else DelegateTask.returnedC(state.input, raw, s => DelegateTaskDeliveryService.hydrateReturnedC(core, destination, s)).toOption)
+            // Metrics project the exact result-received observation, which
+            // already verified any condition amendment at the receipt boundary.
+            else DelegateTask.returnedC(state.input, raw, s => DelegateTaskDeliveryService.hydrateReturnedC(core, destination, s),
+              _ => Consequence.unit).toOption)
           if returned.delivery.flatMap(_.destinationSessionId).contains(destination)
         } yield destination -> returned }
         requester = route.edge.consumer.repository
@@ -672,13 +675,14 @@ private[smworkflow] object ManagedDevelopmentBoundedWork {
           _ <- GoalPhaseParticipantAdmission.admitC(payload.state.participant, core.executionContext)
           next <- if (!Set("ReturnReady", "Returned")(payload.state.stage)) Consequence.success(state)
             else for {
-              _ <- DelegateTask.returnedC(state.input, payload.state.asJson, _ => Consequence.success(payload.state))
+              _ <- DelegateTaskSemanticContinuation.verifyAcceptanceHistoryC(storage, current, current, payload, core)
+              _ <- DelegateTask.returnedC(state.input, payload.state.asJson, _ => Consequence.success(payload.state), _ => Consequence.unit)
               _ <- if (payload.managedDependency.nonEmpty) Consequence.unit
                 else invalid("managed B has no retained A WorkOrder capture")
               next <- DelegateTask.observeC(state, DelegateTask.Observation("result-received",
                 ContextReference(session + ":standalone-state:" + current.revision.value, "1"), Some(session),
                 Some(payload.state.asJson), None, "Collected the exact same-store native destination checkpoint"),
-                _ => Consequence.success(payload.state))
+                _ => Consequence.success(payload.state), acceptanceEvidence = _ => Consequence.unit)
             } yield next
         } yield next
       }
@@ -740,7 +744,8 @@ private[smworkflow] object ManagedDevelopmentBoundedWork {
     _ <- if (delivery.returned.nonEmpty && receipt.result.nonEmpty &&
       receipt.destinationSessionId.contains(session)) Consequence.unit
       else invalid("Result receipt has no producer result or crosses its destination Session")
-    _ <- DelegateTask.returnedC(state.input, payload.state.asJson, _ => Consequence.success(payload.state))
+    _ <- DelegateTaskSemanticContinuation.verifyAcceptanceHistoryC(storage, current, expected, payload, core)
+    _ <- DelegateTask.returnedC(state.input, payload.state.asJson, _ => Consequence.success(payload.state), _ => Consequence.unit)
     _ <- binding.fold(Consequence.unit) { evidence => for {
       _ <- if (evidence.destinationSessionId.contains(session) && receipt.sourceReference.identity.startsWith("file:") &&
         receipt.sourceReference.revision == "1" &&

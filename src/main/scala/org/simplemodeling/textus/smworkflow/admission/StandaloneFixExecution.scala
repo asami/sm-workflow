@@ -62,7 +62,8 @@ private[smworkflow] object StandaloneFixExecution {
     recoveredValidation: Option[StandaloneFixValidationRecovery.Direction] = None,
     fixCheckSuppressedChecks: Option[Vector[String]] = None,
     validationExecutionError: Option[RepositorySyncNativeProgressStore.ValidationExecutionError] = None,
-    repairWindowStart: Option[Int] = None) {
+    repairWindowStart: Option[Int] = None,
+    acceptanceRevisions: Option[Vector[DelegateTaskAcceptanceRevision.Amendment]] = None) {
     def effectiveScalaLint: String = if (fixCheckSuppressedChecks.nonEmpty) "off" else input.scalaLint
     def effectiveRepairLimit: Int = repairWindowStart.fold(repairControl.effectiveLimit)(repairControl.limitFrom(_).getOrElse(0))
   }
@@ -149,10 +150,11 @@ private[smworkflow] object StandaloneFixExecution {
       "recoveredValidation" -> value.recoveredValidation.asJson,
       "fixCheckSuppressedChecks" -> value.fixCheckSuppressedChecks.asJson,
       "validationExecutionError" -> value.validationExecutionError.asJson,
-      "repairWindowStart" -> value.repairWindowStart.asJson
+      "repairWindowStart" -> value.repairWindowStart.asJson,
+      "acceptanceRevisions" -> value.acceptanceRevisions.asJson
     )
     io.circe.Json.obj(fields.filterNot { case (name, json) =>
-      json.isNull && Set("commit", "commitExecution", "projectionWarning", "reviewDispositions", "delivery", "commitReconciliation", "recoveredValidation", "fixCheckSuppressedChecks", "validationExecutionError", "repairWindowStart").contains(name)
+      json.isNull && Set("commit", "commitExecution", "projectionWarning", "reviewDispositions", "delivery", "commitReconciliation", "recoveredValidation", "fixCheckSuppressedChecks", "validationExecutionError", "repairWindowStart", "acceptanceRevisions").contains(name)
     }*)
   }
   given Decoder[State] = Decoder.instance { cursor =>
@@ -187,6 +189,7 @@ private[smworkflow] object StandaloneFixExecution {
       fixCheckSuppressedChecks <- cursor.get[Option[Vector[String]]]("fixCheckSuppressedChecks")
       validationExecutionError <- cursor.get[Option[RepositorySyncNativeProgressStore.ValidationExecutionError]]("validationExecutionError")
       repairWindowStart <- cursor.get[Option[Int]]("repairWindowStart")
+      acceptanceRevisions <- cursor.get[Option[Vector[DelegateTaskAcceptanceRevision.Amendment]]]("acceptanceRevisions")
       _ <- Either.cond(repairWindowStart.forall(start => input.delegation.exists(_.role == "destination") &&
         start >= repairControl.effectiveLimit && repairControl.limitFrom(start).exists(automaticCount <= _) &&
         automaticCount >= start), (), io.circe.DecodingFailure("Invalid DelegateTask repair window", cursor.history))
@@ -220,7 +223,8 @@ private[smworkflow] object StandaloneFixExecution {
       recoveredValidation = recoveredValidation,
       fixCheckSuppressedChecks = fixCheckSuppressedChecks,
       validationExecutionError = validationExecutionError,
-      repairWindowStart = repairWindowStart
+      repairWindowStart = repairWindowStart,
+      acceptanceRevisions = acceptanceRevisions
     )
   }
   private given Encoder[V.WorkflowRetainedWorkReference] = deriveEncoder

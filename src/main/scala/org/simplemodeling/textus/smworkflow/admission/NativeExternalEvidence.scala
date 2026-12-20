@@ -10,6 +10,7 @@ import scala.util.control.NonFatal
 import org.goldenport.Consequence
 import org.goldenport.cncf.action.ActionCall
 import org.goldenport.cncf.datastore.{ComponentDataStore, DataStore}
+import org.goldenport.cncf.workflow.ContextReference
 import org.goldenport.configuration.{ConfigurationValue, ResolvedConfiguration}
 import org.simplemodeling.model.datatype.EntityCollectionId
 import org.simplemodeling.textus.smworkflow.SmWorkflowComponent
@@ -287,6 +288,24 @@ private[smworkflow] object NativeExternalEvidence {
         } yield Some(admitted)
       }
     } yield observed
+
+    /** Destination Human proof admitted by this requester's configured host.
+      * The caller compares its selected business fields to the delivered revision. */
+    def delegateAcceptanceEvidenceC(core: ActionCall.Core, reference: ContextReference): Consequence[Observed] = {
+      val identity = ThreeWorkflowExternalEvidencePorts.key(reference.identity, reference.revision)
+      val purpose = Purpose.DelegateTaskSemanticContinuation
+      for {
+        record <- ManagedInputRecordRead.loadNativeEvidenceC(core, declaration.storeName, declaration.collection,
+          recordIdentity(purpose, identity))
+        raw <- record.flatMap(_.getString(storageField)).map(Consequence.success)
+          .getOrElse(Consequence.securityPermissionDenied("Requester has no independently admitted DelegateTask condition revision"))
+        value <- decodeStorageC(raw)
+        _ <- if (value.reference == reference.identity && value.revision == reference.revision) Consequence.unit
+          else Consequence.securityPermissionDenied("Requester condition evidence crosses the required Human reference")
+        current <- decodeDeclarationC(core.component.get.subsystem.get.configuration)
+        admitted <- observeValidatedC(value, current, purpose, identity, value.binding, core.executionContext.clock.instant())
+      } yield admitted
+    }
   }
 
   // Actual evidence-to-call relationship, not repeated validation of a saved

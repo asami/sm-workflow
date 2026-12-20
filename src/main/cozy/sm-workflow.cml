@@ -18078,6 +18078,7 @@ Explicit ad hoc Task request selection metadata and absolute local file: URI ref
 | reference | WorkflowArtifactReference | 1 |
 | upstream | WorkflowArtifactReference | * |
 | deliveryQualification | DelegateTaskDeliveryQualification | ? |
+| revisedConditions | string | * |
 
 ## DelegateTaskDeliveryQualification
 

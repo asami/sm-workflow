@@ -205,7 +205,7 @@ class DelegateTaskSemanticContinuationOperationSpec extends AnyWordSpec with org
     Then("noninitial history alone does not exclude the semantic boundary")
     eligible shouldBe true
     val reference = V.WorkflowArtifactReference("SPEC-human-direction", "1")
-    val direction = V.DelegateTaskSemanticContinuationInput(session, described.target, "ContinueAfterDependencyResolution", "SPEC-owned explicit direction", "participant", reference, Vector(V.WorkflowArtifactReference("SPEC-upstream", "1")), None)
+    val direction = V.DelegateTaskSemanticContinuationInput(session, described.target, "ContinueAfterDependencyResolution", "SPEC-owned explicit direction", "participant", reference, Vector(V.WorkflowArtifactReference("SPEC-upstream", "1")), None, Vector.empty)
     _with_runtime_(root, "TaskSemantic", hostParameters = parameters, componentInstance = "default") { (owner, component, actor, prepare) =>
       def _call_(name: String, properties: List[Property]) = owner.executeOperationResponseInContext(
         Request.of(component = component.name, service = "DelegateTaskService", operation = name, properties = properties), actor)
@@ -867,7 +867,7 @@ class DelegateTaskSemanticContinuationOperationSpec extends AnyWordSpec with org
           "SPEC end of independently admitted explanation."
         val direction = V.DelegateTaskSemanticContinuationInput(retainedsession, described.target,
           "ContinueAfterDependencyResolution", rationale, "participant",
-          V.WorkflowArtifactReference("SPEC-repeated-human-direction", "1"), Vector(V.WorkflowArtifactReference("SPEC-later-upstream", "1")), None)
+          V.WorkflowArtifactReference("SPEC-repeated-human-direction", "1"), Vector(V.WorkflowArtifactReference("SPEC-later-upstream", "1")), None, Vector.empty)
         _encoded_(direction).getBytes(java.nio.charset.StandardCharsets.UTF_8).length should be > 131072
         _provision_(described, direction, direction.reference, "semantic-continuation")
         Given("authorized source movement within the same owned file after the retained failed qualification")
@@ -944,7 +944,7 @@ class DelegateTaskSemanticContinuationOperationSpec extends AnyWordSpec with org
     }
   }
 
-  private def _qualify_recorded_incomplete(): Unit = {
+  private def _qualify_recorded_incomplete(reviseAcceptance: Boolean = false): Unit = {
     import org.goldenport.convert.ValueReader
     Given("one specification-owned destination with an archived ended Incomplete fixture and no repair trend stop")
     val root = Files.createTempDirectory(Files.createDirectories(
@@ -1130,7 +1130,7 @@ class DelegateTaskSemanticContinuationOperationSpec extends AnyWordSpec with org
       target.business.state.receipts.last.sbt.get.outcome shouldBe WorkflowSbtValidation.Outcome.Incomplete
       val answer = V.DelegateTaskSemanticContinuationInput(session, description.target, "ContinueAfterDependencyResolution",
         "SPEC actual upstream dependency supplied", "participant", V.WorkflowArtifactReference("SPEC-semantic-human", "1"),
-        Vector(V.WorkflowArtifactReference("SPEC-upstream", "1")), None)
+        Vector(V.WorkflowArtifactReference("SPEC-upstream", "1")), None, Vector.empty)
       val deferred = answer.copy(choice = "Defer", reference = V.WorkflowArtifactReference("SPEC-semantic-defer", "1"))
       When("independent evidence first selects Defer for the existing semantic operation")
       _provision_("semantic-defer", "semantic-continuation", description, deferred, deferred.reference)
@@ -1242,14 +1242,88 @@ class DelegateTaskSemanticContinuationOperationSpec extends AnyWordSpec with org
       _checkpoint_(Some { payload =>
         val captured = _take(S.candidateC(payload.state, candidate.get))
         val check = captured.selected.head
-        val failed = RepositorySyncNativeMergeValidation.Receipt(check.identity, "exited", Some(1),
-          "[error] SPEC fixture-owned later formal failure", "", Some(WorkflowSbtValidation.Facts(check.kind,
-            WorkflowSbtValidation.Outcome.Failed, None, None)))
-        payload.copy(state = _take(S.observedC(_take(S.intentC(captured)), failed)))
+        val receipt = RepositorySyncNativeMergeValidation.Receipt(check.identity, "exited", Some(if (reviseAcceptance) 0 else 1),
+          if (reviseAcceptance) "[info] SPEC fixture-owned successful validation" else "[error] SPEC fixture-owned later formal failure",
+          "", Some(WorkflowSbtValidation.Facts(check.kind,
+            if (reviseAcceptance) WorkflowSbtValidation.Outcome.Succeeded else WorkflowSbtValidation.Outcome.Failed, None, None)))
+        val checked = _take(S.observedC(_take(S.intentC(captured)), receipt))
+        if (reviseAcceptance) {
+          val report = checked.input.conditions.map(c => S.Condition(c, false, "SPEC original blocking check"))
+          val review = S.Result("repair", "SPEC fixture-owned retained review", Vector("original review finding"), report, Vector.empty)
+          payload.copy(state = checked.copy(stage = "Repair", priorReview = Some(review),
+            priorReviewCandidate = checked.candidate, reviewReference = Some(ContextReference("SPEC-review", "1")),
+            findings = review.findings))
+        } else payload.copy(state = checked)
       })
       val oldIssue = _advance_()
       val oldRepair = _detail_(oldIssue)
       val oldWork = _work_(oldRepair)
+      if (reviseAcceptance) {
+        Files.deleteIfExists(root.resolve("repository/docs/extra.md"))
+        val stop = V.WorkflowArtifactReference("SPEC-condition-repair-stop", "1")
+        _take(owner.executeOperationResponseInContext(Request.of(component = component.name, service = "DelegateTaskService",
+          operation = "submitDelegateTaskWorkResult", properties = List(Property("sessionId", session, None),
+            Property("issuedWorkContext", oldRepair.issuedWorkContext.get, None), Property("result", decision, None),
+            Property("resultReference", stop, None), Property("executionEvidence", execution.copy(references = Vector(stop)), None))), actor))
+        _advance_().kind shouldBe "Human"
+        val (beforeRecord, before) = _checkpoint_()
+        val description = _call_[V.DelegateTaskSemanticContinuationDescriptionResult](
+          "describeDelegateTaskSemanticContinuation", V.DelegateTaskSemanticContinuationDescriptionInput(session))
+        description.choices should contain (DelegateTaskAcceptanceRevision.choice)
+        val revised = Vector("Accept the closed stream files followed by the terminal record")
+        val amendment = answer.copy(target = description.target, choice = DelegateTaskAcceptanceRevision.choice,
+          reference = V.WorkflowArtifactReference("SPEC-revised-acceptance", "1"), revisedConditions = revised)
+        def _submit_revision_(value: V.DelegateTaskSemanticContinuationInput) =
+          owner.executeOperationResponseInContext(Request.of(component = component.name,
+            service = "DelegateTaskService", operation = "resumeDelegateTaskSemanticContinuation",
+            properties = List(Property("input", value, None))), actor)
+        _submit_revision_(amendment).isSuccess shouldBe false
+        _checkpoint_()._1.revision shouldBe beforeRecord.revision
+        _provision_("condition-revision", "semantic-continuation", description, amendment, amendment.reference)
+        _submit_revision_(amendment.copy(revisedConditions = Vector("Unadmitted condition"))).isSuccess shouldBe false
+        // Save a consistent copy of the isolated store before the amendment.
+        // Installed qualification consumes the same registered evidence and
+        // issues work with the published CLI against that copy.
+        val connection = java.sql.DriverManager.getConnection(
+          "jdbc:sqlite:" + root.resolve("operation.sqlite").toString)
+        try {
+          val statement = connection.createStatement()
+          try statement.execute("VACUUM INTO '" +
+            root.resolve("before-condition-revision.sqlite").toString.replace("'", "''") + "'")
+          finally statement.close()
+        } finally connection.close()
+        _call_[V.DelegateTaskSemanticContinuationDescriptionResult]("resumeDelegateTaskSemanticContinuation", amendment).outcome shouldBe
+          "resumed-awaiting-advance"
+        val (afterRecord, after) = _checkpoint_()
+        afterRecord.revision shouldBe beforeRecord.revision.next
+        after.state.input.conditions shouldBe revised
+        after.state.receipts shouldBe before.state.receipts
+        after.state.priorReview shouldBe before.state.priorReview
+        after.state.candidate shouldBe before.state.candidate
+        after.state.automaticCount shouldBe before.state.automaticCount
+        after.state.ordinaryCount shouldBe before.state.ordinaryCount
+        after.state.acceptanceRevisions.get.head.previous shouldBe before.state.input.conditions
+        _call_[V.DelegateTaskSemanticContinuationDescriptionResult]("resumeDelegateTaskSemanticContinuation", amendment).outcome shouldBe "already-resumed"
+        _checkpoint_()._1.revision shouldBe afterRecord.revision
+        val issuedRevision = _advance_()
+        val refreshed = _work_(_detail_(issuedRevision))
+        refreshed.session shouldBe session
+        refreshed.state.input.conditions shouldBe revised
+        refreshed.state.receipts shouldBe before.state.receipts
+        val oldJudgment = S.Result("completed", "SPEC completed against old criteria", Vector.empty,
+          before.state.input.conditions.map(c => S.Condition(c, true, "SPEC old judgment")), Vector.empty)
+        S.admitResultC(refreshed, oldJudgment).isSuccess shouldBe false
+        val submission = refreshed.state.input.submissionConditions.getOrElse(revised)
+        val newJudgment = oldJudgment.copy(conditions = revised.map(c =>
+          S.Condition(c, submission.contains(c), "SPEC revised judgment")))
+        _take(S.admitResultC(refreshed, newJudgment))
+        val inspected = _take(S.completedC(refreshed, newJudgment, ContextReference("SPEC-new-judgment", "1")))
+        val unchanged = _take(S.candidateC(inspected, before.state.candidate.get))
+        unchanged.receipts shouldBe before.state.receipts
+        _take(S.assessC(unchanged)).stage shouldBe "Review"
+        _advance_().retainedWork shouldBe issuedRevision.retainedWork
+        Files.exists(root.resolve("sbt-executions.txt")) shouldBe false
+      } else {
       val correctionQuery = V.DelegateTaskScopeCorrectionDescriptionInput(session,
         oldRepair.issuedWorkContext.get.continuationId, Vector("docs/other.md"), Vector.empty, None)
       val correctionDescription = _call_[V.DelegateTaskScopeCorrectionView]("describeDelegateTaskScopeCorrection", correctionQuery)
@@ -1357,6 +1431,7 @@ class DelegateTaskSemanticContinuationOperationSpec extends AnyWordSpec with org
       _call_[V.DelegateTaskSemanticContinuationDescriptionResult]("resumeDelegateTaskSemanticContinuation", lateranswer).outcome shouldBe "already-resumed"
       _advance_().retainedWork shouldBe finalIssue.retainedWork
       Files.exists(root.resolve("sbt-executions.txt")) shouldBe false
+      }
     }
   }
 
@@ -1365,6 +1440,9 @@ class DelegateTaskSemanticContinuationOperationSpec extends AnyWordSpec with org
       "preserve the original semantic stop across admission, separate Advance and reopen" in { qualify(None) }
       "retain ended Incomplete through RepairBeforeRetry and an actual Repair decision-needed continuation" in {
         _qualify_recorded_incomplete()
+      }
+      "revise an expressly authorized post-review condition without discarding prior verification" in {
+        _qualify_recorded_incomplete(reviseAcceptance = true)
       }
     }
     "retain both actual semantic stops and independent directions in the same Session" in {

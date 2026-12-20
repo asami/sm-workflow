@@ -37,14 +37,34 @@ private[smworkflow] object DelegateTaskSemanticContinuation {
   given Decoder[Target] = deriveDecoder
 
   final case class Direction(target: Json, choice: String, rationale: String,
-    participant: String, reference: ContextReference, upstream: Vector[ContextReference])
-  given Encoder[Direction] = deriveEncoder
+    participant: String, reference: ContextReference, upstream: Vector[ContextReference],
+    revisedConditions: Option[Vector[String]] = None)
+  given Encoder[Direction] = deriveEncoder[Direction].mapJson(_.mapObject(_.filter {
+    case ("revisedConditions", value) => !value.isNull
+    case _ => true
+  }))
   given Decoder[Direction] = deriveDecoder
 
   private val _prefix = "standalone-completed:"
   val purpose = "delegate-task-semantic-continuation"
   val resumeOperation = "resumeDelegateTaskSemanticContinuation"
   val choices = Vector("ContinueAfterDependencyResolution", "Defer")
+  private[smworkflow] def choicesFor(target: Target): Vector[String] =
+    if (target.original.work.kind == "Repair" && target.business.state.priorReview.nonEmpty &&
+        target.business.state.candidate.nonEmpty) choices :+ DelegateTaskAcceptanceRevision.choice
+    else choices
+
+  private[smworkflow] def directionFor(target: Target, answer: V.DelegateTaskSemanticContinuationInput): Direction =
+    Direction(target.asJson, answer.choice, answer.rationale, answer.participant,
+      ContextReference(answer.reference.identity, answer.reference.revision),
+      answer.upstream.map(r => ContextReference(r.identity, r.revision)),
+      Option.when(answer.revisedConditions.nonEmpty)(answer.revisedConditions))
+
+  private def _successor_c(before: Payload, target: Target, direction: Direction): Consequence[Payload] =
+    direction.revisedConditions.fold(Consequence.success(before.state))(revised =>
+      DelegateTaskAcceptanceRevision.stateC(before.state, target.sessionId, target.frontierRevision, direction.reference, revised))
+      .map(state => before.copy(state = state.copy(stage = target.original.work.kind),
+        delegateSemanticContinuation = Some(direction)))
   trait EvidencePort {
     def admitC(core: ActionCall.Core, reference: ContextReference, binding: Json): Consequence[Unit]
   }
@@ -139,7 +159,7 @@ private[smworkflow] object DelegateTaskSemanticContinuation {
           case Right(previous) =>
             if (previous.componentInstance != owner || previous.sessionId != session ||
               previous.participant != payload.state.participant ||
-              previous.frontierRevision >= frontier || direction.choice != choices.head ||
+              previous.frontierRevision >= frontier || direction.choice == "Defer" ||
               !bindingC(owner, previous, direction).isSuccess)
               Left("Semantic continuation ancestry crosses its owner, request, revision or admitted direction")
             else _walk_(previous.business, previous.frontierRevision, collected :+ (direction -> previous))
@@ -153,14 +173,24 @@ private[smworkflow] object DelegateTaskSemanticContinuation {
     interval: InstanceRecord, before: Payload, later: Payload, core: ActionCall.Core,
     afterRevision: Long): Consequence[Unit] = for {
     checkpoints <- DelegateTaskDeliveryProjection.checkpointsC(storage, current, interval, later, core, afterRevision)
-    corrections = checkpoints.map(_._1)
-    effective <- corrections.foldLeft(Consequence.success(before.state.input)) { (priorInput, correction) => for {
+    priorAmendments = before.state.acceptanceRevisions.getOrElse(Vector.empty)
+    laterAmendments = later.state.acceptanceRevisions.getOrElse(Vector.empty)
+    additions = laterAmendments.drop(priorAmendments.size)
+    _ <- if (laterAmendments.startsWith(priorAmendments) &&
+        additions.forall(a => a.frontier >= afterRevision && a.frontier < interval.revision.value))
+      Consequence.unit else N.invalid("Condition revision crosses its native history interval")
+    combined <- checkpoints.foldLeft(Consequence.success(before.state.input -> additions)) { (priorInput, saved) => for {
       expected <- priorInput
+      (correction, _) = saved
+      (input, remaining) = expected
+      (applyNow, later) = remaining.span(_.frontier < correction.target.frontierRevision)
+      scoped <- DelegateTaskAcceptanceRevision.applyC(input, applyNow, current.identity.value, before.state.participant)
       _ <- if (correction.target.submissionConditions.isEmpty && correction.target.additionalOwnedPaths.nonEmpty &&
-        correction.target.business.state.input == expected) Consequence.unit
+        correction.target.business.state.input == scoped) Consequence.unit
         else N.invalid("Semantic scope lineage differs from its preceding input or changes condition timing")
-      next <- DelegateTaskDeliveryProjection.correctedC(expected, correction)
-    } yield next }
+      next <- DelegateTaskDeliveryProjection.correctedC(scoped, correction)
+    } yield next -> later }
+    effective <- DelegateTaskAcceptanceRevision.applyC(combined._1, combined._2, current.identity.value, before.state.participant)
     _ <- if (effective == later.state.input) Consequence.unit
       else N.invalid("Semantic scope differs from its native supersession lineage")
   } yield ()
@@ -168,8 +198,9 @@ private[smworkflow] object DelegateTaskSemanticContinuation {
   /** Scope changes are authorized only by retained native supersessions between
     * the original admission and the later semantic frontier. */
   private def _ancestry_proof_c(storage: WorkflowComponentStorage, current: InstanceRecord,
-    payload: Payload, ancestry: Vector[(Direction, Target)], core: ActionCall.Core): Consequence[Unit] = {
-    ancestry.foldLeft(Consequence.success(payload -> current)) { case (prior, (direction, target)) => for {
+    payload: Payload, ancestry: Vector[(Direction, Target)], core: ActionCall.Core,
+    source: Option[InstanceRecord] = None): Consequence[Unit] = {
+    ancestry.foldLeft(Consequence.success(payload -> source.getOrElse(current))) { case (prior, (direction, target)) => for {
       later <- prior
       (business, interval) = later
       catalog <- WorkflowInstanceRecordJsonV1.catalogC(Vector(current.definition))
@@ -178,13 +209,13 @@ private[smworkflow] object DelegateTaskSemanticContinuation {
         frontier.revision.value == target.frontierRevision && frontier.history == current.history.take(frontier.history.size) &&
         target.frontierRevision < interval.revision.value) Consequence.unit
         else N.invalid("Semantic ancestry crosses its native frontier")
-      before <- N.loadPayloadC(storage, current.identity.value, target.frontierRevision, core)
-      admitted <- N.loadPayloadC(storage, current.identity.value, target.frontierRevision + 1, core)
-      _ <- if (before.asJson == target.business.asJson && admitted.asJson == before.copy(
-        state = before.state.copy(stage = target.original.work.kind), delegateSemanticContinuation = Some(direction)).asJson)
+      before <- N.loadCheckpointC(storage, current.identity.value, target.frontierRevision, core)
+      admitted <- N.loadCheckpointC(storage, current.identity.value, target.frontierRevision + 1, core)
+      expected <- _successor_c(before, target, direction)
+      _ <- if (before.asJson == target.business.asJson && admitted.asJson == expected.asJson)
         Consequence.unit else N.invalid("Semantic ancestry lacks its exact native Human admission")
-      _ <- _scope_proof_c(storage, current, interval, before, business, core,
-        target.frontierRevision)
+      _ <- _scope_proof_c(storage, current, interval, admitted, business, core,
+        target.frontierRevision + 1L)
     } yield target.business -> frontier }.map(_ => ())
   }
 
@@ -238,15 +269,19 @@ private[smworkflow] object DelegateTaskSemanticContinuation {
 
   def bindingC(owner: String, target: Target, direction: Direction): Consequence[Json] =
     if (owner != target.componentInstance || direction.target != target.asJson ||
-      direction.participant != target.participant || !choices.contains(direction.choice) || !_exact(direction.rationale) ||
+      direction.participant != target.participant || !choicesFor(target).contains(direction.choice) || !_exact(direction.rationale) ||
+      direction.revisedConditions.nonEmpty != (direction.choice == DelegateTaskAcceptanceRevision.choice) ||
       !_valid_reference(direction.reference) || direction.upstream == null || direction.upstream.isEmpty ||
       !direction.upstream.forall(_valid_reference) || direction.upstream.distinct != direction.upstream)
       N.invalid("Semantic continuation requires the exact target, covering Human direction and upstream references")
-    else Consequence.success(Json.obj("componentInstance" -> owner.asJson,
-      "delegateTaskSemanticContinuation" -> Json.obj("target" -> target.asJson,
-        "answer" -> Json.obj("source" -> "Human".asJson, "choice" -> direction.choice.asJson,
+    else _successor_c(target.business, target, direction).map { _ =>
+      val answer = Json.obj("source" -> "Human".asJson, "choice" -> direction.choice.asJson,
           "rationale" -> direction.rationale.asJson, "participant" -> direction.participant.asJson,
-          "reference" -> direction.reference.asJson, "upstream" -> direction.upstream.asJson))))
+          "reference" -> direction.reference.asJson, "upstream" -> direction.upstream.asJson)
+      Json.obj("componentInstance" -> owner.asJson, "delegateTaskSemanticContinuation" -> Json.obj(
+        "target" -> target.asJson, "answer" -> direction.revisedConditions.fold(answer)(conditions =>
+          answer.mapObject(_.add("revisedConditions", conditions.asJson)))))
+    }
 
   def selectBinding(value: Json): Either[String, Json] = for {
     owner <- value.hcursor.get[String]("componentInstance").left.map(_.message)
@@ -266,7 +301,8 @@ private[smworkflow] object DelegateTaskSemanticContinuation {
     participant <- answer.get[String]("participant").left.map(_.message)
     reference <- answer.get[ContextReference]("reference").left.map(_.message)
     upstream <- answer.get[Vector[ContextReference]]("upstream").left.map(_.message)
-    selected <- bindingC(owner, target, Direction(raw, choice, rationale, participant, reference, upstream)).toOption
+    revised <- answer.get[Option[Vector[String]]]("revisedConditions").left.map(_.message)
+    selected <- bindingC(owner, target, Direction(raw, choice, rationale, participant, reference, upstream, revised)).toOption
       .toRight("Invalid semantic continuation direction")
     _ <- Either.cond(selected == value, (), "Semantic continuation evidence contains unsupported fields or source")
   } yield selected
@@ -351,7 +387,8 @@ private[smworkflow] object DelegateTaskSemanticContinuation {
           owner = selected.component.get.core.instanceId.canonicalKey
           deliveryTarget <- input match {
             case Left(answer) => DelegateTaskDeliveryContinuation.fromText(answer.target) match {
-              case Some(raw) => DelegateTaskDeliveryContinuation.targetC(raw).map(Some(_))
+              case Some(raw) if answer.revisedConditions.isEmpty => DelegateTaskDeliveryContinuation.targetC(raw).map(Some(_))
+              case Some(_) => N.invalid("Condition revision requires a stopped semantic Repair")
               case None if answer.deliveryQualification.isEmpty => Consequence.success(None)
               case None => N.invalid("Supplemental qualification requires a DeliveryAcceptance target")
             }
@@ -377,13 +414,9 @@ private[smworkflow] object DelegateTaskSemanticContinuation {
           previous = requested.flatMap(target => retained.find(_._2.asJson == target.asJson))
           result <- previous match {
             case Some((direction, target)) => input match {
-              case Left(answer) => for {
-                proposed <- Consequence.success(Direction(target.asJson, answer.choice, answer.rationale, answer.participant,
-                  ContextReference(answer.reference.identity, answer.reference.revision),
-                  answer.upstream.map(r => ContextReference(r.identity, r.revision))))
-                _ <- if (direction == proposed) Consequence.unit
-                  else N.invalid("Repeated semantic continuation differs from its original admission")
-              } yield _output(target, "already-resumed", "The original admission is retained; no work was issued")
+              case Left(answer) if direction == directionFor(target, answer) =>
+                Consequence.success(_output(target, "already-resumed", "The original admission is retained; no work was issued"))
+              case Left(_) => N.invalid("Repeated semantic continuation differs from its original admission")
               case Right(_) => N.invalid("Semantic continuation already admitted; collect with its exact direction")
             }
             case None => for {
@@ -406,9 +439,7 @@ private[smworkflow] object DelegateTaskSemanticContinuation {
                 case Right(_) => Consequence.success(_output(target, "decision-required", "Independent Human admission is required"))
                 case Left(answer) => for {
                   _ <- if (requested.exists(_.asJson == target.asJson)) Consequence.unit else N.invalid("Semantic target changed; describe it again")
-                  direction = Direction(target.asJson, answer.choice, answer.rationale, answer.participant,
-                    ContextReference(answer.reference.identity, answer.reference.revision),
-                    answer.upstream.map(r => ContextReference(r.identity, r.revision)))
+                  direction = directionFor(target, answer)
                   binding <- bindingC(owner, target, direction)
                   _ <- evidence.admitC(selected, direction.reference, binding)
                   response <- if (answer.choice == "Defer") Consequence.success(_output(target, "deferred", "Human deferred; state unchanged"))
@@ -416,24 +447,9 @@ private[smworkflow] object DelegateTaskSemanticContinuation {
                       _ <- if (host.root == business.root && host.branch == business.branch &&
                         host.repository == business.state.input.repositoryIdentity) Consequence.unit
                         else N.invalid("Current host crosses the original source boundary")
-                      source <- N.semanticSourceAssessmentC(business, selected)
-                      assessment = source.copy(questions = original.result.unresolvedQuestions)
-                      _ <- WorkflowManagementReconstruction.requireReconstructibleC(assessment)
-                      selection <- WorkflowManagementReconstruction.selectedC(assessment, Some(direction.reference), adoptProposed = true)
-                      _ <- if (selection.adoptProposed && selection.reasons.isEmpty &&
-                        selection.resumePoint != WorkflowManagementReconstruction.ResumePoint.Unresolved) Consequence.unit
-                        else N.invalid("Current semantic source remains unresolved")
-                      // Both selected logical capture points enter the authenticated
-                      // semantic work kind. Ordinary Advance owns source recapture,
-                      // and its subsequent Inspect owns fresh checks for that source.
-                      stage = selection.resumePoint match {
-                        case WorkflowManagementReconstruction.ResumePoint.FreshCapture |
-                            WorkflowManagementReconstruction.ResumePoint.CurrentBoundary => original.work.kind
-                        case _ => "Human"
-                      }
-                      _ <- if (Set("Implement", "Repair")(stage)) Consequence.unit
-                        else N.invalid("Semantic continuation cannot reuse historical qualification")
-                      next = business.copy(state = business.state.copy(stage = stage), delegateSemanticContinuation = Some(direction))
+                      _ <- if (direction.revisedConditions.nonEmpty) N.freshC(business, selected)
+                        else _semantic_source_c(business, original, direction, selected)
+                      next <- _successor_c(business, target, direction)
                       _ <- N.saveC(host, storage, current, next, selected)
                     } yield _output(target, "resumed-awaiting-advance", "Separate ordinary Advance owns the successor " + original.work.kind)
                 } yield response
@@ -444,9 +460,36 @@ private[smworkflow] object DelegateTaskSemanticContinuation {
       }
     } }
   }
+  def verifyAcceptanceHistoryC(storage: WorkflowComponentStorage, current: InstanceRecord,
+    source: InstanceRecord, business: Payload, core: ActionCall.Core): Consequence[Unit] =
+    if (business.state.acceptanceRevisions.isEmpty) Consequence.unit else for {
+      ancestry <- _ancestry(business, core.component.get.core.instanceId.canonicalKey,
+        source.identity.value, source.revision.value).fold(N.invalid(_), Consequence.success)
+      _ <- _ancestry_proof_c(storage, current, business, ancestry, core, Some(source))
+      actual = ancestry.reverse.flatMap { case (direction, target) => direction.revisedConditions.map { revised =>
+        DelegateTaskAcceptanceRevision.Amendment(target.sessionId, target.frontierRevision, target.participant,
+          direction.reference, target.business.state.input.conditions, revised)
+      }
+      }
+      _ <- if (source.identity == current.identity && source.history == current.history.take(source.history.size) &&
+        business.state.acceptanceRevisions.contains(actual) && actual.nonEmpty) Consequence.unit
+        else N.invalid("Returned acceptance revision differs from the authenticated native history")
+    } yield ()
+
   private def _output(target: Target, outcome: String, message: String): OperationResponse =
     NativeWorkflowOperationOutput.response(V.DelegateTaskSemanticContinuationDescriptionResult(target.sessionId,
-      target.componentInstance, outcome, message, target.asJson.noSpaces, choices, resumeOperation))
+      target.componentInstance, outcome, message, target.asJson.noSpaces, choicesFor(target), resumeOperation))
+
+  private def _semantic_source_c(business: Payload, original: Original, direction: Direction,
+    core: ActionCall.Core): Consequence[Unit] = for {
+    source <- N.semanticSourceAssessmentC(business, core)
+    assessment = source.copy(questions = original.result.unresolvedQuestions)
+    _ <- WorkflowManagementReconstruction.requireReconstructibleC(assessment)
+    selection <- WorkflowManagementReconstruction.selectedC(assessment, Some(direction.reference), adoptProposed = true)
+    _ <- if (selection.adoptProposed && selection.reasons.isEmpty && Set(
+      WorkflowManagementReconstruction.ResumePoint.FreshCapture, WorkflowManagementReconstruction.ResumePoint.CurrentBoundary
+    )(selection.resumePoint)) Consequence.unit else N.invalid("Current semantic source remains unresolved")
+  } yield ()
 
   private def _resume_delivery_c(host: Host, storage: WorkflowComponentStorage, current: InstanceRecord, payload: Payload,
     owner: String, core: ActionCall.Core, evidence: EvidencePort, target: DelegateTaskDeliveryContinuation.Target,

@@ -584,7 +584,7 @@ private[admission] trait NativeCommonDelegateTaskQualification extends AnyWordSp
           val answer = V.DelegateTaskSemanticContinuationInput(destination.sessionId, described.target, "ReevaluateDelivery",
             "Admit source-bound qualification for the unresolved conditions", "participant", reference,
             Vector(V.WorkflowArtifactReference("SPECIFICATION-OWNED-supplemental-qualification", "1")),
-            Some(qualification))
+            Some(qualification), Vector.empty)
           def resume(value: V.DelegateTaskSemanticContinuationInput) = _call(scenario, "DelegateTaskService",
             "resumeDelegateTaskSemanticContinuation", Vector("--input", _json(value)))
           resume(answer).exitCode should not be 0

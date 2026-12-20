@@ -2524,7 +2524,7 @@ allowedKinds = ["text"]
         "participant", semanticreference, Vector(ContextReference(parentwork.identity, parentwork.revision)))
       val semanticinput = V.DelegateTaskSemanticContinuationInput(session, semantic.target, direction.choice,
         direction.rationale, direction.participant, V.WorkflowArtifactReference(semanticreference.identity, semanticreference.revision),
-        Vector(parentwork), None)
+        Vector(parentwork), None, Vector.empty)
       prepare(call => for {
         binding <- DelegateTaskSemanticContinuation.bindingC(semantictarget.componentInstance, semantictarget, direction)
         _ <- call.evidenceC(NativeExternalEvidence.Purpose.DelegateTaskSemanticContinuation,
