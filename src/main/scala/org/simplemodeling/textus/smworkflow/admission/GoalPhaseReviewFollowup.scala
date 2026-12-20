@@ -27,6 +27,7 @@ private[smworkflow] object GoalPhaseReviewFollowup {
   val seedKey = "review-followup-prefix"
   private val _policy = "review-followup-test-only"
   private val _schema = "sm-workflow.review-followup-programs.v1"
+  private val _continued_schema = "sm-workflow.review-followup-after-reselection.v1"
   private val _suite_name = "[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+".r
 
   final case class Request(kind: String, suites: Option[Vector[String]] = None, question: Option[String] = None) {
@@ -120,8 +121,31 @@ private[smworkflow] object GoalPhaseReviewFollowup {
       validation.selected, programs.map(check))
   }
 
+  def continuedTarget(target: GoalPhaseQualification.Target, previous: GoalPhaseQualification.Target,
+    programs: Vector[Program]): GoalPhaseQualification.Target =
+    target.copy(policyRevision = "3", hostPlan = _continued_capture(previous, programs), required = previous.required,
+      supplemental = previous.supplemental ++ programs.map(check))
+
+  private def _continued_capture(previous: GoalPhaseQualification.Target, programs: Vector[Program]): String =
+    Json.obj("schema" -> _continued_schema.asJson, "previous" -> previous.asJson, "programs" -> programs.asJson).noSpaces
+
+  def previousReselection(target: GoalPhaseQualification.Target): Option[(GoalPhaseQualification.Target, Vector[Program])] =
+    if (!applies(target) || target.policyRevision != "3") None
+    else for {
+      json <- io.circe.parser.parse(target.hostPlan).toOption
+      previous <- json.hcursor.get[GoalPhaseQualification.Target]("previous").toOption
+      programs <- json.hcursor.get[Vector[Program]]("programs").toOption
+      if GoalPhaseQualification.targetValid(previous) && GoalPhaseReviewTestReselection.captured(previous).exists(s =>
+        suitesValid(programs.flatMap(_.classes)) && programs.flatMap(_.classes).forall(name => !s.original.classes.contains(name)))
+      if previous.frontierRevision < target.frontierRevision && previous.generation < target.generation &&
+        previous.executionOrder.isEmpty && target == continuedTarget(target, previous, programs) &&
+        previous.copy(frontierRevision = target.frontierRevision, generation = target.generation,
+          policyRevision = target.policyRevision, hostPlan = target.hostPlan, supplemental = target.supplemental) == target
+    } yield previous -> programs
+
   def captured(target: GoalPhaseQualification.Target): Option[Vector[Program]] =
-    if (!applies(target) || target.policyRevision != "1") None
+    if (applies(target) && target.policyRevision == "3") previousReselection(target).map(_._2)
+    else if (!applies(target) || target.policyRevision != "1") None
     else io.circe.parser.parse(target.hostPlan).toOption.flatMap { json =>
       val cursor = json.hcursor
       cursor.get[Vector[Program]]("programs").toOption.filter(programs =>
@@ -148,7 +172,9 @@ private[smworkflow] object GoalPhaseReviewFollowup {
   def receiptsMatch(payload: V.Payload): Boolean =
     payload.qualification.filter(q => applies(q.target)).forall { q =>
       if (GoalPhaseReviewTestReselection.applies(q.target)) GoalPhaseReviewTestReselection.receiptsMatch(payload, q.target)
-      else captured(q.target).exists(_.forall { program =>
+      else (q.target.policyRevision != "3" || previousReselection(q.target).exists { case (previous, _) =>
+        GoalPhaseReviewTestReselection.receiptsMatch(payload, previous)
+      }) && captured(q.target).exists(_.forall { program =>
         payload.receipts.filter(_.identity == check(program).identity).forall { receipt =>
           receipt.processObservation.exists(_.safeProgramIdentity == program.identity) &&
             receipt.sbt.exists(facts =>

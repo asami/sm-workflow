@@ -8,7 +8,9 @@ import org.goldenport.cncf.processexecution.SbtOperation
 import org.goldenport.cncf.workflow.*
 import org.goldenport.cncf.workflow.WorkflowInstancePersistence.InstanceIdentity
 import org.goldenport.cncf.workflow.WorkflowProtocolV1.*
+import org.scalatest.GivenWhenThen
 import org.scalatest.wordspec.AnyWordSpec
+import org.simplemodeling.textus.smworkflow.preparation.NativeHumanDecisionPreparation
 import org.simplemodeling.textus.smworkflow.value as V
 import GoalPhaseNativeWork as W
 import GoalPhaseReviewFollowup as R
@@ -16,10 +18,11 @@ import SplitPhaseExplicitPartitionFixture.take
 
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
-final class GoalPhaseReviewTestReselectionSpec extends AnyWordSpec with GoalPhaseValidationRecoveryOperationFixture {
+final class GoalPhaseReviewTestReselectionSpec extends AnyWordSpec with GivenWhenThen with GoalPhaseValidationRecoveryOperationFixture {
   override protected def recoveryStrategyFixture: Boolean = true
   private val suite = classOf[ReselectionMixedSpec].getName
   private val other = classOf[ReselectionOtherSpec].getName
+  private val _missing = classOf[ReselectionMissingSpec].getName
   private val ignored = "Mixed suite should require an optional installed reader"
   private def launches(root: Path): Int =
     Files.readString(root.resolve("sbt-executions.txt")).linesIterator.toSet.size
@@ -32,8 +35,9 @@ final class GoalPhaseReviewTestReselectionSpec extends AnyWordSpec with GoalPhas
       TypedSbtHostPlanFixture.buildMetadata(root, classOf[ReselectionMixedSpec])
       val test = Files.readString(path)
       Files.writeString(path, compile + "\n" + test + s"""
-        |Test / definedTests ++= (Test / definedTests).value.map(test =>
-        |  new TestDefinition("$other", test.fingerprint, true, Array(new sbt.testing.SuiteSelector)))
+        |Test / definedTests ++= (Test / definedTests).value.flatMap(test =>
+        |  Seq("$other", "${_missing}").map(name =>
+        |    new TestDefinition(name, test.fingerprint, true, Array(new sbt.testing.SuiteSelector))))
         |""".stripMargin)
     }
   }
@@ -44,7 +48,9 @@ final class GoalPhaseReviewTestReselectionSpec extends AnyWordSpec with GoalPhas
       TypedSbtHostPlanFixture.plan(root, TypedSbtHostPlanFixture.normalExecutable, Vector(3),
         operation = SbtOperation.TestOnly, testClasses = Vector(suite, other)),
       TypedSbtHostPlanFixture.plan(root, TypedSbtHostPlanFixture.normalExecutable, Vector(4),
-        operation = SbtOperation.TestOnly, testClasses = Vector(other)))
+        operation = SbtOperation.TestOnly, testClasses = Vector(other)),
+      TypedSbtHostPlanFixture.plan(root, TypedSbtHostPlanFixture.normalExecutable, Vector(8),
+        operation = SbtOperation.TestOnly, testClasses = Vector(_missing)))
     def rows(plan: Json, key: String) = plan.hcursor.get[Vector[Json]](key).toOption.get
     val programs = rows(original, "sbtPrograms") ++ additional.flatMap(rows(_, "sbtPrograms"))
     val grants = rows(original, "grants").map(_.mapObject(_.add("capabilities",
@@ -130,6 +136,54 @@ final class GoalPhaseReviewTestReselectionSpec extends AnyWordSpec with GoalPhas
         launches(root) shouldBe 5
         episode.advance(id).issuedWorkContext shouldBe next.issuedWorkContext
         launches(root) shouldBe 5
+
+        Given("the independent re-review has an incomplete verdict and the successful reselection remains current")
+        _submit_(episode, id, W.Result("decision-needed", "Need a registered cross-workflow qualification", Vector.empty),
+          "reselected-review-needs-more-evidence")
+        val question = episode.advance(id)
+        question.kind shouldBe "Human"
+        def select(name: String) = NativeWorkflowOperationInputFixture.advance(id) :+
+          Property("reviewFollowupSuite", name, None)
+        episode.call("advanceGoalPhase", select(_missing)).isSuccess shouldBe false
+        val answer = V.GoalPhaseOrderedDecisionAnswer("ResumeAssignedWork", "Run the missing qualification for this candidate")
+        val reference = V.WorkflowArtifactReference("reselected-review-resumed", "1")
+        val evidence = V.WorkflowExecutionEvidence(Vector(reference), Some("participant"), None, None)
+        episode.prepare { call => for {
+          prepared <- NativeHumanDecisionPreparation.goalC(question.human.get.humanDecisionContext.get, answer,
+            reference, evidence, "participant", "normal-development-host", call.executionContext.clock.instant().minusSeconds(60))
+          _ <- call.createC("host_evidence", prepared.recordIdentity, prepared.record)
+        } yield () }
+        episode.invoke[V.GoalPhaseOrderedDecisionSubmissionResult]("submitGoalPhaseOrderedDecision",
+          List(Property("sessionId", id, None), Property("answer", answer, None), Property("resultReference", reference, None),
+            Property("executionEvidence", evidence, None))).accepted shouldBe true
+        When("the participant selects one new registered suite before assigning another reviewer")
+        episode.call("advanceGoalPhase", select(other)).isSuccess shouldBe false
+        episode.call("advanceGoalPhase", select("example.UnregisteredSpec")).isSuccess shouldBe false
+        val revision = episode.current(id).revision
+        Files.writeString(root.resolve("repository/value.txt"), "Changed after review\n")
+        episode.call("advanceGoalPhase", select(_missing)).isSuccess shouldBe false
+        episode.current(id).revision shouldBe revision
+        Files.writeString(root.resolve("repository/value.txt"), "selected semantic change\n")
+        val selected = episode.call("advanceGoalPhase", select(_missing))
+        withClue(selected.toString) { selected.isSuccess shouldBe true }
+        episode.call("advanceGoalPhase", select(_missing)).isSuccess shouldBe false
+        launches(root) shouldBe 5
+      }
+
+      withRecoveryEpisode(root) { episode =>
+        Then("only the new suite runs and ordinary Advance issues one independent review after restart")
+        val review = episode.advance(id)
+        withClue(review.message) { review.work.map(_.kind) shouldBe Some("ReviewStep") }
+        val history = episode.current(id).history.filter(_.causation.value.startsWith(R.causePrefix))
+        val prior = episode.retained(id, history(1).revision.value.toString, "validation").get.payload
+        val current = episode.retained(id, history.last.revision.value.toString, "validation").get.payload
+        current.candidate shouldBe prior.candidate
+        current.outcome shouldBe Some("passed")
+        current.receipts.dropRight(1) shouldBe prior.receipts
+        current.receipts.last.sbt.flatMap(_.selection).get.testClasses shouldBe Vector(_missing)
+        episode.retained(id, original.get.payload.sourceRevision, "validation").get.payload shouldBe original.get.payload
+        episode.advance(id).issuedWorkContext shouldBe review.issuedWorkContext
+        launches(root) shouldBe 6
       }
     }
   }
@@ -148,5 +202,12 @@ final class ReselectionMixedSpec extends AnyWordSpec {
 final class ReselectionOtherSpec extends AnyWordSpec {
   "Other suite" should {
     "run its registered test" in { assert(true) }
+  }
+}
+
+@org.scalatest.DoNotDiscover
+final class ReselectionMissingSpec extends AnyWordSpec {
+  "Missing qualification" should {
+    "run the independently selected test" in { succeed }
   }
 }

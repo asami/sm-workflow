@@ -151,6 +151,10 @@ select one exact registered suite with `advanceGoalPhase --sessionId ID
 issued. Then use ordinary `advanceGoalPhase --sessionId ID` with no special
 argument. The existing answer and candidate/check references are verified.
 The old rationale is not parsed as a test request or evidence of success.
+This route also supports a completed successful opt-in TestOnly reselection.
+The selected suite must be outside the original reselection inventory and use
+an unoccupied registered check. The replacement cases and successful prefix
+remain bound to their original results, with only the new suite executed.
 
 Before a reviewer is issued, the same operation can select a registered suite
 whose conventional Scala test source is in the checked Step candidate. A

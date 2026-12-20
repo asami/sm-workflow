@@ -1226,7 +1226,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       original <- cursor.validation.map(Consequence.success).getOrElse(F.invalid("Review follow-up has no passed native validation"))
       candidate <- cursor.candidate.map(Consequence.success).getOrElse(F.invalid("Review follow-up has no retained candidate"))
       saved <- GoalPhaseNativeValidation.reviewFollowupC(source, d, core, candidate, cursor.controller, cursor.from,
-        original, suites, replay)
+        original, suites, replay,
+        afterDecision = _review_followup_input(cursor).exists(pair => _legacy_review_followup(cursor, pair._2.result.value)))
     } yield saved
 
     private def _missing_suite_frontier(cursor: Cursor): Boolean =

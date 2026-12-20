@@ -64,7 +64,8 @@ private[admission] object GoalPhaseReviewTestReselection {
     }
 
   def caseTarget(payload: V.Payload, check: V.Check): Option[(String, SbtScenarioSelection)] =
-    payload.qualification.flatMap(q => captured(q.target)).flatMap { value =>
+    payload.qualification.flatMap(q => captured(q.target).orElse(
+      GoalPhaseReviewFollowup.previousReselection(q.target).flatMap(value => captured(value._1)))).flatMap { value =>
       val index = value.caseChecks.indexOf(check)
       value.remainingCases.lift(index).map(name => value.original.workspace -> SbtScenarioSelection(value.direction.suite, name))
     }
