@@ -268,7 +268,7 @@ private[smworkflow] object NativeExternalEvidence {
     } yield observation
 
     def loadC(core: ActionCall.Core, purpose: Purpose, identity: String,
-      binding: Json): Consequence[Option[Observed]] = for {
+      binding: Json, legacyReviewBinding: => Option[Json] = None): Consequence[Option[Observed]] = for {
       record <- ManagedInputRecordRead.loadNativeEvidenceC(core, declaration.storeName, declaration.collection,
         recordIdentity(purpose, identity))
       observed <- record match {
@@ -278,7 +278,12 @@ private[smworkflow] object NativeExternalEvidence {
             Consequence.stateConflict("Native host evidence record has no typed payload"))
           value <- decodeStorageC(raw)
           current <- decodeDeclarationC(core.component.get.subsystem.get.configuration)
-          admitted <- observeValidatedC(value, current, purpose, identity, binding, core.executionContext.clock.instant())
+          target = if (purpose == Purpose.StandaloneReview &&
+              binding.hcursor.downField("attestation").downField("target").downField("state")
+                .get[Vector[Json]]("receipts").toOption.contains(Vector.empty) &&
+              value.binding.hcursor.downField("attestation").downField("target").downField("state")
+                .get[Vector[Json]]("receipts").toOption.exists(_.nonEmpty)) legacyReviewBinding.getOrElse(binding) else binding
+          admitted <- observeValidatedC(value, current, purpose, identity, target, core.executionContext.clock.instant())
         } yield Some(admitted)
       }
     } yield observed

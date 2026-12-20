@@ -104,9 +104,14 @@ private[smworkflow] final class ThreeWorkflowExternalEvidencePorts(reader: Nativ
       _ <- if (input.kind == "Review" && submitted.evidence.workerIdentity.exists(_.nonEmpty) &&
         submitted.result.typeIdentity == (if (input.state.input.delegation.nonEmpty) "DelegateTaskWorkResult" else if (input.state.input.task.nonEmpty) "GoalTaskWorkResult" else "StandaloneFixWorkResult")) Consequence.unit
         else Consequence.securityPermissionDenied("Standalone review has no actual independent worker")
-      binding = _review_target(core, "standalone-review", input.asJson, submitted, submitted.result.value.asJson)
-      _ <- _admit_evidence_c(core, Purpose.StandaloneReview,
-        key(submitted.resultReference.identity, submitted.resultReference.revision), binding)
+      delegatereview = input.state.input.delegation.nonEmpty
+      target = if (delegatereview) ReviewCheckEvidence.delegateAttestation(input) else input.asJson
+      binding = _review_target(core, "standalone-review", target, submitted, submitted.result.value.asJson)
+      actual <- reader.loadC(core, Purpose.StandaloneReview,
+        key(submitted.resultReference.identity, submitted.resultReference.revision), binding,
+        Option.when(delegatereview)(_review_target(core, "standalone-review", input.asJson, submitted, submitted.result.value.asJson)))
+      _ <- if (actual.nonEmpty) Consequence.unit
+        else Consequence.securityPermissionDenied("Action has no independently issued host evidence for its actual target")
     } yield ()
 
     def admitC(core: ActionCall.Core, input: GoalPhaseNativeWork.Request,

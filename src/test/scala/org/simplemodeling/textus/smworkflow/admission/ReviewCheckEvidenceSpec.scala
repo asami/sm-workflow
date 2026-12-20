@@ -82,6 +82,21 @@ final class ReviewCheckEvidenceSpec extends AnyWordSpec with Matchers with Given
       summary.hcursor.get[Int]("completedSuites").toOption shouldBe Some(1)
     }
 
+    "preserve exact DelegateTask test facts while excluding raw streams" in {
+      Given("a successful TestOnly receipt with a typed suite selection")
+      val facts = Facts(Kind.TestOnly, Outcome.Succeeded,
+        Some(WorkflowSbtValidation.Selection(Vector("fixture.FocusedSpec"), 1, 2)), None)
+      val check = receipt("captured text stays in the owning receipt\n").copy(identity = "test-only", sbt = Some(facts))
+      When("the public and AI review projection summarizes the check")
+      val result = ReviewCheckEvidence.delegateSummary(owner, check)
+      Then("the selected suite, exit code and test count are still available")
+      result.hcursor.downField("facts").downField("selection").get[Vector[String]]("testClasses").toOption shouldBe
+        Some(Vector("fixture.FocusedSpec"))
+      result.hcursor.get[Int]("exitCode").toOption shouldBe Some(0)
+      result.hcursor.get[Int]("testsRun").toOption shouldBe Some(2)
+      result.noSpaces should not include "captured text stays"
+    }
+
     "retain failed outcomes and bounded diagnostics" in {
       Given("a failed process with substantial diagnostics")
       val check = receipt("no success", "失敗🙂" * 5000, failed = true)

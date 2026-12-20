@@ -279,6 +279,9 @@ class DelegateTaskValidationRecoveryOperationSpec extends AnyWordSpec with Match
         "SPEC-").toRealPath()
       Files.createDirectories(root.resolve("capture-root/validation"))
       TypedSbtHostPlanFixture.build(root, successful = true, diagnosticBytes = 1500000)
+      val product = root.resolve("repository/src/test/scala/ProductCheck.scala")
+      Files.writeString(product, Files.readString(product).replace("    println(\"PRODUCT_CHECK_ENTERED",
+        "    println(\"SPEC 検証出力\")\n    println(\"PRODUCT_CHECK_ENTERED"))
       // Keep the actual full-Test ProductCheck and add an independently selected
       // ScalaTest suite for the third native check in this SPEC-owned repository.
       // Local fixtures use the current Test classpath prepared by Test/compile.
@@ -562,10 +565,46 @@ class DelegateTaskValidationRecoveryOperationSpec extends AnyWordSpec with Match
       withClue("SPEC actual Review frontier: " + review.message) { review.reviewContext should not be empty }
       review.sessionId shouldBe session
       val reviewJson = io.circe.parser.parse(take(review.toRecord().toJsonStringC)).toOption.get
-      reviewJson.noSpaces should include(WorkflowSbtCapture.externalReceiptSchema)
+      reviewJson.noSpaces should include("sm-workflow.review-check-evidence.v1")
+      reviewJson.noSpaces should not include WorkflowSbtCapture.externalReceiptSchema
       reviewJson.noSpaces should include(raw.get.contentSha256)
+      val issuedContext = review.issuedWorkContext.get
+      val exact = WorkflowRetainedWork.Reference(WorkflowRetainedWork.schema, association.get.component,
+        "DelegateTaskWorkflow", issuedContext.handle.getString("workflowRevision").get, session, issuedContext.continuationId,
+        issuedContext.expectedRevision, "submitDelegateTaskWorkResult", DelegateTaskNativeRun.inputCodec.typeIdentity)
+      val workReference = WorkflowRetainedWork.publicReference(exact)
+      val workInput = take(workReference.toRecord().toJsonStringC)
+      val legacy = publicCall(WorkflowRetainedWork.serviceName, WorkflowRetainedWork.readOperation,
+        List(Property("input", workReference, None), Property("view", ReviewCheckEvidence.legacyView, None)),
+        Vector("--input", workInput, "--view", ReviewCheckEvidence.legacyView))
+      val legacyResponse = take(summon[org.goldenport.convert.ValueReader[V.WorkflowRetainedWorkReadResult]].readC(legacy)).response
+      val legacyJson = take(legacyResponse.toJsonStringC)
+      legacyJson should include(WorkflowSbtCapture.externalReceiptSchema)
+      val lines = WorkflowSbtCapture.text(actual.get.processResult.stdout).value.linesIterator.toVector
+      val marker = lines.indexWhere(_.contains("SPEC 検証出力")) + 1
+      val longline = lines.indexWhere(_.contains("PRODUCT_CHECK_PASSED")) + 1
+      marker should be > 0
+      longline should be > marker
+      lines(longline - 1).length should be > 16384
+      def excerpt(line: Int, validation: Option[String] = None): Record = {
+        val input = Json.obj("check" -> "test".asJson, "stream" -> "stdout".asJson,
+          "firstLine" -> line.asJson, "lastLine" -> line.asJson).mapObject(fields =>
+          validation.fold(fields)(v => fields.add("validationReceipt", v.asJson))).noSpaces
+        val detail = publicCall(WorkflowRetainedWork.serviceName, WorkflowRetainedWork.readOperation,
+          List(Property("input", workReference, None), Property("view", ReviewCheckEvidence.view, None), Property("range", input, None)),
+          Vector("--input", workInput, "--view", ReviewCheckEvidence.view, "--range", input))
+        take(summon[org.goldenport.convert.ValueReader[V.WorkflowRetainedWorkReadResult]].readC(detail)).response
+      }
+      val selected = parser.parse(take(excerpt(marker).toJsonStringC)).toOption.get
+      selected.hcursor.get[String]("text").toOption shouldBe Some(lines(marker - 1) + "\n")
+      excerpt(marker, Some("different-validation")).getString("status") shouldBe Some("unavailable")
+      excerpt(lines.size + 1).getString("status") shouldBe Some("unavailable")
+      excerpt(longline).getString("status") shouldBe Some("unavailable")
+      info(s"DelegateTask Review compact=${reviewJson.noSpaces.getBytes(java.nio.charset.StandardCharsets.UTF_8).length} " +
+        s"legacy=${legacyJson.getBytes(java.nio.charset.StandardCharsets.UTF_8).length} bytes")
+      Files.readString(root.resolve("sbt-executions.txt")) shouldBe countBefore
       val reviewFile = root.resolve("SPEC-review-request.json")
-      Files.writeString(reviewFile, reviewJson.noSpaces)
+      Files.writeString(reviewFile, if (delivery) reviewJson.noSpaces else legacyJson)
       val result = V.DelegateTaskWorkResult("accept", "SPECIFICATION-OWNED independent review of retained observations",
         Vector.empty, NonEmptyVector.of(V.DelegateTaskCondition("first", !delivery, "SPEC retained selected evidence reviewed"),
           V.DelegateTaskCondition("second", false, "SPEC later delivery remains unevaluated")), Vector.empty, None, None)
@@ -677,6 +716,8 @@ class DelegateTaskValidationRecoveryOperationSpec extends AnyWordSpec with Match
         if (finalView.work.nonEmpty) {
           val work = parser.parse(take(finalView.work.get.toJsonStringC)).toOption.get
           work.hcursor.get[String]("kind").toOption shouldBe Some("DeliveryAcceptance")
+          work.noSpaces should include("sm-workflow.review-check-evidence.v1")
+          work.noSpaces should not include WorkflowSbtCapture.externalReceiptSchema
           val finalResult = V.DelegateTaskWorkResult("accept", "SPEC evaluates retained checks and actual commit",
             Vector.empty, NonEmptyVector.of(V.DelegateTaskCondition("first", true, "SPEC retained actual check"),
               V.DelegateTaskCondition("second", true, "SPEC retained actual source")), Vector.empty, None, None)

@@ -28,12 +28,14 @@ private[smworkflow] object NativeReviewContext {
       ThreeWorkflowExternalEvidencePorts.repositoryReviewTarget(input))
   } yield context
 
-  def standaloneC(core: ActionCall.Core, work: WorkflowInteraction[StandaloneFixExecution.Work, Nothing]):
+  def standaloneC(core: ActionCall.Core, work: WorkflowInteraction[StandaloneFixExecution.Work, Nothing],
+    compactDelegate: Boolean = false):
     Consequence[Option[V.WorkflowReviewContext]] = for {
     input <- NativeWorkflowOperationOutput.workInputC(work)
     result <- if (input.kind == "Review") {
       import io.circe.syntax.*
-      _context_c(core, work, NativeExternalEvidence.Purpose.StandaloneReview, input.asJson).map(Some(_))
+      val target = if (compactDelegate) ReviewCheckEvidence.delegateAttestation(input) else input.asJson
+      _context_c(core, work, NativeExternalEvidence.Purpose.StandaloneReview, target).map(Some(_))
     } else Consequence.success(Option.empty[V.WorkflowReviewContext])
   } yield result
 

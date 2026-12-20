@@ -9,6 +9,8 @@ import org.goldenport.cncf.resource.ResourceReadLimits
 import org.goldenport.cncf.processexecution.ProcessExecutionCapture
 import org.goldenport.record.Record
 import RepositorySyncNativeMergeValidation.Receipt
+import StandaloneFixExecution.given
+import WorkflowSbtValidation.given
 
 /** Public check evidence describes the exact retained observation.
   * It supplies no replacement verdict and does not copy process captures.
@@ -40,6 +42,16 @@ private[admission] object ReviewCheckEvidence {
     "status" -> (if (capture.truncated) "prefix" else "captured").asJson,
     "byteCount" -> capture.byteCount.asJson,
     "retainedByteCount" -> capture.content.size.asJson)
+
+  def delegateOwner(session: String, revision: String, state: StandaloneFixExecution.State): Option[Owner] =
+    state.candidate.map(candidate => Owner(session, candidate.tree, session + ":standalone-state:" + revision, revision))
+
+  def delegateAttestation(work: StandaloneFixExecution.Work): Json =
+    work.copy(state = work.state.copy(receipts = Vector.empty)).asJson
+
+  def delegateSummary(owner: Owner, receipt: Receipt): Json =
+    summaryJson(owner, receipt).mapObject(fields => fields.add("identity", receipt.identity.asJson)
+      .add("exitCode", receipt.exitCode.asJson).add("facts", receipt.sbt.asJson))
 
   def summary(owner: Owner, receipt: Receipt): Record = GoalPhaseNativeMetadata.record(summaryJson(owner, receipt))
 
@@ -93,7 +105,8 @@ private[admission] object ReviewCheckEvidence {
       }
       val failure = if (cases.isEmpty) admission else admission.add("failedCases", cases.asJson)
       val located = receipt.externalCapture.fold(failure)(ref => failure.add("managedCapture", Json.obj(
-        "workspace" -> ref.workspace.asJson, "path" -> ref.path.asJson, "intentRevision" -> ref.association.intentRevision.asJson)))
+        "workspace" -> ref.workspace.asJson, "path" -> ref.path.asJson, "intentRevision" -> ref.association.intentRevision.asJson,
+        "contentSha256" -> ref.contentSha256.asJson, "ordinal" -> ref.association.ordinal.asJson)))
       diagnostic.fold(located)(text => located.add("diagnostic", text.asJson))
     }
   }

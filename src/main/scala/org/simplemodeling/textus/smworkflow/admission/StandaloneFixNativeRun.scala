@@ -219,21 +219,24 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
       hydrated <- receipt.externalCapture match {
         case None => Consequence.success(receipt)
         case Some(ref) => for {
-          check <- state.selected.find(_.identity == receipt.identity).map(Consequence.success)
-            .getOrElse(invalid("External capture has no selected check"))
-          a = ref.association
-          // The artifact belongs to its retained candidate. Ordinary source
-          // reconstruction may advance payload.baseHead without rewriting it.
-          _ <- if (delegation && ref.workspace == "sm-workflow-validation-artifacts" &&
-            core.component.exists(_.core.instanceId.canonicalKey == a.component) && a.session == session &&
-            a.participant == state.participant && a.check == check.identity && a.ordinal == check.ordinal &&
-            state.candidate.exists(c => c.head == a.baseHead && c.tree == a.candidateTree) &&
-            payload.forall(p => p.root == a.root && p.branch == a.branch))
-            Consequence.unit else invalid("External capture crosses its native owner, Session, check or candidate")
-          result <- RepositorySyncNativeMergeValidation.hydrateExternalC(core, receipt, a, limits)
+          _ <- _admit_capture_c(state, session, core, payload, receipt.identity, ref)
+          result <- RepositorySyncNativeMergeValidation.hydrateExternalC(core, receipt, ref.association, limits)
         } yield result
       }
     } yield values :+ hydrated }.map(receipts => state.copy(receipts = receipts))
+  }
+
+  private def _admit_capture_c(state: S.State, session: String, core: ActionCall.Core,
+    payload: Option[Payload], check: String, ref: WorkflowSbtCapture.ExternalReference): Consequence[Unit] = {
+    val association = ref.association
+    // The retained candidate owns the bytes even after source reconstruction.
+    if (delegation && ref.workspace == "sm-workflow-validation-artifacts" &&
+        core.component.exists(_.core.instanceId.canonicalKey == association.component) && association.session == session &&
+        association.participant == state.participant && association.check == check &&
+        state.selected.exists(c => c.identity == check && c.ordinal == association.ordinal) &&
+        state.candidate.exists(c => c.head == association.baseHead && c.tree == association.candidateTree) &&
+        payload.forall(p => p.root == association.root && p.branch == association.branch)) Consequence.unit
+    else invalid("External capture crosses its native owner, Session, check or candidate")
   }
 
   /** Recompose a standard host from its actual native input, without selecting
@@ -1921,18 +1924,24 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
   }
 
   def requestViewC(record: InstanceRecord, actual: WorkflowInteraction[S.Work, Nothing], core: ActionCall.Core,
-    opportunityPayload: Option[Payload] = None): Consequence[V.StandaloneFixView] = actual.current match {
+    opportunityPayload: Option[Payload] = None, compactReview: Boolean = true): Consequence[V.StandaloneFixView] = actual.current match {
     case order: WorkflowContinuation.WorkOrder[S.Work] => for {
       work <- order.request.input.map(v => Consequence.success(v.value)).getOrElse(invalid("Actual work input missing"))
       _ <- GoalPhaseParticipantAdmission.admitC(work.state.participant, core.executionContext)
-      hydrated <- hydrateStateC(work.state, work.session, core)
+      owner = Option.when(compactReview && delegation && Set("Review", "DeliveryAcceptance")(work.kind))(
+        ReviewCheckEvidence.delegateOwner(work.session, work.sourceRevision, work.state)).flatten
+      hydrated <- if (owner.nonEmpty) Consequence.success(work.state) else hydrateStateC(work.state, work.session, core)
       context <- NativeWorkflowIssuedWorkContext.fromIssuedC(actual,
         if (work.kind == "Review") NativeWorkflowIssuedWorkContext.Mode.Review else NativeWorkflowIssuedWorkContext.Mode.Implementation, inputCodec)
-      review <- NativeReviewContext.standaloneC(core, actual)
+      review <- NativeReviewContext.standaloneC(core, actual, compactDelegate = owner.nonEmpty)
       scoped <- if (task && work.operatingProfile.exists(p => p.dispatchDecision.nonEmpty && p.workScope.isEmpty))
         opportunityPayload.fold(Consequence.success(work))(payload => _task_dispatch_work_c(work, order.request.continuationId, payload))
       else Consequence.success(work)
-      json = scoped.copy(state = hydrated).asJson
+      publicstate = owner.fold(hydrated.asJson) { binding =>
+        hydrated.copy(receipts = Vector.empty).asJson.mapObject(_.remove("receipts")
+          .add("checkEvidence", hydrated.receipts.map(ReviewCheckEvidence.delegateSummary(binding, _)).asJson))
+      }
+      json = scoped.copy(state = hydrated.copy(receipts = Vector.empty)).asJson.mapObject(_.add("state", publicstate))
       projected = if (GoalPhaseRepairExecutionLog.callerRoute(order.requirement, work.operatingProfile) ==
           GoalPhaseRepairExecutionLog.CallerRoute.Codex) opportunityPayload.fold(json) { payload =>
           val opportunity = BoundedWorkIncludedAi.callerOpportunity(this, record, payload, context.continuationId)
@@ -1940,12 +1949,28 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
         } else json
       raw <- recordC(projected)
     } yield view(record, hydrated, "Request", order.presentation.reason.fold(hydrated.message)(reason =>
-      hydrated.message + " " + reason)).copy(work = Some(raw), issuedWorkContext = Some(context),
+      hydrated.message + " " + reason), Some(publicstate)).copy(work = Some(raw), issuedWorkContext = Some(context),
       submitOperation = Some(completionOperation.operation), submitSessionId = Some(record.identity.value), resultType = Some(resultCodec.typeIdentity), reviewContext = review)
     case _ => invalid("Native pending continuation is not standalone semantic work")
   }
-  def view(record: InstanceRecord, state: S.State, kind: String, message: String): V.StandaloneFixView =
-    V.StandaloneFixView(record.identity.value, kind, message, recordC(state.asJson).toOption, None, None, None, None, None,
+  def reviewExcerptC(record: InstanceRecord, actual: WorkflowInteraction[S.Work, Nothing],
+    core: ActionCall.Core, range: ReviewCheckEvidence.Range): Consequence[org.goldenport.record.Record] = for {
+    work <- NativeWorkflowOperationOutput.workInputC(actual)
+    _ <- GoalPhaseParticipantAdmission.admitC(work.state.participant, core.executionContext)
+    _ <- if (delegation && Set("Review", "DeliveryAcceptance")(work.kind) && work.session == record.identity.value &&
+        work.sourceRevision.toLongOption.contains(record.revision.value - 1)) Consequence.unit
+      else invalid("Review excerpt requires its exact destination WorkOrder")
+    owner <- ReviewCheckEvidence.delegateOwner(work.session, work.sourceRevision, work.state).map(Consequence.success)
+      .getOrElse(invalid("Review excerpt has no exact validation candidate"))
+    selected = work.state.receipts.filter(_.identity == range.check)
+    _ <- selected.flatMap(_.externalCapture).foldLeft(Consequence.unit)((prior, capture) => prior.flatMap(_ =>
+      _admit_capture_c(work.state, work.session, core, None, range.check, capture)))
+    result <- ReviewCheckEvidence.excerptC(core, owner, selected, range)
+  } yield result
+
+  def view(record: InstanceRecord, state: S.State, kind: String, message: String,
+    projection: Option[Json] = None): V.StandaloneFixView =
+    V.StandaloneFixView(record.identity.value, kind, message, recordC(projection.getOrElse(state.asJson)).toOption, None, None, None, None, None,
       S.diagnostics(state, record.revision.value.toString).flatMap(d => recordC(d.asJson).toOption), None, None, None, Vector.empty)
   def recordC(json: Json): Consequence[org.goldenport.record.Record] = new org.goldenport.record.io.RecordDecoder().json(json.noSpaces)
   def invalid[A](message: String): Consequence[A] = Consequence.stateConflict((if (task) "GoalTask native work: " else "Standalone native fix: ") + message)

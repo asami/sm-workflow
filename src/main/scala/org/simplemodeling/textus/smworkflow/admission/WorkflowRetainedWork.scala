@@ -254,6 +254,13 @@ private[smworkflow] object WorkflowRetainedWork {
         owner = NativeWorkflowOperationOutput.repositoryReviewEvidenceOwner(r.sessionId, input)
         selected <- ReviewCheckEvidence.excerptC(core, owner, input.checks, range)
       } yield selected
+      case "DelegateTaskWorkflow" =>
+        val engine = DelegateTaskNativeRun
+        for {
+          actual <- issued(engine.completionOperation, engine.inputCodec)
+          prefix <- RepositorySyncPurposeContentContinuation.prefixC(current, r.revision)
+          selected <- engine.reviewExcerptC(prefix, actual, core, range)
+        } yield selected
       case _ => invalid("excerpt requires a supported exact issued review")
     }
     if (excerpt.nonEmpty) return _excerpt_c(excerpt.get)
@@ -298,7 +305,7 @@ private[smworkflow] object WorkflowRetainedWork {
           _ <- GoalPhaseParticipantAdmission.admitC(input.state.participant, core.executionContext)
           prefix <- RepositorySyncPurposeContentContinuation.prefixC(current, r.revision)
           payload <- engine.retainedOpportunityPayloadC(storage, prefix, actual, core)
-          response <- engine.requestViewC(prefix, actual, core, payload)
+          response <- engine.requestViewC(prefix, actual, core, payload, compactReview = !legacyReview)
         } yield response }
       case _ => invalid("unsupported retained work kind; legacy full-body records remain readable by their original route")
     }
