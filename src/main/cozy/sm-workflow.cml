@@ -5072,6 +5072,11 @@ on = step-admission-report-reassessed
 
 ##### TRANSITION
 
+to = Validation
+on = review-test-only-reselected
+
+##### TRANSITION
+
 to = Implementation
 on = dependency-inventory-continued-Implementation
 
@@ -8520,6 +8525,8 @@ Optional reviewFollowupSuite selects one exact registered fully qualified TestOn
 
 Optional reviewFollowupFailureResource is an absolute local file URI for the authenticated Phase participant's exact caller observation after a fixed Step review TestOnly exited nonzero but failed to save its result. Supply target from describeGoalPhaseValidationRecovery, invocation from the original Advance log, and terminalLog and junitReport references as {uri, sha256}. Use only the original caller's digest-bound records from that invocation and candidate. The runtime checks the current intent and candidate, fixed program, workspace, matching CNCF terminal event and complete failed suite before retaining a separate observation. The old native result remains absent. Ordinary Advance uses this failure for the existing repair path. This option is exclusive with other continuation options.
 
+Optional reviewTestReselection is an authenticated participant direction to omit one named optional case from a conclusively ended supplemental Step TestOnly. The JSON fields are sourceRevision, completedRevision, head, tree, suite, excludedCase, and reason. It requires one complete report showing exactly that cancellation and no failed tests. The decision retains the failed check, authenticates the required successful prefix, and selects only the exact replacement using registered TestOnly programs and the existing literal case selector. Ordinary Advance runs the replacement and may issue the independent Step review. This option is exclusive with the other continuation options.
+
 Optional sourceHistoryObservationResource is an absolute local file URI acquired by this executing Action through ordinary Resource authorization, UTF-8 decoding and finite budgets. It supplies only the closed factual caller observation for the exact described source-history normalization target and runtime-emitted invocation reference. Only exited with the exact affected v2 intent, Component, Session, operation and retained full rule admits automatic same-authority selection. Current text is read-only observable before termination and proves neither the old outcome nor termination. Live, unknown, absent, stale and crossed observations never authorize a writer or checks. Legacy v1 UNKNOWN lacks association and retains its explicit recovery/adoption APIs. Automatic selection and reconciliation retain distinct native provenance, never a Human Direction/answer; a genuine pending source-history question can be superseded unanswered. Reconciliation reads first, writes zero bytes when conformant, otherwise uses only one uniquely prescribed managed-comment correction with expected text. Its unresolved new intent is never retried automatically. The old File intent remains UNKNOWN; normal candidate/check/review routes own subsequent progress.
 
 ##### TYPE
@@ -8543,6 +8550,7 @@ GoalPhaseAdvanceInput
 | reissueUnknownReview | string | ? |
 | reviewFollowupSuite | string | ? |
 | reviewFollowupFailureResource | string | ? |
+| reviewTestReselection | string | ? |
 | sm-workflow.source.style | string | ? |
 | sm-workflow.source.history.style | string | ? |
 | sm-workflow.source.history.rule | string | ? |

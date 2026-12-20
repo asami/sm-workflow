@@ -231,6 +231,17 @@ private[smworkflow] object WorkflowManagedProcessExecution {
     _ <- attemptTargetC(result, target, SbtOperation.TestOnly)
   } yield result
 
+  private[admission] def reviewTestCaseAttemptC(core: ActionCall.Core, workspace: String,
+    scenario: org.goldenport.cncf.processexecution.SbtScenarioSelection,
+    root: Path): Consequence[SbtExecutionAttempt] = for {
+    _ <- scenario.validateC
+    id <- WorkspaceId.parseC(workspace)
+    target <- RepositorySyncConsumedInputs.targetC(core, SbtTarget(id, scenario = Some(scenario)))
+    execution = new Execution(core)
+    result <- _validation_attempt_c(core, target, SbtOperation.TestOnly, Some(root))(
+      execution.runSbtAttemptC(execution.prepareSbtAttempt(target, WorkflowSbtValidation.Kind.TestOnly)))
+  } yield result
+
   /** Admission and uncertain execution remain distinct from observed process facts. */
   def repositoryValidationAttemptC(core: ActionCall.Core, ordinal: Int,
     kind: WorkflowSbtValidation.Kind = WorkflowSbtValidation.Kind.Test,

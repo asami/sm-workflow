@@ -165,6 +165,29 @@ validation creates a distinct check receipt, and only its success can lead
 to a new review of the augmented evidence. An outstanding provider intent
 with no returned outcome does not qualify.
 
+### Reselect an ended supplemental TestOnly
+
+For a completed failed Step Decision where one fixed supplemental TestOnly
+exited zero and the complete reporter output identifies one canceled opt-in
+case and zero failed tests, the authenticated Phase participant can supply
+`advanceGoalPhase --reviewTestReselection <json>`. Use the exact
+`sourceRevision` of the failed validation, its `completedRevision`, the
+retained candidate `head` and `tree`, the fully qualified `suite`, the
+literal ScalaTest `excludedCase`, and the attributable `reason`. This selects
+a successor and starts no process. The option is accepted once at that
+Decision. Ordinary Advance then runs the replacement and independently
+reviews the same candidate after its accepted completion.
+
+The original failed result remains in history. The successful required
+prefix is authenticated against the original check chain and reused. The
+replacement uses a registered exact TestOnly selection for the other suites
+and the original admitted program's literal case selector for the remaining
+cases in the mixed suite. The reporter output determines the case names; it
+supplies no new passing receipt. The initial supported reporter shape is one
+flat named group in the affected suite, with a complete visible case count
+matching the native report. An unresolved, incomplete, ambiguous or actually
+failed selection cannot be narrowed by this operation.
+
 ### Carry Step evidence into Phase evaluation
 
 Ordinary `advanceGoalPhase` adds `DeferStepEvidenceToPhase` to the exact unanswered

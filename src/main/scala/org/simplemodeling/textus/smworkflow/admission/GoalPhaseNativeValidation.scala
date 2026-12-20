@@ -913,6 +913,93 @@ private[smworkflow] object GoalPhaseNativeValidation {
     }
   } yield AdmissionResume(candidate, Saved(successor, effective), state)
 
+  private[admission] def reselectReviewTestsC(session: F.Session, d: F.Declaration, core: ActionCall.Core,
+    candidate: GoalPhaseNativeCandidate.Saved, controller: O.State, from: InstanceRecord,
+    failed: Saved, documentpolicy: Option[GoalPhaseDocumentProgress.Policy], paths: Vector[String],
+    chain: GoalPhaseNativeWorkContinuation.DependencyChain, supplied: Option[GoalPhaseReviewTestReselection.Direction],
+    replay: Option[InstanceRecord]): Consequence[AdmissionResume] = for {
+    _ <- if (from == failed.record && from.suspension.isEmpty && from.lifecycle == Lifecycle.Active &&
+        candidate.payload.candidate.contains(failed.payload.candidate) &&
+        candidate.record.identity == from.identity && GoalPhaseQualification.noConsumption(candidate.payload) &&
+        failed.payload.outcome.contains("failed") && failed.payload.selected.size == failed.payload.receipts.size &&
+        failed.payload.selected.size > 1 && successful(failed.payload.receipts.dropRight(1), failed.payload.selected) &&
+        failed.payload.reviewFollowupFailure.isEmpty && failed.payload.admissionReuse.isEmpty &&
+        failed.payload.fixCheckResumption.isEmpty && failed.payload.metadata.isEmpty)
+      Consequence.unit else F.invalid("Review TestOnly reselection crosses its completed supplemental Step candidate")
+    old <- failed.payload.qualification.map(_.target).map(Consequence.success)
+      .getOrElse(F.invalid("Review TestOnly reselection requires an original fixed supplemental selection"))
+    program <- GoalPhaseReviewFollowup.captured(old).collect { case Vector(value) => value }
+      .map(Consequence.success).getOrElse(F.invalid("Review TestOnly reselection requires one original fixed TestOnly program"))
+    _ <- if (failed.payload.selected == (old.required :+ GoalPhaseReviewFollowup.check(program))) Consequence.unit
+      else F.invalid("Review TestOnly reselection cannot exclude a required check")
+    revision <- _positive_revision(failed.payload.sourceRevision).map(Consequence.success)
+      .getOrElse(F.invalid("Review TestOnly reselection has no original source revision"))
+    origin <- GoalPhaseNativeHistory.prefixC(from, InstanceRevision(revision))
+    state <- controller.continueStepAdmissionReassessmentC(_reference(origin, "validation").identity)
+    store <- _store_c(session, d, core, candidate, state, _ => Consequence.unit, Some(origin), documentpolicy,
+      paths, Some(chain), StorePurpose.ReadRetained, historyonly = true)
+    _ <- store.completedC(failed)
+    adapter <- session.storage.bindMechanicalC(F.advanceOperation, codec)
+    entry = F.history(from, "phase.Validation", GoalPhaseReviewTestReselection.causePrefix + from.revision.value)
+    next <- from.appendC(from.revision, entry)
+    saved <- replay match {
+      case Some(actual) if actual == next && supplied.isEmpty =>
+        _load_c(adapter, session, core, next, GoalPhaseReviewFollowup.seedKey).flatMap(
+          _.filter(_.record == next).map(value => Consequence.success(Some(value)))
+            .getOrElse(F.invalid("Review TestOnly reselection has no retained direction")))
+      case None if session.current == from && supplied.nonEmpty => Consequence.success(Option.empty[Saved])
+      case _ => F.invalid("Review TestOnly reselection no longer addresses the current completed Decision")
+    }
+    kept = saved.flatMap(_.payload.qualification.flatMap(q => GoalPhaseReviewTestReselection.captured(q.target)))
+    direction <- supplied.orElse(kept.map(_.direction)).map(Consequence.success)
+      .getOrElse(F.invalid("Review TestOnly reselection has no exact named exclusion"))
+    _ <- if (direction.sourceRevision == revision && direction.completedRevision == from.revision.value &&
+        direction.head == failed.payload.candidate.head && direction.tree == failed.payload.candidate.tree &&
+        program.classes.contains(direction.suite)) Consequence.unit
+      else F.invalid("Review TestOnly reselection crosses the original check, completed revision or candidate")
+    cases <- GoalPhaseReviewTestReselection.remainingCases(direction, program, failed.payload.receipts.last)
+    selection <- kept match {
+      case Some(value) if value.original == program && value.remainingCases == cases => Consequence.success(value)
+      case Some(_) => F.invalid("Retained TestOnly reselection differs from its original complete report")
+      case None => for {
+        _ <- if (GoalPhaseQualification.configured(d, state).isEmpty && GoalPhaseQualification.triageCompatible(state))
+          Consequence.unit else F.invalid("Review TestOnly reselection crosses current qualification or triage")
+        current <- selectedChecksC(d, controller.plan, Some(failed.payload.step),
+          stepFixCheckSuppression = controller.stepFixCheckSuppression)
+        _ <- if (current == old.required) Consequence.unit
+          else F.invalid("Required Step checks differ from the authenticated successful prefix")
+        _ <- _fix_check_source_current_c(d, core, candidate, controller, failed, controller.candidateBase)
+        available <- GoalPhaseReleaseFocusedTests.programsC(d, core)
+        _ <- if (available.contains(program)) Consequence.unit
+          else Consequence.configurationInvalid("Review TestOnly reselection needs its original exact registered program and workspace")
+        suites = program.classes.filterNot(_ == direction.suite)
+        programs <- if (suites.isEmpty) Consequence.success(Vector.empty)
+          else GoalPhaseReviewFollowup.selectC(suites, failed.payload.selected, available)
+        maxOrdinal = (failed.payload.selected.map(_.ordinal) ++ programs.map(_.ordinal)).max
+        _ <- if (maxOrdinal < Int.MaxValue - cases.size && (programs.nonEmpty || cases.nonEmpty))
+          Consequence.unit else F.invalid("Review TestOnly reselection has no finite positive replacement")
+      } yield GoalPhaseReviewTestReselection.Selection(direction, program, programs, cases, maxOrdinal + 1)
+    }
+    target = old.copy(frontierRevision = from.revision.value, policyRevision = "2",
+      hostPlan = GoalPhaseReviewTestReselection.capture(selection), supplemental = selection.supplemental)
+    effective = failed.payload.copy(sourceRevision = next.revision.value.toString, selected = GoalPhaseQualification.orderedChecks(target),
+      receipts = failed.payload.receipts.dropRight(1), outcome = None, assessment = None,
+      qualification = Some(GoalPhaseQualification.Selection(target)))
+    _ <- if (GoalPhaseReviewTestReselection.captured(target).contains(selection) && _valid_payload(effective) &&
+        domain.statemachine.GoalPhaseRunLifecycle.permits("Decision", "review-test-only-reselected", "Validation"))
+      Consequence.unit else F.invalid("Review TestOnly reselection has an invalid retained successor")
+    _ <- saved match {
+      case Some(value) if value.payload == effective => Consequence.unit
+      case Some(_) => F.invalid("Review TestOnly reselection changed its retained prefix")
+      case None => adapter.executeC(WorkflowMechanicalTransition.Intent(d.configuration,
+        _reference(next, GoalPhaseReviewFollowup.seedKey), from, from.revision, entry, TypedValue(codec.typeIdentity, effective)),
+        ConsequenceT.pure[[X] =>> org.goldenport.cncf.Program[UnitOfWorkOp, X], Unit](()))(using core.executionContext).flatMap { actual =>
+          if (actual.receipt.next == next && actual.receipt.payload.value == effective) Consequence.unit
+          else F.invalid("Review TestOnly reselection changed before it was retained")
+        }
+    }
+  } yield AdmissionResume(candidate, Saved(next, effective), state)
+
   private[admission] def reviewFollowupC(session: F.Session, d: F.Declaration, core: ActionCall.Core,
     candidate: GoalPhaseNativeCandidate.Saved, controller: O.State, from: InstanceRecord,
     original: Saved, suites: Vector[String], replay: Option[InstanceRecord] = None): Consequence[AdmissionResume] = for {
@@ -1527,7 +1614,10 @@ private[smworkflow] object GoalPhaseNativeValidation {
           if (selected.kind == WorkflowSbtValidation.Kind.TestCompile &&
             store.requested.exists(_.metadata.exists(_.buildCheckIdentity.contains(selected.identity))))
             E.discoveryBuildAttemptC(store.core, "sm-workflow-repository-validation-" + selected.ordinal, expected)
-          else if (selected.operation.isEmpty) _workspace_c(selected, store.initial)
+          else if (GoalPhaseReviewTestReselection.caseTarget(store.initial, selected).nonEmpty) {
+            val (workspace, scenario) = GoalPhaseReviewTestReselection.caseTarget(store.initial, selected).get
+            E.reviewTestCaseAttemptC(store.core, workspace, scenario, store.repositoryRoot)
+          } else if (selected.operation.isEmpty) _workspace_c(selected, store.initial)
             .flatMap(workspace => E.repositoryValidationAttemptC(store.core, selected.ordinal, selected.kind, workspace,
               lintBase = Some(if (store.whole) store.controller.base.head else store.base.head), expectedWorkspaceRoot = expected,
               testScope = selected.effectiveTestScope, compilerEvidenceRequested = selected.dependency.isEmpty &&
@@ -1615,7 +1705,7 @@ private[smworkflow] object GoalPhaseNativeValidation {
     F.invalid("CAR lint requires the typed native check observation") else actual match {
     case SbtExecutionAttempt.Observed(result) => for {
       workspace <- _workspace_c(check, previous)
-      _ <- _attempt_target_c(check, workspace, result.target, result.operation)
+      _ <- _attempt_target_c(check, workspace, result.target, result.operation, previous)
       discoveryChecks = if (check.kind == WorkflowSbtValidation.Kind.TestCompile)
         previous.qualification.toVector.flatMap(_.target.supplemental).flatMap(_.metadata)
           .filter(_.buildCheckIdentity.contains(check.identity))
@@ -1650,12 +1740,12 @@ private[smworkflow] object GoalPhaseNativeValidation {
           result.target.lintInput.flatMap(input => ScalaLintRepair.attest(check.identity, input)).toVector else Vector.empty))
     case SbtExecutionAttempt.AdmissionRejected(target, operation, conclusion) => for {
       workspace <- _workspace_c(check, previous)
-      _ <- _attempt_target_c(check, workspace, target, operation)
+      _ <- _attempt_target_c(check, workspace, target, operation, previous)
       diagnostic <- _diagnostic_c(conclusion.show)
     } yield previous.copy(admissionFailures = previous.admissionFailures :+ AdmissionFailure(check.identity, attempt, diagnostic))
     case SbtExecutionAttempt.Uncertain(target, operation, conclusion) => for {
       workspace <- _workspace_c(check, previous)
-      _ <- _attempt_target_c(check, workspace, target, operation)
+      _ <- _attempt_target_c(check, workspace, target, operation, previous)
       diagnostic <- _diagnostic_c(if (check.dependency.isEmpty) _command_diagnostic(conclusion) else conclusion.show)
     } yield previous.copy(uncertainties = previous.uncertainties :+
       Uncertainty(check.identity, attempt, diagnostic, Option.when(check.dependency.isEmpty)(true)))
@@ -1728,7 +1818,9 @@ private[smworkflow] object GoalPhaseNativeValidation {
   } yield next
 
   private def _workspace_c(check: Check, payload: Payload): Consequence[Option[String]] =
-    if (check.managedWorkspace.nonEmpty && check.dependency.isEmpty && payload.sourceConsumption.nonEmpty)
+    if (GoalPhaseReviewTestReselection.caseTarget(payload, check).nonEmpty)
+      Consequence.success(GoalPhaseReviewTestReselection.caseTarget(payload, check).map(_._1))
+    else if (check.managedWorkspace.nonEmpty && check.dependency.isEmpty && payload.sourceConsumption.nonEmpty)
       F.invalid("Managed provider check cannot reuse a separate source-consumption binding")
     else if (check.dependency.isEmpty && payload.sourceConsumption.nonEmpty)
       payload.sourceConsumption.get.programs.find(p => p.check == check.identity && p.kind == check.wireKind)
@@ -1744,8 +1836,9 @@ private[smworkflow] object GoalPhaseNativeValidation {
       .flatMap(_.programs.find(p => p.check == check.identity && p.kind == check.wireKind))
 
   private def _attempt_target_c(check: Check, workspace: Option[String], target: SbtTarget,
-    operation: SbtOperation): Consequence[Unit] =
+    operation: SbtOperation, payload: Payload): Consequence[Unit] =
     if (target != null && operation != null && check.scopeValid && target.testScope == check.effectiveTestScope &&
+        GoalPhaseReviewTestReselection.caseTarget(payload, check).forall(value => target.scenario.contains(value._2)) &&
         workspace.forall(w => target.workspaceId.value == w) &&
         (operation match {
           case SbtOperation.Compile => check.kind == WorkflowSbtValidation.Kind.Compile

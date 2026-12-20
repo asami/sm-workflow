@@ -132,7 +132,13 @@ private[smworkflow] object GoalPhaseReviewFollowup {
 
   def beforeCheckC(d: F.Declaration, core: ActionCall.Core, selection: Option[GoalPhaseQualification.Selection],
     selected: V.Check): Consequence[Unit] =
-    selection.flatMap(q => captured(q.target)).flatMap(_.find(p => check(p) == selected)).fold(Consequence.unit) { program =>
+    selection.flatMap { q =>
+      if (GoalPhaseReviewTestReselection.applies(q.target)) GoalPhaseReviewTestReselection.captured(q.target).flatMap { value =>
+        if (value.caseChecks.contains(selected)) Some(value.original)
+        else value.remainingSuites.find(p => check(p) == selected)
+      }
+      else captured(q.target).flatMap(_.find(p => check(p) == selected))
+    }.fold(Consequence.unit) { program =>
       GoalPhaseReleaseFocusedTests.programsC(d, core).flatMap { current =>
         if (current.contains(program)) Consequence.unit
         else Consequence.configurationInvalid("Review follow-up TestOnly registration changed: " + program.classes.mkString(", "))
@@ -140,16 +146,19 @@ private[smworkflow] object GoalPhaseReviewFollowup {
     }
 
   def receiptsMatch(payload: V.Payload): Boolean =
-    payload.qualification.filter(q => applies(q.target)).forall(q => captured(q.target).exists(_.forall { program =>
-      payload.receipts.filter(_.identity == check(program).identity).forall { receipt =>
-        receipt.processObservation.exists(_.safeProgramIdentity == program.identity) &&
-          receipt.sbt.exists(facts =>
-            facts.kind == WorkflowSbtValidation.Kind.TestOnly && (facts.selection match {
-              case Some(selection) => selection.testClasses == program.classes
-              case None => facts.outcome != WorkflowSbtValidation.Outcome.Succeeded
-            })) ||
-          payload.reviewFollowupFailure.exists(observation =>
-            GoalPhaseReviewFollowupFailure.matches(payload, program, receipt, observation))
-      }
-    }))
+    payload.qualification.filter(q => applies(q.target)).forall { q =>
+      if (GoalPhaseReviewTestReselection.applies(q.target)) GoalPhaseReviewTestReselection.receiptsMatch(payload, q.target)
+      else captured(q.target).exists(_.forall { program =>
+        payload.receipts.filter(_.identity == check(program).identity).forall { receipt =>
+          receipt.processObservation.exists(_.safeProgramIdentity == program.identity) &&
+            receipt.sbt.exists(facts =>
+              facts.kind == WorkflowSbtValidation.Kind.TestOnly && (facts.selection match {
+                case Some(selection) => selection.testClasses == program.classes
+                case None => facts.outcome != WorkflowSbtValidation.Outcome.Succeeded
+              })) ||
+            payload.reviewFollowupFailure.exists(observation =>
+              GoalPhaseReviewFollowupFailure.matches(payload, program, receipt, observation))
+        }
+      })
+    }
 }
