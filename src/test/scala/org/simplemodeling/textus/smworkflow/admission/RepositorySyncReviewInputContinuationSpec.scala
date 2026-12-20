@@ -675,6 +675,21 @@ final class RepositorySyncReviewInputContinuationSpec extends AnyWordSpec with M
       target.asJson.noSpaces should not include "stderr"
       target.asJson.noSpaces should not include "complete local candidate diff"
     }
+
+    "allow registered recognition of the same independently classified packaged input" in {
+      Given("a previously unknown skill and the independent classification on the original candidate")
+      val path = "skills/probe/SKILL.md"
+      val initial = original.copy(ordinaryUnknownPaths = Some(original.unknownPaths))
+      val host = initial.copy(consumedPaths = (initial.consumedPaths :+ path).sorted,
+        unknownPaths = initial.unknownPaths.filterNot(_ == path),
+        ordinaryUnknownPaths = initial.ordinaryUnknownPaths.map(_.filterNot(_ == path)))
+      When("the host now recognizes exactly that resource as a consumed input")
+      Then("the technical result can be reused while conflicting or crossed classifications still refuse")
+      R.technicalHostCompatible(host, initial, proposed) shouldBe true
+      R.technicalHostCompatible(host, initial, proposed.copy(consumedPaths = proposed.consumedPaths.filterNot(_ == path))) shouldBe false
+      R.technicalHostCompatible(host.copy(changedPaths = host.changedPaths :+ "unrelated"), initial, proposed) shouldBe false
+      R.technicalHostCompatible(host.copy(unknownPaths = host.unknownPaths.filterNot(_ == "README.md")), initial, proposed) shouldBe false
+    }
   }
 
   "RRI-02 historical progress and independent review compatibility" should {
