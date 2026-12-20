@@ -77,7 +77,19 @@ private[smworkflow] object StandaloneFixExecution {
     operatingProfile: Option[GoalPhaseOperatingProfiles.Capture] = None,
     reviewReevaluation: Option[ReviewReevaluation] = None,
     deliveryReevaluation: Option[DeliveryReevaluation] = None,
-    dispatchRoot: Option[String] = None)
+    dispatchRoot: Option[String] = None, validationProof: Option[ReviewCheckEvidence.Reference] = None) {
+    def referenceValidation: Work = {
+      if (!Set("Review", "DeliveryAcceptance")(kind) || !state.input.delegation.exists(_.role == "destination") ||
+          state.receipts.isEmpty) this
+      else ReviewCheckEvidence.delegateOwner(session, sourceRevision, state).fold(this)(owner =>
+        copy(state = state.copy(receipts = Vector.empty), validationProof = Some(ReviewCheckEvidence.reference(owner, state.receipts))))
+    }
+
+    def matchesCheckpoint(actual: State): Boolean = validationProof match {
+      case None => actual.asJson == state.asJson
+      case Some(_) => copy(state = actual, validationProof = None).referenceValidation == this
+    }
+  }
 
   private given Encoder[ContextReference] = deriveEncoder
   private given Decoder[ContextReference] = deriveDecoder
@@ -216,7 +228,7 @@ private[smworkflow] object StandaloneFixExecution {
   given Encoder[ReviewReevaluation] = deriveEncoder
   given Decoder[ReviewReevaluation] = deriveDecoder
   given Encoder[Work] = deriveEncoder[Work].mapJson(_.mapObject(_.filter {
-    case ("operatingProfile" | "reviewReevaluation" | "deliveryReevaluation" | "dispatchRoot", value) => !value.isNull
+    case ("operatingProfile" | "reviewReevaluation" | "deliveryReevaluation" | "dispatchRoot" | "validationProof", value) => !value.isNull
     case _ => true
   }))
   private val _work_decoder: Decoder[Work] = deriveDecoder
@@ -224,8 +236,12 @@ private[smworkflow] object StandaloneFixExecution {
     if (cursor.downField("operatingProfile").focus.exists(_.isNull))
       Left(io.circe.DecodingFailure("operatingProfile must be absent or a valid retained capture", cursor.history))
     else _work_decoder(cursor).flatMap(value =>
-      if (value.operatingProfile != null && value.operatingProfile.forall(GoalPhaseOperatingProfiles.captureValid)) Right(value)
-      else Left(io.circe.DecodingFailure("Invalid bounded operatingProfile capture", cursor.history)))
+      if (value.operatingProfile != null && value.operatingProfile.forall(GoalPhaseOperatingProfiles.captureValid) &&
+          value.validationProof.forall(proof => value.state.receipts.isEmpty && value.state.stage == value.kind &&
+            Set("Review", "DeliveryAcceptance")(value.kind) && value.state.input.delegation.exists(_.role == "destination") &&
+            ReviewCheckEvidence.delegateOwner(value.session, value.sourceRevision, value.state).exists(owner =>
+              ReviewCheckEvidence.referenceValid(proof, owner, value.state.selected.map(_.identity))))) Right(value)
+      else Left(io.circe.DecodingFailure("Invalid bounded operating profile or validation proof", cursor.history)))
   }
 
   def goalTaskInputC(value: V.GoalTaskInput): Consequence[Input] = for {

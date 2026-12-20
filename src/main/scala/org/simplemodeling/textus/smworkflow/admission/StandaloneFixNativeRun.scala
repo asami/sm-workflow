@@ -1776,7 +1776,7 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
     deliveryReevaluation <- if (payload.state.stage == "DeliveryAcceptance")
       DelegateTaskDeliveryContinuation.workC(store, payload, core) else Consequence.success(None)
     work = S.Work(from.identity.value, from.revision.value.toString, payload.state.stage, payload.state,
-      reviewReevaluation = reevaluation, deliveryReevaluation = deliveryReevaluation)
+      reviewReevaluation = reevaluation, deliveryReevaluation = deliveryReevaluation).referenceValidation
     semanticreferences = payload.delegateSemanticContinuation.toVector.filter { direction =>
       val reference = direction.target.hcursor.downField("original").downField("resultReference")
       payload.state.semanticReference.exists(actual => reference.get[String]("identity").contains(actual.identity) &&
@@ -1930,18 +1930,21 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
       _ <- GoalPhaseParticipantAdmission.admitC(work.state.participant, core.executionContext)
       owner = Option.when(compactReview && delegation && Set("Review", "DeliveryAcceptance")(work.kind))(
         ReviewCheckEvidence.delegateOwner(work.session, work.sourceRevision, work.state)).flatten
-      hydrated <- if (owner.nonEmpty) Consequence.success(work.state) else hydrateStateC(work.state, work.session, core)
+      state <- if (owner.nonEmpty || work.validationProof.isEmpty) Consequence.success(work.state)
+        else _review_checkpoint_c(work, opportunityPayload)
+      hydrated <- if (owner.nonEmpty) Consequence.success(state) else hydrateStateC(state, work.session, core, opportunityPayload)
       context <- NativeWorkflowIssuedWorkContext.fromIssuedC(actual,
         if (work.kind == "Review") NativeWorkflowIssuedWorkContext.Mode.Review else NativeWorkflowIssuedWorkContext.Mode.Implementation, inputCodec)
-      review <- NativeReviewContext.standaloneC(core, actual, compactDelegate = owner.nonEmpty)
+      review <- NativeReviewContext.standaloneC(core, actual, compactDelegate = owner.nonEmpty,
+        legacyDelegateState = Option.when(owner.isEmpty && work.validationProof.nonEmpty)(hydrated))
       scoped <- if (task && work.operatingProfile.exists(p => p.dispatchDecision.nonEmpty && p.workScope.isEmpty))
         opportunityPayload.fold(Consequence.success(work))(payload => _task_dispatch_work_c(work, order.request.continuationId, payload))
       else Consequence.success(work)
       publicstate = owner.fold(hydrated.asJson) { binding =>
         hydrated.copy(receipts = Vector.empty).asJson.mapObject(_.remove("receipts")
-          .add("checkEvidence", hydrated.receipts.map(ReviewCheckEvidence.delegateSummary(binding, _)).asJson))
+          .add("checkEvidence", work.validationProof.fold(hydrated.receipts.map(ReviewCheckEvidence.delegateSummary(binding, _)))(_.checks).asJson))
       }
-      json = scoped.copy(state = hydrated.copy(receipts = Vector.empty)).asJson.mapObject(_.add("state", publicstate))
+      json = scoped.copy(state = hydrated.copy(receipts = Vector.empty), validationProof = None).asJson.mapObject(_.add("state", publicstate))
       projected = if (GoalPhaseRepairExecutionLog.callerRoute(order.requirement, work.operatingProfile) ==
           GoalPhaseRepairExecutionLog.CallerRoute.Codex) opportunityPayload.fold(json) { payload =>
           val opportunity = BoundedWorkIncludedAi.callerOpportunity(this, record, payload, context.continuationId)
@@ -1953,7 +1956,11 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
       submitOperation = Some(completionOperation.operation), submitSessionId = Some(record.identity.value), resultType = Some(resultCodec.typeIdentity), reviewContext = review)
     case _ => invalid("Native pending continuation is not standalone semantic work")
   }
-  def reviewExcerptC(record: InstanceRecord, actual: WorkflowInteraction[S.Work, Nothing],
+  private def _review_checkpoint_c(work: S.Work, checkpoint: Option[Payload]): Consequence[S.State] =
+    checkpoint.map(_.state).filter(work.matchesCheckpoint).map(Consequence.success)
+      .getOrElse(invalid("The original review validation checkpoint is unavailable or differs from its issued reference"))
+
+  def reviewExcerptC(storage: WorkflowComponentStorage, record: InstanceRecord, actual: WorkflowInteraction[S.Work, Nothing],
     core: ActionCall.Core, range: ReviewCheckEvidence.Range): Consequence[org.goldenport.record.Record] = for {
     work <- NativeWorkflowOperationOutput.workInputC(actual)
     _ <- GoalPhaseParticipantAdmission.admitC(work.state.participant, core.executionContext)
@@ -1962,9 +1969,12 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
       else invalid("Review excerpt requires its exact destination WorkOrder")
     owner <- ReviewCheckEvidence.delegateOwner(work.session, work.sourceRevision, work.state).map(Consequence.success)
       .getOrElse(invalid("Review excerpt has no exact validation candidate"))
-    selected = work.state.receipts.filter(_.identity == range.check)
+    checkpoint <- if (work.validationProof.isEmpty) Consequence.success(Option.empty[Payload])
+      else retainedOpportunityPayloadC(storage, record, actual, core)
+    state <- if (work.validationProof.isEmpty) Consequence.success(work.state) else _review_checkpoint_c(work, checkpoint)
+    selected = state.receipts.filter(_.identity == range.check)
     _ <- selected.flatMap(_.externalCapture).foldLeft(Consequence.unit)((prior, capture) => prior.flatMap(_ =>
-      _admit_capture_c(work.state, work.session, core, None, range.check, capture)))
+      _admit_capture_c(state, work.session, core, checkpoint, range.check, capture)))
     result <- ReviewCheckEvidence.excerptC(core, owner, selected, range)
   } yield result
 

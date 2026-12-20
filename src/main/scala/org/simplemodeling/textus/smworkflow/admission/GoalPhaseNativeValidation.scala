@@ -1508,6 +1508,29 @@ private[smworkflow] object GoalPhaseNativeValidation {
       GoalPhaseCanonicalDependencySourceSuccession.currentRegistrationsC(selected.direction, declarations))
   private def _reference(frontier: InstanceRecord, key: String): WorkflowMechanicalTransition.Reference =
     WorkflowMechanicalTransition.Reference(frontier.identity.value + ":ordered-validation:" + frontier.revision.value + ":" + key, "1")
+  def reviewReceiptsC(storage: WorkflowComponentStorage, current: InstanceRecord, work: GoalPhaseNativeWork.Request,
+    core: ActionCall.Core): Consequence[Vector[V.Receipt]] = for {
+    proof <- work.review.flatMap(_.validationProof).map(Consequence.success)
+      .getOrElse(F.invalid("Issued review has no stored validation reference"))
+    reference = current.identity.value + ":ordered-validation:"
+    revision <- Option(proof.validation).filter(s => s.startsWith(reference) && s.endsWith(":validation"))
+      .flatMap(_.stripPrefix(reference).stripSuffix(":validation").toLongOption).filter(_ > 0)
+      .map(Consequence.success).getOrElse(F.invalid("Issued review has a foreign validation reference"))
+    source <- GoalPhaseNativeHistory.prefixC(current, InstanceRevision(revision))
+    store <- storage.bindMechanicalC(F.advanceOperation, codec)
+    stored <- store.loadRetainedC(_reference(source, "validation"))(using core.executionContext).flatMap(
+      _.map(Consequence.success).getOrElse(F.invalid("The original review validation receipt is unavailable")))
+    saved <- GoalPhaseNativeHistory.prefixC(current, stored.receipt.next.revision)
+    payload = stored.receipt.payload.value
+    _ <- if (work.instanceIdentity == current.identity.value && work.checksReceipt.contains(proof.validation) &&
+        saved == stored.receipt.next && saved.revision.value <= work.sourceRevision.toLongOption.getOrElse(0L) &&
+        payload.sourceRevision == revision.toString && work.candidate.contains(payload.candidate) &&
+        payload.outcome.contains("passed")) Consequence.unit
+      else F.invalid("Review validation reference crosses its original Session, candidate or history")
+    checks = payload.receipts.filter(receipt => payload.selected.exists(check => check.identity == receipt.identity && check.dependency.isEmpty))
+    _ <- GoalPhaseNativeReview.restoreChecksC(work, checks)
+  } yield checks
+
   private def _actual_record_c(session: F.Session, core: ActionCall.Core, frontier: InstanceRecord): Consequence[InstanceRecord] = for {
     instances <- session.storage.bindInstancesC()(using core.executionContext)
     current <- instances.loadC(frontier.identity)(using core.executionContext).flatMap(

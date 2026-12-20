@@ -411,14 +411,15 @@ private[smworkflow] object ThreeWorkflowExternalEvidencePorts {
         "phase" -> Json.fromString(input.selectedPlan.phase), "repository" -> Json.fromString(input.selectedPlan.repository)),
       "base" -> input.originalBase.asJson, "candidate" -> input.candidate.asJson, "checksReceipt" -> input.checksReceipt.asJson,
       "changedPaths" -> input.review.map(_.changedPaths).getOrElse(Vector.empty).asJson).mapObject { fields =>
-        val checks = input.review.toVector.flatMap(_.checks).filter(_.sbt.nonEmpty)
+        val checks = input.review.toVector.flatMap(review => review.validationProof.fold(review.checks.filter(_.sbt.nonEmpty).map(_check_target))(
+          _.checks.filter(check => check.hcursor.downField("facts").focus.exists(!_.isNull)).map(ReviewCheckEvidence.attestationCheck)))
         val purpose = input.purposeRepair.fold(fields)(value => fields.add("purposeRepair", value.asJson))
         val quality = input.selectedPlan.effectiveAcceptance.fold(purpose)(value => purpose.add("effectiveAcceptance", value.asJson))
         val target = input.issues.fold(quality)(value => quality.add("issues", value.asJson))
         val progress = input.repairProgress.fold(target)(value => target.add("repairProgress", value.asJson))
         val metadata = input.review.toVector.flatMap(_.metadata)
         val context = if (metadata.isEmpty) progress else progress.add("validationMetadata", metadata.asJson)
-        if (checks.isEmpty) context else context.add("testChecks", Json.fromValues(checks.map(_check_target)))
+        if (checks.isEmpty) context else context.add("testChecks", Json.fromValues(checks))
       }
   def goalReviewVerdict(result: GoalPhaseNativeWork.Result): Json =
     Json.obj("outcome" -> Json.fromString(result.outcome), "findings" -> result.findings.asJson,
@@ -442,7 +443,7 @@ private[smworkflow] object ThreeWorkflowExternalEvidencePorts {
     val fields = Json.obj("instance" -> Json.fromString(input.instanceIdentity), "validatedRevision" -> Json.fromString(input.validatedRevision),
       "localTip" -> Json.fromString(input.localTip), "remoteTip" -> Json.fromString(input.remoteTip), "indexTree" -> Json.fromString(input.indexTree),
       "changedPaths" -> input.changedPaths.asJson, "validationMode" -> Json.fromString(input.validationMode), "selectedChecks" -> input.selectedChecks.asJson,
-      "checks" -> Json.fromValues(input.checks.map(_check_target)))
+      "checks" -> Json.fromValues(input.validationProof.fold(input.checks.map(_check_target))(_.checks.map(ReviewCheckEvidence.attestationCheck))))
     if (input.judgmentMode == "triage") fields.mapObject(_.add("judgmentMode", Json.fromString("triage"))) else fields
   }
   private def _check_target(receipt: RepositorySyncNativeMergeValidation.Receipt): Json = {

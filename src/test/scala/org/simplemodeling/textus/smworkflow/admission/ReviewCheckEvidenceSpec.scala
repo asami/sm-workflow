@@ -69,6 +69,30 @@ final class ReviewCheckEvidenceSpec extends AnyWordSpec with Matchers with Given
       crossed.hcursor.get[String]("status").toOption shouldBe Some("unavailable")
     }
 
+    "keep the issued validation reference bounded across large native captures" in {
+      Given("small captures and typed captures beyond the 16 MiB and 64 MiB inline boundaries")
+      val marker = "完了🙂\n".getBytes(UTF_8).toVector
+      Vector(128, 16 * 1024 * 1024 + 1, 64 * 1024 * 1024 + 1).foreach { length =>
+        val bytes = marker ++ Vector.fill(length)(65.toByte)
+        val captured = ProcessExecutionCapture(bytes, bytes.size.toLong, false)
+        val seed = receipt("complete")
+        val actual = seed.copy(processObservation = seed.processObservation.map(_.copy(stdout = captured)))
+        When("the corresponding issued-work binding and one line are prepared")
+        val proof = ReviewCheckEvidence.reference(owner, Vector(actual))
+        val summary = proof.checks.head
+        val line = project(take(ReviewCheckEvidence.excerptC(null, owner, Vector(actual),
+          ReviewCheckEvidence.Range("compile", "stdout", 1, 1))))
+        Then("the reference contains its length and digest without copying the body")
+        summary.noSpaces.getBytes(UTF_8).length should be < 1500
+        summary.hcursor.downField("streams").downField("stdout").get[Long]("byteCount").toOption shouldBe Some(bytes.size.toLong)
+        summary.hcursor.downField("streamSha256").get[String]("stdout").toOption.get.length shouldBe 64
+        line.hcursor.get[String]("text").toOption shouldBe Some("完了🙂\n")
+        project(take(ReviewCheckEvidence.excerptC(null, owner, Vector(actual),
+          ReviewCheckEvidence.Range("compile", "stdout", 2, 2)))).hcursor.get[String]("status").toOption shouldBe
+          Some(if (length > 16384) "unavailable" else "available")
+      }
+    }
+
     "show counts from a retained typed ADMISSION selection" in {
       Given("a test receipt with two observed Admission cases")
       val check = receipt("success").copy(identity = "test-admission",

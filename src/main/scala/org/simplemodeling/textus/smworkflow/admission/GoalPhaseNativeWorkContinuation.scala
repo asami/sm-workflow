@@ -4532,7 +4532,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         case value: WorkflowContinuation.WorkOrder[S.Request] => Consequence.success(value)
         case _ => F.invalid("actual semantic issue is not a WorkOrder")
       }
-      input <- order.request.input.map(value => Consequence.success(value.value)).getOrElse(F.invalid("actual issue has no business input"))
+      raw <- order.request.input.map(value => Consequence.success(value.value)).getOrElse(F.invalid("actual issue has no business input"))
+      input <- GoalPhaseNativeReview.restoreChecksC(raw, cursor.validation.toVector.flatMap(value => value.payload.receipts.filter(r =>
+        value.payload.selected.exists(c => c.identity == r.identity && c.dependency.isEmpty))))
       _ <- GoalPhaseAcceptanceBoundary.savedPlanC(input.selectedPlan)
       _ <- GoalPhasePurposeRepair.validateRequestC(input)
       _ <- if (S.releaseRepairContractValid(input)) Consequence.unit
@@ -8590,7 +8592,11 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           !withfallback.input.operatingProfile.flatMap(_.dispatchDecision).exists(WorkflowAiDispatch.roleResolved))
         _caller_local_decision_c(withfallback, core)
       else Consequence.success(withfallback)
-      _ <- issued.suspendC(intent, observed.work)(using core.executionContext)
+      order <- _work_order_c(observed)
+      retained = if (observed.validation.exists(value => observed.input.checksReceipt.contains(_provider_validation_reference(value))))
+        GoalPhaseNativeReview.validationReference(observed.input) else observed.input
+      durable = observed.work.copy(current = order.copy(request = order.request.copy(input = order.request.input.map(_.copy(value = retained)))))
+      _ <- issued.suspendC(intent, durable)(using core.executionContext)
       _ = observed.work.current match {
         case order: WorkflowContinuation.WorkOrder[S.Request]
             if _owned_native_review(observed).isEmpty && _owned_program_repair(observed).isEmpty &&

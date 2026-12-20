@@ -265,7 +265,8 @@ class DelegateTaskValidationRecoveryOperationSpec extends AnyWordSpec with Match
       if (delivery && installed.isEmpty) Given("a real full-Test archive and a native producer and requester in the same store")
       import org.goldenport.Consequence
       import org.goldenport.cncf.workflow.WorkflowInstancePersistence.InstanceIdentity
-      import org.goldenport.cncf.workflow.ContinuationIdentity
+      import org.goldenport.cncf.workflow.{ContinuationIdentity, WorkflowMechanicalReceiptLimits, WorkflowMechanicalTransition,
+        WorkflowMechanicalTransitionJsonV1}
       import org.goldenport.cncf.processexecution.{SbtExecutionAttempt, SbtExecutionResult}
       import scala.jdk.CollectionConverters.*
       import java.util.concurrent.TimeUnit
@@ -573,6 +574,39 @@ class DelegateTaskValidationRecoveryOperationSpec extends AnyWordSpec with Match
         "DelegateTaskWorkflow", issuedContext.handle.getString("workflowRevision").get, session, issuedContext.continuationId,
         issuedContext.expectedRevision, "submitDelegateTaskWorkResult", DelegateTaskNativeRun.inputCodec.typeIdentity)
       val workReference = WorkflowRetainedWork.publicReference(exact)
+      _with_runtime_(root, "Equal", Some(host), currentParameters, componentInstance = "default") { (_, _, _, provision) =>
+        provision { setup => for {
+          definition <- DelegateTaskRuntimeCatalog.loadC()
+          host = BoundedWorkRuntime.Host(_configuration_, _collection_("instances"), _collection_("continuations"),
+            "sm-workflow", root.resolve("repository").toString, "main", Vector("src"), checks, None, None, None, None, None)
+          store <- DelegateTaskNativeRun.storageC(host, definition, setup.core)
+          issued <- store.bindIssuedC(DelegateTaskNativeRun.completionOperation, DelegateTaskNativeRun.inputCodec)
+          actual <- issued.loadC(ContinuationIdentity(exact.identity))(using setup.executionContext).flatMap(
+            _.map(Consequence.success).getOrElse(Consequence.stateConflict("SPEC retained exact review missing")))
+          selected <- NativeWorkflowOperationOutput.workInputC(actual)
+          encoded <- org.goldenport.cncf.workflow.WorkflowWorkOrderJsonV1.encodeC(actual, DelegateTaskNativeRun.inputCodec)
+          checkpoint <- DelegateTaskNativeRun.loadCheckpointC(store, session, selected.sourceRevision.toLong, setup.core)
+          _ <- if (selected.state.receipts.isEmpty && selected.validationProof.nonEmpty &&
+              selected.matchesCheckpoint(checkpoint.state) && !encoded.contains("contentBase64") &&
+              !encoded.contains("PRODUCT_CHECK_PASSED") && !selected.matchesCheckpoint(checkpoint.state.copy(receipts = Vector.empty)))
+            Consequence.unit else Consequence.stateConflict("SPEC issued review duplicated streams or did not bind its exact validation checkpoint")
+          transitions <- store.bindMechanicalC(DelegateTaskNativeRun.advanceOperation, DelegateTaskNativeRun.stateCodec)
+          original <- transitions.loadRetainedC(WorkflowMechanicalTransition.Reference(
+            session + ":standalone-state:" + selected.sourceRevision, "1"))(using setup.executionContext).flatMap(
+            _.map(x => Consequence.success(x.receipt)).getOrElse(Consequence.stateConflict("SPEC source checkpoint receipt is unavailable")))
+          codec = DelegateTaskNativeRun.stateCodec
+          limits = WorkflowMechanicalReceiptLimits.default
+          baseline <- WorkflowMechanicalTransitionJsonV1.encodeC(original, codec, limits)
+          room = limits.maxBytes - baseline.getBytes(UTF_8).length
+          _ <- if (room >= 0) Consequence.unit else Consequence.stateConflict("SPEC baseline did not fit the original bound")
+          padded = checkpoint.copy(state = checkpoint.state.copy(message = checkpoint.state.message + "x" * room))
+          exact = original.copy(payload = original.payload.copy(value = padded))
+          exactBytes <- WorkflowMechanicalTransitionJsonV1.encodeC(exact, codec, limits).map(_.getBytes(UTF_8).length)
+          over = exact.copy(payload = exact.payload.copy(value = padded.copy(state = padded.state.copy(message = padded.state.message + "x"))))
+          _ <- if (exactBytes == limits.maxBytes && WorkflowMechanicalTransitionJsonV1.encodeC(over, codec, limits).isFaillure)
+            Consequence.unit else Consequence.stateConflict("SPEC mechanical encoder differs by one byte at the configured capacity")
+        } yield () }
+      }
       val workInput = take(workReference.toRecord().toJsonStringC)
       val legacy = publicCall(WorkflowRetainedWork.serviceName, WorkflowRetainedWork.readOperation,
         List(Property("input", workReference, None), Property("view", ReviewCheckEvidence.legacyView, None)),

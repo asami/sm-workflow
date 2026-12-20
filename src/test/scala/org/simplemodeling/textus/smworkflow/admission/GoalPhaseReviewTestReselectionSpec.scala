@@ -182,6 +182,14 @@ final class GoalPhaseReviewTestReselectionSpec extends AnyWordSpec with GivenWhe
         current.receipts.dropRight(1) shouldBe prior.receipts
         current.receipts.last.sbt.flatMap(_.selection).get.testClasses shouldBe Vector(_missing)
         episode.retained(id, original.get.payload.sourceRevision, "validation").get.payload shouldBe original.get.payload
+        episode.prepare(call => call.goalWorkC(InstanceIdentity(id)).flatMap { work => for {
+          input <- NativeWorkflowOperationOutput.workInputC(work)
+          encoded <- WorkflowWorkOrderJsonV1.encodeC(work, W.inputCodec)
+          checks = input.review.get
+          _ <- if (checks.checks.isEmpty && checks.validationProof.exists(_.checks.size == current.receipts.size) &&
+              !encoded.contains("contentBase64") && GoalPhaseNativeReview.restoreChecksC(input, current.receipts).isSuccess)
+            org.goldenport.Consequence.unit else GoalPhaseNativeRun.invalid("SPEC review copied the checked streams")
+        } yield () })
         episode.advance(id).issuedWorkContext shouldBe review.issuedWorkContext
         launches(root) shouldBe 6
       }

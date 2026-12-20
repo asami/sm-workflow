@@ -74,11 +74,12 @@ private[smworkflow] object GoalPhaseNativeReview {
     dependencyValidations: Vector[GoalPhaseNativeValidation.Payload] = Vector.empty,
     triageJudgment: Option[GoalPhaseStepTriage.Judgment] = None,
     qualification: Option[GoalPhaseQualification.Selection] = None,
-    intervening: Option[InterveningEvidence] = None)
+    intervening: Option[InterveningEvidence] = None,
+    validationProof: Option[ReviewCheckEvidence.Reference] = None)
   object Context {
     given Encoder[Context] = deriveEncoder[Context].mapJson(value => value.mapObject(fields =>
       Vector("metadata", "priorReviews", "dependencyValidations").foldLeft(fields)((retained, key) =>
-        if (retained(key).exists(_.asArray.exists(_.isEmpty))) retained.remove(key) else retained).filter { case (key, value) => !Set("triageJudgment", "qualification", "intervening")(key) || !value.isNull }))
+        if (retained(key).exists(_.asArray.exists(_.isEmpty))) retained.remove(key) else retained).filter { case (key, value) => !Set("triageJudgment", "qualification", "intervening", "validationProof")(key) || !value.isNull }))
     private val _decoder: Decoder[Context] = deriveDecoder
     given Decoder[Context] = Decoder.instance { cursor =>
       val normalized = Vector("metadata", "priorReviews", "dependencyValidations").foldLeft(cursor.value)((retained, key) =>
@@ -90,11 +91,32 @@ private[smworkflow] object GoalPhaseNativeReview {
             GoalPhaseDependencySourceRevision.binding(p.dependency, p.dependencySource).nonEmpty &&
             p.outcome.contains("passed") && GoalPhaseNativeValidation.codec.decode(GoalPhaseNativeValidation.codec.encode(p)).contains(p)) &&
           value.intervening != null && value.intervening.forall(interveningValid) &&
+          value.validationProof.forall(proof => proof != null && value.checks.isEmpty && value.dependencyValidations.isEmpty) &&
           value.triageJudgment != null && value.triageJudgment.forall(GoalPhaseStepTriage.valid) &&
           value.qualification != null && value.qualification.forall(q => q != null && GoalPhaseQualification.targetValid(q.target))) Right(value)
         else Left(DecodingFailure("Invalid retained review metadata or prior reports", cursor.history)))
     }
   }
+
+  def validationReference(work: S.Request): S.Request = {
+    if (!Set("ReviewStep", "ReviewPhase")(work.kind)) work
+    else (work.review, NativeWorkflowOperationOutput.goalReviewEvidenceOwner(work.instanceIdentity, work)) match {
+      case (Some(context), Some(owner)) if context.checks.nonEmpty && context.dependencyValidations.isEmpty =>
+        work.copy(review = Some(context.copy(checks = Vector.empty,
+          validationProof = Some(ReviewCheckEvidence.reference(owner, context.checks)))))
+      case _ => work
+    }
+  }
+
+  def restoreChecksC(work: S.Request, checks: Vector[RepositorySyncNativeMergeValidation.Receipt]): Consequence[S.Request] =
+    work.review.flatMap(_.validationProof) match {
+      case None => Consequence.success(work)
+      case Some(proof) => NativeWorkflowOperationOutput.goalReviewEvidenceOwner(work.instanceIdentity, work) match {
+        case Some(owner) if ReviewCheckEvidence.reference(owner, checks) == proof =>
+          Consequence.success(work.copy(review = work.review.map(_.copy(checks = checks, validationProof = None))))
+        case _ => F.invalid("Issued review validation reference differs from its original typed receipts")
+      }
+    }
 
   private[admission] def requestPurpose(semantic: O.Semantic, review: Option[Context]): String =
     requestPurpose(if (semantic.key.kind == O.WorkKind.ReviewPhase && semantic.repairDirective.nonEmpty && review.exists(_.priorReviews.isEmpty))

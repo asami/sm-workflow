@@ -128,7 +128,8 @@ private[smworkflow] object DelegateTaskDeliveryContinuation {
       case None => Consequence.success(None)
       case Some((revision, id, raw)) => for {
         source <- N.loadPayloadC(storage, current.identity.value, revision, core)
-        state <- N.hydrateStateC(raw.state, current.identity.value, core, Some(source))
+        state <- if (raw.validationProof.nonEmpty && raw.matchesCheckpoint(source.state)) Consequence.success(source.state)
+                  else N.hydrateStateC(raw.state, current.identity.value, core, Some(source))
         _ <- if (raw.session == current.identity.value && raw.sourceRevision == revision.toString &&
             state.stage == "DeliveryAcceptance" && state == source.state &&
             payload.copy(state = source.state) == source.copy(supersededWork = None))
@@ -143,7 +144,7 @@ private[smworkflow] object DelegateTaskDeliveryContinuation {
         _ <- if (done.result.value.outcome == "decision-needed" &&
           payload.state.input.delegation.exists(_.role == "destination")) Consequence.unit
           else N.invalid("Delivery continuation requires an accepted decision-needed destination judgment")
-        stopped <- S.completedC(raw.copy(state = state), done.result.value, done.resultReference)
+        stopped <- S.completedC(raw.copy(state = state, validationProof = None), done.result.value, done.resultReference)
         _ <- if (payload.state.copy(evidenceReferences = stopped.evidenceReferences) == stopped)
           Consequence.unit else N.invalid("Current Human frontier differs from the actual DeliveryAcceptance completion")
         commit <- state.commit.map(Consequence.success).getOrElse(N.invalid("Accepted delivery commit is absent"))

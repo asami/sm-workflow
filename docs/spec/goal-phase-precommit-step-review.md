@@ -179,6 +179,17 @@ body omits raw successful stream data. A bounded diagnostic excerpt on a
 failed check is explanatory evidence. Native validation and review admission
 continue to use their authoritative receipts.
 
+New dependency-free GoalPhase reviews persist the check projection with the
+exact typed validation receipt reference. RepositorySync review and destination
+DelegateTask Review and DeliveryAcceptance use the corresponding native
+validation checkpoint reference. The check projection retains facts, stream
+lengths and digests (or the existing managed capture reference). Ordinary reads
+can render the retained projection directly. Legacy body or excerpt requests
+read the owning source checkpoint, with no latest-check substitution. Existing
+inline WorkOrders are readable without migration. Source checkpoints belong to
+the same retained Session history as their issued work. A missing checkpoint
+or crossed capture cannot establish validation success.
+
 Use the exact issued `retained_work` reference with
 `WorkflowRetainedWorkService.readWorkflowRetainedWork`, view
 `review-check-excerpt`, and `range` with `check`, `stream`, `firstLine` and

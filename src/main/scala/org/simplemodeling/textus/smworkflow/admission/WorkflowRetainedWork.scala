@@ -223,8 +223,10 @@ private[smworkflow] object WorkflowRetainedWork {
         GoalPhaseNativeDependencyValidation.reviewEvidenceOwner(r.sessionId, payload) ->
           (GoalPhaseNativeDependencyValidation.reviewReceipts(payload) ++ payload.stopped.filter(receipt =>
             payload.selected.exists(c => c.dependency.nonEmpty && c.identity == receipt.identity))))
-      bindings = if (range.validationReceipt.isEmpty) Vector(owner -> context.checks)
-        else (Vector(owner -> context.checks) ++ dependencies).filter { (binding, checks) =>
+      primary <- if (context.validationProof.isEmpty) Consequence.success(context.checks)
+        else GoalPhaseNativeValidation.reviewReceiptsC(storage, current, input, core)
+      bindings = if (range.validationReceipt.isEmpty) Vector(owner -> primary)
+        else (Vector(owner -> primary) ++ dependencies).filter { (binding, checks) =>
           range.validationReceipt.contains(binding.validation) && checks.exists(_.identity == range.check)
         }.distinct
       target = bindings match {
@@ -252,14 +254,16 @@ private[smworkflow] object WorkflowRetainedWork {
           else invalid("review is owned by an in-flight provider")
         input <- NativeWorkflowOperationOutput.workInputC(actual)
         owner = NativeWorkflowOperationOutput.repositoryReviewEvidenceOwner(r.sessionId, input)
-        selected <- ReviewCheckEvidence.excerptC(core, owner, input.checks, range)
+        restored <- if (input.validationProof.isEmpty) Consequence.success(input)
+          else RepositorySyncNativeProgressStore.reviewValidationC(storage, current, input, core).flatMap(input.restoreValidationC)
+        selected <- ReviewCheckEvidence.excerptC(core, owner, restored.checks, range)
       } yield selected
       case "DelegateTaskWorkflow" =>
         val engine = DelegateTaskNativeRun
         for {
           actual <- issued(engine.completionOperation, engine.inputCodec)
           prefix <- RepositorySyncPurposeContentContinuation.prefixC(current, r.revision)
-          selected <- engine.reviewExcerptC(prefix, actual, core, range)
+          selected <- engine.reviewExcerptC(storage, prefix, actual, core, range)
         } yield selected
       case _ => invalid("excerpt requires a supported exact issued review")
     }
@@ -270,11 +274,32 @@ private[smworkflow] object WorkflowRetainedWork {
           GoalPhaseRetainedReviewOutcome.readC(r, persistence, storage, current, work, core))
       case _ if nativeoutcome => invalid("native-review-outcome requires an exact issued GoalPhase review")
       case "GoalPhaseWorkflow" if r.completionOperation == GoalPhaseOrderedHumanDecision.completionOperation.operation =>
-        decision(GoalPhaseOrderedHumanDecision.completionOperation, GoalPhaseOrderedHumanDecision.inputCodec)(NativeWorkflowOperationOutput.goalHumanC(_, core, compactReview = !legacyReview))
+        decision(GoalPhaseOrderedHumanDecision.completionOperation, GoalPhaseOrderedHumanDecision.inputCodec) { actual => for {
+          input <- NativeWorkflowOperationOutput.decisionInputC(actual)
+          restored <- if (!legacyReview || input.work.review.forall(_.validationProof.isEmpty)) Consequence.success(actual)
+            else for {
+              checks <- GoalPhaseNativeValidation.reviewReceiptsC(storage, current, input.work, core)
+              selected <- GoalPhaseNativeReview.restoreChecksC(input.work, checks)
+              value <- actual.current match {
+                case order: WorkflowContinuation.Decision[GoalPhaseOrderedHumanDecision.Input] =>
+                  Consequence.success(WorkflowInteraction[GoalPhaseOrderedHumanDecision.Input, Nothing](actual.handle,
+                    order.copy(request = order.request.copy(input = order.request.input.map(_.copy(value = input.copy(work = selected)))))))
+                case _ => invalid("legacy review body requires its exact Human decision")
+              }
+            } yield value
+          response <- NativeWorkflowOperationOutput.goalHumanC(restored, core, compactReview = !legacyReview)
+        } yield response }
       case "GoalPhaseWorkflow" if r.completionOperation == GoalPhaseNativeRun.completionOperation.operation =>
         load(GoalPhaseNativeRun.completionOperation, GoalPhaseNativeWork.inputCodec) { work => for {
           _ <- GoalPhaseNativeReviewAttempt.publiclyReadableC(storage, current, work, core)
-          response <- NativeWorkflowOperationOutput.goalWorkRequestC(work, core, compactReview = !legacyReview)
+          input <- NativeWorkflowOperationOutput.workInputC(work)
+          restored <- if (!legacyReview || input.review.forall(_.validationProof.isEmpty)) Consequence.success(work)
+            else for {
+              checks <- GoalPhaseNativeValidation.reviewReceiptsC(storage, current, input, core)
+              selected <- GoalPhaseNativeReview.restoreChecksC(input, checks)
+              result <- NativeWorkflowOperationOutput.replaceWorkInputC(work, selected)
+            } yield result
+          response <- NativeWorkflowOperationOutput.goalWorkRequestC(restored, core, compactReview = !legacyReview)
           projected <- _phase_opportunity_c(storage, current, work, response, core)
         } yield projected }
       case "GoalPhaseWorkflow" if r.completionOperation == GoalPhaseNativeFindingRecording.completionOperation.operation =>
@@ -285,7 +310,16 @@ private[smworkflow] object WorkflowRetainedWork {
         case "submitRepositoryConflictDecision" => decision(RepositorySyncHumanConflict.completionOperation, RepositorySyncHumanConflict.inputCodec)(NativeWorkflowOperationOutput.repositoryHumanC(_, core))
         case "submitRepositoryPurposeResult" => load(RepositorySyncPurposeContinuation.completionOperation, RepositorySyncPurpose.inputCodec)(NativeWorkflowOperationOutput.repositoryPurposeRequestC)
         case "submitRepositorySyncWorkResult" => load(RepositorySyncNativeConflictContinuation.completionOperation, RepositorySyncConflictSemantic.inputCodec)(NativeWorkflowOperationOutput.repositoryConflictRequestC)
-        case "submitNativeMergeReview" => load(RepositorySyncNativeMergeReviewContinuation.completionOperation, RepositorySyncNativeMergeReview.inputCodec)(NativeWorkflowOperationOutput.repositoryReviewRequestC(_, core, compactReview = !legacyReview))
+        case "submitNativeMergeReview" => load(RepositorySyncNativeMergeReviewContinuation.completionOperation, RepositorySyncNativeMergeReview.inputCodec) { work => for {
+          input <- NativeWorkflowOperationOutput.workInputC(work)
+          restored <- if (!legacyReview || input.validationProof.isEmpty) Consequence.success(work)
+            else for {
+              source <- RepositorySyncNativeProgressStore.reviewValidationC(storage, current, input, core)
+              selected <- input.restoreValidationC(source)
+              result <- NativeWorkflowOperationOutput.replaceWorkInputC(work, selected)
+            } yield result
+          response <- NativeWorkflowOperationOutput.repositoryReviewRequestC(restored, core, compactReview = !legacyReview)
+        } yield response }
         case "submitNativeMergeRepair" => load(RepositorySyncNativeMergeRepairContinuation.completionOperation, RepositorySyncNativeMergeRepair.inputCodec)(NativeWorkflowOperationOutput.repositoryRepairRequestC)
         case _ => invalid("unsupported RepositorySync retained work")
       }

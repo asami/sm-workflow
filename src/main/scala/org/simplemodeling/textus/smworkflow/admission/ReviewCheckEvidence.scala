@@ -1,8 +1,13 @@
 package org.simplemodeling.textus.smworkflow.admission
 
-import io.circe.Json
+import io.circe.{Decoder, Encoder, Json}
+import io.circe.generic.semiauto.{deriveDecoder, deriveEncoder}
 import io.circe.syntax.*
-import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.ByteBuffer
+import java.nio.charset.{CodingErrorAction, StandardCharsets}
+import StandardCharsets.UTF_8
+import java.security.MessageDigest
+import java.util.HexFormat
 import org.goldenport.Consequence
 import org.goldenport.cncf.action.ActionCall
 import org.goldenport.cncf.resource.ResourceReadLimits
@@ -22,6 +27,49 @@ private[admission] object ReviewCheckEvidence {
   final case class Owner(session: String, tree: String, validation: String, revision: String)
   final case class Range(check: String, stream: String, firstLine: Int, lastLine: Int,
     validationReceipt: Option[String] = None)
+  /** Only issued work carries this projection. Validation continues to own the actual receipts. */
+  final case class Reference(validation: String, checks: Vector[Json])
+  given Encoder[Reference] = deriveEncoder
+  given Decoder[Reference] = deriveDecoder
+
+  def reference(owner: Owner, checks: Vector[Receipt]): Reference = Reference(owner.validation, checks.map { receipt =>
+    val summary = delegateSummary(owner, receipt)
+    if (receipt.externalCapture.nonEmpty) summary
+    else receipt.processObservation.orElse(receipt.carLint.map(_.process)) match {
+      case Some(process) => summary.mapObject(_.add("streamSha256", Json.obj(
+        "stdout" -> _digest(process.stdout).asJson, "stderr" -> _digest(process.stderr).asJson)))
+      case None if receipt.native.isEmpty && receipt.group.isEmpty => summary.mapObject(_.add("legacyTextSha256", Json.obj(
+        "stdout" -> _digest_text(receipt.stdout).asJson, "stderr" -> _digest_text(receipt.stderr).asJson)))
+      case None => summary
+    }
+  })
+
+  private def _digest_text(value: String): String = HexFormat.of().formatHex(
+    MessageDigest.getInstance("SHA-256").digest(value.getBytes(UTF_8)))
+
+  private def _digest(capture: ProcessExecutionCapture): String = {
+    val digest = MessageDigest.getInstance("SHA-256")
+    capture.content.grouped(65536).foreach(chunk => digest.update(chunk.toArray))
+    HexFormat.of().formatHex(digest.digest())
+  }
+
+  def attestationCheck(check: Json): Json = {
+    val cursor = check.hcursor
+    val fields = Json.obj("identity" -> cursor.downField("identity").focus.getOrElse(Json.Null),
+      "termination" -> cursor.downField("termination").focus.getOrElse(Json.Null),
+      "exitCode" -> cursor.downField("exitCode").focus.getOrElse(Json.Null))
+    cursor.downField("facts").focus.filterNot(_.isNull).fold(fields)(facts => fields.mapObject(_.add("sbt", facts)))
+  }
+
+  def referenceValid(ref: Reference, owner: Owner, selected: Vector[String]): Boolean =
+    ref != null && ref.validation == owner.validation && ref.checks != null && ref.checks.nonEmpty &&
+      ref.checks.map(_.hcursor.get[String]("checkIdentity").toOption) == selected.take(ref.checks.size).map(Some(_)) &&
+      ref.checks.forall { json =>
+        val check = json.hcursor
+        check.get[String]("schemaVersion").contains("sm-workflow.review-check-evidence.v1") &&
+          check.get[String]("sessionId").contains(owner.session) && check.get[String]("candidateTree").contains(owner.tree) &&
+          check.get[String]("validationReceipt").contains(owner.validation) && check.get[String]("receiptRevision").contains(owner.revision)
+      }
 
   def rangeC(raw: String): Consequence[Range] = {
     val value = for {
@@ -47,23 +95,24 @@ private[admission] object ReviewCheckEvidence {
     state.candidate.map(candidate => Owner(session, candidate.tree, session + ":standalone-state:" + revision, revision))
 
   def delegateAttestation(work: StandaloneFixExecution.Work): Json =
-    work.copy(state = work.state.copy(receipts = Vector.empty)).asJson
+    work.copy(state = work.state.copy(receipts = Vector.empty), validationProof = None).asJson
 
   def delegateSummary(owner: Owner, receipt: Receipt): Json =
     summaryJson(owner, receipt).mapObject(fields => fields.add("identity", receipt.identity.asJson)
-      .add("exitCode", receipt.exitCode.asJson).add("facts", receipt.sbt.asJson))
+      .add("exitCode", receipt.externalCapture.fold(receipt.exitCode)(_.exitCode).asJson).add("facts", receipt.sbt.asJson))
 
   def summary(owner: Owner, receipt: Receipt): Record = GoalPhaseNativeMetadata.record(summaryJson(owner, receipt))
 
   def summaryJson(owner: Owner, receipt: Receipt): Json = {
-    val streams = receipt.processObservation.orElse(receipt.carLint.map(_.process)) match {
-      case Some(process) => Json.obj("stdout" -> _stream(process.stdout), "stderr" -> _stream(process.stderr))
-      case None => receipt.externalCapture.fold(Json.obj(
-        "stdout" -> _legacy_stream(receipt.stdout), "stderr" -> _legacy_stream(receipt.stderr))) { ref =>
+    val streams = receipt.externalCapture match {
+      case Some(ref) =>
         def stream(bytes: Long, truncated: Boolean) =
           Json.obj("status" -> (if (truncated) "prefix" else "referenced").asJson, "byteCount" -> bytes.asJson)
         Json.obj("stdout" -> stream(ref.stdoutBytes, ref.stdoutTruncated),
           "stderr" -> stream(ref.stderrBytes, ref.stderrTruncated))
+      case None => receipt.processObservation.orElse(receipt.carLint.map(_.process)) match {
+        case Some(process) => Json.obj("stdout" -> _stream(process.stdout), "stderr" -> _stream(process.stderr))
+        case None => Json.obj("stdout" -> _legacy_stream(receipt.stdout), "stderr" -> _legacy_stream(receipt.stderr))
       }
     }
     val facts = receipt.sbt
@@ -71,7 +120,7 @@ private[admission] object ReviewCheckEvidence {
     val passed = facts.exists(f => Set(WorkflowSbtValidation.Outcome.Succeeded, WorkflowSbtValidation.Outcome.AdmissionEmpty)(f.outcome)) ||
       receipt.carLint.exists(_.passed) || native.exists(_.verdict == WorkflowValidation.Verdict.Passed) ||
       (receipt.group.nonEmpty && receipt.termination == "group-completed")
-    val diagnostic = if (passed) None else Vector(receipt.stderr, receipt.stdout).find(s => s != null && s.nonEmpty).map(_prefix)
+    val diagnostic = if (passed || receipt.externalCapture.nonEmpty) None else Vector(receipt.stderr, receipt.stdout).find(s => s != null && s.nonEmpty).map(_prefix)
     val verdict = facts.map(_.outcome.wire).orElse(native.map(_.verdict.toString))
       .orElse(Option.when(receipt.carLint.nonEmpty)(if (passed) "succeeded" else "failed"))
       .orElse(receipt.group.map(_ => receipt.termination match {
@@ -87,7 +136,7 @@ private[admission] object ReviewCheckEvidence {
       "schemaVersion" -> "sm-workflow.review-check-evidence.v1".asJson,
       "sessionId" -> owner.session.asJson, "candidateTree" -> owner.tree.asJson,
       "validationReceipt" -> owner.validation.asJson, "receiptRevision" -> owner.revision.asJson,
-      "checkIdentity" -> receipt.identity.asJson, "termination" -> receipt.termination.asJson,
+      "checkIdentity" -> receipt.identity.asJson, "termination" -> receipt.externalCapture.fold(receipt.termination)(_.termination).asJson,
       "verdict" -> verdict.asJson, "streams" -> streams,
       "readOperation" -> (WorkflowRetainedWork.serviceName + "." + WorkflowRetainedWork.readOperation).asJson,
       "view" -> view.asJson)
@@ -118,6 +167,26 @@ private[admission] object ReviewCheckEvidence {
   private def _prefix(value: String): String = value.substring(0, value.offsetByCodePoints(0,
     math.min(512, value.codePointCount(0, math.min(value.length, 1024)))))
 
+  private def _capture_range(capture: ProcessExecutionCapture, first: Int, last: Int): Option[String] = {
+    if (capture == null || capture.truncated || capture.byteCount != capture.content.size || first < 1 || last < first) return None
+    val bytes = new Array[Byte](_maximumExcerptBytes)
+    val source = capture.content.iterator
+    var line = 1L
+    var size = 0
+    while (source.hasNext && line <= last) {
+      val byte = source.next()
+      if (line >= first) {
+        if (size == bytes.length || byte == 0) return None
+        bytes(size) = byte
+        size += 1
+      }
+      if (byte == '\n'.toByte) line += 1
+    }
+    if (line < last || size == 0) None
+    else scala.util.Try(UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+      .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes, 0, size)).toString).toOption
+  }
+
   def excerptC(core: ActionCall.Core, owner: Owner, checks: Vector[Receipt], range: Range): Consequence[Record] = {
     val selected = checks.filter(r => r.identity == range.check && range.validationReceipt.forall(_ == owner.validation)) match {
       case Vector(value) => Some(value)
@@ -132,7 +201,7 @@ private[admission] object ReviewCheckEvidence {
     }
     val capture = actual.flatMap(receipt => receipt.processObservation.orElse(receipt.carLint.map(_.process)))
       .map(process => if (range.stream == "stdout") process.stdout else process.stderr)
-    val text = capture.flatMap(GoalPhaseNativeReviewAttempt.checkCaptureSlice(_, range.firstLine, range.lastLine))
+    val text = capture.flatMap(_capture_range(_, range.firstLine, range.lastLine))
       .orElse(if (capture.nonEmpty || selected.exists(_.externalCapture.nonEmpty)) None
         else selected.flatMap { receipt =>
           val legacy = if (range.stream == "stdout") receipt.stdout else receipt.stderr
