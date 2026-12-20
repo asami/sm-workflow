@@ -295,12 +295,15 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
     facts <- Option(receipt.sbt).flatten.map(Consequence.success).getOrElse(Consequence.stateConflict("External capture facts are absent"))
     _ <- if (expected != null && receipt.identity == expected.check && reference.association == expected && Option(receipt.group).exists(_.isEmpty))
       Consequence.unit else Consequence.stateConflict("External capture owner or check differs")
-    process <- WorkflowSbtCapture.hydrateC(core, reference, expected, facts, limits, readWorkspace)
+    process <- WorkflowSbtCapture.hydrateC(core, reference, expected, facts, limits, readWorkspace, verifyEmission = true)
+    stdout = WorkflowSbtCapture.text(process.stdout)
+    stderr = WorkflowSbtCapture.text(process.stderr)
+    _ <- if ((process.stdout.truncated || stdout.textStatus == "complete") &&
+      (process.stderr.truncated || stderr.textStatus == "complete")) Consequence.unit
+      else Consequence.stateConflict("Hydrated external capture contradicts its text observation")
     hydrated = receipt.copy(termination = WorkflowSbtCapture.termination(process), exitCode = WorkflowSbtCapture.exitCode(process),
-      stdout = WorkflowSbtCapture.text(process.stdout).value, stderr = WorkflowSbtCapture.text(process.stderr).value,
+      stdout = stdout.value, stderr = stderr.value,
       processObservation = Some(process))
-    _ <- if (storedProductOutputValid(hydrated)) Consequence.unit
-      else Consequence.stateConflict("Hydrated external capture contradicts its observation")
   } yield hydrated
   final case class State(mode: String, reason: String, selected: Vector[Check], sourceRevision: String, receipts: Vector[Receipt],
     inputs: Option[RepositorySyncDocumentInputs.Assessment] = None,

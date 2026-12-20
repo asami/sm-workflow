@@ -10,7 +10,6 @@ import java.security.MessageDigest
 import java.util.HexFormat
 import org.goldenport.Consequence
 import org.goldenport.cncf.action.ActionCall
-import org.goldenport.cncf.resource.ResourceReadLimits
 import org.goldenport.cncf.processexecution.ProcessExecutionCapture
 import org.goldenport.record.Record
 import RepositorySyncNativeMergeValidation.Receipt
@@ -23,7 +22,7 @@ import WorkflowSbtValidation.given
 private[admission] object ReviewCheckEvidence {
   val view = "review-check-excerpt"
   val legacyView = "legacy-review-body"
-  private val _maximumExcerptBytes = 16384
+  private[admission] val maximumExcerptBytes = 16384
   final case class Owner(session: String, tree: String, validation: String, revision: String)
   final case class Range(check: String, stream: String, firstLine: Int, lastLine: Int,
     validationReceipt: Option[String] = None)
@@ -167,9 +166,9 @@ private[admission] object ReviewCheckEvidence {
   private def _prefix(value: String): String = value.substring(0, value.offsetByCodePoints(0,
     math.min(512, value.codePointCount(0, math.min(value.length, 1024)))))
 
-  private def _capture_range(capture: ProcessExecutionCapture, first: Int, last: Int): Option[String] = {
+  private[admission] def captureRange(capture: ProcessExecutionCapture, first: Int, last: Int): Option[String] = {
     if (capture == null || capture.truncated || capture.byteCount != capture.content.size || first < 1 || last < first) return None
-    val bytes = new Array[Byte](_maximumExcerptBytes)
+    val bytes = new Array[Byte](maximumExcerptBytes)
     val source = capture.content.iterator
     var line = 1L
     var size = 0
@@ -192,16 +191,20 @@ private[admission] object ReviewCheckEvidence {
       case Vector(value) => Some(value)
       case _ => None
     }
-    val actual = selected.flatMap { receipt =>
-      val external = receipt.externalCapture.filter(ref => ref.association.session == owner.session &&
+    val external = selected.flatMap { receipt =>
+      val reference = receipt.externalCapture.filter(ref => ref.association.session == owner.session &&
         ref.association.candidateTree == owner.tree && ref.association.check == receipt.identity)
-      if (receipt.processObservation.nonEmpty || receipt.carLint.nonEmpty || receipt.externalCapture.isEmpty) Some(receipt)
-      else external.flatMap(ref => RepositorySyncNativeMergeValidation.hydrateExternalC(core, receipt, ref.association,
-        ResourceReadLimits(WorkflowSbtCapture.maximumArtifactBytes)).toOption)
+      for {
+        ref <- reference
+        facts <- receipt.sbt
+        excerpt <- WorkflowSbtCapture.excerptC(core, ref, facts, range).toOption
+        text <- excerpt.text
+      } yield text
     }
-    val capture = actual.flatMap(receipt => receipt.processObservation.orElse(receipt.carLint.map(_.process)))
+    val capture = selected.filter(_.externalCapture.isEmpty)
+      .flatMap(receipt => receipt.processObservation.orElse(receipt.carLint.map(_.process)))
       .map(process => if (range.stream == "stdout") process.stdout else process.stderr)
-    val text = capture.flatMap(_capture_range(_, range.firstLine, range.lastLine))
+    val text = external.orElse(capture.flatMap(captureRange(_, range.firstLine, range.lastLine)))
       .orElse(if (capture.nonEmpty || selected.exists(_.externalCapture.nonEmpty)) None
         else selected.flatMap { receipt =>
           val legacy = if (range.stream == "stdout") receipt.stdout else receipt.stderr
@@ -209,14 +212,14 @@ private[admission] object ReviewCheckEvidence {
             val lines = value.linesIterator.drop(range.firstLine - 1).take(range.lastLine - range.firstLine + 1).toVector
             Option.when(lines.size == range.lastLine - range.firstLine + 1)(lines.mkString("\n")).filter(_.nonEmpty)
           }
-        }).filter(_.getBytes(UTF_8).length <= _maximumExcerptBytes)
+        }).filter(_.getBytes(UTF_8).length <= maximumExcerptBytes)
     val fields = Json.obj("status" -> (if (text.nonEmpty) "available" else "unavailable").asJson,
       "sessionId" -> owner.session.asJson, "candidateTree" -> owner.tree.asJson,
       "validationReceipt" -> owner.validation.asJson, "receiptRevision" -> owner.revision.asJson,
       "check" -> range.check.asJson, "stream" -> range.stream.asJson,
       "firstLine" -> range.firstLine.asJson, "lastLine" -> range.lastLine.asJson)
     val result = text.fold(fields)(value => fields.mapObject(_.add("text", value.asJson)
-      .add("completeness", (if (capture.nonEmpty) "complete-capture-range" else "legacy-text-range").asJson)))
+      .add("completeness", (if (capture.nonEmpty || external.nonEmpty) "complete-capture-range" else "legacy-text-range").asJson)))
     Consequence.success(GoalPhaseNativeMetadata.record(result))
   }
 }
