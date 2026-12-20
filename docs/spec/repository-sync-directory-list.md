@@ -172,8 +172,10 @@ from collecting a previous terminal result.
 
 ## B1 configured clean-batch entry — 2026-11-05
 
-`RepositorySyncService.syncRepositoryDirectories` accepts only explicit
-`syncMode: FULL_STATE` business intent and an optional aggregate `sessionId`.
+`RepositorySyncService.syncRepositoryDirectories` needs only the selected
+directories. The runtime uses `FULL_STATE` when `input` or `syncMode` is omitted
+and continues to accept explicit `FULL_STATE`. Policy overrides and the
+aggregate `sessionId` remain optional.
 The optional Component setting `sm-workflow.repository-sync.directories` is a
 JSON array of absolute checkout paths. Normal configuration resolution owns its
 selection; an absent setting is an explicit setup failure. Runtime resolves

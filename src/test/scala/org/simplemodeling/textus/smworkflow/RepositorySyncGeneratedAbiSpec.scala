@@ -79,12 +79,15 @@ final class RepositorySyncGeneratedAbiSpec extends AnyWordSpec with Matchers wit
       val optionaltransports = Set("prepareRepositorySyncRepairScopeCorrection", "adoptRepositorySyncRepairScopeCorrection",
         "adoptRepositorySyncValidationContinuation", "adoptRepositorySyncPurposePreparationContinuation",
         "adoptRepositorySyncRepairBudgetContinuation", "adoptRepositorySyncPushContinuation")
-      val absent = _operations.filterNot(op => optionaltransports(op.specification.name))
+      val directorysync = _operations.find(_.specification.name == "syncRepositoryDirectories").get
+      val absent = _operations.filterNot(op => optionaltransports(op.specification.name) || op == directorysync)
         .map(op => op.createOperationRequest(_request(op, Nil)))
       Then("Start accepts its business selection and Advance requires the canonical session")
       started.isSuccess shouldBe true
       advanced.isSuccess shouldBe true
       absent.foreach(_.isSuccess shouldBe false)
+      And("ordinary directory synchronization accepts a request without a business input")
+      directorysync.createOperationRequest(_request(directorysync, Nil)).isSuccess shouldBe true
       And("optional input/inputResource transports remain generated envelopes whose exclusive input admission belongs to the native operation")
       _operations.filter(op => optionaltransports(op.specification.name)).foreach { op =>
         op.createOperationRequest(_request(op, Nil)).isSuccess shouldBe true

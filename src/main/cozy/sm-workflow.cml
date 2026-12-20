@@ -3415,7 +3415,7 @@ OperationResult
 
 | name | type | multiplicity |
 |------+------|--------------|
-| syncMode | string | 1 |
+| syncMode | string | ? |
 | mainIntegration | string | ? |
 | uncommittedPolicy | string | ? |
 
@@ -10092,7 +10092,7 @@ The ordinary installed entry is syncRepositoryDirectories for the configured sm-
 
 ##### DESCRIPTION
 
-Synchronize the configured sm-workflow.repository-sync.directories list through the existing native RepositorySync owner. Each exact checkout must resolve uniquely to an already admitted workspace and Git repository binding. Duplicate checkout entries execute once; distinct worktrees retain separate Sessions. Explicit configured local and remote branches need no Git upstream write. The authenticated FULL_STATE request selects no executable or grants. Equal, local-ahead and fast-forward targets complete in one call without semantic work or product tests. Nonterminal targets retain their owning Session and require its existing continuation. Return concise aggregate and per-repository native references after retention. Recollection with the same sessionId does not replay successful or indeterminate effects. Missing directory/target configuration retains ConfigurationRequired in this same aggregate Session before any child or remote effect. The exact-revision refresh operation consumes corrected normal configuration without replacing already captured child targets.
+Synchronize the configured sm-workflow.repository-sync.directories list through the native RepositorySync owner. The runtime defaults to FULL_STATE when input or syncMode is omitted and accepts legacy explicit FULL_STATE. It resolves policy from existing configuration unless the caller explicitly selects an override. Each exact checkout must resolve uniquely to an already admitted workspace and Git repository binding. Duplicate checkout entries execute once; distinct worktrees retain separate Sessions. Explicit configured local and remote branches need no Git upstream write. Directory selection grants no executable or capability. Equal, local-ahead and fast-forward targets complete in one call without semantic work or product tests. Nonterminal targets retain their owning Session and require its existing continuation. Return concise aggregate and per-repository native references after retention. Recollection with the same sessionId does not replay successful or indeterminate effects. Missing directory/target configuration retains ConfigurationRequired in this same aggregate Session before any child or remote effect. The exact-revision refresh operation consumes corrected normal configuration without replacing already captured child targets.
 
 ##### TYPE
 
@@ -10108,7 +10108,7 @@ RepositoryDirectorySyncInput
 
 | name | type | multiplicity |
 |------+------|--------------|
-| input | RepositoryDirectorySyncInput | 1 |
+| input | RepositoryDirectorySyncInput | ? |
 | sessionId | string | ? |
 
 ##### OUTPUT

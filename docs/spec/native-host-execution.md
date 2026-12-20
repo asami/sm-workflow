@@ -677,6 +677,9 @@ relationship classification, integration, validation/review selection, commit,
 non-force push and final confirmation. The caller passes authorized intent and
 renders the returned outcome; it does not preflight repositories, choose Git
 commands or assemble a separate validation Task for ordinary synchronization.
+RepositorySync resolves the effective uncommitted-change policy and owns any
+Human decision that policy requires. The caller neither classifies dirty paths
+before launch nor asks separately whether to include them.
 Generic "ordinary Git/external mutations run in the parent" rules apply outside
 this runtime-owned scope, not as a fallback for dirty inputs, missing setup or
 an unsupported intent. Preserve the actual requested scope and existing Session;
@@ -703,8 +706,11 @@ a checkout launcher or development classpath for this installed route.
 Escalation is a platform execution request, not workflow effect authority or
 provider/model placement escalation. It grants no Start selection, semantic
 acceptance, Human answer, Git effect, Submit or Advance beyond the existing
-authorized operation. A platform denial stops the call with its actual reason;
-retain actual output and uncertainty without replaying an uncertain effect.
+authorized operation. Pass the requested operation and scope to the platform
+without adding a file-by-file approval step. If the platform denies launch,
+stop the call, report the platform's reason and preserve the user's requested
+scope. A denial before process creation contains no runtime policy decision.
+Retain actual output and uncertainty without replaying an uncertain effect.
 Do not disable platform controls or broaden the command to evade a denial.
 The existing host completion and caller-loop contracts still govern accepted
 Submit and the following explicit Advance.
