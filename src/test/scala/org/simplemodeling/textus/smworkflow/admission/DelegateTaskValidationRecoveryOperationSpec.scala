@@ -46,9 +46,11 @@ class DelegateTaskValidationRecoveryOperationSpec extends AnyWordSpec with Match
         .add("grants", Json.arr(Json.obj("componentId" -> org.simplemodeling.textus.smworkflow.SmWorkflowComponent.componentId.name.asJson,
           "capabilities" -> Json.fromValues(capabilities)))))
     }
-    val plan = if (!Files.exists(root.resolve("SPEC-new-capture-policy"))) baseline else {
+    val stdoutLimit = if (Files.exists(root.resolve("SPEC-large-managed-capture"))) Some(72L * 1024 * 1024)
+      else Option.when(Files.exists(root.resolve("SPEC-new-capture-policy")))(8L * 1024 * 1024)
+    val plan = stdoutLimit.fold(baseline) { limit =>
       val programs = baseline.hcursor.get[Vector[Json]]("sbtPrograms").toOption.get.map(_.mapObject(program =>
-        program.add("limits", program("limits").get.mapObject(_.add("stdoutBytes", Json.fromLong(8L * 1024 * 1024))))))
+        program.add("limits", program("limits").get.mapObject(_.add("stdoutBytes", Json.fromLong(limit))))))
       baseline.mapObject(_.add("sbtPrograms", programs.asJson))
     }
     val workspace = Json.obj("identity" -> "sm-workflow-validation-artifacts".asJson,
@@ -131,6 +133,107 @@ class DelegateTaskValidationRecoveryOperationSpec extends AnyWordSpec with Match
             else org.goldenport.Consequence.stateConflict("SPEC discovery differs")
         } yield () }
       }
+    }
+  }
+  protected def qualifySingleFileCapture(mebibytes: Int, live: Boolean): Unit = {
+    import org.goldenport.Consequence
+    import org.goldenport.cncf.processexecution.SbtExecutionAttempt
+    import org.goldenport.cncf.resource.ResourceReadLimits
+    val megabyte = 1024 * 1024
+    require(Set(17, 65)(mebibytes))
+    val root = Files.createTempDirectory(Files.createDirectories(
+      Path.of("target/sm-workflow/work/single-sbt-capture-live").toAbsolutePath), "SPEC-").toRealPath()
+    Files.createDirectories(root.resolve("capture-root/validation"))
+    if (live) {
+      TypedSbtHostPlanFixture.build(root, successful = true)
+      Files.createFile(root.resolve("SPEC-large-managed-capture"))
+      val product = root.resolve("repository/src/test/scala/ProductCheck.scala")
+      val anchor = "    assert(java.nio.file.Files.readString"
+      val output = s"""
+        |    println("SPEC actual output")
+        |    val packet = ("X" * 1023 + "\\n").getBytes(java.nio.charset.StandardCharsets.UTF_8)
+        |    (0 until ${mebibytes * 1024}).foreach(_ => System.out.write(packet))
+        |    System.out.flush()
+        |""".stripMargin
+      Files.writeString(product, Files.readString(product).replace(anchor, output + anchor))
+    }
+    val workspace = "sm-workflow-validation-artifacts"
+    val path = "validation/actual.json"
+    val limits = ResourceReadLimits(WorkflowSbtCapture.maximumArtifactBytes)
+    val parameters = BoundedWorkExecutionAdmissionFixture.logicalParameters ++ Map(
+      "cncf.sbt.test.stdout.maximum-bytes" -> (72 * megabyte).toString)
+    val memory = java.lang.management.ManagementFactory.getMemoryMXBean
+    val baseline = memory.getHeapMemoryUsage.getUsed
+    val peak = new java.util.concurrent.atomic.AtomicLong(baseline)
+    val sampler = java.util.concurrent.Executors.newSingleThreadScheduledExecutor()
+    sampler.scheduleAtFixedRate(() => {
+      peak.accumulateAndGet(memory.getHeapMemoryUsage.getUsed, java.lang.Math.max)
+      ()
+    }, 0, 50, java.util.concurrent.TimeUnit.MILLISECONDS)
+    var archived = Option.empty[(WorkflowSbtCapture.ExternalReference, WorkflowSbtValidation.Facts)]
+    var observation = Option.empty[Json]
+    var projection = Option.empty[Json]
+    try {
+      _with_runtime_(root, "Equal", hostParameters = parameters) { (_, _, _, prepare) => prepare { call => for {
+        result <- if (live) WorkflowManagedProcessExecution.repositoryValidationAttemptC(call.core, 2,
+          WorkflowSbtValidation.Kind.Test).flatMap {
+            case SbtExecutionAttempt.Observed(result) => Consequence.success(result)
+            case other => Consequence.stateConflict("Large typed Test did not return an observation: " + other.getClass.getSimpleName)
+          }
+        else org.goldenport.cncf.workspace.WorkspaceId.parseC("sm-workflow-repository-validation-2").map { id =>
+          val stdout = Vector.fill(mebibytes * megabyte + 1)('X'.toByte)
+          val process = ProcessExecutionResult(ProcessExecutionTermination.Exited(0),
+            ProcessExecutionCapture(stdout, stdout.size.toLong, false), ProcessExecutionCapture(Vector.empty, 0L, false),
+            Vector.empty, 1L, "synthetic-large-capture")
+          SbtExecutionResult(SbtTarget(id), SbtOperation.Test, process)
+        }
+        raw = result.processResult
+        _ = observation = Some(Json.obj("termination" -> raw.termination.toString.asJson,
+          "programIdentity" -> raw.safeProgramIdentity.asJson, "elapsedMillis" -> raw.elapsedMillis.asJson,
+          "stdoutBytes" -> raw.stdout.byteCount.asJson, "stderrBytes" -> raw.stderr.byteCount.asJson))
+        _ = withClue(s"typed Test stdout=${raw.stdout.byteCount} stderr=${raw.stderr.byteCount} ") {
+          raw.termination shouldBe ProcessExecutionTermination.Exited(0)
+          raw.stdout.byteCount should be > (mebibytes.toLong * megabyte)
+        }
+        facts <- WorkflowSbtValidation.factsC(WorkflowSbtValidation.Kind.Test, result)
+        association = WorkflowSbtCapture.Association(call.core.component.get.core.instanceId.canonicalKey,
+          "SPEC-live-test", 1L, "participant", "test", 2, root.resolve("repository").toString, "main", "a" * 40, "b" * 40)
+        retained <- WorkflowSbtCapture.archiveC(call.core, workspace, path, association, facts, raw, limits)
+        _ = archived = Some((retained, facts))
+        compact <- RepositorySyncNativeMergeValidation.compactExternalC("test", facts, raw, retained)
+        _ = {
+          val owner = ReviewCheckEvidence.Owner(association.session, association.candidateTree, "SPEC-validation", "1")
+          val summary = ReviewCheckEvidence.reference(owner, Vector(compact))
+          projection = Some(Json.obj(
+            "receiptBytes" -> compact.asJson.noSpaces.getBytes(UTF_8).length.asJson,
+            "reviewCheckReferenceBytes" -> summary.asJson.noSpaces.getBytes(UTF_8).length.asJson))
+        }
+      } yield () } }
+      val (retained, facts) = archived.get
+      val archive = root.resolve("capture-root").resolve(path)
+      Files.size(archive) shouldBe retained.encodedBytes
+      retained.encodedBytes should be < WorkflowSbtCapture.maximumArtifactBytes.toLong
+      val estimatedBase64 = ((retained.stdoutBytes + 2) / 3 + (retained.stderrBytes + 2) / 3) * 4
+      retained.encodedBytes should be >= estimatedBase64
+      val exact = ResourceReadLimits(retained.encodedBytes.toInt)
+      val lower = ResourceReadLimits(retained.encodedBytes.toInt - 1)
+      _with_runtime_(root, "Equal", hostParameters = parameters) { (_, _, _, prepare) => prepare { call => for {
+        discovered <- WorkflowSbtCapture.discoverC(call.core, workspace, path, retained.association, exact)
+        _ = discovered._1 shouldBe retained
+        _ = discovered._2 shouldBe facts
+        _ = WorkflowSbtCapture.discoverC(call.core, workspace, path, retained.association, lower).isFaillure shouldBe true
+      } yield () } }
+      val launches = root.resolve("sbt-executions.txt")
+      if (live) Files.readString(launches).linesIterator.size shouldBe 1
+      else Files.exists(launches) shouldBe false
+    } finally {
+      sampler.shutdownNow()
+      val metrics = Json.obj("liveExecution" -> live.asJson, "requestedMiB" -> mebibytes.asJson, "baselineHeapBytes" -> baseline.asJson,
+        "sampledPeakHeapBytes" -> peak.get().asJson, "maximumHeapBytes" -> memory.getHeapMemoryUsage.getMax.asJson,
+        "observation" -> observation.asJson, "projection" -> projection.asJson,
+        "stdoutBytes" -> archived.map(_._1.stdoutBytes).asJson, "stderrBytes" -> archived.map(_._1.stderrBytes).asJson,
+        "serializedArtifactBytes" -> archived.map(_._1.encodedBytes).asJson, "readLimitBytes" -> limits.maximumBytes.asJson)
+      Files.writeString(root.resolve("capture-measurement.json"), metrics.noSpaces)
     }
   }
   "The selected TestOnly stopped boundary" should {
@@ -1523,6 +1626,27 @@ final class DelegateTaskFullTestRecoveryRemainingSpec extends DelegateTaskValida
   override protected def runTests(testName: Option[String], args: org.scalatest.Args): org.scalatest.Status = {
     require(testNames.contains(_remaining_case), "The exact remaining full-Test registration must exist before qualification")
     if (testName.forall(_ == _remaining_case)) super.runTests(Some(_remaining_case), args)
+    else new org.scalatest.CompositeStatus(Set.empty[org.scalatest.Status])
+  }
+}
+
+@org.scalatest.DoNotDiscover
+@org.goldenport.cncf.validation.annotation.ValidationSpecification(
+  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
+final class DelegateTaskLargeManagedCaptureSpec extends DelegateTaskValidationRecoveryOperationSpec {
+  private val _live_mebibytes = sys.props.get("smworkflow.spec.liveCaptureMiB").map(_.toInt)
+  "The managed external capture owner" should {
+    "persist a large typed capture in one bounded file" in {
+      qualifySingleFileCapture(_live_mebibytes.getOrElse(65), live = _live_mebibytes.nonEmpty)
+    }
+  }
+
+  private val _selected =
+    "The managed external capture owner should persist a large typed capture in one bounded file"
+
+  override protected def runTests(testName: Option[String], args: org.scalatest.Args): org.scalatest.Status = {
+    require(testNames.contains(_selected), "The exact large managed capture case must be available")
+    if (testName.forall(_ == _selected)) super.runTests(Some(_selected), args)
     else new org.scalatest.CompositeStatus(Set.empty[org.scalatest.Status])
   }
 }

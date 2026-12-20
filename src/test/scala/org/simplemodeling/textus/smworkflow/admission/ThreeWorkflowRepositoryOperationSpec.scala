@@ -516,7 +516,9 @@ private[admission] trait ThreeWorkflowManagedRepositoryFixture extends Matchers 
     val syncfixcheck = RepositorySyncPolicies.fixCheck.name
     val globalfixcheck = WorkflowFixCheckPolicy.global.name
     val config = Json.obj((raw - stepauthority).toVector.map((key, value) =>
-      key -> (if (key == syncfixcheck || key == globalfixcheck) Json.fromBoolean(value.toBoolean) else Json.fromString(value)))*)
+      key -> (if (key == syncfixcheck || key == globalfixcheck) Json.fromBoolean(value.toBoolean)
+        else if (key == org.goldenport.cncf.processexecution.SbtTestOutputParameters.stdoutKey) Json.fromLong(value.toLong)
+        else Json.fromString(value)))*)
     val configuredauthority = raw.get(stepauthority).map(value => Json.fromBoolean(value.toBoolean))
       .orElse(Option.when(requires_separate_step_authority)(Json.False))
     Files.writeString(directory.resolve("config.json"),

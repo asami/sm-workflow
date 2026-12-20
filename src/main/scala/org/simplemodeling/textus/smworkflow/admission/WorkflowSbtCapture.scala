@@ -64,12 +64,15 @@ private[smworkflow] object WorkflowSbtCapture {
   private def artifactJson(a: Association, facts: WorkflowSbtValidation.Facts, process: ProcessExecutionResult): Json =
     Json.obj("schemaVersion" -> externalSchema.asJson, "association" -> a.asJson,
       "facts" -> facts.asJson, "process" -> encode(process))
-  private def hash(bytes: Array[Byte]): String = java.security.MessageDigest.getInstance("SHA-256")
-    .digest(bytes).map(b => f"${b & 0xff}%02x").mkString
-  def externalMatches(r: ExternalReference, facts: WorkflowSbtValidation.Facts, p: ProcessExecutionResult): Boolean =
+  private def hash(bytes: Array[Byte]): String = java.util.HexFormat.of()
+    .formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes))
+  private def _capture_matches(r: ExternalReference, facts: WorkflowSbtValidation.Facts, p: ProcessExecutionResult): Boolean =
     externalReferenceValid(r) && structurallyValid(p, facts) && r.stdoutBytes == p.stdout.byteCount &&
     r.stderrBytes == p.stderr.byteCount && r.stdoutTruncated == p.stdout.truncated &&
-    r.stderrTruncated == p.stderr.truncated && r.termination == termination(p) && r.exitCode == exitCode(p) && {
+    r.stderrTruncated == p.stderr.truncated && r.termination == termination(p) && r.exitCode == exitCode(p)
+
+  def externalMatches(r: ExternalReference, facts: WorkflowSbtValidation.Facts, p: ProcessExecutionResult): Boolean =
+    _capture_matches(r, facts, p) && {
       val bytes = artifactJson(r.association, facts, p).noSpaces.getBytes(StandardCharsets.UTF_8)
       bytes.length.toLong == r.encodedBytes && hash(bytes) == r.contentSha256
     }
@@ -86,18 +89,19 @@ private[smworkflow] object WorkflowSbtCapture {
     bytes = artifactJson(association, facts, process).noSpaces.getBytes(StandardCharsets.UTF_8)
     _ <- if (bytes.length <= limits.maximumBytes) Consequence.unit
       else Consequence.stateConflict("Actual complete external capture exceeds its finite artifact policy")
-    written <- WorkflowFileExecution.writeBytesC(core, FileTarget(target), file, bytes.toVector,
+    expected = bytes.toVector
+    written <- WorkflowFileExecution.writeBytesC(core, FileTarget(target), file, expected,
       FileRepresentation.Identity, FileWritePolicy(limits))
     _ <- if (written.outcome == FileWriteOutcome.Created) Consequence.unit
       else Consequence.stateConflict("External capture path already exists or was not created")
     observed <- WorkflowFileExecution.readBytesC(core, FileTarget(target), file,
       FileRepresentation.Identity, FileReadPolicy(limits))
-    _ <- if (observed.bytes.contains(bytes.toVector)) Consequence.unit
+    _ <- if (observed.bytes.contains(expected)) Consequence.unit
       else Consequence.stateConflict("Created external capture could not be read back exactly")
     reference = ExternalReference(workspace, path, association, bytes.length.toLong, hash(bytes),
       process.stdout.byteCount, process.stderr.byteCount, process.stdout.truncated, process.stderr.truncated,
       termination(process), exitCode(process))
-    _ <- if (externalMatches(reference, facts, process)) Consequence.unit
+    _ <- if (_capture_matches(reference, facts, process)) Consequence.unit
       else Consequence.stateConflict("External capture reference does not bind actual observation")
   } yield reference
 
@@ -112,14 +116,15 @@ private[smworkflow] object WorkflowSbtCapture {
     file <- WorkspaceFilePath.parseC(reference.path)
     read <- WorkflowFileExecution.readBytesC(core, FileTarget(target), file, FileRepresentation.Identity, FileReadPolicy(limits))
     bytes <- read.bytes.map(Consequence.success).getOrElse(Consequence.stateConflict("External capture is unavailable"))
-    _ <- if (bytes.size.toLong == reference.encodedBytes && hash(bytes.toArray) == reference.contentSha256)
+    raw = bytes.toArray
+    _ <- if (raw.length.toLong == reference.encodedBytes && hash(raw) == reference.contentSha256)
       Consequence.unit else Consequence.stateConflict("External capture bytes differ from their retained reference")
-    json <- io.circe.parser.parse(new String(bytes.toArray, StandardCharsets.UTF_8))
+    json <- io.circe.parser.parse(new String(raw, StandardCharsets.UTF_8))
       .fold(e => Consequence.stateConflict(e.message), Consequence.success)
     processJson <- json.hcursor.get[Json]("process").fold(e => Consequence.stateConflict(e.message), Consequence.success)
     process <- decode(processJson).fold(Consequence.stateConflict(_), Consequence.success)
-    _ <- if (json == artifactJson(expected, facts, process) &&
-      json.noSpaces.getBytes(StandardCharsets.UTF_8).toVector == bytes && externalMatches(reference, facts, process))
+    _ <- if (_artifact_matches(json, raw, expected, facts, processJson) &&
+      _capture_matches(reference, facts, process))
       Consequence.unit else Consequence.stateConflict("External capture is malformed, noncanonical or contradictory")
   } yield process
 
@@ -135,20 +140,30 @@ private[smworkflow] object WorkflowSbtCapture {
     file <- WorkspaceFilePath.parseC(path)
     read <- WorkflowFileExecution.readBytesC(core, FileTarget(target), file, FileRepresentation.Identity, FileReadPolicy(limits))
     bytes <- read.bytes.map(Consequence.success).getOrElse(Consequence.stateConflict("External capture is unavailable"))
-    json <- io.circe.parser.parse(new String(bytes.toArray, StandardCharsets.UTF_8))
+    bytesArray = bytes.toArray
+    json <- io.circe.parser.parse(new String(bytesArray, StandardCharsets.UTF_8))
       .fold(e => Consequence.stateConflict(e.message), Consequence.success)
     facts <- json.hcursor.get[WorkflowSbtValidation.Facts]("facts").fold(e => Consequence.stateConflict(e.message), Consequence.success)
     raw <- json.hcursor.get[Json]("process").fold(e => Consequence.stateConflict(e.message), Consequence.success)
     process <- decode(raw).fold(Consequence.stateConflict(_), Consequence.success)
     _ <- if (selectedKind(facts.kind) && structurallyValid(process, facts) &&
-      json == artifactJson(expected, facts, process) && json.noSpaces.getBytes(StandardCharsets.UTF_8).toVector == bytes)
+      _artifact_matches(json, bytesArray, expected, facts, raw))
       Consequence.unit else Consequence.stateConflict("External capture discovery found foreign or contradictory data")
-    reference = ExternalReference(workspace, path, expected, bytes.size.toLong, hash(bytes.toArray),
+    reference = ExternalReference(workspace, path, expected, bytesArray.length.toLong, hash(bytesArray),
       process.stdout.byteCount, process.stderr.byteCount, process.stdout.truncated, process.stderr.truncated,
       termination(process), exitCode(process))
-    _ <- if (externalMatches(reference, facts, process)) Consequence.unit
+    _ <- if (_capture_matches(reference, facts, process)) Consequence.unit
       else Consequence.stateConflict("External capture discovery is noncanonical")
   } yield (reference, facts, process)
+
+  // The caller has verified the closed process JSON. Reuse that JSON for the
+  // canonical byte comparison instead of Base64-encoding both streams again.
+  private def _artifact_matches(json: Json, raw: Array[Byte], association: Association,
+    facts: WorkflowSbtValidation.Facts, process: Json): Boolean = {
+    val expected = Json.obj("schemaVersion" -> externalSchema.asJson, "association" -> association.asJson,
+      "facts" -> facts.asJson, "process" -> process)
+    json == expected && java.util.Arrays.equals(raw, json.noSpaces.getBytes(StandardCharsets.UTF_8))
+  }
 
   /** Upper bound for the canonical process JSON, not for its enclosing receipt.
     * The caller must separately account for its artifact wrapper and the complete
@@ -254,7 +269,8 @@ private[smworkflow] object WorkflowSbtCapture {
     elapsed <- _long(value.hcursor, "elapsedMillis")
     program <- value.hcursor.get[String]("safeProgramIdentity").left.map(_.message)
     result = ProcessExecutionResult(terminal, out, err, Vector.empty, elapsed, program)
-    _ <- Either.cond(encode(result) == value, (), "Noncanonical process observation")
+    _ <- Either.cond(value.hcursor.downField("elapsedMillis").focus.contains(elapsed.asJson),
+      (), "Noncanonical process observation")
   } yield result
 
   private def _capture_valid(value: ProcessExecutionCapture): Boolean = value != null && value.content != null &&
