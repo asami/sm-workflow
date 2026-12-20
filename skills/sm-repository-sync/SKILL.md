@@ -1,6 +1,6 @@
 ---
 name: sm-repository-sync
-description: Synchronize selected repositories and worktrees with their configured Git remotes through sm-workflow RepositorySync. Use for local-main-first integration, ordinary GitHub synchronization, or continuation of an existing RepositorySync Session.
+description: Synchronize selected repositories and worktrees with their configured Git remotes through sm-workflow RepositorySync, including ordinary non-force push to matching branches. Use for local-main-first integration, ordinary GitHub synchronization, or continuation of an existing RepositorySync Session.
 ---
 
 Follow the [workflow message language contract](../../docs/spec/native-host-execution.md#workflow-message-language).
@@ -13,6 +13,27 @@ For a concrete Journal recording or lookup purpose, use the
 [semantic-entry contract](../../docs/spec/development-journal-semantic-entries.md).
 Decision, Issue and Handoff use the delivered public operations; keep immutable
 Entry reads, actual references and Workflow acceptance separate.
+
+## Invocation and authority
+
+An explicit invocation of `sm-repository-sync` for an identified target or
+a request such as 「GitHubと同期して」 authorizes ordinary synchronization
+for the selected repositories and their matching configured branches.
+This includes fetch, handling in-scope uncommitted changes under the runtime
+policy, applicable validation, integration, commit, non-force push and
+verification of equal tips. Keep target selection and any explicit limits
+in the request. The runtime checks capabilities and decides which operations
+are needed. Force push, another destination and releases require separate
+authority.
+
+Apply 「ローカルコミットして。pushはしないで」 to that task, including its
+retries and handoffs. Once it is complete, a later explicit sync request
+covers those local commits. Do not ask the user to repeat a commit ID or
+revoke the earlier task-only restriction. Honor current and continuing
+limits such as 「今後もpush禁止」 until lifted or their stated condition is
+met. A quoted suggestion alone does not express a new request. If a
+continuing limit conflicts with the requested operation, resolve that
+conflict before launch.
 
 ## Ordinary entry: runtime owns synchronization
 
