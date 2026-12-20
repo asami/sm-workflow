@@ -458,15 +458,11 @@ private[smworkflow] object RepositorySyncNativeProgression {
       pending.payload.hygiene.map(h => "Commit hygiene mode=" + h.mode + ": " + h.diagnostic + "; " + h.findings.mkString("; ")).get,
       pending.payload.stage)) else validation match {
     case Some(policy) if policy.assessment.nonEmpty => for {
-      checked <- RepositorySyncNativeMergeValidation.advanceC(store, pending, policy, namespace)
-      pythonSetup = RepositorySyncNativeMergeValidation.pythonAdmissionSetup(checked.payload)
-      setup <- if (pythonSetup.nonEmpty) Consequence.success(pythonSetup)
-        else if (checked.payload.validation.exists(_.groups.values.exists(_.refusal.nonEmpty)))
-        Consequence.success(checked.payload.validation.toVector.flatMap(_.groups.values.flatMap(_.refusal)).headOption.map("ValidationSetupRequired: " + _))
-        else if (checked.payload.stage == "PendingMergePrepared" && store.declaration.runtimeCleanSync)
-        RepositorySyncDocumentInputs.captureC(store, pending).flatMap(
-          RepositorySyncNativeMergeValidation.mergeSetupReasonC(store, pending, policy, _, namespace))
-        else Consequence.success(Option.empty[String])
+      observation <- RepositorySyncNativeMergeValidation.advanceWithSetupC(store, pending, policy, namespace)
+      (checked, pendingSetup) = observation
+      setup = RepositorySyncNativeMergeValidation.pythonAdmissionSetup(checked.payload).orElse(
+        checked.payload.validation.toVector.flatMap(_.groups.values.flatMap(_.refusal)).headOption.map(
+          "ValidationSetupRequired: " + _)).orElse(pendingSetup)
       assessed <- if (checked.payload.stage == "MergeValidated")
         RepositorySyncMergeAssessment.admitC(store, checked, policy, namespace)
         else Consequence.success(checked)

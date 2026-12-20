@@ -455,7 +455,9 @@ private[smworkflow] object RepositorySyncProgramImpact {
       (if (p.fixCheckOmitted.contains(true))
         p.postReviewValidation.isEmpty && p.checks.forall(c => c != null && !c.sbtKind.contains(WorkflowSbtValidation.Kind.FixCheck))
       else p.fullChecks.nonEmpty && (p.coverage.nonEmpty ||
-        p.fullChecks.exists(check => check != null && (check.ordinaryDiscovery || check.metadata.exists(_.query.standardFramework))))))
+        p.fullChecks.exists(check => check != null && (check.ordinaryDiscovery || check.metadata.exists(_.query.standardFramework))) ||
+        p.fullPaths.isEmpty && p.fullChecks.exists(c => c != null && c.sbtKind.contains(WorkflowSbtValidation.Kind.Test) &&
+          c.effectiveTestScope == SbtTestScope.Full) && p.fullChecks.forall(c => c != null && c.testScope.isEmpty))))
     V.Policy("program-inputs", 1, "required", p.reason, p.checks).validateC
     else N.invalid("program impact requires bounded meaningful consumption/coverage, FULL rationale and native evidence locators")
   def decodeC(value: Json): Consequence[Policy] = value.as[Policy].fold(e => N.invalid(e.message), p => validateC(p).map(_ => p))

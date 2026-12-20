@@ -2560,12 +2560,14 @@ A destination requires a valid actual logical origin with the
 standard dispatch policy, or the existing complete concrete mapping/origin pair.
 Invalid logical origins, partial concrete pairs and contradictory contexts refuse
 before Start effects. Component initialization through
-`ThreeWorkflowRuntimeParameters` remains the configuration owner. Logical
-GoalTask and destination DelegateTask support both the configured
-`sm-workflow.runtime.definition` host/declaration route and the deferred
-`StandardWorkflowRuntime` route without a runtime definition. Both logical
-routes require the actual typed configured origin and standard dispatch policy;
-the deferred route also retains its existing concrete execution path.
+`ThreeWorkflowRuntimeParameters` owns the common public operation catalogue.
+`sm-workflow.runtime.definition` contributes explicit host settings when a
+GoalTask or destination DelegateTask is bound for its actual request. It does
+not add or remove operations. On continuation the runtime compares those
+settings with the retained checkout, scope and selected checks before using
+them. Logical execution requires the actual typed configured origin and
+standard dispatch policy. The existing concrete execution path also remains
+available under its own requirements.
 
 ### Bounded Task work classification
 

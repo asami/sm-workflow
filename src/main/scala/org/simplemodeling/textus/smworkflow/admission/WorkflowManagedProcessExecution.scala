@@ -113,37 +113,41 @@ private[smworkflow] object WorkflowManagedProcessExecution {
   /** Check the existing fixed SBT declarations before preparation returns an importer. */
   def preflightBoundedSbtC(plan: Json, root: String, check: GoalPhaseNativeValidation.Check): Consequence[Unit] =
     check.sbtKind.fold(Consequence.unit) { kind =>
-      val workspace = check.workspaceIdentity
-      val owner = SmWorkflowComponent.componentId.name
-      val diagnostic = s"DelegateTask destination check '${check.identity}' (${kind.wire}, $workspace)"
-      val roots = plan.hcursor.get[Vector[Json]]("workspaces").getOrElse(Vector.empty)
-        .filter(_.hcursor.get[String]("identity").contains(workspace))
-      val programs = plan.hcursor.get[Vector[Json]]("sbtPrograms").getOrElse(Vector.empty).filter { row =>
-        row.hcursor.get[String]("target").contains(workspace) && row.hcursor.get[String]("operation").contains(kind.wire)
-      }
-      for {
-        _ <- if (roots.size == 1 && roots.head.hcursor.get[String]("root").contains(root)) Consequence.unit
-          else Consequence.configurationInvalid(diagnostic + " needs one workspace at the selected repository root")
-        program <- if (programs.size == 1) Consequence.success(programs.head)
-          else Consequence.configurationInvalid(diagnostic + " needs one fixed SBT program")
-        _ <- if (kind != WorkflowSbtValidation.Kind.TestOnly ||
-            (program.hcursor.get[Vector[String]]("testClasses").toOption.exists(classes => classes.nonEmpty && classes.forall(_.nonEmpty)) &&
-              !program.hcursor.get[Boolean]("discoveredTests").contains(true))) Consequence.unit
-          else Consequence.configurationInvalid(diagnostic + " needs nonempty fixed TestOnly classes")
-        capability <- program.hcursor.get[String]("capability").toOption.filter(_.nonEmpty).map(Consequence.success)
-          .getOrElse(Consequence.configurationInvalid(diagnostic + " needs a declared process capability"))
-        granted = plan.hcursor.get[Vector[Json]]("grants").getOrElse(Vector.empty).exists { row =>
-          row.hcursor.get[String]("componentId").contains(owner) &&
-            row.hcursor.get[Vector[String]]("capabilities").toOption.exists(_.contains(capability))
-        }
-        managed = plan.hcursor.get[Vector[Json]]("workspaceGrants").getOrElse(Vector.empty).exists { row =>
-          row.hcursor.get[String]("componentId").contains(owner) && row.hcursor.get[String]("workspaceId").contains(workspace) &&
-            row.hcursor.get[String]("access").contains("manage")
-        }
-        _ <- if (granted) Consequence.unit else Consequence.configurationInvalid(diagnostic + " needs Component capability " + capability)
-        _ <- if (managed) Consequence.unit else Consequence.configurationInvalid(diagnostic + " needs Component workspace manage access")
-      } yield ()
+      preflightFixedSbtC(plan, root, check.workspaceIdentity, kind, s"DelegateTask destination check '${check.identity}'")
     }
+
+  private[admission] def preflightFixedSbtC(plan: Json, root: String, workspace: String,
+    kind: WorkflowSbtValidation.Kind, subject: String): Consequence[Unit] = {
+    val diagnostic = s"$subject (${kind.wire}, $workspace)"
+    val owner = SmWorkflowComponent.componentId.name
+    val roots = plan.hcursor.get[Vector[Json]]("workspaces").getOrElse(Vector.empty)
+      .filter(_.hcursor.get[String]("identity").contains(workspace))
+    val programs = plan.hcursor.get[Vector[Json]]("sbtPrograms").getOrElse(Vector.empty).filter { row =>
+      row.hcursor.get[String]("target").contains(workspace) && row.hcursor.get[String]("operation").contains(kind.wire)
+    }
+    for {
+      _ <- if (roots.size == 1 && roots.head.hcursor.get[String]("root").contains(root)) Consequence.unit
+        else Consequence.configurationInvalid(diagnostic + " needs one workspace at the selected repository root")
+      program <- if (programs.size == 1) Consequence.success(programs.head)
+        else Consequence.configurationInvalid(diagnostic + " needs one fixed SBT program")
+      _ <- if (kind != WorkflowSbtValidation.Kind.TestOnly ||
+          (program.hcursor.get[Vector[String]]("testClasses").toOption.exists(classes => classes.nonEmpty && classes.forall(_.nonEmpty)) &&
+            !program.hcursor.get[Boolean]("discoveredTests").contains(true))) Consequence.unit
+        else Consequence.configurationInvalid(diagnostic + " needs nonempty fixed TestOnly classes")
+      capability <- program.hcursor.get[String]("capability").toOption.filter(_.nonEmpty).map(Consequence.success)
+        .getOrElse(Consequence.configurationInvalid(diagnostic + " needs a declared process capability"))
+      granted = plan.hcursor.get[Vector[Json]]("grants").getOrElse(Vector.empty).exists { row =>
+        row.hcursor.get[String]("componentId").contains(owner) &&
+          row.hcursor.get[Vector[String]]("capabilities").toOption.exists(_.contains(capability))
+      }
+      managed = plan.hcursor.get[Vector[Json]]("workspaceGrants").getOrElse(Vector.empty).exists { row =>
+        row.hcursor.get[String]("componentId").contains(owner) && row.hcursor.get[String]("workspaceId").contains(workspace) &&
+          row.hcursor.get[String]("access").contains("manage")
+      }
+      _ <- if (granted) Consequence.unit else Consequence.configurationInvalid(diagnostic + " needs Component capability " + capability)
+      _ <- if (managed) Consequence.unit else Consequence.configurationInvalid(diagnostic + " needs Component workspace manage access")
+    } yield ()
+  }
 
   private def _goal_stage_c(core: ActionCall.Core, ordinal: Int, path: String): Consequence[(GitTarget, GitOperation[Unit])] = for {
     _ <- if (ordinal > 0) Consequence.unit else Consequence.stateConflict("Workflow Git semantic selection requires a positive ordinal")

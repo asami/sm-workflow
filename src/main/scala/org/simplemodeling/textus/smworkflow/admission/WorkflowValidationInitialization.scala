@@ -51,6 +51,31 @@ private[smworkflow] object WorkflowValidationInitialization {
       ordinaryDiscoveryInputs = project.filter(_ => ordinary.exists(_.fullChecks.exists(_.ordinaryDiscovery))).map(_.inputs))
   }
 
+  /** A definition's fixed whole-repository Test is its own FULL declaration.
+    * Resolve its exact host slots without selecting inferred project checks.
+    */
+  private[admission] def bindFixedRepositoryC(policy: V.Policy, root: Path, core: ActionCall.Core): Consequence[V.Policy] =
+    if (policy.mode != "required" || policy.impact.nonEmpty || policy.skipUnregistered) Consequence.success(policy)
+    else if (!policy.checks.exists(c => c.sbtKind.contains(Kind.Test) && c.testScope.isEmpty) ||
+      policy.checks.exists(_.testScope.nonEmpty)) Consequence.success(policy.copy(setupRequired = Some(
+        s"ValidationSetupRequired: repository policy ${policy.identity} @${policy.revision} has no fixed FULL check plan for $root. " +
+          "Select a whole-repository Test or declare program impact for the configured checks, then resume this Session.")))
+    else for {
+      plan <- RepositorySyncPurposeMaterializationContinuation.hostPlanC(core)
+      checks <- policy.checks.foldLeft(Consequence.success(Vector.empty[V.Check])) { (prior, check) => for {
+        selected <- prior
+        bound <- check.sbtKind.fold(Consequence.success(check)) { kind =>
+          WorkflowManagedProcessExecution.preflightFixedSbtC(plan, root.toString, check.workspaceIdentity,
+            kind, s"Repository policy ${policy.identity} @${policy.revision}, check '${check.identity}'")
+            .map(_ => check).recover(cause => check.copy(setupRequired = Some(
+              ("ValidationSetupRequired: " + cause.show + ". Correct the host binding and resume this Session.")
+                .map(character => if (character.isControl) ' ' else character))))
+        }
+      } yield selected :+ bound }
+      impact = RepositorySyncProgramImpact.Policy(Vector.empty, checks, Vector.empty, policy.reason, Vector.empty)
+      _ <- RepositorySyncProgramImpact.validateC(impact)
+    } yield policy.copy(checks = checks, impact = Some(impact))
+
   /** This inventory narrows existing declarations. Managed execution remains the
     * authority boundary, including workspace, capability and process limits.
     */

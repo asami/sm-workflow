@@ -16,7 +16,8 @@ import SplitPhaseExplicitPartitionFixture.take
 final class NativeRepositorySyncDirectoryOnlyCliSpec extends AnyWordSpec with GivenWhenThen
     with Phase69ConfiguredRepositoryFixture {
   "The installed directory-only command" should {
-    "hand a dirty checkout to the runtime's configured policy" in {
+    for ((explicit, dirtyCheckout) <- Vector(false -> true, true -> true, true -> false)) {
+    s"apply host policy with runtime definition=${explicit} and dirty checkout=${dirtyCheckout}" in {
       val scenario = NativeWorkflowCliFixture.fresh("directory-only-policy")
       val root = scenario.root
       val repository = root.resolve("repository")
@@ -33,15 +34,18 @@ final class NativeRepositorySyncDirectoryOnlyCliSpec extends AnyWordSpec with Gi
         .replace("security:", "  - namespace: org.simplemodeling.textus\n    id: AiRuntime\n    version: 0.2.3-SNAPSHOT\nsecurity:"))
       val original = parse(Files.readString(configuration)).fold(error => fail(error.message), identity)
       val plan = process_plan(root, "Equal", scenario.host.goal)
-      Files.writeString(configuration, original.mapObject(_.add("textus.component.file", Json.fromString(component.toString))
+      val configured = original.mapObject(_.add("textus.component.file", Json.fromString(component.toString))
         .add("textus.subsystem.process-execution.plan", Json.fromString(plan.noSpaces))
         .add("textus.ai.profile", Json.fromString("codex-cli"))
         .add("textus.ai.bounded-task.local-ollama", Json.False)
         .add("textus.ai.bounded-task.openai", Json.False)
         .add(RepositorySyncPolicies.uncommittedPolicy.name, Json.fromString("confirm"))
         .remove("textus.import.data.file")
-        .remove(RepositorySyncDirectoryList.declaration.name)
-        .remove(ThreeWorkflowRuntimeParameters.definition.name)).noSpaces)
+        .remove(RepositorySyncDirectoryList.declaration.name))
+      val selected = if (explicit) configured.mapObject(_.add(ThreeWorkflowRuntimeParameters.definition.name,
+        Json.fromString(ThreeWorkflowRuntimeParameters.encode(scenario.host).noSpaces)))
+      else configured.mapObject(_.remove(ThreeWorkflowRuntimeParameters.definition.name))
+      Files.writeString(configuration, selected.noSpaces)
       val selection = root.resolve("directory-selection.json")
       Files.writeString(selection, Json.obj(RepositorySyncDirectoryList.declaration.name ->
         Json.arr(Json.fromString(repository.toString))).noSpaces)
@@ -49,23 +53,40 @@ final class NativeRepositorySyncDirectoryOnlyCliSpec extends AnyWordSpec with Gi
       val working = repository.resolve("value.txt")
       val revision = Files.readString(repository.resolve(".git/refs/heads/main"))
       val dirty = "Changed by the specification before invoking the public command.\n"
-      Given("an admitted checkout with a dirty file and a host confirmation policy")
-      Files.writeString(working, dirty)
+      Given("an admitted checkout, a local bare remote and a host confirmation policy")
+      if (dirtyCheckout) Files.writeString(working, dirty)
+      val args = Vector("--component-file=" + companion, "--textus.config.file=" + selection, "--textus.test.home.path=" + home,
+        "--textus.test.home.inherit.runtime=false", "--textus.test.home.inherit.repositories=true",
+        "--textus.test.home.inherit.local-data=false")
 
       When("the caller supplies only the selected directory through the ordinary CLI")
       val result = scenario.callInstalledCar(Path.of(command.head), component, command(2),
         "RepositorySyncService", RepositorySyncDirectoryList.syncOperation,
-        Vector("--component-file=" + companion, "--textus.config.file=" + selection, "--textus.test.home.path=" + home,
-          "--textus.test.home.inherit.runtime=false", "--textus.test.home.inherit.repositories=true",
-          "--textus.test.home.inherit.local-data=false"))
+        args)
       val outcome = result.business[V.RepositoryDirectoryBatchResult]
 
-      Then("the runtime issues its own decision without changing the checkout or starting validation")
-      outcome.outcome shouldBe "AttentionRequired"
-      outcome.repositories.map(_.kind) shouldBe Vector("Human")
-      Files.readString(working) shouldBe dirty
+      Then("the ordinary entry reaches the admitted repository and applies its own policy")
+      if (dirtyCheckout) {
+        outcome.outcome shouldBe "AttentionRequired"
+        outcome.repositories.map(_.kind) shouldBe Vector("Human")
+        Files.readString(working) shouldBe dirty
+      } else outcome.repositories.map(_.outcome) shouldBe Vector("converged")
       Files.readString(repository.resolve(".git/refs/heads/main")) shouldBe revision
       Files.exists(root.resolve("sbt-executions.txt")) shouldBe false
+
+      if (explicit && !dirtyCheckout) {
+        When("the caller selects a real directory outside the registered workspace inventory")
+        val outside = Files.createDirectory(root.resolve("unregistered"))
+        Files.writeString(selection, Json.obj(RepositorySyncDirectoryList.declaration.name ->
+          Json.arr(Json.fromString(outside.toString))).noSpaces)
+        val refused = scenario.callInstalledCar(Path.of(command.head), component, command(2),
+          "RepositorySyncService", RepositorySyncDirectoryList.syncOperation, args).business[V.RepositoryDirectoryBatchResult]
+        Then("the runtime reports a setup boundary without starting or modifying any repository")
+        refused.outcome shouldBe "ConfigurationRequired"
+        refused.repositories shouldBe empty
+        Files.readString(repository.resolve(".git/refs/heads/main")) shouldBe revision
+      }
+    }
     }
   }
 }

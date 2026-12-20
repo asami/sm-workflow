@@ -325,11 +325,13 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
   def waitC(store: N.Store, pending: N.Stage, policy: Option[Policy],
     review: Option[RepositorySyncNativeMergeReviewContinuation.Port] = None,
     namespace: String = ""): Consequence[org.simplemodeling.textus.smworkflow.value.RepositorySyncAdvanceResult] = for {
-    stage <- policy match {
-      case Some(value) => advanceC(store, pending, value, namespace)
-      case None => Consequence.success(pending)
+    observed <- policy match {
+      case Some(value) => advanceWithSetupC(store, pending, value, namespace)
+      case None => Consequence.success(pending -> Option.empty[String])
     }
+    (stage, setup) = observed
     detail = stage.payload.stage match {
+      case "PendingMergePrepared" if setup.nonEmpty => setup.get
       case "MergeValidated" => "Actual selected merge checks passed. Independent semantic review, commit, push and convergence remain incomplete."
       case "ValidationPreparationRejected" => RepositorySyncMergeCheckContinuation.preparationMessage
       case "ValidationChecking" if stage.payload.validation.exists(s => !successful(s.receipts, selected = s.selected)) =>
@@ -338,10 +340,15 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
       case _ => "An explicit host validation policy is required. No product-test skip, review acceptance or convergence is inferred."
     }
     wire <- if (stage.payload.stage == "MergeValidated" && review.nonEmpty) review.get.advanceC(store.identity, store.core)
-      else Consequence.success(NativeWorkflowOperationOutput.repositoryWait(stage.record.identity.value, detail, stage.payload.stage))
+      else Consequence.success(NativeWorkflowOperationOutput.repositoryWait(stage.record.identity.value, detail,
+        if (setup.nonEmpty) "ValidationSetupRequired" else stage.payload.stage))
   } yield wire
 
-  def advanceC(store: N.Store, pending: N.Stage, policy: Policy, namespace: String = ""): Consequence[N.Stage] = for {
+  def advanceC(store: N.Store, pending: N.Stage, policy: Policy, namespace: String = ""): Consequence[N.Stage] =
+    advanceWithSetupC(store, pending, policy, namespace).map(_._1)
+
+  private[admission] def advanceWithSetupC(store: N.Store, pending: N.Stage, policy: Policy, namespace: String):
+      Consequence[(N.Stage, Option[String])] = for {
     _ <- policy.validateC
     _ <- if (pending.payload.stage == "PendingMergePrepared" && pending.payload.indexTree.nonEmpty &&
         pending.payload.mergeHead.nonEmpty && pending.payload.after.nonEmpty) Consequence.unit
@@ -357,7 +364,7 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
       Consequence.success(pending)
     else _selected_c(store, pending, policy, merge = true, namespace = namespace, inputs = actualInputs,
       impact = prepared._1, reused = prepared._2)
-  } yield result
+  } yield (result, setup)
 
   private def _with_consumed_inputs(store: N.Store, inputs: RepositorySyncDocumentInputs.Assessment):
       RepositorySyncDocumentInputs.Assessment = {
@@ -573,14 +580,6 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
 
   private def _scoped_validation_setup(core: org.goldenport.cncf.action.ActionCall.Core, checks: Vector[Check]): Option[String] =
     if (RepositorySyncConsumedInputs.hasScopedInput(core)) scopedValidationSetup(checks) else None
-
-  private[admission] def mergeSetupReasonC(store: N.Store, pending: N.Stage, policy: Policy,
-    inputs: RepositorySyncDocumentInputs.Assessment, namespace: String): Consequence[Option[String]] = {
-    val actualInputs = _with_consumed_inputs(store, inputs)
-    _impact_c(store, pending, policy, actualInputs, namespace).flatMap { (selection, _) =>
-      _setup_reason_for_selection(store, pending, policy, actualInputs, namespace, selection)
-    }
-  }
 
   private def _setup_reason_for_selection(store: N.Store, pending: N.Stage, policy: Policy,
     inputs: RepositorySyncDocumentInputs.Assessment, namespace: String,
