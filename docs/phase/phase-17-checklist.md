@@ -62,6 +62,17 @@ then measures diagnostic enrichment before Phase 35 optimizes routing.
   Verify the installed adapter delivers the complete generated instructions
   on first launch. Exercise a missing read-only line and preserve the actual
   mismatch without recording a successful dispatch.
+  **GoalPhase launch fidelity.** Exercise implementation, repair, review and
+  re-review through the installed adapter. Pass generated launch arguments
+  without AI transcription. Substitute a nonexistent path and remove the
+  read-only directive in separate cases. Reject both before worker launch
+  and retain the discrepancy. Verify normal delivery uses the issued path.
+  **Work start acknowledgement.** Exercise Prepared → Launched → WorkStarted
+  → Completed → Accepted for implementation, repair, review and re-review.
+  Verify that launch alone grants no work start and completion alone grants
+  no acceptance. Drop the acknowledgement response, read back the recorded
+  decision and redeliver it once. Verify one start, rejection of a crossed
+  worker, attempt or candidate, and no work on a superseded attempt.
 - [ ] P17-08 (X7): In a controlled installed environment, verify delegate
   dispatch through checks, local commit, required `publishLocal`, return and
   requester adoption/re-entry. Preserve evidence and fence out duplicate
@@ -89,6 +100,20 @@ then measures diagnostic enrichment before Phase 35 optimizes routing.
   worker status, changed files and a late result. Require reconciliation
   before retry in each ambiguous case. Verify consumer integration against
   the selected artifact without claiming an unrelated private JAR Return.
+  **Cozy Phase 98 re-review recovery.** Replay the retained P98-01-model
+  sequence with a worker that failed its only handoff read, exited without
+  review or submission, and left its name occupied. Verify one fresh name
+  and attempt for the same Session, WorkOrder and candidate, exact generated
+  instructions, independent read-only review and one accepted result.
+  Retain both failures and the successful compile and test evidence with
+  zero repeat validations or repair charges. Race two retries and resume
+  again after acceptance. Verify no duplicate dispatch. For a live or
+  uncertain worker, changed candidate, partial work or late result, require
+  reconciliation before another launch.
+  **General reassignment.** Vary the missing input, read count and diagnostic.
+  Reassign only a confirmed terminated pre-work attempt without outstanding
+  effects or results. A lost acknowledgement, a legacy worker with unknown
+  activity or a started worker requires reconciliation before reassignment.
 
 - [ ] P17-09 (X8, `sm-review-commit`): Review the exact selected uncommitted
   diff through the shared route and commit it locally only with eligible

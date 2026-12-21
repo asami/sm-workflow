@@ -29,6 +29,14 @@ Each Step uses its matching section in the acceptance checklist.
 
 ### P37-01 — Reconstruct obligations from retained facts
 
+When the latest state cannot be read or contradicts its prerequisites,
+locate the last verifiable revision for the same work. Check its identity,
+accepted transitions and required references. Use it as a starting point
+for analysis. Preserve the damaged record and inspect later submissions,
+worker acknowledgements, artifacts, Git changes and external outcomes before
+selecting work. Never roll the active revision back to that point. If no
+revision is usable, continue the assessment from the authoritative inputs.
+
 For GoalPhase, use the selected Phase file and its matching Phase Checklist
 as the authoritative pair. The Phase defines purpose, Step order, dependencies,
 scope and acceptance conditions. The checklist records progress by item ID.
@@ -77,6 +85,14 @@ An already accepted result remains authoritative until a permitted owner
 transition supersedes it. A formatting correction costs no repair attempt.
 
 ### P37-03 — Resume atomically on ordinary Advance
+
+Distinguish an invalid input rejected before a transition from an unreadable
+state discovered after a write. In the first case, keep the current assignment
+and accept a corrected submission. In the second, record the evidence used
+to reconstruct progress and any unresolved interval. A later verified commit
+or delivery still counts. A launch without proof of work start or termination
+requires owner reconciliation before reassignment. If the current Session
+cannot safely accept a successor, return the assessment for explicit restart.
 
 Choose the earliest unmet prerequisite in the adopted dependency order.
 Reuse completed effects, collect running work and reconcile uncertain
@@ -134,6 +150,11 @@ actual launches and outcomes against an independently specified set of
 required actions. Reject false success as well as unnecessary replay.
 
 ## Handoff
+
+Supply the rejected-input, unreadable-state and interrupted-effect cases
+to [P22-20](phase-22.md#p22-20--workflow-state-integrity) for cross-workflow
+qualification. Phase 37 can qualify with existing observations and isolated
+fixtures before Phase 22 runs.
 
 Provide [P40-02](phase-40.md#p40-02--restart-from-current-state) with the
 same assessment and lost-Session fixtures. Phase 37 determines what remains.

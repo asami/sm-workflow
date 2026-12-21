@@ -267,6 +267,54 @@ and estimated bytes. Record removals, skips, failures and observed free-space
 change separately. A partial cleanup must be retryable without replaying work,
 changing the recorded result or reopening a completed Phase.
 
+## P22-20 — Workflow State Integrity
+
+Make invalid input correctable without damaging the last valid workflow
+state. Apply one contract to GoalPhase, GoalTask, DelegateTask, RepositorySync
+and Standalone Fix, including launch, claim, acknowledgement, result submission,
+Advance and recovery where supported. Qualify the installed paths as well as
+the underlying storage operations.
+
+### Control parameter inventory
+
+Inventory every control field at each public operation, caller adapter and
+durable transition. Record its owner, authoritative source, type, validation
+point, persistence lifetime, current consumer and disposition. Account for
+Session and WorkOrder IDs, revisions, workspace roots, paths, evidence
+references, launch arguments and the next operation. Classify each as
+runtime-derived, an external observation, or an explicit semantic or authority
+decision. Remove redundant caller inputs. Resolve derivable data once from
+the admitted context and pass it mechanically. Validate external observations
+against the issued work. Reject conflicting legacy values before mutation.
+Extend P22-12 beyond response paths and retain P22-15 configuration isolation.
+
+### Admission and persistence
+
+1. Parse and decode at the owning boundary. Construct validated value objects
+   for identifiers, revisions, paths and references. Report the offending
+   field, expected constraint and correction without exposing sensitive data.
+2. Resolve references against the intended owner, repository, workspace,
+   candidate and authority. Validate business relationships and the proposed
+   transition, including work start, prior results and expected revision.
+   A syntactically valid path in the wrong workspace must fail here.
+3. Validate the complete successor and its ability to encode, reload and
+   determine a next action, explicit wait, recoverable error or terminal
+   outcome. Publish it atomically against the expected revision. Ensure
+   required referenced data is durable before making the state current.
+   Use existing storage and concurrency controls.
+4. On invalid input, leave the accepted revision, pending assignment,
+   evidence, counters and authority intact. Record diagnostics separately.
+   Allow corrected input under the same current assignment without a new
+   Session or repair charge. Reconcile a stale revision against current facts.
+
+For external effects, retain intent before execution and the observed result
+before acceptance. A crash or missing receipt must leave an identifiable
+unresolved effect. Never rewind Git, reissue a publication or discard a
+valid result because a subsequent save failed. If a stored successor is
+unreadable, preserve the record and expose the last verifiable state and
+later observations to [Phase 37](phase-37.md). Use its reconstruction policy
+and the [Phase 40](phase-40.md) explicit restart boundary.
+
 ## Delivery method
 
 Select one coherent failing path. First establish its end-to-end isolated

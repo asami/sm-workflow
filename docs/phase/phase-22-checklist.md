@@ -111,3 +111,27 @@ changes neither that history nor any earlier successful or uncertain result.
       that retained evidence remains readable, suspended work resumes and
       completed work stays closed. Compare estimated bytes with observed
       free-space change on repeated runs using disposable fixtures.
+- [ ] P22-20: [Workflow State Integrity](phase-22.md#p22-20--workflow-state-integrity).
+      Complete the following cases across the five workflow owners using
+      the installed entry points and disposable persistence fixtures.
+  - [ ] P22-20.a: Reconcile the control-field inventory with operation schemas,
+        adapters and stored transitions. Identify the source and disposition
+        of every field. Exercise an ordinary call without AI-supplied derived
+        parameters and reject conflicting legacy inputs.
+  - [ ] P22-20.b: Reject malformed values, valid but foreign paths or references,
+        stale revisions, wrong attempts and illegal transitions before mutation.
+        Verify a field-specific diagnostic and identical accepted state,
+        outstanding work, counters and effects across a process restart.
+  - [ ] P22-20.c: Resubmit corrected input on the same assignment. Race duplicate
+        and conflicting submissions. Verify one accepted successor, no duplicate
+        effect and no repair charge for input correction.
+  - [ ] P22-20.d: Persist and reopen every supported state family, including
+        legacy records, waits, failures and terminal outcomes. Confirm the same
+        next decision and usable references without rewriting history.
+  - [ ] P22-20.e: Interrupt before publication of the new state, after an external
+        effect and after persistence before reply. Observe either a complete
+        prior or successor state. Reconcile uncertain effects without replay.
+  - [ ] P22-20.f: Inject an unreadable successor and a missing required reference.
+        Preserve the damaged record, identify the last verifiable revision and
+        pass later observations to Phase 37. Verify no silent rollback or false
+        success and a Phase 40 option when automatic recovery is unsafe.

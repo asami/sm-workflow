@@ -4,6 +4,11 @@
 
 ## P37-01 — Reconstruct obligations from retained facts
 
+- [ ] Corrupt the latest state in isolation after a valid revision. Establish
+  the last verifiable revision for the same work, preserve the unreadable
+  record and reconcile later artifacts and Git effects. Exclude unrelated
+  records and report unresolved gaps without moving the active revision back.
+
 - [ ] Start with only the selected Phase and matching checklist. Reconstruct
   dependencies, recorded progress and unresolved proof by item ID without
   requiring a Session. Detect wrong pairs and unadopted edits.
@@ -42,6 +47,11 @@
   more implementation returns to the authorized Step with those issues open.
 
 ## P37-03 — Resume atomically on ordinary Advance
+
+- [ ] Contrast a rejected input with a damaged saved successor. Accept the
+  corrected input once in the first case. In the second, use a later verified
+  commit to avoid duplicate execution and reconcile a worker with a missing
+  start acknowledgement. Return the assessment for Phase 40 if unsafe.
 
 - [ ] Correct a stale marker and recheck missing validation in the same
   Session despite incomplete history. When continuation would overwrite
