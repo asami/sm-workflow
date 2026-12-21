@@ -1,6 +1,6 @@
 # Phase 17: Task, Standalone Fix and RepositorySync Readiness
 
-Status: planned; implementation and acceptance pending
+Status: in progress, acceptance pending
 Planned: 2026-10-26 (Asia/Tokyo)
 Owner: sm-workflow development
 Scheduled: immediately after [Phase 34](phase-34.md) in the [current roadmap](README.md#adopted-development-priority--2026-11-24).
@@ -36,6 +36,25 @@ belongs to operational stabilization. Use representative development scenarios a
 caller and runtime behavior from observed results. Demonstrate release
 readiness in a controlled installed environment; real ongoing project work or
 a particular live destination is not a completion gate.
+
+### Reusing verification across workflows
+
+Apply this policy from P17-16 onward. P17-14, P17-15 and P17-07 are
+complete. Use their evidence without reopening those Steps.
+Qualify each shared behavior once through a representative implementation.
+For each consuming entry point, use one installed scenario to show that
+the caller passes its actual inputs and settings to that implementation,
+consumes the outcome and reaches its own expected transition. One trace can
+cover several Steps. Test distinct caller rules such as commit, return,
+authorization and failure handling where they are implemented.
+
+For each checklist item cite the existing test or execution record, the
+implementation and settings it covered, and the observed result. Reuse it
+across Steps and merges when the relevant code, contract and effective
+settings still apply. A changed caller needs a check of its changed connection.
+A changed shared path needs the affected common cases and any affected
+connections. Run only missing or invalidated cases. Keep candidate-specific
+receipts tied to their actual candidate and retain unresolved failures.
 
 ### X10 — Model defaults and development updates (P17-14/15)
 
@@ -132,7 +151,21 @@ the save by execution ID when complete evidence matches the candidate.
 Distinguish tool failure, missing capture and oversized encoding. Measure the
 effective bound and encoded history/output contributions. Keep the 16 MiB
 sm-workflow default and honor explicit limits. Coordinate any required receipt
-diagnostics with CNCF. A successful 64 MiB recovery alone cannot qualify X11.
+diagnostics with CNCF.
+
+Run the output-size, boundary, failure and recovery cases in P17-16 once
+against shared capture, storage and retrieval. Use one representative
+workflow for the sequence from cleanup through range read, failed-test
+selection and review. Reuse CNCF producer results for the behavior they
+cover and verify sm-workflow's own transition size and verdict separately.
+
+For GoalPhase, RepositorySync and DelegateTask, retain one connected case
+each. Lose the acknowledgement after completion, resume by execution ID
+and observe one result, no second SBT launch and the caller's next state.
+Use applicable GoalPhase and RepositorySync records first. If only the
+merged DelegateTask connection lacks evidence, run its focused
+`BoundedWorkDurableSbtOperationSpec` case. A passing connection covers
+that caller only. Track any outstanding shared cases once under X11.
 
 ### X12 — RepositorySync validation and external completion (P17-17/18)
 

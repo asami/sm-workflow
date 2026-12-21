@@ -1,6 +1,6 @@
 # Phase 17 acceptance checklist
 
-Status: pending. Owner: [Phase 17](phase-17.md).
+Status: in progress. Owner: [Phase 17](phase-17.md).
 Use the existing GTASK/SFIX requirements and applicable Phase 6.7 evidence.
 
 All items are required. Run X10 (14–15), X6 (07), X11 (16), X12 (17–18),
@@ -10,6 +10,16 @@ scenarios and retain evidence for each ID. [Phase 37](phase-37.md) follows
 Phase 17 for automatic Session reconstruction. [Phase 38](phase-38.md)
 centralizes delegated delivery and continuation. [Phase 36](phase-36.md)
 then measures diagnostic enrichment before Phase 35 optimizes routing.
+
+Apply [verification reuse](phase-17.md#reusing-verification-across-workflows)
+from P17-16 onward. Reuse completed P17-07 controller and routing evidence
+in later Steps. Cite shared results once and link them from dependent IDs.
+Record the covered version, effective settings and outcome. For each caller
+retain one representative installed trace showing the input, shared path,
+returned result and owner transition. Exercise caller-specific conditions
+separately. After a merge or repair, identify which evidence still applies
+and run only the missing or affected cases. Keep successes on their original
+candidates. Leave uncovered conditions open.
 
 - [ ] P17-01 (GTASK-A02 remainder): Specification/Issue/review and combined
   inputs retain attributable adopted requirements without silent scope growth.
@@ -27,7 +37,7 @@ then measures diagnostic enrichment before Phase 35 optimizes routing.
   representative installed work. Reconcile X1–X12 evidence, resolve known
   blockers and check caller-specific closure without repeating Phase 6.7.
 
-- [ ] P17-07 (X6): After P17-15, prove from installed execution records that
+- [x] P17-07 (X6, completed at `2fdfb544`): After P17-15, prove from installed execution records that
   GoalPhase, GoalTask, DelegateTask, RepositorySync and Standalone Fix
   enter the same implementation and test controller. Exercise initial
   implementation, an existing merge candidate and a retained failure.
@@ -70,6 +80,7 @@ then measures diagnostic enrichment before Phase 35 optimizes routing.
   and finish any missing functionality required for intended operation in
   Phase 17. Transfer only outstanding real-project confirmation, not known
   functional gaps, to P22-14.
+  Reuse X6 routing and X11 capture evidence for the shared portions.
   **First message.** Use two controlled chats and different
   repository/component IDs. Detect mismatched paths, checks or publication
   grants before sending. Start from one complete handoff. Recover missing
@@ -96,9 +107,9 @@ then measures diagnostic enrichment before Phase 35 optimizes routing.
   the controlled case with a blocking/inconclusive review, an unavailable
   required reviewer and a changed candidate, with no commit or automatic
   repair in those cases. Verify the same shared review dispatch and effective
-  route/fallback policy as `sm-goal-phase` for equivalent review work. In
-  controlled cases cover eligible local or complimentary review when enabled,
-  and a successful approved fallback with no complimentary allowance.
+  route/fallback policy as `sm-goal-phase` for equivalent review work.
+  Trace one eligible review through commit. Reuse X6 controlled cases for
+  local or complimentary review and approved fallback without allowance.
   Neither local inference nor free allowance is required. Also prove that
   no eligible reviewer under that policy leaves the candidate uncommitted,
   without downgrading it to direct commit. Retain the actual route or no-call
@@ -139,8 +150,11 @@ then measures diagnostic enrichment before Phase 35 optimizes routing.
   evidence. Keep caller-specific authorization, validation, review and
   closure: standalone FIX returns uncommitted changes, while GoalPhase
   and GoalTask keep their existing acceptance and commit contracts.
-  Reuse P17-11/12 evidence rather than repeating full provider trials.
-  **Phase 34 integration.** Verify initial Scala changes and
+  Count P17-11/12 as the `sm-test-fix` connection. Use one compiler
+  failure per remaining entry point. Reuse X6 and P17-11/12 for the
+  routing, stop and provider cases.
+  **Phase 34 integration.** Verify once across the shared path, reusing
+  applicable Phase 34 results, that initial Scala changes and
   deterministic, Metals, Scalafix and AI edits enter common formatting
   before Compile/TestCompile. Check syntax recovery, unchanged retries and
   identical validated and reviewed bytes. Count no Scalafmt repair attempt.
@@ -150,21 +164,35 @@ then measures diagnostic enrichment before Phase 35 optimizes routing.
   ordinary repair continues with missing evidence and preserve a baseline
   case for [P36-04 and P36-05](phase-36-checklist.md).
 
-- [ ] P17-14 (X10): Verify the four packaged family IDs, absent and partial
+- [x] P17-14 (X10, completed at `a3aab891`): Verify the four packaged family IDs, absent and partial
   Home overrides, conf/JSON conflicts and invalid values across projects.
   Change Sol once and check medium/high/xhigh roles. Exercise unavailable
   Sol and Astra without silent downgrade, API eligibility independent of
   Codex availability, and historical decision readback.
-- [ ] P17-15 (X10): Detect a newer family, qualify and update only that
+- [x] P17-15 (X10, completed at `9b985280`): Detect a newer family, qualify and update only that
   family. Verify unaffected roles, reproducible regeneration without Home,
   a failing drift check on a stale mapping or TOML and matching installed
   launches with and without overrides. Exclude credentials and local budgets.
-- [ ] P17-16 (X11): Hold the verdict constant with small, >16 MiB and >64 MiB
-  outputs. Measure bounded transition size under the default, verify intact
-  external files, ranges, failed-test selection and review after cleanup.
-  Check the exact limit and one byte over, legacy inline data, capture loss,
-  missing references, interruption and retry. A complete matching execution
-  yields one official result with zero test relaunches. Cover all three callers.
+- [ ] P17-16 (X11): Combine the shared results below with one recovery
+  trace per caller. Run the size and failure cases once for the common path.
+  - [ ] **Shared capture and storage.** Preserve success and failure verdicts
+    for small, >16 MiB and >64 MiB output. Measure bounded transition size
+    under the default. Check the exact configured limit and one byte over,
+    legacy inline data, capture loss, missing references, interruption and retry.
+  - [ ] **Shared retrieval.** In one connected case verify intact external
+    files after cleanup, range reads, failed-test selection and review.
+  - [ ] **GoalPhase.** Verify recovery by execution ID and the Step's
+    validation outcome.
+  - [ ] **RepositorySync.** Verify recovery of the merge check and the
+    resulting integration decision.
+  - [ ] **DelegateTask.** Verify recovery of the managed test result and
+    diagnostics on the merged candidate with `BoundedWorkDurableSbtOperationSpec`
+    if still missing. Preserve applicable Compile and ADMISSION results.
+
+  Reuse matching traces first. For each caller verify one official result
+  after acknowledgement loss, zero SBT relaunches and the expected next
+  state. Expand only for a
+  caller-specific difference or an observed failure.
 - [ ] P17-17 (X12): Reproduce development-workstation with pyproject.toml
   and distributed skill tests. Check docs-only, affected Python scripts,
   standard discovery, missing/duplicate/wrong bindings and zero collected
