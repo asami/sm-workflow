@@ -315,6 +315,53 @@ unreadable, preserve the record and expose the last verifiable state and
 later observations to [Phase 37](phase-37.md). Use its reconstruction policy
 and the [Phase 40](phase-40.md) explicit restart boundary.
 
+## P22-21 — Automatic Plan Scope Adjustment
+
+Let GoalPhase extend the current Step's `ownedPaths` in the same Session
+when implementation or validation reveals a file needed to meet an
+already approved requirement. The runtime owns the adoption decision.
+Reuse the existing Plan revision mechanism without requesting a Human
+`AdoptPlanRevision` decision for a qualifying adjustment.
+
+1. Identify the exact additional paths, intended edits and the existing
+   acceptance criterion they serve. Use a diagnostic, dependency or other
+   concrete evidence to establish why the current paths are insufficient.
+   Check the cumulative additions against the original authority, including
+   explicit exclusions, workspace boundaries and competing work.
+2. Automatically adopt necessary source, test and fixture paths and limited
+   build wiring within that authority. Assess the effect of the proposed
+   edit. A build file name alone never authorizes unrelated changes.
+   Preserve the objective, acceptance conditions, required checks and
+   review obligations. Check the actual diff against the recorded purpose.
+3. Request a Human decision for a changed objective or acceptance condition,
+   a repository outside existing authorization, or expanded publication,
+   deployment or execution permissions. If necessity or authority remains
+   unclear, explain the unresolved difference before editing the added path.
+   Preserve the current candidate and Plan if the change is declined.
+4. Under P22-20, persist one successor Plan revision before the additional
+   edit. Record the prior revision, path delta, rationale, supporting evidence,
+   decision and affected checks. Keep staged and unstaged work, accepted
+   Steps and repair history. Reuse applicable evidence, repeat affected
+   checks and independently review the resulting candidate before commit.
+   Resume without reissuing completed work or charging a repair for the
+   scope adjustment itself.
+
+### Regression reference — Cozy P98-02
+
+Use an isolated fixture based on Cozy `1d340300` and Phase 98 Plan revision 1.
+Retain the in-progress SalesOrder command and typed adapter edits. Reproduce
+the case where compilation succeeds but CNCF startup fails because the
+`salesOrderCqrsFixture` generator omits the existing canonical component ID.
+The Step covers the fixture and modeler sources, while the generator call
+lives in the repository root `build.sbt`.
+
+Expect automatic adoption of revision 2 adding only `build.sbt` to P98-02
+for passing that ID to the generator. Exercise regeneration, compilation,
+the CNCF command runtime test, the required test suite, independent review
+and local commit in the same Session. Verify that a request to disable
+validation or add a publication effect in the same file cannot follow the
+automatic route. Keep the rule independent of Cozy, Step IDs and filenames.
+
 ## Delivery method
 
 Select one coherent failing path. First establish its end-to-end isolated

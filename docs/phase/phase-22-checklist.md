@@ -135,3 +135,26 @@ changes neither that history nor any earlier successful or uncertain result.
         Preserve the damaged record, identify the last verifiable revision and
         pass later observations to Phase 37. Verify no silent rollback or false
         success and a Phase 40 option when automatic recovery is unsafe.
+- [ ] P22-21: [Automatic Plan Scope Adjustment](phase-22.md#p22-21--automatic-plan-scope-adjustment).
+  - [ ] P22-21.a: Through installed GoalPhase, reproduce Cozy P98-02 from
+        `1d340300` in isolation with in-progress command and adapter edits.
+        Verify compilation succeeds and fixture startup exposes the missing
+        canonical component ID in the generator invocation.
+  - [ ] P22-21.b: Automatically adopt Plan revision 1 → 2 in the same Session
+        without a Human prompt. Add only root `build.sbt` to P98-02. Verify
+        the recorded rationale, evidence, intended edit and affected checks.
+        Preserve existing edits, prior Steps, acceptance and counters.
+  - [ ] P22-21.c: Pass the existing ID, regenerate, compile and run the CNCF
+        command runtime test and required suite. Confirm independent review
+        covers the actual build diff and resulting candidate before one local
+        commit. Reuse only evidence that remains applicable.
+  - [ ] P22-21.d: Exercise necessary source, test, fixture and limited build
+        changes in another project. Verify no project or filename special case.
+        Detect unrelated edits in an added file and cumulative scope drift.
+  - [ ] P22-21.e: Require Human decisions for changed goals or acceptance,
+        reduced validation, unauthorized repository expansion, publication,
+        deployment or new execution authority. Exercise ambiguous necessity
+        and refusal without modifying the added file or losing the candidate.
+  - [ ] P22-21.f: Race stale and duplicate proposals and interrupt after
+        adoption before reply. Verify one durable revision, correct recovery
+        and no duplicate execution, repair charge or repeated approval.
