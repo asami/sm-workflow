@@ -2,7 +2,7 @@ package org.simplemodeling.textus.smworkflow.admission
 
 import io.circe.Json
 import io.circe.syntax.*
-import java.nio.file.{Files, Path}
+import java.nio.file.{Files, Path, StandardOpenOption}
 import org.goldenport.Consequence
 import org.goldenport.cncf.component.{Component, ComponentCreate, ComponentOrigin}
 import org.goldenport.cncf.context.ExecutionContext
@@ -33,7 +33,8 @@ import SplitPhaseExplicitPartitionFixture.take
   * @since   Oct. 18, 2026
   *  version Oct. 27, 2026
   *  version Nov. 21, 2026
-  * @version Dec. 11, 2026
+  *  version Dec. 11, 2026
+  * @version Dec. 22, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -73,6 +74,21 @@ final class GoalPhaseNativeFindingRecordingSpec extends AnyWordSpec with GivenWh
   private def _document_plan: O.Plan = {
     val selected = _plan(two = true)
     selected.copy(steps = selected.steps.updated(0, selected.steps.head.copy(ownedPaths = Vector("docs/spec"))))
+  }
+  private val _read_only_source = GoalPhaseDocumentSource.Source("verification-inputs/phase.md", "verification-inputs/checklist.md")
+  private val _read_only_checklist = "- [ ] VERIFY-1: Accept the first Step\n- [ ] VERIFY-2: Accept the second Step\n"
+  private def _write_read_only_documents(directory: Path, plan: O.Plan): Unit = {
+    val repository = directory.resolve("repository")
+    val phase = repository.resolve(_read_only_source.phasePath)
+    if (!Files.exists(phase)) {
+      Files.writeString(repository.resolve(".git/info/exclude"), "\n/verification-inputs/\n", StandardOpenOption.APPEND)
+      Files.createDirectories(phase.getParent)
+      Files.writeString(repository.resolve(_read_only_source.checklistPath), _read_only_checklist)
+    }
+    val bindings = plan.steps.zipWithIndex.map((step, index) => Json.obj("step" -> Json.fromString(step.identity),
+      "items" -> Json.arr(Json.fromString("VERIFY-" + (index + 1)))))
+    Files.writeString(phase, "```sm-workflow-plan\n" + Json.obj("schemaVersion" -> Json.fromString("sm-workflow.phase-plan.v1"),
+      "plan" -> plan.asJson, "bindings" -> Json.fromValues(bindings)).spaces2 + "\n```\n")
   }
   private def _configured(value: R.Policy): Map[String, String] = Map(R.declaration.name -> Json.obj(
     "schemaVersion" -> Json.fromString(R.schemaVersion), "hygiene" -> Json.fromString(value.hygiene),
@@ -117,13 +133,18 @@ final class GoalPhaseNativeFindingRecordingSpec extends AnyWordSpec with GivenWh
       combined.mapObject(_.add("grants", Json.fromValues(grants)))
     }
   }
-  private def _install(call: Setup, selected: O.Plan): Consequence[Unit] = {
+  private def _install(call: Setup, selected: O.Plan, documents: Option[GoalPhaseDocumentSource.Source]): Consequence[Unit] = {
     val selection = _goal_selection_(_input, "specification-recording-selection", "specification-recording-start")
     for {
       _ <- call.createC("goal_selection", NativeWorkflowStartBusinessKey(NativeWorkflowStartInput.Goal(_input),
         selection.participantIdentity), Record.data(ProfileSelectionJsonV1.storageField -> take(ProfileSelectionJsonV1.encodeStorageC(selection))))
       _ <- call.createC("goal_plans", selection.selectionId, Record.data(GoalPhaseSelectedPlanJsonV1.storageField ->
-        take(GoalPhaseSelectedPlanJsonV1.encodeStorageC(GoalPhaseNativeRun.SelectedPlan(selection.selectionId, selection.participantIdentity, selected)))))
+        take(documents match {
+          case Some(source) => GoalPhaseDocumentSource.encodeStorageC(
+            GoalPhaseDocumentSource.Selection(selection.selectionId, selection.participantIdentity, source))
+          case None => GoalPhaseSelectedPlanJsonV1.encodeStorageC(
+            GoalPhaseNativeRun.SelectedPlan(selection.selectionId, selection.participantIdentity, selected))
+        })))
     } yield ()
   }
   private def _episode(directory: Path, initialize: Boolean = false, selected: O.Plan = _plan(), denygit: Boolean = false,
@@ -133,7 +154,7 @@ final class GoalPhaseNativeFindingRecordingSpec extends AnyWordSpec with GivenWh
     hygiene: Boolean = false, hygieneMode: Option[String] = None, completionRecords: Option[CompletionRecords.Policy] = None, releaseRecords: Boolean = false,
     completionPolicy: Option[String] = None, documentHygiene: Boolean = false,
     retainedObservations: Option[GoalPhaseRetainedObservations.Retained] = None,
-    omitRecordingStage: Boolean = false,
+    omitRecordingStage: Boolean = false, documents: Option[GoalPhaseDocumentSource.Source] = None,
     recordingStageRefusal: Option[GoalPhaseNativeRecordingCandidate.StageRefusal] = None)(task: Episode => Unit): Unit = {
     val acknowledge: String => Consequence[Unit] = point =>
       if (interrupt && point.startsWith("goal-recording-candidate-prepared:") || journalInterruption.contains(point))
@@ -171,7 +192,7 @@ final class GoalPhaseNativeFindingRecordingSpec extends AnyWordSpec with GivenWh
     } else configured
     _with_runtime_(directory, "FindingRecording", Some(selectedhost), parameters,
       goalAcknowledgement = Some(acknowledge)) { (owner, component, actor, prepare) =>
-      if (initialize) prepare(call => call.setupC(_setup_commands_(directory, "FindingRecording").size).flatMap(_ => _install(call, selected)))
+      if (initialize) prepare(call => call.setupC(_setup_commands_(directory, "FindingRecording").size).flatMap(_ => _install(call, selected, documents)))
       task(new Episode(directory, owner, component, actor, prepare))
     }
   }
@@ -700,10 +721,13 @@ final class GoalPhaseNativeFindingRecordingSpec extends AnyWordSpec with GivenWh
     _qualify_remaining_plan(narrator, inventory = false)
     _qualify_remaining_plan(narrator, inventory = true)
   }
+  private[admission] def qualifyReadOnlyDocumentInventoryAdoption(narrator: GivenWhenThen): Unit =
+    _qualify_remaining_plan(narrator, inventory = true, readOnlyDocuments = true)
   private[admission] def qualifyRetainedInventoryAuthority(narrator: GivenWhenThen): Unit =
     _qualify_remaining_plan(narrator, inventory = true, retainedAuthority = true)
 
-  private def _qualify_remaining_plan(narrator: GivenWhenThen, inventory: Boolean, retainedAuthority: Boolean = false): Unit = {
+  private def _qualify_remaining_plan(narrator: GivenWhenThen, inventory: Boolean, retainedAuthority: Boolean = false,
+    readOnlyDocuments: Boolean = false): Unit = {
     narrator.Given("docs/spec/goal-phase-remaining-plan-adoption.md R13–R16 E3: an actual two-Step Session with its first Step accepted and committed; Human inputs are SPECIFICATION-OWNED")
     val directory = _root()
     val basic = _plan(two = true)
@@ -720,7 +744,11 @@ final class GoalPhaseNativeFindingRecordingSpec extends AnyWordSpec with GivenWh
     var original = Option.empty[InstanceRecord]
     var question = Option.empty[WorkflowInteraction[GoalPhaseOrderedHumanDecision.Input, Nothing]]
     var target = Option.empty[GoalPhaseRemainingPlanAdoption.Target]
-    _episode(directory, initialize = true, selected = initial, inventory = inventory) { e =>
+    // A host that already registers the file continues it automatically. The
+    // retained authority applies to a question issued before that registration.
+    _episode(directory, initialize = true, selected = initial, inventory = inventory && !retainedAuthority,
+      documents = Option.when(readOnlyDocuments)(_read_only_source)) { e =>
+      if (readOnlyDocuments) _write_read_only_documents(directory, initial)
       session = e.start()
       e.advance(session)
       Files.writeString(directory.resolve("repository/step-1.txt"), "Accepted original first Step.\n")
@@ -750,9 +778,14 @@ final class GoalPhaseNativeFindingRecordingSpec extends AnyWordSpec with GivenWh
       e.submit(e.work(session), outcome = "decision-needed", dependencyProposal = Option.unless(retainedAuthority)(dependency),
         planRevision = Option.when(retainedAuthority)(revision))
       e.advance(session)
+      if (!retainedAuthority) _adopt_direction_(e)
+    }
+    if (retainedAuthority) _episode(directory, selected = initial, inventory = inventory)(_adopt_direction_)
+    def _adopt_direction_(e: Episode): Unit = {
       question = Some(e.question(session))
       val before = e.current(session)
       original = Some(before)
+      if (readOnlyDocuments) _write_read_only_documents(directory, raw)
       narrator.When("public description captures the actual unanswered frontier and proposed remaining contract")
       val description = e.invoke[V.GoalPhaseRemainingPlanDescriptionResult](GoalPhaseRemainingPlanAdoption.describeOperation,
         List(Property("input", V.GoalPhaseRemainingPlanDescriptionInput(session, proposal).toRecord(), None)))
@@ -843,6 +876,13 @@ final class GoalPhaseNativeFindingRecordingSpec extends AnyWordSpec with GivenWh
       e.observe().head shouldBe target.get.completed.head.commit.identity
       e.current(session).history.take(original.get.history.size) shouldBe original.get.history
       e.retainedQuestion(session, target.get.questionIdentity) shouldBe question.get
+      if (readOnlyDocuments) {
+        narrator.Then("the selected documents outside the candidate scope stay read-only after adoption")
+        assigned.documents shouldBe target.get.captured.documents
+        assigned.documents.map(_.source) shouldBe Some(_read_only_source)
+        e.current(session).history.exists(_.causation.value.startsWith("ordered-document-progress-")) shouldBe false
+        Files.readString(directory.resolve("repository").resolve(_read_only_source.checklistPath)) shouldBe _read_only_checklist
+      }
       narrator.When("the old issued Human answer is submitted after the separate adoption")
       val old = question.get.current.asInstanceOf[WorkflowContinuation.Decision[GoalPhaseOrderedHumanDecision.Input]].request
       val answer = ContinuationResult(question.get.handle, old.runId, old.continuationId, old.expectedRevision, old.context.snapshot,
@@ -986,7 +1026,8 @@ final class GoalPhaseNativeFindingRecordingSpec extends AnyWordSpec with GivenWh
         take(NativeWorkflowOperationInputFixture.submissionC(answer)))
       narrator.Then("the answer refuses and repeated Advance retains the same new repair")
       stale.isSuccess shouldBe false
-      e.advance(session) shouldBe next
+      // Only the first issue reports the diagnostic route in its display message.
+      e.advance(session).copy(message = next.message) shouldBe next
       narrator.When("the assigned repair completes and ordinary Advance observes its candidate and real checks")
       Files.writeString(directory.resolve("repository/step-2.txt"), "Corrected Step admission continuation\n")
       e.submit(e.work(session))
@@ -1022,7 +1063,8 @@ final class GoalPhaseNativeFindingRecordingSpec extends AnyWordSpec with GivenWh
         operation = "collectLocalPublication", properties = List(Property("input", Record.data("requestIdentity" -> "spec-owner-publication-preflight",
           "targetIdentity" -> "unconfigured-target", "ownerSessionId" -> id), None))), actor)))
     def start(proposal: Option[String] = None): String = invoke[V.GoalPhaseStartResult]("startGoalPhase", NativeWorkflowOperationInputFixture.goal(_input, proposal)).sessionId
-    def advance(id: String): V.GoalPhaseAdvanceResult = invoke[V.GoalPhaseAdvanceResult]("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(id))
+    def advance(id: String): V.GoalPhaseAdvanceResult = advance_with_test_strategy(directory, () =>
+      invoke[V.GoalPhaseAdvanceResult]("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(id)))(call)
     def current(id: String): InstanceRecord = {
       var value = Option.empty[InstanceRecord]
       prepare(call => call.goalCurrentC(InstanceIdentity(id)).map(v => { value = Some(v); () }))
@@ -1196,8 +1238,6 @@ final class GoalPhaseNativeFindingRecordingSpec extends AnyWordSpec with GivenWh
     observe: (WorkflowInteraction[S.Request, Nothing], String, String) => Unit = (_, _, _) => ()):
       (String, V.GoalPhaseAdvanceResult, WorkflowInteraction[S.Request, Nothing]) = {
     val id = e.start()
-    GoalPhaseStrategyCallerFixture.adopt(e.directory, "phase", e.advance(id))(e.call)
-    GoalPhaseStrategyCallerFixture.adopt(e.directory, "step", e.advance(id))(e.call)
     val issued = e.advance(id)
     withClue(issued.message + "\n") { issued.work.map(_.kind) shouldBe Some("ImplementStep") }
     Files.writeString(e.directory.resolve("repository/step-1.txt"), "Assigned required implementation.\n")

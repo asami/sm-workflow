@@ -478,6 +478,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     weeklyFact: Option[GoalPhaseStrategicTaskDesign.WeeklyFact] = None,
     strategicPriorAstra: Option[GoalPhaseStrategicTaskDesign.RouteOutcome] = None,
     phaseStrategy: Option[GoalPhaseStrategy.Saved] = None,
+    adoptedRepair: Option[O.State] = None,
     stepStrategy: Option[GoalPhaseStrategy.Saved] = None,
     adoptedStepStrategies: Map[String, GoalPhaseStrategy.Attempt] = Map.empty,
     strategyLegacySteps: Option[Set[String]] = None,
@@ -3522,11 +3523,11 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                     cursor.dependencyChain.resolveC(direction.target.predecessor)
                   else F.invalid("source direction crosses the actual reconstructed dependency lineage")
                 }
-                policy <- value.documents.map(documents => P.policyC(value.controller.plan, documents, selectedpaths).map(Some(_)))
-                  .getOrElse(Consequence.success(Option.empty[P.Policy]))
+                policy <- P.retainedPolicyC(cursor.documentpolicy, value.controller.plan, selectedpaths)
                 nextport = if (projected.nonEmpty) new Port(d.copy(candidatePaths = selectedpaths), definition,
                   acknowledgement, _projection_mode = true) else this
                 result <- nextport._next_cursor_c(cursor.copy(from = value.record, controller = value.controller,
+                  adoptedRepair = Option.when(value.controller.stage == O.Stage.Repair)(value.controller),
                   projectedpaths = projected.orElse(cursor.projectedpaths),
                   documents = value.documents, documentpolicy = policy, candidate = None, validation = None,
                   decisioncontext = value.decisionContext, recordingCandidate = None,
@@ -5473,15 +5474,24 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         }
     }
 
+    /** A remaining Plan adopted at Repair changes the Plan that the old design
+      * covers. Its unissued repair takes the current design first. Any later
+      * semantic result changes the controller and ends this frontier.
+      */
+    private def _adopted_repair_strategy(cursor: Cursor): Boolean =
+      cursor.controller.stage == O.Stage.Repair && cursor.phaseStrategy.nonEmpty &&
+        cursor.controller.cursor < cursor.controller.plan.steps.size && cursor.adoptedRepair.contains(cursor.controller)
+
     private def _strategy_frontier(cursor: Cursor): Boolean =
-      cursor.controller.stage == O.Stage.Implementation || _reconstructed_validation_strategy(cursor)
+      cursor.controller.stage == O.Stage.Implementation || _reconstructed_validation_strategy(cursor) ||
+        _adopted_repair_strategy(cursor)
 
     private def _reconstructed_validation_source(cursor: Cursor): Option[GoalPhaseNativeValidation.Saved] =
       cursor.reconstructedValidationSource.filter(saved => _reconstructed_validation_strategy(cursor) &&
         cursor.controller.candidate.contains(saved.payload.candidate))
 
     private def _reconstructed_strategy_current_c(source: F.Session, cursor: Cursor, core: ActionCall.Core): Consequence[Unit] =
-      if (cursor.controller.stage == O.Stage.Implementation) Consequence.unit
+      if (cursor.controller.stage == O.Stage.Implementation || _adopted_repair_strategy(cursor)) Consequence.unit
       else if (!_reconstructed_validation_strategy(cursor) ||
           GoalPhaseNativeValidation.isCarriedPrefix(cursor.from.causation.value) ||
           cursor.from.causation.value.startsWith("ordered-qualification-selected:"))
@@ -5508,7 +5518,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       val state = cursor.controller
       val phase = GoalPhaseStrategy.Binding(source.current.identity.value, state.plan, state.base)
       if (!cursor.phaseStrategy.exists(saved => GoalPhaseStrategy.adopted(saved.value, phase))) {
-        if (state.stage == O.Stage.Validation && cursor.phaseStrategy.exists(saved => saved.value.binding != phase &&
+        if (state.stage != O.Stage.Implementation && cursor.phaseStrategy.exists(saved => saved.value.binding != phase &&
             saved.value.disposition != "adopted" && !GoalPhaseStrategy.conclusivelyUnsent(saved.value)))
           _wait_cursor_c(cursor, "Prior Phase strategy requires reconciliation before a new design can be issued.")
         else _reconstructed_strategy_current_c(source, cursor, core).flatMap(_ => GoalPhaseStrategy.advanceC(source, d, cursor.from, phase,
@@ -8346,7 +8356,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     private def _step_binding_c(cursor: Cursor):
       Consequence[(GoalPhaseStepStrategy.Binding, Vector[GoalPhaseRepairPlanningContinuation.AcceptedPredecessor])] =
       cursor.phaseStrategy.map(saved => GoalPhaseStepStrategy.bindingWithPlanningC(cursor.controller, saved.value,
-        cursor.completedCandidates, reconstructedValidation = _reconstructed_validation_strategy(cursor)))
+        cursor.completedCandidates, reconstructedValidation = _reconstructed_validation_strategy(cursor),
+        adoptedRepair = _adopted_repair_strategy(cursor)))
         .getOrElse(F.invalid("Step strategy requires its adopted Phase design"))
 
     private def _issued_purpose(cursor: Cursor, semantic: O.Semantic, failure: Option[S.CheckFailureContext],

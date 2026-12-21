@@ -8,7 +8,7 @@ import GoalPhaseOrderedProgression as O
 
 /** Business projection of closed Steps; Markdown never supplies execution facts.
   * @since   Oct. 17, 2026
-  * @version Oct. 25, 2026
+  * @version Dec. 22, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseDocumentProgress {
@@ -75,6 +75,11 @@ private[smworkflow] object GoalPhaseDocumentProgress {
       if (previouslyWritten || block.nonEmpty) policyC(plan, documents, fixedCandidatePaths).map(Some(_))
       else Consequence.success(None)
     }
+
+  /** Plan adoption keeps the existing progress selection and never enables it. */
+  def retainedPolicyC(previous: Option[Policy], plan: O.Plan,
+    fixedCandidatePaths: Vector[String]): Consequence[Option[Policy]] =
+    previous.fold(Consequence.unit)(_.validateC(plan, fixedCandidatePaths)).map(_ => previous)
 
   def mergeC(currentText: String, phase: String, previous: Option[Projection],
     desired: Projection): Consequence[Merged] = {
