@@ -185,6 +185,36 @@ or atomic remote transaction: completed repositories remain completed if another
 fails. A new synchronization intent against later repository changes is distinct
 from collecting a previous terminal result.
 
+## Typed operation context — cutover contract
+
+The ordinary directory-list entry takes an absolute checkout directory as its
+business input. CNCF resolves the admitted workspace, checkout root, local
+branch, remote, destination branch and endpoint from the relevant trusted
+policy and Git observations. The workflow selects the ordinary sync and
+validation policies for that context. Each operation uses its own trusted
+permissions. A local publication setting applies to publication alone.
+
+At cutover, remove the obsolete public
+`textus.subsystem.process-execution.plan` property from CAR defaults and
+operator settings. Use the new operation settings or ordinary defaults. Map
+any intended restriction to the new trusted permissions before enabling its
+affected operation. The launcher has one operation context path. Historical
+Session records remain readable.
+
+On continuation, compare the original Session's checkout, source and
+destination with the currently admitted operation, and verify the retained
+candidate and the checks applicable to the next action. Unrelated settings
+are outside the comparison. A changed target or missing permission is a
+specific setup or admission outcome before its effect. The workflow retains
+the original Session, accepted results and history.
+
+Acceptance exercises the installed directory-only entry using the NICT
+KnowledgeHub settings shape after the one-time configuration change. Use an
+isolated checkout with a local upstream and the equivalent trusted local
+publication capability. Verify actual native child Start, and qualify the
+unrelated-setting and crossed-target cases during ordinary continuation.
+Keep the existing defaults for sync mode and uncommitted changes.
+
 ## B1 configured clean-batch entry — 2026-11-05
 
 `RepositorySyncService.syncRepositoryDirectories` needs only the selected
