@@ -353,8 +353,7 @@ final class RepositorySyncDirectoryListPurposeSpec extends AnyWordSpec with Give
             read_value[A](take(owner.executeOperationResponseInContext(Request.of(component = component.name,
               service = "RepositorySyncService", operation = operation, properties = properties), actor)))
           def batch(session: Option[String] = None): V.RepositoryDirectoryBatchResult =
-            invoke(RepositorySyncDirectoryList.syncOperation, session.toList.map(Property("sessionId", _, None)) :+
-              Property("input", Record.data("syncMode" -> "FULL_STATE"), None))
+            invoke(RepositorySyncDirectoryList.syncOperation, session.toList.map(Property("sessionId", _, None)))
           def indexedState(): (GitObjectId, Vector[GitStatusEntry]) = {
             var observed = Option.empty[(GitObjectId, Vector[GitStatusEntry])]
             prepare(call => for {

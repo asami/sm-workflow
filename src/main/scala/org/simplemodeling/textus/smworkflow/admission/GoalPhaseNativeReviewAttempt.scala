@@ -1095,7 +1095,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       expectedCriteria = input.selectedPlan.effectiveAcceptance.toVector.flatMap(
         GoalPhaseAcceptanceBoundary.applicable(_, input.kind)).map(_.identity)
       if GoalPhaseApiReview.coverageCriteria(packet).contains(expectedCriteria)
-      facts <- GoalPhaseApiReview.checkFacts(context.checks.asJson)
+      facts <- NativeWorkflowOperationOutput.goalReviewCheckFacts(context.checks)
       if original.hcursor.downField("review").downField("checks").focus.contains(facts)
       matches = context.checks.filter(_.identity == req.checkIdentity)
       if matches.size == 1
@@ -1143,7 +1143,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       expectedCriteria = input.selectedPlan.effectiveAcceptance.toVector.flatMap(
         GoalPhaseAcceptanceBoundary.applicable(_, input.kind)).map(_.identity)
       if GoalPhaseApiReview.coverageCriteria(packet).contains(expectedCriteria)
-      facts <- GoalPhaseApiReview.checkFacts(context.checks.asJson)
+      facts <- NativeWorkflowOperationOutput.goalReviewCheckFacts(context.checks)
       if original.hcursor.downField("review").downField("checks").focus.contains(facts)
       paths <- original.hcursor.downField("coverage").downField("groups").downArray.get[Vector[String]]("paths").toOption
       files <- original.hcursor.get[Vector[Json]]("files").toOption

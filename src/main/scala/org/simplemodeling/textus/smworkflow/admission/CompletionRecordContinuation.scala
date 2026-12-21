@@ -81,12 +81,26 @@ private[smworkflow] object CompletionRecordContinuation {
     state <- StandaloneFixNativeRun.recordC(source.deepMerge(Json.obj("localClosure" -> facts)))
   } yield state
 
-  def bindC(creation: ComponentCreate, d: GoalPhaseNativeRun.Declaration): Consequence[spec.ServiceDefinition] = for {
-    evidence <- NativeExternalEvidence.bindBoundedC(creation.configuration, BoundedWorkRuntime.host(d))
+  private final case class Host(persistence: GoalPhaseRuntimeParameters.Persistence,
+    completionRecords: Option[CompletionRecords.Policy], managedDevelopment: Option[ManagedDevelopmentRuntime.Policy],
+    releaseOrdinal: Option[Int], candidatePaths: Option[Vector[String]])
+
+  def bindC(creation: ComponentCreate, d: GoalPhaseNativeRun.Declaration): Consequence[spec.ServiceDefinition] =
+    _bind_c(creation, Host(GoalPhaseRuntimeParameters.Persistence(d.configuration, d.instances, d.continuations),
+      d.completionRecords, d.managedDevelopment, Some(d.closureInstallation.toVector.flatMap(_.policy.programs)
+        .find(_.step == GoalPhaseNativeReleaseClosure.programIdentity).map(_.ordinal).getOrElse(0)), Some(d.candidatePaths)))
+
+  def bindC(creation: ComponentCreate, persistence: GoalPhaseRuntimeParameters.Persistence,
+    completionRecords: Option[CompletionRecords.Policy], managedDevelopment: Option[ManagedDevelopmentRuntime.Policy])
+      : Consequence[spec.ServiceDefinition] =
+    _bind_c(creation, Host(persistence, completionRecords, managedDevelopment, None, None))
+
+  private def _bind_c(creation: ComponentCreate, d: Host): Consequence[spec.ServiceDefinition] = for {
+    evidence <- NativeExternalEvidence.bindC(creation.configuration, d.persistence)
   } yield NativeWorkflowDescriptionMetadata.service(SmWorkflowComponent.CompletionRecordClosureServiceService,
     spec.OperationDefinitionGroup(NonEmptyVector.of(new Operation(true, d, evidence), new Operation(false, d, evidence))))
 
-  private def sourceC(family: String, d: GoalPhaseNativeRun.Declaration, storage: WorkflowComponentStorage,
+  private def sourceC(family: String, d: Host, storage: WorkflowComponentStorage,
     current: InstanceRecord, core: ActionCall.Core): Consequence[Source] = {
     if (family == "phase") for {
       starts <- storage.bindMechanicalC(GoalPhaseNativeRun.startOperation, GoalPhaseNativeRun.codec)
@@ -104,7 +118,7 @@ private[smworkflow] object CompletionRecordContinuation {
         payload.input.plan.steps.flatMap(_.ownedPaths).distinct,
         CompletionRecords.selected(d.completionRecords, family, payload.input.plan.phase),
         Vector(saved.receipt.reference.identity + "@" + saved.receipt.reference.revision, payload.input.review),
-        "goal-step-" + d.closureInstallation.toVector.flatMap(_.policy.programs).find(_.step == GoalPhaseNativeReleaseClosure.programIdentity).map(_.ordinal).getOrElse(0),
+        "goal-step-" + d.releaseOrdinal.getOrElse(payload.input.plan.steps.size + 1),
         phaseProgression, GoalPhasePostCompletionSync.codec.encode(payload))
     } yield source
     else {
@@ -139,7 +153,7 @@ private[smworkflow] object CompletionRecordContinuation {
     "terminalCausation" -> native.terminalCausation.value.asJson, "entityRevision" -> native.entityRevision.value.toString.asJson,
     "source" -> source.asJson.mapObject(_.add("accepted", acceptedText(source.accepted).asJson)))
 
-  private final class Operation(describe: Boolean, d: GoalPhaseNativeRun.Declaration, evidence: NativeExternalEvidence.Reader) extends spec.OperationDefinition {
+  private final class Operation(describe: Boolean, d: Host, evidence: NativeExternalEvidence.Reader) extends spec.OperationDefinition {
     private val declared = SmWorkflowComponent.CompletionRecordClosureServiceService
     val specification = NativeWorkflowDescriptionMetadata.operation(if (describe) declared.DescribeCompletionRecordClosureOperation else declared.AdvanceCompletionRecordClosureOperation)
     def createOperationRequest(incoming: Request): Consequence[OperationRequest] = for {
@@ -161,7 +175,8 @@ private[smworkflow] object CompletionRecordContinuation {
           definition <- if (input.family == "phase") GoalPhaseRuntimeCatalog.loadC().map(_.definition)
             else if (input.family == "goal-task") GoalTaskRuntimeCatalog.loadC() else DelegateTaskRuntimeCatalog.loadC()
           storage <- WorkflowComponentStorage.bindC(ComponentCreate(core.component.get.subsystem.get, org.goldenport.cncf.component.ComponentOrigin.Builtin),
-            SmWorkflowComponent.componentId, d.configuration, Vector(definition), d.instances, d.continuations)
+            SmWorkflowComponent.componentId, d.persistence.configuration, Vector(definition),
+            d.persistence.instances, d.persistence.continuations)
           instances <- storage.bindInstancesC()(using context)
           current <- instances.loadC(InstanceIdentity(input.sessionId))(using context)
             .flatMap(_.filter(_.definition == definition).map(Consequence.success).getOrElse(invalid("No same-owner definition/Session exists")))
@@ -202,8 +217,12 @@ private[smworkflow] object CompletionRecordContinuation {
                 _ <- ManagedDevelopmentRuntime.claimRegisteredWorktreeC(selected, d.managedDevelopment, source.root,
                   "completion:" + input.sessionId + ":" + input.terminalRevision.get)
                 confirmed <- ManagedDevelopmentRuntime.bindRegisteredWorktreeC(selected, d.managedDevelopment, source.root)
+                staging <- d.candidatePaths.fold(
+                  if (source.family == "phase") GoalPhasePostCompletionSync.codec.decode(source.accepted)
+                    .fold(invalid, value => Consequence.success(value.input.plan.phaseOwnedPaths))
+                  else Consequence.success(source.owned))(Consequence.success)
                 plan <- CompletionRecords.captureC(confirmed, current.identity.value, source.family, source.scope, source.tree,
-                  source.evidence, source.paths, source.owned, d.candidatePaths, allowApplied = true)
+                  source.evidence, source.paths, source.owned, staging, allowApplied = true)
                 payload = Payload(actual, source, plan, input.authorityReference.get.identity, input.authorityReference.get.revision, "Prepared")
                 completed <- adapter.executeC(WorkflowTerminalClosureContinuation.Intent(native,
                   reference(input.sessionId, input.terminalRevision.get, "admitted"), ProgressionReference(source.progression),
@@ -221,7 +240,7 @@ private[smworkflow] object CompletionRecordContinuation {
     V.CompletionRecordClosureView(id, source.family, source.scope, status, revision, GoalPhaseNativeMetadata.record(facts), commit,
       "Original terminal, accepted work, base and verification remain retained. Publication, return and synchronization retain their original separate outcomes.")
 
-  private def continueC(d: GoalPhaseNativeRun.Declaration, storage: WorkflowComponentStorage,
+  private def continueC(d: Host, storage: WorkflowComponentStorage,
     admitted: WorkflowMechanicalTransition.Receipt[Payload], core: ActionCall.Core, revision: String): Consequence[V.CompletionRecordClosureView] = for {
     mechanical <- storage.bindMechanicalC(operation, codec)
     instances <- storage.bindInstancesC()(using core.executionContext)
@@ -319,12 +338,12 @@ private[smworkflow] object CompletionRecordContinuation {
     codec.encode(value.receipt.payload.value), value.receipt.payload.value.commit)).getOrElse(
     view(saved.next.identity.value, saved.payload.value.source, "Incomplete", revision, codec.encode(saved.payload.value), None))
 
-  private def saveC(d: GoalPhaseNativeRun.Declaration, adapter: WorkflowManagedMechanicalTransition[Payload],
+  private def saveC(d: Host, adapter: WorkflowManagedMechanicalTransition[Payload],
     from: InstanceRecord, revision: String, role: String, payload: Payload, complete: Boolean, core: ActionCall.Core): Consequence[WorkflowMechanicalTransition.Receipt[Payload]] = {
     val entry = HistoryEntry(HistorySequence(from.history.size.toLong + 1), from.revision.next,
       if (complete) Lifecycle.Completed else Lifecycle.Active, if (complete) None else from.currentProgression,
       from.correlation, CausationReference("completion-records:" + role), from.derivedCompositeOccurrence, from.committedPredecessor, None)
-    adapter.executeC(WorkflowMechanicalTransition.Intent(d.configuration, reference(from.identity.value, revision, role), from,
+    adapter.executeC(WorkflowMechanicalTransition.Intent(d.persistence.configuration, reference(from.identity.value, revision, role), from,
       from.revision, entry, TypedValue(codec.typeIdentity, payload)), empty)(using core.executionContext).map(_.receipt)
   }
 }

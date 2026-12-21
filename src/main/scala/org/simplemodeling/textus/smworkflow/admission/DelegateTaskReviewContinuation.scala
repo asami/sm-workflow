@@ -96,7 +96,8 @@ private[smworkflow] object DelegateTaskReviewContinuation {
       target.original.sourceRevision > 0 && target.original.sourceRevision < Long.MaxValue &&
       target.original.work.sourceRevision == target.original.sourceRevision.toString &&
       issuedRequest.get[String]("expectedRevision").toOption.contains((target.original.sourceRevision + 1).toString) &&
-      issuedWork.asJson == target.original.work.asJson &&
+      (issuedWork.asJson == target.original.work.asJson ||
+        (issuedWork.validationProof.nonEmpty && target.original.work.referenceValidation == issuedWork)) &&
       issuedRequest.downField("context").focus.exists(_.isObject) &&
       target.asJson == json && Vector(target.componentInstance, target.sessionId, target.participant).forall(exact) &&
       target.frontierRevision > 0 && target.frontier.isObject && target.participant == target.business.state.participant &&
@@ -190,8 +191,9 @@ private[smworkflow] object DelegateTaskReviewContinuation {
                 issuedJson <- WorkflowWorkOrderJsonV1.encodeC(interaction, N.inputCodec).flatMap(s =>
                   io.circe.parser.parse(s).fold(e => N.invalid(e.message), Consequence.success))
                 source <- N.loadPayloadC(storage, current.identity.value, revision, core)
-                hydrated <- N.hydrateStateC(work.state, current.identity.value, core, Some(source))
-                actualWork = work.copy(state = hydrated)
+                hydrated <- if (work.validationProof.nonEmpty && work.matchesCheckpoint(source.state)) Consequence.success(source.state)
+                  else N.hydrateStateC(work.state, current.identity.value, core, Some(source))
+                actualWork = work.copy(state = hydrated, validationProof = None)
                 _ <- if (work.session == current.identity.value && work.sourceRevision == revision.toString &&
                   hydrated == source.state && work.state.stage == "Review" &&
                   (if (blocking) completion.result.value.outcome == "repair" && completion.result.value.findings.nonEmpty

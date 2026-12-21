@@ -39,14 +39,23 @@ private[smworkflow] object NativeWorkflowOperationOutput {
   def response(value: RecordPresentable): OperationResponse =
     OperationResponse.RecordResponse(value.toRecord())
 
-  def goalWork(value: GoalPhaseNativeWork.Request, reviewContext: Option[V.WorkflowReviewContext] = None): V.GoalPhaseWorkView =
+  def goalWork(value: GoalPhaseNativeWork.Request, reviewContext: Option[V.WorkflowReviewContext] = None,
+    evidenceOwner: Option[ReviewCheckEvidence.Owner] = None): V.GoalPhaseWorkView =
     V.GoalPhaseWorkView(value.kind, value.purpose, value.stepIdentity, _goal_plan(value.selectedPlan),
       _goal_snapshot(value.originalBase), value.completed.map(_goal_closed), value.candidate.map(_goal_snapshot),
       value.checksReceipt, value.repairDirective.map(d => V.GoalPhaseRepairDirective(d.reason, d.findings)),
-      value.review.map(r => V.GoalPhaseNativeReviewContext(r.changedPaths, r.diff, r.checks.map(_goal_check), reviewContext,
+      value.review.map(r => V.GoalPhaseNativeReviewContext(r.changedPaths, r.diff, r.validationProof.fold(
+        r.checks.map(receipt => evidenceOwner.fold(_goal_check(receipt))(owner =>
+          V.GoalPhaseNativeCheckReceipt(receipt.identity, receipt.termination, receipt.exitCode, "", "",
+            receipt.sbt.map(_sbt_facts), None, Some(ReviewCheckEvidence.summary(owner, receipt))))))(_.checks.flatMap(check =>
+          check.hcursor.get[String]("checkIdentity").toOption.map(identity => V.GoalPhaseNativeCheckReceipt(identity,
+            check.hcursor.get[String]("termination").getOrElse("unavailable"), check.hcursor.get[Int]("exitCode").toOption, "", "",
+            check.hcursor.get[WorkflowSbtValidation.Facts]("facts").toOption.map(_sbt_facts), None,
+            Some(GoalPhaseNativeMetadata.record(check)))))), reviewContext,
         r.metadata.map(batch => GoalPhaseNativeMetadata.record(batch.asJson)),
         r.priorReviews.map(prior => GoalPhaseNativeMetadata.record(prior.asJson)),
-        dependencyValidations = r.dependencyValidations.flatMap(GoalPhaseNativeDependencyValidation.publicView),
+        dependencyValidations = r.dependencyValidations.flatMap(payload => GoalPhaseNativeDependencyValidation.publicView(payload,
+          evidenceOwner.map(owner => GoalPhaseNativeDependencyValidation.reviewEvidenceOwner(owner.session, payload)))),
         triageJudgment = r.triageJudgment.map(j => GoalPhaseNativeMetadata.record(j.asJson)),
         qualification = r.qualification.map(q => GoalPhaseNativeMetadata.record(GoalPhaseQualification.codec.encode(q))))),
       value.decisionContext.map(d => V.GoalPhaseOrderedDecisionContext(_goal_result(d.requestingResult), d.choice, d.rationale,
@@ -103,7 +112,8 @@ private[smworkflow] object NativeWorkflowOperationOutput {
     payload.receipts.take(terminal + 1).map(_.identity)
   }
 
-  def goalWorkRequestC(work: WorkflowInteraction[GoalPhaseNativeWork.Request, Nothing], core: ActionCall.Core): Consequence[V.GoalPhaseAdvanceResult] =
+  def goalWorkRequestC(work: WorkflowInteraction[GoalPhaseNativeWork.Request, Nothing], core: ActionCall.Core,
+    compactReview: Boolean = true): Consequence[V.GoalPhaseAdvanceResult] =
     if (GoalPhaseNativeWorkContinuation.programRepairSelected(work))
       Consequence.success(goalWait(work.handle.instanceIdentity.value,
         "The owning runtime is processing the included OpenAI repair.", "included-repair"))
@@ -114,18 +124,23 @@ private[smworkflow] object NativeWorkflowOperationOutput {
       mode <- NativeWorkflowIssuedWorkContext.goalModeC(value.kind)
       issuedContext <- NativeWorkflowIssuedWorkContext.fromIssuedC(work, mode, GoalPhaseNativeWork.inputCodec)
       reviewContext <- NativeReviewContext.goalC(core, work)
+      evidenceOwner = Option.when(compactReview && Set("ReviewStep", "ReviewPhase")(value.kind))(
+        goalReviewEvidenceOwner(work.handle.instanceIdentity.value, value)).flatten
       observed = value.review.toVector.flatMap(_.checks) ++
         value.triage.toVector.flatMap(_.checks) ++ value.checkFailure.toVector.flatMap(_.validation.receipts)
-      purpose = if (observed.exists(RepositorySyncNativeMergeValidation.emptyAdmission)) value.purpose + " ADMISSION対象0件"
-        else value.purpose
+      emptyadmission = value.review.flatMap(_.validationProof).exists(_.checks.exists(check =>
+        check.hcursor.get[String]("verdict").contains("admission-empty") && check.hcursor.get[Int]("exitCode").contains(0)))
+      purpose = if (emptyadmission || observed.exists(RepositorySyncNativeMergeValidation.emptyAdmission))
+        value.purpose + " ADMISSION対象0件" else value.purpose
       description = value.repairToolEvidence.fold(purpose)(evidence =>
         purpose + s" Retained ${evidence.observations.size} Scala diagnostic tool observations.")
       message = if (Set("RepairStep", "ReviewStep", "ReviewPhase")(value.kind)) _work_message(work, description) else description
     } yield V.GoalPhaseAdvanceResult(work.handle.instanceIdentity.value, "Request", message,
       Some(GoalPhaseNativeRun.completionOperation.operation), Some(work.handle.instanceIdentity.value), Some("GoalPhaseWorkResult"),
-      None, None, Some(goalWork(value, reviewContext)), None, None, None, None, None, None, Some(issuedContext), None, None, progress, None, None, None, None, Vector.empty, None)
+      None, None, Some(goalWork(value, reviewContext, evidenceOwner)), None, None, None, None, None, None, Some(issuedContext), None, None, progress, None, None, None, None, Vector.empty, None)
 
-  def goalHumanC(question: WorkflowInteraction[GoalPhaseOrderedHumanDecision.Input, Nothing], core: ActionCall.Core):
+  def goalHumanC(question: WorkflowInteraction[GoalPhaseOrderedHumanDecision.Input, Nothing], core: ActionCall.Core,
+    compactReview: Boolean = true):
     Consequence[V.GoalPhaseAdvanceResult] = for {
     value <- decisionInputC(question)
     _ <- if (value != null && value.work != null) Consequence.unit
@@ -143,7 +158,10 @@ private[smworkflow] object NativeWorkflowOperationOutput {
   } yield V.GoalPhaseAdvanceResult(question.handle.instanceIdentity.value, "Human", reason,
       Some(GoalPhaseOrderedHumanDecision.completionOperation.operation), Some(question.handle.instanceIdentity.value),
       Some("GoalPhaseOrderedDecisionAnswer"), None, None, None,
-      Some(V.GoalPhaseHumanQuestion(goalWork(value.work), _goal_result(value.result), reason,
+      Some(V.GoalPhaseHumanQuestion(goalWork(value.work, evidenceOwner =
+        Option.when(compactReview && Set("ReviewStep", "ReviewPhase")(value.work.kind))(
+          goalReviewEvidenceOwner(question.handle.instanceIdentity.value, value.work)).flatten),
+        _goal_result(value.result), reason,
         choices, Some(context), GoalPhasePlanRevision.publicCaptured(value.planRevision),
         value.sourceHistoryRecovery.map(GoalPhaseSourceHistoryRecovery.targetRecord),
         value.developmentReconstruction.map(context => GoalPhaseNativeMetadata.record(
@@ -255,7 +273,18 @@ private[smworkflow] object NativeWorkflowOperationOutput {
         Some(RepositorySyncNativeConflictContinuation.completionOperation.operation), Some(work.handle.instanceIdentity.value),
         Some("RepositorySyncConflictResult"), None, None, Some(repositoryConflict(value)), None, None, None, Some(issuedContext), None, None, None, None, None, Vector.empty)
 
-  def repositoryReviewRequestC(work: WorkflowInteraction[RepositorySyncNativeMergeReview.Request, Nothing], core: ActionCall.Core):
+  private[admission] def goalReviewEvidenceOwner(session: String, value: GoalPhaseNativeWork.Request):
+      Option[ReviewCheckEvidence.Owner] = for {
+    candidate <- value.candidate
+    reference <- value.checksReceipt
+  } yield ReviewCheckEvidence.Owner(session, candidate.tree, reference, "1")
+
+  private[admission] def repositoryReviewEvidenceOwner(session: String, value: RepositorySyncNativeMergeReview.Request):
+      ReviewCheckEvidence.Owner =
+    ReviewCheckEvidence.Owner(session, value.indexTree, value.instanceIdentity, value.validatedRevision.toString)
+
+  def repositoryReviewRequestC(work: WorkflowInteraction[RepositorySyncNativeMergeReview.Request, Nothing], core: ActionCall.Core,
+    compactReview: Boolean = true):
     Consequence[V.RepositorySyncAdvanceResult] =
     if (RepositorySyncNativeMergeReviewContinuation.providerSelected(work))
       Consequence.success(repositoryWait(work.handle.instanceIdentity.value,
@@ -266,16 +295,30 @@ private[smworkflow] object NativeWorkflowOperationOutput {
       if (value.judgmentMode == "triage") NativeWorkflowIssuedWorkContext.Mode.Analysis else NativeWorkflowIssuedWorkContext.Mode.Review,
       RepositorySyncNativeMergeReview.inputCodec)
     reviewContext <- NativeReviewContext.repositoryC(core, work)
-    receipts <- value.checks.foldLeft(Consequence.success(Vector.empty[V.RepositorySyncNativeValidationReceipt])) { (prior, receipt) => for {
+    owner = repositoryReviewEvidenceOwner(work.handle.instanceIdentity.value, value)
+    receipts <- value.validationProof match {
+      case Some(proof) => proof.checks.foldLeft(Consequence.success(Vector.empty[V.RepositorySyncNativeValidationReceipt])) { (prior, check) => for {
+        values <- prior
+        identity <- check.hcursor.get[String]("identity").fold(e => Consequence.stateConflict(e.message), Consequence.success)
+        termination <- check.hcursor.get[String]("termination").fold(e => Consequence.stateConflict(e.message), Consequence.success)
+        code <- check.hcursor.get[Int]("exitCode").fold(e => Consequence.stateConflict(e.message), Consequence.success)
+      } yield values :+ V.RepositorySyncNativeValidationReceipt(identity, termination, code, "", "",
+        None, Some(GoalPhaseNativeMetadata.record(check))) }
+      case None => value.checks.foldLeft(Consequence.success(Vector.empty[V.RepositorySyncNativeValidationReceipt])) { (prior, receipt) => for {
       values <- prior
       code <- receipt.exitCode.map(Consequence.success).getOrElse(
         Consequence.stateConflict("Merge review has no completed check exit status"))
-    } yield values :+ V.RepositorySyncNativeValidationReceipt(receipt.identity, receipt.termination, code, receipt.stdout, receipt.stderr,
-      receipt.processObservation.map(p => GoalPhaseNativeMetadata.record(WorkflowSbtCapture.projection(p)))) }
+    } yield values :+ (if (compactReview)
+      V.RepositorySyncNativeValidationReceipt(receipt.identity, receipt.termination, code, "", "", None,
+        Some(ReviewCheckEvidence.summary(owner, receipt)))
+    else V.RepositorySyncNativeValidationReceipt(receipt.identity, receipt.termination, code,
+      receipt.stdout, receipt.stderr,
+      receipt.processObservation.map(p => GoalPhaseNativeMetadata.record(WorkflowSbtCapture.projection(p))), None)) }
+    }
     view = V.RepositorySyncMergeReviewWorkView(value.localTip, value.remoteTip, value.indexTree, value.changedPaths,
       value.localDiff, value.remoteDiff, value.validationMode, value.validationReason, value.selectedChecks, receipts, Some(reviewContext),
       if (value.judgmentMode == "triage") Some("triage") else None, value.uncertainties, value.priorReview.map(p => GoalPhaseNativeMetadata.record(
-        RepositorySyncNativeMergeReview.inputCodec.encode(value).hcursor.downField("payload").downField("priorReview").focus.get)))
+        RepositorySyncNativeMergeReview.inputCodec.encode(value.copy(checks = Vector.empty)).hcursor.downField("payload").downField("priorReview").focus.get)))
   } yield V.RepositorySyncAdvanceResult(work.handle.instanceIdentity.value, "Request", _work_message(work,
     if (value.judgmentMode == "triage") "Independently triage only the captured merge uncertainties; return clean, suspicious or decline without review findings."
       else "Independently review the selected merge."),
@@ -295,7 +338,7 @@ private[smworkflow] object NativeWorkflowOperationOutput {
       values <- prior
       code <- receipt.exitCode.map(Consequence.success).getOrElse(Consequence.stateConflict("Repair source has no completed check status"))
     } yield values :+ V.RepositorySyncNativeValidationReceipt(receipt.identity, receipt.termination, code, receipt.stdout, receipt.stderr,
-      receipt.processObservation.map(p => GoalPhaseNativeMetadata.record(WorkflowSbtCapture.projection(p)))) }
+      receipt.processObservation.map(p => GoalPhaseNativeMetadata.record(WorkflowSbtCapture.projection(p))), None) }
     review = value.review
     input = V.RepositorySyncNativeMergeRepairRequest(V.RepositorySyncNativeMergeReviewRequest(review.instanceIdentity,
       review.validatedRevision, review.localTip, review.remoteTip, review.indexTree, review.changedPaths, review.localDiff,
@@ -360,7 +403,17 @@ private[smworkflow] object NativeWorkflowOperationOutput {
         val detail = value.carLint.flatMap(_.report).fold(observed)(report =>
           observed.mapObject(_.add("carLintReport", report.asJson)))
         GoalPhaseNativeMetadata.record(detail)
-      })
+      }, None)
+  private[admission] def goalReviewCheckFacts(checks: Vector[RepositorySyncNativeMergeValidation.Receipt]): Option[Json] = {
+    val rows = checks.map { receipt =>
+      val sbt = receipt.sbt.flatMap(value => _sbt_facts(value).toRecord().toJsonStringC.toOption
+        .flatMap(raw => io.circe.parser.parse(raw).toOption))
+      Json.obj("identity" -> receipt.identity.asJson, "termination" -> receipt.termination.asJson,
+        "exitCode" -> receipt.exitCode.asJson, "sbt" -> sbt.getOrElse(Json.Null))
+    }
+    GoalPhaseApiReview.checkFacts(Json.fromValues(rows))
+  }
+
   private def _sbt_facts(value: WorkflowSbtValidation.Facts): V.WorkflowSbtValidationFacts =
     V.WorkflowSbtValidationFacts(value.kind.wire, value.outcome.wire,
       value.selection.map(s => V.WorkflowSbtTestSelection(s.testClasses, s.completedSuites, s.testsRun)), value.reason,
@@ -510,6 +563,13 @@ private[smworkflow] object NativeWorkflowOperationOutput {
       snapshot.selection.boundary.boundary.items.map(_selected_item), _human_candidates(snapshot), Some(context))
   } yield splitRequest(question.handle.instanceIdentity.value, "submitSplitHumanDirection", "SplitPhaseHumanDirectionAnswer",
     value.rationale, reasoningHuman = Some(value))
+
+  def replaceWorkInputC[A](work: WorkflowInteraction[A, Nothing], input: A): Consequence[WorkflowInteraction[A, Nothing]] =
+    work.current match {
+      case order: WorkflowContinuation.WorkOrder[A] => Consequence.success(WorkflowInteraction[A, Nothing](work.handle,
+        order.copy(request = order.request.copy(input = order.request.input.map(_.copy(value = input))))))
+      case _ => Consequence.stateConflict("Only an exact issued WorkOrder can project its original input")
+    }
 
   def workInputC[A](value: WorkflowInteraction[A, Nothing]): Consequence[A] = value.current match {
     case work: WorkflowContinuation.WorkOrder[A] => work.request.input.map(_.value).map(Consequence.success)

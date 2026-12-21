@@ -51,6 +51,81 @@ final class RepositorySyncNativeValidationApplicabilitySpec extends AnyWordSpec 
     Vector.empty, Vector.empty, "Known source inputs")
 
   "Validation before synchronizing newly committed Purposes" should {
+    "record an uncovered Purpose without inventing a product check or passing a failed registered check" in {
+      val assessment = _source_inputs(Vector("machines/workbench.el"))
+      val policy = StandardWorkflowRuntime.normalRepositoryValidation(None)
+      val skipped = V.ordinarySelection(policy, assessment).get
+      skipped.skippedAll shouldBe true
+      skipped.skippedInputs shouldBe Some(assessment.changedPaths)
+      skipped.asJson.as[RepositorySyncProgramImpact.Selection] shouldBe Right(skipped)
+      val action = GoalPhaseStepAssessment.Policy("purpose", "code", "conditional", "off", "off", Vector.empty)
+      val structural = V.Receipt("index-local", "exited", Some(0), "", "")
+      val candidate = GoalPhaseOrderedProgression.Snapshot("a" * 40, "b" * 40)
+      val accepted = take(GoalPhaseStepAssessment.assessPurposeC(action, candidate, "validation", structural,
+        Vector.empty, Vector.empty, unregisteredInputs = assessment.changedPaths, unregisteredOnly = true))
+      accepted.branch shouldBe "admit"
+      accepted.reason should include ("no product check ran or passed")
+      val check = GoalPhaseNativeValidation.Check("test", 1, WorkflowSbtValidation.Kind.Test)
+      val failed = V.Receipt("test", "exited", Some(1), "", "")
+      GoalPhaseStepAssessment.assessPurposeC(action, candidate, "validation", structural, Vector(check), Vector(failed),
+        unregisteredInputs = assessment.changedPaths, registeredOnly = true).isSuccess shouldBe false
+      GoalPhaseStepAssessment.assessPurposeC(action, candidate, "validation", structural, Vector(check), Vector(failed),
+        unregisteredInputs = assessment.changedPaths, unregisteredOnly = true).isSuccess shouldBe false
+    }
+    "limit mixed change selection to the registered scopes and keep the selected broken binding blocking" in {
+      import RepositorySyncProgramImpact as P
+      val compile = V.Check("compile", 1, WorkflowSbtValidation.Kind.Compile)
+      val missing = V.Check("asset-check", 2, setupRequired = Some("Registered asset binding is unavailable"))
+      val coverage = P.Policy(Vector(P.Coverage(compile, Vector("src"), Vector("src"), "Compile source"),
+        P.Coverage(missing, Vector("assets"), Vector("assets"), "Declared asset check")), Vector(compile, missing),
+        Vector.empty, "Independent scopes", Vector.empty)
+      val policy = StandardWorkflowRuntime.normalRepositoryValidation(Some(coverage))
+      val mixed = _source_inputs(Vector("src/Product.scala", "tools/workbench.el"))
+      val registered = V.ordinarySelection(policy, mixed).get
+      registered.checks shouldBe Vector(compile)
+      registered.skippedInputs shouldBe Some(Vector("tools/workbench.el"))
+      V.ordinarySelection(V.selectionPolicy(policy, Some(policy)), mixed) shouldBe Some(registered)
+      V.ordinarySelection(V.selectionPolicy(policy, Some(policy.copy(skipUnregistered = false))), mixed).get.checks shouldBe
+        Vector(compile, missing)
+      V.ordinarySelection(V.selectionPolicy(policy, Some(policy), Some(mixed)), mixed).get.checks shouldBe
+        Vector(compile, missing)
+      V.ordinarySelection(V.selectionPolicy(policy, Some(policy),
+        Some(mixed.copy(ordinaryUnknownPaths = Some(Vector.empty)))), mixed) shouldBe Some(registered)
+      V.setupReason(policy, mixed) shouldBe None
+      val broken = _source_inputs(Vector("assets/config.json", "tools/workbench.el"))
+      V.ordinarySelection(policy, broken).get.checks shouldBe Vector(missing)
+      V.setupReason(policy, broken) shouldBe missing.setupRequired
+    }
+    "include ordinary SBT build inputs in discovered FULL while leaving unrelated paths unregistered" in {
+      import RepositorySyncProgramImpact as P
+      val source = V.Check("ordinary-project-source", 3)
+      val full = V.Check("ordinary-project-full", 1, WorkflowSbtValidation.Kind.TestOnly, ordinaryDiscovery = true)
+      val impact = P.Policy(Vector(P.Coverage(source, Vector("src"), Vector("src"), "Registered source")),
+        Vector(full), Vector.empty, "Discovered FULL", Vector.empty)
+      val project = take(WorkflowProjectDeclaration.fromC(Some("name := \"example\""), None)).get
+      val policy = StandardWorkflowRuntime.normalRepositoryValidation(Some(impact),
+        ordinaryDiscoveryInputs = Some(project.inputs))
+      val selection = V.ordinarySelection(policy,
+        _source_inputs(Vector("build.sbt", "project/plugins.sbt", "tools/workbench.el"))).get
+      selection.depth shouldBe "FULL"
+      selection.checks shouldBe Vector(full)
+      selection.skippedInputs shouldBe Some(Vector("tools/workbench.el"))
+      val legacy = policy.copy(skipUnregistered = false, ordinaryDiscoveryInputs = None)
+      policy.matchesRetained(legacy) shouldBe true
+      policy.matchesRetained(legacy.copy(checks = legacy.checks.reverse)) shouldBe false
+      policy.matchesRetained(policy.copy(ordinaryDiscoveryInputs = Some(Vector("other")))) shouldBe false
+    }
+    "distinguish an unregistered ordinary path from a later unavailable blob observation" in {
+      import RepositorySyncDocumentInputs as D
+      val change = _source_change("tools/workbench.el", "1", "2")
+      val known = take(D.assessChangesC(Vector(change), None, _ => org.goldenport.Consequence.success(Some(true))))
+      val unavailable = take(D.assessChangesC(Vector(change), None, _ => org.goldenport.Consequence.success(None)))
+      known.unknownPaths shouldBe unavailable.unknownPaths
+      known.ordinaryUnknownPaths shouldBe Some(Vector("tools/workbench.el"))
+      unavailable.ordinaryUnknownPaths shouldBe Some(Vector.empty)
+      known.applicableTo(unavailable) shouldBe false
+      known.copy(ordinaryUnknownPaths = None).applicableTo(unavailable) shouldBe true
+    }
     "run declared mixed native checks before installation instead of manufacturing SBT batch checks" in {
       val request = WorkflowValidation.Request("python-tests", WorkflowValidation.Purpose.Test,
         WorkflowValidation.Selection(WorkflowValidation.SelectionKind.All, Vector.empty), "python-unittest", "project",
@@ -62,7 +137,32 @@ final class RepositorySyncNativeValidationApplicabilitySpec extends AnyWordSpec 
       val actual = take(RepositorySyncPurposeRuntime.selectPurposeBatchC(selection, slot, Vector(native),
         Some(RepositorySyncPurpose.BatchAdmission())))
       actual._1 shouldBe selection
-      actual._2 shouldBe None
+      actual._2 shouldBe Some(RepositorySyncPurpose.BatchAdmission())
+    }
+    "leave an unavailable inferred check outside the SBT batch and preserve prior Admission obligations" in {
+      val unavailable = V.Check("python-unittest", 1, setupRequired = Some("Missing Python binding"))
+      val fallback = V.Check("purpose-compile", 1, WorkflowSbtValidation.Kind.Compile)
+      val selection = RepositorySyncProgramImpact.Selection("FULL", "Unavailable default", Vector(unavailable), Vector.empty)
+      val slot = RepositorySyncPurpose.Slot("candidate", Vector(unavailable, fallback),
+        GoalPhaseStepAssessment.Policy("purpose", "code", "conditional", "off", "off", Vector.empty))
+      val batch = Some(RepositorySyncPurpose.BatchAdmission(Some(V.Check("earlier-test", 2, testScope = Some("admission")))))
+      take(RepositorySyncPurposeRuntime.selectPurposeBatchC(selection, slot, Vector(unavailable), batch)) shouldBe (selection -> batch)
+    }
+    "defer only the actually selected Test and keep any separately selected checks before the commit" in {
+      val compile = V.Check("compile", 1, WorkflowSbtValidation.Kind.Compile)
+      val selected = V.Check("selected-test", 2)
+      val other = V.Check("other-test", 3)
+      val focused = V.Check("extra-test-only", 4, WorkflowSbtValidation.Kind.TestOnly)
+      val batch = Some(RepositorySyncPurpose.BatchAdmission())
+      val checks = Vector(other, compile, selected, focused)
+      val slot = RepositorySyncPurpose.Slot("candidate", checks,
+        GoalPhaseStepAssessment.Policy("purpose", "code", "conditional", "off", "off", Vector.empty))
+      val simple = RepositorySyncProgramImpact.Selection("FOCUSED", "Declared checks", Vector(compile, selected), Vector.empty)
+      val deferred = take(RepositorySyncPurposeRuntime.selectPurposeBatchC(simple, slot, checks, batch, registeredOnly = true))
+      deferred._2.flatMap(_.check) shouldBe Some(selected.copy(testScope = Some("admission")))
+      val withExtra = simple.copy(checks = simple.checks :+ focused)
+      take(RepositorySyncPurposeRuntime.selectPurposeBatchC(withExtra, slot, checks, batch, registeredOnly = true)) shouldBe
+        (withExtra -> batch)
     }
     "compile each Purpose and carry one Admission Test forward to the committed batch" in {
       Given("two code Purposes with a broad Test, a focused TestOnly and required lint in their declared checks")

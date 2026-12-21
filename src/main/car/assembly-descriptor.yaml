@@ -1,11 +1,11 @@
 # Component-owned standard declarations. User configuration overrides them.
 # Run-specific Phase, Plan, paths, checks and Step programs enter at Start.
 subsystem: sm-workflow
-version: 0.1.1-SNAPSHOT
+version: 0.1.2-SNAPSHOT
 components:
   - namespace: org.simplemodeling.textus
     id: SmWorkflow
-    version: 0.1.1-SNAPSHOT
+    version: 0.1.2-SNAPSHOT
   - namespace: org.simplemodeling.textus
     id: AiRuntime
     version: 0.2.3-SNAPSHOT

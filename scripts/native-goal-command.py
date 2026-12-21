@@ -2,7 +2,7 @@
 # requires-python = ">=3.12"
 # dependencies = []
 # ///
-"""Finite native Goal, Split or Repository runtime_root actions; admission remains native-owned.
+"""Finite native workflow runtime_root actions; admission remains native-owned.
 
 PHASE-6 / S6-01 / S6-01D3D and S6-01D3F, finite caller rules.
 @since   Oct. 14, 2026
@@ -36,6 +36,7 @@ from urllib.parse import unquote, urlsplit
 
 BASE_OPTIONS = {"executable", "runtime-root", "task", "action", "output"}
 ACTION_OPTIONS = {
+    "start-standalone-fix": {"input", "approval"},
     "start-repository": {"input", "proposal"},
     "advance-repository": set(),
     "read-work": {"request"},
@@ -83,6 +84,8 @@ ACTION_OPTIONS = {
 }
 FQN = "org.simplemodeling.textus.SmWorkflow.GoalPhaseService."
 TASK_FQN = "org.simplemodeling.textus.SmWorkflow.GoalTaskService."
+STANDALONE_FQN = "org.simplemodeling.textus.SmWorkflow.StandaloneFixService."
+PREPARATION_FQN = "org.simplemodeling.textus.SmWorkflow.NativeWorkflowPreparationService."
 REPOSITORY_FQN = "org.simplemodeling.textus.SmWorkflow.RepositorySyncService."
 SPLIT_FQN = "org.simplemodeling.textus.SmWorkflow.SplitPhaseService."
 SPLIT_ROUTES = {
@@ -190,6 +193,7 @@ def native_field(value, name):
     """Read only consumed native fields, refusing contradictory spellings."""
     wire_name = {
         "sessionId": "session_id",
+        "requestIdentity": "request_identity",
         "schemaVersion": "schema_version",
         "submitOperation": "submit_operation",
         "submitSessionId": "submit_session_id",
@@ -396,7 +400,7 @@ def route_record(task_fd):
     with os.fdopen(descriptor, "r", encoding="utf-8") as stream:
         require(stat.S_ISREG(os.fstat(stream.fileno()).st_mode), "routing must be a regular file")
         value = json_object(stream.read())
-    require(set(value) == {"family", "sessionId"} and value["family"] in {"GoalTask", "GoalPhase", "SplitPhase", "RepositorySync"}
+    require(set(value) == {"family", "sessionId"} and value["family"] in {"GoalTask", "GoalPhase", "SplitPhase", "RepositorySync", "StandaloneFix"}
             and nonblank(value["sessionId"]), "invalid task routing")
     return value
 
@@ -492,6 +496,114 @@ def start(options, task_fd):
     operation = {"start": "startGoalPhase", "start-split": "startSplitPhase",
                  "start-repository": "startRepositorySync"}[options["action"]]
     return operation, pairs, None
+
+
+def start_standalone_fix(options, executable, runtime_root, task_fd, output_fd):
+    """Start and first Advance through the installed native host."""
+    routing_absent(task_fd)
+    intent_file = "standalone-start-intent.json"
+    try:
+        os.stat(intent_file, dir_fd=task_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        pass
+    else:
+        raise CallerError("Standalone Start already attempted for this task; collect its retained result")
+    source = explicit_path(options["input"])
+    input_text, input_value = read_object(source)
+    # The owning host selects its separate record of actual approval. A business
+    # request or preparation result cannot serve as that record.
+    approval_path = explicit_path(options["approval"])
+    require(approval_path.is_file(), "Standalone Start requires a host-selected approval file")
+    with selected_regular_file(approval_path) as (stream, _):
+        approval = json_object(stream.read().decode("utf-8"))
+    require(set(approval) == {"schema", "decision", "sourceReference", "input", "participant", "selectionCollection"}
+            and approval["schema"] == "sm-workflow.standalone-start-approval.v1"
+            and approval["decision"] == "approve"
+            and json.dumps(approval["input"], sort_keys=True) == json.dumps(input_value, sort_keys=True),
+            "Standalone Start requires the host's explicit approval of this exact input")
+    provenance = approval["sourceReference"]
+    require(isinstance(provenance, dict) and set(provenance) == {"identity", "revision"}
+            and all(nonblank(value) for value in provenance.values()),
+            "Standalone Start approval requires attributable source identity and revision")
+    request_id = native_field(input_value, "requestIdentity")
+    require(nonblank(request_id) and request_id == request_id.strip()
+            and not any(ord(c) < 32 or ord(c) == 127 for c in request_id),
+            "StandaloneFixInput requires an exact requestIdentity")
+    selection_id = "standalone-fix:" + request_id
+    participant = approval["participant"]
+    collection = approval["selectionCollection"]
+    require(nonblank(participant) and isinstance(collection, str) and re.fullmatch(
+        r"entity:[A-Za-z][A-Za-z0-9_]*\.[A-Za-z][A-Za-z0-9_]*\.[A-Za-z][A-Za-z0-9_]*", collection),
+        "Standalone Start approval requires the host participant and selection collection")
+    output = explicit_path(options["output"])
+    prefix = command_prefix(executable, runtime_root)
+
+    def invoke(stage, operation, arguments, interval, session=None):
+        directory = output / stage
+        with selected_output_directory(output_fd, output, directory) as stage_fd:
+            command = prefix + [operation, *arguments, "--json"]
+            context = exchange_context(command, runtime_root, directory, session)
+            context["intervalPosition"] = interval
+            if session is not None:
+                context["sessionReference"] = str(explicit_path(options["task"]) / SESSION_FILE)
+            try:
+                _, response = native_call(command, runtime_root, stage_fd, context)
+            except CallerError as error:
+                raise CallerError(f"{stage}: {error}. See {directory / 'stderr.log'}") from error
+            return response, context
+
+    def body(value):
+        return ["--input", json.dumps(value, ensure_ascii=False, allow_nan=False)]
+
+    def report(response, context):
+        display_response(response, context, options.get("presentation", "detail"))
+        response_progress(response, context)
+
+    preparation, _ = invoke("preparation", PREPARATION_FQN + "prepareStandaloneFixStart",
+        body({"input": source.as_uri(), "selectionId": selection_id, "participant": participant,
+              "origin": "ExplicitHuman", "idempotencyKey": selection_id, "selectionCollection": collection}),
+        "opening")
+    reference = native_field(preparation, "retainedImport")
+    require(preparation.get("status") == "prepared" and isinstance(reference, dict)
+            and native_field(reference, "schemaVersion") == "sm-workflow.prepared-import.v1"
+            and reference.get("operation") == "prepareStandaloneFixStart"
+            and reference.get("participantIdentity", reference.get("participant_identity")) == participant,
+            "Standalone preparation did not return a retained importer for the selected participant")
+    importer, _ = invoke("import", PREPARATION_FQN + "readPreparedImport", body(reference), "middle")
+    datastore = importer.get("datastore")
+    require(isinstance(datastore, list) and len(datastore) == 1 and isinstance(datastore[0], dict)
+            and datastore[0].get("collection") == collection,
+            "Standalone importer differs from the selected host collection")
+    records = datastore[0].get("records")
+    require(isinstance(records, list) and len(records) == 1 and isinstance(records[0], dict)
+            and set(records[0]) == {"id", "selectionPayload"} and records[0]["id"] == selection_id
+            and nonblank(records[0]["selectionPayload"]),
+            "Standalone importer differs from the selected request")
+
+    # Reserve the one Start even if the runtime's acknowledgement is lost.
+    # Preparation and read failures occur before this reservation.
+    routing_absent(task_fd)
+    try:
+        with new_file(task_fd, intent_file) as stream:
+            stream.write(json.dumps({"selectionId": selection_id, "approvalSource": provenance,
+                                     "output": str(output)}).encode("utf-8"))
+    except FileExistsError as error:
+        raise CallerError("Standalone Start already attempted for this task; collect its retained result") from error
+    started, context = invoke("start", STANDALONE_FQN + "startStandaloneFix",
+        ["--input", input_text, "--selectionId", selection_id, "--participant", participant,
+         "--idempotencyKey", selection_id, "--textus.import.data.file=" + str(output / "import/response.json")], "middle")
+    session = native_field(started, "sessionId")
+    require(started.get("kind") == "Started" and nonblank(session) and nonblank(started.get("message")),
+            "Standalone Start was not acknowledged; collect its retained result")
+    with new_file(task_fd, SESSION_FILE) as stream:
+        stream.write((json.dumps({"family": "StandaloneFix", "sessionId": session}) + "\n").encode("utf-8"))
+    report(started, context)
+    advanced, context = invoke("advance", STANDALONE_FQN + "advanceStandaloneFix",
+        ["--sessionId", session], "closing", session)
+    require(native_field(advanced, "sessionId") == session and nonblank(advanced.get("message"))
+            and advanced.get("kind") in {"Request", "Human", "Wait", "Terminal", "Incomplete"},
+            "Standalone Advance did not return control for the selected Session")
+    report(advanced, context)
 
 
 def advance(task_fd, family="GoalPhase"):
@@ -2274,6 +2386,9 @@ def execute(options):
     installed_executable(executable)
     with selected_directory(runtime_root):
         with selected_directory(task) as task_fd, selected_output_directory(task_fd, task, output) as output_fd:
+            if options["action"] == "start-standalone-fix":
+                start_standalone_fix(options, executable, runtime_root, task_fd, output_fd)
+                return
             if options["action"] == "complete":
                 complete(options, executable, runtime_root, task_fd, output_fd)
                 return

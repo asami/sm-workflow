@@ -98,6 +98,10 @@ private[smworkflow] object ThreeWorkflowLauncherAssembly {
     "RepositorySyncService.submitRepositoryConflictDecision", "RepositorySyncService.submitRepositorySyncPolicyDecision", "RepositorySyncService.submitNativeMergeRepair")
 
   private val _standard_operations = publishedMcpOperations ++ Set(
+    "DelegateTaskService.describeDelegateTaskCandidateContinuation",
+    "DelegateTaskService.recoverDelegateTaskCandidateContinuation",
+    "GoalTaskService.describeGoalTaskUnverifiedValidationContinuation",
+    "GoalTaskService.adoptGoalTaskUnverifiedValidationContinuation",
     "ManagedDevelopmentService.verifyDevelopmentArtifact",
     "ManagedDevelopmentService.detachDevelopmentArtifact",
     "ManagedDevelopmentService.pruneDevelopmentArtifact",
@@ -106,6 +110,21 @@ private[smworkflow] object ThreeWorkflowLauncherAssembly {
     "GoalPhaseService." + GoalPhaseCandidateRecovery.recoveryOperation,
     "GoalPhaseService." + GoalPhaseSourceHistoryNormalization.describeOperation,
     "GoalPhaseService." + GoalPhaseSourceHistoryNormalization.adoptionOperation,
+    "GoalPhaseService." + IncrementalSbtDiagnosisInformation.operation,
+    "GoalPhaseService." + GoalPhaseSourceHistoryRecovery.describeOperation,
+    "GoalPhaseService." + GoalPhaseSourceHistoryRecovery.recoveryOperation,
+    "GoalPhaseService." + GoalPhaseCandidateObservationContinuation.describeOperation,
+    "GoalPhaseService." + GoalPhaseCandidateObservationContinuation.continuationOperation,
+    "GoalPhaseService." + GoalPhaseWholePhaseCandidateRecovery.describeOperation,
+    "GoalPhaseService." + GoalPhaseWholePhaseCandidateRecovery.recoveryOperation,
+    "GoalPhaseService." + GoalPhaseClosureRecovery.describeOperation,
+    "GoalPhaseService." + GoalPhaseClosureRecovery.recoveryOperation,
+    "GoalPhaseService." + GoalPhaseDependencySourceRevision.describeOperation,
+    "GoalPhaseService." + GoalPhaseDependencySourceRevision.adoptionOperation,
+    "GoalPhaseService." + GoalPhaseLegacyPurposeRepairContinuation.describeOperation,
+    "GoalPhaseService." + GoalPhaseLegacyPurposeRepairContinuation.admissionOperation,
+    "GoalPhaseService." + GoalPhaseRepairPolicyAdoption.describeOperation,
+    "GoalPhaseService." + GoalPhaseRepairPolicyAdoption.adoptionOperation,
     "RepositorySyncService.syncRepositoryDirectories", "RepositorySyncService.readRepositoryDirectoryResult",
     "RepositorySyncService.refreshRepositoryDirectoryConfiguration",
     "RepositorySyncService." + RepositorySyncPushContinuation.describeOperation,
@@ -150,7 +169,8 @@ private[smworkflow] object ThreeWorkflowLauncherAssembly {
     } yield services, publishedMcpOperations, strategicSources)
   }
 
-  def bindC(creation: ComponentCreate, host: RuntimeComposition)(using context: ExecutionContext): Consequence[Vector[ServiceDefinition]] =
+  def bindC(creation: ComponentCreate, host: RuntimeComposition, compactResponse: Boolean = true)
+      (using context: ExecutionContext): Consequence[Vector[ServiceDefinition]] =
     if (creation == null || host == null || host.goal == null || host.split == null || host.splitCatalog == null ||
         host.splitStartHuman == null || host.splitAnswerHuman == null || context == null || context.clock == null)
       Consequence.configurationInvalid("Three-workflow assembly requires its owning host and independent Human evidence ports")
@@ -190,16 +210,16 @@ private[smworkflow] object ThreeWorkflowLauncherAssembly {
       NativeWorkflowSessionInput.repository(NativeWorkflowResultInput.repository(sync, creation, repository.declaration, repositoryDefinition),
         creation, repository.declaration, repositoryDefinition),
       NativeWorkflowPreparationServiceAssembly.bindWithDelegatePreparation((input, _) =>
-        _prepare_delegate_destination_c(host.goal, input)),
+        prepareDelegateDestinationC(host.goal, input)),
       DevelopmentJournalService.bind(host.goal.journalPolicy),
       CommonEvidenceService.bind(host.goal.evidencePolicy, host.goal.journalPolicy),
       DevelopmentObservationService.bind(host.goal, goalCatalog.definition),
       publication, AiRecordDiagnosticService.bind,
       ManagedDevelopmentService.bind(host.managedDevelopment, Some(ProviderPhaseDelivery.Storage(
-        host.goal.configuration, host.goal.instances, host.goal.continuations)))).map(NativeWorkflowCompactResponse.bind) :+
-      WorkflowRetainedWork.bind
+        host.goal.configuration, host.goal.instances, host.goal.continuations)))).map(service =>
+          if (compactResponse) NativeWorkflowCompactResponse.bind(service) else service) :+ WorkflowRetainedWork.bind
 
-  private def _prepare_delegate_destination_c(goal: GoalPhaseNativeRun.Declaration,
+  private[admission] def prepareDelegateDestinationC(goal: GoalPhaseNativeRun.Declaration,
     input: org.simplemodeling.textus.smworkflow.value.DelegateTaskInput): Consequence[Unit] =
     if (input.delegation.role != "destination" || input.delegation.providerPhase.nonEmpty ||
         goal.managedDevelopment.exists(policy => policy.definition.edges.exists(edge =>

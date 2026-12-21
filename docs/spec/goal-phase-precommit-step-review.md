@@ -151,6 +151,10 @@ select one exact registered suite with `advanceGoalPhase --sessionId ID
 issued. Then use ordinary `advanceGoalPhase --sessionId ID` with no special
 argument. The existing answer and candidate/check references are verified.
 The old rationale is not parsed as a test request or evidence of success.
+This route also supports a completed successful opt-in TestOnly reselection.
+The selected suite must be outside the original reselection inventory and use
+an unoccupied registered check. The replacement cases and successful prefix
+remain bound to their original results, with only the new suite executed.
 
 Before a reviewer is issued, the same operation can select a registered suite
 whose conventional Scala test source is in the checked Step candidate. A
@@ -164,6 +168,60 @@ worker. The old attempt remains unknown in history. The supplemental
 validation creates a distinct check receipt, and only its success can lead
 to a new review of the augmented evidence. An outstanding provider intent
 with no returned outcome does not qualify.
+
+### Read review check evidence
+
+Ordinary issued and retained GoalPhase reviews carry the exact check identity,
+termination, typed verdict, selection and available counts. Check stream
+metadata names the Session, candidate tree, native validation receipt and
+revision, and reports capture lengths and prefix status. The public review
+body omits raw successful stream data. A bounded diagnostic excerpt on a
+failed check is explanatory evidence. Native validation and review admission
+continue to use their authoritative receipts.
+
+New dependency-free GoalPhase reviews persist the check projection with the
+exact typed validation receipt reference. RepositorySync review and destination
+DelegateTask Review and DeliveryAcceptance use the corresponding native
+validation checkpoint reference. The check projection retains facts, stream
+lengths and digests (or the existing managed capture reference). Ordinary reads
+can render the retained projection directly. Legacy body or excerpt requests
+read the owning source checkpoint, with no latest-check substitution. Existing
+inline WorkOrders are readable without migration. Source checkpoints belong to
+the same retained Session history as their issued work. A missing checkpoint
+or crossed capture cannot establish validation success.
+
+Use the exact issued `retained_work` reference with
+`WorkflowRetainedWorkService.readWorkflowRetainedWork`, view
+`review-check-excerpt`, and `range` with `check`, `stream`, `firstLine` and
+`lastLine` as a JSON object. Include `validationReceipt` to select an exactly
+bound dependency check. This reads only the requested retained stream
+range under the original participant and candidate binding. Missing, crossed,
+truncated and oversized ranges are unavailable. For a legacy client requiring
+the original public fields, the explicit `legacy-review-body` view retains the
+old representation. These views neither validate nor decide the work.
+
+### Reselect an ended supplemental TestOnly
+
+For a completed failed Step Decision where one fixed supplemental TestOnly
+exited zero and the complete reporter output identifies one canceled opt-in
+case and zero failed tests, the authenticated Phase participant can supply
+`advanceGoalPhase --reviewTestReselection <json>`. Use the exact
+`sourceRevision` of the failed validation, its `completedRevision`, the
+retained candidate `head` and `tree`, the fully qualified `suite`, the
+literal ScalaTest `excludedCase`, and the attributable `reason`. This selects
+a successor and starts no process. The option is accepted once at that
+Decision. Ordinary Advance then runs the replacement and independently
+reviews the same candidate after its accepted completion.
+
+The original failed result remains in history. The successful required
+prefix is authenticated against the original check chain and reused. The
+replacement uses a registered exact TestOnly selection for the other suites
+and the original admitted program's literal case selector for the remaining
+cases in the mixed suite. The reporter output determines the case names; it
+supplies no new passing receipt. The initial supported reporter shape is one
+flat named group in the affected suite, with a complete visible case count
+matching the native report. An unresolved, incomplete, ambiguous or actually
+failed selection cannot be narrowed by this operation.
 
 ### Carry Step evidence into Phase evaluation
 

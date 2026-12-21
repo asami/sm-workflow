@@ -70,6 +70,20 @@ private[smworkflow] object RepositorySyncNativeProgressStore {
         case _ => false
       })
   }
+  def reviewValidationC(storage: WorkflowComponentStorage, current: InstanceRecord,
+    work: RepositorySyncNativeMergeReview.Request, core: ActionCall.Core): Consequence[Stage] = for {
+    source <- RepositorySyncPurposeContentContinuation.prefixC(current, work.validatedRevision)
+    prefix = "native-repository:" + current.identity.value + ":"
+    _ <- if (work.instanceIdentity == current.identity.value && source.causation.value.startsWith(prefix)) Consequence.unit
+      else invalid("Review validation source belongs to another RepositorySync history")
+    key = source.causation.value.stripPrefix(prefix)
+    adapter <- storage.bindMechanicalC(RepositorySyncManagedFetch.advanceOperation, codec)
+    value <- adapter.loadRetainedC(WorkflowMechanicalTransition.Reference(work.instanceIdentity + ":native-" + key, "1"))(using core.executionContext)
+      .flatMap(_.map(Consequence.success).getOrElse(invalid("Original RepositorySync validation receipt is unavailable")))
+    _ <- if (value.receipt.next == source && Set("MergeValidated", "PurposeChecked")(value.receipt.payload.value.stage))
+      Consequence.unit else invalid("Original review validation is not the exact successful RepositorySync frontier")
+  } yield Stage(source, value.receipt.payload.value)
+
   final case class Stage(record: InstanceRecord, payload: Payload)
   final case class Candidate(namespace: String, pending: Stage)
   def candidateKey(namespace: String, key: String): String =

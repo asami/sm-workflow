@@ -16,6 +16,21 @@ repository, assemble operation bindings, choose Git commands, or run an AI-owned
 per-directory loop. Mechanical runtime progress may be displayed through the
 existing presentation without additional AI calls or periodic caller monitoring.
 
+The installed runtime registers the same public operations with or without
+`sm-workflow.runtime.definition`. An explicit definition contributes its
+workflow settings at operation binding. Directory synchronization still resolves
+each directory through the process plan and uses the same native child
+workflow. For an exactly matching root, branch, remote and endpoint, the
+definition supplies the repository validation, semantic conflict scope and
+review policy. It does not register a directory or grant Git access. Existing
+children continue under their retained native Start and authority. A fixed
+required policy with a whole-repository Test supplies the ordered FULL checks
+when no narrower impact policy is configured. The runtime resolves each fixed
+SBT check against its configured workspace, operation and access for the selected
+repository. If a binding is missing or ambiguous, the pending merge remains
+available and the result identifies the setup to correct. Ordinary child
+Advance then selects validation for that same merge candidate.
+
 Runtime normalizes directory identities and avoids executing the same selected
 checkout twice. Different worktrees of one repository remain distinct selections;
 shared Git resources use existing exclusion/ownership rules, not a blanket new
@@ -172,8 +187,10 @@ from collecting a previous terminal result.
 
 ## B1 configured clean-batch entry — 2026-11-05
 
-`RepositorySyncService.syncRepositoryDirectories` accepts only explicit
-`syncMode: FULL_STATE` business intent and an optional aggregate `sessionId`.
+`RepositorySyncService.syncRepositoryDirectories` needs only the selected
+directories. The runtime uses `FULL_STATE` when `input` or `syncMode` is omitted
+and continues to accept explicit `FULL_STATE`. Policy overrides and the
+aggregate `sessionId` remain optional.
 The optional Component setting `sm-workflow.repository-sync.directories` is a
 JSON array of absolute checkout paths. Normal configuration resolution owns its
 selection; an absent setting is an explicit setup failure. Runtime resolves

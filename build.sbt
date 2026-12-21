@@ -704,63 +704,23 @@ lazy val root: Project = project
     Test / classLoaderLayeringStrategy := ClassLoaderLayeringStrategy.Flat,
 
     skillSourceFiles := {
-      val sourceRoot = baseDirectory.value / "skills"
-      val names = Seq("sm-goal-phase", "sm-split-phase", "sm-repository-sync", "sm-test-fix", "sm-goal-task", "sm-review-fix", "sm-delegate-task")
-      val skills = names.map { name =>
-        val source = sourceRoot / name / "SKILL.md"
-        if (!source.isFile) sys.error("Missing component-owned skill source: " + source)
-        source -> ("skills/" + name + "/SKILL.md")
+      val root = baseDirectory.value
+      val aliases = Map(
+        "scripts/sm-workflow-tools.py" -> "install-sm-workflow.py",
+        "scripts/sm-workflow-metals-bridge.py" -> "sm-workflow-metals-bridge.py"
+      )
+      val paths = cozyProjectMetadata.value.list("build.packagedResources")
+      if (paths.isEmpty || paths.distinct != paths)
+        sys.error("build.packagedResources must declare distinct component-owned resource sources")
+      paths.map { path =>
+        val segments = path.split("/", -1)
+        if (segments.exists(segment => segment.isEmpty || segment == "." || segment == ".." || segment == ".git") ||
+            path.exists(c => c.isControl || c == '\\' || c == ':'))
+          sys.error("Invalid component-owned resource source: " + path)
+        val source = root / path
+        if (!source.isFile) sys.error("Missing component-owned resource source: " + source)
+        source -> aliases.getOrElse(path, path)
       }
-      val contracts = Seq(
-        "docs/spec/native-host-execution.md",
-        "docs/spec/semantic-result-submission.md",
-        "docs/spec/phase8-compact-continuation.md",
-        "docs/spec/development-journal-semantic-entries.md",
-        "docs/spec/runtime-owned-local-publication.md",
-        "docs/spec/caller-information.md",
-        "docs/spec/task-fix-delivery.md",
-        "docs/spec/standalone-fix-runtime.md",
-        "docs/spec/standalone-fix-acceptance.md",
-        "docs/spec/goal-task-runtime.md",
-        "docs/spec/delegate-task.md",
-        "docs/spec/native-delegate-task-caller.md",
-        "docs/spec/commit-completion-and-recovery.md",
-        "docs/spec/standalone-review-fix-runtime.md",
-        "docs/spec/goal-phase-acceptance-boundary.md",
-        "docs/spec/goal-phase-purpose-repair.md",
-        "docs/spec/goal-phase-precommit-step-review.md",
-        "docs/spec/goal-phase-release-repair-continuation.md",
-        "docs/spec/goal-phase-dependency-scope.md",
-        "docs/spec/goal-phase-dependency-source-revision.md",
-        "docs/spec/repository-sync-validation-continuation.md",
-        "docs/spec/repository-sync-runtime-orchestration.md",
-        "docs/spec/repository-sync-directory-list.md",
-        "docs/spec/workflow-response-artifact-references.md",
-        "docs/spec/goal-phase-validation-metadata.md",
-        "docs/spec/native-goal-command-task.md",
-        "docs/spec/runtime-caller-format-migration.md",
-        "scripts/native-goal-command.py",
-        "scripts/native-goal-authority.py",
-        "scripts/migrate-runtime-caller-format.py",
-        "scripts/goal-phase-dispatch.py",
-        "skills/sm-goal-phase/dispatch-mappings.json",
-        "skills/sm-goal-phase/cost-role-mapping.json"
-      ).map { relativepath =>
-        val source = baseDirectory.value / relativepath
-        if (!source.isFile) sys.error("Missing component-owned skill contract source: " + source)
-        source -> relativepath
-      }
-      val agents = Seq("analysis", "design", "implementation", "repair", "review", "chat_waiter").map { role =>
-        val relativePath = "agents/sm_workflow_" + role + ".toml"
-        val source = baseDirectory.value / relativePath
-        if (!source.isFile) sys.error("Missing component-owned agent source: " + source)
-        source -> relativePath
-      }
-      val installer = baseDirectory.value / "scripts" / "sm-workflow-tools.py"
-      if (!installer.isFile) sys.error("Missing component-owned skill installer: " + installer)
-      val metalsBridge = baseDirectory.value / "scripts" / "sm-workflow-metals-bridge.py"
-      if (!metalsBridge.isFile) sys.error("Missing bounded Metals companion: " + metalsBridge)
-      skills ++ contracts ++ agents ++ Seq(installer -> "install-sm-workflow.py", metalsBridge -> "sm-workflow-metals-bridge.py")
     },
     Compile / resourceGenerators += Def.task {
       val destinationRoot = (Compile / resourceManaged).value / "META-INF" / "sm-workflow"

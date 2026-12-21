@@ -595,6 +595,13 @@ consumed for detailed review. Reusing the old checks still requires their
 existing input coverage and exact selection. This correction keeps the old
 candidate, successful receipts and decision-needed review in history.
 
+Ordinary Advance may also reconcile a changed host classification when its
+only change is to recognize previously unknown inputs as consumed, the actual
+independent result classifies those same paths as consumed, and the unchanged
+selected checks cover them. The runtime repeats the same qualification before
+issuing review or converging. It retains both the original assessment and
+the original successful receipts.
+
 Binary or unavailable text, remaining/new unknown paths, changed actual scope,
 missing program policy, missing consumed input coverage, or changed ordered
 check applicability appear as explicit issues. Such targets offer only `Defer`;

@@ -101,6 +101,9 @@ private[smworkflow] object RepositorySyncMergeAssessment {
       Set("sync.MergeConflicted", "sync.MaterializingConflict", "sync.MergeResolutionAdmitted")(p.value)))
     reviewRepair = source.payload.repairContext.nonEmpty
     submodules = state.inputs.exists(_.submoduleChanges)
+    skipped = state.impact.flatMap(_.skippedInputs).getOrElse(Vector.empty)
+    uncertain = state.inputs.exists(i => i.binaryPaths.nonEmpty || i.unknownPaths.exists(path =>
+      !skipped.contains(path) || !i.ordinaryUnknownPaths.exists(_.contains(path))))
     commentParent = state.impact.filter(impact => impact.checks == state.selected &&
       RepositorySyncProgramImpact.retainedCommentChecks(impact)).flatMap(_.commentParent)
       .filter(proof => RepositorySyncProgramImpact.validCommentParent(proof) &&
@@ -108,7 +111,7 @@ private[smworkflow] object RepositorySyncMergeAssessment {
     branch = if (policy.detailedReview == "required" || reviewRepair || submodules) "detailed-review"
       else if (commentParent.nonEmpty) "admit"
       else if (resolved) "detailed-review"
-      else if (overlap.nonEmpty || contracts.nonEmpty || state.inputs.exists(i => i.binaryPaths.nonEmpty || i.unknownPaths.nonEmpty)) "semantic-uncertainty" else "admit"
+      else if (overlap.nonEmpty || contracts.nonEmpty || uncertain) "semantic-uncertainty" else "admit"
     reason = if (policy.detailedReview == "required") "Selected policy requires independent detailed review"
       else if (branch == "admit" && commentParent.nonEmpty)
         "Successful structural checks; only ordinary Scala comments differ from the one verified parent " + commentParent.get.tip
@@ -116,6 +119,7 @@ private[smworkflow] object RepositorySyncMergeAssessment {
       else if (reviewRepair) "Original review findings and the affected repair delta require independent detailed re-review"
       else if (submodules) "Changed submodule references or configuration require independent detailed review"
       else if (branch == "semantic-uncertainty") "Actual parent overlap, selected contract paths or binary document inputs require scoped semantic judgment"
+      else if (state.impact.exists(_.skippedAll)) "Actual structural checks passed; no product check ran or passed for these inputs"
       else "Remaining selected checks passed without unresolved merge interaction; no semantic Action selected"
     applicability = state.impact.map(impact => "; " + impact.reason +
       "; reused native checks=" + impact.reused.map(r => r.check + " from " + r.validation).mkString(",") +

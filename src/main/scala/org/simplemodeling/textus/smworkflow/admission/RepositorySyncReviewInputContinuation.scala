@@ -482,7 +482,7 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
         output <- if (_configured_obligation(source.target.originalInputs, validation)) Consequence.success(None)
           else for {
             host <- D.captureC(source.store, source.candidate.pending)
-            _ <- if (host.applicableTo(source.target.originalInputs)) Consequence.unit
+            _ <- if (technicalHostCompatible(host, source.target.originalInputs, source.target.proposedInputs)) Consequence.unit
               else N.invalid("Technical assessment cannot hide changed host consumption")
             direction <- semanticDirectionC(source.target, prior.result.result.value, prior.result.resultReference)
             _ <- source.store.saveC(adoptionKey(source.target), "native-review-input-continuation-admitted",
@@ -495,6 +495,18 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
       case _ => Consequence.success(None)
     }
   } yield result
+
+  private[admission] def technicalHostCompatible(host: D.Assessment, original: D.Assessment,
+    proposed: D.Assessment): Boolean = {
+    val added = host.consumedPaths.filterNot(original.consumedPaths.contains)
+    val expected = original.copy(
+      consumedPaths = (original.consumedPaths ++ added).sorted,
+      unknownPaths = original.unknownPaths.filterNot(added.contains),
+      ordinaryUnknownPaths = original.ordinaryUnknownPaths.map(_.filterNot(added.contains)))
+    added.forall(path => original.unknownPaths.contains(path) &&
+      original.ordinaryUnknownPaths.forall(_.contains(path)) && proposed.consumedPaths.contains(path)) &&
+      (host.applicableTo(original) || host.applicableTo(expected))
+  }
 
   def describeC(identity: String, declaration: F.Declaration, definition: DefinitionBinding, core: ActionCall.Core,
     validation: C.Policy, acknowledge: String => Consequence[Unit], review: R.Port): Consequence[V.RepositorySyncValidationContinuationDescriptionResult] =
@@ -776,7 +788,7 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
     proposed <- D.captureC(store, candidate.pending, direction.assessmentPolicy(store.declaration.documentInputs))
     native <- G.inspectC(store.core)
     tree <- G.indexTreeC(store.core)
-    mappingCurrent = if (technical) host.applicableTo(direction.target.originalInputs)
+    mappingCurrent = if (technical) technicalHostCompatible(host, direction.target.originalInputs, direction.target.proposedInputs)
       else store.declaration.documentInputs.map(p => (p.documentPaths, p.consumedPaths)) ==
         direction.target.proposedPolicy.map(p => (p.documentPaths, p.consumedPaths))
     _ <- if (mappingCurrent &&

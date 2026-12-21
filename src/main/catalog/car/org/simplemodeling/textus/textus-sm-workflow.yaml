@@ -3,22 +3,23 @@ kind: car
 namespace: org.simplemodeling.textus
 id: SmWorkflow
 artifactId: textus-sm-workflow
-latestSnapshot: 0.1.1-SNAPSHOT
+recommended: 0.1.1
+latestStable: 0.1.1
 status: active
 aliases: []
 tags:
   - development-observation
 terms: []
 versions:
-  - version: 0.1.1-SNAPSHOT
-    channel: snapshot
+  - version: 0.1.1
+    channel: stable
     status: active
     component: org.simplemodeling.textus.SmWorkflow
-    publishedAt: 2026-12-16T09:36:03.915296+09:00
-    file: repository/car/org/simplemodeling/textus/textus-sm-workflow/0.1.1-SNAPSHOT/textus-sm-workflow-0.1.1-SNAPSHOT.car
+    publishedAt: 2026-12-17T09:38:58.93808+09:00
+    file: repository/car/org/simplemodeling/textus/textus-sm-workflow/0.1.1/textus-sm-workflow-0.1.1.car
     runtime:
       cncf:
-        minimum: 0.5.7-SNAPSHOT
+        minimum: 0.5.7
         excluded: []
         tested:
-          - 0.5.7-SNAPSHOT
+          - 0.5.7

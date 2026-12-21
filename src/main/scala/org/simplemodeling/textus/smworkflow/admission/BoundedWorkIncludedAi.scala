@@ -337,7 +337,10 @@ private[admission] object BoundedWorkIncludedAi {
   private def _prepare_c(plan: Execution, record: InstanceRecord, payload: Payload,
     repair: Boolean): Consequence[Either[Skip, Prepared]] = for {
     origin <- _origin_c(plan, payload.state)
-    prepared <- (origin, payload.state.candidate, _check_evidence(payload.state, repair)) match {
+    review = if (plan.owner.delegation && !repair)
+      ReviewCheckEvidence.delegateOwner(record.identity.value, record.revision.value.toString, payload.state)
+      else None
+    prepared <- (origin, payload.state.candidate, _check_evidence(payload.state, repair, review)) match {
       case (None, _, _) => Consequence.success(Left(Skip(Reason.IndependentReviewUnavailable)))
       case (Some(context), Some(candidate), Some(checks)) => for {
         _ <- plan.owner.freshC(payload, plan.core)
@@ -532,7 +535,7 @@ private[admission] object BoundedWorkIncludedAi {
     }.map(matches => Option.when(matches)(Json.obj("output" -> source.output.asJson, "outcome" -> source.actionOutcome.asJson)))
   }
 
-  private def _check_evidence(state: S.State, repair: Boolean): Option[Vector[Json]] = {
+  private def _check_evidence(state: S.State, repair: Boolean, review: Option[ReviewCheckEvidence.Owner]): Option[Vector[Json]] = {
     val checks = state.receipts.zip(state.selected)
     val prior = state.priorReview.exists(_.outcome == "repair")
     val exact = state.receipts.nonEmpty && checks.size == state.receipts.size &&
@@ -550,9 +553,11 @@ private[admission] object BoundedWorkIncludedAi {
               (out.value.nonEmpty || err.value.nonEmpty))
         else None
         Option.when(success || failure.nonEmpty) {
-          val base = Json.obj("identity" -> receipt.identity.asJson, "facts" -> receipt.sbt.asJson,
-            "termination" -> receipt.termination.asJson, "exitCode" -> receipt.exitCode.asJson)
-          failure.fold(base) { (out, err) => base.mapObject(_.add("stdout", out.value.asJson).add("stderr", err.value.asJson)) }
+          review.fold {
+            val base = Json.obj("identity" -> receipt.identity.asJson, "facts" -> receipt.sbt.asJson,
+              "termination" -> receipt.termination.asJson, "exitCode" -> receipt.exitCode.asJson)
+            failure.fold(base) { (out, err) => base.mapObject(_.add("stdout", out.value.asJson).add("stderr", err.value.asJson)) }
+          }(owner => ReviewCheckEvidence.delegateSummary(owner, receipt))
         }
       }
       val complete = if (repair) prior || checks.lastOption.exists((receipt, check) =>

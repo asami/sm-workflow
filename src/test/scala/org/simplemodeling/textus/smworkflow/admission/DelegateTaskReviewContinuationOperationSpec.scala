@@ -247,7 +247,15 @@ final class DelegateTaskReviewContinuationOperationSpec extends AnyWordSpec with
     }
     val target = retainedTarget.get
     val retainedBytes = target.asJson.noSpaces.getBytes(java.nio.charset.StandardCharsets.UTF_8).length
-    withClue("actual fixture-owned legacy target size") { retainedBytes should be >= 1708731 }
+    val legacyIssued = target.original.issued.mapObject(fields => fields.add("request",
+      fields("request").get.mapObject(request => request.add("input", request("input").get.mapObject(input =>
+        input.add("value", DelegateTaskNativeRun.inputCodec.encode(target.original.work)))))))
+    val legacyTarget = target.copy(original = target.original.copy(issued = legacyIssued))
+    val legacyBytes = legacyTarget.asJson.noSpaces.getBytes(java.nio.charset.StandardCharsets.UTF_8).length
+    withClue("same legacy target with the original inline check evidence") { legacyBytes should be >= 1708731 }
+    withClue("the actual issue retains references in place of the validation stream") { retainedBytes should be < legacyBytes }
+    target.original.issued.hcursor.downField("request").downField("input").downField("value").downField("payload")
+      .downField("validationProof").focus should not be empty
     val actualDiff = target.business.state.candidate.get.diff
     actualDiff.getBytes(java.nio.charset.StandardCharsets.UTF_8).length should be >= (if (large) 150000 else 80000)
     val actualReceipt = target.business.state.receipts.head
@@ -516,7 +524,11 @@ final class DelegateTaskReviewContinuationOperationSpec extends AnyWordSpec with
     def verifySuccessor(complete: V.DelegateTaskView,
       readOriginal: V.WorkflowRetainedWorkReference => V.WorkflowRetainedWorkReadResult): Unit = {
       complete.issuedWorkContext.get.requiredOperation shouldBe "delegate-task-review-capability"
-      val json = io.circe.parser.parse(take(complete.work.get.toJsonStringC)).toOption.get
+      val projection = io.circe.parser.parse(take(complete.work.get.toJsonStringC)).toOption.get
+      GoalPhaseNativeMetadata.normalizePublicJson(projection).toOption.get.hcursor
+        .downField("state").downField("checkEvidence").focus should not be empty
+      val legacy = take(V.DelegateTaskView.createC(readOriginal(emittedWork.get).response))
+      val json = io.circe.parser.parse(take(legacy.work.get.toJsonStringC)).toOption.get
       val work = GoalPhaseNativeMetadata.normalizePublicJson(json).toOption.get.as[S.Work].toOption.get
       work.session shouldBe session
       work.kind shouldBe "Review"
@@ -609,7 +621,7 @@ final class DelegateTaskReviewContinuationOperationSpec extends AnyWordSpec with
         verifySuccessor(complete, originalRef => read_value[V.WorkflowRetainedWorkReadResult](take(
           owner.executeOperationResponseInContext(Request.of(component = component.name,
             service = WorkflowRetainedWork.serviceName, operation = WorkflowRetainedWork.readOperation,
-            properties = List(Property("input", originalRef, None))), actor))))
+            properties = List(Property("input", originalRef, None), Property("view", ReviewCheckEvidence.legacyView, None))), actor))))
       }
     }
     if (installed.nonEmpty) {
@@ -622,7 +634,7 @@ final class DelegateTaskReviewContinuationOperationSpec extends AnyWordSpec with
       val complete = take(V.DelegateTaskView.createC(detail.response))
       successor = Some(complete)
       verifySuccessor(complete, originalRef => take(summon[org.goldenport.convert.ValueReader[V.WorkflowRetainedWorkReadResult]].readC(
-        installedRecord(WorkflowRetainedWork.readOperation, Vector("--input", encoded(originalRef)), WorkflowRetainedWork.serviceName))))
+        installedRecord(WorkflowRetainedWork.readOperation, Vector("--input", encoded(originalRef), "--view", ReviewCheckEvidence.legacyView), WorkflowRetainedWork.serviceName))))
       installedCall[V.DelegateTaskReviewContinuationDescriptionResult]("resumeDelegateTaskReviewContinuation",
         Vector("--input", encoded(direction))).outcome shouldBe "already-resumed"
       val duplicate = installedCall[V.DelegateTaskView]("advanceDelegateTask", Vector("--sessionId", session))

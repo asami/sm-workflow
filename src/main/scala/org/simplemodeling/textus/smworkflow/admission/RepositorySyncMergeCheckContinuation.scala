@@ -602,7 +602,8 @@ private[smworkflow] object RepositorySyncMergeCheckContinuation {
     tree <- G.indexTreeC(store.core)
     host <- hostPlanC(store.core)
     _ <- if (actual == target.revised.fold(target.actual)(_.actual) &&
-        tree == target.revised.fold(target.indexTree)(_.indexTree) && host == target.processPlan && validation == target.validationPolicy)
+        tree == target.revised.fold(target.indexTree)(_.indexTree) && host == target.processPlan &&
+        validation.matchesRetained(target.validationPolicy))
       Consequence.unit else N.invalid("merge check current candidate, index, host program plan or selected policy changed")
   } yield ()
   def authenticateCandidateC(store: N.Store, current: InstanceRecord, candidate: N.Stage, selected: String): Consequence[Unit] = for {
@@ -622,7 +623,7 @@ private[smworkflow] object RepositorySyncMergeCheckContinuation {
     case None => Consequence.success(Vector.empty)
     case Some(direction) => for {
       _ <- authenticateCandidateC(store, candidate.record, candidate, selected)
-      _ <- if (validation == direction.target.validationPolicy &&
+      _ <- if (validation.matchesRetained(direction.target.validationPolicy) &&
           (direction.target.revised.nonEmpty || checks == remainingChecks(direction))) Consequence.unit
         else N.invalid("merge check attempt changed its selected check identities, kinds or policy")
     } yield RepositorySyncRevisedMergeCandidate.successfulSeed(direction.target)

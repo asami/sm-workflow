@@ -86,7 +86,7 @@ final class Phase7ManagedDevelopmentSpec extends AnyWordSpec with GivenWhenThen 
       val checks = Vector(
         V.GoalPhaseNativeValidationCheck("compile", "compile", None, None),
         V.GoalPhaseNativeValidationCheck("test-admission", "test", None, None))
-      val compile = V.GoalPhaseNativeCheckReceipt("compile", "exited", Some(0), "", "", None, None)
+      val compile = V.GoalPhaseNativeCheckReceipt("compile", "exited", Some(0), "", "", None, None, None)
       val admission = compile.copy(identity = "test-admission")
       val validation = V.GoalPhaseNativeValidationView("8", "P72-02", V.GoalPhaseNativeSnapshot("a" * 40, "b" * 40),
         checks, Vector(compile, admission), Some("passed"), Vector.empty, Vector.empty,

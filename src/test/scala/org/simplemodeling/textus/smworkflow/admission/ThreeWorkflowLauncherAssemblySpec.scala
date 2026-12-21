@@ -78,6 +78,21 @@ final class ThreeWorkflowLauncherAssemblySpec extends AnyWordSpec with Matchers 
             service.operations.operations.toVector.map(operation => service.name + "." + operation.name)).toSet
           ThreeWorkflowLauncherAssembly.publishedMcpOperations.subsetOf(bound) shouldBe true
           bound should contain("RepositorySyncService.submitRepositoryPurposeResult")
+          if (route == "runtime-parameters") {
+            val ordinary = ComponentCreate(owner, ComponentOrigin.Builtin, Vector(ComponentDescriptor(
+              name = Some(id.name), componentName = Some(id.name), version = Some("0.1.0-SNAPSHOT"),
+              schemaVersion = Some(3), componentId = Some(id),
+              config = config.removed(ThreeWorkflowRuntimeParameters.definition.name))))
+              .withInstanceMetadata(ComponentInstanceMetadata(id.name, "repository-spec", componentId = Some(id)))
+            val unconfigured = take(factory.createPrimaryC(ordinary))
+            val surface = unconfigured.protocol.services.services.toVector.flatMap(s =>
+              s.operations.operations.toVector.map(o => s.name + "." + o.name)).toSet
+            bound shouldBe surface
+            bound should contain allElementsOf RepositorySyncDirectoryList.operations.map("RepositorySyncService." + _)
+            val legacy = take(ThreeWorkflowLauncherAssembly.bindC(creation, host)(using actor))
+              .flatMap(s => s.operations.operations.toVector.map(o => s.name + "." + o.name)).toSet
+            (legacy -- bound) shouldBe empty
+          }
           take(owner.upsertC(Vector(admitted)))
           def call(operation: String, properties: List[Property]) = owner.executeOperationResponseInContext(
             Request.of(component = component.name, service = "RepositorySyncService", operation = operation,

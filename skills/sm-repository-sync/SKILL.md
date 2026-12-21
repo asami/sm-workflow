@@ -1,6 +1,6 @@
 ---
 name: sm-repository-sync
-description: Synchronize selected repositories and worktrees with their configured Git remotes through sm-workflow RepositorySync. Use for local-main-first integration, ordinary GitHub synchronization, or continuation of an existing RepositorySync Session.
+description: Synchronize selected repositories and worktrees with their configured Git remotes through sm-workflow RepositorySync, including ordinary non-force push to matching branches. Use for local-main-first integration, ordinary GitHub synchronization, or continuation of an existing RepositorySync Session.
 ---
 
 Follow the [workflow message language contract](../../docs/spec/native-host-execution.md#workflow-message-language).
@@ -14,6 +14,27 @@ For a concrete Journal recording or lookup purpose, use the
 Decision, Issue and Handoff use the delivered public operations; keep immutable
 Entry reads, actual references and Workflow acceptance separate.
 
+## Invocation and authority
+
+An explicit invocation of `sm-repository-sync` for an identified target or
+a request such as 「GitHubと同期して」 authorizes ordinary synchronization
+for the selected repositories and their matching configured branches.
+This includes fetch, handling in-scope uncommitted changes under the runtime
+policy, applicable validation, integration, commit, non-force push and
+verification of equal tips. Keep target selection and any explicit limits
+in the request. The runtime checks capabilities and decides which operations
+are needed. Force push, another destination and releases require separate
+authority.
+
+Apply 「ローカルコミットして。pushはしないで」 to that task, including its
+retries and handoffs. Once it is complete, a later explicit sync request
+covers those local commits. Do not ask the user to repeat a commit ID or
+revoke the earlier task-only restriction. Honor current and continuing
+limits such as 「今後もpush禁止」 until lifted or their stated condition is
+met. A quoted suggestion alone does not express a new request. If a
+continuing limit conflicts with the requested operation, resolve that
+conflict before launch.
+
 ## Ordinary entry: runtime owns synchronization
 
 For a user synchronization request, pass the selected repositories, destination
@@ -25,11 +46,12 @@ that entry directly with scoped escalation; it does not implement the sync.
 Runtime owns local/remote observations, fetch, ancestry classification, automatic
 integration, applicable check/review selection, commit, non-force push and final
 confirmation. Do not run preliminary Git status/log/ancestry scans to decide
-which of these operations to call. A configured ordinary request needs no
-per-repository AI plan, direct Git effect or independently assembled validation
-Task. Read semantic detail only for an actual issued purpose/conflict/review/
-repair question; forward retained outcomes without interpreting a mechanical
-relationship as new AI work. Wait on the actual command/result, not a caller
+which of these operations to call or whether to include dirty paths. Present a
+Human decision only when RepositorySync issues it. A configured ordinary
+request needs no per-repository AI plan, direct Git effect or independently
+assembled validation Task. Read semantic detail only for an issued purpose,
+conflict, review or repair question. Forward retained outcomes without
+interpreting a mechanical relationship as new AI work. Wait on the actual command/result, not a caller
 polling loop. Returned setup/failure/unknown conditions keep their public
 continuation and original Session rather than starting another workflow.
 
@@ -192,8 +214,10 @@ synchronization checkouts independently of the runtime host.
 Request scoped `require_escalated` execution on the first direct call, using
 the exact selected executable as the approval prefix. Follow the
 [native host command contract](../../docs/spec/native-host-execution.md#installed-sm-workflow-command).
-This command transport rule leaves semantic delegation, independent review,
-Start admission and effect permissions with their existing owners.
+This requests execution access for the CLI. RepositorySync applies the effective
+synchronization policy after launch. If the platform denies launch, report its
+reason and preserve the requested scope. Do not infer a runtime policy decision
+or propose excluding paths based on that denial alone.
 
 ## Publication and final clean-tree ownership
 
@@ -211,12 +235,11 @@ or treat generated publication metadata as exempt from the final clean check.
 ## Directory-list entry and explicit lower-level entry
 
 For one or more authorized configured checkouts, use the ordinary
-`RepositorySyncService.syncRepositoryDirectories` with
-`input={"syncMode":"FULL_STATE"}`. The normal
-`sm-workflow.repository-sync.directories` property selects checkouts; existing
-workspace/Git bindings select exact source and destination branches. Runtime
-resolves, deduplicates and executes the list in one call. Keep the returned
-aggregate Session and `resultReference`. No per-directory caller loop, periodic
+`RepositorySyncService.syncRepositoryDirectories`. Pass only the selected
+checkouts through `sm-workflow.repository-sync.directories`. The runtime defaults
+to `FULL_STATE` and resolves existing workspace/Git bindings to the exact
+source and destination branches. It deduplicates and executes the list in one
+call. Keep the returned aggregate Session and `resultReference`. No per-directory caller loop, periodic
 monitoring or added semantic call is needed for normal clean synchronization.
 
 For a working checkout targeting GitHub main, `local-first` integrates its
@@ -252,8 +275,8 @@ work and preserve the captured Session target and excluded changes. See
 `docs/spec/repository-sync-policy-selection.md` in the product repository.
 
 Resolve the directory property through normal definition-file or invocation-time
-configuration. For an explicitly requested list, pass exactly those authorized
-checkout paths; `FULL_STATE` alone does not select them. A permanent host setting
+configuration. For an explicitly requested list, pass exactly those checkout
+paths for the runtime to admit. A permanent host setting
 is not required just to select directories for one invocation. On the current
 installed CLI, a direct `--sm-workflow.repository-sync.directories=...` flag is
 not collected as runtime configuration. Use the existing

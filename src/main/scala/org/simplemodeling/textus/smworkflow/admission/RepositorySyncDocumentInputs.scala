@@ -17,12 +17,16 @@ import RepositorySyncNativeProgressStore as N
 private[smworkflow] object RepositorySyncDocumentInputs {
   final case class Policy(documentPaths: Vector[String], consumedPaths: Vector[String], reason: String)
   final case class Assessment(changedPaths: Vector[String], consumedPaths: Vector[String], unknownPaths: Vector[String],
-    binaryPaths: Vector[String], reason: String, gitlinkPaths: Vector[String] = Vector.empty) {
+    binaryPaths: Vector[String], reason: String, gitlinkPaths: Vector[String] = Vector.empty,
+    ordinaryUnknownPaths: Option[Vector[String]] = None) {
     def documentOnly: Boolean = consumedPaths.isEmpty && unknownPaths.isEmpty
     def submoduleChanges: Boolean = gitlinkPaths.nonEmpty || changedPaths.contains(_gitmodules)
     def applicableTo(other: Assessment): Boolean = other != null && changedPaths == other.changedPaths &&
       consumedPaths == other.consumedPaths && unknownPaths == other.unknownPaths && binaryPaths == other.binaryPaths &&
-      gitlinkPaths == other.gitlinkPaths
+      gitlinkPaths == other.gitlinkPaths &&
+      // A missing field belongs to the old receipt shape. New merge captures
+      // always retain Some, including when no ordinary unknown paths remain.
+      (ordinaryUnknownPaths.isEmpty || other.ordinaryUnknownPaths.isEmpty || ordinaryUnknownPaths == other.ordinaryUnknownPaths)
   }
   def applicable(left: Option[Assessment], right: Option[Assessment]): Boolean = (left, right) match {
     case (None, None) => true
@@ -33,6 +37,7 @@ private[smworkflow] object RepositorySyncDocumentInputs {
   given Decoder[Policy] = deriveDecoder
   given Encoder[Assessment] = deriveEncoder[Assessment].mapJson(_.mapObject(_.filter {
     case ("gitlinkPaths", values) => !values.asArray.contains(Vector.empty)
+    case ("ordinaryUnknownPaths", value) => !value.isNull
     case _ => true
   }))
   private val _assessment_decoder: Decoder[Assessment] = deriveDecoder
@@ -164,7 +169,13 @@ private[smworkflow] object RepositorySyncDocumentInputs {
       } yield values.updated(blob.value, text) }.map { blobs =>
       val binary = files.collect { case (path, ids) if ids.exists(blob => blobs.get(blob.value).contains(Some(false))) => path }
       val unavailable = files.collect { case (path, ids) if ids.exists(blob => blobs.get(blob.value).flatten.isEmpty) => path }
-      Assessment(changed, consumed, (unknown ++ unavailable).distinct.sorted, binary.distinct.sorted, reason, gitlinks.toVector.sorted)
+      val nonordinary = changes.collect {
+        case change if !(_file_modes(change.oldMode) && _file_modes(change.newMode)) => change.path.value
+      }.toSet
+      val ordinary = unknown.distinct.sorted.filterNot(path => unavailable.contains(path) ||
+        binary.contains(path) || nonordinary(path))
+      Assessment(changed, consumed, (unknown ++ unavailable).distinct.sorted, binary.distinct.sorted, reason,
+        gitlinks.toVector.sorted, Some(ordinary))
     }
   }
 

@@ -174,19 +174,23 @@ private[smworkflow] object ThreeWorkflowRuntimeParameters extends ThreeWorkflowL
 
   private[admission] def bindServicesC(creation: ComponentCreate, parameters: ComponentInitializationParameters,
     context: ExecutionContext): Consequence[Vector[org.goldenport.protocol.spec.ServiceDefinition]] =
-    parameters.resolve(definition).flatMap { selected =>
-      selected.value match {
-        case Some(_) => decodeC(creation, parameters, context).flatMap(host =>
-          ThreeWorkflowLauncherAssembly.bindC(creation, host)(using context))
-        case None => GoalPhaseRuntimeParameters.decodeC(parameters).map { _ =>
-          DeferredWorkflowServices.bind(ThreeWorkflowLauncherAssembly.deferredDeclarations,
-            (request, core) => StandardWorkflowRuntime.bindForCallC(creation, parameters, request, core)) :+
-            NativeWorkflowPreparationServiceAssembly.bindWithDelegatePreparation((input, core) =>
-              StandardWorkflowRuntime.prepareDelegateDestinationC(creation, parameters, input, core)) :+
-            AiRecordDiagnosticService.bind
-        }
-      }
-    }
+    for {
+      _ <- GoalPhaseRuntimeParameters.decodeC(parameters)
+      configured <- parameters.resolve(definition)
+      _ <- configured.value.fold(Consequence.unit) { _ => for {
+        profiles <- WorkflowExecutionProfileParameters.resolveC(parameters)
+        origin <- GoalPhaseNativeExecution.resolveOriginC(parameters)
+        _ <- GoalPhaseNativeExecution.validatePairC(profiles, origin)
+      } yield () }
+    } yield DeferredWorkflowServices.bind(ThreeWorkflowLauncherAssembly.deferredDeclarations,
+      (request, core) => StandardWorkflowRuntime.bindForCallC(creation, parameters, request, core)) :+
+      NativeWorkflowPreparationServiceAssembly.bindWithDelegatePreparation((input, core) =>
+        configured.value match {
+          case None => StandardWorkflowRuntime.prepareDelegateDestinationC(creation, parameters, input, core)
+          case Some(settings) => decodeSettingsC(creation, parameters, core.executionContext, settings)
+            .flatMap(host => ThreeWorkflowLauncherAssembly.prepareDelegateDestinationC(host.goal, input))
+        }) :+
+      AiRecordDiagnosticService.bind
 
   def decodeC(creation: ComponentCreate, parameters: ComponentInitializationParameters,
     context: ExecutionContext): Consequence[ThreeWorkflowLauncherAssembly.RuntimeComposition] =
@@ -281,7 +285,7 @@ private[smworkflow] object ThreeWorkflowRuntimeParameters extends ThreeWorkflowL
         executionprofiles, executionorigin, splitclassifications, journalpolicy, Some(settings.repository.input.repositoryIdentity))
     } yield ThreeWorkflowLauncherAssembly.RuntimeComposition(goal, split, splitCatalog, ports.splitStart, ports.splitAnswer, managedDevelopment)
 
-  private def targetC(value: Target): Consequence[RepositoryGitRuntimePrograms.Target] =
+  private[admission] def targetC(value: Target): Consequence[RepositoryGitRuntimePrograms.Target] =
     try {
       val root = Paths.get(value.root)
       if (!root.isAbsolute || root.normalize != root)

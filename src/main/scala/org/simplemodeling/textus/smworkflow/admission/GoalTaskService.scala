@@ -212,7 +212,7 @@ private[admission] final class BoundedTaskService(N: BoundedWorkNativeRun) {
             .getOrElse(N.invalid("Assigned source revision is malformed"))
           payload <- N.loadPayloadC(storage, current.identity.value, revision, call)
           _ <- GoalPhaseParticipantAdmission.admitC(payload.state.participant, call.executionContext)
-          _ <- if (payload.state.asJson == work.state.asJson && work.session == current.identity.value && work.kind == payload.state.stage && payload.state.input.task.nonEmpty)
+          _ <- if (work.matchesCheckpoint(payload.state) && work.session == current.identity.value && work.kind == payload.state.stage && payload.state.input.task.nonEmpty)
             Consequence.unit else N.invalid("Result crosses the retained Task request")
           _ <- if (payload.supplementalOwnedPaths.isEmpty || !payload.state.semanticReference.contains(submitted.resultReference))
             Consequence.unit else N.invalid("A retained semantic result cannot complete the new WorkOrder")
@@ -226,7 +226,7 @@ private[admission] final class BoundedTaskService(N: BoundedWorkNativeRun) {
               !admitted.exists(a => a.target.resultReference == submitted.resultReference ||
                 a.reference == submitted.resultReference || a.upstream.contains(submitted.resultReference))
           }) Consequence.unit else N.invalid("Delivery reevaluation requires a fresh result and an independent judgment worker")
-          hydratedWork = work.copy(state = payload.state)
+          hydratedWork = work.copy(state = payload.state, validationProof = None)
           _ <- S.admitResultC(hydratedWork, submitted.result.value)
           _ <- if (submitted.evidence.workerIdentity.exists(_.nonEmpty)) Consequence.unit
             else N.invalid("Actual semantic completion requires its worker identity, without inventing execution placement")

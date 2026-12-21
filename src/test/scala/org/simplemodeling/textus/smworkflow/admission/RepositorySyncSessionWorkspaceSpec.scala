@@ -94,6 +94,25 @@ final class RepositorySyncSessionWorkspaceSpec extends AnyWordSpec with Matchers
       RepositorySyncSessionWorkspace.slots(base, Vector(compile), nativeBatch = false) shouldBe
         ((base.copy(checks = Vector(check, compile)), None))
     }
+    "replace only an unselected legacy placeholder with a registered candidate-native check" in {
+      val unavailable = RepositorySyncNativeMergeValidation.Check("python-unittest", 1, setupRequired = Some("Missing Python binding"))
+      val fallback = RepositorySyncNativeMergeValidation.Check("purpose-compile", 1,
+        WorkflowSbtValidation.Kind.Compile, Some(alias.value))
+      val request = WorkflowValidation.Request("declared-native", WorkflowValidation.Purpose.Test,
+        WorkflowValidation.Selection(WorkflowValidation.SelectionKind.All, Vector.empty), "fixed-native",
+        alias.value, None, None, None, "fixed-native-complete")
+      val native = RepositorySyncNativeMergeValidation.Check(request.check, 1,
+        workspace = Some(alias.value), native = Some(request))
+      val before = slot.copy(checks = Vector(unavailable, fallback))
+      val after = slot.copy(checks = Vector(native))
+      val pending = progress.copy(selection = None, receipts = Vector.empty, assessment = None, review = None,
+        reusable = Vector.empty, ordinaryGroups = Map.empty)
+      RepositorySyncSessionWorkspace.unselectedNativeReplacement(pending, before, after) shouldBe true
+      val issued = pending.copy(selection = Some(RepositorySyncProgramImpact.Selection("FULL", "Issued", Vector(native), Vector.empty)))
+      RepositorySyncSessionWorkspace.unselectedNativeReplacement(issued, before, after) shouldBe false
+      RepositorySyncSessionWorkspace.unselectedNativeReplacement(pending, before.copy(checks = Vector(fallback)), after) shouldBe false
+      RepositorySyncSessionWorkspace.unselectedNativeReplacement(pending, before, after.copy(workspace = "other-copy")) shouldBe false
+    }
     "round trip actual typed materialization and observations and reject crossed fields" in {
       val material = take(R.materializationC(candidate, materialization))
       val observedRoot = take(R.rootC(root))

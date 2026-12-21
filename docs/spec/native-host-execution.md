@@ -677,6 +677,9 @@ relationship classification, integration, validation/review selection, commit,
 non-force push and final confirmation. The caller passes authorized intent and
 renders the returned outcome; it does not preflight repositories, choose Git
 commands or assemble a separate validation Task for ordinary synchronization.
+RepositorySync resolves the effective uncommitted-change policy and owns any
+Human decision that policy requires. The caller neither classifies dirty paths
+before launch nor asks separately whether to include them.
 Generic "ordinary Git/external mutations run in the parent" rules apply outside
 this runtime-owned scope, not as a fallback for dirty inputs, missing setup or
 an unsupported intent. Preserve the actual requested scope and existing Session;
@@ -703,8 +706,11 @@ a checkout launcher or development classpath for this installed route.
 Escalation is a platform execution request, not workflow effect authority or
 provider/model placement escalation. It grants no Start selection, semantic
 acceptance, Human answer, Git effect, Submit or Advance beyond the existing
-authorized operation. A platform denial stops the call with its actual reason;
-retain actual output and uncertainty without replaying an uncertain effect.
+authorized operation. Pass the requested operation and scope to the platform
+without adding a file-by-file approval step. If the platform denies launch,
+stop the call, report the platform's reason and preserve the user's requested
+scope. A denial before process creation contains no runtime policy decision.
+Retain actual output and uncertainty without replaying an uncertain effect.
 Do not disable platform controls or broaden the command to evade a denial.
 The existing host completion and caller-loop contracts still govern accepted
 Submit and the following explicit Advance.
@@ -2573,12 +2579,14 @@ A destination requires a valid actual logical origin with the
 standard dispatch policy, or the existing complete concrete mapping/origin pair.
 Invalid logical origins, partial concrete pairs and contradictory contexts refuse
 before Start effects. Component initialization through
-`ThreeWorkflowRuntimeParameters` remains the configuration owner. Logical
-GoalTask and destination DelegateTask support both the configured
-`sm-workflow.runtime.definition` host/declaration route and the deferred
-`StandardWorkflowRuntime` route without a runtime definition. Both logical
-routes require the actual typed configured origin and standard dispatch policy;
-the deferred route also retains its existing concrete execution path.
+`ThreeWorkflowRuntimeParameters` owns the common public operation catalogue.
+`sm-workflow.runtime.definition` contributes explicit host settings when a
+GoalTask or destination DelegateTask is bound for its actual request. It does
+not add or remove operations. On continuation the runtime compares those
+settings with the retained checkout, scope and selected checks before using
+them. Logical execution requires the actual typed configured origin and
+standard dispatch policy. The existing concrete execution path also remains
+available under its own requirements.
 
 ### Bounded Task work classification
 
