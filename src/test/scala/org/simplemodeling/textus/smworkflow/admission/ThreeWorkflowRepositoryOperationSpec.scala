@@ -44,7 +44,8 @@ import SplitPhaseTypedStartFixture as StorageFixture
   * @since   Oct.  7, 2026
   *  version Oct. 28, 2026
   *  version Nov. 28, 2026
-  * @version Dec. 12, 2026
+  *  version Dec. 12, 2026
+  * @version Dec. 22, 2026
   * @author  ASAMI, Tomoharu
   */
 private[admission] trait ThreeWorkflowManagedRepositoryFixture extends Matchers {
@@ -476,6 +477,9 @@ private[admission] trait ThreeWorkflowManagedRepositoryFixture extends Matchers 
 
   protected def requires_separate_step_authority: Boolean = true
 
+  /** Receives the actual declaration selected for an acknowledgement-observed Goal runtime. */
+  protected def goal_declaration_selected(declaration: GoalPhaseNativeRun.Declaration): Unit = ()
+
   protected def _with_runtime_(root: Path, scenario: String,
     host: Option[ThreeWorkflowRuntimeParameters.Definition] = None,
     hostParameters: Map[String, String] = Map.empty,
@@ -633,6 +637,7 @@ private[admission] trait ThreeWorkflowManagedRepositoryFixture extends Matchers 
           goalObserved <- goalAcknowledgement match {
             case None => Consequence.success(observed)
             case Some(acknowledge) => for {
+              _ <- Consequence.success(goal_declaration_selected(host.goal))
               goal <- GoalPhaseNativeServiceAssembly.bindRuntimeC(creation, host.goal, acknowledge)
               catalog <- GoalPhaseRuntimeCatalog.loadC()
               definition = catalog.definition

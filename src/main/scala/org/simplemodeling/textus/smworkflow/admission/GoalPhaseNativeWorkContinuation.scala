@@ -59,7 +59,8 @@ import RepositorySyncManagedGitObservation as G
   *  version Oct. 31, 2026
   *  version Oct. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 16, 2026
+  *  version Dec. 16, 2026
+  * @version Dec. 22, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeWorkContinuation {
@@ -4424,6 +4425,16 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             issues = value.issues))
         }
       } yield result
+      case O.Stage.Closing if entry.causation.value == GoalPhaseCommittedStepWork.closingCause => for {
+        original <- cursor.candidate.map(Consequence.success)
+          .getOrElse(F.invalid("committed work has no original Closing candidate"))
+        retained <- GoalPhaseCommittedStepWork.retainedClosingC(source, core, original, cursor.from, cursor.controller)
+          .flatMap(_.map(Consequence.success).getOrElse(F.invalid("committed work history has no actual managed supplement")))
+        state <- cursor.controller.requalifyCommittedWorkC
+        record <- _native_record_c(source, cursor.from, retained.record, GoalPhaseCommittedStepWork.closingCause, O.Stage.Validation)
+        result <- _next_cursor_c(cursor.copy(from = record, controller = state,
+          candidate = Some(retained.copy(record = record)), validation = None, stepReviewRequest = None))
+      } yield result
       case O.Stage.Closing if entry.causation.value.startsWith("ordered-step-review-request:") => for {
         selected <- _step_review_source_c(source, cursor)
         retained <- GoalPhaseStepReviewRequest.retainedC(selected, core)
@@ -5375,6 +5386,18 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         } yield result
         else cursor.candidate.map(candidate => _advance_validation_c(source, cursor, core, candidate))
           .getOrElse(F.invalid("selected checks have no actual current candidate"))
+      case O.Stage.Closing if CompletionRecords.selected(d.completionRecords, "step",
+          cursor.controller.plan.steps(cursor.controller.cursor).identity).isEmpty &&
+          cursor.candidate.exists(GoalPhaseCommittedStepWork.closingEligible(cursor.controller, _)) => for {
+        original <- cursor.candidate.map(Consequence.success).getOrElse(F.invalid("committed Step work has no candidate"))
+        saved <- GoalPhaseCommittedStepWork.advanceClosingC(source, d, core, cursor.from, cursor.controller, original)
+        resolved = saved.payload.committedWork.flatMap(_.upstream).toVector.flatMap(_.resolved)
+        waiting <- _wait_cursor_c(cursor, "Accepted checks and review contained no Step change. The actual committed Step work is retained; " +
+          "current checks and independent review of its complete diff remain required." +
+          (if (resolved.isEmpty) "" else " The merge also changed " + resolved.size +
+            " paths outside Step ownership relative to both parents; Step review does not cover them."))
+        result <- _after_native_c(source, cursor, waiting, core)
+      } yield result
       case O.Stage.Closing => if (d.closureInstallation.isEmpty)
         _wait_cursor_c(cursor, "Selected checks and review are retained; Step closure remains unavailable.")
         else for {

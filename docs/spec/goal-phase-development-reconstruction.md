@@ -65,7 +65,8 @@ qualification or treat a checkpoint as acceptance.
 The original candidate's pending paths/diff remain literal. A separate adjacent
 candidate v6 supplement retains complete owned work from the immutable accepted
 tip to the current clean checkpoint, the original native candidate reference,
-and actual linear ancestry metadata. It preserves the selected Plan, Step,
+and actual ancestry metadata: linear, or the two-parent
+[merge checkpoint](goal-phase-dependency-source-revision.md#merge-checkpoint). It preserves the selected Plan, Step,
 accepted prefix, generation and repair accounting. It does not replay work or
 candidate capture. The complete work supplies current validation assessment,
 triage, Review/Repair and whole-Phase evidence, and qualification requires an

@@ -14,7 +14,8 @@ import GoalPhaseRuntimeRepairControl as R
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
   *  version Nov. 29, 2026
-  * @version Dec.  2, 2026
+  *  version Dec.  2, 2026
+  * @version Dec. 22, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseOrderedProgression {
@@ -102,8 +103,15 @@ private[smworkflow] object GoalPhaseOrderedProgression {
   def qualifiedCheckpointValid(anchor: Snapshot, proof: CandidateContinuation, commit: Commit): Boolean =
     continuationValid(anchor, proof) && validCommit(commit) &&
       proof.parent == Snapshot(commit.identity, commit.tree) &&
-      proof.lineage.head.parents == Vector(commit.parent) &&
-      proof.lineage.sliding(2).forall(pair => pair.head.parents == Vector(pair.last.identity))
+      proof.lineage.head.parents.headOption.contains(commit.parent) && checkpointAncestryValid(proof)
+
+  /** Only the checkpoint may be a two-parent merge. Its first parent continues
+    * the linear ancestry; the second is the imported upstream, not Step history.
+    */
+  private[admission] def checkpointAncestryValid(proof: CandidateContinuation): Boolean =
+    proof.lineage.head.parents.size <= 2 &&
+      proof.lineage.head.parents.headOption.contains(proof.lineage(1).identity) &&
+      proof.lineage.drop(1).zip(proof.lineage.drop(2)).forall((next, previous) => next.parents == Vector(previous.identity))
 
   def acceptedPredecessorValid(value: ClosedStep, anchor: Snapshot): Boolean =
     validStepAcceptance(value) && (value.qualifiedCheckpoint match {
@@ -276,6 +284,17 @@ private[smworkflow] object GoalPhaseOrderedProgression {
           checksReceipt.isEmpty && reviewEvidence.isEmpty && closureIntent.isEmpty && stepAdmission.isEmpty)
         success(stage, newstepreviewrequired = true)
       else invalid("committed work qualification requires the unchecked selected Step Validation frontier")
+    /** The empty accepted candidate supplied no Step change to its checks or
+      * review. Both stay in history; the committed work needs current ones.
+      * The new generation keeps the later ReviewStep distinct without a repair charge.
+      */
+    private[admission] def requalifyCommittedWorkC: Consequence[State] =
+      if (stage == Stage.Closing && !phaseWide && candidate.contains(candidateBase) && candidateBase != tipSnapshot &&
+          checksReceipt.exists(text) && (reviewEvidence.exists(text) || stepAdmission.nonEmpty) &&
+          closureIntent.isEmpty && decision.isEmpty && pendingRepair.isEmpty && generation < Long.MaxValue)
+        success(Stage.Validation, newChecks = None, newReview = None, newadmission = None,
+          newGeneration = generation + 1, newstepreviewrequired = true)
+      else invalid("committed work requalification requires an unattempted Closing without a Step delta")
     private[admission] def reviewFollowupValidationC(snapshot: Snapshot, original: String,
       evidenceGap: Boolean = false): Consequence[State] =
       if ((stage == Stage.Review && !evidenceGap ||

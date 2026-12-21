@@ -4644,6 +4644,11 @@ on = repair-decision-needed
 
 ##### TRANSITION
 
+to = Validation
+on = committed-work-requalified
+
+##### TRANSITION
+
 to = Review
 on = step-review-requested
 

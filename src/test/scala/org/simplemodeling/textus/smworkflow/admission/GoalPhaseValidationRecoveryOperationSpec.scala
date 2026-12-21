@@ -35,7 +35,8 @@ import SplitPhaseExplicitPartitionFixture.take
   *  version Oct. 22, 2026
   *  version Oct. 25, 2026
   *  version Nov. 29, 2026
-  * @version Dec. 12, 2026
+  *  version Dec. 12, 2026
+  * @version Dec. 22, 2026
   * @author  ASAMI, Tomoharu
   */
 private[admission] trait GoalPhaseValidationRecoveryOperationFixture extends ThreeWorkflowManagedRepositoryFixture {
@@ -205,8 +206,8 @@ private[admission] trait GoalPhaseValidationRecoveryOperationFixture extends Thr
       prepare(call => call.createC("host_evidence", prepared.recordIdentity, prepared.record))
       V.GoalPhaseValidationRecoveryInput(description.sessionId, description.target, choice, rationale, reference)
     }
-    /** Fixture-owned independent review and authority use the normal evidence ports. */
-    def acceptStep(review: V.GoalPhaseAdvanceResult, reviewIdentity: String = "known-failed-fixture-step-review"): Unit = {
+    /** Fixture-owned independent review uses the normal evidence port and grants no closure. */
+    def acceptReview(review: V.GoalPhaseAdvanceResult, reviewIdentity: String): GoalPhaseNativeWork.Request = {
       var assigned = Option.empty[WorkflowInteraction[GoalPhaseNativeWork.Request, Nothing]]
       prepare(call => call.goalWorkC(InstanceIdentity(review.sessionId)).map(value => { assigned = Some(value); () }))
       val work = assigned.get
@@ -223,6 +224,12 @@ private[admission] trait GoalPhaseValidationRecoveryOperationFixture extends Thr
           "fixture-independent-reviewer", binding)))
       invoke[V.GoalPhaseWorkSubmissionResult]("submitGoalPhaseWorkResult",
         take(NativeWorkflowOperationInputFixture.submissionC(completion))).accepted shouldBe true
+      selected
+    }
+    /** Fixture-owned independent review and authority use the normal evidence ports. */
+    def acceptStep(review: V.GoalPhaseAdvanceResult, reviewIdentity: String = "known-failed-fixture-step-review"): Unit = {
+      val selected = acceptReview(review, reviewIdentity)
+      val reference = ContextReference(reviewIdentity, "1")
       val pending = current(review.sessionId)
       val parent = selected.completed.lastOption.map(step => O.Snapshot(step.commit.identity, step.commit.tree))
         .getOrElse(selected.originalBase)
