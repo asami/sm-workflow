@@ -1705,10 +1705,10 @@ private[smworkflow] object GoalPhaseNativeValidation {
           target <- RepositorySyncConsumedInputs.targetC(store.core, org.goldenport.cncf.processexecution.SbtTarget(workspace))
           operation = E.validationOperation(check.kind)
           snapshot = progress.saved.payload.candidate
-          context = WorkflowSbtCompletion.Context(progress.saved.record.identity.value,
+          context <- WorkflowSbtCompletion.Context.createC(progress.saved.record.identity,
             Option.when(!store.whole)(progress.saved.payload.step), progress.saved.payload.sourceRevision,
-            snapshot.head, snapshot.tree, check.identity, attempt, operation.toString, workspace.value)
-          intent = WorkflowSbtCompletion.Intent.fresh(context, target)
+            snapshot, check.identity, attempt)
+          intent <- WorkflowSbtCompletion.Intent.freshC(store.core, context, target)
           prepared <- store.saveC(_attempt_key("intent", index, attempt), progress.saved.record,
             progress.saved.payload.copy(sbtIntent = Some(intent)))
           _ <- store.acknowledgeC("goal-check-prepared:" + check.identity)
@@ -2413,10 +2413,10 @@ private[smworkflow] object GoalPhaseNativeValidation {
               value.payload.sbtIntent.forall(sbt => _managed_sbt_check(initial, check) && sbt.valid && {
                 val c = sbt.ownerContext
                 val step = Option.when(current.saved.record.currentProgression.contains(ProgressionReference("phase.Validation")))(initial.step)
-                c.session == current.saved.record.identity.value && c.sourceRevision == initial.sourceRevision &&
-                  c.step == step && c.candidateHead == initial.candidate.head &&
-                  c.candidateTree == initial.candidate.tree && c.check == check.identity && c.attempt == ordinal &&
-                  c.operation == E.validationOperation(check.kind).toString && c.workspace == check.workspaceIdentity
+                c.session == current.saved.record.identity && c.sourceRevision.value.toString == initial.sourceRevision &&
+                  c.step == step && c.candidateHead.value == initial.candidate.head &&
+                  c.candidateTree.value == initial.candidate.tree && c.check == check.identity && c.attempt == ordinal &&
+                  sbt.operation == E.validationOperation(check.kind) && sbt.target.workspace.value == check.workspaceIdentity
               }))) Consequence.unit
               else F.invalid("Retained intent changes its actual prior payload")
             _ <- _adjacent_record_c(current.saved.record, intent.record,

@@ -316,11 +316,15 @@ private[smworkflow] object WorkflowManagedProcessExecution {
     else Consequence.stateConflict("Workflow validation workspace does not match the selected candidate checkout")
 
   private[admission] def runSbtCompletionC(core: ActionCall.Core, target: SbtTarget, operation: SbtOperation,
-    intent: WorkflowSbtCompletion.Intent): Consequence[SbtDurableExecutionAttempt] = for {
-    _ <- if (intent.valid && intent.ownerContext.operation == operation.toString &&
-        intent.target == SbtCompletionEvidence.targetIdentity(target)) Consequence.unit
+    intent: WorkflowSbtCompletion.Intent): Consequence[SbtDurableExecutionAttempt[WorkflowSbtCompletion.Context]] = for {
+    _ <- if (intent.valid && intent.operation == operation &&
+        intent.target.identity == SbtCompletionTargetIdentity.from(target)) Consequence.unit
       else Consequence.stateConflict("SBT launch differs from its saved execution intent")
-    id <- ProcessExecutionId.parseC(intent.executionId)
+    id <- intent.executionId match {
+      case value: ProcessExecutionId => Consequence.success(value)
+      case _: StoredProcessExecutionId.LegacyUuid =>
+        Consequence.stateConflict("Launching a saved legacy SBT UUID requires its original runtime pair")
+    }
     attempt <- new Execution(core).runDurableSbtC(target, operation, id, intent.ownerContext)
     _ <- attempt match {
       case SbtDurableExecutionAttempt.Uncertain(actual, _) if actual != id =>
@@ -331,12 +335,9 @@ private[smworkflow] object WorkflowManagedProcessExecution {
 
   private[admission] def readSbtCompletionC(core: ActionCall.Core,
     intent: WorkflowSbtCompletion.Intent): Consequence[Option[WorkflowSbtCompletion.Observed]] =
-    readProcessCompletionC(core, intent.executionId).flatMap(WorkflowSbtCompletion.observedC(intent, _))
+    new Execution(core).readCompletionC(intent.executionId).flatMap(WorkflowSbtCompletion.observedC(intent, _))
 
-  private[admission] def readProcessCompletionC(core: ActionCall.Core, executionId: String): Consequence[ProcessCompletionState] =
-    ProcessExecutionId.parseC(executionId).flatMap(new Execution(core).readCompletionC)
-
-  private[admission] def readProcessOutputC(core: ActionCall.Core, executionId: ProcessExecutionId, stream: ProcessExecutionStream,
+  private[admission] def readProcessOutputC(core: ActionCall.Core, executionId: StoredProcessExecutionId, stream: ProcessExecutionStream,
     offset: Long, length: Int): Consequence[ProcessOutputRange] =
     new Execution(core).readOutputC(executionId, stream, offset, length)
 
@@ -524,11 +525,11 @@ private[smworkflow] object WorkflowManagedProcessExecution {
     }
     def runSbtAttemptC(program: ExecUowM[SbtExecutionAttempt]): Consequence[SbtExecutionAttempt] = executeProgram(program)
     def runDurableSbtC(target: SbtTarget, operation: SbtOperation, id: ProcessExecutionId,
-      context: WorkflowSbtCompletion.Context): Consequence[SbtDurableExecutionAttempt] =
-      executeProgram(sbt_exec_durable_attempt(target, operation, id, context.candidateTree, Some(context.json)))
-    def readCompletionC(id: ProcessExecutionId): Consequence[ProcessCompletionState] =
-      executeProgram(process_completion(id))
-    def readOutputC(id: ProcessExecutionId, stream: ProcessExecutionStream, offset: Long, length: Int): Consequence[ProcessOutputRange] =
+      context: WorkflowSbtCompletion.Context): Consequence[SbtDurableExecutionAttempt[WorkflowSbtCompletion.Context]] =
+      executeProgram(sbt_exec_durable_attempt(target, operation, id, context.candidateTree.value, Some(context)))
+    def readCompletionC(id: StoredProcessExecutionId): Consequence[SbtCompletionState[WorkflowSbtCompletion.Context]] =
+      executeProgram(sbt_completion[WorkflowSbtCompletion.Context](id))
+    def readOutputC(id: StoredProcessExecutionId, stream: ProcessExecutionStream, offset: Long, length: Int): Consequence[ProcessOutputRange] =
       executeProgram(process_output_range(id, stream, offset, length))
     def runValidationCheckAttemptC(target: ValidationCheckTarget): Consequence[ValidationCheckExecutionAttempt] =
       executeProgram(validation_check_attempt(target))

@@ -159,61 +159,46 @@ The GoalPhase adoption here covers ordinary FULL SBT Test with a fixed
 workspace and no supplemental or dependency selection. The same contract
 applies as other SBT routes adopt managed completion.
 
-For each new execution, the workflow issues one canonical UUID and saves it
-with the selected check in the native intent before calling the typed runtime.
-On restart it reads the same UUID from that intent. The Session owns the
-execution decision and the association between the UUID, Session, Step when
-applicable, candidate, check and attempt. Only the existing Session policy
-can authorize a new attempt.
+For each new execution, the workflow generates one CNCF `ProcessExecutionId`
+using the runtime's ID generation context. It saves the ID and selected check
+in the native intent before invoking the typed runtime. On restart it uses the
+same ID. The Session owns the decision to issue or retry an attempt.
 
 CNCF has one writer per execution and stores its completion at
-`<completion-root>/<owner-id>/<execution-uuid>/`. The owner ID is the stable,
-unique and filesystem-safe ID of the authenticated CNCF owner. Both path
-components use those exact identifiers. Raw principals, workflow identifiers,
-hash-derived names and lossy substitutions are excluded from the path.
-CNCF writes the managed `stdout` and `stderr` files once, closes both, then
-writes `terminal.json`. The record contains the execution UUID, actual
-termination, output lengths, completeness and references, and the typed
-interpretation applicable to the operation. The workflow supplies its
-business context as typed metadata or an opaque caller context in that
-record. CNCF does not interpret Session or Step semantics. Reading begins
-after completion and uses the normal authority of the caller.
+`<completion-root>/<owner-id>/<execution-id>/`. These components are the
+authenticated owner's stable, filesystem-safe ID and the execution ID's
+canonical value. CNCF closes the single managed `stdout` and `stderr` files
+before writing `terminal.json`. The terminal record retains actual termination,
+stream lengths and completeness, and the operation's typed evidence. GoalPhase
+supplies a typed caller context containing its Session, Step when applicable,
+source revision, candidate, check and attempt. CNCF persists it through the
+caller's codec and treats its business meaning as opaque.
 
-On resuming an intent, sm-workflow looks up the saved ID using the typed
-operation. It checks the UUID, recorded candidate, Session, check attempt
-and necessary logical target against the saved intent. Workspace identity
-and normal access control apply. Absolute path spelling and unrelated
-caller metadata do not affect this comparison. It adopts the completion
-once using the typed SBT interpretation. The consumer uses that interpretation
-and reads the required output ranges, including any evidence necessary to
-distinguish genuine empty ADMISSION from an unverified result. Output stays
-in the managed files. The workflow receipt and issued work keep typed facts
-and references. Existing receipts retain their original shape and history.
+On resume, the typed SBT lookup returns process completion and SBT facts.
+GoalPhase matches the original execution ID, typed context, actual candidate
+and logical SBT target and operation before adopting the result once. Current
+executable, environment and absolute path spelling do not reconstruct or
+change that binding. Earlier stored UUID intents and terminal records are
+read through the same typed lookup using the historical boundary codec.
+A previously launched or uncertain attempt remains recoverable by its
+original ID. A recorded pre-launch rejection retains its cause and may
+authorize a new attempt with a fresh typed ID under the existing Session
+policy. An unresolved legacy UUID conveys no permission to launch.
 
-Generic lookup and output reads check storage consistency and authorization.
-The check requires a readable terminal record, the
-expected file lengths and successful reads of the requested ranges.
-Reading another range does not repeat SBT result admission.
-Missing, unfinished, incomplete, inconsistent and unreadable records retain
-their actual disposition. An unsuccessful lookup cannot supply a passing
-result or a decision to run the check again. Lookup uses the original
-identity and evidence. Current executable, environment and unrelated
-settings do not participate in reconstructing the old launch.
+Workflow receipts and issued work keep typed facts and references. Captured
+output stays in managed files. Generic reads use the original ID under the
+same owner and check storage consistency and the requested range. Reading
+another range does not repeat SBT result admission. Missing, unfinished,
+incomplete, inconsistent or unreadable records retain their own disposition
+and do not supply either a passing result or authority to relaunch.
 
-A typed rejection before launch records the original attempt and returns the
-original cause. After correction, ordinary Advance can issue a fresh UUID
-under the existing check authorization. A failure after possible launch
-keeps the stored UUID for recovery. Reading an excerpt with the retained
-UUID checks the requested stream in the authenticated owner's storage.
-
-Acceptance and independent review cover the literal owner-ID and UUID
-directories, the three files, the typed terminal metadata and separation of
-authenticated owners. Exercise a normal typed invocation with one writer,
-loss of acknowledgement after the terminal record was written, and ordinary
-continuation that reads the saved UUID and adopts one result with zero
-additional launches. Also check stale candidate or changed check, absent
-terminal data, missing or short output, unreadable or inconsistent completion,
-and bounded output reads. Mandatory digest scans, content or block hashes,
+Acceptance and independent review cover the literal owner and execution
+directories, three managed files, typed context round trip and owner
+separation. Exercise one normal typed launch, loss of acknowledgement after
+the terminal record is written, and ordinary continuation that adopts one
+result with zero additional launches. Check old UUID lookup, candidate or
+check mismatch, absent terminal data, missing or short output, unreadable or
+inconsistent completion, and bounded output reads. Mandatory digest scans, content or block hashes,
 file identity and timestamp comparisons, reservations, locks, concurrent
 writer guarantees, read-side fsync and forced directory sync are outside
 this contract. Review evaluates actual adherence to the single-writer

@@ -160,7 +160,7 @@ private[admission] object ReviewCheckEvidence {
       val located = receipt.externalCapture.fold(failure)(ref => failure.add("managedCapture", Json.obj(
         "workspace" -> ref.workspace.asJson, "path" -> ref.path.asJson, "intentRevision" -> ref.association.intentRevision.asJson,
         "contentSha256" -> ref.contentSha256.asJson, "ordinal" -> ref.association.ordinal.asJson)))
-      val managed = receipt.managedSbt.fold(located)(ref => located.add("executionId", ref.intent.executionId.asJson))
+      val managed = receipt.managedSbt.fold(located)(ref => located.add("executionId", ref.intent.executionId.value.asJson))
       diagnostic.fold(managed)(text => managed.add("diagnostic", text.asJson))
     }
   }
@@ -207,8 +207,8 @@ private[admission] object ReviewCheckEvidence {
         text <- excerpt.text
       } yield text
     }
-    val managed = selected.flatMap(_.managedSbt).filter(ref => ref.intent.ownerContext.session == owner.session &&
-      ref.intent.ownerContext.candidateTree == owner.tree && ref.intent.ownerContext.check == range.check)
+    val managed = selected.flatMap(_.managedSbt).filter(ref => ref.intent.ownerContext.session.value == owner.session &&
+      ref.intent.ownerContext.candidateTree.value == owner.tree && ref.intent.ownerContext.check == range.check)
       .flatMap(ref => WorkflowSbtCompletion.excerptC(core, ref, range).toOption.flatten)
     val capture = selected.filter(_.externalCapture.isEmpty)
       .flatMap(receipt => receipt.processObservation.orElse(receipt.carLint.map(_.process)))

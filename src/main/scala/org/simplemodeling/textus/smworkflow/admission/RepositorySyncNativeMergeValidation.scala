@@ -296,7 +296,7 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
   private[admission] def managedSbtReceipt(identity: String, facts: WorkflowSbtValidation.Facts,
     completion: WorkflowSbtCompletion.Reference): Receipt =
     Receipt(identity, completion.termination, completion.exitCode, "", "", Some(facts),
-      executionWorkspace = Some(completion.intent.ownerContext.workspace), managedSbt = Some(completion))
+      executionWorkspace = Some(completion.intent.target.workspace.value), managedSbt = Some(completion))
   def compactExternalC(identity: String, facts: WorkflowSbtValidation.Facts, process: ProcessExecutionResult,
     reference: WorkflowSbtCapture.ExternalReference): Consequence[Receipt] =
     if (id(identity) && facts != null && WorkflowSbtCapture.selectedKind(facts.kind) &&
@@ -1234,11 +1234,11 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
       receipt.externalCapture != null && receipt.carLint != null && receipt.managedSbt != null &&
       (if (receipt.managedSbt.nonEmpty) receipt.managedSbt.exists(ref => ref.valid &&
         id(receipt.identity) && ref.intent.ownerContext.check == receipt.identity && receipt.sbt.exists(facts =>
-          facts.valid && E.validationOperation(facts.kind).toString == ref.intent.ownerContext.operation &&
+          facts.valid && E.validationOperation(facts.kind) == ref.intent.operation &&
             (facts.outcome != WorkflowSbtValidation.Outcome.Succeeded ||
               (ref.exitCode.contains(0) && ref.stdoutComplete && ref.stderrComplete))) &&
         receipt.termination == ref.termination && receipt.exitCode == ref.exitCode &&
-        receipt.executionWorkspace.contains(ref.intent.ownerContext.workspace) && receipt.stdout.isEmpty &&
+        receipt.executionWorkspace.contains(ref.intent.target.workspace.value) && receipt.stdout.isEmpty &&
         receipt.stderr.isEmpty && receipt.processObservation.isEmpty && receipt.externalCapture.isEmpty &&
         receipt.native.isEmpty && receipt.carLint.isEmpty && receipt.group.isEmpty)
       else if (receipt.carLint.nonEmpty) receipt.carLint.exists(observation =>
