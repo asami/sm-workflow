@@ -77,7 +77,7 @@ Standalone Fix, delegation and combined [acceptance](phase-17-checklist.md).
 Session despite partial information loss, allowing safe, proportionate
 rework. If the next action is uncertain, recovery is too costly or the
 Session is lost, return a recovery error with the reconstructed facts for
-an explicit Phase 40 decision. GoalPhase takes the selected Phase and checklist as
+an explicit Phase 40 decision. GoalPhase takes the selected Phase and any supplied checklist as
 authoritative and reconciles progress with Git, work in progress, validation
 and review evidence. Its [checklist](phase-37-checklist.md)
 covers corrected results, legacy Sessions and recovery without duplicate
@@ -114,6 +114,10 @@ before Phase 25.6. The content-review choice reuses applicable reviews from the
 Session. Explicit restart can accept disclosed gaps in the old Session’s
 history. Phase 40 uses [Phase 37](phase-37.md) evidence to start a new
 Session at the earliest unverified prerequisite.
+[P40-05](phase-40.md#p40-05--start-goalphase-from-ordinary-development-plans)
+also lets `sm-goal-phase` interpret existing development plans without
+rewriting them. The runtime validates and retains the execution Plan.
+Checklists and HOCON, YAML or JSON execution settings are optional.
 
 Prioritize moving routine repository catch-up, workspace operations and
 investigation into sm-workflow to reduce repeated AI work. Prefer deterministic

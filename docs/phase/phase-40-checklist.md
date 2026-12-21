@@ -5,7 +5,7 @@ Plan: [Phase 40](phase-40.md).
 
 - [ ] Capture a concrete recurring task from development, with its origin, evidence, effects and current manual or AI baseline.
 - [ ] Demonstrate deduplication and explicit ownership decisions for a shared task, a current-phase blocker and an existing stabilization issue.
-- [ ] Compare before and after steps and AI calls for the selected Session lifecycle and both local commit choices. Record tokens and time where observable, without requiring a predetermined saving.
+- [ ] Compare before and after steps and AI calls for the selected Session lifecycle, both local commit choices and GoalPhase plan intake. Record tokens and time where observable, without requiring a predetermined saving.
 - [ ] Preserve authority and separate unfinished candidates from the first batch's closure. Retain intake for later decisions.
 
 ## P40-01 — Cancel
@@ -41,3 +41,20 @@ Plan: [Phase 40](phase-40.md).
 - [ ] P40-04.d: Interrupt after the commit and before the result is returned. Repeat the same request and collect the original commit ID. Verify an unresolved result blocks a second commit until the original effect is reconciled.
 - [ ] P40-04.e: Call `commitWithReview` using a Session with an applicable accepted review. Verify that the resulting commit receipt references that review and that zero duplicate reviews are issued.
 - [ ] P40-04.f: Exercise `commitWithReview` with missing, partial and stale review coverage. Verify that a content review covers the unresolved scope, applicable evidence is reused, and blocking findings stop the commit. Verify the receipt records the actual reused and newly run reviews.
+
+## P40-05 — Start GoalPhase from ordinary development plans
+
+- [ ] P40-05.a: Start through installed `sm-goal-phase` with an existing prose plan lacking Step IDs, checklist, options and `sm-workflow-plan`. Verify the first eligible Step, acceptance coverage, stable source mappings and unchanged source files.
+- [ ] P40-05.b: Have the installed skill interpret a table-based Phase and a prose checklist without IDs or checkboxes. Inspect its structured Plan and source mappings. Verify the runtime admits the Plan without a document parser. Preserve labels, dependencies and obligations. Resolve material ambiguity before dispatch.
+- [ ] P40-05.c: Run separately with no overrides and with one same-stem HOCON, YAML or JSON companion. Verify equivalent overrides produce identical dependencies, scope and checks. Retain defaults for omitted fields, ignore Markdown configuration examples and reject competing files with both paths before Start.
+- [ ] P40-05.d: Exercise invalid syntax, unknown checks, conflicting settings, cycles and out-of-scope paths. Locate the offending input and reject before Session creation or command execution. Verify the runtime resolves host data without AI transcription.
+- [ ] P40-05.e: Resume unchanged inputs without repeating interpretation or issuing duplicate work. Revise one dependency and verify reconciliation before dispatch. Exercise Phase 37 recovery and P40-02 restart without a checklist, retaining applicable evidence.
+- [ ] P40-05.f: Mark `sm-workflow-plan` and `sm-workflow-progress` obsolete in installed guidance. Verify new Sessions neither consume nor emit either block. Exercise continuation and migration of an existing Session with both blocks and report malformed migration input. Verify legacy handling can be removed once dependencies are gone. Cover all three option formats in the guidance.
+- [ ] P40-05.g: Import a complete Plan only by explicitly selecting a separate file for new submissions. Verify an options JSON file cannot implicitly select a full Plan. Start an ordinary plan without either file.
+- [ ] P40-05.h: Check both documents after Start, resume and closure. Keep generated Plans, Session IDs, receipts and history in runtime storage only. Verify unchanged sources by default and only authorized progress updates when enabled.
+- [ ] P40-05.i: Migrate an isolated CNCF Phase 126 copy at `c3d01683`. Confirm the plan remains understandable without runtime instructions or an embedded block. Compare SalesOrder criteria, all 11 Steps, order, dependencies, owned paths, checks and 11 checklist bindings with the legacy baseline.
+- [ ] P40-05.j: Start the migrated copy through installed `sm-goal-phase` without manual ID transcription. Verify selection of `PHASE-126` and `goldenport-cncf`, first issuance of P126-01 and resume without duplicate dispatch. Diagnose a missing business selection separately from Plan decoding. Leave the original checkout and live Session untouched.
+- [ ] P40-05.k: Verify Scala extracts unique IDs, descriptions, indented continuations and checkbox states from standard CNCF and Cozy checklists, ignoring fenced examples. Verify the skill interprets the items. Use revision-bound results to have Scala mark only fully satisfied items. Compare all other bytes, including LF and CRLF line endings.
+- [ ] P40-05.l: Test an absent checklist, a prechecked but unverified item, an ambiguous mapping, a concurrent edit and an interrupted update. Verify no fabricated acceptance, new document or stale overwrite. Retry from retained results without duplicating edits or work. Verify progress alone does not revise the Plan and changed obligations trigger reconciliation.
+- [ ] P40-05.m: Exercise prose, tables, mixed checklists and duplicate IDs. Verify the skill handles the whole checklist without format-based Start refusal or partial Scala writes. Report duplicate IDs, leave unresolved mappings untouched and preserve the original presentation.
+- [ ] P40-05.n: Compare isolated Phase 126 runs using the original Markdown checklist and an equivalent table. Verify identical acceptance mappings and progress for all 29 items, including pending items, with Scala as the sole Markdown writer and the skill as the sole table writer. Verify neither route emits embedded workflow blocks.
