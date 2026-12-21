@@ -88,6 +88,22 @@ to equal an old checkpoint; recording-only traversal uses retained native facts
 without live Git. Source, artifact, local publication and synchronization
 authority remain separate from this Step acceptance.
 
+## Intervening source commits before an accepted Step
+
+When a Step closed on a descendant of the preceding accepted tip, the next
+Step design uses that Step's actual committed tree. Native history binds the
+accepted candidate, its validation and review, and the commit that closed it.
+Before issuing a new design, the runtime checks the recorded Git parent chain
+and each intervening commit's delta. Only disjoint regular-file changes qualify.
+A change to a completed Step's owned paths or the selected Phase or checklist,
+an unsupported Git change, or a contradiction in the lineage stops issuance.
+
+Earlier results remain attached to the candidates they actually qualified.
+The next Step receives the current accepted base and uses its own required
+checks and review. Whole-Phase validation and review still apply. The
+planning-only rule still applies when carrying diagnostics into an unfinished
+repair, where the successor candidate has yet to be validated and accepted.
+
 ## Reuse of a reassessed Step ADMISSION capture
 
 Ordinary Advance can re-evaluate the retained ADMISSION process output for its

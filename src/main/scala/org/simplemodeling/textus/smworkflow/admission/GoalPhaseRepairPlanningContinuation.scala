@@ -9,7 +9,7 @@ import GoalPhaseOrderedProgression as O
 import RepositorySyncManagedGitObservation as G
 import WorkflowManagedProcessExecution as E
 
-/** Disjoint planning history for retained diagnostics and accepted Steps. */
+/** History boundaries for retained diagnostics and accepted Steps. */
 private[smworkflow] object GoalPhaseRepairPlanningContinuation {
   final case class Proof(candidate: O.Snapshot, parent: O.CandidateContinuation, paths: Vector[String])
     derives io.circe.Codec.AsObject
@@ -69,32 +69,74 @@ private[smworkflow] object GoalPhaseRepairPlanningContinuation {
           candidate.committedWork.isEmpty && O.continuationValid(anchor, proof) && _linear(proof) &&
           closed.commit.parent == proof.parent.head &&
           candidate.candidate.contains(O.Snapshot(closed.commit.parent, closed.commit.tree)))
-        .map(Consequence.success).getOrElse(F.invalid("Step strategy predecessor lacks its exact accepted planning continuation"))
-    } yield retained :+ AcceptedPredecessor(closed.commit, proof, state.plan.steps(index).ownedPaths ++ candidate.changedPaths) }
+        .map(Consequence.success).getOrElse(F.invalid("Step strategy predecessor lacks its exact accepted candidate continuation"))
+      protectedpaths = (state.plan.steps.take(index + 1).flatMap(_.ownedPaths) ++
+        candidates.take(index + 1).flatMap(_.changedPaths)).distinct
+    } yield retained :+ AcceptedPredecessor(closed.commit, proof, protectedpaths) }
   }
 
   /** Verify actual Git only before issuing a new strategy. Native replay uses
     * the exact retained Step candidates and the strategy's issued binding. */
-  def verifyAcceptedPredecessorsC(core: ActionCall.Core, predecessors: Vector[AcceptedPredecessor]): Consequence[Unit] =
+  def verifyAcceptedPredecessorsC(core: ActionCall.Core, predecessors: Vector[AcceptedPredecessor],
+    protectedPaths: Vector[String]): Consequence[Unit] =
     if (predecessors.isEmpty) Consequence.unit
     else for {
       replacements <- E.executeGitC(core, GitOperation.Replacements).flatMap(_.valueC)
       _ <- if (replacements.isEmpty) Consequence.unit
-        else F.invalid("Step strategy cannot verify planning ancestry through Git replacements")
+        else F.invalid("Step strategy cannot verify accepted ancestry through Git replacements")
       _ <- predecessors.foldLeft(Consequence.unit)((previous, value) =>
-        previous.flatMap(_ => _verify_predecessor_c(core, value)))
+        previous.flatMap(_ => _verify_predecessor_c(core, value, protectedPaths)))
     } yield ()
 
-  private def _verify_predecessor_c(core: ActionCall.Core, value: AcceptedPredecessor): Consequence[Unit] = for {
+  private def _verify_predecessor_c(core: ActionCall.Core, value: AcceptedPredecessor,
+    protectedpaths: Vector[String]): Consequence[Unit] = for {
     _ <- value.continuation.lineage.foldLeft(Consequence.unit)((checked, commit) => checked.flatMap(_ =>
       G.commitC(core, commit.identity).flatMap(actual =>
         if (actual.tree == commit.tree && actual.parents == commit.parents) Consequence.unit
-        else F.invalid("Step strategy planning history differs from the retained Git lineage"))))
+        else F.invalid("Step strategy history differs from the retained Git lineage"))))
     actual <- G.commitC(core, value.commit.identity)
     _ <- if (actual.parents == Vector(value.continuation.parent.head) && actual.tree == value.commit.tree) Consequence.unit
       else F.invalid("Step strategy predecessor differs from its accepted Git commit")
-    _ <- _planning_paths_c(core, value.continuation, value.protectedPaths, allowPlanningJournalAdditions = true)
+    // The closed successor already qualified its exact candidate on this
+    // parent. The gap must preserve previously accepted work and the selected
+    // requirements. The newly issued Step uses the closed successor as its base.
+    protectedinputs = (value.protectedPaths ++ protectedpaths).distinct
+    _ <- value.continuation.lineage.zip(value.continuation.lineage.drop(1)).foldLeft(Consequence.unit) {
+      case (previous, (next, parent)) => for {
+        _ <- previous
+        files <- _changes_c(core, parent.tree, next.tree)
+        _ <- if (files.isEmpty == (parent.tree == next.tree)) Consequence.unit
+          else F.invalid("Step strategy history has a contradictory Git tree delta")
+        _ <- acceptedSourceChangesC(files, protectedinputs)
+      } yield ()
+    }
   } yield ()
+
+  private[admission] def acceptedSourceChangesC(files: Vector[GitTreeChange],
+    protectedPaths: Vector[String]): Consequence[Unit] =
+    files.find(change => !_disjoint(change.path.value, protectedPaths)) match {
+      case Some(change) => F.invalid("Intervening commit changes a protected Step or document path: " + change.path.value)
+      case None => files.find(change => !_regular_source_change(change)) match {
+        case Some(change) => F.invalid("Intervening commit has an unsupported source change: " + change.path.value)
+        case None => Consequence.unit
+      }
+    }
+
+  private def _regular_source_change(change: GitTreeChange): Boolean = {
+    val regularold = change.oldMode == "100644" && change.oldBlob.nonEmpty
+    val regularnew = change.newMode == "100644" && change.newBlob.nonEmpty
+    val absentold = change.oldMode == "000000" && change.oldBlob.isEmpty
+    val absentnew = change.newMode == "000000" && change.newBlob.isEmpty
+    change.status match {
+      case "A" => absentold && regularnew
+      case "M" => regularold && regularnew && change.oldBlob != change.newBlob
+      case "D" => regularold && absentnew
+      case _ => false
+    }
+  }
+
+  private def _disjoint(path: String, protectedpaths: Vector[String]): Boolean =
+    !protectedpaths.exists(owned => B.covers(owned, path) || B.covers(path, owned))
 
   def valid(proof: Proof, original: O.Snapshot): Boolean =
     proof != null && proof.candidate != null && proof.parent != null && _linear(proof.parent) &&
@@ -154,7 +196,7 @@ private[smworkflow] object GoalPhaseRepairPlanningContinuation {
       val regular = change.newMode == "100644" && change.newBlob.nonEmpty
       val added = change.status == "A" && change.oldMode == "000000" && change.oldBlob.isEmpty
       val modified = change.status == "M" && change.oldMode == "100644" && change.oldBlob.nonEmpty
-      val unprotected = !protectedPaths.exists(owned => B.covers(owned, path) || B.covers(path, owned))
+      val unprotected = _disjoint(path, protectedPaths)
       regular && unprotected && (
         (_planning_path(path) && (added || modified)) ||
           (allowPlanningJournalAdditions && added && path.matches(_planning_journal_path)))

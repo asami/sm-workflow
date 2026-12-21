@@ -368,21 +368,52 @@ final class GoalPhaseStepPlanningContinuationSpec extends AnyWordSpec with Match
       ).foreach(change => allowed(Vector(planning, journal, change)) shouldBe false)
     }
 
-    "reopen an accepted Step across planning and journal commits, but refuse intervening code" in {
-      Vector(true, false).foreach { planning => new GoalPhaseStepReviewRequestFixture {
+    "admit verified regular source changes outside protected paths and refuse unclassified changes" in {
+      Given("an ordinary code edit, an addition, and a deletion between accepted Steps")
+      val oldblob = Some(take(GitObjectId.parseC("a" * 40)))
+      val newblob = Some(take(GitObjectId.parseC("b" * 40)))
+      val path = take(GitPath.parseC("src/other/runtime.scala"))
+      val modified = GitTreeChange("100644", "100644", oldblob, newblob, "M", path)
+      val added = modified.copy(oldMode = "000000", oldBlob = None, status = "A")
+      val deleted = modified.copy(newMode = "000000", newBlob = None, status = "D")
+      When("the verifier checks the actual delta against earlier ownership and selected documents")
+      val protectedpaths = Vector("src/accepted", "docs/phase/current.md")
+      val allowed = Vector(modified, added, deleted).map(change =>
+        GoalPhaseRepairPlanningContinuation.acceptedSourceChangesC(Vector(change), protectedpaths).isSuccess)
+      val refused = Vector(
+        modified.copy(path = take(GitPath.parseC("src/accepted/runtime.scala"))),
+        modified.copy(path = take(GitPath.parseC("docs/phase/current.md"))),
+        modified.copy(path = take(GitPath.parseC("src/accepted"))),
+        modified.copy(newMode = "120000"),
+        modified.copy(newMode = "160000"),
+        modified.copy(newBlob = oldblob),
+        modified.copy(status = "R100")).map(change =>
+        GoalPhaseRepairPlanningContinuation.acceptedSourceChangesC(Vector(change), protectedpaths).isSuccess)
+      Then("only complete disjoint regular-file changes can be carried to the next design")
+      allowed shouldBe Vector.fill(3)(true)
+      refused shouldBe Vector.fill(7)(false)
+    }
+
+    "issue the next design after accepted work and a disjoint code commit without replaying prior work" in {
+      Vector("planning", "code", "protected").foreach { scenario => new GoalPhaseStepReviewRequestFixture {
         override protected def recoveryStrategyFixture: Boolean = true
+        private val _closing_ordinal = if (scenario == "code") 3 else 1
         override protected def _recovery_plan: O.Plan = {
           val selected = super._recovery_plan
-          selected.copy(steps = selected.steps.take(2).map(_.copy(actionPolicy = None)))
+          val steps = if (scenario == "code")
+            selected.steps :+ selected.steps.last.copy(identity = "step-4", dependencies = selected.steps.map(_.identity))
+          else selected.steps.take(2)
+          selected.copy(steps = steps.map(_.copy(actionPolicy = None)))
         }
-        Given("a native two-Step Phase with an already adopted design and typed Git and Compile")
-        val root = new_review_root(if (planning) "strategy-planning" else "strategy-code")
+        Given("a native Phase with an already adopted design and typed Git and Compile")
+        val root = new_review_root("strategy-history-" + scenario)
         val repository = root.resolve("repository")
         var session = ""
         var reviewed = Option.empty[V.GoalPhaseAdvanceResult]
         var frontier = Option.empty[org.goldenport.cncf.workflow.WorkflowInstancePersistence.InstanceRecord]
         var acceptedref = ""
         var parent = Option.empty[O.Snapshot]
+        var earlier = Vector.empty[(String, String)]
         def _commit_input_(inputs: (String, String)*): Unit = {
           inputs.foreach { (path, content) =>
             val file = repository.resolve(path)
@@ -396,16 +427,28 @@ final class GoalPhaseStepPlanningContinuationSpec extends AnyWordSpec with Match
         }
         review_episode(root, initialize = true) { episode =>
           session = episode.start()
+          (1 until _closing_ordinal).foreach { ordinal =>
+            val issued = episode.advance(session)
+            issued.work.flatMap(_.stepIdentity) shouldBe Some("step-" + ordinal)
+            episode.complete(issued, s"Accepted Step $ordinal output\n", s"strategy-history-implementation-$ordinal")
+            val review = episode.advance(session)
+            val reference = episode.review(review, "accept", s"strategy-history-review-$ordinal")
+            episode.authorizeReviewed(review, reference, s"strategy-history-authority-$ordinal")
+          }
           val work = episode.advance(session)
-          work.work.flatMap(_.stepIdentity) shouldBe Some("step-1")
-          if (planning) {
+          work.work.flatMap(_.stepIdentity) shouldBe Some("step-" + _closing_ordinal)
+          earlier = work.work.get.completed.map(step => step.step -> step.commit.identity)
+          earlier.size shouldBe (_closing_ordinal - 1)
+          if (scenario == "planning") {
             _commit_input_("docs/phase/README.md" -> "# Roadmap\n",
               "docs/journal/2026/12/2026-12-15-delegate-task-runtime-orchestration.md" -> "# Runtime orchestration\n",
               "docs/journal/2026/12/2026-12-15-session-reconstruction.md" -> "# Session reconstruction\n")
             _commit_input_("docs/phase/phase-future.md" -> "# Future Phase\n")
-          } else {
+          } else if (scenario == "code") {
             val source = "src/main/scala/CompileConsumer.scala"
             _commit_input_(source -> (Files.readString(repository.resolve(source)) + "\n// Separate code change\n"))
+          } else {
+            _commit_input_("value.txt" -> "Intervening committed change in the selected Step\n")
           }
           val intervening = episode.observation()
           parent = Some(O.Snapshot(intervening.head, intervening.tree))
@@ -422,35 +465,58 @@ final class GoalPhaseStepPlanningContinuationSpec extends AnyWordSpec with Match
         val executions = review_executions(root)
         When("a new runtime closes the reviewed Step and advances the existing Session")
         var implementation = Option.empty[V.GoalPhaseAdvanceResult]
+        if (scenario == "code") review_episode(root, acknowledgement = Some(point =>
+          if (point == "goal-step-commit-recorded:step-3")
+            org.goldenport.Consequence.stateConflict("Fixture interruption after the closed Step was saved")
+          else org.goldenport.Consequence.unit)) { episode =>
+          val stopped = episode.native.call("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(session))
+          stopped.isSuccess shouldBe false
+          stopped.toString should include ("goal-step-commit-recorded:step-3")
+          val closed = episode.observation()
+          val retained = episode.current(session)
+          val git = Vector("-C", repository.toString)
+          take(_run_setup_command_(git ++ Vector("replace", parent.get.head, earlier.last._2)))
+          try {
+            val mismatch = episode.native.call("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(session))
+            mismatch.isSuccess shouldBe false
+            mismatch.toString should include ("Git replacements")
+            episode.current(session).history shouldBe retained.history
+          } finally take(_run_setup_command_(git ++ Vector("replace", "-d", parent.get.head)))
+          episode.observation().head shouldBe closed.head
+        }
         review_episode(root) { episode =>
-          if (planning) {
+          if (scenario != "protected") {
             val ready = episode.native.invoke[V.GoalPhaseAdvanceResult]("advanceGoalPhase",
               NativeWorkflowOperationInputFixture.advance(session))
-            ready.controlSummary.flatMap(_.getString("stepIdentity")) shouldBe Some("step-2")
+            val nextstep = "step-" + (_closing_ordinal + 1)
+            ready.controlSummary.flatMap(_.getString("stepIdentity")) shouldBe Some(nextstep)
             val issued = episode.current(session)
             val repeated = episode.native.invoke[V.GoalPhaseAdvanceResult]("advanceGoalPhase",
               NativeWorkflowOperationInputFixture.advance(session))
             repeated.controlSummary shouldBe ready.controlSummary
             episode.current(session).history shouldBe issued.history
-            val git = Vector("-C", repository.toString)
-            val original = reviewed.get.work.get.originalBase.head
-            take(_run_setup_command_(git ++ Vector("replace", parent.get.head, original)))
-            try GoalPhaseStrategyCallerFixture.adopt(root, "step", ready)(episode.native.call)
-            finally take(_run_setup_command_(git ++ Vector("replace", "-d", parent.get.head)))
+            if (scenario == "planning") {
+              val git = Vector("-C", repository.toString)
+              val original = reviewed.get.work.get.originalBase.head
+              take(_run_setup_command_(git ++ Vector("replace", parent.get.head, original)))
+              try GoalPhaseStrategyCallerFixture.adopt(root, "step", ready)(episode.native.call)
+              finally take(_run_setup_command_(git ++ Vector("replace", "-d", parent.get.head)))
+            } else GoalPhaseStrategyCallerFixture.adopt(root, "step", ready)(episode.native.call)
             val next = episode.advance(session)
             next.work.map(_.kind) shouldBe Some("ImplementStep")
-            next.work.flatMap(_.stepIdentity) shouldBe Some("step-2")
+            next.work.flatMap(_.stepIdentity) shouldBe Some(nextstep)
             val completed = next.work.get.completed
-            completed.size shouldBe 1
-            completed.head.commit.parent shouldBe parent.get.head
-            completed.head.commit.tree shouldBe reviewed.get.work.flatMap(_.candidate).get.tree
-            completed.head.review shouldBe Some(acceptedref)
-            episode.observation().head shouldBe completed.head.commit.identity
+            completed.dropRight(1).map(step => step.step -> step.commit.identity) shouldBe earlier
+            completed.size shouldBe _closing_ordinal
+            completed.last.commit.parent shouldBe parent.get.head
+            completed.last.commit.tree shouldBe reviewed.get.work.flatMap(_.candidate).get.tree
+            completed.last.review shouldBe Some(acceptedref)
+            episode.observation().head shouldBe completed.last.commit.identity
             implementation = Some(next)
           } else {
             val rejected = episode.native.call("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(session))
             rejected.isSuccess shouldBe false
-            rejected.toString should include ("Intervening commit changes protected inputs or files outside Phase planning documents")
+            rejected.toString should include ("Intervening commit changes a protected Step or document path: value.txt")
             episode.current(session).history.drop(frontier.get.history.size).exists(entry =>
               GoalPhaseStrategy.isCause(entry.causation.value)) shouldBe false
           }

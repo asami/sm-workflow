@@ -5531,7 +5531,12 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         else for {
           _ <- _reconstructed_strategy_current_c(source, cursor, core)
           _ <- if (cursor.stepStrategy.exists(_.value.stepBinding.contains(binding))) Consequence.unit
-            else GoalPhaseRepairPlanningContinuation.verifyAcceptedPredecessorsC(core, predecessors)
+            else {
+              val documents = cursor.documents.toVector.flatMap(value =>
+                Vector(value.source.phasePath, value.source.checklistPath))
+              val protectedpaths = documents ++ cursor.documentpolicy.toVector.flatMap(_.paths) ++ N.managementPaths(cursor.findings)
+              GoalPhaseRepairPlanningContinuation.verifyAcceptedPredecessorsC(core, predecessors, protectedpaths)
+            }
           output <- GoalPhaseStrategy.advanceC(source, d, cursor.from, phase, cursor.stepStrategy, core, Some(binding))
         } yield output
       } yield result
