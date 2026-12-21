@@ -399,9 +399,25 @@ installed qualification or actual cross-chat delivery acceptance.
 
 For an assigned development chat, send the request, let the destination complete
 its work and required ordinary local publication, then record its successful
-reply as `completion-received`. Use ordinary Advance on the same requester Session
-to continue. A managed requester receives its original pending Phase WorkOrder.
-Investigate artifact selection or resolution if the continued work fails.
+reply as `completion-received`. Ordinary Advance exposes the retained receipt
+operation, event and known destination Session in `controlSummary.deliveryReceipt`.
+Supply the actual reply's source reference and the observed destination Session,
+when known. An admitted Codex chat assignment requires a reply reference from
+the assigned thread. The authorized requester attests that the reply reports
+successful completion. The observation records that transport fact and leaves
+the destination's checks, acceptance, publication and artifacts with their
+respective owners. No returned state or validation stream is required. Use
+ordinary Advance on the same requester Session to continue. A managed requester
+receives its original pending Phase WorkOrder.
+
+A retained assigned-chat route refuses `result-received` before opening a
+capture. An older direct Codex request can still use its explicit artifact
+delivery contract. Its guidance marks the chat receipt as preferred, and a
+legacy external result without a read binding explains how to use the actual
+successful chat reply instead. If the reply is missing, failed or incomplete,
+keep waiting for the assigned chat. Already retained result/adoption
+observations keep their original semantics. Investigate artifact selection or
+resolution if the continued work fails.
 
 `DelegateTaskDeliveryService.observeDelegateTaskDelivery` records attributable
 legacy or explicit artifact-delivery `dispatch-observed`, `result-received`, `return-observed`, `adopt` or `defer`
@@ -757,11 +773,13 @@ The explicitly selected `NativeDelegateTaskRecordedIncompleteRepairCliSpec` qual
 
 The description reports the retained generation, repair counts and limit, successful check prefix, receipt and observation counts; its opaque target carries the exact retained receipts and observations. Recurring check or test names indicate a coarse trend and do not establish that failures share a root cause. Description runs no checks.
 
-## Requester reads of referenced validation captures
+## Explicit artifact delivery reads of referenced validation captures
 
-An external selected Test/TestOnly receipt remains a compact reference in the returned
-result. The requester must read the complete canonical capture before it can
-accept that receipt as a successful check. The requester host may declare
+For explicit artifact delivery, an external selected Test/TestOnly receipt
+remains a compact reference in the returned result. This legacy receipt format
+requires the canonical capture to authenticate that check's terminal observation.
+Assigned-chat completion receipts do not use this contract. The explicit
+artifact-delivery requester host may declare
 `sm-workflow.delegate-task.returned-capture-read-bindings` with schema
 `sm-workflow.delegate-task-returned-capture-read.v1` and a `bindings` array.
 Each binding specifies `sourceComponentInstance`, `sourceSessionId`,

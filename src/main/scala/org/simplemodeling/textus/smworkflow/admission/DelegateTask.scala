@@ -97,6 +97,25 @@ private[smworkflow] object DelegateTask {
 
   private def exact(s: String): Boolean = s != null && s.trim.nonEmpty && s.trim == s && !s.exists(_.isControl)
   private def reference(r: ContextReference): Boolean = r != null && exact(r.identity) && exact(r.revision)
+
+  private def _codex_thread(value: String): Boolean =
+    scala.util.Try(java.util.UUID.fromString(value)).toOption.exists(_.toString == value)
+
+  private def _codex_message(thread: String, ref: ContextReference): Boolean =
+    reference(ref) && _codex_thread(thread) && (ref.identity.stripPrefix("codex-message:" + thread + "/") match {
+      case item if item != ref.identity => item.nonEmpty && !item.contains('/')
+      case _ => ref.identity.split(":", -1).toVector match {
+        case Vector("codex", owner, turn, item) => owner == thread && turn.nonEmpty && item.nonEmpty
+        case _ => false
+      }
+    })
+
+  /** Direct Codex assignments issued before a dependency route was persisted
+    * already name both chat owners and bind the originating authorization. */
+  def retainedCodexChat(contract: Contract): Boolean =
+    contract.role == "requester" && contract.providerPhase.isEmpty && contract.synchronization.isEmpty &&
+      contract.returnDestination == contract.requesterIdentity && _codex_thread(contract.destinationIdentity) &&
+      contract.authorizationReferences.exists(_codex_message(contract.requesterIdentity, _))
   private val _focused_test_prefix = "test-only."
   private val _scala_test_root = "src/test/scala/"
   private val _suite_name = "[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*"
@@ -409,7 +428,8 @@ private[smworkflow] object DelegateTask {
   def observeC(state: S.State, observation: Observation,
     hydrate: S.State => Consequence[S.State] = (s: S.State) => Consequence.success(s),
     chatCompletion: Boolean = false,
-    acceptanceEvidence: AcceptanceEvidence = _missing_acceptance_evidence): Consequence[S.State] = for {
+    acceptanceEvidence: AcceptanceEvidence = _missing_acceptance_evidence,
+    assignedChat: Boolean = false): Consequence[S.State] = for {
     c <- state.input.delegation.filter(valid).map(Consequence.success).getOrElse(invalid("observation has no admitted delegation"))
     _ <- if (observation != null && reference(observation.sourceReference) && exact(observation.rationale) &&
       observation.destinationSessionId != null && observation.destinationSessionId.forall(exact) && observation.result != null &&
@@ -424,12 +444,17 @@ private[smworkflow] object DelegateTask {
         case "completion-received" if chatCompletion && c.role == "requester" &&
             Set("DispatchReady", "AwaitResult", "ResultReceived", "Adopted")(state.stage) &&
             observation.destinationSessionId.forall(id => d.destinationSessionId.forall(_ == id)) &&
+            (!(assignedChat && _codex_thread(c.destinationIdentity)) || (
+              _codex_message(c.destinationIdentity, observation.sourceReference) &&
+                d.destinationSessionId.forall(observation.destinationSessionId.contains))) &&
             observation.result.isEmpty && observation.artifactSelection.isEmpty && observation.commandIdentity.isEmpty &&
-            !d.observations.exists(_.event == "defer") =>
+            !d.observations.exists(o => o.event == "defer" || o.sourceReference == observation.sourceReference) =>
           Consequence.success(state.copy(stage = "Adopted", delivery = Some(d.copy(
             destinationSessionId = d.destinationSessionId.orElse(observation.destinationSessionId),
             observations = d.observations :+ observation)),
             message = "Development chat reported completion; ordinary continuation is ready"))
+        case "completion-received" => invalid("completion-received requires an eligible requester, its actual assigned chat reply " +
+          "and the matching observed destination Session, without a result or artifact selection")
         case "dispatch-observed" if c.role == "requester" && state.stage == "DispatchReady" &&
             observation.destinationSessionId.nonEmpty && c.providerPhase.forall(p => observation.destinationSessionId.contains(p.sessionId)) && observation.result.isEmpty && observation.artifactSelection.isEmpty =>
           Consequence.success(state.copy(stage = "AwaitResult", delivery = Some(d.copy(destinationSessionId = observation.destinationSessionId,

@@ -263,10 +263,13 @@ Send the request to the assigned development chat. The destination develops on
 its own host, completes its ordinary local publication when required, and sends
 the outcome back. A successful completion reply is sufficient to resume.
 
-On the existing requester Session, call
+Read `controlSummary.deliveryReceipt` from ordinary Advance. When it names
+`completion-received`, call
 `DelegateTaskDeliveryService.observeDelegateTaskDelivery` with event
-`completion-received`, the actual reply's `sourceReference`, and a short
-`rationale`. Then call `DelegateTaskService.advanceDelegateTask` and continue the
+`completion-received`, the actual assigned chat reply's `sourceReference`, the
+observed `destinationSessionId` when known, and a short `rationale`. A Codex
+reply uses `codex-message:<destination-thread>/<actual-reply-item>`. Then call
+`DelegateTaskService.advanceDelegateTask` for the same requester and continue the
 work it returns. For an assigned-chat Session that already retained a
 `ResultReceived`, use ordinary Advance directly.
 

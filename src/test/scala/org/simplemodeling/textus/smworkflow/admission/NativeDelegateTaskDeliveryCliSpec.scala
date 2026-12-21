@@ -18,7 +18,7 @@ import WorkflowSbtValidation as T
 import RepositorySyncNativeMergeValidation as R
 import scala.jdk.CollectionConverters.*
 
-/** Public source-launcher transport with specification-owned return data.
+/** Public CLI transport with specification-owned return data.
   * @since   Nov.  7, 2026
   * @version Nov. 18, 2026
   */
@@ -30,13 +30,16 @@ final class NativeDelegateTaskDeliveryCliSpec extends AnyWordSpec with Matchers 
 
   "Public delegate delivery Resource intake" should {
     "retain a complete large typed producer return under the ordinary finite Resource policy" in {
-      Given("an isolated source-launcher host and specification-owned requester selection")
+      Given("an isolated CLI host and specification-owned requester selection")
       val scenario = F.fresh("delegate-large-return", bootstrapSelectedInput = false,
         sbtRepair = Some(TypedSbtHostPlanFixture.normalExecutable), sbtDiagnosticBytes = 1500000)
       val root = scenario.root
+      DelegateTaskRequesterRoutingFixture.selectCurrentAssembly(root)
+      val installed = sys.props.get("smworkflow.spec.installedCommand")
+        .orElse(sys.env.get("SM_WORKFLOW_SPEC_INSTALLED_COMMAND")).map(Path.of(_))
       val repo = Path.of(sys.props("user.dir")).toAbsolutePath
       var sequence = 0
-      def call(service: String, operation: String, args: Vector[String]): F.Result = {
+      def call(service: String, operation: String, args: Vector[String]): F.Result = installed.fold {
         val argv = Vector(repo.resolve("bin/launcher").toString, "--classpath-file",
           repo.resolve("target/cncf.d/runtime-classpath.txt").toString, "--main-class",
           "org.goldenport.cncf.CncfMain", "--", "--force-exit", "--component-dev-dir", repo.toString,
@@ -53,43 +56,15 @@ final class NativeDelegateTaskDeliveryCliSpec extends AnyWordSpec with Matchers 
           withClue(s"stdout=$out; stderr=$err; pid=${invocation.pid}") { process.waitFor(240, TimeUnit.SECONDS) shouldBe true }
           F.Result(process.exitValue(), invocation)
         } finally if (process.isAlive) process.destroyForcibly()
-      }
+      }(executable => scenario.callInstalled(executable, service, operation,
+        args ++ DelegateTaskRequesterRoutingFixture.isolatedReceiptHome(root),
+        assemblyDescriptor = Some(root.resolve(".textus/assembly.yaml"))))
       // The ordinary control omits retained state/work. Read those exact
       // public owners before inspecting delivery, never Advance to fill them.
       extension (output: F.Result)
-        def delegateView: V.DelegateTaskView = {
-          withClue(output.boundedDiagnostic) { output.exitCode shouldBe 0 }
-          val control = output.businessBounded[V.DelegateTaskView]
-          val work = control.retainedWork.map { reference =>
-            val selected = call(WorkflowRetainedWork.serviceName, WorkflowRetainedWork.readOperation,
-              Vector("--input", json(reference)))
-            withClue(selected.boundedDiagnostic) { selected.exitCode shouldBe 0 }
-            val retained = selected.businessBounded[V.WorkflowRetainedWorkReadResult]
-            retained.availability shouldBe "available"
-            retained.reference shouldBe reference
-            retained.response
-          }.getOrElse(control.toRecord())
-          val complete = control.retainedMaterials.foldLeft(work) { (prior, field) =>
-            val selected = call(WorkflowRetainedWork.serviceName, WorkflowRetainedSnapshot.readOperation,
-              Vector("--input", json(field.reference)))
-            withClue(selected.boundedDiagnostic) { selected.exitCode shouldBe 0 }
-            val retained = selected.businessBounded[V.WorkflowRetainedSnapshotReadResult]
-            retained.availability shouldBe "available"
-            retained.reference shouldBe field.reference
-            val overlay = control.controlSummary.flatMap(_.getRecord(field.fieldName))
-              .getOrElse(org.goldenport.record.Record.empty)
-            val material = org.goldenport.record.Record.createFull(retained.material.fields
-              .filterNot(value => overlay.getAny(value.key).nonEmpty).map(value => value.key -> value.value.single)) ++ overlay
-            org.goldenport.record.Record.createFull(prior.fields.filterNot(_.key == field.fieldName)
-              .map(value => value.key -> value.value.single)) ++ org.goldenport.record.Record.data(field.fieldName -> material)
-          }
-          val view = V.DelegateTaskView.createC(complete).toOption.getOrElse(
-            fail("Cannot decode retained delegate detail; " + output.boundedDiagnostic))
-          withClue("Missing retained delegate state; " + output.boundedDiagnostic) { view.state.nonEmpty shouldBe true }
-          view
-        }
-      val base = DelegateTaskRequesterRoutingFixture.input("large-resource-fixture")
-      val request = base.copy(reviewRequired = false, scalaLint = "off",
+        def delegateView: V.DelegateTaskView = DelegateTaskRequesterRoutingFixture.installedView(output, call)
+      val base = DelegateTaskRequesterRoutingFixture.assignedRequest("large-resource-fixture")
+      val request = base.copy(reviewRequired = false, scalaLint = "off", checks = cats.data.NonEmptyVector.of("compile", "test-only"),
         delegation = base.delegation.copy(publicationTarget = None, artifactCoordinates = Vector.empty,
           permittedOperations = cats.data.NonEmptyVector.fromVectorUnsafe(base.delegation.permittedOperations.toVector.filterNot(_ == "publishLocal"))))
       val file = root.resolve("request.json")
@@ -123,6 +98,9 @@ final class NativeDelegateTaskDeliveryCliSpec extends AnyWordSpec with Matchers 
       Files.writeString(dispatchFile, json(dispatch))
       val dispatched = call("DelegateTaskDeliveryService", "observeDelegateTaskDelivery",
         Vector("--inputResource", dispatchFile.toUri.toASCIIString)).delegateView
+      val guidance = dispatched.controlSummary.get.getRecord("delivery_receipt").get
+      guidance.getString("event") shouldBe Some("completion-received")
+      guidance.getBoolean("preferred") shouldBe Some(true)
       // Transport ambiguity and a crossed destination refuse before observation
       // effects. Exact recollection keeps the original Session and counters.
       call("DelegateTaskDeliveryService", "observeDelegateTaskDelivery",

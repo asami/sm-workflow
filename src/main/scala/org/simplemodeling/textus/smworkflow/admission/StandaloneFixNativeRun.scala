@@ -1228,16 +1228,16 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
               submitSessionId = original.submitSessionId, resultType = original.resultType))
         }
       } yield result
-      case "AwaitResult" if delegation && !ManagedDevelopmentBoundedWork.chatCompletionRoute(h, payload) &&
-          (payload.managedDependency.exists(_.edge.machineLocalJar.nonEmpty) ||
-          h.managedDevelopment.exists(_.dependencyWorkEdge.nonEmpty)) => for {
+      case "AwaitResult" if delegation && ManagedDevelopmentBoundedWork.localReceiptRoute(h, payload) => for {
         next <- ManagedDevelopmentBoundedWork.collectC(h, store, definition, s, core)
         saved <- if (next == s) Consequence.success(record) else saveC(h, store, record, payload.copy(state = next), core)
-      } yield view(saved, next, "Wait", next.message)
+      } yield view(saved, next, "Wait", next.message).copy(controlSummary =
+        DelegateTaskDeliveryService.receiptGuidance(h, payload.copy(state = next)).map(GoalPhaseNativeMetadata.record))
       // Receipt is a confirmed transport stage, not requester adoption. Advance
       // passively exposes it until the existing explicit delivery owner acts.
       case "AwaitResult" | "ResultReceived" if delegation =>
-        Consequence.success(view(record, s, "Wait", s.message))
+        Consequence.success(view(record, s, "Wait", s.message).copy(controlSummary =
+          DelegateTaskDeliveryService.receiptGuidance(h, payload).map(GoalPhaseNativeMetadata.record)))
       case "Adopted" if managedIntegrationPending(h, payload) => for {
         _ <- if (record.lifecycle == Lifecycle.Active) Consequence.unit else invalid(
           "Managed requester integration requires its retained active adoption frontier; a historical completed adoption cannot be reopened by Advance")
@@ -1495,7 +1495,8 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
       case "Completed" | "NoChange" if delegation => _deliver_c(h, store, record, payload, core)
       case "HygieneReady" if delegation => hygieneC(h, store, record, payload, core)
       case "PublicationWait" if delegation => _deliver_c(h, store, record, payload, core)
-      case "DispatchReady" => Consequence.success(view(record, s, "Dispatch", s.message))
+      case "DispatchReady" => Consequence.success(view(record, s, "Dispatch", s.message).copy(controlSummary =
+        DelegateTaskDeliveryService.receiptGuidance(h, payload).map(GoalPhaseNativeMetadata.record)))
       case "ReturnReady" => Consequence.success(view(record, s, "Return", s.message))
       case "Returned" | "Adopted" if delegation => Consequence.success(view(record, s, "Terminal", s.message))
       case "Completed" | "Accepted" | "NoChange" =>

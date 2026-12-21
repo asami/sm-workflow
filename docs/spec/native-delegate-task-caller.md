@@ -205,19 +205,23 @@ no actual consumer choice, full delivery or application result.
 The assigned development chat completes the work, runs ordinary local
 publication when required and sends a completion reply. Use the
 [waiting mode](native-host-execution.md#cross-chat-waiting-mode-selection)
-selected for the request. On the existing requester Session, record the reply with
+selected for the request. Read `controlSummary.deliveryReceipt` from ordinary
+Advance. When it reports `completion-received`, record the actual successful
+reply on the existing requester Session with
 `DelegateTaskDeliveryService.observeDelegateTaskDelivery --input <json>`:
 
 ```json
 {
   "sessionId": "requester-session",
   "event": "completion-received",
-  "sourceReference": {"identity": "actual-completion-message", "revision": "1"},
+  "sourceReference": {"identity": "codex-message:<destination-thread>/<actual-reply-item>", "revision": "1"},
+  "destinationSessionId": "observed-destination-session",
   "rationale": "Development and local publication completed"
 }
 ```
 
-Use the actual reply reference and call `DelegateTaskService.advanceDelegateTask`
+Use the actual reply reference and the observed destination Session when known,
+then call `DelegateTaskService.advanceDelegateTask`
 for that same requester. A managed requester returns its original pending Phase
 WorkOrder. A standalone requester reaches Terminal. Previously recorded
 `ResultReceived` on an assigned-chat route also continues through ordinary Advance.
