@@ -239,6 +239,27 @@ Verify that the decision cannot carry over to another candidate, an unconfirmed
 check execution or another type of check. Follow the
 [RepositorySync deferral rationale](../journal/2026/12/2026-12-16-fixcheck-and-structured-failures.md#defer-one-failed-fixcheck-in-repositorysync).
 
+## P22-19 — Migrate remaining internal IDs to UniversalId
+
+Phase 22 owns the remaining identifier migration. The common process
+execution and recovery work can proceed using the existing CNCF
+`ProcessExecutionId` and typed caller context independently of this Step.
+
+Inventory ID issuers and persisted references across GoalPhase, RepositorySync
+and DelegateTask. Migrate workflow-owned Session, Workflow, Invocation,
+WorkOrder, Request, Review, Continuation and Evidence IDs in groups. Use
+distinct `UniversalId` types, allocate once via `IdGenerationContext`, and
+serialize the canonical `.value` at storage and protocol boundaries. Reuse
+shared CNCF identity types where applicable and coordinate any shared
+contract changes with the owner.
+
+Keep replay and idempotency keys stable when separating them from newly
+issued IDs. Preserve plan and Step labels, user keys, Git and provider IDs,
+and external references. Exercise new issuance and legacy lookup through
+ordinary Start, Advance, retry and delegated return. Verify that reopening
+an existing Session retains its original assignments, accepted results,
+evidence and repair history without reissuing work or repeating effects.
+
 ## Delivery method
 
 Select one coherent failing path. First establish its end-to-end isolated

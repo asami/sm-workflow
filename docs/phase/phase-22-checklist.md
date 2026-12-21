@@ -101,3 +101,10 @@ changes neither that history nor any earlier successful or uncertain result.
       diagnostics. Verify remaining validation and ordinary merge progression,
       an explicit deferred disposition, and rejection of stale decisions,
       other checks and unconfirmed execution.
+- [ ] P22-19: [Migrate remaining internal IDs to UniversalId](phase-22.md#p22-19--migrate-remaining-internal-ids-to-universalid).
+      Inventory issuers and references by owner. Verify typed issuance and
+      canonical round trips for each migrated family. Exercise both new and
+      legacy Sessions across GoalPhase, RepositorySync and DelegateTask,
+      including restart, retry and delegated return. Confirm stable replay
+      keys, original evidence and repair history, unchanged external IDs
+      and zero duplicate assignments or effects.
