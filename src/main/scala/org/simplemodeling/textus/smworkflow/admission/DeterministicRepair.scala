@@ -172,60 +172,82 @@ private[smworkflow] object DeterministicRepair {
   final case class DeterministicCompilerFinding(checkIdentity: String, reportedPath: String,
     line: Int, column: Int, echoedSource: String)
 
+  object DeterministicCompilerFinding {
+    given Encoder[DeterministicCompilerFinding] = deriveEncoder
+    given Decoder[DeterministicCompilerFinding] = deriveDecoder
+  }
+
+  private def _complete_compiler_detail(receipt: RepositorySyncNativeMergeValidation.Receipt): Boolean =
+    receipt.processObservation.exists { process =>
+      Option(process.stdout).exists(s => !s.truncated && WorkflowSbtCapture.text(s).textStatus == "complete") &&
+        Option(process.stderr).exists(s => !s.truncated && WorkflowSbtCapture.text(s).textStatus == "complete")
+    } || receipt.managedSbt.exists(ref =>
+      ref.stdoutComplete && ref.stderrComplete &&
+        ref.diagnosis.exists(_.sources.forall(_.textStatus == "complete")))
+
   def deterministicCompilerFinding(payload: GoalPhaseNativeValidation.Payload): Option[DeterministicCompilerFinding] = {
     val kinds = Set(WorkflowSbtValidation.Kind.Compile, WorkflowSbtValidation.Kind.TestCompile,
       WorkflowSbtValidation.Kind.Test, WorkflowSbtValidation.Kind.TestOnly)
     if (Option(payload).isEmpty || Option(payload.outcome).isEmpty || !payload.outcome.exists(Set("repair-required", "repair-limit-reached")) ||
         !GoalPhaseNativeValidation.repairable(payload)) None
     else payload.receipts.zip(payload.selected).lastOption.flatMap { (receipt, check) =>
-      val process = receipt.processObservation
-      val diagnosis = IncrementalSbtFailureDiagnosis.extract(receipt, check.kind, payload.sourceRevision, payload.candidate)
-      if (!kinds(check.kind) || check.carLint || receipt.group.nonEmpty || !RepositorySyncNativeMergeValidation.storedProductOutputValid(receipt) ||
-          !process.exists(p => !p.stdout.truncated && !p.stderr.truncated &&
-            WorkflowSbtCapture.text(p.stdout).textStatus == "complete" && WorkflowSbtCapture.text(p.stderr).textStatus == "complete") ||
-          diagnosis.omittedGroups != 0 || diagnosis.groups.map(_.kind).sorted != Vector("compilation-failure", "compiler-error") ||
-          diagnosis.groups.exists(group => group.occurrenceCount != 1 || group.omittedOccurrences != 0)) None
-      else {
-        val header = raw"\[error\] -- \[E008\] Not Found Error: (/[^\r\n:]+\.scala):(\d+):(\d+)\s*".r
-        val source = raw"\[error\] (\d+) \|(.*)".r
-        val caret = raw"\[error\]\s+\|\s*\^+\s*".r
-        val message = raw"\[error\]\s+\|\s+value message is not a member of io\.circe\.Error\s*".r
-        val task = raw"\[error\] \((?:[^\r\n()]+ / )?(Compile|Test) / (?:compile|compileIncremental)\) Compilation failed\s*".r
-        val summary = raw"\[error\] Total time: \d+ s(?: \(\d+:\d{2}\))?, completed \d{4}/\d{1,2}/\d{1,2} \d{1,2}:\d{2}:\d{2}".r
-        val streams = Vector(receipt.stdout, receipt.stderr).map(_.split("\\r?\\n", -1).toVector)
-        val errors = streams.flatMap(_.filter(_.startsWith("[error]")))
-        val (diagnostic, footer) = errors match {
-          case Vector(a, b, c, d, e, f, last: String) if summary.matches(last) =>
-            (Vector(a, b, c, d, e, f), Some(last))
-          case rows => (rows, None)
-        }
-        diagnostic match {
-          case Vector(header(path, ln, col), source(sourceLine, echoed), caret(), message(),
-              "[error] one error found", task(configuration)) =>
-            val expectedShape = ".fold(error => fail(error.message), identity)"
-            val indent = echoed.takeWhile(c => c == ' ' || c == '\t').length
-            val dot = echoed.indexOf(".message")
-            val location = for {
-              line <- ln.toIntOption.filter(_ > 0)
-              column <- col.toIntOption.filter(_ > 0)
-              parsedSource <- sourceLine.toIntOption.filter(_ == line)
-              if parsedSource == line && echoed.drop(indent) == expectedShape && dot >= 0 && column == dot + 1
-              if check.kind == WorkflowSbtValidation.Kind.Compile || configuration == "Test"
-              if streams.exists(lines => lines.sliding(6).exists(_.toVector == diagnostic))
-              if errors.size == 6 || footer.exists { expectedFooter =>
-                streams.exists { lines =>
-                  lines.sliding(7).zipWithIndex.exists {
-                    case (Vector(a, b, c, d, e, f, actualFooter: String), index) =>
-                      Vector(a, b, c, d, e, f) == diagnostic && expectedFooter.equals(actualFooter) &&
-                        lines.drop(index + 7).forall(_.isEmpty)
-                    case _ => false
-                  }
+      if (!kinds(check.kind) || check.carLint || receipt.group.nonEmpty ||
+          !RepositorySyncNativeMergeValidation.storedProductOutputValid(receipt) ||
+          !_complete_compiler_detail(receipt)) None
+      else receipt.managedSbt match {
+        case Some(ref) => ref.compilerFinding
+        case None => retainedCompilerFinding(receipt, check.kind,
+          IncrementalSbtFailureDiagnosis.extract(receipt, check.kind, payload.sourceRevision, payload.candidate))
+      }
+    }
+  }
+
+  // Classify the exact built-in pattern while the original bounded capture is available.
+  private[admission] def retainedCompilerFinding(receipt: RepositorySyncNativeMergeValidation.Receipt,
+    kind: WorkflowSbtValidation.Kind, diagnosis: IncrementalSbtFailureDiagnosis.View): Option[DeterministicCompilerFinding] = {
+    if (!_complete_compiler_detail(receipt) || diagnosis.omittedGroups != 0 ||
+        diagnosis.groups.map(_.kind).sorted != Vector("compilation-failure", "compiler-error") ||
+        diagnosis.groups.exists(group => group.occurrenceCount != 1 || group.omittedOccurrences != 0)) None
+    else {
+      val header = raw"\[error\] -- \[E008\] Not Found Error: (/[^\r\n:]+\.scala):(\d+):(\d+)\s*".r
+      val source = raw"\[error\] (\d+) \|(.*)".r
+      val caret = raw"\[error\]\s+\|\s*\^+\s*".r
+      val message = raw"\[error\]\s+\|\s+value message is not a member of io\.circe\.Error\s*".r
+      val task = raw"\[error\] \((?:[^\r\n()]+ / )?(Compile|Test) / (?:compile|compileIncremental)\) Compilation failed\s*".r
+      val summary = raw"\[error\] Total time: \d+ s(?: \(\d+:\d{2}\))?, completed \d{4}/\d{1,2}/\d{1,2} \d{1,2}:\d{2}:\d{2}".r
+      val streams = Vector(receipt.stdout, receipt.stderr).map(_.split("\\r?\\n", -1).toVector)
+      val errors = streams.flatMap(_.filter(_.startsWith("[error]")))
+      val (diagnostic, footer) = errors match {
+        case Vector(a, b, c, d, e, f, last: String) if summary.matches(last) =>
+          (Vector(a, b, c, d, e, f), Some(last))
+        case rows => (rows, None)
+      }
+      diagnostic match {
+        case Vector(header(path, ln, col), source(sourceLine, echoed), caret(), message(),
+            "[error] one error found", task(configuration)) =>
+          val expectedShape = ".fold(error => fail(error.message), identity)"
+          val indent = echoed.takeWhile(c => c == ' ' || c == '\t').length
+          val dot = echoed.indexOf(".message")
+          val location = for {
+            line <- ln.toIntOption.filter(_ > 0)
+            column <- col.toIntOption.filter(_ > 0)
+            parsedSource <- sourceLine.toIntOption.filter(_ == line)
+            if parsedSource == line && echoed.drop(indent) == expectedShape && dot >= 0 && column == dot + 1
+            if kind == WorkflowSbtValidation.Kind.Compile || configuration == "Test"
+            if streams.exists(lines => lines.sliding(6).exists(_.toVector == diagnostic))
+            if errors.size == 6 || footer.exists { expectedFooter =>
+              streams.exists { lines =>
+                lines.sliding(7).zipWithIndex.exists {
+                  case (Vector(a, b, c, d, e, f, actualFooter: String), index) =>
+                    Vector(a, b, c, d, e, f) == diagnostic && expectedFooter.equals(actualFooter) &&
+                      lines.drop(index + 7).forall(_.isEmpty)
+                  case _ => false
                 }
               }
-            } yield DeterministicCompilerFinding(check.identity, path, line, column, echoed)
-            location
-          case _ => None
-        }
+            }
+          } yield DeterministicCompilerFinding(receipt.identity, path, line, column, echoed)
+          location
+        case _ => None
       }
     }
   }
@@ -242,9 +264,7 @@ private[smworkflow] object DeterministicRepair {
       pair <- value.receipts.zip(value.selected).lastOption
       (receipt, check) = pair
       if kinds(check.kind) && !check.carLint && receipt.group.isEmpty && RepositorySyncNativeMergeValidation.storedProductOutputValid(receipt)
-      process <- receipt.processObservation
-      if !process.stdout.truncated && !process.stderr.truncated &&
-        WorkflowSbtCapture.text(process.stdout).textStatus == "complete" && WorkflowSbtCapture.text(process.stderr).textStatus == "complete"
+      if _complete_compiler_detail(receipt)
       diagnosis = IncrementalSbtFailureDiagnosis.extract(receipt, check.kind, value.sourceRevision, value.candidate)
       if diagnosis.omittedGroups == 0 && diagnosis.groups.forall(_.omittedOccurrences == 0)
     } yield deterministicCompilerFinding(value).nonEmpty
@@ -367,11 +387,11 @@ private[smworkflow] object DeterministicRepair {
     _ <- Either.cond(!check.carLint, (), "car-lint-validation")
     _ <- Either.cond(_compiler_check_kinds(check.kind), (), "unsupported-check-kind")
     _ <- Either.cond(Option(receipt.group).exists(_.isEmpty), (), "unattributed-build-group")
-    process <- Option(receipt.processObservation).flatten.toRight("process-capture-missing")
-    _ <- Either.cond(Option(process.stdout).nonEmpty && Option(process.stderr).nonEmpty, (), "process-capture-missing")
-    _ <- Either.cond(!process.stdout.truncated && !process.stderr.truncated, (), "process-capture-truncated")
-    _ <- Either.cond(WorkflowSbtCapture.text(process.stdout).textStatus == "complete" &&
-      WorkflowSbtCapture.text(process.stderr).textStatus == "complete" &&
+    _ <- Either.cond(receipt.managedSbt.nonEmpty || receipt.processObservation.exists(p =>
+      p.stdout != null && p.stderr != null), (), "process-capture-missing")
+    _ <- Either.cond(receipt.processObservation.forall(p => !p.stdout.truncated && !p.stderr.truncated),
+      (), "process-capture-truncated")
+    _ <- Either.cond(_complete_compiler_detail(receipt) &&
       RepositorySyncNativeMergeValidation.storedProductOutputValid(receipt), (), "process-capture-incomplete-or-invalid")
     _ <- Either.cond(GoalPhaseNativeValidation.repairable(payload), (), "validation-not-repairable")
     _ <- Either.cond(paired.count((observed, selected) =>
@@ -390,25 +410,27 @@ private[smworkflow] object DeterministicRepair {
       (), "test-compilation-block-not-proven")
     _ <- Either.cond(errors.nonEmpty, (), "no-scala-compiler-diagnostic")
     occurrences = errors.flatMap(_.occurrences).sortBy(o => (if (o.stream == "stdout") 0 else 1, o.firstLine))
-    locators = occurrences.flatMap(_compiler_occurrence(check.identity, _, receipt.stdout, receipt.stderr))
+    locators = occurrences.flatMap(_compiler_occurrence(check.identity, _, receipt))
     _ <- Either.cond(locators.nonEmpty && locators.size == occurrences.size, (), "non-concrete-compiler-location")
   } yield check.kind -> locators
 
   private def _compiler_occurrence(identity: String,
-    occurrence: IncrementalSbtFailureDiagnosis.Occurrence, stdout: String, stderr: String): Option[CompilerLocator] = for {
+    occurrence: IncrementalSbtFailureDiagnosis.Occurrence,
+    receipt: RepositorySyncNativeMergeValidation.Receipt): Option[CompilerLocator] = for {
     location <- occurrence.location
     if location.line > 0 &&
       location.file.endsWith(".scala") && !location.file.exists(_.isControl) &&
       Try(Path.of(location.file)).isSuccess
     column <- location.column.filter(_ > 0)
-    text <- occurrence.stream match {
-      case "stdout" => Some(stdout)
-      case "stderr" => Some(stderr)
-      case _ => None
-    }
+    (text, offset) = if (receipt.managedSbt.nonEmpty) (occurrence.context, occurrence.contextFirstLine - 1)
+      else (if (occurrence.stream == "stdout") receipt.stdout else receipt.stderr, 0)
+    if occurrence.stream == "stdout" || occurrence.stream == "stderr"
+    if receipt.managedSbt.isEmpty || occurrence.omittedCharacters == 0
     lines = if (text.isEmpty) Vector.empty else text.split("\\r?\\n", -1).toVector
-    if occurrence.firstLine > 0 && occurrence.lastLine >= occurrence.firstLine && occurrence.lastLine <= lines.size
-    slice = lines.slice(occurrence.firstLine - 1, occurrence.lastLine)
+    first = occurrence.firstLine - offset
+    last = occurrence.lastLine - offset
+    if first > 0 && last >= first && last <= lines.size
+    slice = lines.slice(first - 1, last)
     if slice.headOption.exists(_.startsWith("[error]"))
     diagnostic = slice.filter(_.startsWith("[error]")).mkString("\n")
   } yield CompilerLocator(identity, location.file, location.line, column, diagnostic)

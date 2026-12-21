@@ -367,6 +367,12 @@ final class DeterministicRepairSpec extends AnyWordSpec with Matchers with Given
         val selected = testNames.filter(_.endsWith(_legacy_metals_planning_case))
         require(selected.size == 1 && testName.forall(selected.contains), "Select the planning continuation case")
         super.run(selected.headOption, args)
+      case Some("durable-sbt-compiler") =>
+        val endings = Vector(_compiler_eligibility_case, _local_metals_case, _legacy_metals_resume_case,
+          _readonly_bsp_resume_case, "project only one exact complete typed compiler failure")
+        val selected = testNames.filter(name => endings.exists(name.endsWith))
+        require(selected.size == endings.size, "Select the retained compiler diagnostics and continuation cases")
+        new org.scalatest.CompositeStatus(selected.toVector.sorted.map(name => super.run(Some(name), args)).toSet)
       case Some(mode @ ("compiler-tool-routing" | "local-tool-expansion" | "metals-observation")) =>
         val routing = Vector(_compiler_eligibility_case, _local_metals_case)
         val expansion = Vector("format a compile-clean candidate (scala3=false, excluded=false)",
@@ -1108,7 +1114,8 @@ while True:
         val repair = _advance_()
         repair.work.map(_.kind) shouldBe Some("RepairStep")
         val repairCandidate = repair.work.flatMap { work =>
-          if (readOnlyDiscovery) work.checkFailure.map(_.validation.candidate) else work.candidate
+          val failedCandidate = work.checkFailure.map(_.validation.candidate)
+          if (readOnlyDiscovery) failedCandidate else work.candidate.orElse(failedCandidate)
         }
         repairCandidate.map(s => O.Snapshot(s.head, s.tree)) shouldBe Some(expectedLive)
         val repeated = _advance_()
@@ -1260,8 +1267,8 @@ while True:
             _event_("metals", "launched", "Exited(0)") should be >= 0
             Vector("no-action", "incompatible", "timed-out").map(_event_("metals", "result", _)).find(_ >= 0).getOrElse(-1)
           }
-          val scalafix = _event_("scalafix", "skip", "procedure-syntax-diagnostic-not-applicable")
-          val ai = _event_("included-ai", "not-dispatched", "typed-dispatch-runner-unavailable")
+          val scalafix = _event_("scalafix", "skip", "ProcedureSyntax:diagnostic-not-applicable:1")
+          val ai = _event_("included-ai", "not-dispatched", "dispatch-policy-absent")
           withClue(route.map(_repair_log_field(_, "reason"))) {
             metals should be >= 0
             scalafix should be > metals
@@ -1919,6 +1926,27 @@ while True:
         case Vector(value) => value
         case _ => fail("expected exactly one fixture receipt")
       }
+      val diagnosis = IncrementalSbtFailureDiagnosis.extract(receipt, check.kind, original.sourceRevision, original.candidate)
+      val intent = WorkflowSbtCompletion.Intent(
+        take(org.goldenport.cncf.processexecution.StoredProcessExecutionId.parseC("619786cb-62bd-478f-af40-b25fe87b3e11")),
+        take(WorkflowSbtCompletion.Context.createC(
+          org.goldenport.cncf.workflow.WorkflowInstancePersistence.InstanceIdentity("session"), Some("step"),
+          original.sourceRevision, original.candidate, check.identity, 0)),
+        take(WorkflowSbtCompletion.Target.fromC(org.goldenport.cncf.processexecution.SbtTarget(
+          take(org.goldenport.cncf.workspace.WorkspaceId.parseC("compiler-fixture"))))),
+        org.goldenport.cncf.processexecution.SbtOperation.Compile)
+      val reference = WorkflowSbtCompletion.Reference(intent, "fixture-compile", output.getBytes(UTF_8).length.toLong,
+        0L, true, true, 1L, "exited", Some(1), diagnosis = Some(diagnosis),
+        compilerFinding = retainedCompilerFinding(receipt, check.kind, diagnosis))
+      val managed = RepositorySyncNativeMergeValidation.managedSbtReceipt(check.identity, receipt.sbt.get, reference)
+      val compact = original.copy(receipts = Vector(managed))
+      managed.processObservation shouldBe None
+      managed.stdout shouldBe empty
+      deterministicCompilerFinding(compact) shouldBe Some(expected)
+      compilerPatternDisposition(compact) shouldBe Some(true)
+      compilerLocator(compact) shouldBe compilerLocator(original)
+      compilerLocator(compact.copy(receipts = Vector(managed.copy(
+        managedSbt = Some(reference.copy(stdoutComplete = false)))))) shouldBe None
       val changed = receipt.copy(stdout = output + "changed")
       deterministicCompilerFinding(original.copy(receipts = Vector(changed))) shouldBe None
     }

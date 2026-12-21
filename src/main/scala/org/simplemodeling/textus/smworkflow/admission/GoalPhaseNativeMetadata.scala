@@ -281,14 +281,20 @@ private[smworkflow] object GoalPhaseNativeMetadata {
       receipt <- receipts.filter(r => r != null && r.identity == buildcheck.identity) match {
         case Vector(value) if RepositorySyncNativeMergeValidation.productSuccessful(value, WorkflowSbtValidation.Kind.TestCompile) &&
             value.sbt.exists(f => f.kind == WorkflowSbtValidation.Kind.TestCompile &&
-              f.outcome == WorkflowSbtValidation.Outcome.Succeeded) && value.processObservation.nonEmpty => Consequence.success(value)
+              f.outcome == WorkflowSbtValidation.Outcome.Succeeded) &&
+              (value.processObservation.nonEmpty || value.managedSbt.exists(_.discoveryBuild.nonEmpty)) => Consequence.success(value)
         case _ => _invalid("Managed discovery requires its actual preceding successful TestCompile receipt: " + buildcheck.identity)
       }
       workspace <- _workspace_c(buildcheck.ordinal)
-      build <- SD.decode(workspace, _binding(profile), receipt.processObservation.get) match {
-        case SD.Result.Available(value) if buildMatches(profile, value, buildcheck.ordinal) => Consequence.success(value)
-        case SD.Result.Unavailable(reason) => _invalid("Managed discovery build unavailable: " + reason)
-        case _ => _invalid("Managed discovery build differs from the selected artifact root or identity")
+      build <- receipt.managedSbt.flatMap(_.discoveryBuild) match {
+        case Some(value) => value.buildC.flatMap(actual =>
+          if (actual.binding == _binding(profile) && buildMatches(profile, actual, buildcheck.ordinal)) Consequence.success(actual)
+          else _invalid("Managed discovery build differs from the selected artifact root or identity"))
+        case None => SD.decode(workspace, _binding(profile), receipt.processObservation.get) match {
+          case SD.Result.Available(value) if buildMatches(profile, value, buildcheck.ordinal) => Consequence.success(value)
+          case SD.Result.Unavailable(reason) => _invalid("Managed discovery build unavailable: " + reason)
+          case _ => _invalid("Managed discovery build differs from the selected artifact root or identity")
+        }
       }
     } yield values.updated(check.identity, build) }
   def logicalIdentity(host: String, reference: D.OperationReference): String = "metadata:" +

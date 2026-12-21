@@ -176,7 +176,7 @@ private[smworkflow] object GoalPhaseReviewFollowup {
         GoalPhaseReviewTestReselection.receiptsMatch(payload, previous)
       }) && captured(q.target).exists(_.forall { program =>
         payload.receipts.filter(_.identity == check(program).identity).forall { receipt =>
-          receipt.processObservation.exists(_.safeProgramIdentity == program.identity) &&
+          receipt.sbtProgram.contains(program.identity) &&
             receipt.sbt.exists(facts =>
               facts.kind == WorkflowSbtValidation.Kind.TestOnly && (facts.selection match {
                 case Some(selection) => selection.testClasses == program.classes

@@ -400,14 +400,24 @@ private[smworkflow] object StandaloneFixExecution {
 
   val exhaustedRepairMessage = "The existing automatic repair limit is exhausted"
 
-  def observedC(state: State, receipt: Receipt): Consequence[State] = for {
-    _ <- if (state != null && state.stage == "ValidationIntent" && receipt != null && state.pendingCheck.contains(receipt.identity) &&
-      state.selected.lift(state.receipts.size).exists(check =>
-        RepositorySyncNativeMergeValidation.receiptMatches(receipt, check.repositoryCheck) &&
-          (check.native.nonEmpty || (receipt.sbt.exists(f => f != null && f.valid) &&
-            RepositorySyncNativeMergeValidation.storedProductOutputValid(receipt)))))
+  def observedC(state: State, receipt: Receipt): Consequence[State] =
+    _observed_c(state, receipt, preparation = false)
+
+  private[admission] def observedPreparationFailureC(state: State, receipt: Receipt): Consequence[State] =
+    _observed_c(state, receipt, preparation = true)
+
+  private def _observed_c(state: State, receipt: Receipt, preparation: Boolean): Consequence[State] = for {
+    check <- Option(state).filter(_.stage == (if (preparation) "ValidationPreparationIntent" else "ValidationIntent")).flatMap(s => s.selected.lift(s.receipts.size))
+      .map(Consequence.success).getOrElse(invalid("Validation has no retained selected intent"))
+    matches = if (receipt == null) false else if (preparation) check.kind == WorkflowSbtValidation.Kind.TestOnly &&
+      receipt.sbt.exists(_.kind == WorkflowSbtValidation.Kind.TestCompile) &&
+      receipt.managedSbt.nonEmpty && !RepositorySyncNativeMergeValidation.productSuccessful(receipt,
+        WorkflowSbtValidation.Kind.TestCompile)
+      else RepositorySyncNativeMergeValidation.receiptMatches(receipt, check.repositoryCheck)
+    _ <- if (state.pendingCheck.contains(receipt.identity) && receipt.identity == check.identity && matches &&
+      (check.native.nonEmpty || (receipt.sbt.exists(f => f != null && f.valid) &&
+        RepositorySyncNativeMergeValidation.storedProductOutputValid(receipt))))
       Consequence.unit else invalid("Validation observation differs from its retained selected intent")
-    check = state.selected(state.receipts.size)
     all = state.receipts :+ receipt
     passed = RepositorySyncNativeMergeValidation.productSuccessful(receipt, check.repositoryCheck)
     terminalFailure = receipt.termination == "exited" && receipt.exitCode.exists(_ != 0) &&
@@ -511,7 +521,9 @@ private[smworkflow] object StandaloneFixExecution {
           val failed = s.selected.find(_.identity == r.identity).exists(c =>
             !RepositorySyncNativeMergeValidation.productSuccessful(r, c.repositoryCheck))
           val raw = if (e.stream == "stdout") r.stdout else r.stderr
-          failed && raw.nonEmpty && e.lastLine <= raw.split("\\r?\\n", -1).length
+          val lines = r.managedSbt.flatMap(_.diagnosis).flatMap(_.sources.find(source => source.stream == e.stream &&
+            source.textStatus == "complete")).map(_.retainedLines).getOrElse(if (raw.isEmpty) 0 else raw.split("\\r?\\n", -1).length)
+          failed && e.lastLine <= lines
         })) Consequence.unit else invalid("diagnostic manifest crosses retained failure evidence, checks or ownership")
     }
   } yield ()
@@ -595,7 +607,11 @@ private[smworkflow] object StandaloneFixExecution {
     state.candidate.toVector.flatMap(c => state.receipts.flatMap(r => state.selected.find(_.identity == r.identity)
       .filter(check => check.sbtKind.nonEmpty && !RepositorySyncNativeMergeValidation.productSuccessful(r, check.repositoryCheck))
       .map(check => diagnosticFor(state, r, check, revision, c))))
-  private def diagnosticFor(state: State, receipt: Receipt, check: GoalPhaseNativeValidation.Check,
+  private[admission] def diagnosticFor(state: State, receipt: Receipt, check: GoalPhaseNativeValidation.Check,
+    revision: String, candidate: Candidate): IncrementalSbtFailureDiagnosis.View =
+    receipt.managedSbt.flatMap(_.diagnosis).fold(_diagnostic_for(state, receipt, check, revision, candidate))(_.copy(sourceRevision = revision))
+
+  private def _diagnostic_for(state: State, receipt: Receipt, check: GoalPhaseNativeValidation.Check,
     revision: String, candidate: Candidate): IncrementalSbtFailureDiagnosis.View = {
     val remainingTests = state.selected.dropWhile(_.identity != check.identity).drop(1).exists(c =>
       c.kind == WorkflowSbtValidation.Kind.Test || c.kind == WorkflowSbtValidation.Kind.TestOnly)

@@ -13,7 +13,7 @@ import org.goldenport.configuration.ConfigurationValue
 import org.goldenport.cncf.config.{ComponentInitializationParameters, ComponentParameterDecoder, ComponentParameterKey}
 import org.goldenport.cncf.workflow.*
 import org.goldenport.cncf.processexecution.{GitObjectId, GitOperation, ProcessExecutionResult, ProcessExecutionTermination,
-  SbtValidationDiscovery as SD, SbtValidationMode as SM, SbtExecutionAttempt, GitTreeChange, SbtTestScope}
+  SbtValidationDiscovery as SD, SbtValidationMode as SM, SbtDurableExecutionAttempt, SbtOperation, SbtTarget, GitTreeChange, SbtTestScope}
 import GoalPhaseNativeMetadata.given
 import WorkflowSbtValidation.given
 import RepositorySyncNativeProgressStore as N
@@ -27,26 +27,57 @@ import RepositorySyncNativeMergeValidation as V
   * @version Dec.  4, 2026
   */
 private[smworkflow] object RepositorySyncProgramImpact {
-  final case class BuildRecord(workspace: String, binding: Option[SD.Binding], process: ProcessExecutionResult) {
-    def available: Option[SD.Build] = binding.flatMap { value =>
-      WorkspaceId.parseC(workspace).toOption.flatMap(id => SD.decode(id, value, process) match {
-        case SD.Result.Available(build) => Some(build)
-        case _ => None
+  final case class BuildRecord(workspace: String, binding: Option[SD.Binding],
+    process: Option[ProcessExecutionResult], managed: Option[WorkflowSbtCompletion.Reference] = None) {
+    def available: Option[SD.Build] = managed.flatMap(_.discoveryBuild).flatMap(_.buildC.toOption)
+      .orElse(for {
+        value <- binding
+        raw <- process
+        id <- WorkspaceId.parseC(workspace).toOption
+        build <- SD.decode(id, value, raw) match {
+          case SD.Result.Available(actual) => Some(actual)
+          case _ => None
+        }
+      } yield build)
+    def valid: Boolean = process.nonEmpty != managed.nonEmpty &&
+      managed.forall(ref => ref.valid && ref.intent.target.workspace.value == workspace &&
+        ref.intent.target.discovery && ref.intent.operation == SbtOperation.TestCompile)
+    def exited: Boolean = managed.exists(_.termination == "exited") ||
+      process.exists(_.termination.isInstanceOf[ProcessExecutionTermination.Exited])
+    def knownFailure: Boolean = managed.exists(r => r.termination == "exited" && r.exitCode.exists(_ != 0)) ||
+      process.exists(_.termination match {
+        case ProcessExecutionTermination.Exited(code) => code != 0
+        case _ => false
       })
-    }
   }
-  final case class BatchRecord(cases: Vector[SM.Case], facts: WorkflowSbtValidation.Facts, process: ProcessExecutionResult) {
+  object BuildRecord {
+    def apply(workspace: String, binding: Option[SD.Binding], process: ProcessExecutionResult): BuildRecord =
+      BuildRecord(workspace, binding, Some(process))
+  }
+
+  final case class BatchRecord(cases: Vector[SM.Case], facts: WorkflowSbtValidation.Facts,
+    process: Option[ProcessExecutionResult], managed: Option[WorkflowSbtCompletion.Reference] = None) {
     def valid: Boolean = cases != null && cases.nonEmpty && facts != null && facts.batch.exists(_.map(_.selected) == cases) &&
-      WorkflowSbtCapture.valid(process, facts)
+      (process.nonEmpty != managed.nonEmpty) && process.forall(WorkflowSbtCapture.valid(_, facts)) &&
+      managed.forall(ref => ref.intent.target.batch == cases &&
+        V.storedProductOutputValid(V.managedSbtReceipt(ref.intent.ownerContext.check, facts, ref)))
   }
+  object BatchRecord {
+    def apply(cases: Vector[SM.Case], facts: WorkflowSbtValidation.Facts, process: ProcessExecutionResult): BatchRecord =
+      BatchRecord(cases, facts, Some(process))
+  }
+
   final case class Group(sourceTree: String, workspace: String, build: Option[BuildRecord] = None,
     inventory: Option[D.Inventory] = None, cases: Vector[SM.Case] = Vector.empty,
     planned: Vector[Vector[SM.Case]] = Vector.empty, batches: Vector[BatchRecord] = Vector.empty,
-    pending: Option[String] = None, refusal: Option[String] = None) {
+    pending: Option[String] = None, refusal: Option[String] = None,
+    sbtIntent: Option[WorkflowSbtCompletion.Intent] = None) {
     def valid: Boolean = sourceTree != null && GitObjectId.parseC(sourceTree).isSuccess &&
       WorkspaceId.parseC(workspace).isSuccess && build != null && inventory != null && cases != null &&
       planned != null && batches != null && pending != null && refusal != null &&
-      build.forall(value => value != null && value.workspace == workspace && value.process != null) &&
+      sbtIntent != null && sbtIntent.forall(i => pending.nonEmpty && i.ownerContext.candidateTree.value == sourceTree &&
+        i.target.workspace.value == workspace) &&
+      build.forall(value => value != null && value.workspace == workspace && value.valid) &&
       (inventory.isEmpty || (build.exists(_.available.nonEmpty) && inventory.exists(value =>
         value.scope.artifacts.forall(_.sourceRevision == sourceTree)) && cases.nonEmpty && planned.flatten == cases)) &&
       batches.size <= planned.size && batches.zip(planned).forall((actual, expected) =>
@@ -54,22 +85,25 @@ private[smworkflow] object RepositorySyncProgramImpact {
     def successful: Boolean = valid && refusal.isEmpty && pending.isEmpty && build.exists(_.available.nonEmpty) &&
       inventory.exists(_.completeness == D.Completeness.COMPLETE) && cases.nonEmpty &&
       batches.size == planned.size && batches.forall(_.facts.outcome == WorkflowSbtValidation.Outcome.Succeeded)
-    def knownFailure: Boolean = build.exists(_.process.termination match {
-      case ProcessExecutionTermination.Exited(code) => code != 0
-      case _ => false
-    }) || batches.exists(_.facts.outcome == WorkflowSbtValidation.Outcome.Failed)
+    def knownFailure: Boolean = build.exists(_.knownFailure) ||
+      batches.exists(_.facts.outcome == WorkflowSbtValidation.Outcome.Failed)
   }
   private given Encoder[ProcessExecutionResult] = Encoder.instance(WorkflowSbtCapture.encode)
   private given Decoder[ProcessExecutionResult] = Decoder.instance(cursor =>
     WorkflowSbtCapture.decode(cursor.value).left.map(DecodingFailure(_, cursor.history)))
   private given Encoder[SD.Binding] = deriveEncoder
   private given Decoder[SD.Binding] = deriveDecoder
-  private given Encoder[BuildRecord] = deriveEncoder
+  private given Encoder[BuildRecord] = deriveEncoder[BuildRecord].mapJson(
+    _.mapObject(_.filter { case (key, value) => !Set("managed", "process")(key) || !value.isNull }))
   private given Decoder[BuildRecord] = deriveDecoder
-  private given Encoder[BatchRecord] = deriveEncoder
+  private given Encoder[BatchRecord] = deriveEncoder[BatchRecord].mapJson(
+    _.mapObject(_.filter { case (key, value) => !Set("managed", "process")(key) || !value.isNull }))
   private given Decoder[BatchRecord] = deriveDecoder
   object Group {
-    given Encoder[Group] = deriveEncoder
+    given Encoder[Group] = deriveEncoder[Group].mapJson(_.mapObject(_.filter {
+      case ("sbtIntent", value) => !value.isNull
+      case _ => true
+    }))
     given Decoder[Group] = deriveDecoder
   }
 
@@ -106,6 +140,45 @@ private[smworkflow] object RepositorySyncProgramImpact {
     stage.payload.copy(validation = Some(state.copy(groups = state.groups.updated(identity, group))))
   }
 
+  private[admission] def groupIntentC(core: org.goldenport.cncf.action.ActionCall.Core,
+    group: Group, session: WorkflowInstancePersistence.InstanceIdentity, source: Long,
+    head: String, check: String, occurrence: String, attempt: Int, cases: Vector[SM.Case]):
+    Consequence[WorkflowSbtCompletion.Intent] = for {
+    workspace <- WorkspaceId.parseC(group.workspace)
+    context <- WorkflowSbtCompletion.Context.createC(session, Some(occurrence), source.toString,
+      GoalPhaseOrderedProgression.Snapshot(head, group.sourceTree), check, attempt)
+    target <- RepositorySyncConsumedInputs.targetC(core, SbtTarget(workspace,
+      validationDiscovery = occurrence == "build", validationBatch = cases))
+    intent <- WorkflowSbtCompletion.Intent.freshC(core, context, target,
+      if (occurrence == "build") SbtOperation.TestCompile else SbtOperation.TestOnly)
+  } yield intent
+
+  private[admission] def groupObservationC(core: org.goldenport.cncf.action.ActionCall.Core,
+    group: Group, intent: WorkflowSbtCompletion.Intent, launch: Boolean): Consequence[Option[Group]] = {
+    def projectC(returned: Option[WorkflowSbtCompletion.Observed]): Consequence[Option[Group]] = returned match {
+      case None => Consequence.success(None)
+      case Some(actual) => for {
+        kind <- WorkflowSbtValidation.Kind.values.find(k =>
+          WorkflowManagedProcessExecution.validationOperation(k) == intent.operation)
+          .map(Consequence.success).getOrElse(N.invalid("Invalid ordinary group SBT operation"))
+        receipt <- WorkflowSbtCompletion.receiptC(core, kind, intent, actual)
+        next = group.copy(pending = None, sbtIntent = None)
+        updated = if (intent.target.discovery) {
+          val unavailable = actual.evidence.discovery.collect { case SD.Result.Unavailable(reason) => reason }
+          next.copy(build = Some(BuildRecord(group.workspace, None, None, receipt.managedSbt)), refusal = unavailable)
+        } else next.copy(batches = next.batches :+ BatchRecord(intent.target.batch, receipt.sbt.get, None, receipt.managedSbt))
+        _ <- if (updated.valid) Consequence.unit else N.invalid("Managed ordinary validation differs from selected batch or build")
+      } yield Some(updated)
+    }
+    if (!launch) WorkflowManagedProcessExecution.readSbtCompletionC(core, intent).flatMap(projectC)
+    else WorkflowManagedProcessExecution.launchSbtCompletionC(core, intent, None).flatMap {
+      case SbtDurableExecutionAttempt.Observed(state) => WorkflowSbtCompletion.observedC(intent, state).flatMap(projectC)
+      case SbtDurableExecutionAttempt.PreLaunchRejected(cause) =>
+        Consequence.success(Some(group.copy(pending = None, sbtIntent = None, refusal = Some(cause.show))))
+      case SbtDurableExecutionAttempt.Uncertain(_, cause) => N.uncertain("Managed ordinary validation effect remains unconfirmed: " + cause.show)
+    }
+  }
+
   /** One legacy logical check retains every native build/batch occurrence. An intent without result is never replayed. */
   def executeOrdinaryC(store: N.Store, candidate: N.Stage, prepared: N.Stage, check: V.Check,
     index: Int, namespace: String): Consequence[N.Stage] = {
@@ -113,41 +186,52 @@ private[smworkflow] object RepositorySyncProgramImpact {
     def _key_(suffix: String): String = N.candidateKey(namespace, prefix + "-" + suffix)
     def _group_(stage: N.Stage): Group = stage.payload.validation.get.groups.getOrElse(check.identity,
       Group(candidate.payload.indexTree.get, check.workspaceIdentity))
-    def _load_result_(suffix: String, from: N.Stage): Consequence[Option[N.Stage]] = for {
-      intent <- store.loadC(_key_(suffix + "-intent"))
+    def occurrenceC(suffix: String, from: N.Stage, cases: Vector[SM.Case]): Consequence[N.Stage] = for {
+      saved <- store.loadC(_key_(suffix + "-intent"))
       result <- store.loadC(_key_(suffix + "-result"))
-      _ <- result.fold(Consequence.unit) { saved =>
-        if (intent.exists(start => start.record.revision == from.record.revision.next &&
-            start.record.history.dropRight(1) == from.record.history && saved.record.revision == start.record.revision.next &&
-            saved.record.history.dropRight(1) == start.record.history) &&
-            _group_(saved).sourceTree == candidate.payload.indexTree.get && _group_(saved).workspace == check.workspaceIdentity)
-          Consequence.unit else N.invalid("Ordinary retained occurrence crosses its actual native predecessor or candidate")
-      }
-      _ <- if (intent.nonEmpty && result.isEmpty) N.uncertain("Ordinary " + suffix + " has a retained intent without result; UNKNOWN is not replayed") else Consequence.unit
-    } yield result
-    for {
-      _ <- V.preconditionsC(store, candidate)
-      built <- _load_result_("build", prepared).flatMap {
+      _ <- if (saved.forall(start => start.record.revision == from.record.revision.next &&
+          start.record.history.dropRight(1) == from.record.history) && result.forall(value =>
+          saved.exists(start => value.record.revision == start.record.revision.next &&
+            value.record.history.dropRight(1) == start.record.history) &&
+          _group_(value).sourceTree == candidate.payload.indexTree.get && _group_(value).workspace == check.workspaceIdentity))
+        Consequence.unit else N.invalid("Ordinary retained occurrence crosses its native predecessor or candidate")
+      recorded <- result match {
         case Some(value) => Consequence.success(value)
         case None => for {
-          intent <- store.saveC(_key_("build-intent"), "native-check-prepared", prepared.record,
-            _group_payload(prepared, check.identity, _group_(prepared).copy(pending = Some("build"))))
-          actual <- WorkflowManagedProcessExecution.discoveryBuildAttemptC(store.core, check.workspaceIdentity)
-          group <- actual match {
-            case SbtExecutionAttempt.Observed(result) =>
-              val binding = result.discovery.collect { case SD.Result.Available(value) => value.binding }
-              val unavailable = if (result.processResult.termination == ProcessExecutionTermination.Exited(0))
-                result.discovery.collect { case SD.Result.Unavailable(reason) => reason } else None
-              Consequence.success(_group_(intent).copy(build = Some(BuildRecord(check.workspaceIdentity, binding, result.processResult)),
-                pending = None, refusal = unavailable))
-            case SbtExecutionAttempt.AdmissionRejected(_, _, conclusion) =>
-              Consequence.success(_group_(intent).copy(pending = None, refusal = Some(conclusion.show)))
-            case SbtExecutionAttempt.Uncertain(_, _, conclusion) => N.uncertain("Ordinary build remains UNKNOWN: " + conclusion.show)
+          _ <- V.preconditionsC(store, candidate)
+          after <- candidate.payload.after.map(Consequence.success).getOrElse(N.invalid("Ordinary candidate has no observed Head"))
+          prepared <- saved match {
+            case Some(value) => Consequence.success(value)
+            case None => for {
+              intent <- groupIntentC(store.core, _group_(from), from.record.identity, from.record.revision.value,
+                after.head, check.identity, suffix, 0, cases)
+              next <- store.saveC(_key_(suffix + "-intent"), "native-check-prepared", from.record,
+                _group_payload(from, check.identity, _group_(from).copy(pending = Some(suffix), sbtIntent = Some(intent))))
+            } yield next
           }
-          recorded <- store.saveC(_key_("build-result"), "native-check-recorded", intent.record, _group_payload(intent, check.identity, group))
-          _ <- store.acknowledgeC("ordinary-build-recorded:" + check.identity)
-        } yield recorded
+          group = _group_(prepared)
+          intent <- group.sbtIntent.map(Consequence.success)
+            .getOrElse(N.uncertain("Ordinary " + suffix + " has a retained legacy intent without a result"))
+          _ <- if (group.pending.contains(suffix) && intent.ownerContext.session == from.record.identity &&
+              intent.ownerContext.sourceRevision == from.record.revision && intent.ownerContext.check == check.identity &&
+              intent.ownerContext.step.contains(suffix) && intent.ownerContext.attempt == 0 &&
+              intent.operation == (if (suffix == "build") SbtOperation.TestCompile else SbtOperation.TestOnly) &&
+              intent.ownerContext.candidateHead.value == after.head && intent.ownerContext.candidateTree.value == group.sourceTree &&
+              intent.target.workspace.value == check.workspaceIdentity && intent.target.discovery == (suffix == "build") &&
+              intent.target.batch == cases) Consequence.unit else N.invalid("Managed occurrence crosses its candidate or selected check")
+          actual <- groupObservationC(store.core, group, intent, launch = saved.isEmpty)
+          updated <- actual.map(Consequence.success).getOrElse(N.uncertain("Managed ordinary occurrence has no confirmed result"))
+          _ <- V.preconditionsC(store, candidate)
+          _ <- store.acknowledgeC("ordinary-" + suffix + "-executed:" + check.identity)
+          next <- store.saveC(_key_(suffix + "-result"), "native-check-recorded", prepared.record,
+            _group_payload(prepared, check.identity, updated))
+          _ <- store.acknowledgeC("ordinary-" + suffix + "-recorded:" + check.identity)
+        } yield next
       }
+    } yield recorded
+    for {
+      _ <- V.preconditionsC(store, candidate)
+      built <- occurrenceC("build", prepared, Vector.empty)
       _ <- V.preconditionsC(store, candidate)
       selected <- if (_group_(built).refusal.nonEmpty || !_group_(built).build.exists(_.available.nonEmpty)) Consequence.success(built)
         else store.loadC(_key_("selection-refused")).flatMap {
@@ -173,26 +257,7 @@ private[smworkflow] object RepositorySyncProgramImpact {
       checked <- _group_(selected).planned.zipWithIndex.foldLeft(Consequence.success(selected)) { case (prior, (cases, ordinal)) => prior.flatMap { current =>
         val group = _group_(current)
         if (group.refusal.nonEmpty || group.knownFailure || group.batches.exists(_.facts.outcome != WorkflowSbtValidation.Outcome.Succeeded)) Consequence.success(current)
-        else _load_result_("batch-" + ordinal, current).flatMap {
-          case Some(value) => Consequence.success(value)
-          case None => for {
-            _ <- V.preconditionsC(store, candidate)
-            intent <- store.saveC(_key_("batch-" + ordinal + "-intent"), "native-check-prepared", current.record,
-              _group_payload(current, check.identity, group.copy(pending = Some("batch-" + ordinal))))
-            actual <- WorkflowManagedProcessExecution.validationBatchAttemptC(store.core, check.workspaceIdentity, cases)
-            updated <- actual match {
-              case SbtExecutionAttempt.Observed(result) => WorkflowSbtValidation.factsC(WorkflowSbtValidation.Kind.TestOnly, result)
-                .map(facts => _group_(intent).copy(batches = group.batches :+ BatchRecord(cases, facts, result.processResult), pending = None))
-              case SbtExecutionAttempt.AdmissionRejected(_, _, conclusion) =>
-                Consequence.success(_group_(intent).copy(pending = None, refusal = Some(conclusion.show)))
-              case SbtExecutionAttempt.Uncertain(_, _, conclusion) => N.uncertain("Ordinary validation batch remains UNKNOWN: " + conclusion.show)
-            }
-            saved <- store.saveC(_key_("batch-" + ordinal + "-result"), "native-check-recorded", intent.record,
-              _group_payload(intent, check.identity, updated))
-            _ <- store.acknowledgeC("ordinary-batch-recorded:" + check.identity + ":" + ordinal)
-            _ <- V.preconditionsC(store, candidate)
-          } yield saved
-        }
+        else occurrenceC("batch-" + ordinal, current, cases)
       }}
       group = _group_(checked)
       _ <- if (group.valid) Consequence.unit else N.invalid("Ordinary group lost its exact build/selection/batch coverage")

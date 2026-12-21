@@ -207,7 +207,7 @@ final class GoalPhasePurposeBatchAssessmentSpec extends AnyWordSpec with Matcher
         actual.copy(planned = Vector(Vector(variant), Vector(variant)), cases = Vector(variant, variant)))
       When("each actual group is assessed without inventing legacy counters")
       Then("none becomes purpose acceptance, including the zero-exit unverified batch")
-      noObservation.process.termination shouldBe ProcessExecutionTermination.Exited(0)
+      noObservation.process.get.termination shouldBe ProcessExecutionTermination.Exited(0)
       negatives.foreach { value =>
         withClue(value.toString) {
           value.successful shouldBe false

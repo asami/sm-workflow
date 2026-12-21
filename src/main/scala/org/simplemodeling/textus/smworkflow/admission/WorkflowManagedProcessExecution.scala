@@ -285,6 +285,35 @@ private[smworkflow] object WorkflowManagedProcessExecution {
     }
   } yield result
 
+  private[admission] def managedValidationOperationTargetC(core: ActionCall.Core,
+    bound: B.BoundOperation): Consequence[SbtTarget] = for {
+    _ <- if (bound != null && bound.operation != null && bound.operation.selector != null &&
+        bound.intent != null && bound.intent.operation == SbtOperation.TestOnly &&
+        bound.intent.target.scenario.exists(s => s != null && s.suiteClassName == bound.operation.selector.suiteClassName &&
+          s.testName == bound.operation.selector.testName)) Consequence.unit
+      else Consequence.stateConflict("Workflow metadata validation requires its exact bound TestOnly selector")
+    target <- RepositorySyncConsumedInputs.targetC(core, bound.intent.target)
+  } yield target
+
+  /** Prepare the same ordinary target without dispatching an effect. */
+  private[admission] def managedValidationTargetC(core: ActionCall.Core, ordinal: Int,
+    kind: WorkflowSbtValidation.Kind, workspaceIdentity: Option[String],
+    lintBase: Option[String] = None, testScope: SbtTestScope = SbtTestScope.Full,
+    lintPaths: Option[Vector[String]] = None, compilerEvidenceRequested: Boolean = false,
+    lintCandidateWorkspace: Option[String] = None): Consequence[SbtTarget] = for {
+    workspace <- WorkspaceId.parseC(workspaceIdentity.getOrElse("sm-workflow-repository-validation-" + ordinal))
+    lint <- _fix_check_lint_c(core, kind, workspace, lintBase, lintCandidateWorkspace, lintPaths)
+    target <- RepositorySyncConsumedInputs.targetC(core, SbtTarget(workspace, lintInput = lint, testScope = testScope,
+      compilerEvidenceRequested = compilerEvidenceRequested))
+  } yield target
+
+  private[admission] def launchSbtCompletionC(core: ActionCall.Core, intent: WorkflowSbtCompletion.Intent,
+    expectedWorkspaceRoot: Option[Path]): Consequence[SbtDurableExecutionAttempt[WorkflowSbtCompletion.Context]] =
+    checkValidationWorkspaceC(core, intent.target.workspace, expectedWorkspaceRoot) match {
+      case Consequence.Failure(reason) => Consequence.success(SbtDurableExecutionAttempt.PreLaunchRejected(reason))
+      case Consequence.Success(_) => runSbtCompletionC(core, intent.target.sbt, intent.operation, intent)
+    }
+
   private def _fix_check_lint_c(core: ActionCall.Core, kind: WorkflowSbtValidation.Kind,
     workspace: WorkspaceId, base: Option[String], candidateworkspace: Option[String],
     lintPaths: Option[Vector[String]] = None): Consequence[Option[SbtLintInput]] =
@@ -328,7 +357,7 @@ private[smworkflow] object WorkflowManagedProcessExecution {
     attempt <- new Execution(core).runDurableSbtC(target, operation, id, intent.ownerContext)
     _ <- attempt match {
       case SbtDurableExecutionAttempt.Uncertain(actual, _) if actual != id =>
-        Consequence.stateConflict("Uncertain SBT execution differs from its saved UUID")
+        Consequence.stateConflict("Uncertain SBT execution differs from its saved ID")
       case _ => Consequence.unit
     }
   } yield attempt

@@ -257,6 +257,10 @@ private[admission] trait ThreeWorkflowManagedRepositoryFixture extends Matchers 
   protected def _assert_product_check_(root: Path, stdout: String): Unit = {
     stdout should include("PRODUCT_CHECK_ENTERED " + root.resolve("repository"))
     stdout should include("PRODUCT_CHECK_PASSED")
+    _assert_product_process_(root)
+  }
+
+  protected def _assert_product_process_(root: Path): Unit = {
     val pids = Files.readString(root.resolve("sbt-executions.txt")).linesIterator.map(_.toLong).toVector
     pids should not be empty
     pids.distinct shouldBe pids
@@ -566,8 +570,12 @@ private[admission] trait ThreeWorkflowManagedRepositoryFixture extends Matchers 
         |  ordering:
         |    mode: deterministic
         |""".stripMargin
-    Files.writeString(directory.resolve("test.yaml"), if (!realtime_scheduler) testDescriptor else
-      testDescriptor.replace("profile: controlled", "profile: seeded")
+    // Keep the controlled fixture reproducible on reopen while isolating IDs
+    // from other fixture roots that use the same authenticated component.
+    val isolatedDescriptor = testDescriptor.replace("seed: direct-repository-spec",
+      "seed: '" + root.getFileName.toString.replace("'", "''") + "'")
+    Files.writeString(directory.resolve("test.yaml"), if (!realtime_scheduler) isolatedDescriptor else
+      isolatedDescriptor.replace("profile: controlled", "profile: seeded")
         .replace("mode: manual\n    start-at: '2026-10-07T00:00:00Z'", "mode: system")
         .replace("mode: deterministic", "mode: production")
         .replace("scheduler:\n    mode: manual", "scheduler:\n    mode: realtime")
@@ -794,7 +802,8 @@ final class ThreeWorkflowRepositoryOperationSpec extends AnyWordSpec with GivenW
         order.requirement.disposition shouldBe Some(ExecutionDisposition(ExecutionPlacement.Delegated, ExecutionIndependence.Required,
           RepositoryExecutionFixture.origin.current.contextIdentity))
         response.review.get.changedPaths shouldBe Vector("local.txt", "remote.txt")
-        _assert_product_check_(root, response.review.get.checks.last.stdout)
+        response.review.get.checks.last.stdout shouldBe empty
+        _assert_product_process_(root)
         Files.readString(root.resolve("sbt-executions.txt")).linesIterator.size shouldBe 1
         if (!reopened) {
           When("the host prepares this first actual public issue with its canonical Component snapshot")
@@ -1062,7 +1071,7 @@ final class ThreeWorkflowRepositoryOperationSpec extends AnyWordSpec with GivenW
             if (scenario == "LocalAhead") Files.writeString(root.resolve("repository/intended.txt"), "intended local work\n")
             When("public Start durably records the selected invocation")
             val started = _invoke_[V.RepositorySyncStartResult]("startRepositorySync", start)
-          execution = Some(InstanceIdentity(started.sessionId))
+            execution = Some(InstanceIdentity(started.sessionId))
             var before = Option.empty[InstanceRecord]
             prepare(call => call.currentC(identity).map(value => { before = Some(value); () }))
             When("the actual target is changed while caller stage argv and diagnostic fields are retained")
@@ -1113,7 +1122,8 @@ final class ThreeWorkflowRepositoryOperationSpec extends AnyWordSpec with GivenW
           val product = validation.get.receipts.last
           product.termination shouldBe "exited"
           product.exitCode shouldBe Some(0)
-          _assert_product_check_(root, product.stdout)
+          product.stdout shouldBe empty
+          _assert_product_process_(root)
           Files.readString(root.resolve("sbt-executions.txt")).linesIterator.size shouldBe 1
           if (scenario == "LocalAhead") Files.readString(root.resolve("repository/intended.txt")) shouldBe "intended local work\n"
         }
@@ -1362,7 +1372,8 @@ final class ThreeWorkflowRepositoryOperationSpec extends AnyWordSpec with GivenW
             response.kind shouldBe "Request"
             response.review.get.changedPaths shouldBe Vector(path)
             response.review.get.checks.map(_.identity) shouldBe Vector("index-local", "index-remote", "test")
-            _assert_product_check_(root, response.review.get.checks.last.stdout)
+            response.review.get.checks.last.stdout shouldBe empty
+            _assert_product_process_(root)
             prepare(call => call.repositoryWorkC(identity, RepositorySyncNativeMergeReviewContinuation.completionOperation,
               RepositorySyncNativeMergeReview.inputCodec).map(value => { review = Some(value); () }))
             _assert_issued_context(response.issuedWorkContext, review.get, "review", RepositorySyncNativeMergeReview.inputCodec)
@@ -1680,7 +1691,8 @@ final class ThreeWorkflowRepositoryOperationSpec extends AnyWordSpec with GivenW
           Then("the current review Request retains changed paths, actual SBT cwd/pass/PID and the actual host context")
           response.kind shouldBe "Request"
           response.review.get.changedPaths shouldBe Vector("local.txt", "remote.txt")
-          _assert_product_check_(root, response.review.get.checks.last.stdout)
+          response.review.get.checks.last.stdout shouldBe empty
+          _assert_product_process_(root)
           reviewcontext = response.review.get.reviewContext
           reviewcontext should not be empty
           var actual = Option.empty[WorkflowInteraction[RepositorySyncNativeMergeReview.Request, Nothing]]
@@ -1705,7 +1717,8 @@ final class ThreeWorkflowRepositoryOperationSpec extends AnyWordSpec with GivenW
           input.localDiff should include("remote addition")
           input.remoteDiff should include("local addition")
           input.checks.map(_.identity) shouldBe Vector("index-local", "index-remote", "test")
-          _assert_product_check_(root, input.checks.last.stdout)
+          input.checks.last.stdout shouldBe empty
+          _assert_product_process_(root)
           order.completionOperation shouldBe RepositorySyncNativeMergeReviewContinuation.completionOperation
           issued = Some(request)
           pending = Some(_current_())

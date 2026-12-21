@@ -8,7 +8,7 @@ import org.goldenport.{Consequence, ConsequenceT}
 import org.goldenport.cncf.action.{ActionCall, CommandAction}
 import org.goldenport.cncf.component.ComponentCreate
 import org.goldenport.cncf.event.ManagedEventHistory
-import org.goldenport.cncf.processexecution.{GitObjectId, GitOperation, ProcessExecutionTermination, SbtAdmissionTestReport}
+import org.goldenport.cncf.processexecution.{GitObjectId, GitOperation, SbtAdmissionTestReport, SbtTestScope}
 import org.goldenport.cncf.unitofwork.{ExecUowM, UnitOfWorkOp}
 import org.goldenport.cncf.workflow.*
 import org.goldenport.cncf.workflow.WorkflowInstancePersistence.{ContinuationIdentity as NativeIdentity, *}
@@ -107,11 +107,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           val stopped = payload.stopped.reverseIterator.find(r => r.identity == check.identity &&
             r.sbt.exists(_.outcome == WorkflowSbtValidation.Outcome.NotExecuted))
           val result = terminal.orElse(stopped)
-          val started = if (attempts.exists(r => r.processObservation.exists(p => p.termination match {
-            case ProcessExecutionTermination.NotStarted | ProcessExecutionTermination.LaunchFailed => false
-            case ProcessExecutionTermination.TerminationUnconfirmed => false
-            case _ => true
-          }))) Some(true) else if (attempts.exists(_.sbt.exists(_.outcome == WorkflowSbtValidation.Outcome.NotExecuted))) Some(false) else None
+          val started = if (attempts.flatMap(_validation_process).exists(value =>
+            !Set("not-started", "launch-failed", "termination-unconfirmed")(value._1))) Some(true)
+            else if (attempts.exists(_.sbt.exists(_.outcome == WorkflowSbtValidation.Outcome.NotExecuted))) Some(false) else None
           val outcome = result.flatMap(_.sbt).map(_.outcome) match {
             case Some(WorkflowSbtValidation.Outcome.Succeeded | WorkflowSbtValidation.Outcome.AdmissionEmpty) => "succeeded"
             case Some(WorkflowSbtValidation.Outcome.Failed) => "failed"
@@ -121,15 +119,21 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           }
           val inventory = terminal.flatMap { receipt => for {
             retained <- receipt.sbt.flatMap(_.admissionInventory)
-            process <- receipt.processObservation
-            actual <- WorkflowSbtValidation.admissionInventory(process, SbtAdmissionTestReport.assess(process))
-            if actual == retained
+            if receipt.managedSbt.exists(ref => ref.intent.target.testScope == SbtTestScope.Admission &&
+              ref.stdoutComplete && ref.stderrComplete && RepositorySyncNativeMergeValidation.storedProductOutputValid(receipt)) ||
+              receipt.processObservation.exists(process =>
+                WorkflowSbtValidation.admissionInventory(process, SbtAdmissionTestReport.assess(process)).contains(retained))
           } yield retained }
           Metrics.ValidationObservation(reference + ":" + check.identity, name, started, outcome,
             result.flatMap(_.sbt).flatMap(_.reason).orElse(Option.when(terminal.isEmpty)(stopped).flatten.map(_.termination)), inventory.map(_.candidates), inventory.map(_.selected), inventory.map(_.coverage))
         }
       }
   }
+
+  private def _validation_process(receipt: RepositorySyncNativeMergeValidation.Receipt): Option[(String, Long)] =
+    receipt.managedSbt.map(ref => ref.termination -> ref.elapsedMillis).orElse(
+      receipt.processObservation.orElse(receipt.carLint.map(_.process)).map(process =>
+        WorkflowSbtCapture.termination(process) -> process.elapsedMillis))
 
   /** Hashes prove only the final write to each path, not survival of earlier
     * intermediate edits. Returning to any prior state is not a retained write. */
@@ -2800,14 +2804,11 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         cursor.operations.validation.filterNot(observation => originalsuffix(observation.identity)) ++ selection,
         toolDiagnostics = cursor.operations.toolDiagnostics ++ builtIn)) { case (facts, (receipt, receiptKind)) =>
         checks.get(receipt.identity).fold(facts) { check =>
-          val process = receipt.processObservation.orElse(receipt.carLint.map(_.process)).filter { execution => execution.termination match {
-            case ProcessExecutionTermination.NotStarted | ProcessExecutionTermination.LaunchFailed => false
-            case _ => true
-          }}
+          val process = _validation_process(receipt).filterNot(value => Set("not-started", "launch-failed")(value._1))
           val stage = _validation_stage(check)
           val identity = reference + ":" + check.identity + ":" + receiptKind
           val withStage = if (process.nonEmpty) facts.stage(identity, scope, payload.sourceRevision, stage) else facts
-          val timed = process.filter(_.termination != ProcessExecutionTermination.TerminationUnconfirmed).map(_.elapsedMillis)
+          val timed = process.filter(_._1 != "termination-unconfirmed").map(_._2)
           if (process.isEmpty) withStage
           else withStage.copy(spans = withStage.spans :+ Metrics.ObservedSpan(identity, "build-test", None, None,
             Some(stage), reference, timed))
@@ -7246,7 +7247,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             text, limit).map(_.left.map(NativeReviewAttempt.skipped))
         case Right((request, text, limit)) => Consequence.success(
           NativeReviewAttempt.prepareCheckFollowup(binding, prepared.input, outcome, request.workResource,
-            text, Vector.empty, limit).left.map(NativeReviewAttempt.skipped))
+            text, Vector.empty, limit, Some(core)).left.map(NativeReviewAttempt.skipped))
       }
       followupOutcome = if (outcome.status != "context-request") NativeReviewAttempt.skippedFollowup(outcome)
         else (input, packet, selection) match {

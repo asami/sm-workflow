@@ -1075,7 +1075,8 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     * The supplied request and complete process capture remain owned by the
     * original issued review and its checks receipt. */
   private[admission] def prepareCheckFollowup(binding: Binding, input: S.Request, outcome: Outcome,
-    workResource: String, packet: String, prior: Vector[CheckEvidenceRequest], routeLimit: Int): Either[String, String] = {
+    workResource: String, packet: String, prior: Vector[CheckEvidenceRequest], routeLimit: Int,
+    core: Option[ActionCall.Core] = None): Either[String, String] = {
     val request = Option(outcome).flatMap(_.missingEvidence)
     val bound = for {
       req <- request
@@ -1099,12 +1100,23 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       if original.hcursor.downField("review").downField("checks").focus.contains(facts)
       matches = context.checks.filter(_.identity == req.checkIdentity)
       if matches.size == 1
-      observation <- matches.head.processObservation
-      capture = if (req.stream == "stdout") observation.stdout else observation.stderr
       if prior != null && prior.forall(_ != null) && !prior.exists(p => p.checksReceipt == req.checksReceipt &&
         p.checkIdentity == req.checkIdentity && p.stream == req.stream &&
         p.firstLine <= req.lastLine && req.firstLine <= p.lastLine)
-      selected <- checkCaptureSlice(capture, req.firstLine, req.lastLine)
+      selected <- matches.head.managedSbt match {
+        case Some(ref) => for {
+          execution <- core
+          owner = ref.intent.ownerContext
+          if owner.session.value == binding.session && owner.candidateHead.value == binding.candidate.head &&
+            owner.candidateTree.value == binding.candidate.tree && owner.check == req.checkIdentity
+          text <- WorkflowSbtCompletion.excerptC(execution, ref, ReviewCheckEvidence.Range(
+            req.checkIdentity, req.stream, req.firstLine, req.lastLine, Some(req.checksReceipt))).toOption.flatten
+        } yield text
+        case None => matches.head.processObservation.flatMap { observation =>
+          val capture = if (req.stream == "stdout") observation.stdout else observation.stderr
+          checkCaptureSlice(capture, req.firstLine, req.lastLine)
+        }
+      }
     } yield (req, selected)
     bound match {
       case None => Left("check-evidence-unavailable-or-crossed")

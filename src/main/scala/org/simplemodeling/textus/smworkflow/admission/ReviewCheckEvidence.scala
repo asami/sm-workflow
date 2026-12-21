@@ -10,7 +10,7 @@ import java.security.MessageDigest
 import java.util.HexFormat
 import org.goldenport.Consequence
 import org.goldenport.cncf.action.ActionCall
-import org.goldenport.cncf.processexecution.ProcessExecutionCapture
+import org.goldenport.cncf.processexecution.{ProcessExecutionCapture, StoredProcessExecutionId}
 import org.goldenport.record.Record
 import RepositorySyncNativeMergeValidation.Receipt
 import StandaloneFixExecution.given
@@ -25,7 +25,7 @@ private[admission] object ReviewCheckEvidence {
   private[admission] val maximumExcerptBytes = 16384
   final case class Owner(session: String, tree: String, validation: String, revision: String)
   final case class Range(check: String, stream: String, firstLine: Int, lastLine: Int,
-    validationReceipt: Option[String] = None)
+    validationReceipt: Option[String] = None, executionId: Option[StoredProcessExecutionId] = None)
   /** Only issued work carries this projection. Validation continues to own the actual receipts. */
   final case class Reference(validation: String, checks: Vector[Json])
   given Encoder[Reference] = deriveEncoder
@@ -73,15 +73,17 @@ private[admission] object ReviewCheckEvidence {
   def rangeC(raw: String): Consequence[Range] = {
     val value = for {
       json <- Option(raw).filter(_.length <= 4096).flatMap(io.circe.parser.parse(_).toOption)
-      fields <- json.asObject.filter(value => value.keys.toSet - "validationReceipt" == Set("check", "stream", "firstLine", "lastLine"))
+      fields <- json.asObject.filter(value => (value.keys.toSet -- Set("validationReceipt", "executionId")) == Set("check", "stream", "firstLine", "lastLine"))
       validation <- fields("validationReceipt").fold(Option(Option.empty[String]))(_.asString.filter(s =>
         s.nonEmpty && s.length <= 512 && s.trim == s && !s.exists(_.isControl)).map(Some(_)))
+      execution <- fields("executionId").fold(Option(Option.empty[StoredProcessExecutionId]))(_.asString
+        .flatMap(value => StoredProcessExecutionId.parseC(value).toOption).map(Some(_)))
       check <- fields("check").flatMap(_.asString).filter(s =>
         s.nonEmpty && s.length <= 512 && s.trim == s && !s.exists(_.isControl))
       stream <- fields("stream").flatMap(_.asString).filter(Set("stdout", "stderr"))
       first <- fields("firstLine").flatMap(_.asNumber).flatMap(_.toInt).filter(_ > 0)
       last <- fields("lastLine").flatMap(_.asNumber).flatMap(_.toInt).filter(n => n >= first && n - first < 128)
-    } yield Range(check, stream, first, last, validation)
+    } yield Range(check, stream, first, last, validation, execution)
     value.map(Consequence.success).getOrElse(Consequence.stateConflict("Review excerpt requires an exact check, stream and at most 128 ordered lines"))
   }
 
@@ -99,6 +101,10 @@ private[admission] object ReviewCheckEvidence {
   def delegateSummary(owner: Owner, receipt: Receipt): Json =
     summaryJson(owner, receipt).mapObject(fields => fields.add("identity", receipt.identity.asJson)
       .add("exitCode", receipt.externalCapture.fold(receipt.exitCode)(_.exitCode).asJson).add("facts", receipt.sbt.asJson))
+
+  private def _managed_occurrences(receipt: Receipt): Vector[WorkflowSbtCompletion.Reference] =
+    receipt.managedSbt.toVector ++ receipt.group.toVector.flatMap(group =>
+      group.build.flatMap(_.managed).toVector ++ group.batches.flatMap(_.managed))
 
   def summary(owner: Owner, receipt: Receipt): Record = GoalPhaseNativeMetadata.record(summaryJson(owner, receipt))
 
@@ -124,7 +130,9 @@ private[admission] object ReviewCheckEvidence {
     val passed = facts.exists(f => Set(WorkflowSbtValidation.Outcome.Succeeded, WorkflowSbtValidation.Outcome.AdmissionEmpty)(f.outcome)) ||
       receipt.carLint.exists(_.passed) || native.exists(_.verdict == WorkflowValidation.Verdict.Passed) ||
       (receipt.group.nonEmpty && receipt.termination == "group-completed")
-    val diagnostic = if (passed || receipt.externalCapture.nonEmpty) None else Vector(receipt.stderr, receipt.stdout).find(s => s != null && s.nonEmpty).map(_prefix)
+    val diagnostic = if (passed || receipt.externalCapture.nonEmpty) None
+      else _managed_occurrences(receipt).iterator.flatMap(_.diagnosis).flatMap(_.groups).map(_.message)
+        .find(_.nonEmpty).orElse(Vector(receipt.stderr, receipt.stdout).find(s => s != null && s.nonEmpty)).map(_prefix)
     val verdict = facts.map(_.outcome.wire).orElse(native.map(_.verdict.toString))
       .orElse(Option.when(receipt.carLint.nonEmpty)(if (passed) "succeeded" else "failed"))
       .orElse(receipt.group.map(_ => receipt.termination match {
@@ -161,7 +169,15 @@ private[admission] object ReviewCheckEvidence {
         "workspace" -> ref.workspace.asJson, "path" -> ref.path.asJson, "intentRevision" -> ref.association.intentRevision.asJson,
         "contentSha256" -> ref.contentSha256.asJson, "ordinal" -> ref.association.ordinal.asJson)))
       val managed = receipt.managedSbt.fold(located)(ref => located.add("executionId", ref.intent.executionId.value.asJson))
-      diagnostic.fold(managed)(text => managed.add("diagnostic", text.asJson))
+      val occurrences = if (receipt.group.isEmpty) managed else {
+        val refs = _managed_occurrences(receipt).map(ref => Json.obj(
+          "executionId" -> ref.intent.executionId.value.asJson, "occurrence" -> ref.intent.ownerContext.step.asJson,
+          "termination" -> ref.termination.asJson, "exitCode" -> ref.exitCode.asJson,
+          "stdoutBytes" -> ref.stdoutBytes.asJson, "stderrBytes" -> ref.stderrBytes.asJson,
+          "stdoutComplete" -> ref.stdoutComplete.asJson, "stderrComplete" -> ref.stderrComplete.asJson))
+        if (refs.isEmpty) managed else managed.add("executions", refs.asJson)
+      }
+      diagnostic.fold(occurrences)(text => occurrences.add("diagnostic", text.asJson))
     }
   }
 
@@ -197,7 +213,8 @@ private[admission] object ReviewCheckEvidence {
       case Vector(value) => Some(value)
       case _ => None
     }
-    val external = selected.flatMap { receipt =>
+    val legacySelected = selected.filter(r => range.executionId.isEmpty && _managed_occurrences(r).isEmpty)
+    val external = legacySelected.flatMap { receipt =>
       val reference = receipt.externalCapture.filter(ref => ref.association.session == owner.session &&
         ref.association.candidateTree == owner.tree && ref.association.check == receipt.identity)
       for {
@@ -207,15 +224,19 @@ private[admission] object ReviewCheckEvidence {
         text <- excerpt.text
       } yield text
     }
-    val managed = selected.flatMap(_.managedSbt).filter(ref => ref.intent.ownerContext.session.value == owner.session &&
-      ref.intent.ownerContext.candidateTree.value == owner.tree && ref.intent.ownerContext.check == range.check)
-      .flatMap(ref => WorkflowSbtCompletion.excerptC(core, ref, range).toOption.flatten)
-    val capture = selected.filter(_.externalCapture.isEmpty)
+    val managedRef = selected.toVector.flatMap(_managed_occurrences).filter(ref =>
+      ref.intent.ownerContext.session.value == owner.session && ref.intent.ownerContext.candidateTree.value == owner.tree &&
+        ref.intent.ownerContext.check == range.check && range.executionId.forall(_ == ref.intent.executionId)) match {
+      case Vector(ref) => Some(ref)
+      case _ => None
+    }
+    val managed = managedRef.flatMap(ref => WorkflowSbtCompletion.excerptC(core, ref, range).toOption.flatten)
+    val capture = legacySelected.filter(_.externalCapture.isEmpty)
       .flatMap(receipt => receipt.processObservation.orElse(receipt.carLint.map(_.process)))
       .map(process => if (range.stream == "stdout") process.stdout else process.stderr)
     val text = managed.orElse(external).orElse(capture.flatMap(captureRange(_, range.firstLine, range.lastLine)))
       .orElse(if (capture.nonEmpty || selected.exists(r => r.externalCapture.nonEmpty || r.managedSbt.nonEmpty)) None
-        else selected.flatMap { receipt =>
+        else legacySelected.flatMap { receipt =>
           val legacy = if (range.stream == "stdout") receipt.stdout else receipt.stderr
           Option(legacy).filter(_.nonEmpty).flatMap { value =>
             val lines = value.linesIterator.drop(range.firstLine - 1).take(range.lastLine - range.firstLine + 1).toVector
@@ -227,7 +248,8 @@ private[admission] object ReviewCheckEvidence {
       "validationReceipt" -> owner.validation.asJson, "receiptRevision" -> owner.revision.asJson,
       "check" -> range.check.asJson, "stream" -> range.stream.asJson,
       "firstLine" -> range.firstLine.asJson, "lastLine" -> range.lastLine.asJson)
-    val result = text.fold(fields)(value => fields.mapObject(_.add("text", value.asJson)
+    val identified = managedRef.fold(fields)(ref => fields.mapObject(_.add("executionId", ref.intent.executionId.value.asJson)))
+    val result = text.fold(identified)(value => identified.mapObject(_.add("text", value.asJson)
       .add("completeness", (if (capture.nonEmpty || external.nonEmpty || managed.nonEmpty) "complete-capture-range" else "legacy-text-range").asJson)))
     Consequence.success(GoalPhaseNativeMetadata.record(result))
   }

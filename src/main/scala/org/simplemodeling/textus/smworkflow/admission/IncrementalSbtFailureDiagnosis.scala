@@ -1,7 +1,7 @@
 package org.simplemodeling.textus.smworkflow.admission
 
-import io.circe.{Encoder, Json}
-import io.circe.generic.semiauto.deriveEncoder
+import io.circe.{Decoder, Encoder, Json}
+import io.circe.generic.semiauto.{deriveDecoder, deriveEncoder}
 import io.circe.syntax.*
 
 /** Read-only extraction from the actual retained check, never a command or a
@@ -32,13 +32,21 @@ private[smworkflow] object IncrementalSbtFailureDiagnosis {
     extractionSource: String, coverage: String, sources: Vector[Source],
     groups: Vector[Group], omittedGroups: Int, testExecution: Execution)
   given Encoder[Location] = deriveEncoder
+  given Decoder[Location] = deriveDecoder
   given Encoder[Assertion] = deriveEncoder
+  given Decoder[Assertion] = deriveDecoder
   given Encoder[Occurrence] = deriveEncoder
+  given Decoder[Occurrence] = deriveDecoder
   given Encoder[Group] = deriveEncoder
+  given Decoder[Group] = deriveDecoder
   given Encoder[Source] = deriveEncoder
+  given Decoder[Source] = deriveDecoder
   given Encoder[BlockedSelection] = deriveEncoder
+  given Decoder[BlockedSelection] = deriveDecoder
   given Encoder[Execution] = deriveEncoder
+  given Decoder[Execution] = deriveDecoder
   given Encoder[View] = deriveEncoder
+  given Decoder[View] = deriveDecoder
 
   // Display policy only. The original captures and line references remain
   // available; omitted display content never becomes lost source or PASS.
@@ -117,7 +125,9 @@ private[smworkflow] object IncrementalSbtFailureDiagnosis {
     anchors.zipWithIndex.map { case ((start, kind), ordinal) =>
       val end = anchors.lift(ordinal + 1).map(_._1).getOrElse(lines.size)
       val block = lines.slice(start, end)
-      val before = math.max(0, start - 2)
+      // Compiler evidence sidecars can occupy a preceding physical line.
+      // The diagnostic must fit before its bounded context can be used for edits.
+      val before = if (kind == "compiler-error") start else math.max(0, start - 2)
       val context = raw.slice(before, end).mkString("\n")
       val prefix = lines.take(start).reverse
       // Suite attribution is deliberately absent unless a rendered ScalaTest
@@ -127,15 +137,15 @@ private[smworkflow] object IncrementalSbtFailureDiagnosis {
       val configuration = block.collectFirst { case _task(_, c) => c }
       val project = block.collectFirst { case _task(p, _) if p != null => p }
       val assertion = block.mkString("\n") match {
-        case _expected(expected, actual) => Some(Assertion(expected.trim, actual.trim))
+        case _expected(expected, actual) => Some(Assertion(expected.trim.take(_context), actual.trim.take(_context)))
         case _ => None
       }
       val occurrence = Occurrence(stream, start + 1, end, before + 1, end,
         context.take(_context), math.max(0, context.length - _context), suite.map(_.dropRight(1)),
         Option.when(kind.startsWith("test-"))(lines(start).replaceAll("\\*\\*\\*.*", "").stripPrefix("- ").trim),
         project, configuration, _location(lines(start)), assertion,
-        block.filter(x => x.startsWith("Caused by:") || x.startsWith("Cause:")),
-        block.filter(x => _frame.matches(x.trim)))
+        block.filter(x => x.startsWith("Caused by:") || x.startsWith("Cause:")).take(8).map(_.take(512)),
+        block.filter(x => _frame.matches(x.trim)).take(8).map(_.take(512)))
       (kind, block.mkString("\n"), occurrence)
     }
   }
@@ -150,6 +160,9 @@ private[smworkflow] object IncrementalSbtFailureDiagnosis {
   def extract(receipt: RepositorySyncNativeMergeValidation.Receipt, kind: WorkflowSbtValidation.Kind,
     revision: String, candidate: GoalPhaseOrderedProgression.Snapshot,
     remainingTestsSelected: Boolean = false): View = {
+    val retained = receipt.managedSbt.flatMap(_.diagnosis)
+    if (retained.nonEmpty && receipt.processObservation.isEmpty)
+      return retained.get.copy(sourceRevision = revision)
     val captures = Vector("stdout" -> receipt.stdout, "stderr" -> receipt.stderr)
     val sources = captures.map { case (stream, text) =>
       val raw = receipt.processObservation.map(p => if (stream == "stdout") p.stdout else p.stderr)

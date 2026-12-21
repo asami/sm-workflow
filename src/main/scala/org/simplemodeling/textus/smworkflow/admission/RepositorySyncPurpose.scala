@@ -133,7 +133,8 @@ private[smworkflow] object RepositorySyncPurpose {
     ordinaryGroups: Map[String, RepositorySyncProgramImpact.Group] = Map.empty,
     managedWorkspace: Option[RepositorySyncPurposeWorkspace.Binding] = None,
     interruption: Option[RepositorySyncPurposeTestInterruption.Direction] = None,
-    batchAdmission: Option[BatchAdmission] = None)
+    batchAdmission: Option[BatchAdmission] = None,
+    sbtIntent: Option[WorkflowSbtCompletion.Intent] = None)
 
   /** Immutable failed progress and the original repository observation. The
     * virtual candidate tree deliberately differs from the original index. */
@@ -206,8 +207,9 @@ private[smworkflow] object RepositorySyncPurpose {
     "ordinaryGroups" -> value.ordinaryGroups.asJson,
     "managedWorkspace" -> value.managedWorkspace.asJson,
     "interruption" -> value.interruption.asJson,
-    "batchAdmission" -> value.batchAdmission.asJson)).mapJson(_.mapObject(_.filter {
-    case ("hostContinuation" | "ownership" | "projectedWorktree" | "preparationNamespace" | "sessionWorkspace" | "managedWorkspace" | "interruption" | "batchAdmission", value) => !value.isNull
+    "batchAdmission" -> value.batchAdmission.asJson,
+    "sbtIntent" -> value.sbtIntent.asJson)).mapJson(_.mapObject(_.filter {
+    case ("hostContinuation" | "ownership" | "projectedWorktree" | "preparationNamespace" | "sessionWorkspace" | "managedWorkspace" | "interruption" | "batchAdmission" | "sbtIntent", value) => !value.isNull
     case ("ordinaryGroups", value) => value != Json.obj()
     case _ => true
   }))
@@ -235,7 +237,8 @@ private[smworkflow] object RepositorySyncPurpose {
     managedWorkspace <- cursor.get[Option[RepositorySyncPurposeWorkspace.Binding]]("managedWorkspace")
     interruption <- cursor.get[Option[RepositorySyncPurposeTestInterruption.Direction]]("interruption")
     batchAdmission <- cursor.get[Option[BatchAdmission]]("batchAdmission")
-  } yield Progress(request, plan, position, attempt, slotCursor, baselineTree, candidate, receipts, assessment, commits, selection, review, reusable, effects, hostContinuation, ownership, projectedWorktree, preparationNamespace, sessionWorkspace, ordinaryGroups, managedWorkspace, interruption, batchAdmission))
+    sbtIntent <- cursor.get[Option[WorkflowSbtCompletion.Intent]]("sbtIntent")
+  } yield Progress(request, plan, position, attempt, slotCursor, baselineTree, candidate, receipts, assessment, commits, selection, review, reusable, effects, hostContinuation, ownership, projectedWorktree, preparationNamespace, sessionWorkspace, ordinaryGroups, managedWorkspace, interruption, batchAdmission, sbtIntent))
   given Decoder[Progress] = Decoder.instance(cursor =>
     if (Vector("hostContinuation", "ownership", "projectedWorktree", "preparationNamespace", "sessionWorkspace",
         "managedWorkspace", "interruption", "batchAdmission").exists(name => cursor.downField(name).focus.exists(_.isNull)))

@@ -15,9 +15,14 @@ import org.goldenport.cncf.processexecution.*
 
 /** The workflow owns attempt identity and the checks for adopting a saved result. */
 private[smworkflow] object WorkflowSbtCompletion {
-  final case class Intent(executionId: StoredProcessExecutionId, ownerContext: Context, target: Target) {
-    val operation = SbtOperation.Test
-    def valid: Boolean = executionId != null && ownerContext != null && target != null
+  final case class Intent(executionId: StoredProcessExecutionId, ownerContext: Context, target: Target,
+    operation: SbtOperation = SbtOperation.Test) {
+    def valid: Boolean = executionId != null && ownerContext != null && target != null &&
+      WorkflowSbtValidation.Kind.values.exists(k => WorkflowManagedProcessExecution.validationOperation(k) == operation) &&
+      (target.testScope == SbtTestScope.Full || operation == SbtOperation.Test) &&
+      (target.scenario.isEmpty || operation == SbtOperation.TestOnly) &&
+      (target.lintInput.isEmpty || operation == SbtOperation.FixCheck) &&
+      (!target.compilerEvidenceRequested || Set(SbtOperation.Compile, SbtOperation.TestCompile)(operation))
 
     def matches(completion: ProcessExecutionCompletion[Context], facts: SbtExecutionFacts): Boolean = {
       val provenance = completion.provenance
@@ -65,28 +70,52 @@ private[smworkflow] object WorkflowSbtCompletion {
     }
   }
 
-  /** The currently adopted route is ordinary FULL Test, with an optional bound input. */
-  final case class Target(workspace: WorkspaceId, scopedInput: Option[SbtScopedInput]) {
-    def identity: SbtCompletionTargetIdentity =
-      SbtCompletionTargetIdentity.from(SbtTarget(workspace, scopedInput = scopedInput))
+  /** Retained logical inputs. The launch authority and executable stay in CNCF. */
+  final case class Target(workspace: WorkspaceId, scopedInput: Option[SbtScopedInput],
+    testScope: SbtTestScope = SbtTestScope.Full, scenario: Option[SbtScenarioSelection] = None,
+    lintInput: Option[SbtLintInput] = None, compilerEvidenceRequested: Boolean = false,
+    discovery: Boolean = false, estimate: Option[SbtValidationEstimate] = None,
+    validationMode: Option[String] = None, validationProvider: Option[String] = None,
+    batch: Vector[SbtValidationMode.Case] = Vector.empty) {
+    def sbt: SbtTarget = SbtTarget(workspace, scenario = scenario, scopedInput = scopedInput,
+      lintInput = lintInput, testScope = testScope, compilerEvidenceRequested = compilerEvidenceRequested,
+      validationDiscovery = discovery, validationEstimate = estimate, validationMode = validationMode,
+      validationProvider = validationProvider, validationBatch = batch)
+    def identity: SbtCompletionTargetIdentity = SbtCompletionTargetIdentity.from(sbt)
   }
 
   object Target {
+    import io.circe.generic.auto.*
+    import WorkflowSbtValidation.given
+
     private final case class Scoped(component: String, buildWorkspace: String, ownerWorkspace: String,
       scope: String, selection: String, input: String)
-    private given Encoder[Scoped] = deriveEncoder
-    private given Decoder[Scoped] = deriveDecoder
+    private given Encoder[Scoped] = io.circe.generic.semiauto.deriveEncoder
+    private given Decoder[Scoped] = io.circe.generic.semiauto.deriveDecoder
 
     def fromC(target: SbtTarget): Consequence[Target] = {
-      val selected = Target(target.workspaceId, target.scopedInput)
+      val selected = Target(target.workspaceId, target.scopedInput, target.testScope, target.scenario,
+        target.lintInput, target.compilerEvidenceRequested, target.validationDiscovery, target.validationEstimate,
+        target.validationMode, target.validationProvider, target.validationBatch)
       if (target.scopedInput.forall(i => i.buildWorkspace == target.workspaceId && i.publication.isEmpty) &&
           selected.identity == SbtCompletionTargetIdentity.from(target)) Consequence.success(selected)
-      else _invalid_c("ordinary FULL Test target")
+      else _invalid_c("logical SBT target")
     }
 
-    given Encoder[Target] = Encoder.instance(t => Json.obj("workspace" -> t.workspace.value.asJson,
-      "scopedInput" -> t.scopedInput.map(i => Scoped(i.component.name, i.buildWorkspace.value, i.ownerWorkspace.value,
-        i.scope, i.selection, i.input.value)).asJson))
+    given Encoder[Target] = Encoder.instance { t =>
+      val fields = JsonObject("workspace" -> t.workspace.value.asJson,
+        "scopedInput" -> t.scopedInput.map(i => Scoped(i.component.name, i.buildWorkspace.value, i.ownerWorkspace.value,
+          i.scope, i.selection, i.input.value)).asJson)
+      val scope = if (t.testScope == SbtTestScope.Full) fields else fields.add("testScope", t.testScope.toString.asJson)
+      val scenario = t.scenario.fold(scope)(s => scope.add("scenario", s.asJson))
+      val lint = t.lintInput.fold(scenario)(i => scenario.add("lintInput", i.asJson))
+      val compiler = if (t.compilerEvidenceRequested) lint.add("compilerEvidenceRequested", Json.True) else lint
+      val discovery = if (t.discovery) compiler.add("validationDiscovery", Json.True) else compiler
+      val estimated = t.estimate.fold(discovery)(e => discovery.add("estimate", e.asJson))
+      val mode = t.validationMode.fold(estimated)(m => estimated.add("validationMode", m.asJson))
+      val provider = t.validationProvider.fold(mode)(p => mode.add("validationProvider", p.asJson))
+      Json.fromJsonObject(if (t.batch.isEmpty) provider else provider.add("validationBatch", t.batch.asJson))
+    }
     given Decoder[Target] = Decoder.instance(cursor => _decode(cursor, legacy = false))
 
     def legacy(cursor: HCursor): Decoder.Result[Target] = _decode(cursor, legacy = true)
@@ -107,11 +136,25 @@ private[smworkflow] object WorkflowSbtCompletion {
           Consequence.unit else _invalid_c[Unit]("scoped SBT input")
         owner <- WorkspaceId.parseC(s.ownerWorkspace)
         path <- WorkspaceRelativePath.parseC(s.input)
-        component <- Consequence(ComponentId(s.component))
+        component <- ComponentId.parseC(s.component)
       } yield Some(SbtScopedInput(component, workspace, owner, s.scope, s.selection, path)) })
       _ <- if (!legacy || _legacy_full(cursor)) Right(())
         else Left(DecodingFailure("Previous durable SBT target is not ordinary FULL Test", cursor.history))
-    } yield Target(workspace, selected)
+      scope <- cursor.get[Option[String]]("testScope").flatMap {
+        case None | Some("Full") => Right(SbtTestScope.Full)
+        case Some("Admission") => Right(SbtTestScope.Admission)
+        case _ => Left(DecodingFailure("Invalid managed SBT test scope", cursor.history))
+      }
+      scenario <- cursor.get[Option[SbtScenarioSelection]]("scenario")
+      lint <- cursor.get[Option[SbtLintInput]]("lintInput")
+      compiler <- cursor.get[Option[Boolean]]("compilerEvidenceRequested")
+      discovery <- cursor.get[Option[Boolean]]("validationDiscovery")
+      estimate <- cursor.get[Option[SbtValidationEstimate]]("estimate")
+      mode <- cursor.get[Option[String]]("validationMode")
+      provider <- cursor.get[Option[String]]("validationProvider")
+      batch <- cursor.get[Option[Vector[SbtValidationMode.Case]]]("validationBatch")
+    } yield Target(workspace, selected, scope, scenario, lint, compiler.contains(true), discovery.contains(true),
+      estimate, mode, provider, batch.getOrElse(Vector.empty))
 
     private def _legacy_full(cursor: HCursor): Boolean =
       cursor.get[String]("testScope").contains("Full") && cursor.get[Boolean]("validationDiscovery").contains(false) &&
@@ -135,15 +178,22 @@ private[smworkflow] object WorkflowSbtCompletion {
         DecodingFailure("Previous intent lacks a target", cursor.history)).flatMap(Target.legacy)
         else cursor.get[Target]("target")
       prior = cursor.downField("ownerContext")
-      _ <- Either.cond(operation.orElse(prior.get[String]("operation").toOption).contains(SbtOperation.Test.toString) &&
-        (!legacy || prior.get[String]("workspace").contains(target.workspace.value)), (),
+      name <- operation.orElse(prior.get[String]("operation").toOption)
+        .toRight(DecodingFailure("Managed SBT operation is absent", cursor.history))
+      op <- SbtOperation.values.find(_.toString == name).toRight(DecodingFailure("Invalid managed SBT operation", cursor.history))
+      intent = Intent(id, context, target, op)
+      _ <- Either.cond(intent.valid && (!legacy || (op == SbtOperation.Test &&
+        prior.get[String]("workspace").contains(target.workspace.value))), (),
         DecodingFailure("Invalid managed SBT operation and workspace", cursor.history))
-    } yield Intent(id, context, target) }
+    } yield intent }
 
-    def freshC(core: ActionCall.Core, context: Context, target: SbtTarget): Consequence[Intent] = for {
+    def freshC(core: ActionCall.Core, context: Context, target: SbtTarget,
+      operation: SbtOperation = SbtOperation.Test): Consequence[Intent] = for {
       selected <- Target.fromC(target)
       id <- ProcessExecutionId.generateC(core.executionContext.clock.instant(), core.executionContext.idGeneration)
-    } yield Intent(id, context, selected)
+      intent = Intent(id, context, selected, operation)
+      _ <- if (intent.valid) Consequence.unit else _invalid_c[Unit]("intent")
+    } yield intent
   }
 
   private def _decoded_c[A](cursor: HCursor, value: Consequence[A]): Decoder.Result[A] = value match {
@@ -156,15 +206,61 @@ private[smworkflow] object WorkflowSbtCompletion {
 
   final case class Observed(completion: ProcessExecutionCompletion[Context], evidence: SbtCompletionEvidence)
 
+  final case class DiscoveryBuild(workspace: String, binding: SbtValidationDiscovery.Binding,
+    products: Vector[String], fullClasspath: Vector[String]) {
+    def buildC: Consequence[SbtValidationDiscovery.Build] = for {
+      id <- WorkspaceId.parseC(workspace)
+      paths <- Consequence((products ++ fullClasspath).map { value =>
+        val path = java.nio.file.Path.of(value)
+        require(path.isAbsolute, "Discovery path must be absolute")
+        path
+      })
+    } yield SbtValidationDiscovery.Build(id, binding, paths.take(products.size), paths.drop(products.size))
+  }
+
+  object DiscoveryBuild {
+    private given Encoder[SbtValidationDiscovery.Binding] = deriveEncoder
+    private given Decoder[SbtValidationDiscovery.Binding] = deriveDecoder
+    given Encoder[DiscoveryBuild] = deriveEncoder
+    given Decoder[DiscoveryBuild] = deriveDecoder
+
+    def from(build: SbtValidationDiscovery.Build): DiscoveryBuild =
+      DiscoveryBuild(build.workspaceId.value, build.binding, build.products.map(_.toString), build.fullClasspath.map(_.toString))
+  }
+
   final case class Reference(intent: Intent, program: String, stdoutBytes: Long, stderrBytes: Long,
-    stdoutComplete: Boolean, stderrComplete: Boolean, elapsedMillis: Long, termination: String, exitCode: Option[Int]) {
+    stdoutComplete: Boolean, stderrComplete: Boolean, elapsedMillis: Long, termination: String, exitCode: Option[Int],
+    fullPassed: Option[Boolean] = None, failedSuites: Option[Vector[String]] = None,
+    diagnosis: Option[IncrementalSbtFailureDiagnosis.View] = None, multipleReportsClean: Option[Boolean] = None,
+    discoveryBuild: Option[DiscoveryBuild] = None,
+    compilerFinding: Option[DeterministicRepair.DeterministicCompilerFinding] = None,
+    reassessedAdmission: Option[Vector[WorkflowSbtValidation.AdmissionCase]] = None) {
     def valid: Boolean = intent != null && intent.valid && program != null && program.nonEmpty &&
       stdoutBytes >= 0 && stderrBytes >= 0 && elapsedMillis >= 0 && termination != null &&
-      exitCode != null && (termination == "exited") == exitCode.nonEmpty
+      exitCode != null && (termination == "exited") == exitCode.nonEmpty &&
+      fullPassed != null && fullPassed.forall(_ => intent.operation == SbtOperation.Test && intent.target.testScope == SbtTestScope.Full) &&
+      failedSuites != null && failedSuites.forall(suites => fullPassed.contains(false) && suites.nonEmpty &&
+        suites.size <= 16 && suites.distinct == suites) &&
+      diagnosis != null && diagnosis.forall(d => d.check == intent.ownerContext.check &&
+        d.candidate.head == intent.ownerContext.candidateHead.value && d.candidate.tree == intent.ownerContext.candidateTree.value &&
+        d.termination == termination && d.exitCode == exitCode) &&
+      multipleReportsClean != null && multipleReportsClean.forall(_ => diagnosis.nonEmpty) &&
+      compilerFinding != null && compilerFinding.forall(finding =>
+        diagnosis.nonEmpty && finding.checkIdentity == intent.ownerContext.check) &&
+      reassessedAdmission != null && reassessedAdmission.forall(cases =>
+        intent.target.testScope == SbtTestScope.Admission && exitCode.contains(0) &&
+          stdoutComplete && stderrComplete && cases.nonEmpty && cases.distinct == cases) &&
+      discoveryBuild != null && discoveryBuild.forall(build =>
+        intent.target.discovery && build.workspace == intent.target.workspace.value && build.buildC.isSuccess)
   }
 
   object Reference {
-    given Encoder[Reference] = deriveEncoder
+    import IncrementalSbtFailureDiagnosis.given
+    import WorkflowSbtValidation.given
+    given Encoder[Reference] = deriveEncoder[Reference].mapJson(_.mapObject(_.filter {
+      case ("fullPassed" | "failedSuites" | "diagnosis" | "multipleReportsClean" | "discoveryBuild" | "compilerFinding" | "reassessedAdmission", value) => !value.isNull
+      case _ => true
+    }))
     given Decoder[Reference] = deriveDecoder[Reference].emap(r =>
       Either.cond(r.valid, r, "Invalid managed SBT completion reference"))
   }
@@ -185,9 +281,9 @@ private[smworkflow] object WorkflowSbtCompletion {
       completion.elapsedMillis, termination, exitCode)
   }
 
-  def factsC(kind: WorkflowSbtValidation.Kind, observed: Observed): Consequence[WorkflowSbtValidation.Facts] = {
+  private def _typed_facts_c(kind: WorkflowSbtValidation.Kind, target: Target,
+    evidence: SbtCompletionEvidence): Consequence[WorkflowSbtValidation.Facts] = {
     import WorkflowSbtValidation.{Facts, Outcome, Selection}
-    val evidence = observed.evidence
     val selection = evidence.testSelection.collect {
       case SbtTestSelectionResult.Verified(classes, suites, tests) => Selection(classes, suites, tests)
     }
@@ -199,8 +295,79 @@ private[smworkflow] object WorkflowSbtCompletion {
       case SbtExecutionOutcome.TestValidationFailed(reason) => Facts(kind, Outcome.Unverified, None, Some(reason.toString))
       case SbtExecutionOutcome.UnverifiedTests(reason) => Facts(kind, Outcome.Unverified, None, Some(reason.toString))
     }
-    facts.validateC.map(_ => facts)
+    val mode = target.validationMode.map { requested => evidence.validationMode match {
+      case Some(SbtValidationMode.Result.Observed(observed)) => WorkflowSbtValidation.Mode(requested,
+        Some(observed.mode), Some(observed.provider), None)
+      case Some(SbtValidationMode.Result.Unverified(reason)) => WorkflowSbtValidation.Mode(requested, None, None, Some(reason))
+      case None => WorkflowSbtValidation.Mode(requested, None, None, Some("child observation unavailable"))
+    } }
+    val retained = facts.copy(lintInput = target.lintInput, batch = evidence.batch, estimate = target.estimate, mode = mode)
+    retained.validateC.map(_ => retained)
   }
+
+  /** Open original bytes only for consumers that still require the process
+    * capture, such as exact ADMISSION marker interpretation or compiler tools.
+    */
+  private[admission] def processResultC(core: ActionCall.Core,
+    completion: ProcessExecutionCompletion[Context]): Consequence[ProcessExecutionResult] = {
+    val id = completion.provenance.executionId
+    def captureC(output: ProcessCompletionOutput, stream: ProcessExecutionStream): Consequence[ProcessExecutionCapture] = {
+      val bytes = Vector.newBuilder[Byte]
+      def read(offset: Long): Consequence[ProcessExecutionCapture] =
+        if (offset == output.retainedBytes)
+          Consequence.success(ProcessExecutionCapture(bytes.result(), output.byteCount, !output.complete))
+        else {
+          val count = (output.retainedBytes - offset).min(ProcessOutputRange.maximumBytes.toLong).toInt
+          WorkflowManagedProcessExecution.readProcessOutputC(core, id, stream, offset, count).flatMap {
+            case ProcessOutputRange.Bytes(chunk) if chunk.size == count =>
+              bytes ++= chunk
+              read(offset + count)
+            case _ => Consequence.serviceUnavailable("Managed SBT output could not be read")
+          }
+        }
+      if (output.retainedBytes >= 0 && output.retainedBytes <= WorkflowSbtCapture.maximumArtifactBytes)
+        read(0L)
+      else Consequence.serviceUnavailable("Managed SBT output exceeds the retained file limit")
+    }
+    for {
+      stdout <- captureC(completion.stdout, ProcessExecutionStream.Stdout)
+      stderr <- captureC(completion.stderr, ProcessExecutionStream.Stderr)
+    } yield ProcessExecutionResult(completion.termination, stdout, stderr, completion.artifacts,
+      completion.elapsedMillis, completion.provenance.programIdentity)
+  }
+
+  def receiptC(core: ActionCall.Core, kind: WorkflowSbtValidation.Kind, intent: Intent,
+    observed: Observed, retainFailedSuites: Boolean = false,
+    remainingTestsSelected: Boolean = false): Consequence[RepositorySyncNativeMergeValidation.Receipt] = for {
+    admission <- if (intent.target.testScope == SbtTestScope.Admission)
+      processResultC(core, observed.completion).map(Some(_)) else Consequence.success(Option.empty[ProcessExecutionResult])
+    facts <- admission.fold(_typed_facts_c(kind, intent.target, observed.evidence))(process =>
+      WorkflowSbtValidation.factsC(kind, SbtExecutionResult(intent.target.sbt, intent.operation, process)))
+    full = observed.evidence.fullReport.map(_.isRight)
+    discovered = observed.evidence.discovery.collect {
+      case SbtValidationDiscovery.Result.Available(build) => DiscoveryBuild.from(build)
+    }
+    reassessed = admission.flatMap(WorkflowSbtValidation.reassessAdmission(facts, _)).flatMap(_.admissionCases)
+    base = reference(intent, observed.completion).copy(fullPassed = full, discoveryBuild = discovered,
+      reassessedAdmission = reassessed)
+    compact = RepositorySyncNativeMergeValidation.managedSbtReceipt(intent.ownerContext.check, facts, base)
+    analyzed <- if (Set(WorkflowSbtValidation.Outcome.Failed, WorkflowSbtValidation.Outcome.Unverified)(facts.outcome) &&
+        base.stdoutBytes + base.stderrBytes <= ProcessOutputRange.maximumBytes.toLong) for {
+      process <- admission.map(Consequence.success).getOrElse(processResultC(core, observed.completion))
+      detail = compact.copy(stdout = WorkflowSbtCapture.text(process.stdout).value,
+        stderr = WorkflowSbtCapture.text(process.stderr).value, processObservation = Some(process))
+      context = intent.ownerContext
+      diagnosis = IncrementalSbtFailureDiagnosis.extract(detail, kind, context.sourceRevision.value.toString,
+        GoalPhaseOrderedProgression.Snapshot(context.candidateHead.value, context.candidateTree.value), remainingTestsSelected)
+      suites = if (retainFailedSuites && full.contains(false)) GoalPhaseReleaseFocusedTests.failedSuites(process) else None
+    } yield compact.copy(managedSbt = Some(base.copy(diagnosis = Some(diagnosis), failedSuites = suites,
+      multipleReportsClean = Option.when(facts.reason.contains("InvalidReport"))(
+        TerminatedValidationContinuation.multipleReportsWithoutFailures(detail)),
+      compilerFinding = DeterministicRepair.retainedCompilerFinding(detail, kind, diagnosis))))
+    else Consequence.success(compact)
+    _ <- if (RepositorySyncNativeMergeValidation.storedProductOutputValid(analyzed)) Consequence.unit
+      else _invalid_c[Unit]("result")
+  } yield analyzed
 
   def excerptC(core: ActionCall.Core, ref: Reference, range: ReviewCheckEvidence.Range): Consequence[Option[String]] = {
     val id = ref.intent.executionId

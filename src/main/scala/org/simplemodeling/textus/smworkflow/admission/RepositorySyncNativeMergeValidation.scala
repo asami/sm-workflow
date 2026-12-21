@@ -8,7 +8,7 @@ import io.circe.generic.semiauto.{deriveDecoder, deriveEncoder}
 import io.circe.syntax.*
 import org.goldenport.Consequence
 import org.goldenport.cncf.processexecution.{GitExecutionOutcome, GitIndexCheck, GitObjectId, GitOperation,
-  ProcessExecutionResult, ProcessExecutionTermination, SbtExecutionAttempt, SbtExecutionResult, SbtTarget, SbtTestScope,
+  ProcessExecutionResult, ProcessExecutionTermination, SbtDurableExecutionAttempt, SbtExecutionAttempt, SbtExecutionResult, SbtTarget, SbtTestScope,
   ValidationCheckExecutionAttempt, ValidationCheckId, ValidationCheckTarget}
 import org.goldenport.cncf.workspace.WorkspaceId
 import org.goldenport.cncf.workflow.*
@@ -148,7 +148,9 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
     executionWorkspace: Option[String] = None,
     observedTarget: Option[WorkflowSbtValidation.ObservedTarget] = None,
     native: Option[WorkflowValidation.NativeObservation] = None,
-    managedSbt: Option[WorkflowSbtCompletion.Reference] = None)
+    managedSbt: Option[WorkflowSbtCompletion.Reference] = None) {
+    def sbtProgram: Option[String] = managedSbt.map(_.program).orElse(processObservation.map(_.safeProgramIdentity))
+  }
   object Receipt {
     private val _car_lint_schema = "sm-workflow.native-car-lint-receipt.v1"
     private val _managed_sbt_schema = "sm-workflow.managed-sbt-completion.v1"
@@ -296,7 +298,8 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
   private[admission] def managedSbtReceipt(identity: String, facts: WorkflowSbtValidation.Facts,
     completion: WorkflowSbtCompletion.Reference): Receipt =
     Receipt(identity, completion.termination, completion.exitCode, "", "", Some(facts),
-      executionWorkspace = Some(completion.intent.target.workspace.value), managedSbt = Some(completion))
+      executionWorkspace = Some(completion.intent.target.workspace.value),
+      lintAttestation = completion.intent.target.lintInput.flatMap(ScalaLintRepair.attest(identity, _)), managedSbt = Some(completion))
   def compactExternalC(identity: String, facts: WorkflowSbtValidation.Facts, process: ProcessExecutionResult,
     reference: WorkflowSbtCapture.ExternalReference): Consequence[Receipt] =
     if (id(identity) && facts != null && WorkflowSbtCapture.selectedKind(facts.kind) &&
@@ -328,10 +331,11 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
     inputs: Option[RepositorySyncDocumentInputs.Assessment] = None,
     impact: Option[RepositorySyncProgramImpact.Selection] = None,
     groups: Map[String, RepositorySyncProgramImpact.Group] = Map.empty,
-    dependencyInputs: Option[Json] = None)
+    dependencyInputs: Option[Json] = None,
+    sbtIntent: Option[WorkflowSbtCompletion.Intent] = None)
   private given Encoder[State] = deriveEncoder[State].mapJson(_.mapObject(_.filter {
     case ("groups", value) => !value.asObject.exists(_.isEmpty)
-    case ("inputs" | "impact" | "dependencyInputs", value) => !value.isNull
+    case ("inputs" | "impact" | "dependencyInputs" | "sbtIntent", value) => !value.isNull
     case _ => true
   }))
   private val _state_decoder: Decoder[State] = deriveDecoder
@@ -813,15 +817,23 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
             saved <- intent match {
               case Some(value) if check.ordinaryDiscovery && !reused.contains(check.identity) =>
                 RepositorySyncProgramImpact.executeOrdinaryC(store, pending, value, check, index, namespace)
+              case Some(value) if value.payload.validation.exists(_.sbtIntent.nonEmpty) =>
+                _managed_product_c(store, pending, value, check, index, attemptOrdinal, namespace, launch = false)
               case Some(value) => Consequence.success(value)
               case None => for {
                 _ <- preconditionsC(store, pending)
                 receipts = attemptSource.payload.validation.map(_.receipts).getOrElse(selection.receipts)
-                state = selection.copy(receipts = receipts)
+                context <- if (index >= structural && !reused.contains(check.identity) && check.native.isEmpty &&
+                    !check.ordinaryDiscovery && check.kind != WorkflowSbtValidation.Kind.FixCheck)
+                  _managed_product_intent_c(store, pending, selection, check, attemptOrdinal).map(Some(_))
+                else Consequence.success(Option.empty[WorkflowSbtCompletion.Intent])
+                state = selection.copy(receipts = receipts, sbtIntent = context)
                 prepared <- store.saveC(N.candidateKey(namespace, "validation-intent-" + index + suffix), "native-check-prepared", attemptSource.record,
                   pending.payload.copy(stage = checking, validation = Some(state)))
                 recorded <- if (check.ordinaryDiscovery && !reused.contains(check.identity))
                   RepositorySyncProgramImpact.executeOrdinaryC(store, pending, prepared, check, index, namespace)
+                  else if (context.nonEmpty)
+                    _managed_product_c(store, pending, prepared, check, index, attemptOrdinal, namespace, launch = true)
                   else for {
                 _ <- store.acknowledgeC("merge-check-prepared:" + check.identity)
                 observed <- if (index < structural) for {
@@ -903,6 +915,74 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
         case _ => Consequence.success(current)
       }
     }
+  }
+
+  private def _managed_product_context_c(pending: N.Stage, state: State, check: Check,
+    attempt: Int): Consequence[WorkflowSbtCompletion.Context] = for {
+    after <- pending.payload.after.map(Consequence.success).getOrElse(N.invalid("Managed check has no observed candidate Head"))
+    tree <- pending.payload.indexTree.map(Consequence.success).getOrElse(N.invalid("Managed check has no observed index tree"))
+    context <- WorkflowSbtCompletion.Context.createC(pending.record.identity, None, state.sourceRevision,
+      GoalPhaseOrderedProgression.Snapshot(after.head, tree), check.identity, attempt)
+  } yield context
+
+  private def _managed_product_intent_c(store: N.Store, pending: N.Stage, state: State, check: Check,
+    attempt: Int): Consequence[WorkflowSbtCompletion.Intent] = for {
+    owner <- _managed_product_context_c(pending, state, check, attempt)
+    target <- if (check.invocation.nonEmpty)
+      RepositorySyncProgramImpact.operationC(check).flatMap(E.managedValidationOperationTargetC(store.core, _))
+    else E.managedValidationTargetC(store.core, check.ordinal, check.kind, check.workspace,
+      testScope = check.effectiveTestScope)
+    intent <- WorkflowSbtCompletion.Intent.freshC(store.core, owner, target, E.validationOperation(check.kind))
+  } yield intent
+
+  private def _managed_product_c(store: N.Store, pending: N.Stage, prepared: N.Stage, check: Check,
+    index: Int, attempt: Int, namespace: String, launch: Boolean): Consequence[N.Stage] = {
+    val suffix = retrySuffix(attempt)
+    def resultC(state: State, intent: WorkflowSbtCompletion.Intent,
+      observed: Option[WorkflowSbtCompletion.Observed]): Consequence[N.Stage] = observed match {
+      case None => Consequence.success(prepared)
+      case Some(actual) => for {
+        _ <- preconditionsC(store, pending)
+        receipt <- WorkflowSbtCompletion.receiptC(store.core, check.kind, intent, actual)
+        _ <- if (receiptMatches(receipt, check)) Consequence.unit else N.invalid("Managed check result crosses its selection")
+        recorded <- store.saveC(N.candidateKey(namespace, "validation-result-" + index + suffix),
+          "native-check-recorded", prepared.record,
+          prepared.payload.copy(validation = Some(state.copy(receipts = state.receipts :+ receipt, sbtIntent = None))))
+        _ <- store.acknowledgeC("merge-check-recorded:" + check.identity)
+      } yield recorded
+    }
+    for {
+      state <- prepared.payload.validation.map(Consequence.success).getOrElse(N.invalid("Managed check selection is absent"))
+      intent <- state.sbtIntent.map(Consequence.success).getOrElse(N.invalid("Managed check intent is absent"))
+      context <- _managed_product_context_c(pending, state, check, attempt)
+      structural = if (prepared.payload.stage == "ValidationChecking") 2 else 1
+      _ <- if (state.sourceRevision == pending.record.revision.value.toString && state.receipts.size == index &&
+          state.selected.lift(index - structural).contains(check) && context == intent.ownerContext &&
+          intent.operation == E.validationOperation(check.kind) && intent.target.workspace.value == check.workspaceIdentity &&
+          intent.target.testScope == check.effectiveTestScope)
+        Consequence.unit else N.invalid("Managed check intent crosses its candidate or selected validation")
+      recorded <- if (!launch) E.readSbtCompletionC(store.core, intent).flatMap(resultC(state, intent, _))
+        else for {
+          _ <- store.acknowledgeC("merge-check-prepared:" + check.identity)
+          returned <- E.launchSbtCompletionC(store.core, intent, None)
+          result <- returned match {
+            case SbtDurableExecutionAttempt.PreLaunchRejected(cause) => for {
+              refusal <- RepositorySyncMergeCheckContinuation.preparationRefusalC(check,
+                SbtExecutionAttempt.AdmissionRejected(intent.target.sbt, intent.operation, cause), intent.target.sbt)
+              saved <- store.saveC(N.candidateKey(namespace, "validation-preparation-rejected-" + index + suffix),
+                "native-check-preparation-rejected", prepared.record,
+                prepared.payload.copy(stage = "ValidationPreparationRejected", validationPreparation = Some(refusal)))
+            } yield saved
+            case SbtDurableExecutionAttempt.Uncertain(_, cause) =>
+              N.uncertain("Managed repository check has no confirmed result: " + cause.show)
+            case SbtDurableExecutionAttempt.Observed(actual) => for {
+              _ <- store.acknowledgeC("merge-check-executed:" + check.identity)
+              observed <- WorkflowSbtCompletion.observedC(intent, actual)
+              saved <- resultC(state, intent, observed)
+            } yield saved
+          }
+        } yield result
+    } yield recorded
   }
 
   /** The real loop applies this gate before looking up or executing a later check. */
@@ -1207,15 +1287,14 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
       receipt.processObservation.forall(p => !p.stdout.truncated && !p.stderr.truncated &&
         WorkflowSbtCapture.text(p.stdout).textStatus == "complete" && WorkflowSbtCapture.text(p.stderr).textStatus == "complete") &&
       receipt.sbt.forall(_.outcome == WorkflowSbtValidation.Outcome.Succeeded) &&
-      WorkflowSbtValidation.scopeReceiptValid(receipt.sbt, receipt.processObservation,
-        receipt.sbt.map(_.effectiveTestScope).getOrElse(SbtTestScope.Full))
+      productScopeMatches(receipt, receipt.sbt.map(_.effectiveTestScope).getOrElse(SbtTestScope.Full))
 
   /** Scope and reporter rows are part of the selected product observation. */
   private[admission] def receiptMatches(receipt: Receipt, check: Check): Boolean =
     receipt != null && check != null && check.scopeValid && (if (check.native.nonEmpty)
       receipt.native.exists(_.request == check.native.get) && receipt.native.exists(n => nativeReceipt(receipt.identity, n) == receipt)
     else receipt.native.isEmpty && _receipt_kind(receipt, check.kind) &&
-      WorkflowSbtValidation.scopeReceiptValid(receipt.sbt, receipt.processObservation, check.effectiveTestScope))
+      productScopeMatches(receipt, check.effectiveTestScope))
 
   private[admission] def productSuccessful(receipt: Receipt, check: Check): Boolean =
     receiptMatches(receipt, check) && (if (check.native.nonEmpty)
@@ -1226,15 +1305,25 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
     _receipt_kind(receipt, WorkflowSbtValidation.Kind.Test) && receipt.termination == "exited" &&
       receipt.exitCode.contains(0) && storedProductOutputValid(receipt) &&
       receipt.sbt.exists(_.outcome == WorkflowSbtValidation.Outcome.AdmissionEmpty) &&
-      WorkflowSbtValidation.scopeReceiptValid(receipt.sbt, receipt.processObservation, SbtTestScope.Admission)
+      productScopeMatches(receipt, SbtTestScope.Admission)
+
+  private[admission] def productScopeMatches(receipt: Receipt, scope: SbtTestScope,
+    allowHistoricalInvalidAdmission: Boolean = false): Boolean = receipt.managedSbt match {
+    case Some(reference) =>
+      reference.intent.target.testScope == scope && receipt.sbt.exists(_.effectiveTestScope == scope)
+    case None =>
+      WorkflowSbtValidation.scopeReceiptValid(receipt.sbt, receipt.processObservation, scope, allowHistoricalInvalidAdmission)
+  }
 
   /** CNCF bounds acquisition; retained historical and typed text preserve complete results. */
   private[admission] def storedProductOutputValid(receipt: Receipt): Boolean =
     receipt != null && receipt.sbt != null && receipt.processObservation != null && receipt.group != null &&
       receipt.externalCapture != null && receipt.carLint != null && receipt.managedSbt != null &&
       (if (receipt.managedSbt.nonEmpty) receipt.managedSbt.exists(ref => ref.valid &&
-        id(receipt.identity) && ref.intent.ownerContext.check == receipt.identity && receipt.sbt.exists(facts =>
-          facts.valid && E.validationOperation(facts.kind) == ref.intent.operation &&
+        (id(receipt.identity) || (receipt.identity != null && receipt.identity.startsWith("metadata:") &&
+          GoalPhaseNativeMetadata.runtimeIdentityValid(receipt.identity))) && ref.intent.ownerContext.check == receipt.identity && receipt.sbt.exists(facts =>
+          facts.valid && facts.effectiveTestScope == ref.intent.target.testScope &&
+            E.validationOperation(facts.kind) == ref.intent.operation &&
             (facts.outcome != WorkflowSbtValidation.Outcome.Succeeded ||
               (ref.exitCode.contains(0) && ref.stdoutComplete && ref.stderrComplete))) &&
         receipt.termination == ref.termination && receipt.exitCode == ref.exitCode &&

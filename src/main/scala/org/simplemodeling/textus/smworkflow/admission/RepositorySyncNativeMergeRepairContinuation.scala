@@ -465,7 +465,7 @@ private[smworkflow] object RepositorySyncNativeMergeRepairContinuation {
           RepositorySyncNativeMergeValidation.storedProductOutputValid(receipt) &&
           _ordinary(receipt.stdout) && _ordinary(receipt.stderr) &&
           (receipt.processObservation.toVector ++ receipt.carLint.toVector.map(_.process) ++
-            receipt.group.toVector.flatMap(g => g.build.toVector.map(_.process) ++ g.batches.map(_.process))).forall(process =>
+            receipt.group.toVector.flatMap(g => g.build.toVector.flatMap(_.process) ++ g.batches.flatMap(_.process))).forall(process =>
             WorkflowSbtCapture.text(process.stdout).textStatus == "complete" &&
             WorkflowSbtCapture.text(process.stderr).textStatus == "complete"))
     }

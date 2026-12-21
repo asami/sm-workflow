@@ -270,9 +270,12 @@ private[smworkflow] object GoalPhaseStepTestReportRepair {
       V.successful(value.receipts.dropRight(1), value.selected) &&
       value.receipts.zip(value.selected).forall { (receipt, check) =>
         receipt.identity == check.identity && receipt.sbt.exists(facts => facts.kind == check.kind && facts.valid &&
-          receipt.processObservation.exists(process => WorkflowSbtCapture.valid(process, facts) &&
-            WorkflowSbtCapture.text(process.stdout).textStatus == "complete" &&
-            WorkflowSbtCapture.text(process.stderr).textStatus == "complete"))
+          (receipt.managedSbt.exists(ref => ref.stdoutComplete && ref.stderrComplete &&
+            (facts.outcome == WorkflowSbtValidation.Outcome.Succeeded ||
+              ref.diagnosis.exists(_.sources.forall(_.textStatus == "complete")))) ||
+            receipt.processObservation.exists(process => WorkflowSbtCapture.valid(process, facts) &&
+              WorkflowSbtCapture.text(process.stdout).textStatus == "complete" &&
+              WorkflowSbtCapture.text(process.stderr).textStatus == "complete")))
       } && {
         val last = value.receipts.last
         val check = value.selected(value.receipts.size - 1)

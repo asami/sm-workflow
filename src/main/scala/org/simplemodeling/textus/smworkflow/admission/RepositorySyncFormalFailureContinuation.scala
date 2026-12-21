@@ -312,7 +312,9 @@ private[smworkflow] object RepositorySyncFormalFailureContinuation {
     progress.ordinaryGroups.get(check.identity).filter(group => check.ordinaryDiscovery && group.batches.nonEmpty &&
       group.batches.last.facts.outcome == WorkflowSbtValidation.Outcome.Failed && group.pending.isEmpty &&
       progress.receipts.lastOption.exists(receipt => receipt.identity == check.identity &&
-        receipt.sbt.contains(group.batches.last.facts) && receipt.processObservation.contains(group.batches.last.process)))
+        receipt.sbt.contains(group.batches.last.facts) &&
+        (group.batches.last.process.exists(receipt.processObservation.contains) ||
+          group.batches.last.managed.exists(receipt.managedSbt.contains))))
       .map(group => RepositorySyncPurposeRuntime.attemptPrefix(progress) + "-ordinary-" + index + "-batch-" + (group.batches.size - 1))
   // Retained keys already encode the hop. Keep the existing public and stored target formats.
   private val _source_phases = Vector(None, Some("local-main-source"), Some("local-main-local"), Some("local-main-remote"))

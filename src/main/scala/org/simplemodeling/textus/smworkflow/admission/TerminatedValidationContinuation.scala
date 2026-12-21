@@ -30,9 +30,10 @@ private[smworkflow] object TerminatedValidationContinuation {
       receipt.identity == check.identity && check.kind == V.Kind.TestOnly &&
         RepositorySyncNativeMergeValidation.storedProductOutputValid(receipt) &&
         receipt.sbt.exists(facts => facts.kind == check.kind && facts.outcome == V.Outcome.Unverified &&
-          receipt.processObservation.exists(process =>
-            process.termination == ProcessExecutionTermination.Exited(0) && WorkflowSbtCapture.valid(process, facts) &&
-              !process.stdout.truncated && !process.stderr.truncated)) &&
+          (receipt.managedSbt.exists(ref => ref.exitCode.contains(0) && ref.stdoutComplete && ref.stderrComplete) ||
+            receipt.processObservation.exists(process =>
+              process.termination == ProcessExecutionTermination.Exited(0) && WorkflowSbtCapture.valid(process, facts) &&
+                !process.stdout.truncated && !process.stderr.truncated))) &&
         S.diagnostics(state, "selected-validation-continuation").lastOption.exists(d =>
           (d.testExecution.failedTests.contains(0) &&
             ((d.testExecution.testsRun.exists(_ > 0) && d.testExecution.completedSuites.exists(_ > 0)) ||
@@ -45,7 +46,10 @@ private[smworkflow] object TerminatedValidationContinuation {
 
   // Continuation eligibility only: inspect every reported failure count without
   // summing reports or claiming which report belongs to the selected suites.
-  private def multipleReportsWithoutFailures(receipt: RepositorySyncNativeMergeValidation.Receipt): Boolean = {
+  private[admission] def multipleReportsWithoutFailures(receipt: RepositorySyncNativeMergeValidation.Receipt): Boolean =
+    receipt.managedSbt.flatMap(_.multipleReportsClean).getOrElse(_multiple_reports_without_failures(receipt))
+
+  private def _multiple_reports_without_failures(receipt: RepositorySyncNativeMergeValidation.Receipt): Boolean = {
     val tests = "Tests: succeeded [0-9]+, failed ([0-9]+), canceled [0-9]+, ignored [0-9]+, pending [0-9]+".r
     val suites = "Suites: completed [0-9]+, aborted ([0-9]+)".r
     val lines = (receipt.stdout.linesIterator ++ receipt.stderr.linesIterator).map(line =>
@@ -65,6 +69,8 @@ private[smworkflow] object TerminatedValidationContinuation {
         val check = state.selected(prefix.size)
         receipt.identity == check.identity && receipt.sbt.exists(facts =>
           facts.kind == check.kind && facts.outcome == V.Outcome.Incomplete &&
+            (receipt.managedSbt.exists(ref => RepositorySyncNativeMergeValidation.storedProductOutputValid(receipt) &&
+              Set("output-limit-exceeded", "timed-out", "cancelled", "artifact-limit-exceeded")(ref.termination)) ||
             receipt.processObservation.exists(process => WorkflowSbtCapture.valid(process, facts) &&
               receipt.termination == WorkflowSbtCapture.termination(process) &&
               receipt.exitCode == WorkflowSbtCapture.exitCode(process) &&
@@ -74,7 +80,7 @@ private[smworkflow] object TerminatedValidationContinuation {
                     ProcessExecutionTermination.TimedOut | ProcessExecutionTermination.Cancelled |
                     ProcessExecutionTermination.ArtifactLimitExceeded => true
                 case _ => false
-              })))
+              }))))
       }
   }
 }

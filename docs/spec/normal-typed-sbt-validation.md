@@ -155,9 +155,17 @@ SBT owns its native locks and legitimate tool/JVM children.
 
 ## Process completion by execution ID — cutover contract
 
-The GoalPhase adoption here covers ordinary FULL SBT Test with a fixed
-workspace and no supplemental or dependency selection. The same contract
-applies as other SBT routes adopt managed completion.
+The shared SBT completion path is used by ordinary GoalPhase checks,
+RepositorySync merge, integration and Purpose checks, and validation in
+Standalone Fix and DelegateTask. Selecting a check still uses the owning
+workflow's plan, candidate and host admission. A fixed TestOnly selector,
+an estimated TestOnly body after TestCompile, and each compiled-discovery
+build or selected batch have their own execution intent when they use this
+path. Independent typed native-tool validation retains its existing contract.
+Dependency checks, source-consumption checks and the existing specialized
+review follow-up/reselection contracts use their current evidence owners.
+RepositorySync's special Purpose TestOnly extension and FixCheck retain the
+evidence required by their current continuation contracts.
 
 For each new execution, the workflow generates one CNCF `ProcessExecutionId`
 using the runtime's ID generation context. It saves the ID and selected check
@@ -186,8 +194,17 @@ authorize a new attempt with a fresh typed ID under the existing Session
 policy. An unresolved legacy UUID conveys no permission to launch.
 
 Workflow receipts and issued work keep typed facts and references. Captured
-output stays in managed files. Generic reads use the original ID under the
-same owner and check storage consistency and the requested range. Reading
+output stays in CNCF's managed files. A successful estimated TestCompile
+retains its execution reference and elapsed time so the body can use the
+original preparation without replay. A compiled discovery result retains
+its typed build information. Repair and review can address the original
+stream by execution ID. Each grouped check reports its build and batch
+execution IDs. For a grouped check with several captures, a range read must
+select one of those IDs within the exact issued check and receipt. Bounded
+failure summaries contain observed line ranges and excerpts. Existing ADMISSION reporter interpretation and compiler
+tool binding may read the original bytes on demand without storing a second
+process capture in the workflow history. Generic reads use the original ID
+under the same owner and check storage consistency and the requested range. Reading
 another range does not repeat SBT result admission. Missing, unfinished,
 incomplete, inconsistent or unreadable records retain their own disposition
 and do not supply either a passing result or authority to relaunch.

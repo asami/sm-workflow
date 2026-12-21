@@ -18,8 +18,9 @@ private[smworkflow] object EstimatedValidationExecution {
   val startupKey = "sm-workflow.validation.startup-duration-millis"
   val sharedKey = "sm-workflow.validation.shared-preparation-duration-millis"
   val cleanupKey = "sm-workflow.validation.cleanup-duration-millis"
-  final case class Prepared(estimate: SbtValidationEstimate, compilation: SbtExecutionResult)
-  final case class Compilation(ordinal: Int, sourceTree: String, observation: Json, workspace: Option[String] = None)
+  final case class Prepared(estimate: SbtValidationEstimate)
+  final case class Compilation(ordinal: Int, sourceTree: String, observation: Json, workspace: Option[String] = None,
+    managed: Option[WorkflowSbtCompletion.Reference] = None)
 
   def compilationC(value: Compilation, ordinal: Int, sourceTree: String,
     managedWorkspace: Option[String] = None): Consequence[SbtExecutionResult] = for {
@@ -58,7 +59,16 @@ private[smworkflow] object EstimatedValidationExecution {
     */
   def estimateC(core: ActionCall.Core, ordinal: Int, sourceRevision: String, reason: String,
     compilation: Compilation, managedWorkspace: Option[String] = None): Consequence[Prepared] = for {
-        result <- compilationC(compilation, ordinal, sourceRevision, managedWorkspace)
+        elapsed <- compilation.managed match {
+          case Some(reference) if compilation.ordinal == ordinal && compilation.workspace == managedWorkspace &&
+              compilation.sourceTree == sourceRevision && reference.intent.ownerContext.candidateTree.value == sourceRevision &&
+              reference.intent.operation == SbtOperation.TestCompile &&
+              reference.intent.target.workspace.value == managedWorkspace.getOrElse("sm-workflow-repository-validation-" + ordinal) &&
+              reference.exitCode.contains(0) && reference.stdoutComplete && reference.stderrComplete && reference.valid =>
+            Consequence.success(reference.elapsedMillis)
+          case Some(_) => invalid("Retained managed preparation differs from its successful TestCompile")
+          case None => compilationC(compilation, ordinal, sourceRevision, managedWorkspace).map(_.processResult.elapsedMillis)
+        }
         workspace <- WorkspaceId.parseC(managedWorkspace.getOrElse("sm-workflow-repository-validation-" + ordinal))
         classes <- SbtValidationEstimate.selectedTestClassesC(core.executionContext, SbtTarget(workspace))
         path <- WorkspaceFilePath.parseC("target/sm-workflow/validation-inventory.json")
@@ -72,13 +82,13 @@ private[smworkflow] object EstimatedValidationExecution {
         // Count observed compilation preparation once in the aggregate, then
         // subtract the already consumed duration from the body's remaining
         // allowance. No successful preparation is executed again to measure it.
-        compilationDuration = result.processResult.elapsedMillis.millis
+        compilationDuration = elapsed.millis
         plan <- ValidationEstimateDeadline.planC(operations, reason,
           ValidationEstimateDeadline.Preparation(startup, compilationDuration, shared, cleanup), settings)
         aggregate <- ValidationEstimateDeadline.executionEstimateC(plan)
         estimate = aggregate.copy(completedPreparationNanos = compilationDuration.toNanos)
         _ <- estimate.timeoutMillisC
-  } yield Prepared(estimate, result)
+  } yield Prepared(estimate)
 
   private def durationC(core: ActionCall.Core, key: String, default: Long): Consequence[FiniteDuration] =
     core.executionContext.resolvedParameters.get(key) match {

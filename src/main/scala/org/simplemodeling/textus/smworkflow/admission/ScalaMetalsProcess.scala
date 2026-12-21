@@ -476,7 +476,7 @@ private[smworkflow] object ScalaMetalsProcess {
     def run(material: CompilerMaterial, validation: GoalPhaseNativeValidation.Payload, check: String,
       workspace: WorkspaceId, source: WorkspaceRelativePath): DiscoveryAttempt = {
       val target = ScalaToolWorkspaceTarget(workspace, material.candidate)
-      val bound = _compiler_discovery_evidence_c(validation, check, material).flatMap {
+      val bound = _compiler_discovery_evidence_c(core, validation, check, material).flatMap {
         case Some((evidence, process)) if evidence.outputScope.nonEmpty =>
           executeProgram(scala_tool_bind(target, evidence, process))
         case _ => executeProgram(scala_tool_bind(target))
@@ -1252,9 +1252,21 @@ private[smworkflow] object ScalaMetalsProcess {
     else None
   }
 
-  private def _compiler_discovery_evidence_c(validation: GoalPhaseNativeValidation.Payload, check: String,
-    material: CompilerMaterial): Consequence[Option[(SbtCompilerEvidence, ProcessExecutionResult)]] =
-    validation.compilerEvidence.filter(_.check == check) match {
+  private def _compiler_discovery_evidence_c(core: ActionCall.Core, validation: GoalPhaseNativeValidation.Payload, check: String,
+    material: CompilerMaterial): Consequence[Option[(SbtCompilerEvidence, ProcessExecutionResult)]] = {
+    val managed = validation.receipts.find(_.identity == check).flatMap(_.managedSbt)
+    if (managed.exists(_.intent.target.compilerEvidenceRequested)) for {
+      reference <- managed.filter(r => r.intent.ownerContext.candidateTree.value == validation.candidate.tree &&
+        material.candidate == validation.candidate.tree).map(Consequence.success)
+        .getOrElse(GoalPhaseNativeRun.invalid("Managed compiler evidence crosses the validation candidate"))
+      observed <- WorkflowManagedProcessExecution.readSbtCompletionC(core, reference.intent)
+      result <- observed.flatMap(actual => actual.evidence.compilerEvidence.map(actual -> _)) match {
+        case Some((actual, evidence)) => WorkflowSbtCompletion.processResultC(core, actual.completion)
+          .map(process => Some(evidence -> process))
+        case None => Consequence.success(None)
+      }
+    } yield result
+    else validation.compilerEvidence.filter(_.check == check) match {
       case Vector() => Consequence.success(None)
       case Vector(retained) => for {
         _ <- if (retained.candidate == validation.candidate && material.candidate == validation.candidate.tree)
@@ -1269,6 +1281,7 @@ private[smworkflow] object ScalaMetalsProcess {
       } yield Some((evidence, process))
       case _ => GoalPhaseNativeRun.invalid("Ambiguous retained compiler discovery evidence")
     }
+  }
 
   /** The independent BSP query can qualify only the original failed process inputs. */
   private[admission] def compilerBspBinding(core: ActionCall.Core, validation: GoalPhaseNativeValidation.Payload,
@@ -1281,7 +1294,7 @@ private[smworkflow] object ScalaMetalsProcess {
       resolve(path.toAbsolutePath.normalize())
     }
     scala.util.Try {
-      val (evidence, _) = _compiler_discovery_evidence_c(validation, check, material).toOption.flatten.get
+      val (evidence, _) = _compiler_discovery_evidence_c(core, validation, check, material).toOption.flatten.get
       require(evidence.disposition == SbtCompilerEvidenceDisposition.Authoritative)
       val receiptWorkspace = WorkspaceId.parseC(evidence.workspaceId).toOption.get
       require(observation.target.workspace.target.workspaceId == workspace && workspace.value == material.workspace)
