@@ -34,23 +34,31 @@ final class GoalPhaseReviewFollowupSpec extends AnyWordSpec with GivenWhenThen w
   override protected def recoveryStrategyFixture: Boolean = true
 
   private var _fail_followup = false
-  private var _candidate_suite = false
+  private var _candidate_suite_scope = Option.empty[String]
   private val _suite = classOf[qualificationfixture.QualificationProductSpec].getName
   private val _suite_path = "src/test/scala/" + _suite.replace('.', '/') + ".scala"
+  private val _suite_directory = _suite_path.substring(0, _suite_path.lastIndexOf('/'))
 
   private def _sbt_process_count(root: Path): Int =
     Files.readAllLines(root.resolve("sbt-executions.txt")).asScala.distinct.size
 
   override protected def _recovery_plan: GoalPhaseOrderedProgression.Plan = {
     val plan = super._recovery_plan
-    if (!_candidate_suite) plan
-    else plan.copy(steps = plan.steps.map(step => step.copy(ownedPaths = step.ownedPaths :+ _suite_path)))
+    _candidate_suite_scope.fold(plan)(scope =>
+      plan.copy(steps = plan.steps.map(step => step.copy(ownedPaths = step.ownedPaths :+ scope))))
   }
 
   override protected def recoveryHost(root: Path): ThreeWorkflowRuntimeParameters.Definition = {
     val host = super.recoveryHost(root)
-    if (!_candidate_suite) host
-    else host.copy(goal = host.goal.copy(candidatePaths = host.goal.candidatePaths :+ _suite_path))
+    _candidate_suite_scope.fold(host)(scope =>
+      host.copy(goal = host.goal.copy(candidatePaths = host.goal.candidatePaths :+ scope)))
+  }
+
+  private def _write_candidate_suite(root: Path): Unit = {
+    val file = root.resolve("repository").resolve(_suite_path)
+    Files.createDirectories(file.getParent)
+    Files.copy(Path.of(_suite_path), file)
+    ()
   }
 
   override protected def _prepare_sbt_build_(root: Path, scenario: String): Unit = {
@@ -268,7 +276,7 @@ final class GoalPhaseReviewFollowupSpec extends AnyWordSpec with GivenWhenThen w
     s"qualify the missing candidate suite $frontier" in {
       Given("a checked Step whose staged source includes one registered suite and whose successful prefix has no suite result")
       val root = freshRecoveryRoot("missing-candidate-suite")
-      _candidate_suite = true
+      _candidate_suite_scope = Some(_suite_path)
       var id = ""
       var source = ""
       var attempts = Vector.empty[String]
@@ -312,9 +320,7 @@ final class GoalPhaseReviewFollowupSpec extends AnyWordSpec with GivenWhenThen w
           id = episode.start().sessionId
           val work = episode.advance(id)
           withClue(work.message) { work.work.map(_.kind) shouldBe Some("ImplementStep") }
-          val suitefile = root.resolve("repository").resolve(_suite_path)
-          Files.createDirectories(suitefile.getParent)
-          Files.copy(Path.of("src/test/scala").resolve(_suite.replace('.', '/') + ".scala"), suitefile)
+          _write_candidate_suite(root)
           if (returned) {
             Files.writeString(root.resolve("repository/value.txt"), "selected semantic change\n")
             _submit_profiled_(episode, id, "completed", "profiled-fixture-implementation")
@@ -359,7 +365,7 @@ final class GoalPhaseReviewFollowupSpec extends AnyWordSpec with GivenWhenThen w
             episode.current(id).identity.value shouldBe id
           }
         }
-      } finally _candidate_suite = false
+      } finally _candidate_suite_scope = None
     }
     }
 
@@ -405,6 +411,47 @@ final class GoalPhaseReviewFollowupSpec extends AnyWordSpec with GivenWhenThen w
         episode.current(id).revision shouldBe record.revision
         _sbt_process_count(root) shouldBe 3
       }
+    }
+
+    "carry the successful Step check into TestOnly when staging selected a directory" in {
+      Given("a Step selecting the suite's directory and a successful initial compile")
+      val root = freshRecoveryRoot("review-followup-directory")
+      _candidate_suite_scope = Some(_suite_directory)
+      var id = ""
+      var original = Option.empty[GoalPhaseNativeValidation.Payload]
+      try {
+        withRecoveryEpisode(root, initialize = true) { episode =>
+          id = episode.start().sessionId
+          val work = episode.advance(id)
+          _write_candidate_suite(root)
+          episode.submitImplementation(work).accepted shouldBe true
+          val review = episode.advance(id)
+          review.work.map(_.kind) shouldBe Some("ReviewStep")
+          val validation = episode.current(id).history
+            .find(_.currentProgression.exists(_.value == "phase.Validation")).get
+          original = episode.retained(id, validation.revision.value.toString, "validation").map(_.payload)
+          original.get.outcome shouldBe Some("passed")
+          original.get.receipts.map(_.identity) shouldBe Vector("compile")
+          _submit_(episode, id, W.Result("decision-needed", "Need execution evidence for the selected suite",
+            Vector.empty, reviewFollowup = Some(R.Request("test-only", Some(Vector(_suite))))),
+            "directory-incomplete-review")
+        }
+        withRecoveryEpisode(root) { episode =>
+          When("ordinary Advance executes the reviewer-requested suite on the retained candidate")
+          val review = episode.advance(id)
+          Then("the same candidate and compile receipt survive and the fixed TestOnly result is appended")
+          withClue(review.message) { review.work.map(_.kind) shouldBe Some("ReviewStep") }
+          val followup = episode.current(id).history.find(_.causation.value.startsWith(R.causePrefix)).get
+          val tested = episode.retained(id, followup.revision.value.toString, "validation").get.payload
+          tested.candidate shouldBe original.get.candidate
+          tested.receipts.init shouldBe original.get.receipts
+          val selection = tested.receipts.last.sbt.flatMap(_.selection).get
+          selection.testClasses shouldBe Vector(_suite)
+          selection.testsRun should be > 0L
+          tested.outcome shouldBe Some("passed")
+          _sbt_process_count(root) shouldBe 2
+        }
+      } finally _candidate_suite_scope = None
     }
 
     "continue an already answered legacy question without another Human or replay" in {

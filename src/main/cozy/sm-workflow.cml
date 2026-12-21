@@ -5075,6 +5075,11 @@ on = step-admission-report-reassessed
 ##### TRANSITION
 
 to = Validation
+on = step-admission-structured-rerun
+
+##### TRANSITION
+
+to = Validation
 on = review-test-only-reselected
 
 ##### TRANSITION

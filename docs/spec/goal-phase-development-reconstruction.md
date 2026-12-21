@@ -123,6 +123,19 @@ timed executions, Plan, accepted prefix and repair counts remain in history.
 Read-only traversal authenticates the retained association without consulting
 later workspace state.
 
+When a legacy ADMISSION report cannot be reinterpreted and the repository has
+the structured SBT result producer, ordinary Advance may select a fresh
+ADMISSION attempt for the unchanged candidate. This requires a complete zero-exit
+legacy capture recorded as InvalidReport, the exact prior check intent and
+result, and the same current staged selection and host bindings. The new
+validation starts with the earlier successful checks. A zero exit requires a
+structured event capture, and the selected Step source must still match before
+a successful result is recorded. If that source check fails, the intent
+remains unresolved. The original invalid report stays in its validation
+history. A failed structured execution is outside this one-time legacy
+transition. The new check and any subsequent independent review use their
+normal native admissions.
+
 ## Business input
 
 `GoalPhaseDevelopmentReconstructionInput` contains exactly these required fields:

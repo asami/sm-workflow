@@ -87,7 +87,9 @@ private[smworkflow] object WorkflowSbtCapture {
     capture(process.stdout)
     write(",\"stderr\":")
     capture(process.stderr)
-    write(s""","artifacts":[],"elapsedMillis":${process.elapsedMillis},"safeProgramIdentity":${process.safeProgramIdentity.asJson.noSpaces}}}""")
+    write(s""","artifacts":[],"elapsedMillis":${process.elapsedMillis},"safeProgramIdentity":${process.safeProgramIdentity.asJson.noSpaces}""")
+    process.admissionEvents.foreach(events => write(",\"admissionEvents\":" + _admission_events(events).noSpaces))
+    write("}}")
   }
 
   private final class ArtifactBytes(limit: Int) extends OutputStream {
@@ -332,6 +334,8 @@ private[smworkflow] object WorkflowSbtCapture {
     * those bytes usable as diagnostic text or a successful observation. */
   def structurallyValid(result: ProcessExecutionResult, facts: WorkflowSbtValidation.Facts): Boolean =
     result != null && facts != null && facts.valid && result.termination != null &&
+      result.admissionEvents != null && result.admissionEvents.forall(events =>
+        events != null && events.valid && facts.effectiveTestScope == SbtTestScope.Admission) &&
       _capture_valid(result.stdout) && _capture_valid(result.stderr) && result.artifacts != null &&
       result.artifacts.isEmpty && result.elapsedMillis >= 0 && result.safeProgramIdentity != null &&
       result.safeProgramIdentity.matches("[a-z][a-z0-9-]{0,63}") && {
@@ -362,7 +366,8 @@ private[smworkflow] object WorkflowSbtCapture {
     "termination" -> _termination_json(result.termination),
     "stdout" -> _capture_json(result.stdout), "stderr" -> _capture_json(result.stderr),
     "artifacts" -> Json.arr(), "elapsedMillis" -> result.elapsedMillis.asJson,
-    "safeProgramIdentity" -> result.safeProgramIdentity.asJson)
+    "safeProgramIdentity" -> result.safeProgramIdentity.asJson).mapObject(fields =>
+      result.admissionEvents.fold(fields)(events => fields.add("admissionEvents", _admission_events(events))))
 
   def projection(result: ProcessExecutionResult): Json = encode(result).mapObject { fields =>
     Vector("stdout" -> result.stdout, "stderr" -> result.stderr).foldLeft(fields) { case (prior, (key, capture)) =>
@@ -373,7 +378,8 @@ private[smworkflow] object WorkflowSbtCapture {
   }
 
   def decode(value: Json): Either[String, ProcessExecutionResult] = for {
-    _ <- _keys(value, Set("termination", "stdout", "stderr", "artifacts", "elapsedMillis", "safeProgramIdentity"))
+    _ <- _keys(value, Set("termination", "stdout", "stderr", "artifacts", "elapsedMillis", "safeProgramIdentity") ++
+      value.hcursor.downField("admissionEvents").focus.map(_ => "admissionEvents"))
     terminal <- value.hcursor.get[Json]("termination").left.map(_.message).flatMap(_decode_termination)
     out <- value.hcursor.get[Json]("stdout").left.map(_.message).flatMap(_decode_capture)
     err <- value.hcursor.get[Json]("stderr").left.map(_.message).flatMap(_decode_capture)
@@ -381,9 +387,28 @@ private[smworkflow] object WorkflowSbtCapture {
     _ <- Either.cond(artifacts.isEmpty, (), "Tagged SBT artifacts must be empty")
     elapsed <- _long(value.hcursor, "elapsedMillis")
     program <- value.hcursor.get[String]("safeProgramIdentity").left.map(_.message)
-    result = ProcessExecutionResult(terminal, out, err, Vector.empty, elapsed, program)
+    events <- value.hcursor.downField("admissionEvents").focus match {
+      case None => Right(None)
+      case Some(data) => _decode_admission_events(data).map(Some(_))
+    }
+    result = ProcessExecutionResult(terminal, out, err, Vector.empty, elapsed, program, events)
     _ <- Either.cond(value.hcursor.downField("elapsedMillis").focus.contains(elapsed.asJson),
       (), "Noncanonical process observation")
+  } yield result
+
+  private def _admission_events(events: SbtAdmissionEventCapture): Json = Json.obj(
+    "invocation" -> events.invocation.asJson,
+    "payload" -> Base64.getEncoder.encodeToString(events.payload.toArray).asJson)
+
+  private def _decode_admission_events(value: Json): Either[String, SbtAdmissionEventCapture] = for {
+    _ <- _keys(value, Set("invocation", "payload"))
+    invocation <- value.hcursor.get[String]("invocation").left.map(_.message)
+    encoded <- value.hcursor.get[String]("payload").left.map(_.message)
+    _ <- Either.cond(encoded.length.toLong <= (SbtAdmissionEventCapture.maximumBytes.toLong + 2L) / 3L * 4L,
+      (), "Admission event data is too large")
+    bytes <- scala.util.Try(Base64.getDecoder.decode(encoded)).toEither.left.map(_ => "Invalid Base64 Admission event data")
+    result = SbtAdmissionEventCapture(invocation, bytes.toVector)
+    _ <- Either.cond(result.valid && _admission_events(result) == value, (), "Invalid or noncanonical Admission event data")
   } yield result
 
   private def _capture_valid(value: ProcessExecutionCapture): Boolean = value != null && value.content != null &&

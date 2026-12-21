@@ -1349,6 +1349,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           _step_test_report_source_c(cursor).flatMap {
             case Some(selected) => _admit_step_test_report_c(retained, cursor, selected, core)
             case None if _admission_reassessment_ready(cursor) => _advance_admission_reassessment_c(retained, cursor, core)
+            case None if _admission_reassessment_ready(cursor, structuredRerun = true) &&
+                GoalPhaseNativeValidation.requireStructuredAdmissionProducerC(core).isSuccess =>
+              _advance_admission_reassessment_c(retained, cursor, core, structuredRerun = true)
             case None => F.sessionC(identity, d, definition, core).flatMap(_advance_session_c(_, core))
           }
         case Frontier(cursor) if cursor.controller.stage == O.Stage.PhaseClosing &&
@@ -2777,14 +2780,14 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       val payload = value.payload
       val scope = payload.step
       val checks = payload.selected.map(check => check.identity -> check).toMap
-      val cause = GoalPhaseNativeValidation.admissionReassessmentCause
       val seed = cursor.validation.filter(saved => saved.record == cursor.from &&
         GoalPhaseNativeValidation.isCarriedPrefix(saved.record.causation.value) &&
         saved.payload.sourceRevision == payload.sourceRevision)
       val carried = seed.fold(0)(_.payload.receipts.size)
       val original = seed.map(saved => saved.record.identity.value + ":ordered-validation:" +
         saved.payload.fixCheckResumption.map(_.validationSourceRevision)
-          .orElse(saved.payload.admissionReuse.map(_.originalRevision)).getOrElse(saved.record.causation.value.stripPrefix(cause)) +
+          .orElse(saved.payload.admissionReuse.map(_.originalRevision)).getOrElse(saved.record.causation.value
+            .stripPrefix(GoalPhaseNativeValidation.admissionReassessmentCause).stripPrefix(GoalPhaseNativeValidation.admissionRerunCause)) +
         ":validation")
       val suffix = payload.selected.drop(carried)
       val originalsuffix = original.toVector.flatMap(ref => suffix.map(c => ref + ":" + c.identity)).toSet
@@ -4055,9 +4058,11 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         result <- _next_cursor_c(cursor.copy(from = saved.validation.record, controller = saved.controller,
           validation = Some(saved.validation), decisioncontext = None))
       } yield result
-      case O.Stage.Decision if entry.causation.value.startsWith(GoalPhaseNativeValidation.admissionReassessmentCause) => for {
+      case O.Stage.Decision if entry.causation.value.startsWith(GoalPhaseNativeValidation.admissionReassessmentCause) ||
+          entry.causation.value.startsWith(GoalPhaseNativeValidation.admissionRerunCause) => for {
         next <- GoalPhaseNativeHistory.prefixC(source.current, entry.revision)
-        retained <- _continue_admission_reassessment_c(source, cursor, core, Some(next))
+        retained <- _continue_admission_reassessment_c(source, cursor, core, Some(next),
+          structuredRerun = entry.causation.value.startsWith(GoalPhaseNativeValidation.admissionRerunCause))
         (saved, state) = retained
         result <- _next_cursor_c(cursor.copy(from = saved.record, controller = state, validation = Some(saved),
           decisioncontext = None))
@@ -5745,27 +5750,31 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       result <- _after_native_c(source, cursor, waiting, core)
     } yield result
 
-    private def _admission_reassessment_ready(cursor: Cursor): Boolean =
+    private def _admission_reassessment_ready(cursor: Cursor, structuredRerun: Boolean = false): Boolean =
       cursor.controller.stage == O.Stage.Decision && cursor.controller.decisionSource.contains(O.Stage.Validation) &&
         GoalPhaseQualification.configured(d, cursor.controller).isEmpty && cursor.from.revision.value < Long.MaxValue &&
         cursor.validation.exists(v => GoalPhaseNativeValidation.reassessedAdmissionPrefix(
-          v.payload, cursor.from.revision.next.value.toString).nonEmpty)
+          v.payload, cursor.from.revision.next.value.toString, structuredRerun).nonEmpty)
 
-    private def _advance_admission_reassessment_c(source: F.Session, cursor: Cursor, core: ActionCall.Core):
+    private def _advance_admission_reassessment_c(source: F.Session, cursor: Cursor, core: ActionCall.Core,
+      structuredRerun: Boolean = false):
       Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = for {
-      retained <- _continue_admission_reassessment_c(source, cursor, core)
+      retained <- _continue_admission_reassessment_c(source, cursor, core, structuredRerun = structuredRerun)
       (saved, _) = retained
-      waiting <- F.waitC(saved.record, "Retained Step Admission report reassessed",
-        "The original unverified report and successful checks remain in history. The next ordinary Advance continues validation from the retained checks.")
+      waiting <- if (structuredRerun) F.waitC(saved.record, "Structured Step Admission rerun selected",
+        "The original unverified report and successful checks remain in history. The next ordinary Advance runs the selected Admission check with structured results.")
+        else F.waitC(saved.record, "Retained Step Admission report reassessed",
+          "The original unverified report and successful checks remain in history. The next ordinary Advance continues validation from the retained checks.")
     } yield NativeWorkflowOperationOutput.withFindingRecording(waiting.copy(validation =
       Some(NativeWorkflowOperationOutput.goalValidation(saved.payload))), cursor.findings)
 
     private def _continue_admission_reassessment_c(source: F.Session, cursor: Cursor, core: ActionCall.Core,
-      retained: Option[InstanceRecord] = None): Consequence[(GoalPhaseNativeValidation.Saved, O.State)] = for {
+      retained: Option[InstanceRecord] = None, structuredRerun: Boolean = false):
+        Consequence[(GoalPhaseNativeValidation.Saved, O.State)] = for {
       candidate <- cursor.candidate.map(Consequence.success).getOrElse(F.invalid("Admission reassessment has no exact Step candidate"))
       failed <- cursor.validation.map(Consequence.success).getOrElse(F.invalid("Admission reassessment has no exact failed Step validation"))
       continued <- GoalPhaseNativeValidation.continueAdmissionReassessmentC(source, d, core, candidate, cursor.controller,
-        cursor.from, failed, cursor.documentpolicy, N.managementPaths(cursor.findings), cursor.dependencyChain, retained)
+        cursor.from, failed, cursor.documentpolicy, N.managementPaths(cursor.findings), cursor.dependencyChain, retained, structuredRerun)
     } yield continued
 
     private def _step_test_report_provenance(cursor: Cursor): Option[U.Saved] =

@@ -137,6 +137,9 @@ TestOnly selection uses the host's CNCF grants, managed workspace at the exact
 repository root, the `sm-workflow-repository-validation-N` workspace convention,
 and fixed suite classes. Use an unoccupied ordinal and declare the exact suite
 set. The ordinary current candidate and check selection must still match.
+The current staged Step changes must stay within the selected staging paths.
+A selected path covers itself and descendants separated by a path separator.
+Both endpoints of an affected rename must be covered by the selected paths.
 The native validation owner appends its separate selection, preserves the
 authoritative successful prefix, and executes only the supplemental check(s).
 Missing registration is a setup error. A missing native response remains
