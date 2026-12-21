@@ -147,9 +147,11 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
     common: Option[WorkflowValidation.Attempt] = None,
     executionWorkspace: Option[String] = None,
     observedTarget: Option[WorkflowSbtValidation.ObservedTarget] = None,
-    native: Option[WorkflowValidation.NativeObservation] = None)
+    native: Option[WorkflowValidation.NativeObservation] = None,
+    managedSbt: Option[WorkflowSbtCompletion.Reference] = None)
   object Receipt {
     private val _car_lint_schema = "sm-workflow.native-car-lint-receipt.v1"
+    private val _managed_sbt_schema = "sm-workflow.managed-sbt-completion.v1"
 
     // Public Record serialization omits null-valued optional fields. Restrict
     // equivalence to these two legacy Facts fields; all other fields, including
@@ -163,7 +165,10 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
       facts.asJson == normalized
     }
     given Encoder[Receipt] = Encoder.instance(value => {
-      if (value.native.nonEmpty) {
+      if (value.managedSbt.nonEmpty) {
+        Json.obj("schemaVersion" -> _managed_sbt_schema.asJson, "identity" -> value.identity.asJson,
+          "sbt" -> value.sbt.get.asJson, "completion" -> value.managedSbt.get.asJson)
+      } else if (value.native.nonEmpty) {
         Json.obj("schemaVersion" -> Json.fromString("sm-workflow.native-validation-check.v1"),
           "identity" -> value.identity.asJson, "native" -> value.native.get.asJson)
       } else if (value.carLint.nonEmpty) {
@@ -189,7 +194,16 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
       value.sbt.fold(fields)(facts => fields.mapObject(_.add("sbt", facts.asJson)))
       }
     })
-    given Decoder[Receipt] = Decoder.instance(cursor => if (cursor.get[String]("schemaVersion").contains("sm-workflow.native-validation-check.v1")) for {
+    given Decoder[Receipt] = Decoder.instance(cursor => if (cursor.get[String]("schemaVersion").contains(_managed_sbt_schema)) for {
+      _ <- Either.cond(cursor.keys.exists(_.toSet == Set("schemaVersion", "identity", "sbt", "completion")), (),
+        DecodingFailure("Invalid managed SBT receipt shape", cursor.history))
+      identity <- cursor.get[String]("identity")
+      facts <- cursor.get[WorkflowSbtValidation.Facts]("sbt")
+      completion <- cursor.get[WorkflowSbtCompletion.Reference]("completion")
+      receipt = managedSbtReceipt(identity, facts, completion)
+      _ <- Either.cond(storedProductOutputValid(receipt), (), DecodingFailure("Invalid managed SBT receipt", cursor.history))
+    } yield receipt
+    else if (cursor.get[String]("schemaVersion").contains("sm-workflow.native-validation-check.v1")) for {
       _ <- Either.cond(cursor.keys.exists(_.toSet == Set("schemaVersion", "identity", "native")), (), DecodingFailure("Malformed native validation receipt", cursor.history))
       identity <- cursor.get[String]("identity")
       native <- cursor.get[WorkflowValidation.NativeObservation]("native")
@@ -278,6 +292,11 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
         sbt <- cursor.get[Option[WorkflowSbtValidation.Facts]]("sbt")
       } yield Receipt(identity, termination, exit, stdout, stderr, sbt))
   }
+
+  private[admission] def managedSbtReceipt(identity: String, facts: WorkflowSbtValidation.Facts,
+    completion: WorkflowSbtCompletion.Reference): Receipt =
+    Receipt(identity, completion.termination, completion.exitCode, "", "", Some(facts),
+      executionWorkspace = Some(completion.intent.ownerContext.workspace), managedSbt = Some(completion))
   def compactExternalC(identity: String, facts: WorkflowSbtValidation.Facts, process: ProcessExecutionResult,
     reference: WorkflowSbtCapture.ExternalReference): Consequence[Receipt] =
     if (id(identity) && facts != null && WorkflowSbtCapture.selectedKind(facts.kind) &&
@@ -1212,8 +1231,17 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
   /** CNCF bounds acquisition; retained historical and typed text preserve complete results. */
   private[admission] def storedProductOutputValid(receipt: Receipt): Boolean =
     receipt != null && receipt.sbt != null && receipt.processObservation != null && receipt.group != null &&
-      receipt.externalCapture != null && receipt.carLint != null &&
-      (if (receipt.carLint.nonEmpty) receipt.carLint.exists(observation =>
+      receipt.externalCapture != null && receipt.carLint != null && receipt.managedSbt != null &&
+      (if (receipt.managedSbt.nonEmpty) receipt.managedSbt.exists(ref => ref.valid &&
+        id(receipt.identity) && ref.intent.ownerContext.check == receipt.identity && receipt.sbt.exists(facts =>
+          facts.valid && E.validationOperation(facts.kind).toString == ref.intent.ownerContext.operation &&
+            (facts.outcome != WorkflowSbtValidation.Outcome.Succeeded ||
+              (ref.exitCode.contains(0) && ref.stdoutComplete && ref.stderrComplete))) &&
+        receipt.termination == ref.termination && receipt.exitCode == ref.exitCode &&
+        receipt.executionWorkspace.contains(ref.intent.ownerContext.workspace) && receipt.stdout.isEmpty &&
+        receipt.stderr.isEmpty && receipt.processObservation.isEmpty && receipt.externalCapture.isEmpty &&
+        receipt.native.isEmpty && receipt.carLint.isEmpty && receipt.group.isEmpty)
+      else if (receipt.carLint.nonEmpty) receipt.carLint.exists(observation =>
         scala.util.Try(java.nio.file.Path.of(observation.root)).toOption.exists(root =>
           carLintReceiptC(receipt.identity, root, observation.process).toOption.contains(receipt)))
       else _stored_sbt_output_valid(receipt))

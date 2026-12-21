@@ -168,8 +168,7 @@ private[smworkflow] object WorkflowSbtValidation {
         case Outcome.Failed => selection.isEmpty &&
           (reason.isEmpty || (kind == Kind.TestOnly && formalTestFailure(reason)))
         case Outcome.Unverified => selection.isEmpty &&
-          ((kind == Kind.TestOnly && reason.exists(x => SbtTestSelectionFailure.values.exists(_.toString == x))) ||
-            (effectiveTestScope == SbtTestScope.Admission && reason.exists(x => SbtTestSelectionFailure.values.exists(_.toString == x))) ||
+          (((kind == Kind.TestOnly || kind == Kind.Test) && reason.exists(x => SbtTestSelectionFailure.values.exists(_.toString == x))) ||
             (kind == Kind.TestCompile && reason.contains("DiscoveryUnavailable") && mode.isEmpty && batch.isEmpty))
         case _ => selection.isEmpty && reason.isEmpty
       })

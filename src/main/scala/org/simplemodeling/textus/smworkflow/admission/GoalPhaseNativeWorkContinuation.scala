@@ -4291,7 +4291,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             dependencyChain = Some(cursor.dependencyChain), historyOnly = historyonly)
           result <- retained match {
             case None => _paused_c(source, cursor, "Native checks have an actual partial or unknown result; no automatic replay.")
-            case Some(value) if GoalPhaseNativeValidation.continuable(value) =>
+            case Some(value) if GoalPhaseNativeValidation.continuable(value) ||
+                (!historyonly && value.payload.sbtIntent.nonEmpty) =>
               Consequence.success[Located](Frontier(cursor.copy(validation = Some(value))))
             case Some(value) if cursor.controller.stage == O.Stage.PhaseValidation && cursor.controller.releaseRepairActive &&
                 GoalPhaseNativeValidation.completedFailurePending(value) =>

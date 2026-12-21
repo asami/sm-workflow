@@ -41,7 +41,10 @@ import SplitPhaseExplicitPartitionFixture.take
 private[admission] trait GoalPhaseValidationRecoveryOperationFixture extends ThreeWorkflowManagedRepositoryFixture {
   private var _admission = "allowed"
   private var _sequential = false
-  private def _check_names: Vector[String] = if (_sequential) Vector("compile", "compile-second") else Vector("compile")
+  private var _full_test = false
+  private var _fail_full_test = false
+  private def _check_names: Vector[String] = if (_full_test) Vector("test")
+    else if (_sequential) Vector("compile", "compile-second") else Vector("compile")
   protected def _recovery_plan = O.Plan("validation-recovery-plan", "1", "phase-2", "sm-workflow",
     Vector(O.Step("step-1", "Implement selected compile boundary", Vector("value.txt"), Vector.empty, _check_names)),
     _check_names, repairLimit = 2)
@@ -49,20 +52,28 @@ private[admission] trait GoalPhaseValidationRecoveryOperationFixture extends Thr
   protected def recoveryHost(root: Path): ThreeWorkflowRuntimeParameters.Definition = {
     val original = ThreeWorkflowNormalHostFixture.definition(root)
     val checks = _check_names.zipWithIndex.map { case (name, index) =>
-      N.Check(name, index + 1, WorkflowSbtValidation.Kind.Compile)
+      N.Check(name, index + 1, if (_full_test) WorkflowSbtValidation.Kind.Test else WorkflowSbtValidation.Kind.Compile)
     }
     original.copy(goal = original.goal.copy(candidatePaths = Vector("value.txt"),
       stepValidation = N.Policy("recovery-step-checks", 1, checks),
       phaseValidation = N.Policy("recovery-phase-checks", 1, checks)))
   }
   override protected def _prepare_sbt_build_(root: Path, scenario: String): Unit =
-    if (!Files.exists(root.resolve("repository/src/main/scala/CompileConsumer.scala"))) {
+    if (_full_test) {
+      val test = root.resolve("repository/src/test/scala/ProductCheck.scala")
+      if (!Files.exists(test)) {
+        TypedSbtHostPlanFixture.build(root, true)
+        if (!_fail_full_test)
+          Files.writeString(test, Files.readString(test).replace("expected\\n", "selected semantic change\\n"))
+      }
+    } else if (!Files.exists(root.resolve("repository/src/main/scala/CompileConsumer.scala"))) {
       TypedSbtHostPlanFixture.build(root, true)
       TypedSbtHostPlanFixture.buildCompile(root, true)
     }
   override protected def _setup_commands_(root: Path, scenario: String): Vector[Vector[String]] = {
     val commands = super._setup_commands_(root, scenario)
-    commands.patch(commands.indexWhere(_.contains("commit")), Vector(Vector("-C", root.resolve("repository").toString,
+    if (_full_test) commands
+    else commands.patch(commands.indexWhere(_.contains("commit")), Vector(Vector("-C", root.resolve("repository").toString,
       "--literal-pathspecs", "add", "--", "src/main/scala/CompileConsumer.scala")), 0)
   }
   override protected def process_plan(root: Path, scenario: String, goal: ThreeWorkflowRuntimeParameters.Goal): Json = {
@@ -71,7 +82,7 @@ private[admission] trait GoalPhaseValidationRecoveryOperationFixture extends Thr
       goalMessages = goal.closure.programs.map(p => "Goal Step " + p.step), goalSelections = Vector(goal.candidatePaths))
     val actual = TypedSbtHostPlanFixture.plan(root, TypedSbtHostPlanFixture.normalExecutable,
       goal.stepValidation.checks.map(_.ordinal), Some(git),
-      operation = SbtOperation.Compile)
+      operation = if (_full_test) SbtOperation.Test else SbtOperation.Compile)
     if (_admission == "allowed") actual
     else {
       val target = "sm-workflow-repository-validation-1"
@@ -101,11 +112,16 @@ private[admission] trait GoalPhaseValidationRecoveryOperationFixture extends Thr
     acknowledgement: Option[String => Consequence[Unit]] = None,
     importData: Option[String] = None, componentInstance: String = "repository-spec",
     qualificationPolicy: Option[GoalPhaseQualification.Policy] = None,
-    additionalParameters: Map[String, String] = Map.empty)(task: RecoveryEpisode => Unit): Unit = {
+    additionalParameters: Map[String, String] = Map.empty, fullTest: Boolean = false,
+    failingFullTest: Boolean = false)(task: RecoveryEpisode => Unit): Unit = {
     val previous = _admission
     val previoussequence = _sequential
+    val previousfull = _full_test
+    val previousfail = _fail_full_test
     _admission = admission
     _sequential = sequential
+    _full_test = fullTest
+    _fail_full_test = failingFullTest
     val defaultack: String => Consequence[Unit] = point =>
       if (interrupt && point == "goal-check-prepared:compile")
         Consequence.stateConflict("Test-owned acknowledgement failure immediately after actual check intent commit, before effect")
@@ -130,6 +146,8 @@ private[admission] trait GoalPhaseValidationRecoveryOperationFixture extends Thr
     } finally {
       _admission = previous
       _sequential = previoussequence
+      _full_test = previousfull
+      _fail_full_test = previousfail
     }
   }
 
@@ -218,11 +236,172 @@ private[admission] trait GoalPhaseValidationRecoveryOperationFixture extends Thr
   }
 }
 
+final class GoalPhaseDurableSbtCompletionOperationSpec extends AnyWordSpec with GivenWhenThen
+    with GoalPhaseValidationRecoveryOperationFixture {
+  override protected def recoveryStrategyFixture: Boolean = true
+  "GoalPhase durable SBT completion" should {
+    "collect a full Test using the original execution UUID after losing its acknowledgement" in {
+      val root = freshRecoveryRoot("same-execution-uuid")
+      val marker = root.resolve("sbt-executions.txt")
+      def executions = if (Files.exists(marker)) Files.readString(marker).linesIterator.toVector else Vector.empty
+      val interruption: String => Consequence[Unit] = point =>
+        if (point == "goal-check-executed:test") Consequence.stateConflict("Fixture interrupted after terminal storage")
+        else Consequence.unit
+      var session = ""
+      var savedIntent = Option.empty[N.Saved]
+      withRecoveryEpisode(root, initialize = true, fullTest = true, acknowledgement = Some(interruption)) { episode =>
+        session = episode.start().sessionId
+        episode.submitImplementation(episode.advance(session)).accepted shouldBe true
+        episode.call("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(session)).isSuccess shouldBe false
+        val frontier = episode.current(session)
+        frontier.causation.value shouldBe "ordered-validation:check-intent-0"
+        val source = take(R.targetC(episode.describe(session).target)).sourceRevision
+        savedIntent = episode.retained(session, source, "check-intent-0")
+        savedIntent.get.payload.sbtIntent.get.ownerContext.session shouldBe session
+        episode.retained(session, source, "check-result-0") shouldBe None
+        executions.size shouldBe 1
+      }
+      val original = savedIntent.get
+      val intent = original.payload.sbtIntent.get
+      withRecoveryEpisode(root, fullTest = true) { episode =>
+        val review = episode.advance(session)
+        withClue(review.message + " ") { review.work.map(_.kind) shouldBe Some("ReviewStep") }
+        val result = episode.retained(session, original.payload.sourceRevision, "check-result-0").get
+        val receipt = result.payload.receipts.head
+        receipt.managedSbt.get.intent shouldBe intent
+        receipt.exitCode shouldBe Some(0)
+        receipt.processObservation shouldBe None
+        receipt.stdout shouldBe empty
+        receipt.stderr shouldBe empty
+        episode.prepare(call => for {
+          actual <- WorkflowManagedProcessExecution.readSbtCompletionC(call.core, intent)
+          completion = actual.get.completion
+          provenance = completion.provenance
+          adjusted = provenance.copy(callerContext = provenance.callerContext.map(_.add("annotation", Json.fromString("irrelevant"))),
+            workspace = provenance.workspace.map(w => w.copy(root = w.root + "/.")))
+          _ = intent.matches(completion.copy(provenance = adjusted)) shouldBe true
+          _ = intent.matches(completion.copy(provenance = provenance.copy(candidateIdentity = Some("different-tree")))) shouldBe false
+          wrongAttempt = provenance.copy(callerContext = provenance.callerContext.map(_.add("attempt", Json.fromInt(9))))
+          _ = intent.matches(completion.copy(provenance = wrongAttempt)) shouldBe false
+          wrongCheck = provenance.copy(callerContext = provenance.callerContext.map(_.add("check", Json.fromString("other"))))
+          _ = intent.matches(completion.copy(provenance = wrongCheck)) shouldBe false
+          wrongSession = provenance.copy(callerContext = provenance.callerContext.map(_.add("session", Json.fromString("other"))))
+          _ = intent.matches(completion.copy(provenance = wrongSession)) shouldBe false
+          wrongWorkspace = provenance.copy(workspace = provenance.workspace.map(_.copy(identity = "other")))
+          _ = intent.matches(completion.copy(provenance = wrongWorkspace)) shouldBe false
+          alteredEvidence = completion.evidence.map(e =>
+            e.copy(payload = e.payload.mapObject(_.add("outcome", Json.fromString("not-executed")))))
+          contradictory = completion.copy(evidence = alteredEvidence)
+          _ = WorkflowSbtCompletion.observedC(intent,
+            org.goldenport.cncf.processexecution.ProcessCompletionState.Completed(contradictory)).isSuccess shouldBe false
+          excerpt <- WorkflowSbtCompletion.excerptC(call.core, receipt.managedSbt.get,
+            ReviewCheckEvidence.Range("test", "stdout", 1, 1))
+          _ = excerpt.exists(_.nonEmpty) shouldBe true
+          again <- WorkflowSbtCompletion.excerptC(call.core, receipt.managedSbt.get,
+            ReviewCheckEvidence.Range("test", "stdout", 1, 1))
+          _ = again shouldBe excerpt
+        } yield ())
+        val records = Path.of(System.getProperty("user.home"), ".cncf", "process-completions-v2")
+        val sibling = scala.util.Using.resource(Files.list(records)) { owners =>
+          import scala.jdk.CollectionConverters.*
+          owners.iterator().asScala.map(_.resolve(intent.executionId).resolve("stderr")).find(Files.isRegularFile(_)).get
+        }
+        val preserved = sibling.resolveSibling("stderr-isolated-fixture")
+        Files.move(sibling, preserved)
+        try episode.prepare(call => for {
+          stdout <- WorkflowSbtCompletion.excerptC(call.core, receipt.managedSbt.get,
+            ReviewCheckEvidence.Range("test", "stdout", 1, 1))
+          _ = stdout.exists(_.nonEmpty) shouldBe true
+        } yield ())
+        finally Files.move(preserved, sibling)
+        episode.retained(session, original.payload.sourceRevision, "check-intent-0").get.payload shouldBe original.payload
+        episode.advance(session).work.get.kind shouldBe "ReviewStep"
+        episode.retained(session, original.payload.sourceRevision, "check-result-0").get.payload shouldBe result.payload
+        executions.size shouldBe 1
+      }
+    }
+  }
+}
+
 /** Normal managed Operations prove storage/authority separation. Real SBT is
   * required by the parent's selected runtime preparation; this worker runs none.
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
+final class GoalPhaseDurableSbtFailureOperationSpec extends AnyWordSpec with GivenWhenThen
+    with GoalPhaseValidationRecoveryOperationFixture {
+  override protected def recoveryStrategyFixture: Boolean = true
+
+  "GoalPhase failed durable FULL Test" should {
+    "issue ordinary repair while preserving the actual failure and its managed diagnostics" in {
+      val root = freshRecoveryRoot("managed-full-failure")
+      withRecoveryEpisode(root, initialize = true, fullTest = true, failingFullTest = true) { episode =>
+        val session = episode.start().sessionId
+        episode.submitImplementation(episode.advance(session)).accepted shouldBe true
+        val result = episode.advance(session)
+        withClue(result.message + " ") { result.work.map(_.kind) shouldBe Some("RepairStep") }
+        val history = episode.current(session).history
+        val position = history.indexWhere(_.causation.value == "ordered-validation:check-intent-0")
+        position should be > 0
+        val source = history(position - 1).revision.value.toString
+        val receipt = episode.retained(session, source, "check-result-0").get.payload.receipts.head
+        receipt.exitCode shouldBe Some(1)
+        receipt.sbt.get.outcome shouldBe WorkflowSbtValidation.Outcome.Failed
+        receipt.processObservation shouldBe None
+        episode.prepare(call => for {
+          diagnostics <- WorkflowSbtCompletion.diagnosticsC(call.core, receipt.managedSbt.get, 16384)
+          _ = (diagnostics._1 + diagnostics._2) should include ("actual product input differs")
+        } yield ())
+        Files.readString(root.resolve("sbt-executions.txt")).linesIterator.size shouldBe 1
+      }
+    }
+  }
+}
+
+final class GoalPhaseDurableSbtAdmissionRecoveryOperationSpec extends AnyWordSpec with GivenWhenThen
+    with GoalPhaseValidationRecoveryOperationFixture {
+  override protected def recoveryStrategyFixture: Boolean = true
+
+  "GoalPhase durable SBT admission" should {
+    "retain a known pre-launch rejection and use a fresh UUID after correction" in {
+      val root = freshRecoveryRoot("managed-full-prelaunch")
+      val marker = root.resolve("sbt-executions.txt")
+      var session = ""
+      var source = ""
+      var refusedId = ""
+      withRecoveryEpisode(root, initialize = true, admission = "missing-program", fullTest = true) { episode =>
+        session = episode.start().sessionId
+        episode.submitImplementation(episode.advance(session)).accepted shouldBe true
+        val stopped = episode.call("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(session))
+        stopped.isSuccess shouldBe false
+        val history = episode.current(session).history
+        val position = history.indexWhere(_.causation.value == "ordered-validation:check-intent-0")
+        position should be > 0
+        source = history(position - 1).revision.value.toString
+        refusedId = episode.retained(session, source, "check-intent-0").get.payload.sbtIntent.get.executionId
+        val failure = episode.retained(session, source, "check-result-0").get.payload
+        failure.receipts shouldBe empty
+        failure.uncertainties shouldBe empty
+        failure.admissionFailures.map(_.checkIdentity) shouldBe Vector("test")
+        stopped match {
+          case Consequence.Failure(cause) => cause.show should include (failure.admissionFailures.head.diagnostic)
+          case _ => fail("Expected the original typed pre-launch rejection")
+        }
+        Files.exists(marker) shouldBe false
+      }
+      withRecoveryEpisode(root, fullTest = true) { episode =>
+        val result = episode.advance(session)
+        withClue(result.message + " ") { result.work.map(_.kind) shouldBe Some("ReviewStep") }
+        val recovered = episode.retained(session, source, "check-result-0-retry-1").get.payload
+        val receipt = recovered.receipts.head
+        receipt.managedSbt.get.intent.executionId should not be refusedId
+        recovered.admissionFailures.map(_.checkIdentity) shouldBe Vector("test")
+        Files.readString(marker).linesIterator.size shouldBe 1
+      }
+    }
+  }
+}
+
 final class GoalPhaseValidationRecoveryOperationSpec extends AnyWordSpec with GivenWhenThen
     with GoalPhaseValidationRecoveryOperationFixture {
   override protected def recoveryStrategyFixture: Boolean = true

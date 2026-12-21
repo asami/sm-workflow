@@ -179,6 +179,12 @@ private[admission] object GoalPhaseNativeProgramRepair {
     discovergroups: Boolean, prepaidrouting: Boolean):
     Consequence[Either[String, Preflight]] = for {
     limit <- GoalPhaseApiReview.packageLimitC(core)
+    diagnostics <- input.checkFailure.flatMap(_.validation.receipts.lastOption).flatMap(_.managedSbt) match {
+      case Some(ref) => WorkflowSbtCompletion.diagnosticsC(core, ref, limit)
+        .map(value => Right(Some(value)): Either[String, Option[(String, String)]])
+        .recoverWith(cause => Consequence.success(Left("incomplete-context: " + cause.show)))
+      case None => Consequence.success(Right(None): Either[String, Option[(String, String)]])
+    }
     observed <- {
       // Keep the precise failed preflight phase without admitting a provider
       // call. Each phase still performs its original authoritative checks.
@@ -203,16 +209,17 @@ private[admission] object GoalPhaseNativeProgramRepair {
       } yield Right(material): Either[String, Material]).recoverWith(_ =>
         Consequence.success(Left("scope-unavailable: " + phase)))
     }
-    result <- observed match {
-      case Left(reason) => Consequence.success(Left(reason))
-      case Right(material) =>
+    result <- (observed, diagnostics) match {
+      case (Left(reason), _) => Consequence.success(Left(reason))
+      case (_, Left(reason)) => Consequence.success(Left(reason))
+      case (Right(material), Right(managedDiagnostics)) =>
         val assigned = continuation(original, version)
         val grouped = groupCount(version)
         val reviewfinding = input.checkFailure.isEmpty && input.review.nonEmpty
         val units = if (discovergroups || grouped.nonEmpty) independentUnits(input, material, d.target.root) else Vector.empty
         val groupVersion = if (discovergroups && units.forall(unitPrompt(_, material, assigned).nonEmpty))
           groupedVersion(units.size) else None
-        val scoped = if (grouped.isEmpty) _bounded_prompt(input, material, assigned)
+        val scoped = if (grouped.isEmpty) _bounded_prompt(input, material, assigned, managedDiagnostics = managedDiagnostics)
           else units.headOption.flatMap(unitPrompt(_, material, assigned))
         if (groupVersion.nonEmpty) Consequence.success(Right(Preflight.Grouped(groupVersion.get)))
         else if (grouped.exists(count => count != units.size || !units.forall(unitPrompt(_, material, assigned).nonEmpty)))
@@ -220,7 +227,7 @@ private[admission] object GoalPhaseNativeProgramRepair {
         else if (reviewfinding && scoped.forall(_.getBytes(UTF_8).length > limit))
           Consequence.success(Left("incomplete-context: review finding has no finite candidate scope within the package limit"))
         else {
-          val (prompt, bounded) = selectFirstPrompt(_prompt(input, material, diff), scoped, limit)
+          val (prompt, bounded) = selectFirstPrompt(_prompt(input, material, diff, managedDiagnostics), scoped, limit)
           val issued = material.copy(promptForm = Some(if (bounded) "bounded" else "full"),
             issuedPrompt = Option.when(bounded)(prompt), followupSlotsVersion = version,
             prepaidRouting = Option.when(prepaidrouting)(true))
@@ -268,19 +275,8 @@ private[admission] object GoalPhaseNativeProgramRepair {
       check <- json.hcursor.downField("failedCheck").get[String]("identity").toOption.filter(_.nonEmpty)
       paths <- json.hcursor.get[Vector[String]]("candidatePaths").toOption
       if paths == material.files.map(_.path) && paths.distinct == paths
-      rows <- json.hcursor.get[Vector[Json]]("sourceRanges").toOption.filter(_.nonEmpty)
-      prior <- rows.foldLeft(Option(Vector.empty[EvidenceRange])) { (acc, row) => for {
-        existing <- acc
-        fields <- row.asObject.filter(_.keys.toSet == Set("path", "blob", "firstLine", "lastLine", "text"))
-        path <- fields("path").flatMap(_.asString)
-        file <- material.files.find(_.path == path)
-        blob <- fields("blob").flatMap(_.asString)
-        if blobId(material.tree, file.text).contains(blob)
-        first <- fields("firstLine").flatMap(_.asNumber).flatMap(_.toInt).filter(_ > 0)
-        last <- fields("lastLine").flatMap(_.asNumber).flatMap(_.toInt).filter(n => n >= first && n <= file.text.split("\n", -1).length)
-        lines = file.text.split("\n", -1).toVector
-        if fields("text").flatMap(_.asString).contains(lines.slice(first - 1, last).mkString("\n"))
-      } yield existing :+ EvidenceRange(path, first, last) }
+      ranges <- _issued_ranges(material, json)
+      prior = ranges.map(r => EvidenceRange(r.path, r.firstLine, r.lastLine))
       missing <- A.missingEvidence(binding, result)
       sources <- material.files.foldLeft(Option(Vector.empty[EvidenceSource])) { (acc, file) => for {
         existing <- acc
@@ -294,6 +290,22 @@ private[admission] object GoalPhaseNativeProgramRepair {
       resolveFollowup(context, request, sources, math.min(limit, material.maximumBytes), includePrior)
     }
   }
+
+  private def _issued_ranges(material: Material, json: Json): Option[Vector[GoalPhaseBoundedContext.Range]] =
+    json.hcursor.get[Vector[Json]]("sourceRanges").toOption.filter(_.nonEmpty).flatMap { rows =>
+      rows.foldLeft(Option(Vector.empty[GoalPhaseBoundedContext.Range])) { (acc, row) => for {
+        existing <- acc
+        fields <- row.asObject.filter(_.keys.toSet == Set("path", "blob", "firstLine", "lastLine", "text"))
+        path <- fields("path").flatMap(_.asString)
+        file <- material.files.find(_.path == path)
+        blob <- fields("blob").flatMap(_.asString)
+        if GoalPhaseBoundedContext.blobId(material.tree, file.text).contains(blob)
+        first <- fields("firstLine").flatMap(_.asNumber).flatMap(_.toInt).filter(_ > 0)
+        lines = file.text.split("\n", -1).toVector
+        last <- fields("lastLine").flatMap(_.asNumber).flatMap(_.toInt).filter(n => n >= first && n <= lines.size)
+        text <- fields("text").flatMap(_.asString).filter(_ == lines.slice(first - 1, last).mkString("\n"))
+      } yield existing :+ GoalPhaseBoundedContext.Range(path, first, last, text) }
+    }
 
   private[admission] def retainedRepairFollowup(progress: Progress, limit: Int, includePrior: Boolean = true): Either[String, GoalPhaseBoundedContext.FollowupPacket] =
     Option(progress).flatMap(value => value.attempt.outcome.filter(outcome => outcome.status == "returned-unusable" &&
@@ -852,8 +864,9 @@ private[admission] object GoalPhaseNativeProgramRepair {
       validation.receipts.zip(validation.selected).lastOption.exists { (receipt, selected) =>
         Set(WorkflowSbtValidation.Kind.Compile, WorkflowSbtValidation.Kind.TestCompile,
           WorkflowSbtValidation.Kind.Test, WorkflowSbtValidation.Kind.TestOnly)(selected.kind) &&
-        receipt.processObservation.exists(process => !process.stdout.truncated && !process.stderr.truncated &&
-          WorkflowSbtCapture.text(process.stdout).textStatus == "complete" && WorkflowSbtCapture.text(process.stderr).textStatus == "complete")
+        (receipt.managedSbt.exists(ref => ref.stdoutComplete && ref.stderrComplete) ||
+          receipt.processObservation.exists(process => !process.stdout.truncated && !process.stderr.truncated &&
+            WorkflowSbtCapture.text(process.stdout).textStatus == "complete" && WorkflowSbtCapture.text(process.stderr).textStatus == "complete"))
       })
     val review = validation.outcome.contains("passed") && input.review.exists(context => context.dependencyValidations.isEmpty &&
       context.priorReviews.findLast(prior => prior.kind == "ReviewStep" && prior.step == input.stepIdentity)
@@ -931,11 +944,13 @@ private[admission] object GoalPhaseNativeProgramRepair {
         "missingEvidence" -> missing))
   }
 
-  private def _prompt(input: S.Request, material: Material, diff: String): String = {
-    val failure = input.checkFailure.flatMap(_.validation.receipts.lastOption).map(receipt => Json.obj(
-      "identity" -> receipt.identity.asJson, "exitCode" -> receipt.exitCode.asJson,
-      "stdout" -> receipt.processObservation.map(value => WorkflowSbtCapture.text(value.stdout).value).asJson,
-      "stderr" -> receipt.processObservation.map(value => WorkflowSbtCapture.text(value.stderr).value).asJson))
+  private def _prompt(input: S.Request, material: Material, diff: String,
+    managedDiagnostics: Option[(String, String)]): String = {
+    val failure = input.checkFailure.flatMap(_.validation.receipts.lastOption).map { receipt =>
+      val streams = _diagnostic_streams(receipt, managedDiagnostics)
+      Json.obj("identity" -> receipt.identity.asJson, "exitCode" -> receipt.exitCode.asJson,
+        "stdout" -> streams.map(_._1).asJson, "stderr" -> streams.map(_._2).asJson)
+    }
     val acceptance = input.selectedPlan.effectiveAcceptance.map(value =>
       value.copy(conditions = GoalPhaseAcceptanceBoundary.applicable(value, "RepairStep")))
     val packet = Json.obj("step" -> input.stepIdentity.asJson, "purpose" -> input.purpose.asJson,
@@ -955,13 +970,26 @@ private[admission] object GoalPhaseNativeProgramRepair {
       S.RepairToolEvidence.addTo(packet, input.repairToolEvidence).noSpaces
   }
 
-  private def _initial_ranges(input: S.Request, material: Material): Option[Vector[GoalPhaseBoundedContext.Range]] = {
+  private def _diagnostic_streams(receipt: RepositorySyncNativeMergeValidation.Receipt,
+    managed: Option[(String, String)]): Option[(String, String)] =
+    managed.orElse(receipt.processObservation.map(process =>
+      WorkflowSbtCapture.text(process.stdout).value -> WorkflowSbtCapture.text(process.stderr).value))
+
+  private def _initial_ranges(input: S.Request, material: Material,
+    managedDiagnostics: Option[(String, String)] = None): Option[Vector[GoalPhaseBoundedContext.Range]] = {
     val files = material.files.map(file => file.path -> file.text)
     if (input.checkFailure.nonEmpty) for {
       receipt <- input.checkFailure.flatMap(_.validation.receipts.lastOption)
-      observation <- receipt.processObservation
-      diagnostic = WorkflowSbtCapture.text(observation.stdout).value + "\n" + WorkflowSbtCapture.text(observation.stderr).value
-      ranges <- GoalPhaseBoundedContext.diagnosticRanges(files, diagnostic, 30).toOption
+      ranges <- if (receipt.managedSbt.nonEmpty && managedDiagnostics.isEmpty && material.promptForm.contains("bounded")) for {
+        line <- material.issuedPrompt.flatMap(_.linesIterator.toVector.lastOption)
+        json <- io.circe.parser.parse(line).toOption
+        if json.hcursor.get[String]("candidate").contains(material.tree) &&
+          json.hcursor.downField("failedCheck").get[String]("identity").contains(receipt.identity)
+        issued <- _issued_ranges(material, json)
+      } yield issued
+      else _diagnostic_streams(receipt, managedDiagnostics).flatMap { case (stdout, stderr) =>
+        GoalPhaseBoundedContext.diagnosticRanges(files, stdout + "\n" + stderr, 30).toOption
+      }
     } yield ranges
     else if (input.review.nonEmpty)
       GoalPhaseBoundedContext.reviewFindingRanges(files, input.repairDirective.toVector.flatMap(_.findings), 30)
@@ -969,8 +997,8 @@ private[admission] object GoalPhaseNativeProgramRepair {
   }
 
   private def _bounded_prompt(input: S.Request, material: Material, continuation: String,
-    unit: Option[UnitInput] = None): Option[String] = for {
-    ranges <- unit.map(_.ranges).orElse(_initial_ranges(input, material))
+    unit: Option[UnitInput] = None, managedDiagnostics: Option[(String, String)] = None): Option[String] = for {
+    ranges <- unit.map(_.ranges).orElse(_initial_ranges(input, material, managedDiagnostics))
     if ranges.nonEmpty
     blobs <- material.files.foldLeft(Option(Vector.empty[(String, String)])) { (acc, file) => for {
       prior <- acc
@@ -981,9 +1009,10 @@ private[admission] object GoalPhaseNativeProgramRepair {
     failure = input.checkFailure.flatMap(_.validation.receipts.lastOption).flatMap { receipt =>
       unit.flatMap(_.diagnostic).map(diagnostic => Json.obj("identity" -> receipt.identity.asJson,
         "exitCode" -> receipt.exitCode.asJson, "diagnostic" -> diagnostic.message.asJson)).orElse(
-        receipt.processObservation.map(observation => Json.obj("identity" -> receipt.identity.asJson,
-          "exitCode" -> receipt.exitCode.asJson, "stdout" -> WorkflowSbtCapture.text(observation.stdout).value.asJson,
-          "stderr" -> WorkflowSbtCapture.text(observation.stderr).value.asJson)))
+        _diagnostic_streams(receipt, managedDiagnostics).map { case (stdout, stderr) =>
+          Json.obj("identity" -> receipt.identity.asJson, "exitCode" -> receipt.exitCode.asJson,
+            "stdout" -> stdout.asJson, "stderr" -> stderr.asJson)
+        })
     }
     reviewreceipt = input.review.toVector.flatMap(_.priorReviews).findLast(prior =>
       prior.kind == "ReviewStep" && prior.step == input.stepIdentity && prior.candidate.tree == material.tree &&

@@ -315,19 +315,47 @@ private[smworkflow] object WorkflowManagedProcessExecution {
       Consequence.unit
     else Consequence.stateConflict("Workflow validation workspace does not match the selected candidate checkout")
 
-  private def _validation_attempt_c(core: ActionCall.Core, target: SbtTarget, operation: SbtOperation,
-    expected: Option[Path])(run: => Consequence[SbtExecutionAttempt]): Consequence[SbtExecutionAttempt] = {
-    val binding = expected.fold(Consequence.unit) { root =>
+  private[admission] def runSbtCompletionC(core: ActionCall.Core, target: SbtTarget, operation: SbtOperation,
+    intent: WorkflowSbtCompletion.Intent): Consequence[SbtDurableExecutionAttempt] = for {
+    _ <- if (intent.valid && intent.ownerContext.operation == operation.toString &&
+        intent.target == SbtCompletionEvidence.targetIdentity(target)) Consequence.unit
+      else Consequence.stateConflict("SBT launch differs from its saved execution intent")
+    id <- ProcessExecutionId.parseC(intent.executionId)
+    attempt <- new Execution(core).runDurableSbtC(target, operation, id, intent.ownerContext)
+    _ <- attempt match {
+      case SbtDurableExecutionAttempt.Uncertain(actual, _) if actual != id =>
+        Consequence.stateConflict("Uncertain SBT execution differs from its saved UUID")
+      case _ => Consequence.unit
+    }
+  } yield attempt
+
+  private[admission] def readSbtCompletionC(core: ActionCall.Core,
+    intent: WorkflowSbtCompletion.Intent): Consequence[Option[WorkflowSbtCompletion.Observed]] =
+    readProcessCompletionC(core, intent.executionId).flatMap(WorkflowSbtCompletion.observedC(intent, _))
+
+  private[admission] def readProcessCompletionC(core: ActionCall.Core, executionId: String): Consequence[ProcessCompletionState] =
+    ProcessExecutionId.parseC(executionId).flatMap(new Execution(core).readCompletionC)
+
+  private[admission] def readProcessOutputC(core: ActionCall.Core, executionId: ProcessExecutionId, stream: ProcessExecutionStream,
+    offset: Long, length: Int): Consequence[ProcessOutputRange] =
+    new Execution(core).readOutputC(executionId, stream, offset, length)
+
+  private[admission] def checkValidationWorkspaceC(core: ActionCall.Core, workspace: WorkspaceId,
+    expected: Option[Path]): Consequence[Unit] = expected.fold(Consequence.unit) { root =>
       for {
         plan <- RepositorySyncPurposeMaterializationContinuation.hostPlanC(core)
         rows <- plan.hcursor.get[Vector[Json]]("workspaces").fold(e => Consequence.stateConflict(e.message), Consequence.success)
-        actual <- rows.filter(_.hcursor.get[String]("identity").contains(target.workspaceId.value)) match {
+        actual <- rows.filter(_.hcursor.get[String]("identity").contains(workspace.value)) match {
           case Vector(row) => row.hcursor.get[String]("root").fold(e => Consequence.stateConflict(e.message), Consequence.success)
-          case _ => Consequence.stateConflict("Workflow validation requires one fixed workspace binding for " + target.workspaceId.value)
+          case _ => Consequence.stateConflict("Workflow validation requires one fixed workspace binding for " + workspace.value)
         }
         _ <- validationWorkspaceRootC(root, actual)
       } yield ()
     }
+
+  private def _validation_attempt_c(core: ActionCall.Core, target: SbtTarget, operation: SbtOperation,
+    expected: Option[Path])(run: => Consequence[SbtExecutionAttempt]): Consequence[SbtExecutionAttempt] = {
+    val binding = checkValidationWorkspaceC(core, target.workspaceId, expected)
     val attempt = binding match {
       case Consequence.Success(_) => run
       case Consequence.Failure(reason) => Consequence.success(SbtExecutionAttempt.AdmissionRejected(target, operation, reason))
@@ -495,6 +523,13 @@ private[smworkflow] object WorkflowManagedProcessExecution {
       case WorkflowSbtValidation.Kind.FixCheck => sbt_fix_check_attempt(target)
     }
     def runSbtAttemptC(program: ExecUowM[SbtExecutionAttempt]): Consequence[SbtExecutionAttempt] = executeProgram(program)
+    def runDurableSbtC(target: SbtTarget, operation: SbtOperation, id: ProcessExecutionId,
+      context: WorkflowSbtCompletion.Context): Consequence[SbtDurableExecutionAttempt] =
+      executeProgram(sbt_exec_durable_attempt(target, operation, id, context.candidateTree, Some(context.json)))
+    def readCompletionC(id: ProcessExecutionId): Consequence[ProcessCompletionState] =
+      executeProgram(process_completion(id))
+    def readOutputC(id: ProcessExecutionId, stream: ProcessExecutionStream, offset: Long, length: Int): Consequence[ProcessOutputRange] =
+      executeProgram(process_output_range(id, stream, offset, length))
     def runValidationCheckAttemptC(target: ValidationCheckTarget): Consequence[ValidationCheckExecutionAttempt] =
       executeProgram(validation_check_attempt(target))
     def runFlutterAttemptC(target: FlutterTarget): Consequence[FlutterExecutionAttempt] = target match {

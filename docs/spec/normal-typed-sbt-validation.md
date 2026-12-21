@@ -153,6 +153,74 @@ interpretation. The exact vector after the executable is
 `--batch -Dsbt.server.autostart=false -Dsbt.supershell=false -Dsbt.color=false test`.
 SBT owns its native locks and legitimate tool/JVM children.
 
+## Process completion by execution ID — cutover contract
+
+The GoalPhase adoption here covers ordinary FULL SBT Test with a fixed
+workspace and no supplemental or dependency selection. The same contract
+applies as other SBT routes adopt managed completion.
+
+For each new execution, the workflow issues one canonical UUID and saves it
+with the selected check in the native intent before calling the typed runtime.
+On restart it reads the same UUID from that intent. The Session owns the
+execution decision and the association between the UUID, Session, Step when
+applicable, candidate, check and attempt. Only the existing Session policy
+can authorize a new attempt.
+
+CNCF has one writer per execution and stores its completion at
+`<completion-root>/<owner-id>/<execution-uuid>/`. The owner ID is the stable,
+unique and filesystem-safe ID of the authenticated CNCF owner. Both path
+components use those exact identifiers. Raw principals, workflow identifiers,
+hash-derived names and lossy substitutions are excluded from the path.
+CNCF writes the managed `stdout` and `stderr` files once, closes both, then
+writes `terminal.json`. The record contains the execution UUID, actual
+termination, output lengths, completeness and references, and the typed
+interpretation applicable to the operation. The workflow supplies its
+business context as typed metadata or an opaque caller context in that
+record. CNCF does not interpret Session or Step semantics. Reading begins
+after completion and uses the normal authority of the caller.
+
+On resuming an intent, sm-workflow looks up the saved ID using the typed
+operation. It checks the UUID, recorded candidate, Session, check attempt
+and necessary logical target against the saved intent. Workspace identity
+and normal access control apply. Absolute path spelling and unrelated
+caller metadata do not affect this comparison. It adopts the completion
+once using the typed SBT interpretation. The consumer uses that interpretation
+and reads the required output ranges, including any evidence necessary to
+distinguish genuine empty ADMISSION from an unverified result. Output stays
+in the managed files. The workflow receipt and issued work keep typed facts
+and references. Existing receipts retain their original shape and history.
+
+Generic lookup and output reads check storage consistency and authorization.
+The check requires a readable terminal record, the
+expected file lengths and successful reads of the requested ranges.
+Reading another range does not repeat SBT result admission.
+Missing, unfinished, incomplete, inconsistent and unreadable records retain
+their actual disposition. An unsuccessful lookup cannot supply a passing
+result or a decision to run the check again. Lookup uses the original
+identity and evidence. Current executable, environment and unrelated
+settings do not participate in reconstructing the old launch.
+
+A typed rejection before launch records the original attempt and returns the
+original cause. After correction, ordinary Advance can issue a fresh UUID
+under the existing check authorization. A failure after possible launch
+keeps the stored UUID for recovery. Reading an excerpt with the retained
+UUID checks the requested stream in the authenticated owner's storage.
+
+Acceptance and independent review cover the literal owner-ID and UUID
+directories, the three files, the typed terminal metadata and separation of
+authenticated owners. Exercise a normal typed invocation with one writer,
+loss of acknowledgement after the terminal record was written, and ordinary
+continuation that reads the saved UUID and adopts one result with zero
+additional launches. Also check stale candidate or changed check, absent
+terminal data, missing or short output, unreadable or inconsistent completion,
+and bounded output reads. Mandatory digest scans, content or block hashes,
+file identity and timestamp comparisons, reservations, locks, concurrent
+writer guarantees, read-side fsync and forced directory sync are outside
+this contract. Review evaluates actual adherence to the single-writer
+Session flow. If a real caller can start two writers for one execution,
+report the caller and sequence for correction in the Session owner.
+Ordinary build locks and other storage contracts keep their own semantics.
+
 ## Host-selected shared SBT wrapper
 
 A CNCF runtime that supports process plan v11 lets the operator set

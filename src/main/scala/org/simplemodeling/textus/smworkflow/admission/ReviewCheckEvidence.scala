@@ -33,7 +33,7 @@ private[admission] object ReviewCheckEvidence {
 
   def reference(owner: Owner, checks: Vector[Receipt]): Reference = Reference(owner.validation, checks.map { receipt =>
     val summary = delegateSummary(owner, receipt)
-    if (receipt.externalCapture.nonEmpty) summary
+    if (receipt.externalCapture.nonEmpty || receipt.managedSbt.nonEmpty) summary
     else receipt.processObservation.orElse(receipt.carLint.map(_.process)) match {
       case Some(process) => summary.mapObject(_.add("streamSha256", Json.obj(
         "stdout" -> _digest(process.stdout).asJson, "stderr" -> _digest(process.stderr).asJson)))
@@ -109,6 +109,11 @@ private[admission] object ReviewCheckEvidence {
           Json.obj("status" -> (if (truncated) "prefix" else "referenced").asJson, "byteCount" -> bytes.asJson)
         Json.obj("stdout" -> stream(ref.stdoutBytes, ref.stdoutTruncated),
           "stderr" -> stream(ref.stderrBytes, ref.stderrTruncated))
+      case None if receipt.managedSbt.nonEmpty =>
+        val ref = receipt.managedSbt.get
+        def stream(bytes: Long, complete: Boolean) = Json.obj("status" -> (if (complete) "referenced" else "prefix").asJson,
+          "byteCount" -> bytes.asJson)
+        Json.obj("stdout" -> stream(ref.stdoutBytes, ref.stdoutComplete), "stderr" -> stream(ref.stderrBytes, ref.stderrComplete))
       case None => receipt.processObservation.orElse(receipt.carLint.map(_.process)) match {
         case Some(process) => Json.obj("stdout" -> _stream(process.stdout), "stderr" -> _stream(process.stderr))
         case None => Json.obj("stdout" -> _legacy_stream(receipt.stdout), "stderr" -> _legacy_stream(receipt.stderr))
@@ -155,7 +160,8 @@ private[admission] object ReviewCheckEvidence {
       val located = receipt.externalCapture.fold(failure)(ref => failure.add("managedCapture", Json.obj(
         "workspace" -> ref.workspace.asJson, "path" -> ref.path.asJson, "intentRevision" -> ref.association.intentRevision.asJson,
         "contentSha256" -> ref.contentSha256.asJson, "ordinal" -> ref.association.ordinal.asJson)))
-      diagnostic.fold(located)(text => located.add("diagnostic", text.asJson))
+      val managed = receipt.managedSbt.fold(located)(ref => located.add("executionId", ref.intent.executionId.asJson))
+      diagnostic.fold(managed)(text => managed.add("diagnostic", text.asJson))
     }
   }
 
@@ -201,11 +207,14 @@ private[admission] object ReviewCheckEvidence {
         text <- excerpt.text
       } yield text
     }
+    val managed = selected.flatMap(_.managedSbt).filter(ref => ref.intent.ownerContext.session == owner.session &&
+      ref.intent.ownerContext.candidateTree == owner.tree && ref.intent.ownerContext.check == range.check)
+      .flatMap(ref => WorkflowSbtCompletion.excerptC(core, ref, range).toOption.flatten)
     val capture = selected.filter(_.externalCapture.isEmpty)
       .flatMap(receipt => receipt.processObservation.orElse(receipt.carLint.map(_.process)))
       .map(process => if (range.stream == "stdout") process.stdout else process.stderr)
-    val text = external.orElse(capture.flatMap(captureRange(_, range.firstLine, range.lastLine)))
-      .orElse(if (capture.nonEmpty || selected.exists(_.externalCapture.nonEmpty)) None
+    val text = managed.orElse(external).orElse(capture.flatMap(captureRange(_, range.firstLine, range.lastLine)))
+      .orElse(if (capture.nonEmpty || selected.exists(r => r.externalCapture.nonEmpty || r.managedSbt.nonEmpty)) None
         else selected.flatMap { receipt =>
           val legacy = if (range.stream == "stdout") receipt.stdout else receipt.stderr
           Option(legacy).filter(_.nonEmpty).flatMap { value =>
@@ -219,7 +228,7 @@ private[admission] object ReviewCheckEvidence {
       "check" -> range.check.asJson, "stream" -> range.stream.asJson,
       "firstLine" -> range.firstLine.asJson, "lastLine" -> range.lastLine.asJson)
     val result = text.fold(fields)(value => fields.mapObject(_.add("text", value.asJson)
-      .add("completeness", (if (capture.nonEmpty || external.nonEmpty) "complete-capture-range" else "legacy-text-range").asJson)))
+      .add("completeness", (if (capture.nonEmpty || external.nonEmpty || managed.nonEmpty) "complete-capture-range" else "legacy-text-range").asJson)))
     Consequence.success(GoalPhaseNativeMetadata.record(result))
   }
 }
