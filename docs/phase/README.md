@@ -73,8 +73,13 @@ across five workflows), X11 (bounded evidence and external
 tool output) and X12 (initial and supplemental Python checks and reconciliation
 after manual sync). Continue with X7 → X9 → X8 → X1/X2 → X3/X4 → X5 for Task,
 Standalone Fix, delegation and combined [acceptance](phase-17-checklist.md).
-[Phase 37](phase-37.md) uses P17-07 to reconstruct the next action from
-retained facts on ordinary Advance. Its [checklist](phase-37-checklist.md)
+[Phase 37](phase-37.md) uses P17-07 to resume automatically within a usable
+Session despite partial information loss, allowing safe, proportionate
+rework. If the next action is uncertain, recovery is too costly or the
+Session is lost, return a recovery error with the reconstructed facts for
+an explicit Phase 40 decision. GoalPhase takes the selected Phase and checklist as
+authoritative and reconciles progress with Git, work in progress, validation
+and review evidence. Its [checklist](phase-37-checklist.md)
 covers corrected results, legacy Sessions and recovery without duplicate
 effects across the five workflows. See the [design rationale](../journal/2026/12/2026-12-15-session-reconstruction.md).
 [Phase 38](phase-38.md) moves DelegateTask preparation, cross-chat tracking
@@ -101,6 +106,15 @@ Phase 39 owns formal publication to SimpleModeling.org; it is separate from
 Git catch-up, workspace upgrade, and RepositorySync. Phase 40 collects recurring
 work found during earlier phases and implements a bounded first batch; its
 intake can start as soon as an item is found.
+
+The [Phase 40 first batch](phase-40.md#first-batch--explicit-session-cancellation-and-restart)
+includes explicit Session cancellation and restart through sm-repository-sync,
+sm-goal-phase and sm-goal-task, and two [local commit choices](phase-40.md#p40-04--commit-selected-changes-locally)
+before Phase 25.6. The content-review choice reuses applicable reviews from the
+Session. Explicit restart can accept disclosed gaps in the old Session’s
+history. Phase 40 uses [Phase 37](phase-37.md) evidence to start a new
+Session at the earliest unverified prerequisite.
+
 Prioritize moving routine repository catch-up, workspace operations and
 investigation into sm-workflow to reduce repeated AI work. Prefer deterministic
 operations for known steps and reserve AI for cases that need interpretation.

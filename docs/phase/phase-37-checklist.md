@@ -4,6 +4,13 @@
 
 ## P37-01 — Reconstruct obligations from retained facts
 
+- [ ] Start with only the selected Phase and matching checklist. Reconstruct
+  dependencies, recorded progress and unresolved proof by item ID without
+  requiring a Session. Detect wrong pairs and unadopted edits.
+- [ ] Add Git and working-tree facts, test and review evidence incrementally.
+  Reconcile checked items missing proof and unchecked items already committed.
+  Preserve partial changes and identify only the uncovered work.
+
 - [ ] A current and a supported legacy Session with equivalent facts yield
   the same next obligation despite different stored stages. The decision
   identifies its evidence and preserves the original Session and history.
@@ -13,6 +20,13 @@
   validation, provider request or approval.
 
 ## P37-02 — Reuse evidence and accept corrections
+
+- [ ] Omit intermediate AI reasoning and remove a regenerable workspace.
+  Recreate only the required outputs from verified inputs and advance in the
+  same Session without a prompt. Preserve source edits and the Git index.
+- [ ] Remove a required review receipt while retaining applicable tests and
+  open findings. Reissue only the uncovered independent review. Confirm a
+  missing external receipt prompts observation before any repeat.
 
 - [ ] Replay the P254-01 FixCheck selection change and P17-07 strategy
   revision. Matching Compile and ADMISSION successes survive. No successful
@@ -28,6 +42,16 @@
   more implementation returns to the authorized Step with those issues open.
 
 ## P37-03 — Resume atomically on ordinary Advance
+
+- [ ] Correct a stale marker and recheck missing validation in the same
+  Session despite incomplete history. When continuation would overwrite
+  edits or require guessing a material decision, return a recovery error with preserved facts,
+  gaps, unresolved effects and restart eligibility. Verify no further
+  automatic attempt, cancellation or successor creation.
+- [ ] Compare a cheap regeneration with a technically feasible but excessive
+  recovery. Continue the first automatically even with partial cost data.
+  For the second, return the comparison, remaining work and Phase 40 option
+  without cancelling the Session or launching more work.
 
 - [ ] Interrupt before persistence, after claim and after execution before
   receipt. Concurrent Advance, repeated Submit and restart yield one logical
@@ -56,6 +80,12 @@
   the shared decision path through public operations.
 
 ## P37-05 — Qualify recovery on previously unseen combinations
+
+- [ ] Compare equivalent evidence with an intact, stale and absent Session.
+  Derive the same next obligation. With the Session absent, return the
+  assessment in a recovery error without executing effects. Remove one
+  validation receipt and select only that validation. Pass these fixtures to
+  [Phase 40](phase-40.md) without making its delivery a prerequisite.
 
 - [ ] Freeze the build and expected actions before revealing held-out cases.
   Include at least one new combination per workflow, a legacy record with a
