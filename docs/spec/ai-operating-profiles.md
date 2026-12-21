@@ -32,6 +32,22 @@ recorded effort on readback.
 
 ## Opt-in live review checks
 
+### Air runtime profiles
+
+`air-full` selects qualified loopback Ollama, the host's enabled OpenAI API
+routes and the native Claude Code CLI. `air-local-claude` uses the same local
+model inventory and Claude Code recipe, with OpenAI disabled. Its Home
+selection leaves OpenAI connection and credit settings available to
+`air-full` without initializing or reserving credit for the local profile.
+
+Set `textus.ai.claude-code.executable` to the absolute installed `claude`
+executable in the same Home `.textus/config.json`. Existing hosts can keep
+`sm-workflow.claude-code.executable`. Textus AI runs Claude Code through CNCF
+with fixed no-tools options, the requested schema and `USER` derived from the
+Home directory owner. sm-workflow applies the eligibility and result
+admission rules for each review or repair. The Codex caller retains workflow
+control when applicable.
+
 Use one small synthetic Scala change per test Session, with a normal
 `ReviewStep` and a known expected verdict. These checks run outside FULL and
 ADMISSION. The same source, acceptance and check selection apply to each
@@ -44,6 +60,14 @@ request and normal route selection stay the same.
 | `mini-openai-api` | Built-in `mini-api`, with verified free allowance | OpenAI daily |
 | `mini-claude-cli` | Built-in `codex-cli` policy, local classification-only inventory, OpenAI disabled, fixed no-tools Claude recipe | Claude Code CLI |
 | `mini-full` | Built-in `mini-full`, with ordinary verified-free review routing | Ollama on the small eligible change |
+
+For ordinary new GoalPhase reviews and repairs, the effective
+`prepaid-no-auto-recharge` credit setting lets Textus AI evaluate its
+configured credit route after local Ollama. A host with a trusted 0% daily
+share omits daily routing. Eligible provider outcomes can continue to the
+registered Claude Code CLI, then Codex. The explicit
+`sm-workflow.ai.routing-policy=local-complimentary-priority` restriction and
+previously issued routing choices remain effective.
 
 Generate the overlay with `python3 scripts/check-live-ai-profile.py
 configuration <profile> --origin-context <caller-context-id>` and apply it to the

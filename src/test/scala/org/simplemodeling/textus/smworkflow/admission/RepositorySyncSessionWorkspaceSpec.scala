@@ -74,6 +74,45 @@ final class RepositorySyncSessionWorkspaceSpec extends AnyWordSpec with Matchers
       RepositorySyncPurposeTestInterruption.direct(bound) shouldBe false
       RepositorySyncPurposeTestInterruption.direct(RepositorySyncNativeMergeValidation.Check("legacy-test", 1)) shouldBe true
     }
+    "retain the candidate slot across native checks after leaving SBT batch admission" in {
+      Given("a candidate slot with a typed project check and a host fallback for SBT batching")
+      val request = WorkflowValidation.Request("python-tests", WorkflowValidation.Purpose.Test,
+        WorkflowValidation.Selection(WorkflowValidation.SelectionKind.All, Vector.empty), "python-unittest",
+        alias.value, None, None, None, "unittest-complete")
+      val check = RepositorySyncNativeMergeValidation.Check("python-tests", 1,
+        workspace = Some(alias.value), native = Some(request))
+      val base = slot.copy(checks = Vector(check))
+      val compile = RepositorySyncNativeMergeValidation.Check("purpose-compile", 2,
+        WorkflowSbtValidation.Kind.Compile, Some(alias.value))
+      When("the native batch replaces SBT batching and the workspace binding is resolved again")
+      val before = RepositorySyncSessionWorkspace.slots(base, Vector(compile), nativeBatch = true)
+      val after = RepositorySyncSessionWorkspace.slots(base, Vector.empty, nativeBatch = true)
+      Then("the executable slot stays stable and only the exact old slot can be read as legacy")
+      before._1 shouldBe after._1
+      before._1.checks shouldBe Vector(check)
+      before._2 shouldBe Some(base.copy(checks = Vector(check, compile)))
+      RepositorySyncSessionWorkspace.slots(base, Vector(compile), nativeBatch = false) shouldBe
+        ((base.copy(checks = Vector(check, compile)), None))
+    }
+    "replace only an unselected legacy placeholder with a registered candidate-native check" in {
+      val unavailable = RepositorySyncNativeMergeValidation.Check("python-unittest", 1, setupRequired = Some("Missing Python binding"))
+      val fallback = RepositorySyncNativeMergeValidation.Check("purpose-compile", 1,
+        WorkflowSbtValidation.Kind.Compile, Some(alias.value))
+      val request = WorkflowValidation.Request("declared-native", WorkflowValidation.Purpose.Test,
+        WorkflowValidation.Selection(WorkflowValidation.SelectionKind.All, Vector.empty), "fixed-native",
+        alias.value, None, None, None, "fixed-native-complete")
+      val native = RepositorySyncNativeMergeValidation.Check(request.check, 1,
+        workspace = Some(alias.value), native = Some(request))
+      val before = slot.copy(checks = Vector(unavailable, fallback))
+      val after = slot.copy(checks = Vector(native))
+      val pending = progress.copy(selection = None, receipts = Vector.empty, assessment = None, review = None,
+        reusable = Vector.empty, ordinaryGroups = Map.empty)
+      RepositorySyncSessionWorkspace.unselectedNativeReplacement(pending, before, after) shouldBe true
+      val issued = pending.copy(selection = Some(RepositorySyncProgramImpact.Selection("FULL", "Issued", Vector(native), Vector.empty)))
+      RepositorySyncSessionWorkspace.unselectedNativeReplacement(issued, before, after) shouldBe false
+      RepositorySyncSessionWorkspace.unselectedNativeReplacement(pending, before.copy(checks = Vector(fallback)), after) shouldBe false
+      RepositorySyncSessionWorkspace.unselectedNativeReplacement(pending, before, after.copy(workspace = "other-copy")) shouldBe false
+    }
     "round trip actual typed materialization and observations and reject crossed fields" in {
       val material = take(R.materializationC(candidate, materialization))
       val observedRoot = take(R.rootC(root))

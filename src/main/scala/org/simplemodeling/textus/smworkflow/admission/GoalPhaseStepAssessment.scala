@@ -125,12 +125,26 @@ private[smworkflow] object GoalPhaseStepAssessment {
     structural: RepositorySyncNativeMergeValidation.Receipt,
     selected: Vector[GoalPhaseNativeValidation.Check],
     receipts: Vector[RepositorySyncNativeMergeValidation.Receipt], ordinaryFull: Boolean = false,
-    batchCompile: Boolean = false): Consequence[Result] = for {
+    batchCompile: Boolean = false, unregisteredInputs: Vector[String] = Vector.empty,
+    unregisteredOnly: Boolean = false, registeredOnly: Boolean = false): Consequence[Result] = for {
     _ <- if (policyShape(policy) && policy.carLint == "off" && text(reference) && structural != null &&
         structural.termination == "exited" && structural.exitCode.contains(0) &&
         org.goldenport.cncf.processexecution.GitIndexCheck.parseStoredC(0, structural.stdout, structural.stderr).isSuccess)
       Consequence.unit else invalid("purpose assessment requires its actual structural receipt and selected policy")
-    _ <- if (policy.kind == "documentation" && selected.isEmpty && receipts.isEmpty) Consequence.unit
+    _ <- if (unregisteredOnly) {
+      if (policy.kind == "code" && policy.scalaLint == "off" && selected.isEmpty && receipts.isEmpty &&
+          !batchCompile && unregisteredInputs.nonEmpty &&
+          unregisteredInputs.forall(RepositorySyncNativeConflictInput.relative)) Consequence.unit
+      else invalid("Purpose unregistered validation must retain its actual skipped paths and no product receipts")
+    } else if (policy.kind == "documentation" && selected.isEmpty && receipts.isEmpty) Consequence.unit
+    else if (registeredOnly && policy.kind == "code" && !batchCompile && selected.nonEmpty &&
+        !selected.exists(_.native.exists(_.purpose == WorkflowValidation.Purpose.Test))) {
+      if (selected.map(_.identity) == receipts.map(_.identity) &&
+          selected.zip(receipts).forall((check, receipt) => RepositorySyncNativeMergeValidation.productSuccessful(receipt, check.repositoryCheck)) &&
+          (policy.scalaLint == "off" || selected.exists(_.sbtKind.contains(WorkflowSbtValidation.Kind.FixCheck))))
+        Consequence.unit
+      else invalid("Purpose assessment requires the exact successful applicable check receipts")
+    }
       else if (policy.kind == "code" && selected.exists(_.native.nonEmpty))
         WorkflowRepairAssessment.purposeMixedChecksC(policy.scalaLint, selected, receipts,
           requireBehavior = !batchCompile, allowFullTest = ordinaryFull, requireCompilation = batchCompile)
@@ -149,9 +163,12 @@ private[smworkflow] object GoalPhaseStepAssessment {
       else WorkflowRepairAssessment.checksC(policy.kind, policy.scalaLint, selected, receipts)
     immediate = policy.observations.exists(_.timing == "immediate")
     branch = if (policy.detailedReview == "required" || immediate) "detailed-review" else "admit"
+    reason = if (unregisteredOnly)
+      "Actual structural check passed; no product check ran or passed for these inputs"
+    else if (branch == "admit") "Actual purpose candidate structural and selected product checks passed with no immediate obligation"
+    else "Selected independent purpose review remains required; successful validation is not review acceptance"
   } yield Result(policy, candidate, reference, selected.map(_.identity), branch,
-    if (branch == "admit") "Actual purpose candidate structural and selected product checks passed with no immediate obligation"
-      else "Selected independent purpose review remains required; successful validation is not review acceptance",
+    reason + (if (unregisteredInputs.isEmpty) "" else "; skipped unregistered product validation for: " + unregisteredInputs.mkString(", ")),
     "not-selected", if (branch == "admit") "not-executed" else "required")
 
   def admission(result: Result): Admission = Admission(result.validationReference + ":step-admission", result)

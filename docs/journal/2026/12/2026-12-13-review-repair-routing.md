@@ -172,3 +172,30 @@ and paid cost, with unknowns visible. Compare missed defects, false findings
 and rework by independent adjudication. Promote a change only when more
 work completes locally or on the verified daily route at preserved quality.
 Report the incremental cost of any extra rounds alongside the gain.
+
+## Mini follow-up 2026-12-18
+
+Window: December 12 00:00 to December 18 12:00 JST on Mini. Read the checkout
+logs at `target/sm-workflow/logs/ai-opportunities.jsonl` for sm-workflow-dev,
+goldenport-cncf, simple-modeler, textus-ai-core and cozy. The latest event was
+December 16 at 16:28 JST. The later interval has unknown coverage. This
+window overlaps Phase 34. Join by Session, opportunity, candidate and attempt
+before comparing cohorts. Count one exclusion per opportunity using
+`included-ai/not-dispatched`. Candidate and skip events can repeat the reason.
+
+| Observation | Change and evidence required |
+|---|---|
+| 57 missing references (34 repairs, 23 reviews) across CNCF 38, SimpleModeler 7, Textus AI 6 and Cozy 6 | Resolve retained references on the Phase 38 destination against the issued candidate and scope. Distinguish absent, unreadable, stale and out-of-scope inputs. Supply authorized excerpts to the same renderer used by GoalPhase. |
+| 25 unsupported kinds (14 implementations, 11 delivery acceptances), 20 constrained CNCF repairs | Record capability and binding at selection. Preserve required actor and independence. Count intentional exclusions separately from preventable fallback. |
+| 105 Claude non-evaluations, including 47 oversized reviews (45 Step, two Phase) and two missing repair recipes | Evaluate CLI capacity from common facts before serializing API input. Build a bounded repair request from the issued paths, diagnostics and expected checks. Trace CLI exit, parsed proposal, application and validation. Preserve an eligible fallback when CLI is unavailable. |
+| Four Ollama repairs returned context-incomplete, 13 input-size skips | Compare the P36-03 evidence inventory with the rendered excerpts and requested ranges. Measure bytes and tokens for every round, including abandoned attempts. |
+| Eight daily reviews, four typed refusals, two explicit admissions on P17-14. Six daily repairs. 29 unclassified repair exits across the workflow | Capture the first failed boundary and diagnostic reference before normalization. Join proposal, applied delta and check receipt. Separate an admitted request for repair from final acceptance. |
+| 247 Codex admissions across work kinds | Compare eligible cases only. Attribute fallback to the preceding decision, count direct assignments separately and report quality, rework, elapsed time and all-round tokens per accepted task. |
+
+Reconcile the Home provider-routing log with workflow receipts by attempt
+and the daily ledger by settlement. The Home log includes probes and repeated
+launch events. Two prepaid completions lack a corresponding confirmed project
+launch in this sample. Keep unmatched records separate. Test share and margin
+with a fixed allowance fixture and distinguish pre-change usage from the
+50/50 configuration. Verify a missing log interval with a known issued job
+and show coverage through the last attributable result after restart.

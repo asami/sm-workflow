@@ -716,7 +716,8 @@ final class NativeHumanDecisionPreparationSpec extends AnyWordSpec with Matchers
         val repository = take(NativeHumanDecisionContext.repositoryC(call.core, _goal.repositoryQuestion))
         val split = take(NativeHumanDecisionContext.splitC(call.core, _split.scopeQuestion))
         val ordinarychoices = GoalPhaseOrderedHumanDecision.choices.filterNot(Set(
-          "AuthorizeNewAttempt", "AdoptDevelopmentReconstruction", "KeepCurrentRequirements"))
+          "AuthorizeNewAttempt", "AdoptDevelopmentReconstruction", "KeepCurrentRequirements",
+          GoalPhaseOrderedHumanDecision.deferStepEvidenceChoice))
         When("public preparation consumes each selected answer while unused annotations vary")
         val goals = ordinarychoices.map(choice => evidence(take(Preparation.goalC(goal,
           goalAnswer.copy(choice = choice, rationale = null), reference, execution, participant, issuer, now))))

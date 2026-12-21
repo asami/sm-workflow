@@ -1649,21 +1649,19 @@ it in-process requires an already selected supported interpreter. An unavailable
 managed interpreter is an environment precondition failure. Do not download an
 interpreter, fall back to system Python or treat that failure as model absence.
 
-For artifact-backed agent work eligible for the handoff, retain `prepare` and
-call `claim_launch` with its state and the unchanged Request before spawning.
-Retain the claim and invoke `collaboration.spawn_agent` exactly once with the
-exact short `launch` returned by the claim, including its task name and message.
-That message references a separate retained handoff file containing the complete
-generated instructions, which the worker must read in full before acting. Pass
-those exact arguments and the genuine tool return to `launched`; do not spawn
-from the earlier prepared launch. Applicable direct unpinned, non-artifact work
-uses its original prepared launch arguments. For a direct `supplied_review`
-package, use its prepared launch directly and keep it self-contained without
-asking the reviewer to read an artifact, repository or files. The adapter copies the matching native
-role's execution instructions into a fresh context (`agent_type=default`,
-`fork_turns=none`), preserving selected `model` and `reasoning_effort` instead of
-using a fixed Sol Medium role. This grants no new effects. Retain the whole
-adapter state as ordinary caller evidence. `complete` binds the actual agent ID
+For retained-Request agent work that permits reading its artifacts, call
+`claim_launch` with the `prepare` state and the same issued Request before
+spawning. The adapter saves the full instructions in the task's checkout and
+returns short, exact `collaboration.spawn_agent` arguments. Pass the returned
+`launch` object to the tool verbatim. The worker reads the complete handoff
+file before acting. Supplied-package-only reviews still receive their package
+directly under their no-read/no-tool instructions.
+
+Invoke the tool once and pass the exact arguments and actual `task_name`
+return (or an exposed `agent_id` alias) to `launched`. Preserve the selected
+`model` and `reasoning_effort` and the fresh context (`agent_type=default`,
+`fork_turns=none`). Retain the whole adapter state as caller evidence.
+`complete` binds the actual agent ID
 and its genuine semantic payload, optional provider observations and retained
 resources. Launch configuration is never provider-observed evidence. Omitted
 observed model/effort stay unknown. `restore` requires the exact original Request
@@ -1686,6 +1684,18 @@ directive, altered message, unmatched identity or ambiguous outcome is not a
 successful dispatch, and a later retry cannot establish first-launch fidelity.
 Unknown or possibly active effects require observation and the applicable
 admission route, not a blind retry; confirmed nonstart remains distinct.
+
+
+For `sm-workflow.phase-design-state.v1` with `disposition=caller-ready`,
+follow the [Phase and Step design caller](../../docs/spec/native-host-execution.md#phase-and-step-design-caller)
+using the runtime's captured caller identity, versioned model and reasoning
+effort. Claim that exact attempt. Pass the short `launch` returned by
+`phase_design_prepare` unchanged to the tool once. If already claimed and
+prepared with a literal message, and actual tool activity confirms no launch,
+use `phase_design_handoff` with the saved prepare output, current claimed state
+and original evidence directory. Keep the existing claim. For a launched or
+unresolved attempt, collect its actual outcome. Report the actual returned
+evidence and use ordinary Advance after the report.
 
 The adapter's `rejected` operation permits another captured candidate only for
 `kind=model-effort-unavailable`, `executionStarted=false` and a genuine typed

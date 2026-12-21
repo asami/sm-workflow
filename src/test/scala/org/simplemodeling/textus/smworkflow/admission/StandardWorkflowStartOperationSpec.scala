@@ -67,9 +67,15 @@ final class StandardWorkflowStartOperationSpec extends AnyWordSpec with Matchers
         override protected def process_plan(root: Path, scenario: String, goal: ThreeWorkflowRuntimeParameters.Goal): Json =
           StandardWorkflowStartOperationSpec.this.process_plan(root, scenario, goal)
         def submit(episode: RecoveryEpisode, work: V.GoalPhaseAdvanceResult, value: V.GoalPhaseWorkResult, name: String): Unit =
-          episode.invoke[V.GoalPhaseWorkSubmissionResult](work.submitOperation.get, List(
-            Property("sessionId", work.submitSessionId.get, None), Property("result", value, None),
-            Property("resultReference", V.WorkflowArtifactReference(name, "1"), None))).accepted shouldBe true
+          episode.invoke[V.GoalPhaseWorkSubmissionResult](work.submitOperation.get,
+            fixture_goal_submission(episode.prepare, work, value, name)).accepted shouldBe true
+        def implement(episode: RecoveryEpisode, work: V.GoalPhaseAdvanceResult): Unit = {
+          Files.writeString(episode.root.resolve("repository/value.txt"), "selected semantic change\n")
+          episode.invoke[V.GoalPhaseWorkSubmissionResult](work.submitOperation.get,
+            fixture_goal_implementation(episode.prepare, work)).accepted shouldBe true
+        }
+        def accept(episode: RecoveryEpisode, review: V.GoalPhaseAdvanceResult): Unit =
+          accept_fixture_goal_step(episode.prepare, review, episode.call)
       }
       val root = Fixture.newKnownRoot("standard-inventory")
       val product = "src/test/scala/ProductCheck.scala"
@@ -90,8 +96,8 @@ final class StandardWorkflowStartOperationSpec extends AnyWordSpec with Matchers
       Fixture.inKnownEpisode(root, initialize = true) { episode =>
         identity = episode.start().sessionId
         original = Some(episode.advance(identity))
-        episode.submitImplementation(original.get).accepted shouldBe true
-        episode.acceptStep(episode.advance(identity))
+        Fixture.implement(episode, original.get)
+        Fixture.accept(episode, episode.advance(identity))
         repair = Some(episode.advance(identity))
         repair.get.work.get.kind shouldBe "RepairStep"
         repair.get.work.get.completed.map(_.step) shouldBe Vector("step-1")

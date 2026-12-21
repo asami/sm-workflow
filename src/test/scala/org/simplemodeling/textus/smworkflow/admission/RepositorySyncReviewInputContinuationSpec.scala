@@ -302,6 +302,29 @@ final class RepositorySyncReviewInputContinuationSpec extends AnyWordSpec with M
       invalidtargets.foreach(_.isLeft shouldBe true)
       invaliddirections.foreach(_.isSuccess shouldBe false)
     }
+
+    "continue technical input review after a retained merge check continuation" in {
+      Given("a staged successor with its own pending and validated references")
+      def _with_namespace_(namespace: String): R.Target = {
+        val pending = target.candidate.pending.copy(reference =
+          ContextReference("session:native-" + S.phaseKey(target.phase, namespace, "pending-merge"), "1"))
+        val validated = target.validated.copy(reference =
+          ContextReference("session:native-" + S.phaseKey(target.phase, namespace, "merge-validated"), "1"))
+        target.copy(namespace = namespace, candidate = target.candidate.copy(pending = pending), validated = validated)
+      }
+      val successor = _with_namespace_("merge-check-continuation-614")
+      val result = M.Result("decision-needed", "Technical mapping for the successor", Vector.empty, Some(mapping))
+
+      When("the saved review is bound to the actual successor and the same original validation")
+      val direction = take(R.semanticDirectionC(successor, result, successor.review.result))
+
+      Then("the successor is accepted and crossed or malformed namespaces are rejected")
+      direction.target shouldBe successor
+      direction.reference shouldBe successor.review.result
+      R.decodeTarget(successor.asJson) shouldBe Right(successor)
+      R.decodeTarget(successor.copy(validated = target.validated).asJson).isLeft shouldBe true
+      R.decodeTarget(_with_namespace_("merge-check-continuation-0").asJson).isLeft shouldBe true
+    }
   }
 
   "P8-03 prospective technical classification" should {
@@ -660,6 +683,21 @@ final class RepositorySyncReviewInputContinuationSpec extends AnyWordSpec with M
       target.asJson.noSpaces should not include "stdout"
       target.asJson.noSpaces should not include "stderr"
       target.asJson.noSpaces should not include "complete local candidate diff"
+    }
+
+    "allow registered recognition of the same independently classified packaged input" in {
+      Given("a previously unknown skill and the independent classification on the original candidate")
+      val path = "skills/probe/SKILL.md"
+      val initial = original.copy(ordinaryUnknownPaths = Some(original.unknownPaths))
+      val host = initial.copy(consumedPaths = (initial.consumedPaths :+ path).sorted,
+        unknownPaths = initial.unknownPaths.filterNot(_ == path),
+        ordinaryUnknownPaths = initial.ordinaryUnknownPaths.map(_.filterNot(_ == path)))
+      When("the host now recognizes exactly that resource as a consumed input")
+      Then("the technical result can be reused while conflicting or crossed classifications still refuse")
+      R.technicalHostCompatible(host, initial, proposed) shouldBe true
+      R.technicalHostCompatible(host, initial, proposed.copy(consumedPaths = proposed.consumedPaths.filterNot(_ == path))) shouldBe false
+      R.technicalHostCompatible(host.copy(changedPaths = host.changedPaths :+ "unrelated"), initial, proposed) shouldBe false
+      R.technicalHostCompatible(host.copy(unknownPaths = host.unknownPaths.filterNot(_ == "README.md")), initial, proposed) shouldBe false
     }
   }
 

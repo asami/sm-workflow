@@ -225,11 +225,12 @@ private[smworkflow] object RepositorySyncDirectoryList {
           response <- _response_c(identity, revision, value, storage, call)
         } yield response
         else for {
-          input <- if (refresh) Consequence.success(Record.data("syncMode" -> "FULL_STATE"))
-            else NativeWorkflowOperationInput.recordC(Action.this.request, "input")
-          _ <- if (DevelopmentOperationalView.json(input).asObject.exists(_.keys.toSet.subsetOf(Set("syncMode", "mainIntegration", "uncommittedPolicy"))) &&
-              input.getString("syncMode").contains("FULL_STATE")) Consequence.unit
-            else _invalid("directory-list input requires explicit syncMode FULL_STATE and optional synchronization policies")
+          input <- if (refresh) Consequence.success(Record.empty)
+            else NativeWorkflowOperationInput.optionalRecordC(Action.this.request, "input").map(_.getOrElse(Record.empty))
+          _ <- if (DevelopmentOperationalView.json(input).asObject.exists(fields =>
+              fields.keys.toSet.subsetOf(Set("syncMode", "mainIntegration", "uncommittedPolicy")) &&
+                fields("syncMode").forall(_.asString.contains("FULL_STATE")))) Consequence.unit
+            else _invalid("directory-list input accepts optional syncMode FULL_STATE and optional synchronization policies")
           loaded <- existing match {
             case Some(current) => for {
               retained <- adapter.loadRetainedC(_reference(identity, current.revision.value.toString))(using context)

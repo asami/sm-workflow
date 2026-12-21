@@ -57,10 +57,13 @@ final class GoalPhaseFixCheckDeferralSpec extends AnyWordSpec with GivenWhenThen
       inKnownEpisode(root, initialize = true, componentInstance = "default") { episode =>
         val identity = episode.start().sessionId
         episode.call(R.describeOperation, List(Property("sessionId", identity, None))).isSuccess shouldBe false
-        episode.submitImplementation(episode.advance(identity)).accepted shouldBe true
+        val implementation = episode.advance(identity)
+        Files.writeString(root.resolve("repository/value.txt"), "selected semantic change\n")
+        episode.invoke[V.GoalPhaseWorkSubmissionResult](implementation.submitOperation.get,
+          fixture_goal_implementation(episode.prepare, implementation)).accepted shouldBe true
         val review = episode.advance(identity)
         review.work.get.kind shouldBe "ReviewStep"
-        episode.acceptStep(review)
+        accept_fixture_goal_step(episode.prepare, review, episode.call)
         When("ordinary Advance reaches the unissued whole-Phase candidate")
         episode.call("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(identity)).isSuccess shouldBe false
         val before = episode.current(identity)

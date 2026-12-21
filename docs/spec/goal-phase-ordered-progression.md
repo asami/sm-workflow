@@ -1,5 +1,30 @@
 # GoalPhase ordered progression
 
+## Plan checks in Phase and Step design
+
+The selected Plan supplies the registered Step checks and Phase closure checks.
+Phase design returns scope, dependencies, condition coverage and design
+guidance. Its `validationNotes` and `closureNotes` describe the existing
+checks. Step design can provide similar guidance in `testNotes`. The native
+adoption operation sets `validation`, `closureChecks` and `testTargets` from
+the Plan. The executable check inventory comes from the selected Plan even
+when an older caller returns values in those fields.
+
+A caller report distinguishes an unconfirmed terminal result, an observed
+attribution mismatch, and a completed, attributable result with an invalid
+design. Invalid designs identify the offending field or Step. A completed
+invalid design may be followed by a new native design intent under the same
+Session when the retained caller capture establishes completion and
+attribution. Unconfirmed execution and attribution mismatch hold the pending
+frontier.
+
+Ordinary Advance can reassess the earlier combined refusal using its retained
+claim-bound caller capture. An adopted result uses the registered Plan checks
+and continues through the ordinary Step strategy and implementation issuance.
+The prior receipt, the exact reported bytes, and the Session history stay
+available. The reassessment performs no provider call. An unmatched or
+unconfirmed result leaves the original hold in place.
+
 ## Current C18 ordered Phase contract — 2026-10-12
 
 This section and the linked [normal host contract](normal-three-workflow-host.md)
@@ -441,6 +466,22 @@ remain at Decision without reopening committed Steps or refunding allowance.
 Four connected groups await fresh1027 with the complete GoalPhase/common guard.
 Original9/history/closed3/3/full680/same ACTIVE Goal remain unchanged; no Phase
 or Goal acceptance. See [current candidate](https://github.com/asami/sm-workflow/blob/9debf6484e3e16e6739b83688a30a814772c7b29/docs/journal/2026/10/2026-10-06-three-workflow-resumption.md).
+
+## Next Step design after planning commits
+
+Step design uses the accepted predecessor commit and the retained candidate
+that was checked and closed. When a predecessor was closed on a descendant
+parent, the next Step can use it if the retained lineage matches actual Git.
+Each intervening commit must add or modify regular Phase planning documents
+outside that predecessor's Step scope. A commit with such a planning change
+may also add regular Markdown entries under
+`docs/journal/YYYY/MM/YYYY-MM-DD-topic.md` outside that scope. Journal-only
+commits and changes to existing journal entries remain outside this route.
+The selected Plan and
+accepted review or admission remain bound to their original records. A
+different candidate tree, crossed parent, or intervening code change
+prevents Step design from being issued. Once a design is issued, its claim and
+result use the retained strategy and predecessor records.
 
 ## Current result —1026 native ordered commits and all-three regressions PASS
 

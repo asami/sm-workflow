@@ -1,7 +1,7 @@
 package org.simplemodeling.textus.smworkflow.admission
 
-import io.circe.Encoder
-import io.circe.generic.semiauto.deriveEncoder
+import io.circe.{Decoder, Encoder, Json}
+import io.circe.generic.semiauto.{deriveDecoder, deriveEncoder}
 import io.circe.syntax.*
 
 /** Read-only extraction from the actual retained check, never a command or a
@@ -32,13 +32,21 @@ private[smworkflow] object IncrementalSbtFailureDiagnosis {
     extractionSource: String, coverage: String, sources: Vector[Source],
     groups: Vector[Group], omittedGroups: Int, testExecution: Execution)
   given Encoder[Location] = deriveEncoder
+  given Decoder[Location] = deriveDecoder
   given Encoder[Assertion] = deriveEncoder
+  given Decoder[Assertion] = deriveDecoder
   given Encoder[Occurrence] = deriveEncoder
+  given Decoder[Occurrence] = deriveDecoder
   given Encoder[Group] = deriveEncoder
+  given Decoder[Group] = deriveDecoder
   given Encoder[Source] = deriveEncoder
+  given Decoder[Source] = deriveDecoder
   given Encoder[BlockedSelection] = deriveEncoder
+  given Decoder[BlockedSelection] = deriveDecoder
   given Encoder[Execution] = deriveEncoder
+  given Decoder[Execution] = deriveDecoder
   given Encoder[View] = deriveEncoder
+  given Decoder[View] = deriveDecoder
 
   // Display policy only. The original captures and line references remain
   // available; omitted display content never becomes lost source or PASS.
@@ -54,6 +62,43 @@ private[smworkflow] object IncrementalSbtFailureDiagnosis {
   private val _counts = "^Tests: succeeded ([0-9]+), failed ([0-9]+),.*$".r
   private val _suites = "^Suites: completed ([0-9]+), aborted ([0-9]+).*$".r
   private val _expected = "(?is).*expected:\\s*(.*?)\\s*(?:\\n|;)\\s*actual:\\s*(.*)".r
+  private val _assertion_site = "^.+ \\(([A-Za-z_][A-Za-z0-9_$]*\\.scala):([0-9]+)\\)\\s*$".r
+  private val _compiler_code = "^-- \\[(E[0-9]+)\\].*$".r
+
+  def trendFindings(view: View): Vector[String] = {
+    if (view.omittedGroups != 0 || view.sources.exists(_.sourceLoss != "none-observed")) Vector.empty
+    else {
+      val groups = view.groups.filterNot(_.kind == "compilation-failure")
+      val findings = groups.flatMap(group => group.occurrences.map(_trend_finding(view.check, group, _)))
+      if (groups.exists(_.omittedOccurrences != 0) || findings.exists(_.isEmpty)) Vector.empty
+      else findings.flatten.distinct
+    }
+  }
+
+  private def _trend_finding(check: String, group: Group, occurrence: Occurrence): Option[String] = {
+    val detail = if (occurrence.omittedCharacters != 0) None else group.kind match {
+      case "test-failure" => for {
+        suite <- occurrence.precedingSuiteHeader
+        test <- occurrence.test.filter(_.nonEmpty)
+        line <- _lines(occurrence.context).lift(occurrence.firstLine - occurrence.contextFirstLine + 1)
+        site <- _plain(line).trim match {
+          case _assertion_site(file, n) if suite.split("\\.").last + ".scala" == file => _number(n)
+          case _ => None
+        }
+      } yield Vector(suite, test, site.toString)
+      case "compiler-error" => for {
+        location <- occurrence.location
+        code <- group.message match {
+          case _compiler_code(value) => Some(value)
+          case _ => None
+        }
+        offset = location.file.lastIndexOf("/src/")
+        source <- Option.when(offset >= 0)(location.file.drop(offset + 1))
+      } yield Vector(code, source, location.line.toString, location.column.fold("")(_.toString))
+      case _ => None
+    }
+    detail.map(parts => "validation-diagnostic:" + Json.arr((Vector(check, group.kind) ++ parts).map(Json.fromString)*).noSpaces)
+  }
 
   private def _plain(value: String): String =
     _ansi.replaceAllIn(value, "").replaceFirst("^\\[(?:info|error|warn|debug)\\] ?", "")
@@ -80,7 +125,9 @@ private[smworkflow] object IncrementalSbtFailureDiagnosis {
     anchors.zipWithIndex.map { case ((start, kind), ordinal) =>
       val end = anchors.lift(ordinal + 1).map(_._1).getOrElse(lines.size)
       val block = lines.slice(start, end)
-      val before = math.max(0, start - 2)
+      // Compiler evidence sidecars can occupy a preceding physical line.
+      // The diagnostic must fit before its bounded context can be used for edits.
+      val before = if (kind == "compiler-error") start else math.max(0, start - 2)
       val context = raw.slice(before, end).mkString("\n")
       val prefix = lines.take(start).reverse
       // Suite attribution is deliberately absent unless a rendered ScalaTest
@@ -90,15 +137,15 @@ private[smworkflow] object IncrementalSbtFailureDiagnosis {
       val configuration = block.collectFirst { case _task(_, c) => c }
       val project = block.collectFirst { case _task(p, _) if p != null => p }
       val assertion = block.mkString("\n") match {
-        case _expected(expected, actual) => Some(Assertion(expected.trim, actual.trim))
+        case _expected(expected, actual) => Some(Assertion(expected.trim.take(_context), actual.trim.take(_context)))
         case _ => None
       }
       val occurrence = Occurrence(stream, start + 1, end, before + 1, end,
         context.take(_context), math.max(0, context.length - _context), suite.map(_.dropRight(1)),
         Option.when(kind.startsWith("test-"))(lines(start).replaceAll("\\*\\*\\*.*", "").stripPrefix("- ").trim),
         project, configuration, _location(lines(start)), assertion,
-        block.filter(x => x.startsWith("Caused by:") || x.startsWith("Cause:")),
-        block.filter(x => _frame.matches(x.trim)))
+        block.filter(x => x.startsWith("Caused by:") || x.startsWith("Cause:")).take(8).map(_.take(512)),
+        block.filter(x => _frame.matches(x.trim)).take(8).map(_.take(512)))
       (kind, block.mkString("\n"), occurrence)
     }
   }
@@ -113,6 +160,9 @@ private[smworkflow] object IncrementalSbtFailureDiagnosis {
   def extract(receipt: RepositorySyncNativeMergeValidation.Receipt, kind: WorkflowSbtValidation.Kind,
     revision: String, candidate: GoalPhaseOrderedProgression.Snapshot,
     remainingTestsSelected: Boolean = false): View = {
+    val retained = receipt.managedSbt.flatMap(_.diagnosis)
+    if (retained.nonEmpty && receipt.processObservation.isEmpty)
+      return retained.get.copy(sourceRevision = revision)
     val captures = Vector("stdout" -> receipt.stdout, "stderr" -> receipt.stderr)
     val sources = captures.map { case (stream, text) =>
       val raw = receipt.processObservation.map(p => if (stream == "stdout") p.stdout else p.stderr)

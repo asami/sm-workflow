@@ -61,7 +61,8 @@ private[smworkflow] object GoalPhaseNativeScalaCleanup {
       case Some(parameter) => parameter.value match {
         case ConfigurationValue.StringValue(text) if text.length <= 4194304 =>
           io.circe.jawn.JawnParser(allowDuplicateKeys = false).parse(text).toOption match {
-            case Some(json) if json.hcursor.get[String]("schema").contains("cncf.runtime-process-execution.v10") =>
+            case Some(json) if json.hcursor.get[String]("schema").exists(Set(
+                "cncf.runtime-process-execution.v10", "cncf.runtime-process-execution.v11")) =>
               json.hcursor.get[Vector[Json]]("scalaToolPrograms").toOption match {
                 case Some(rows) if rows.size <= 1024 =>
                   val triples = rows.map(row => for {

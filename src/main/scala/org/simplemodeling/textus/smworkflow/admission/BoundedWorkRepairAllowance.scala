@@ -35,6 +35,26 @@ private[smworkflow] object BoundedWorkRepairAllowance {
       })
   }
 
+  def delegateWindowC(storage: WorkflowComponentStorage, current: InstanceRecord, payload: Payload,
+    core: ActionCall.Core): Consequence[Unit] = {
+    val run = DelegateTaskNativeRun
+    val owner = core.component.get.core.instanceId.canonicalKey
+    val session = current.identity.value
+    val revision = current.revision.value
+    DelegateTaskRepairContinuation.windowBasis(payload, owner, session, revision).fold(run.invalid(_), {
+      case Some(basis) if revision > basis.frontierRevision && payload.state.automaticCount < payload.state.effectiveRepairLimit =>
+        for {
+          original <- run.loadCheckpointC(storage, session, basis.frontierRevision, core)
+          adopted <- run.loadCheckpointC(storage, session, basis.frontierRevision + 1L, core)
+          _ <- if (original.asJson == basis.original.asJson && adopted.asJson == basis.resumed.asJson &&
+            (if (DelegateTaskRepairContinuation.startsWindow(payload))
+            revision == basis.frontierRevision + 1L && payload.asJson == adopted.asJson else true)) Consequence.unit
+            else run.invalid("Repair window issuance crosses its admitted checkpoint")
+        } yield ()
+      case _ => run.invalid("Repair issuance requires an admitted window with remaining allowance")
+    })
+  }
+
   def completionC(run: BoundedWorkNativeRun, storage: WorkflowComponentStorage, current: InstanceRecord,
     core: ActionCall.Core, work: StandaloneFixExecution.Work): Consequence[Option[Allowance]] = for {
     revision <- work.sourceRevision.toLongOption.map(Consequence.success)

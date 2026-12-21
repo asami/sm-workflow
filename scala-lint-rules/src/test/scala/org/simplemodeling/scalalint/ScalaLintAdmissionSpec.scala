@@ -47,6 +47,33 @@ final class ScalaLintAdmissionSpec extends AnyWordSpec with Matchers with GivenW
       ScalaLintAdmission.affected(source, Vector(1)).exists(_.contains(12)) shouldBe true
       intercept[IllegalArgumentException](ScalaLintAdmission.affected("object Broken {", Vector(1)))
     }
+    "limit an explicitly returned match body without narrowing dispatch changes" in {
+      Given("separate match branches, including an unsafe access in a different branch")
+      val branches = """object Cases {
+        |  def choose(value: Option[Int]): Int = {
+        |    value match {
+        |      case Some(number) =>
+        |        number + 1
+        |      case None =>
+        |        value.get
+        |    }
+        |  }
+        |}
+        |""".stripMargin
+      val consumed = branches.replace("    value match {", "    val selected = value match {")
+        .replace("    }\n  }", "    }\n    selected + 1\n  }")
+
+      When("the typed body, the pattern and a match used by the rest of the method are attributed")
+      val body = ScalaLintAdmission.affected(branches, Vector(5))
+      val pattern = ScalaLintAdmission.affected(branches, Vector(4))
+      val intermediate = ScalaLintAdmission.affected(consumed, Vector(5))
+
+      Then("only the returned branch body leaves the other branch outside the blocking scope")
+      body.exists(_.contains(5)) shouldBe true
+      body.exists(_.contains(7)) shouldBe false
+      pattern.exists(_.contains(7)) shouldBe true
+      intermediate.exists(_.contains(7)) shouldBe true
+    }
     "attribute an appended declaration without making its external whitespace separator affect prior declarations" in {
       Given("the connected native fixture's unchanged declarations and appended separator plus new declaration")
       val original = "package example\n" +
@@ -93,6 +120,47 @@ final class ScalaLintAdmissionSpec extends AnyWordSpec with Matchers with GivenW
       structuralranges.exists(_.contains(2)) shouldBe true
       structuralranges.exists(_.contains(4)) shouldBe true
       ScalaLintAdmission.affected(prior, Vector(2)).exists(_.contains(1)) shouldBe true
+    }
+    "keep source documentation outside the blocking scope only when the delta proves a comment-only addition" in {
+      Given("an unchanged partial access, a new explanatory comment and a retained lint directive")
+      val prior = "object ExistingPartial { def unsafe(value: Option[Int]): Int = value.get }\n"
+      val plain = "// Explain the next declaration\n"
+      val directive = "// scalafix:off NoOptionGet\n"
+      val add = "+++ b/Example.scala\n@@ -1,0 +2 @@\n+"
+      val captured = ScalaLintDelta.fromDiff(add + plain).head
+      val suppression = ScalaLintDelta.fromDiff(add + directive).head
+      val replaced = ScalaLintDelta.fromDiff("+++ b/Example.scala\n@@ -2 +2 @@\n-oldCode()\n+" + plain).head
+
+      When("the reporter attributes the token and its origin")
+      val documentation = ScalaLintAdmission.affected(prior + plain, captured)
+      val possibleDirective = ScalaLintAdmission.affected(prior + directive, suppression)
+
+      Then("only the known new ordinary comment has no source impact")
+      documentation shouldBe empty
+      possibleDirective.exists(_.contains(1)) shouldBe true
+      replaced.addedTriviaLines shouldBe empty
+      ScalaLintDelta.read(ScalaLintDelta.add(ConfigFactory.empty(), Vector(captured))) shouldBe Vector(captured)
+    }
+    "keep a private typed signature and its callers in scope without blocking an unrelated member" in {
+      Given("an ordinary private method with one caller and a separate member")
+      val code = """object Example {
+        |  private def selected(value: Int): Int = value
+        |  def caller(value: Option[Int]): Int = {
+        |    selected(value.get)
+        |  }
+        |  def separate(value: Option[Int]): Int = value.get
+        |}
+        |""".stripMargin
+
+      When("the private method signature is edited")
+      val affected = ScalaLintAdmission.affected(code, Vector(2))
+
+      Then("the private method and its caller are affected and the independent member stays outside scope")
+      affected.exists(_.contains(2)) shouldBe true
+      affected.exists(_.contains(4)) shouldBe true
+      affected.exists(_.contains(6)) shouldBe false
+      ScalaLintAdmission.affected(code.replace("private def", "private[Example] def"), Vector(2))
+        .exists(_.contains(6)) shouldBe true
     }
   }
 

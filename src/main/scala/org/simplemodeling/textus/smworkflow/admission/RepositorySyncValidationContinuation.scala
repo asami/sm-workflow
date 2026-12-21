@@ -227,7 +227,7 @@ private[smworkflow] object RepositorySyncValidationContinuation {
   }
   final case class MergeCheckTarget(value: RepositorySyncMergeCheckContinuation.Target) extends AnyTarget {
     def sessionId: String = value.sessionId
-    def choices: Vector[String] = RepositorySyncMergeCheckContinuation.choices
+    def choices: Vector[String] = RepositorySyncRevisedMergeCandidate.availableChoices(value)
   }
   final case class PurposeContentTarget(value: RepositorySyncPurposeContentContinuation.Target) extends AnyTarget {
     def sessionId: String = value.sessionId
@@ -281,7 +281,10 @@ private[smworkflow] object RepositorySyncValidationContinuation {
     case PurposeMaterializationTarget(_) => RepositorySyncPurposeMaterializationContinuation.decodeAnswer(value)
     case PurposeAdditionalTestOnlyTarget(_) => AdditionalTest.decodeAnswer(value)
     case PurposeTestInterruptionTarget(target) => T.decodeAnswer(target, value)
-    case MergeCheckTarget(_) => RepositorySyncMergeCheckContinuation.decodeAnswer(value)
+    case MergeCheckTarget(target) => RepositorySyncMergeCheckContinuation.decodeAnswer(value).flatMap(answer =>
+      Either.cond(RepositorySyncMergeCheckContinuation.admitsAnswer(target, answer.choice,
+        answer.priorExecutionEnded, answer.acceptOriginalUncertainty), answer,
+        "Merge check direction is unavailable for the selected candidate"))
   }
   def decodePublicAnyAnswer(target: AnyTarget, value: Json): Either[String, Answer] =
     GoalPhaseNativeMetadata.normalizePublicJson(value).flatMap(decodeAnyAnswer(target, _))
@@ -571,16 +574,19 @@ private[smworkflow] object RepositorySyncValidationContinuation {
       else if (session.started.current.currentProgression.contains(ProgressionReference("sync.PurposeMaterialized")))
         AdditionalTest.describeC(session, d, core, policy, acknowledge)
       else if (session.started.current.currentProgression.exists(p =>
-          Set("sync.ValidationChecking", "sync.ValidationPreparationRejected")(p.value))) for {
+          Set("sync.ValidationChecking", "sync.ValidationPreparationRejected", "sync.ValidationRepairRequired")(p.value))) for {
         store <- N.bindC(session, d, core, acknowledge)
         candidate <- store.currentMergeCandidateC(session.started.current)
         failed <- C.retainedFailureC(store, candidate.pending, policy, candidate.namespace)
-        result <- if (failed.nonEmpty) RepositorySyncFormalFailureContinuation.describeC(identity, d, definition, core, policy, acknowledge)
-          else RepositorySyncMergeCheckContinuation.describeC(identity, d, definition, core, policy, acknowledge)
+        result <- if (failed.exists(RepositorySyncMergeCheckContinuation.failedFixCheck) ||
+            (failed.isEmpty && !session.started.current.currentProgression.contains(ProgressionReference("sync.ValidationRepairRequired"))))
+          RepositorySyncMergeCheckContinuation.describeC(identity, d, definition, core, policy, acknowledge)
+          else RepositorySyncFormalFailureContinuation.describeC(identity, d, definition, core, policy, acknowledge)
       } yield result
-      else if (session.started.current.currentProgression.exists(p =>
-          Set("sync.PurposeRepairRequired", "sync.ValidationRepairRequired")(p.value)))
+      else if (session.started.current.currentProgression.contains(ProgressionReference("sync.PurposeRepairRequired")))
         RepositorySyncFormalFailureContinuation.describeC(identity, d, definition, core, policy, acknowledge)
+      else if (session.started.current.currentProgression.contains(ProgressionReference("sync.RepairDecisionRequired")))
+        RepositorySyncMergeCheckContinuation.describeC(identity, d, definition, core, policy, acknowledge)
       else if (session.started.current.currentProgression.contains(ProgressionReference("sync.ReviewDecisionRequired")))
         review.map(port => RepositorySyncReviewInputContinuation.describeC(identity, d, definition, core, policy, acknowledge, port))
           .getOrElse(N.invalid("review-input description requires the installed independent review Port"))
@@ -678,7 +684,7 @@ private[smworkflow] object RepositorySyncValidationContinuation {
     convergence: Option[RepositorySyncNativeConvergence.AuthorityPort]): Consequence[V.RepositorySyncAdvanceResult] = for {
     _ <- if (current.lifecycle == Lifecycle.Active && current.suspension.isEmpty) Consequence.unit
       else N.invalid("continuation requires an active unsuspended Session; use the existing owner route")
-    _ <- if (policy == selected.direction.target.validationPolicy) Consequence.unit
+    _ <- if (policy.matchesRetained(selected.direction.target.validationPolicy)) Consequence.unit
       else N.invalid("continuation selected validation policy changed")
     store = base.scoped(selected.namespace, Some(selected.direction))
     integrated <- store.loadC("integrated").flatMap {

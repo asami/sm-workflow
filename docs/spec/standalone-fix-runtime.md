@@ -16,6 +16,38 @@ accepted checks.
 
 ## Public route
 
+The normal one-call entry for an authorized test fix or validation is the
+sm-workflow-distributed caller. Pass the business input unchanged:
+
+```sh
+uv run --no-cache --managed-python --no-python-downloads --script /absolute/shared/scripts/native-goal-command.py \
+  --action start-standalone-fix --executable /absolute/installed/sm-workflow \
+  --runtime-root /absolute/host --task /absolute/host/target/sm-workflow/tasks/owned-task \
+  --output /absolute/host/target/sm-workflow/tasks/owned-task/start \
+  --input /absolute/path/to/input.json --approval /absolute/path/to/host-selected-approval.json
+```
+
+The owning host supplies the actual independently recorded approval through its
+trusted invocation, alongside the ordinary runtime routing arguments. The
+approval object has `schema: "sm-workflow.standalone-start-approval.v1"`,
+`decision: "approve"`, `sourceReference: {identity, revision}` for the actual
+approval, the approved complete `input`, and the configured `participant` and
+`selectionCollection`. The owning caller authenticates the approval source
+before selecting the file, just as for the existing trusted startup importer.
+The program checks the input against that approval before invoking the runtime.
+The native host still checks the principal, selected input, repository, paths,
+and check bindings. The semantic skill supplies the business input.
+
+The entry runs preparation, reads the retained importer, applies it through CNCF
+StartupImport with Start, retains `workflow-session.json`, and issues one
+ordinary Advance. Start and Advance responses are displayed in order and each
+operation keeps its original response and stderr. A refusal before Start stops
+validation. If the first Advance fails after Start, continue the retained
+Session with ordinary `advanceStandaloneFix`. If Start's outcome is uncertain,
+inspect its retained output and resolve that attempt before any new Start.
+
+The individual native operations remain available:
+
 1. `NativeWorkflowPreparationService.prepareStandaloneFixStart` reads a complete
    `StandaloneFixInput` from the normal Resource context and prepares the existing
    finite selection import. Its preparation DTO reuses the repository preparation

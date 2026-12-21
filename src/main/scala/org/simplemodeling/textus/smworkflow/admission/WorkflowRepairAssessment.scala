@@ -83,7 +83,8 @@ private[smworkflow] object WorkflowRepairAssessment {
   }
 
   private def _nonempty_full_test(receipt: V.Receipt): Boolean =
-    receipt.processObservation.exists(process => SbtTestReassessment.assessFull(process).isRight)
+    receipt.managedSbt.exists(ref => ref.fullPassed.contains(true) && V.storedProductOutputValid(receipt)) ||
+      receipt.processObservation.exists(process => SbtTestReassessment.assessFull(process).isRight)
 
   def standaloneSelectionC(input: StandaloneFixExecution.Input,
     selected: Vector[GoalPhaseNativeValidation.Check]): Consequence[Unit] =

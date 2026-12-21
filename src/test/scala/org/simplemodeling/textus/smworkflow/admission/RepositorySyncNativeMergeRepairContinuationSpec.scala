@@ -253,9 +253,17 @@ final class RepositorySyncNativeMergeRepairContinuationSpec extends AnyWordSpec 
       Then("the original resolved candidate passes actual ordinary SBT with its checkout cwd and external PID")
       response.kind shouldBe "Request"
       response.review.get.changedPaths shouldBe Vector("shared.txt")
-      _assert_product_check_(root, response.review.get.checks.last.stdout)
+      val issued = work(RepositorySyncNativeMergeReviewContinuation.completionOperation, R.inputCodec)
+      val input = take(NativeWorkflowOperationOutput.workInputC(issued))
+      input.checks shouldBe empty
+      val encoded = take(WorkflowWorkOrderJsonV1.encodeC(issued, R.inputCodec))
+      encoded should not include "contentBase64"
+      val validation = stage("merge-validated").get
+      val actual = take(input.restoreValidationC(validation))
+      _assert_product_check_(root, actual.checks.last.stdout)
+      input.copy(indexTree = "0" * 40).restoreValidationC(validation).isSuccess shouldBe false
       Files.readString(root.resolve("sbt-executions.txt")).linesIterator.size shouldBe 1
-      work(RepositorySyncNativeMergeReviewContinuation.completionOperation, R.inputCodec)
+      issued
     }
     def completeRepairReview(review: WorkflowInteraction[R.Request, Nothing],
       paths: Vector[String] = Vector("shared.txt")): ContinuationResult[R.Result] = {
@@ -332,7 +340,7 @@ final class RepositorySyncNativeMergeRepairContinuationSpec extends AnyWordSpec 
         initialPacket.get[String]("localDiff").toOption shouldBe Some(issuedReview.localDiff)
         initialPacket.get[String]("remoteDiff").toOption shouldBe Some(issuedReview.remoteDiff)
         initialPacket.get[String]("indexTree").toOption shouldBe Some(issuedReview.indexTree)
-        initialPacket.downField("checks").focus.flatMap(_.asArray).map(_.size) shouldBe Some(issuedReview.checks.size)
+        initialPacket.downField("checks").focus.flatMap(_.asArray).map(_.size) shouldBe Some(issuedReview.validationProof.get.checks.size)
         val gap = "Fixture evidence gap: unexamined binary content"
         val triagePrompt = RepositorySyncNativeMergeReviewContinuation.reviewPrompt(
           issuedReview.copy(judgmentMode = "triage", uncertainties = Vector(gap)))

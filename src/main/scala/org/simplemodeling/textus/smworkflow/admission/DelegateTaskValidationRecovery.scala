@@ -148,6 +148,11 @@ private[smworkflow] object DelegateTaskValidationRecovery {
   } yield observed
   private def availabilityC(p: Payload, current: InstanceRecord, core: ActionCall.Core): Consequence[String] =
     p.validationCaptureReservation match {
+      case None if p.validationSbtIntent.nonEmpty =>
+        WorkflowManagedProcessExecution.readSbtCompletionC(core, p.validationSbtIntent.get).map {
+          case Some(_) => "available"
+          case None => "absent"
+        }.recoverWith(_ => Consequence.success("unavailable-or-unreadable"))
       case None => Consequence.success("not-retained")
       case Some(r) => (for {
         _ <- if (r.workspace == "sm-workflow-validation-artifacts" && r.association.session == current.identity.value &&
@@ -232,14 +237,17 @@ private[smworkflow] object DelegateTaskValidationRecovery {
               binding <- bindingC(target, proof, i.participant, reference)
               _ <- evidence.admitC(selected, reference, binding)
               response <- if (target.retainedOutcome.contains("incomplete")) for {
-                process <- payload.state.receipts.last.processObservation.map(Consequence.success)
-                  .getOrElse(N.invalid("Recorded Incomplete has no genuine native process observation"))
-                _ <- if (proof.rawCapture == "available" && WorkflowSbtCapture.termination(process) == proof.termination &&
-                  (proof.termination != "exited" || WorkflowSbtCapture.exitCode(process) == proof.eventExitCode))
+                receipt <- Consequence.success(payload.state.receipts.last)
+                _ <- if (proof.rawCapture == "available" &&
+                  RepositorySyncNativeMergeValidation.storedProductOutputValid(receipt) &&
+                  receipt.termination == proof.termination &&
+                  (proof.termination != "exited" || receipt.exitCode == proof.eventExitCode))
                   Consequence.unit else N.invalid("Proof contradicts the genuine recorded Incomplete result")
                 next <- N.planRecoveryC(h, current, payload, Direction(target.frontierRevision, reference.identity, reference.revision, target), selected)
                 _ <- N.saveC(h, storage, current, next, selected)
               } yield output(target, "authorized-awaiting-advance")
+              else if (target.captureAvailability == "available" && payload.validationSbtIntent.nonEmpty)
+                N.invalid("Collect the retained managed execution through ordinary Advance")
               else if (target.captureAvailability == "available" && proof.rawCapture == "available") for {
                 observed <- discoverC(payload, current, selected)
                 _ <- if (WorkflowSbtCapture.termination(observed._3) == proof.termination &&

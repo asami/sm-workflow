@@ -282,6 +282,17 @@ private[smworkflow] object GoalPhaseOrderedProgression {
         success(Stage.Validation, newChecks = None, newstepreviewrequired = true)
       else invalid("Review follow-up crosses its exact checked Step candidate")
 
+    private[admission] def resumeToolchainValidationC(snapshot: Snapshot, stepIdentity: String): Consequence[State] =
+      if (!phaseWide && step.identity == stepIdentity && validSnapshot(snapshot) &&
+          candidate.forall(_ == snapshot) && snapshot.head == candidateBase.head &&
+          (stage == Stage.Repair && !policyRepairPending ||
+            stage == Stage.Decision && decisionSource.contains(Stage.Validation)) &&
+          !documentDecision && repairControl.flatMap(_.stop).isEmpty && reviewEvidence.isEmpty &&
+          closureIntent.isEmpty && stepAdmission.isEmpty)
+        success(Stage.Validation, newCandidate = Some(snapshot), newChecks = None, reason = None,
+          newDirective = None, newPendingRepair = None, newpolicypending = false, newstepreviewrequired = true)
+      else invalid("Toolchain retry requires the original stopped Step and unchanged candidate")
+
     def selectedRepairLimit: Int = repairControl.map(_.selectedLimit).getOrElse(plan.repairLimit)
     def effectiveRepairLimit: Int = repairControl.map(_.effectiveLimit).getOrElse(plan.repairLimit)
     private[admission] def reconstructionStoppedRepairReservation: Boolean =
@@ -613,6 +624,17 @@ private[smworkflow] object GoalPhaseOrderedProgression {
           newstepreviewrequired = true)
       else invalid("Step Admission candidate continuation requires its exact unchecked Step and predecessor proof")
 
+    /** The native owner authenticates the blocked review and its Human answer. */
+    private[admission] def closeStepWithEvidenceGapsC(review: GoalPhaseNativeWork.Request, evidence: String): Consequence[State] =
+      if (stage == Stage.Decision && decisionSource.contains(Stage.Review) && !phaseWide && !documentDecision &&
+          pendingRepair.isEmpty && closureIntent.isEmpty && reviewEvidence.isEmpty &&
+          review.kind == "ReviewStep" && review.stepIdentity.contains(step.identity) && review.generation == generation &&
+          review.selectedPlan == plan && review.originalBase == base && review.completed == completed &&
+          candidate.nonEmpty && candidate == review.candidate && checksReceipt.nonEmpty &&
+          checksReceipt == review.checksReceipt && text(evidence))
+        success(Stage.Closing, newReview = Some(evidence), reason = None)
+      else invalid("Step evidence deferral requires its exact checked independent review Decision")
+
     /** Business context only: this projection grants no issue or execution authority. */
     def protectedStepCount(issued: Boolean): Int = cursor +
       (if (cursor < plan.steps.size && (stage != Stage.Implementation || issued)) 1 else 0)
@@ -701,12 +723,16 @@ private[smworkflow] object GoalPhaseOrderedProgression {
       * execution and complete semantic inventory-only result, or the retained
       * manual authority/Human contract. This method performs no file effects.
       */
-    private[admission] def adoptCurrentInventoryRevisionC(proposed: Plan, evidence: String): Consequence[State] = for {
+    private[admission] def adoptCurrentInventoryRevisionC(proposed: Plan, evidence: String,
+      fromCheckedReview: Boolean = false): Consequence[State] = for {
+      origin <- Consequence.success(if (fromCheckedReview) decisionSource.contains(Stage.Review) &&
+        candidate.exists(validSnapshot) && checksReceipt.exists(text) && phaseRecordingPaths.isEmpty &&
+        !policyRepairPending && repairControl.flatMap(_.stop).isEmpty
+      else decisionSource.exists(Set(Stage.Implementation, Stage.Repair)))
       _ <- if (text(evidence) && !evidence.exists(_.isControl) && stage == Stage.Decision &&
           !documentDecision && pendingRepair.isEmpty && closureIntent.isEmpty && phaseReviewedCandidate.isEmpty &&
-          cursor == completed.size && cursor < plan.steps.size && generation < Long.MaxValue &&
-          decisionSource.exists(Set(Stage.Implementation, Stage.Repair))) Consequence.unit
-        else invalid("Current inventory adoption requires its actual current implementation or repair Decision")
+          cursor == completed.size && cursor < plan.steps.size && generation < Long.MaxValue && origin) Consequence.unit
+        else invalid("Current inventory adoption requires its actual current implementation, repair or checked Review Decision")
       _ <- currentInventoryPathsC(plan, proposed, step.identity)
     } yield new State(proposed, Stage.Implementation, cursor, generation + 1, repairs, base, completed,
       None, None, None, None, None, repositoryReceipt, None, None,
@@ -1174,7 +1200,7 @@ private[smworkflow] object GoalPhaseOrderedProgression {
       case RepairWindowHoldAdmitted(evidence) if canHoldPhaseRepair && text(evidence) =>
         success(Stage.Decision, newRepairs = 0, newOrdinaryRepairs = 0,
           newDirective = pendingRepair, newPendingRepair = None, newHeldPhaseRepair = pendingRepair,
-          reason = Some(repairWindowHeldMessage), newcontrol = repairControl.map(_.copy(observations = Vector.empty)),
+          reason = Some(repairWindowHeldMessage), newcontrol = repairControl.map(_.renewed),
           newobservations = Vector.empty)
       case RepairContinuationAdmitted(evidence) if stage == Stage.Decision && text(evidence) &&
           !documentDecision && effectiveRepairLimit > 0 &&
@@ -1184,7 +1210,7 @@ private[smworkflow] object GoalPhaseOrderedProgression {
             (decisionSource.contains(Stage.InspectCandidate) && cursor < plan.steps.size && cursor == completed.size)) =>
         success(Stage.Repair, newGeneration = generation + 1, newRepairs = 1,
           newOrdinaryRepairs = 1, newDirective = pendingRepair, newPendingRepair = None,
-          reason = None, newcontrol = repairControl.map(_.copy(observations = Vector.empty)),
+          reason = None, newcontrol = repairControl.map(_.renewed),
           newobservations = Vector.empty, clear = true)
       case DecisionResumptionAdmitted(evidence) if stage == Stage.Decision && text(evidence) &&
           documentDecision && decisionSource.exists(value => value != Stage.Decision && value != Stage.Closed) =>

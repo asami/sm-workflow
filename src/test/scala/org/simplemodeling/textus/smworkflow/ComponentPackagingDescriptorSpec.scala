@@ -4,6 +4,8 @@ import java.nio.file.{Files, Paths}
 import io.circe.Json
 import io.circe.parser.parse
 import org.goldenport.Consequence
+import org.goldenport.record.{Record, RecordFormat}
+import org.goldenport.record.io.RecordSourceLoader
 import org.goldenport.cncf.component.{ComponentDescriptorLoader, ComponentId}
 import org.scalatest.GivenWhenThen
 import org.scalatest.matchers.should.Matchers
@@ -14,7 +16,7 @@ import org.simplemodeling.textus.smworkflow.value as V
  * @since   Oct.  2, 2026
  *  version Oct. 28, 2026
  *  version Nov. 30, 2026
- * @version Dec.  1, 2026
+ * @version Dec. 17, 2026
  * @author  ASAMI, Tomoharu
  */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -115,7 +117,7 @@ final class ComponentPackagingDescriptorSpec extends AnyWordSpec with Matchers w
       val descriptor = descriptors.headOption.getOrElse(fail("Missing project descriptor"))
       descriptor.schemaVersion shouldBe Some(3)
       descriptor.componentId shouldBe Some(ComponentId("org.simplemodeling.textus.SmWorkflow"))
-      descriptor.version shouldBe Some("0.1.1-SNAPSHOT")
+      descriptor.version shouldBe Some(PackagingInputs.version)
 
       And("the descriptor supplies no settings or extensions that manufacture storage or user authority")
       descriptor.config shouldBe Map.empty
@@ -208,7 +210,7 @@ final class ComponentPackagingDescriptorSpec extends AnyWordSpec with Matchers w
       text(abi, "format") shouldBe "cozy.car.abi-manifest.v2"
       abi.hcursor.downField("component").downField("namespace").as[String] shouldBe Right("org.simplemodeling.textus")
       abi.hcursor.downField("component").downField("id").as[String] shouldBe Right("SmWorkflow")
-      abi.hcursor.downField("component").downField("version").as[String] shouldBe Right("0.1.1-SNAPSHOT")
+      abi.hcursor.downField("component").downField("version").as[String] shouldBe Right(PackagingInputs.version)
       abi.hcursor.downField("abi").downField("version").as[Int] shouldBe Right(1)
       names("GoalPhaseService") should contain theSameElementsAs Vector(
         "startGoalPhase", "advanceGoalPhase", "submitGoalPhaseWorkResult", "submitGoalPhaseOrderedDecision", "submitGoalPhaseFindingRecording",
@@ -434,4 +436,24 @@ final class ComponentPackagingDescriptorSpec extends AnyWordSpec with Matchers w
         "events", "coverage", "returned", "truncated", "ownerDetailsUrl")
     }
   }
+}
+
+/** Derive expected artifact names independently of the CAR descriptors under test.
+  */
+private[smworkflow] object PackagingInputs {
+  private lazy val project = RecordSourceLoader.load(
+    Files.readString(Paths.get("project.yaml")), RecordFormat.Yaml
+  ).toOption.getOrElse(sys.error("Invalid project.yaml"))
+
+  private def required(path: String*): String =
+    path.foldLeft(Option(project): Option[Any]) {
+      case (Some(record: Record), key) => record.getAny(key)
+      case _ => None
+    }.collect { case value: String if value.trim.nonEmpty => value }
+      .getOrElse(sys.error("Missing project.yaml value: " + path.mkString(".")))
+
+  lazy val version = required("project", "component", "version")
+  private lazy val scalaVersion = required("build", "scalaVersion")
+  lazy val jar = Paths.get(s"target/scala-$scalaVersion/textus-sm-workflow_3-$version.jar")
+  lazy val skills = Paths.get(s"target/sm-workflow-skills-$version.zip")
 }

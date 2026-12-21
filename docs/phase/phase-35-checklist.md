@@ -41,3 +41,30 @@ Plan: [Phase 35](phase-35.md)
   inputs with complete coverage and no increase in missed defects or false
   findings. Report Codex fallback, rework, tokens, allowance, paid cost and
   elapsed time per accepted task and overall. Obtain independent review.
+
+## Mini follow-up qualification
+
+- [ ] P35-01 — Reproduce the December 12–18 counts in the journal. Join
+  repeated events once per opportunity and keep retries distinct. Detect a
+  missing event interval using retained work and report unknown usage.
+- [ ] P35-02 — Account for 57 DelegateTask reference gaps across four
+  repositories. Exercise resolvable, missing and stale references for both
+  repair and review. Run one real destination repair and independent review
+  through the shared dispatcher. Classify 25 unsupported jobs and 20 retained
+  constraints by capability and owner.
+- [ ] P35-02 — Explain all 105 Claude non-evaluations, including the 47 size
+  exits. Exercise an eligible CLI repair, a missing recipe and an oversized
+  review through ordinary Advance. Verify actual launch, admission or exact
+  fallback reason, reviewer independence and no unauthorized paid calls.
+- [ ] P35-03 — Replay the four incomplete local repairs and 13 size skips,
+  accounting for overlap with Phase 34. Demonstrate at least one applied,
+  revalidated local repair within the per-round budget.
+- [ ] P35-04 — Trace eight daily reviews and six repairs. Reproduce four
+  typed refusals, accept corrected valid records and reject malformed ones.
+  Resolve the 29 unclassified repair exits to a stage and cause or record
+  the missing historical evidence and verify new diagnostics.
+- [ ] P35-05 — Compare matched ordinary workloads by workflow and work kind.
+  Show fewer avoidable Codex fallbacks at preserved quality. Reconcile
+  provider and workflow logs with settlements by host, pool and allowance
+  day, including retries and unmatched records. Test 50% share and 10%
+  margin once each, exhausted daily allowance and disabled credit fallback.

@@ -10,7 +10,7 @@ import org.goldenport.{Consequence, ConsequenceT}
 import org.goldenport.cncf.action.ActionCall
 import org.goldenport.cncf.component.{ComponentCreate, ComponentOrigin}
 import org.goldenport.cncf.datastore.DataStore
-import org.goldenport.cncf.processexecution.{GitObjectId, GitOperation, GitSelectionId, GitExecutionOutcome, SbtExecutionAttempt, SbtOperation, SbtExecutionOutcome, ValidationCheckId, ValidationCheckTarget, ValidationCheckExecutionAttempt}
+import org.goldenport.cncf.processexecution.{GitObjectId, GitOperation, GitSelectionId, GitExecutionOutcome, SbtDurableExecutionAttempt, SbtExecutionAttempt, SbtOperation, SbtExecutionOutcome, ValidationCheckId, ValidationCheckTarget, ValidationCheckExecutionAttempt}
 import org.goldenport.cncf.processexecution.{ScalaToolApplyTarget, ScalaToolExecutionAttempt, ScalaToolOperation, ScalaToolDisposition, ProcessExecutionTermination}
 import org.goldenport.cncf.workspace.*
 import org.goldenport.cncf.unitofwork.UnitOfWorkOp
@@ -133,28 +133,120 @@ private[smworkflow] object BoundedWorkRuntime {
     deliveryContinuations: Option[Vector[DelegateTaskDeliveryContinuation.Admission]] = None,
     includedAi: Option[BoundedWorkIncludedAi.Attempt] = None,
     phaseWorktreeStart: Option[String] = None,
-    formatting: Option[FormattingProgress] = None)
+    formatting: Option[FormattingProgress] = None,
+    validationSbtIntent: Option[WorkflowSbtCompletion.Intent] = None)
   private given Encoder[DelegateTaskCandidateContinuation.Checkpoint] = deriveEncoder
   private given Decoder[DelegateTaskCandidateContinuation.Checkpoint] = deriveDecoder
   private given Encoder[EstimatedValidationExecution.Compilation] = deriveEncoder[EstimatedValidationExecution.Compilation]
-    .mapJson(_.mapObject(_.filter { case (key, value) => key != "workspace" || !value.isNull }))
+    .mapJson(_.mapObject(_.filter { case (key, value) => !Set("workspace", "managed", "observation")(key) || !value.isNull }))
   private given Decoder[EstimatedValidationExecution.Compilation] = Decoder.instance(cursor => for {
     ordinal <- cursor.get[Int]("ordinal")
     tree <- cursor.get[String]("sourceTree")
-    observation <- cursor.get[Json]("observation")
+    observation <- cursor.get[Option[Json]]("observation")
     workspace <- GoalPhaseNativeMetadata.optional[String](cursor, "workspace")
-  } yield EstimatedValidationExecution.Compilation(ordinal, tree, observation, workspace))
+    managed <- cursor.get[Option[WorkflowSbtCompletion.Reference]]("managed")
+    _ <- Either.cond(observation.nonEmpty != managed.nonEmpty, (),
+      io.circe.DecodingFailure("TestCompile checkpoint requires exactly one observation", cursor.history))
+  } yield EstimatedValidationExecution.Compilation(ordinal, tree, observation.getOrElse(Json.Null), workspace, managed))
   private given Encoder[G.DirtyPath] = deriveEncoder
   private given Decoder[G.DirtyPath] = deriveDecoder
-  given Encoder[Payload] = deriveEncoder[Payload].mapJson(_.mapObject(_.filter {
-    case ("unrelated" | "implementationWorkers" | "supersededWork" | "hygiene" | "records" |
-        "validationCompilations" | "candidateContinuation" | "repairContinuation" | "delegateRepairContinuation" |
-        "delegateSemanticContinuation" | "delegateReviewContinuation" | "validationContinuation" | "validationRecovery" |
-        "validationCaptureReservation" | "managedDependency" | "requestReconstruction" | "dependencyDelivery" |
-        "queueActivated" | "supplementalOwnedPaths" | "deliveryContinuations" | "includedAi" | "phaseWorktreeStart" | "formatting", value) => !value.isNull
-    case _ => true
-  }))
-  given Decoder[Payload] = deriveDecoder
+  given Encoder[Payload] = Encoder.instance { payload =>
+    val fields = Vector(
+      "state" -> payload.state.asJson,
+      "root" -> payload.root.asJson,
+      "branch" -> payload.branch.asJson,
+      "baseHead" -> payload.baseHead.asJson,
+      "implementationWorker" -> payload.implementationWorker.asJson,
+      "unrelated" -> payload.unrelated.asJson,
+      "implementationWorkers" -> payload.implementationWorkers.asJson,
+      "supersededWork" -> payload.supersededWork.asJson,
+      "hygiene" -> payload.hygiene.asJson,
+      "records" -> payload.records.asJson,
+      "validationCompilations" -> payload.validationCompilations.asJson,
+      "candidateContinuation" -> payload.candidateContinuation.asJson,
+      "repairContinuation" -> payload.repairContinuation.asJson,
+      "delegateRepairContinuation" -> payload.delegateRepairContinuation.asJson,
+      "delegateSemanticContinuation" -> payload.delegateSemanticContinuation.asJson,
+      "delegateReviewContinuation" -> payload.delegateReviewContinuation.asJson,
+      "validationContinuation" -> payload.validationContinuation.asJson,
+      "validationRecovery" -> payload.validationRecovery.asJson,
+      "validationCaptureReservation" -> payload.validationCaptureReservation.asJson,
+      "managedDependency" -> payload.managedDependency.asJson,
+      "requestReconstruction" -> payload.requestReconstruction.asJson,
+      "dependencyDelivery" -> payload.dependencyDelivery.asJson,
+      "queueActivated" -> payload.queueActivated.asJson,
+      "supplementalOwnedPaths" -> payload.supplementalOwnedPaths.asJson,
+      "deliveryContinuations" -> payload.deliveryContinuations.asJson,
+      "includedAi" -> payload.includedAi.asJson,
+      "phaseWorktreeStart" -> payload.phaseWorktreeStart.asJson,
+      "formatting" -> payload.formatting.asJson,
+      "validationSbtIntent" -> payload.validationSbtIntent.asJson)
+    Json.fromFields(fields.filterNot { case (key, value) =>
+      value.isNull && key != "implementationWorker"
+    })
+  }
+  given Decoder[Payload] = Decoder.instance { cursor =>
+    for {
+      state <- cursor.get[S.State]("state")
+      root <- cursor.get[String]("root")
+      branch <- cursor.get[String]("branch")
+      baseHead <- cursor.get[String]("baseHead")
+      implementationWorker <- cursor.get[Option[String]]("implementationWorker")
+      unrelated <- cursor.get[Option[Vector[G.DirtyPath]]]("unrelated")
+      implementationWorkers <- cursor.get[Option[Vector[String]]]("implementationWorkers")
+      supersededWork <- cursor.get[Option[String]]("supersededWork")
+      hygiene <- cursor.get[Option[CommitHygiene.Record]]("hygiene")
+      records <- cursor.get[Option[CompletionRecords.Plan]]("records")
+      validationCompilations <- cursor.get[Option[Vector[EstimatedValidationExecution.Compilation]]]("validationCompilations")
+      candidateContinuation <- cursor.get[Option[DelegateTaskCandidateContinuation.Checkpoint]]("candidateContinuation")
+      repairContinuation <- cursor.get[Option[GoalTaskRepairContinuation.Direction]]("repairContinuation")
+      delegateRepairContinuation <- cursor.get[Option[DelegateTaskRepairContinuation.Direction]]("delegateRepairContinuation")
+      delegateSemanticContinuation <- cursor.get[Option[DelegateTaskSemanticContinuation.Direction]]("delegateSemanticContinuation")
+      delegateReviewContinuation <- cursor.get[Option[DelegateTaskReviewContinuation.Direction]]("delegateReviewContinuation")
+      validationContinuation <- cursor.get[Option[GoalTaskValidationContinuation.Direction]]("validationContinuation")
+      validationRecovery <- cursor.get[Option[DelegateTaskValidationRecovery.Direction]]("validationRecovery")
+      validationCaptureReservation <- cursor.get[Option[ValidationCaptureReservation]]("validationCaptureReservation")
+      managedDependency <- cursor.get[Option[GoalPhaseDependencyValidation.ManagedCapture]]("managedDependency")
+      requestReconstruction <- cursor.get[Option[DelegateTaskRequestReconstruction.Checkpoint]]("requestReconstruction")
+      dependencyDelivery <- cursor.get[Option[DependencyDevelopmentDelivery.Binding]]("dependencyDelivery")
+      queueActivated <- cursor.get[Option[String]]("queueActivated")
+      supplementalOwnedPaths <- cursor.get[Option[Vector[String]]]("supplementalOwnedPaths")
+      deliveryContinuations <- cursor.get[Option[Vector[DelegateTaskDeliveryContinuation.Admission]]]("deliveryContinuations")
+      includedAi <- cursor.get[Option[BoundedWorkIncludedAi.Attempt]]("includedAi")
+      phaseWorktreeStart <- cursor.get[Option[String]]("phaseWorktreeStart")
+      formatting <- cursor.get[Option[FormattingProgress]]("formatting")
+      validationSbtIntent <- cursor.get[Option[WorkflowSbtCompletion.Intent]]("validationSbtIntent")
+    } yield Payload(
+      state, root, branch,
+      baseHead, implementationWorker, unrelated,
+      implementationWorkers, supersededWork, hygiene,
+      records, validationCompilations, candidateContinuation,
+      repairContinuation, delegateRepairContinuation, delegateSemanticContinuation,
+      delegateReviewContinuation, validationContinuation, validationRecovery,
+      validationCaptureReservation, managedDependency, requestReconstruction,
+      dependencyDelivery, queueActivated, supplementalOwnedPaths,
+      deliveryContinuations, includedAi, phaseWorktreeStart,
+      formatting, validationSbtIntent)
+  }
+
+
+  def afterCompletedRepair(payload: Payload, completed: S.State): S.State = {
+    val current = payload.state
+    // Keep the original window in the already-admitted checkpoint until the
+    // Repair completes. This also covers checkpoints saved by older versions.
+    if (completed.automaticCount <= current.automaticCount || current.repairControl.stop.isEmpty) completed
+    else {
+      val target = payload.delegateRepairContinuation.filter(_.choice == "ContinueRepair").map(_.target)
+        .orElse(payload.repairContinuation.filter(_.choice == "ContinueRepair").map(_.target))
+      val acknowledged = target.exists { value =>
+        val state = value.hcursor.downField("business").downField("state")
+        state.get[Long]("generation").contains(current.generation) &&
+          state.get[Int]("automaticCount").contains(current.automaticCount) &&
+          state.get[GoalPhaseRuntimeRepairControl.Context]("repairControl").contains(current.repairControl)
+      }
+      if (acknowledged) completed.copy(repairControl = completed.repairControl.renewed) else completed
+    }
+  }
 
   def managedInventoryAllows(payload: Payload, path: String): Boolean =
     payload.supplementalOwnedPaths.forall { paths =>
@@ -246,12 +338,19 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
   } yield next
   def loadPayloadC(storage: WorkflowComponentStorage, id: String, revision: Long,
     core: ActionCall.Core): Consequence[Payload] = for {
+    payload <- loadCheckpointC(storage, id, revision, core)
+    state <- hydrateStateC(payload.state, id, core, Some(payload))
+  } yield payload.copy(state = state)
+
+  /** Historical direction checks compare native wire references. Only consumers of the
+    * actual selected checks need to reopen their associated capture files. */
+  private[admission] def loadCheckpointC(storage: WorkflowComponentStorage, id: String, revision: Long,
+    core: ActionCall.Core): Consequence[Payload] = for {
     port <- storage.bindMechanicalC(advanceOperation, stateCodec)
     saved <- port.loadRetainedC(reference(id, revision))(using core.executionContext)
     payload <- saved.map(x => Consequence.success(x.receipt.payload.value))
       .getOrElse(invalid("Current frontier has no canonical standalone checkpoint"))
-    state <- hydrateStateC(payload.state, id, core, Some(payload))
-  } yield payload.copy(state = state)
+  } yield payload
 
   /** Reopen only the owning destination's exact File references before any
     * behavioral or diagnostic use. Historic work input remains canonically
@@ -264,21 +363,24 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
       hydrated <- receipt.externalCapture match {
         case None => Consequence.success(receipt)
         case Some(ref) => for {
-          check <- state.selected.find(_.identity == receipt.identity).map(Consequence.success)
-            .getOrElse(invalid("External capture has no selected check"))
-          a = ref.association
-          // The artifact belongs to its retained candidate. Ordinary source
-          // reconstruction may advance payload.baseHead without rewriting it.
-          _ <- if (delegation && ref.workspace == "sm-workflow-validation-artifacts" &&
-            core.component.exists(_.core.instanceId.canonicalKey == a.component) && a.session == session &&
-            a.participant == state.participant && a.check == check.identity && a.ordinal == check.ordinal &&
-            state.candidate.exists(c => c.head == a.baseHead && c.tree == a.candidateTree) &&
-            payload.forall(p => p.root == a.root && p.branch == a.branch))
-            Consequence.unit else invalid("External capture crosses its native owner, Session, check or candidate")
-          result <- RepositorySyncNativeMergeValidation.hydrateExternalC(core, receipt, a, limits)
+          _ <- _admit_capture_c(state, session, core, payload, receipt.identity, ref)
+          result <- RepositorySyncNativeMergeValidation.hydrateExternalC(core, receipt, ref.association, limits)
         } yield result
       }
     } yield values :+ hydrated }.map(receipts => state.copy(receipts = receipts))
+  }
+
+  private def _admit_capture_c(state: S.State, session: String, core: ActionCall.Core,
+    payload: Option[Payload], check: String, ref: WorkflowSbtCapture.ExternalReference): Consequence[Unit] = {
+    val association = ref.association
+    // The retained candidate owns the bytes even after source reconstruction.
+    if (delegation && ref.workspace == "sm-workflow-validation-artifacts" &&
+        core.component.exists(_.core.instanceId.canonicalKey == association.component) && association.session == session &&
+        association.participant == state.participant && association.check == check &&
+        state.selected.exists(c => c.identity == check && c.ordinal == association.ordinal) &&
+        state.candidate.exists(c => c.head == association.baseHead && c.tree == association.candidateTree) &&
+        payload.forall(p => p.root == association.root && p.branch == association.branch)) Consequence.unit
+    else invalid("External capture crosses its native owner, Session, check or candidate")
   }
 
   /** Recompose a standard host from its actual native input, without selecting
@@ -745,7 +847,8 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
             next <- S.completedC(work, done.result.value, done.resultReference, allowance, windowLimit)
             references <- recordSemanticEvidenceC(h, core, id, current.revision.value,
               payload.state.stage, done.result.value)
-            retained = next.copy(evidenceReferences = next.evidenceReferences ++ references)
+            accepted = if (work.kind == "Repair") BoundedWorkRuntime.afterCompletedRepair(payload, next) else next
+            retained = accepted.copy(evidenceReferences = accepted.evidenceReferences ++ references)
             saved <- saveC(h, storage, current, payload.copy(state = retained, supersededWork = None,
               implementationWorker = if (Set("Repair", "Implement")(payload.state.stage)) done.evidence.workerIdentity else payload.implementationWorker,
               implementationWorkers = if ((task || payload.state.input.reviewOrigin.nonEmpty) && Set("Repair", "Implement")(payload.state.stage))
@@ -830,6 +933,86 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
         .map(saved => view(saved, blocked, "Wait", blocked.message))
     case SbtExecutionAttempt.Uncertain(_, _, conclusion) => Consequence.success(view(record, payload.state, "Wait",
       "Managed SBT effects remain uncertain: " + conclusion.toString + "; retain intent and observe before any new attempt"))
+  }
+
+  private def managedValidationC(h: Host, definition: DefinitionBinding, store: WorkflowComponentStorage,
+    record: InstanceRecord, payload: Payload, check: GoalPhaseNativeValidation.Check,
+    core: ActionCall.Core, depth: Int, launch: Boolean,
+    estimate: Option[org.goldenport.cncf.processexecution.SbtValidationEstimate] = None,
+    preparation: Boolean = false): Consequence[V.StandaloneFixView] = {
+    val state = payload.state
+    val kind = if (preparation) WorkflowSbtValidation.Kind.TestCompile else check.kind
+    val step = Option.when(preparation)("preparation")
+    val stage = if (preparation) "ValidationPreparationIntent" else "ValidationIntent"
+    def contextC(source: Long): Consequence[WorkflowSbtCompletion.Context] = state.candidate
+      .map(c => WorkflowSbtCompletion.Context.createC(record.identity, step, source.toString, S.snapshot(c), check.identity, 0))
+      .getOrElse(invalid("Managed check has no retained candidate"))
+
+    def collectC(intentRecord: InstanceRecord, executing: Payload, intent: WorkflowSbtCompletion.Intent,
+      observed: Option[WorkflowSbtCompletion.Observed]): Consequence[V.StandaloneFixView] = observed match {
+      case None => Consequence.success(view(intentRecord, executing.state, "Wait",
+        "Managed validation has no attributable terminal result for " + intent.executionId.value))
+      case Some(actual) => for {
+        _ <- freshC(executing, core)
+        receipt <- WorkflowSbtCompletion.receiptC(core, kind, intent, actual,
+          remainingTestsSelected = preparation || executing.state.selected.drop(executing.state.receipts.size + 1).exists(c =>
+            c.kind == WorkflowSbtValidation.Kind.Test || c.kind == WorkflowSbtValidation.Kind.TestOnly))
+        references <- recordCheckEvidenceC(h, core, intentRecord.identity.value, intentRecord.revision.value, receipt)
+        passedPreparation = preparation && RepositorySyncNativeMergeValidation.productSuccessful(receipt, kind)
+        windowLimit <- _goal_task_window_limit_c(store, intentRecord, executing, core)
+        next <- if (passedPreparation) Consequence.success(executing.state.copy(stage = "Validate", pendingCheck = None,
+          message = "Successful TestCompile retained before inventory observation; test bodies have not started"))
+          else if (preparation) S.observedPreparationFailureC(executing.state, receipt, windowLimit)
+          else S.observedC(executing.state, receipt, windowLimit)
+        compilations = if (!passedPreparation) executing.validationCompilations else
+          Some(executing.validationCompilations.toVector.flatten :+ EstimatedValidationExecution.Compilation(
+            check.ordinal, intent.ownerContext.candidateTree.value, Json.Null, check.managedWorkspace, receipt.managedSbt))
+        retained = executing.copy(state = next.copy(evidenceReferences = next.evidenceReferences ++ references),
+          validationSbtIntent = None, validationRecovery = None, validationCompilations = compilations)
+        saved <- saveC(h, store, intentRecord, retained, core)
+        value <- loadPayloadC(store, saved.identity.value, saved.revision.value, core)
+        result <- _progress_c(h, definition, store, saved, value, core, depth + 1)
+      } yield result
+    }
+
+    if (!launch) for {
+      _ <- freshC(payload, core)
+      context <- contextC(record.revision.value - 1)
+      intent <- payload.validationSbtIntent.map(Consequence.success).getOrElse(invalid("Managed check intent is absent"))
+      _ <- if (state.stage == stage && state.pendingCheck.contains(check.identity) &&
+          intent.ownerContext == context && intent.target.workspace.value == check.workspaceIdentity &&
+          intent.operation == E.validationOperation(kind) && intent.target.testScope ==
+            (if (!preparation && check.managedWorkspace.nonEmpty) check.effectiveTestScope else org.goldenport.cncf.processexecution.SbtTestScope.Full))
+        Consequence.unit else invalid("Managed check intent differs from the selected validation")
+      actual <- E.readSbtCompletionC(core, intent)
+      result <- collectC(record, payload, intent, actual)
+    } yield result
+    else for {
+      _ <- freshC(payload, core)
+      context <- contextC(record.revision.value)
+      base <- E.managedValidationTargetC(core, check.ordinal, kind, check.managedWorkspace,
+        lintBase = Some(payload.baseHead), testScope = if (!preparation && check.managedWorkspace.nonEmpty)
+          check.effectiveTestScope else org.goldenport.cncf.processexecution.SbtTestScope.Full,
+        compilerEvidenceRequested = !preparation && check.managedWorkspace.nonEmpty &&
+          Set(WorkflowSbtValidation.Kind.Compile, WorkflowSbtValidation.Kind.TestCompile)(kind))
+      target = base.copy(validationEstimate = estimate)
+      intent <- WorkflowSbtCompletion.Intent.freshC(core, context, target, E.validationOperation(kind))
+      next <- S.intentC(state)
+      executing = payload.copy(state = next.copy(stage = stage), validationSbtIntent = Some(intent))
+      prepared <- saveC(h, store, record, executing, core)
+      actual <- E.launchSbtCompletionC(core, intent, check.managedWorkspace.map(_ => java.nio.file.Paths.get(payload.root)))
+      result <- actual match {
+        case SbtDurableExecutionAttempt.PreLaunchRejected(cause) =>
+          val blocked = next.copy(stage = "AdmissionBlocked", pendingCheck = None,
+            message = "Confirmed SBT nonexecution; original selection and unconsumed authority retained: " + cause.toString)
+          saveC(h, store, prepared, executing.copy(state = blocked, validationSbtIntent = None), core)
+            .map(saved => view(saved, blocked, "Wait", blocked.message))
+        case SbtDurableExecutionAttempt.Uncertain(_, cause) =>
+          Consequence.success(view(prepared, next, "Wait", "Managed SBT effects remain uncertain: " + cause.show))
+        case SbtDurableExecutionAttempt.Observed(actual) =>
+          WorkflowSbtCompletion.observedC(intent, actual).flatMap(collectC(prepared, executing, intent, _))
+      }
+    } yield result
   }
 
   /** Preflight includes both full native transition envelopes. The result budget
@@ -992,34 +1175,28 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
       } yield Some(prepared.estimate) else Consequence.success(None)
   } yield result
 
-  private def _reserve_selected_c(h: Host, current: InstanceRecord, payload: Payload,
-    check: GoalPhaseNativeValidation.Check, core: ActionCall.Core,
-    estimate: Option[org.goldenport.cncf.processexecution.SbtValidationEstimate]): Consequence[Payload] = for {
-    policy <- DelegateTaskValidationRecovery.policyC(h, core)
-    _ <- _artifact_workspace_c(policy)
-    name = core.executionContext.idGeneration.opaqueId("sm-workflow-validation-capture")
-    _ <- if (name != null && name.matches("[A-Za-z0-9_-]{1,200}")) Consequence.unit
-      else invalid("Artifact allocation identity is not a bounded safe filename")
-    association = WorkflowSbtCapture.Association(core.component.get.core.instanceId.canonicalKey,
-      current.identity.value, current.revision.next.value, payload.state.participant, check.identity, check.ordinal,
-      payload.root, payload.branch, payload.baseHead, payload.state.candidate.get.tree)
-    reservation = ValidationCaptureReservation(association, "sm-workflow-validation-artifacts",
-      "validation/" + name + ".json", WorkflowSbtCapture.maximumArtifactBytes)
-    intent <- S.intentC(payload.state)
-    executing = payload.copy(state = intent, validationCaptureReservation = Some(reservation))
-    target = DelegateTaskValidationRecovery.Target(DelegateTaskValidationRecovery.schema, association.component,
-      association.session, association.participant, current.revision.value, payload.root, payload.branch,
-      payload.baseHead, payload.state.candidate.get, check, payload.state.receipts.map(_.identity), policy, "absent")
-    _ <- recoveryCapacityC(h, current, executing, check, association, target, estimate)
-  } yield executing
-
   /** Compute a future reservation and prove logical capacity before storing a
     * direction. This creates no File and never runs the selected check. */
   private[admission] def planRecoveryC(h: Host, current: InstanceRecord, original: Payload,
+    direction: DelegateTaskValidationRecovery.Direction, core: ActionCall.Core): Consequence[Payload] =
+    if (!delegation || current.revision.value >= Long.MaxValue - 2 ||
+        direction.target.frontierRevision != current.revision.value ||
+        direction.frontierRevision != current.revision.value || original.state.candidate.isEmpty)
+      invalid("Recovery crosses the current native frontier")
+    else if (_durable_recovery(original)) S.validationRecoveryReadyC(original.state).map(state =>
+      _durable_recovery_ready(original, state, direction))
+    else _legacy_plan_recovery_c(h, current, original, direction, core)
+
+  private def _durable_recovery(original: Payload): Boolean =
+    original.validationSbtIntent.nonEmpty || original.state.receipts.lastOption.exists(_.managedSbt.nonEmpty)
+
+  private def _durable_recovery_ready(original: Payload, state: S.State,
+    direction: DelegateTaskValidationRecovery.Direction): Payload =
+    original.copy(state = state, validationRecovery = Some(direction),
+      validationSbtIntent = None, validationCaptureReservation = None)
+
+  private def _legacy_plan_recovery_c(h: Host, current: InstanceRecord, original: Payload,
     direction: DelegateTaskValidationRecovery.Direction, core: ActionCall.Core): Consequence[Payload] = for {
-    _ <- if (delegation && current.revision.value < Long.MaxValue - 2 && direction.target.frontierRevision == current.revision.value &&
-      direction.frontierRevision == current.revision.value && original.state.candidate.nonEmpty)
-      Consequence.unit else invalid("Recovery reservation crosses the current native frontier")
     _ <- _artifact_workspace_c(direction.target.policy)
     index <- S.validationRecoveryIndexC(original.state)
     check = original.state.selected(index)
@@ -1188,6 +1365,27 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
             submitSessionId = original.submitSessionId, resultType = original.resultType)
         }
       } yield result
+      case "ValidationRecoveryReady" if delegation && depth == 0 && payload.validationCaptureReservation.isEmpty => for {
+        direction <- payload.validationRecovery.map(Consequence.success).getOrElse(invalid("Recovery direction is absent"))
+        _ <- if (direction.frontierRevision > 0 && record.revision.value == direction.frontierRevision + 1)
+          Consequence.unit else invalid("Recovery direction is not the immediate old frontier successor")
+        port <- store.bindMechanicalC(advanceOperation, stateCodec)
+        old <- port.loadRetainedC(reference(record.identity.value, direction.frontierRevision))(using core.executionContext)
+          .flatMap(_.map(Consequence.success).getOrElse(invalid("Original validation intent checkpoint is absent")))
+        original <- loadPayloadC(store, record.identity.value, direction.frontierRevision, core)
+        ready <- S.validationRecoveryReadyC(original.state)
+        _ <- if (_durable_recovery(original) && payload == _durable_recovery_ready(original, ready, direction) &&
+          old.receipt.next.revision.value == direction.frontierRevision && old.receipt.next.identity == record.identity)
+          Consequence.unit else invalid("Recovery successor differs from the retained managed intent and exact direction")
+        target <- DelegateTaskValidationRecovery.observeC(h, old.receipt.next, original, core)
+        _ <- if (target == direction.target) Consequence.unit
+          else invalid("Recovery source, availability or selected policy changed; obtain a current description")
+        check = s.selected(s.receipts.size)
+        _ <- _focused_test_program_c(core, payload.root, check)
+        estimate <- _recovery_estimate_c(original, check, core)
+        response <- managedValidationC(h, definition, store, record, payload.copy(state = s.copy(stage = "Validate")),
+          check, core, depth, launch = true, estimate = estimate)
+      } yield response
       case "ValidationRecoveryReady" if delegation && depth == 0 => for {
         direction <- payload.validationRecovery.map(Consequence.success).getOrElse(invalid("Recovery direction is absent"))
         _ <- if (direction.frontierRevision > 0 && record.revision.value == direction.frontierRevision + 1)
@@ -1347,71 +1545,34 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
         _ <- freshC(payload, core)
         check = s.selected(s.receipts.size)
         _ <- _focused_test_program_c(core, payload.root, check)
-        // Prove artifact workspace and finite envelope capacity before starting
-        // even a preparation effect. The actual estimate is added below before TestOnly.
-        planned <- if (delegation && check.kind == WorkflowSbtValidation.Kind.TestOnly)
-          _reserve_selected_c(h, record, payload, check, core, None).map(Some(_))
-          else Consequence.success(None)
         estimated <- EstimatedValidationExecution.selectedC(core, check.ordinal, check.kind, check.managedWorkspace)
         compilation = payload.validationCompilations.toVector.flatten.find(c =>
           c.ordinal == check.ordinal && c.workspace == check.managedWorkspace && c.sourceTree == s.candidate.get.tree)
-        response <- if (estimated && compilation.isEmpty) for {
-          intent <- S.intentC(s)
-          preparing = payload.copy(state = intent.copy(stage = "ValidationPreparationIntent"))
-          savedIntent <- saveC(h, store, record, preparing, core)
-          actual <- E.repositoryValidationAttemptC(core, check.ordinal, WorkflowSbtValidation.Kind.TestCompile, check.managedWorkspace,
-            expectedWorkspaceRoot = check.managedWorkspace.map(_ => java.nio.file.Paths.get(payload.root)))
-          response <- actual match {
-            case SbtExecutionAttempt.Observed(result) if result.outcome == SbtExecutionOutcome.Succeeded => for {
-              _ <- if (result.target.workspaceId.value == check.workspaceIdentity) Consequence.unit
-                else invalid("Preparation result differs from its selected workspace")
-              facts <- WorkflowSbtValidation.factsC(WorkflowSbtValidation.Kind.TestCompile, result)
-              p = result.processResult
-              receipt = RepositorySyncNativeMergeValidation.Receipt(check.identity + "-preparation",
-                WorkflowSbtCapture.termination(p), WorkflowSbtCapture.exitCode(p),
-                WorkflowSbtCapture.text(p.stdout).value, WorkflowSbtCapture.text(p.stderr).value, Some(facts), Some(p))
-              references <- recordCheckEvidenceC(h, core, record.identity.value, savedIntent.revision.value, receipt)
-              checkpoint = EstimatedValidationExecution.Compilation(check.ordinal, s.candidate.get.tree,
-                WorkflowSbtCapture.encode(p), check.managedWorkspace)
-              retained = payload.copy(state = s.copy(evidenceReferences = s.evidenceReferences ++ references,
-                message = "Successful TestCompile retained before inventory observation; test bodies have not started"),
-                validationCompilations = Some(payload.validationCompilations.toVector.flatten :+ checkpoint))
-              saved <- saveC(h, store, savedIntent, retained, core)
-              response <- _progress_c(h, definition, store, saved, retained, core, depth + 1)
-            } yield response
-            case other => observeValidationC(h, definition, store, savedIntent, preparing,
-              check, WorkflowSbtValidation.Kind.TestCompile, other, core, depth)
-          }
-        } yield response
+        response <- if (estimated && compilation.isEmpty)
+          managedValidationC(h, definition, store, record, payload, check, core, depth, launch = true, preparation = true)
         else for {
-          ready <- if (estimated) EstimatedValidationExecution.estimateC(core, check.ordinal, s.candidate.get.tree,
-            "Adopted change-specific check: " + check.identity, compilation.get, check.managedWorkspace).map(Some(_))
+          estimate <- if (estimated) EstimatedValidationExecution.estimateC(core, check.ordinal, s.candidate.get.tree,
+            "Adopted change-specific check: " + check.identity, compilation.get, check.managedWorkspace).map(value => Some(value.estimate))
             else Consequence.success(None)
-          executing <- if (planned.nonEmpty) _reserve_selected_c(h, record, payload, check, core, ready.map(_.estimate))
-            else S.intentC(s).map(intent => payload.copy(state = intent))
-          _ <- executing.validationCaptureReservation match {
-            case Some(reservation) => probeRecoveryFileC(core, reservation.path.stripPrefix("validation/").stripSuffix(".json"))
-            case None => Consequence.unit
-          }
-          savedIntent <- saveC(h, store, record, executing, core)
-          actual <- E.repositoryValidationAttemptC(core, check.ordinal, check.kind, check.managedWorkspace, estimate = ready.map(_.estimate),
-            lintBase = Some(payload.baseHead), expectedWorkspaceRoot = check.managedWorkspace.map(_ => java.nio.file.Paths.get(payload.root)),
-            testScope = if (check.managedWorkspace.nonEmpty) check.effectiveTestScope else org.goldenport.cncf.processexecution.SbtTestScope.Full,
-            compilerEvidenceRequested = check.managedWorkspace.nonEmpty &&
-              Set(WorkflowSbtValidation.Kind.Compile, WorkflowSbtValidation.Kind.TestCompile)(check.kind))
-          response <- observeValidationC(h, definition, store, savedIntent, executing, check, check.kind, actual, core, depth)
-        } yield response
+          result <- managedValidationC(h, definition, store, record, payload, check, core, depth, launch = true, estimate = estimate)
+        } yield result
       } yield response
       case "Wait" if delegation && S.validationRecoveryIndexC(s).isSuccess =>
         Consequence.success(view(record, s, "Wait",
           "Recorded Incomplete and successful prefix retained. Describe DelegateTask repair continuation for RepairBeforeRetry when eligible, or validation recovery for one same-check attempt. Independent exact Human direction and separate Advance are required."))
       // Other standalone and distinct unverified continuation behavior remains unchanged.
-      case "Wait" if depth == 0 && s.receipts.lastOption.flatMap(_.processObservation).exists(process =>
-          process.termination != org.goldenport.cncf.processexecution.ProcessExecutionTermination.TerminationUnconfirmed) &&
+      case "Wait" if depth == 0 && s.receipts.lastOption.exists(r =>
+          r.managedSbt.exists(_.termination != "termination-unconfirmed") || r.processObservation.exists(process =>
+            process.termination != org.goldenport.cncf.processexecution.ProcessExecutionTermination.TerminationUnconfirmed)) &&
           !(delegation && s.receipts.lastOption.flatMap(_.sbt).exists(f => WorkflowSbtCapture.selectedKind(f.kind) &&
             f.outcome == WorkflowSbtValidation.Outcome.Incomplete)) =>
         _restart_candidate_c(h, definition, store, record, payload, core, depth)
       case "Wait" if depth > 0 => Consequence.success(view(record, s, "Wait", s.message))
+      case "ValidationIntent" | "ValidationPreparationIntent" if payload.validationSbtIntent.nonEmpty =>
+        s.selected.lift(s.receipts.size).map(check =>
+          managedValidationC(h, definition, store, record, payload, check, core, depth, launch = false,
+            preparation = s.stage == "ValidationPreparationIntent"))
+          .getOrElse(invalid("Managed check selection is absent"))
       case "ValidationIntent" if s.validationExecutionError.nonEmpty =>
         val failure = s.validationExecutionError.get
         for {
@@ -1431,7 +1592,7 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
         invalid(
           "The previous validation has no confirmed terminal result. Collect the original invocation if it is running; " +
             "confirm its end before restarting checks. Source, history and repair counters remain retained.")
-      case "AdmissionBlocked" if payload.validationCaptureReservation.nonEmpty =>
+      case "AdmissionBlocked" if payload.validationCaptureReservation.nonEmpty || payload.validationRecovery.nonEmpty =>
         Consequence.success(view(record, s, "Wait",
           "The reserved attempt did not start; no new validation intent is authorized by this checkpoint"))
       case "AdmissionBlocked" => for {
@@ -1677,6 +1838,11 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
         else invalid("Renewed Task repair window is exhausted")
       _ <- freshC(payload, core)
     } yield (from, payload)
+    else if (delegation && payload.state.repairWindowStart.nonEmpty) for {
+      _ <- BoundedWorkRepairAllowance.delegateWindowC(storage, from, payload, core)
+      next <- if (DelegateTaskRepairContinuation.startsWindow(payload)) freshC(payload, core).map(_ => (from, payload))
+        else _implementation_source_c(h, storage, from, payload, core)
+    } yield next
     else if (delegation && DelegateTaskRepairContinuation.hasScopedDirection(payload)) for {
       _ <- BoundedWorkRepairAllowance.delegateSourceC(storage, from, payload, core)
       _ <- freshC(payload, core)
@@ -1975,13 +2141,15 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
     deliveryReevaluation <- if (payload.state.stage == "DeliveryAcceptance")
       DelegateTaskDeliveryContinuation.workC(store, payload, core) else Consequence.success(None)
     work = S.Work(from.identity.value, from.revision.value.toString, payload.state.stage, payload.state,
-      reviewReevaluation = reevaluation, deliveryReevaluation = deliveryReevaluation)
+      reviewReevaluation = reevaluation, deliveryReevaluation = deliveryReevaluation).referenceValidation
     semanticreferences = payload.delegateSemanticContinuation.toVector.filter { direction =>
       val reference = direction.target.hcursor.downField("original").downField("resultReference")
       payload.state.semanticReference.exists(actual => reference.get[String]("identity").contains(actual.identity) &&
         reference.get[String]("revision").contains(actual.revision))
     }.flatMap(direction => direction.reference +: direction.upstream)
-    bundle = ContextBundle((if (reviewReevaluation) "Independently reevaluate the current candidate against the original purpose and all retained evidence, including the original Review result and Human clarification. Read reviewReevaluation.originalWork through WorkflowRetainedWorkService.readWorkflowRetainedWork for the exact original work and issued context; reviewReevaluation.originalResult and clarification are resolved from native completion and admitted direction. Do not treat a prior review repair as the sole scope or accept an earlier verdict automatically. " else "") + "Return only the assigned semantic result within the adopted objective and ownership. DeliveryAcceptance evaluates retained later conditions against actual validation, publication and application evidence; it is read-only and must not repeat implementation, validation, commit or publication. Conditions not assigned to submission remain false during Implement/Repair/Review and require genuine evidence before DeliveryAcceptance accepts. Native runtime owns validation, limits and acceptance. Review is independent and read-only; never execute commands or commit." + (if (reviewReevaluation) "" else " If a prior review exists, judge only its retained findings, repair delta against priorReviewCandidate and affected meaning; preserve settled scope and applicable successful checks.") + " Review-origin input retains the original review/context/findings: repair only these findings and affected meaning, return exact reviewDispositions and never repeat the original whole-repository review.",
+    amendedConditions = Option.when(payload.state.acceptanceRevisions.nonEmpty)(
+      "Use the current adopted conditions for this work. Reassess amended conditions and preserve applicable work and evidence. Earlier reviews still record their original criteria. ").getOrElse("")
+    bundle = ContextBundle(amendedConditions + (if (reviewReevaluation) "Independently reevaluate the current candidate against the original purpose and all retained evidence, including the original Review result and Human clarification. Read reviewReevaluation.originalWork through WorkflowRetainedWorkService.readWorkflowRetainedWork for the exact original work and issued context; reviewReevaluation.originalResult and clarification are resolved from native completion and admitted direction. Do not treat a prior review repair as the sole scope or accept an earlier verdict automatically. " else "") + "Return only the assigned semantic result within the adopted objective and ownership. DeliveryAcceptance evaluates retained later conditions against actual validation, publication and application evidence; it is read-only and must not repeat implementation, validation, commit or publication. Conditions not assigned to submission remain false during Implement/Repair/Review and require genuine evidence before DeliveryAcceptance accepts. Native runtime owns validation, limits and acceptance. Review is independent and read-only; never execute commands or commit." + (if (reviewReevaluation) "" else " If a prior review exists, judge only its retained findings, repair delta against priorReviewCandidate and affected meaning; preserve settled scope and applicable successful checks.") + " Review-origin input retains the original review/context/findings: repair only these findings and affected meaning, return exact reviewDispositions and never repeat the original whole-repository review.",
       (payload.state.input.sourceReferences ++ payload.state.input.reviewOrigin.toVector.flatMap(StandaloneReviewFix.references) ++
         payload.state.evidenceReferences ++ semanticreferences).distinct,
       payload.supersededWork.toVector.map(id => ContextReference(id, "1")),
@@ -2125,18 +2293,27 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
   }
 
   def requestViewC(record: InstanceRecord, actual: WorkflowInteraction[S.Work, Nothing], core: ActionCall.Core,
-    opportunityPayload: Option[Payload] = None): Consequence[V.StandaloneFixView] = actual.current match {
+    opportunityPayload: Option[Payload] = None, compactReview: Boolean = true): Consequence[V.StandaloneFixView] = actual.current match {
     case order: WorkflowContinuation.WorkOrder[S.Work] => for {
       work <- order.request.input.map(v => Consequence.success(v.value)).getOrElse(invalid("Actual work input missing"))
       _ <- GoalPhaseParticipantAdmission.admitC(work.state.participant, core.executionContext)
-      hydrated <- hydrateStateC(work.state, work.session, core)
+      owner = Option.when(compactReview && delegation && Set("Review", "DeliveryAcceptance")(work.kind))(
+        ReviewCheckEvidence.delegateOwner(work.session, work.sourceRevision, work.state)).flatten
+      state <- if (owner.nonEmpty || work.validationProof.isEmpty) Consequence.success(work.state)
+        else _review_checkpoint_c(work, opportunityPayload)
+      hydrated <- if (owner.nonEmpty) Consequence.success(state) else hydrateStateC(state, work.session, core, opportunityPayload)
       context <- NativeWorkflowIssuedWorkContext.fromIssuedC(actual,
         if (work.kind == "Review") NativeWorkflowIssuedWorkContext.Mode.Review else NativeWorkflowIssuedWorkContext.Mode.Implementation, inputCodec)
-      review <- NativeReviewContext.standaloneC(core, actual)
+      review <- NativeReviewContext.standaloneC(core, actual, compactDelegate = owner.nonEmpty,
+        legacyDelegateState = Option.when(owner.isEmpty && work.validationProof.nonEmpty)(hydrated))
       scoped <- if (task && work.operatingProfile.exists(p => p.dispatchDecision.nonEmpty && p.workScope.isEmpty))
         opportunityPayload.fold(Consequence.success(work))(payload => _task_dispatch_work_c(work, order.request.continuationId, payload))
       else Consequence.success(work)
-      json = scoped.copy(state = hydrated).asJson
+      publicstate = owner.fold(hydrated.asJson) { binding =>
+        hydrated.copy(receipts = Vector.empty).asJson.mapObject(_.remove("receipts")
+          .add("checkEvidence", work.validationProof.fold(hydrated.receipts.map(ReviewCheckEvidence.delegateSummary(binding, _)))(_.checks).asJson))
+      }
+      json = scoped.copy(state = hydrated.copy(receipts = Vector.empty), validationProof = None).asJson.mapObject(_.add("state", publicstate))
       projected = if (GoalPhaseRepairExecutionLog.callerRoute(order.requirement, work.operatingProfile) ==
           GoalPhaseRepairExecutionLog.CallerRoute.Codex) opportunityPayload.fold(json) { payload =>
           val opportunity = BoundedWorkIncludedAi.callerOpportunity(this, record, payload, context.continuationId)
@@ -2144,12 +2321,35 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
         } else json
       raw <- recordC(projected)
     } yield view(record, hydrated, "Request", order.presentation.reason.fold(hydrated.message)(reason =>
-      hydrated.message + " " + reason)).copy(work = Some(raw), issuedWorkContext = Some(context),
+      hydrated.message + " " + reason), Some(publicstate)).copy(work = Some(raw), issuedWorkContext = Some(context),
       submitOperation = Some(completionOperation.operation), submitSessionId = Some(record.identity.value), resultType = Some(resultCodec.typeIdentity), reviewContext = review)
     case _ => invalid("Native pending continuation is not standalone semantic work")
   }
-  def view(record: InstanceRecord, state: S.State, kind: String, message: String): V.StandaloneFixView =
-    V.StandaloneFixView(record.identity.value, kind, message, recordC(state.asJson).toOption, None, None, None, None, None,
+  private def _review_checkpoint_c(work: S.Work, checkpoint: Option[Payload]): Consequence[S.State] =
+    checkpoint.map(_.state).filter(work.matchesCheckpoint).map(Consequence.success)
+      .getOrElse(invalid("The original review validation checkpoint is unavailable or differs from its issued reference"))
+
+  def reviewExcerptC(storage: WorkflowComponentStorage, record: InstanceRecord, actual: WorkflowInteraction[S.Work, Nothing],
+    core: ActionCall.Core, range: ReviewCheckEvidence.Range): Consequence[org.goldenport.record.Record] = for {
+    work <- NativeWorkflowOperationOutput.workInputC(actual)
+    _ <- GoalPhaseParticipantAdmission.admitC(work.state.participant, core.executionContext)
+    _ <- if (delegation && Set("Review", "DeliveryAcceptance")(work.kind) && work.session == record.identity.value &&
+        work.sourceRevision.toLongOption.contains(record.revision.value - 1)) Consequence.unit
+      else invalid("Review excerpt requires its exact destination WorkOrder")
+    owner <- ReviewCheckEvidence.delegateOwner(work.session, work.sourceRevision, work.state).map(Consequence.success)
+      .getOrElse(invalid("Review excerpt has no exact validation candidate"))
+    checkpoint <- if (work.validationProof.isEmpty) Consequence.success(Option.empty[Payload])
+      else retainedOpportunityPayloadC(storage, record, actual, core)
+    state <- if (work.validationProof.isEmpty) Consequence.success(work.state) else _review_checkpoint_c(work, checkpoint)
+    selected = state.receipts.filter(_.identity == range.check)
+    _ <- selected.flatMap(_.externalCapture).foldLeft(Consequence.unit)((prior, capture) => prior.flatMap(_ =>
+      _admit_capture_c(state, work.session, core, checkpoint, range.check, capture)))
+    result <- ReviewCheckEvidence.excerptC(core, owner, selected, range)
+  } yield result
+
+  def view(record: InstanceRecord, state: S.State, kind: String, message: String,
+    projection: Option[Json] = None): V.StandaloneFixView =
+    V.StandaloneFixView(record.identity.value, kind, message, recordC(projection.getOrElse(state.asJson)).toOption, None, None, None, None, None,
       S.diagnostics(state, record.revision.value.toString).flatMap(d => recordC(d.asJson).toOption), None, None, None, Vector.empty)
   def recordC(json: Json): Consequence[org.goldenport.record.Record] = new org.goldenport.record.io.RecordDecoder().json(json.noSpaces)
   def invalid[A](message: String): Consequence[A] = Consequence.stateConflict((if (task) "GoalTask native work: " else "Standalone native fix: ") + message)

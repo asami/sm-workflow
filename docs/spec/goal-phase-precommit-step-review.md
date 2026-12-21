@@ -76,6 +76,18 @@ authorized ordinary Step commit resets `stepReviewRequired` for the next Step or
 whole-Phase inspection. Unrelated conditional Steps keep their normal admission
 behavior. Old successful validation receipts remain immutable historical facts.
 
+For a fresh review, a host configured with `textus.ai.profile=codex-cli`,
+`textus.ai.bounded-task.openai=false` and
+`textus.ai.bounded-task.local-ollama=false` uses the existing independent Codex
+assignment. A registered provider runner cannot select the included review or
+Claude route under this configuration. The ordinary review receives the
+retained candidate and check receipt. An earlier provider intent with an
+unknown effect keeps its existing recovery rules.
+
+A generic provider's caller recommendation must fit the retained independent
+caller assignment. If it disagrees, the workflow retains the returned receipt
+as unbound and does not issue work on that recommendation.
+
 ## R4 — Refusal boundary
 
 PhaseClosing, Decision, current Human or Work suspensions, required-review
@@ -139,3 +151,100 @@ select one exact registered suite with `advanceGoalPhase --sessionId ID
 issued. Then use ordinary `advanceGoalPhase --sessionId ID` with no special
 argument. The existing answer and candidate/check references are verified.
 The old rationale is not parsed as a test request or evidence of success.
+This route also supports a completed successful opt-in TestOnly reselection.
+The selected suite must be outside the original reselection inventory and use
+an unoccupied registered check. The replacement cases and successful prefix
+remain bound to their original results, with only the new suite executed.
+
+Before a reviewer is issued, the same operation can select a registered suite
+whose conventional Scala test source is in the checked Step candidate. A
+passed TestOnly check for another suite does not cover this request. The runtime
+retains the original receipts and selects only the missing suite. The
+supplemental TestOnly must demonstrate actual execution of the selected suite.
+
+The owner can also select that missing suite after the bounded provider call
+has returned an explicitly retained unknown result without an issued review
+worker. The old attempt remains unknown in history. The supplemental
+validation creates a distinct check receipt, and only its success can lead
+to a new review of the augmented evidence. An outstanding provider intent
+with no returned outcome does not qualify.
+
+### Read review check evidence
+
+Ordinary issued and retained GoalPhase reviews carry the exact check identity,
+termination, typed verdict, selection and available counts. Check stream
+metadata names the Session, candidate tree, native validation receipt and
+revision, and reports capture lengths and prefix status. The public review
+body omits raw successful stream data. A bounded diagnostic excerpt on a
+failed check is explanatory evidence. Native validation and review admission
+continue to use their authoritative receipts.
+
+New dependency-free GoalPhase reviews persist the check projection with the
+exact typed validation receipt reference. RepositorySync review and destination
+DelegateTask Review and DeliveryAcceptance use the corresponding native
+validation checkpoint reference. The check projection retains facts, stream
+lengths and digests (or the existing managed capture reference). Ordinary reads
+can render the retained projection directly. Legacy body or excerpt requests
+read the owning source checkpoint, with no latest-check substitution. Existing
+inline WorkOrders are readable without migration. Source checkpoints belong to
+the same retained Session history as their issued work. A missing checkpoint
+or crossed capture cannot establish validation success.
+
+Use the exact issued `retained_work` reference with
+`WorkflowRetainedWorkService.readWorkflowRetainedWork`, view
+`review-check-excerpt`, and `range` with `check`, `stream`, `firstLine` and
+`lastLine` as a JSON object. Include `validationReceipt` to select an exactly
+bound dependency check. This reads only the requested retained stream
+range under the original participant and candidate binding. Missing, crossed,
+truncated and oversized ranges are unavailable. For a legacy client requiring
+the original public fields, the explicit `legacy-review-body` view retains the
+old representation. These views neither validate nor decide the work.
+
+### Reselect an ended supplemental TestOnly
+
+For a completed failed Step Decision where one fixed supplemental TestOnly
+exited zero and the complete reporter output identifies one canceled opt-in
+case and zero failed tests, the authenticated Phase participant can supply
+`advanceGoalPhase --reviewTestReselection <json>`. Use the exact
+`sourceRevision` of the failed validation, its `completedRevision`, the
+retained candidate `head` and `tree`, the fully qualified `suite`, the
+literal ScalaTest `excludedCase`, and the attributable `reason`. This selects
+a successor and starts no process. The option is accepted once at that
+Decision. Ordinary Advance then runs the replacement and independently
+reviews the same candidate after its accepted completion.
+
+The original failed result remains in history. The successful required
+prefix is authenticated against the original check chain and reused. The
+replacement uses a registered exact TestOnly selection for the other suites
+and the original admitted program's literal case selector for the remaining
+cases in the mixed suite. The reporter output determines the case names; it
+supplies no new passing receipt. The initial supported reporter shape is one
+flat named group in the affected suite, with a complete visible case count
+matching the native report. An unresolved, incomplete, ambiguous or actually
+failed selection cannot be narrowed by this operation.
+
+### Carry Step evidence into Phase evaluation
+
+Ordinary `advanceGoalPhase` adds `DeferStepEvidenceToPhase` to the exact unanswered
+Step review decision when the retained independent review returned
+`decision-needed` with no findings or separate work proposal, all applicable
+required Step conditions are satisfied, and every unresolved issue belongs to
+the current Step and is an open REVIEW issue explicitly marked `NOT_REVIEWED`.
+The same candidate must have the complete successful selected checks. The
+decision lists every affected issue and the original review reason for it.
+The choice applies to the entire listed batch.
+
+The operator must explicitly confirm that the listed items are evidence gaps.
+Prepare and independently register the exact Human answer using ordinary
+`prepareEvidence` with family `GoalPhase` and kind `human`, then submit the
+answer with its rationale and evidence through `submitGoalPhaseOrderedDecision`.
+Previously issued eligible questions keep the same Session, continuation,
+revision and saved input. Submission rechecks the current candidate and
+required qualification and records the Human direction. A separate ordinary
+Advance uses the normal Step commit authority and closure checks.
+
+The original review verdict and unresolved issue records are retained. The
+ordinary Step commit uses the exact review reference and successful validation
+without reissuing either. The Phase review receives each still-open issue,
+its review reason and the Human direction. Existing Phase checks, acceptance
+conditions and independent review remain applicable.

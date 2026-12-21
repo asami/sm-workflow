@@ -78,3 +78,33 @@ changes neither that history nor any earlier successful or uncertain result.
       and requester adoption/re-entry. Reuse equivalent Phase 17/ordinary-use
       evidence. Retain missing live or recovery provenance as unverified;
       no historical result replay or implicit authority.
+
+- [ ] P22-15: [Eliminate temporary persistent writes](phase-22.md#p22-15--eliminate-temporary-persistent-writes) (Mac mini).
+      Verify Session and Task ownership and expiry across GoalPhase, delegated
+      work and RepositorySync. Prove zero persistent configuration writes or
+      rollback on success, failure, cancellation, restart and concurrent runs.
+      Preserve operator edits, unrelated files and evidence. Reject cross-Task
+      grant reuse.
+- [ ] P22-16: [Qualify the installed path](phase-22.md#p22-16--qualify-the-installed-path) (Mac mini).
+      Verify the packaged CLI on ordinary checkout and linked worktree with
+      absent, valid and legacy configuration. Exercise first work, resume,
+      delegated return and sync without manual cleanup or recreated directories.
+      Observe transient writes as well as final file contents. Update operator
+      guidance and the caller contract.
+- [ ] P22-17: [Repository-wide FixCheck cleanup](phase-22.md#p22-17--repository-wide-fixcheck-cleanup).
+      Resolve `NoOptionGet` and the remaining findings under the active
+      profile. Run whole-source FixCheck across production and test Scala,
+      including shared fixtures, and confirm coverage and successful results.
+- [ ] P22-18: [Defer a failed FixCheck after RepositorySync Start](phase-22.md#p22-18--defer-a-failed-fixcheck-after-repositorysync-start).
+      Verify that explicit deferral on a known failed FixCheck preserves the
+      same Session, candidate, conflict resolution, prior receipts and
+      diagnostics. Verify remaining validation and ordinary merge progression,
+      an explicit deferred disposition, and rejection of stale decisions,
+      other checks and unconfirmed execution.
+- [ ] P22-19: [Migrate remaining internal IDs to UniversalId](phase-22.md#p22-19--migrate-remaining-internal-ids-to-universalid).
+      Inventory issuers and references by owner. Verify typed issuance and
+      canonical round trips for each migrated family. Exercise both new and
+      legacy Sessions across GoalPhase, RepositorySync and DelegateTask,
+      including restart, retry and delegated return. Confirm stable replay
+      keys, original evidence and repair history, unchanged external IDs
+      and zero duplicate assignments or effects.

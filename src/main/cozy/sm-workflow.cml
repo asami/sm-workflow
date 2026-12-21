@@ -2168,6 +2168,7 @@ OperationResult
 | stderr | string | 1 |
 | sbt | WorkflowSbtValidationFacts | ? |
 | processObservation | record | ? |
+| reviewEvidence | record | ? |
 
 ## WorkflowSbtTestSelection
 
@@ -3415,7 +3416,7 @@ OperationResult
 
 | name | type | multiplicity |
 |------+------|--------------|
-| syncMode | string | 1 |
+| syncMode | string | ? |
 | mainIntegration | string | ? |
 | uncommittedPolicy | string | ? |
 
@@ -3720,6 +3721,7 @@ OperationResult
 | stdout | string | 1 |
 | stderr | string | 1 |
 | processObservation | record | ? |
+| reviewEvidence | record | ? |
 
 ## RepositorySyncNativeMergeReviewRequest
 
@@ -4591,6 +4593,11 @@ on = review-followup-validation
 ##### TRANSITION
 
 to = Validation
+on = toolchain-validation-retry
+
+##### TRANSITION
+
+to = Validation
 on = step-fix-check-resumed
 
 ##### TRANSITION
@@ -4938,6 +4945,11 @@ on = phase-repository-closed
 ##### TRANSITION
 
 to = Validation
+on = toolchain-validation-retry
+
+##### TRANSITION
+
+to = Validation
 on = step-fix-check-resumed
 
 ##### TRANSITION
@@ -5059,6 +5071,11 @@ on = step-test-report-repair-budget
 
 to = Validation
 on = step-admission-report-reassessed
+
+##### TRANSITION
+
+to = Validation
+on = review-test-only-reselected
 
 ##### TRANSITION
 
@@ -5189,6 +5206,11 @@ on = human-semantic-resumed-Repair
 
 to = Review
 on = human-semantic-resumed-Review
+
+##### TRANSITION
+
+to = Closing
+on = human-step-evidence-deferred
 
 ##### TRANSITION
 
@@ -7448,6 +7470,11 @@ on = native-format-started
 to = ValidationChecking
 on = native-check-prepared
 
+##### TRANSITION
+
+to = MergeValidated
+on = native-validation-admitted
+
 #### MergeFormatting
 
 ##### TRANSITION
@@ -7726,6 +7753,11 @@ on = native-repair-decision-required
 
 ##### TRANSITION
 
+to = MergeCheckContinuationAdmitted
+on = native-merge-check-continuation-admitted
+
+##### TRANSITION
+
 to = RepairBudgetContinuationAdmitted
 on = repair-budget-continuation
 
@@ -7787,6 +7819,11 @@ on = native-repair-candidate-observed
 
 #### RepairDecisionRequired
 
+##### TRANSITION
+
+to = MergeCheckContinuationAdmitted
+on = native-merge-check-continuation-admitted
+
 #### ReviewDecisionRequired
 
 ##### TRANSITION
@@ -7797,6 +7834,16 @@ on = native-review-input-continuation-admitted
 #### ReviewRejected
 
 #### NativeCommitPreparing
+
+##### TRANSITION
+
+to = NativeCommitPreparing
+on = native-commit-failure-observed
+
+##### TRANSITION
+
+to = NativeCommitPreparing
+on = native-commit-retried
 
 ##### TRANSITION
 
@@ -8537,6 +8584,8 @@ Optional reviewFollowupSuite selects one exact registered fully qualified TestOn
 
 Optional reviewFollowupFailureResource is an absolute local file URI for the authenticated Phase participant's exact caller observation after a fixed Step review TestOnly exited nonzero but failed to save its result. Supply target from describeGoalPhaseValidationRecovery, invocation from the original Advance log, and terminalLog and junitReport references as {uri, sha256}. Use only the original caller's digest-bound records from that invocation and candidate. The runtime checks the current intent and candidate, fixed program, workspace, matching CNCF terminal event and complete failed suite before retaining a separate observation. The old native result remains absent. Ordinary Advance uses this failure for the existing repair path. This option is exclusive with other continuation options.
 
+Optional reviewTestReselection is an authenticated participant direction to omit one named optional case from a conclusively ended supplemental Step TestOnly. The JSON fields are sourceRevision, completedRevision, head, tree, suite, excludedCase, and reason. It requires one complete report showing exactly that cancellation and no failed tests. The decision retains the failed check, authenticates the required successful prefix, and selects only the exact replacement using registered TestOnly programs and the existing literal case selector. Ordinary Advance runs the replacement and may issue the independent Step review. This option is exclusive with the other continuation options.
+
 Optional sourceHistoryObservationResource is an absolute local file URI acquired by this executing Action through ordinary Resource authorization, UTF-8 decoding and finite budgets. It supplies only the closed factual caller observation for the exact described source-history normalization target and runtime-emitted invocation reference. Only exited with the exact affected v2 intent, Component, Session, operation and retained full rule admits automatic same-authority selection. Current text is read-only observable before termination and proves neither the old outcome nor termination. Live, unknown, absent, stale and crossed observations never authorize a writer or checks. Legacy v1 UNKNOWN lacks association and retains its explicit recovery/adoption APIs. Automatic selection and reconciliation retain distinct native provenance, never a Human Direction/answer; a genuine pending source-history question can be superseded unanswered. Reconciliation reads first, writes zero bytes when conformant, otherwise uses only one uniquely prescribed managed-comment correction with expected text. Its unresolved new intent is never retried automatically. The old File intent remains UNKNOWN; normal candidate/check/review routes own subsequent progress.
 
 ##### TYPE
@@ -8560,6 +8609,7 @@ GoalPhaseAdvanceInput
 | reissueUnknownReview | string | ? |
 | reviewFollowupSuite | string | ? |
 | reviewFollowupFailureResource | string | ? |
+| reviewTestReselection | string | ? |
 | sm-workflow.source.style | string | ? |
 | sm-workflow.source.history.style | string | ? |
 | sm-workflow.source.history.rule | string | ? |
@@ -10109,7 +10159,7 @@ The ordinary installed entry is syncRepositoryDirectories for the configured sm-
 
 ##### DESCRIPTION
 
-Synchronize the configured sm-workflow.repository-sync.directories list through the existing native RepositorySync owner. Each exact checkout must resolve uniquely to an already admitted workspace and Git repository binding. Duplicate checkout entries execute once; distinct worktrees retain separate Sessions. Explicit configured local and remote branches need no Git upstream write. The authenticated FULL_STATE request selects no executable or grants. Equal, local-ahead and fast-forward targets complete in one call without semantic work or product tests. Nonterminal targets retain their owning Session and require its existing continuation. Return concise aggregate and per-repository native references after retention. Recollection with the same sessionId does not replay successful or indeterminate effects. Missing directory/target configuration retains ConfigurationRequired in this same aggregate Session before any child or remote effect. The exact-revision refresh operation consumes corrected normal configuration without replacing already captured child targets.
+Synchronize the configured sm-workflow.repository-sync.directories list through the native RepositorySync owner. The runtime defaults to FULL_STATE when input or syncMode is omitted and accepts legacy explicit FULL_STATE. It resolves policy from existing configuration unless the caller explicitly selects an override. Each exact checkout must resolve uniquely to an already admitted workspace and Git repository binding. Duplicate checkout entries execute once; distinct worktrees retain separate Sessions. Explicit configured local and remote branches need no Git upstream write. Directory selection grants no executable or capability. Equal, local-ahead and fast-forward targets complete in one call without semantic work or product tests. Nonterminal targets retain their owning Session and require its existing continuation. Return concise aggregate and per-repository native references after retention. Recollection with the same sessionId does not replay successful or indeterminate effects. Missing directory/target configuration retains ConfigurationRequired in this same aggregate Session before any child or remote effect. The exact-revision refresh operation consumes corrected normal configuration without replacing already captured child targets.
 
 ##### TYPE
 
@@ -10125,7 +10175,7 @@ RepositoryDirectorySyncInput
 
 | name | type | multiplicity |
 |------+------|--------------|
-| input | RepositoryDirectorySyncInput | 1 |
+| input | RepositoryDirectorySyncInput | ? |
 | sessionId | string | ? |
 
 ##### OUTPUT
@@ -10252,6 +10302,8 @@ RepositorySyncAdvanceResult
 #### describeRepositorySyncValidationContinuation
 
 ##### DESCRIPTION
+
+For a pending merge with a complete typed nonzero FixCheck result and no outstanding repair assignment, offer DeferFailedFixCheck or passive Defer for the unchanged candidate. Bind the decision to the original Session, selected check, candidate and failed attempt. Other check types or unconfirmed executions keep their original continuation choices.
 
 Explicit continuationPolicy dispatch also supports actual Purpose/pending-merge formal product failures and unanswered Purpose content refresh. Formal targets preserve complete diagnostics and original successful checks, authenticate native intent/result lineage, and bind the unchanged candidate and current resolved host process plan. Content refresh binds full old/current requests and refuses extra/missing paths, changed metadata/provenance, unexamined content or accepted grouping. Pending issues must be available, unclaimed and incomplete; claim absence does not prove external effects absent. Adoption supersedes only the exact old issue or stores a result-only direction, without check/stage/commit effects. Invoke description with --sessionId and adopt using --input; separate normal Advance owns subsequent work. Malformed or unsupported discriminators never fall through to historical decoders.
 
@@ -10556,6 +10608,8 @@ RepositorySyncRepairScopeCorrectionAdoptionResult
 #### adoptRepositorySyncValidationContinuation
 
 ##### DESCRIPTION
+
+DeferFailedFixCheck requires the described unchanged merge target, genuine independent validation-continuation evidence, a rationale, priorExecutionEnded=true and acceptOriginalUncertainty=false. Return fix-check-deferred after retaining the direction. Separate Advance retains the original failure and inherited passing prefix, runs the remaining checks and continues ordinary review and merge. The result identifies the deferred FixCheck. A later changed candidate uses its normal selection.
 
 Supply exactly one of input or inputResource. inputResource is an absolute local file URI containing the complete identical adoption business record. The executing call reads it through normal CNCF Resource authorization and finite UTF-8 acquisition, then applies the shared strict duplicate/null/unknown-field decoder before evidence admission or effects. No application byte cap or truncation is applied; the normal configured finite Resource limit must admit the whole record.
 
@@ -12915,6 +12969,8 @@ Explicitly retrieve only the selected retained issued work as its original full 
 
 The optional `native-review-outcome` view selects the retained native provider outcome for an exact GoalPhase ReviewStep or ReviewPhase. It returns the observed status and reason, any sanitized provider receipt, and the typed result JSON and sidecar reference when available. A completed suspended review also reports eligibility for existing deterministic issue-scope correction. The observed provider outcome is independent of native result admission.
 
+Ordinary GoalPhase and RepositorySync review responses include compact check evidence. The view `review-check-excerpt` requires `range` as JSON with the exact check, stream, firstLine and lastLine from the issued review. It reads at most 128 requested lines from that retained check, with no validation or replay. The view `legacy-review-body` explicitly retrieves the legacy full check fields for those original review clients.
+
 ##### TYPE
 
 COMMAND
@@ -12931,6 +12987,7 @@ WorkflowRetainedWorkReference
 |------+------|--------------|
 | input | WorkflowRetainedWorkReference | 1 |
 | view | string | ? |
+| range | string | ? |
 
 ##### OUTPUT
 
@@ -13182,7 +13239,7 @@ Run a bounded structured generation diagnostic using the configured Textus AI pr
 
 ##### DESCRIPTION
 
-Accept a prompt, object JSON Schema and workflow work kind. The required target is local, api-daily-1m, api-daily-10m, api-prepaid, normal or claude-code. For claude-code, workKind ping runs a fixed pong probe using only target and workKind; prompt and schema are required for other work kinds. The pinned target uses only the registered no-tools Claude program, validates structured output against the admitted schema and never falls back or writes candidates. Individual targets allow only the named provider route and daily allowance group. Normal uses configured priority across local, both daily groups and prepaid. Existing host policy, natural work classification and verified allowance apply. This authenticated local operation starts no workflow Session and offers neither the caller nor the separate complimentary monthly route. A repair may supply followUp with one editId and an inventory of approved id/text documents. The first response may request at most two exact document IDs with need_context. A single follow-up uses only those documents on the original OpenAI route and allowance group. The original edit scope remains fixed. The returned rounds preserve provider outcomes if the service must produce defer.
+Accept a prompt, object JSON Schema and workflow work kind. The required target is local, api-daily-1m, api-daily-10m, api-prepaid, normal or claude-code. For claude-code, workKind preflight resolves the fixed no-tools program without launching it. WorkKind ping runs a fixed pong probe. Both accept only target and workKind; prompt and schema are required for other work kinds. The pinned target uses only the registered no-tools Claude program, validates structured output against the admitted schema and never falls back or writes candidates. Individual targets allow only the named provider route and daily allowance group. Normal uses configured priority across local, both daily groups and prepaid. Existing host policy, natural work classification and verified allowance apply. This authenticated local operation starts no workflow Session and offers neither the caller nor the separate complimentary monthly route. A repair may supply followUp with one editId and an inventory of approved id/text documents. The first response may request at most two exact document IDs with need_context. A single follow-up uses only those documents on the original OpenAI route and allowance group. The original edit scope remains fixed. The returned rounds preserve provider outcomes if the service must produce defer.
 
 ##### TYPE
 
@@ -14443,6 +14500,8 @@ RepositorySync evidence kind `purpose-preparation-continuation` passively encode
 RepositorySync evidence kind `repair-budget-continuation` passively encodes the actual RepositorySyncRepairBudgetContinuationDescriptionResult and strict RepositorySyncRepairBudgetContinuationAnswer. Require the described Component, Session and exact choices, actual matching participant and execution worker, existing direction artifact reference, issuer and time. Bind the complete target and finite choice/additionalRepairs/rationale under dedicated repository-sync-repair-budget-continuation evidence. Preparation invokes no AI or workflow operation and neither provisions evidence nor asserts approval or process termination.
 
 RepositorySync evidence kind `push-continuation` passively encodes the exact RepositorySyncPushContinuationDescriptionResult and strict RepositorySyncPushContinuationAnswer. Require the described Component, Session, availableChoices and principal, matching independent execution worker, existing direction reference, issuer and time. Bind the complete target and supplied choice/rationale/priorExecutionEnded/acceptOriginalUncertainty under dedicated repository-sync-push-continuation evidence. The trusted independent host owns actual Human provenance and prior-worker terminal observation; preparation never proves termination, manufactures consent, provisions evidence, advances the Workflow or changes files.
+
+RepositorySync evidence kind `legacy-commit-failure` prepares a trusted host observation for an older pending merge commit intent. The request gives the actual component, Session, participant, intent, native revision, repository root, both parents and index tree. The result is the original CLI trace with one CNCF runtime start and one returned typed commit-pending nonzero Git exit. The reference identifies that trace at revision 1, and executionEvidence references both the trace and scope resources at revision 1. The independently trusted StartupImport provisioning owns attribution to the original invocation. Preparation performs no commit or native state change. Ordinary Advance binds the observation and verifies the exact pending merge before one retry under the existing commit authority. It retains the original intent and validation and does not reconstruct missing stderr text.
 
 Passively prepare the explicitly selected Evidence input. Read only the declared absolute local file: URI references in the executing call. GoalPhase kind candidate-recovery requires participant, the actual GoalPhaseCandidateRecoveryDescriptionResult as request and GoalPhaseCandidateRecoveryAnswer as result, with matching execution worker and actual reference, for a separately bound new remaining candidate observation that retains the old UNKNOWN termination-unconfirmed status. GoalPhase kind source-history-recovery requires participant, the actual GoalPhaseSourceHistoryRecoveryDescriptionResult as request and GoalPhaseSourceHistoryRecoveryAnswer as result, with matching execution worker and actual reference, for a separately bound new normalization attempt. GoalPhase kind validation-recovery requires participant, the actual generated recovery description as request and a supplied GoalPhaseValidationRecoveryAnswer as result, with matching execution worker and actual reference. Decode the actual target and require its complete ordered description choices: AuthorizeNewAttempt and Defer for unknown/known-failed, or AuthorizeNewAttempt, LimitedRepair, Defer only for confirmed timeout. The exact unissued Phase FixCheck deferral target instead accepts only DeferPhaseFixCheck. Reject LimitedRepair for non-timeout and any broadened, omitted or reordered supplied choices. Encode the exact independently observed Human target/answer/participant/reference binding; LimitedRepair only prepares bounded investigation authorization and grants no retry or Plan adoption. Preserve strict canonical timeout fields and independent issuer/time/provenance admission. GoalPhase kind remaining-plan-adoption requires participant, the actual GoalPhaseRemainingPlanDescriptionResult as request and GoalPhaseRemainingPlanAdoptionInput as result, with matching directive reference and execution worker. It encodes a separately observed new directive, never an answer to the old question. The trusted host remains responsible for real Human provenance and independent provisioning. Return existing structured datastore rows without provisioning or workflow transition. Supplied metadata grants no authority, and preparation alone grants no adoption, recovery or execution.
 
@@ -16820,7 +16879,7 @@ DelegateTaskReviewContinuationDescriptionResult
 
 ##### DESCRIPTION
 
-Describe the exact retained target of an active destination Task with no pending work or unresolved current effects. A Human repair-trend stop with remaining allowance offers ContinueRepair and Defer. A formally failed check at the exact exhausted automatic limit can offer ContinueOneRepair or the separately admitted RenewRepairWindow. A formal TestOnly failure immediately following the scoped Repair can offer ContinueOneTestOnlyRepair or a distinct renewal. An exact exhausted matching blocking review or later exhausted window can offer RenewRepairWindow through window-exhausted.v1. A correctly bound actual known-ended Incomplete Test or TestOnly at Wait with a successful prefix offers RepairBeforeRetry and Defer through the explicit recorded-incomplete.v1 source. TerminationUnconfirmed and validation-only Tasks do not qualify. Native loading reopens actual external captures; description and repeated collection are read-only. Preserve legacy target encoding, historical UNKNOWN results and all native history. Return the source-specific choices and existing resume operation.
+Describe the exact retained target of an active destination Task with no pending work or unresolved current effects. At an exhausted positive repair limit, a terminal selected check failure or an independently admitted blocking Review offers ContinueRepairs and Defer through repair-window.v1. A blocking Review must match the exact native completion, candidate, generation and successful selected checks. A Human repair-trend stop with remaining allowance offers ContinueRepair and Defer. A correctly bound known-ended Incomplete Test or TestOnly at Wait with a successful prefix offers RepairBeforeRetry and Defer through recorded-incomplete.v1. TerminationUnconfirmed and validation-only Tasks do not qualify. Native loading reopens external captures. Description and repeated collection are read-only. Legacy one-repair targets, historical UNKNOWN results and all native history remain readable.
 
 ##### TYPE
 
@@ -16848,7 +16907,7 @@ GoalTaskRepairContinuationDescriptionResult
 
 ##### DESCRIPTION
 
-Require the complete exact target, source-specific choice and independently admitted Human reference through existing repair-continuation evidence. ContinueRepair, ContinueOneRepair, ContinueOneTestOnlyRepair and RenewRepairWindow require the same retained candidate. Scoped directions admit one completed Repair; a distinct RenewRepairWindow direction admits the next configured finite window while preserving cumulative counts and the original history. ContinueOneTestOnlyRepair requires a separate Human answer after the completed first scoped Repair and a formal TestOnly failure in its next generation. RepairBeforeRetry uses common reconstruction of the same root, branch, repository and ownership; compatible source movement is recaptured by ordinary Advance, while incompatible source or unresolved effects refuse. Defer writes nothing. Adoption appends only Repair, retaining Incomplete receipts, capture, successful prefix, original input/base/conditions, counts, generation and history; clear only finished validationRecovery and validationCaptureReservation for RepairBeforeRetry. Repeated exact admission returns already-resumed. Separate ordinary Advance issues Repair with diagnostics; normal completion alone admits its batch, and changed candidates run normal selected checks. No adoption runs source mutation, staging, work, validation, commit or publication.
+Require the exact target, source-specific choice and independently admitted Human reference through existing repair-continuation evidence. ContinueRepairs keeps cumulative counts and opens one window of the original configured size, subject to the runtime ceiling. It clears active trend observations while retaining previous records, candidate, receipts, findings and generation. Legacy ContinueOneRepair and ContinueOneTestOnlyRepair retain their admitted single-batch meanings. RepairBeforeRetry uses common source reconstruction and clears its finished active recovery and capture reservation. Defer writes nothing. Repeated exact admission returns already-resumed. Ordinary Advance owns Repair issuance and counts only its accepted completion. Existing candidate and check applicability govern revalidation. Adoption performs no source change, execution, commit or publication.
 
 ##### TYPE
 
@@ -18132,6 +18191,7 @@ Explicit ad hoc Task request selection metadata and absolute local file: URI ref
 | reference | WorkflowArtifactReference | 1 |
 | upstream | WorkflowArtifactReference | * |
 | deliveryQualification | DelegateTaskDeliveryQualification | ? |
+| revisedConditions | string | * |
 
 ## DelegateTaskDeliveryQualification
 

@@ -13,6 +13,32 @@ import io.circe.syntax.*
 final class GoalPhaseBoundedContextSpec extends AnyWordSpec with org.scalatest.GivenWhenThen with org.scalatest.matchers.should.Matchers {
   import GoalPhaseBoundedContext.*
 
+  "The bounded review preparation result" should {
+    "keep a whole-request non-dispatch distinct from a route-local failure" in {
+      import org.goldenport.Consequence
+      import GoalPhaseNativeReviewAttempt.dispatchFailure
+
+      Given("a structured failure preparing the local route and the generic adapter boundary")
+      val failure = Consequence.configurationInvalid("Fixture local review is unavailable").conclusion ++
+        Consequence.operationIllegal[Unit]("ai.task.generic.preparation", "Fixture preparation failed").conclusion
+      val adapter = Consequence.operationIllegal[Unit]("ai.dispatch.adapter", "Fixture dispatch ended").conclusion
+      val nosend = Consequence.operationIllegal[Unit](WorkflowAiDispatch.preparationNoSendCode,
+        "Fixture confirms no route was sent").conclusion
+      val typed = Consequence.operationIllegal[Unit]("ai.task.dispatch", "Fixture typed provider dispatch ended").conclusion
+
+      When("the adapter receives a producer result with and without the whole-request attestation")
+      val confirmed = dispatchFailure(failure ++ nosend ++ adapter)
+      val unresolved = dispatchFailure(failure ++ adapter)
+      Then("only the confirmed preparation failure is classified as not dispatched")
+      confirmed.status shouldBe "not-dispatched"
+      confirmed.reason shouldBe "provider-preparation-not-dispatched"
+      dispatchFailure(failure ++ nosend ++ typed ++ adapter).status shouldBe "not-dispatched"
+      unresolved.status shouldBe "configuration-error"
+      unresolved.receipt.get.facts.hcursor.get[String]("dispatchEffect").toOption shouldBe Some("unconfirmed")
+      dispatchFailure(adapter).status shouldBe "uncertain"
+    }
+  }
+
   "Intervening review evidence" should {
     val old = GoalPhaseOrderedProgression.Snapshot("a" * 40, "b" * 40)
     val current = GoalPhaseOrderedProgression.Snapshot("a" * 40, "c" * 40)

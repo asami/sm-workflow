@@ -43,21 +43,37 @@ private[smworkflow] object WorkflowProjectDeclaration {
       val json = declaration.map(raw => _decode_yaml_c(raw).toOption).getOrElse(Some(Json.obj()))
       json.fold(Consequence.success(Option.empty[Project])) { value =>
         val source = value.hcursor.downField("cml").downField("source").as[String].toOption
-        val selected = source.filter(RepositorySyncNativeConflictInput.relative)
-          .filterNot(inputs.contains).fold(inputs)(path => inputs :+ path)
+        val conventional = inputs ++ source.toVector
         val sourceUnknown = value.hcursor.downField("cml").downField("source").focus.exists(_ =>
           !source.exists(RepositorySyncNativeConflictInput.relative))
         if (sourceUnknown) Consequence.success(None) else for {
+          resources <- _packaged_resources_c(value)
+          selected = (conventional ++ resources).distinct
+          packaged = Option.when(resources.nonEmpty)(" and packaged resources").getOrElse("")
+          _ <- if (resources.isEmpty || selected.size <= 128) Consequence.unit
+            else Consequence.configurationInvalid("project.yaml build.packagedResources exceeds the repository input scope")
           lint <- lintPolicyC(value)
           metals <- metalsPolicyC(value)
           checks <- validationDeclarationsTextC(declaration)
         } yield Option.when(build.nonEmpty || checks.nonEmpty)(Project(selected, documents,
-          "Existing build.sbt project; conventional source/build inputs and declared CML source; " +
+          s"Existing build.sbt project; conventional source/build inputs and declared CML source$packaged; " +
             "unmapped inputs require FULL coverage, not an inferred no-change result",
           value.hcursor.downField("validation").downField("fixCheck").as[Boolean].contains(true),
           lint, metals, checks))
       }
     }
+
+  private def _packaged_resources_c(project: Json): Consequence[Vector[String]] = {
+    val field = project.hcursor.downField("build").downField("packagedResources")
+    if (!field.succeeded) Consequence.success(Vector.empty)
+    else field.as[Vector[String]].fold(
+      _ => Consequence.configurationInvalid("project.yaml build.packagedResources must be a list of relative source paths"),
+      paths => if (paths.distinct == paths && paths.forall(path =>
+          RepositorySyncNativeConflictInput.relative(path) && !path.exists(_.isControl) &&
+            !path.contains('\\') && !path.contains(':')))
+        Consequence.success(paths)
+      else Consequence.configurationInvalid("project.yaml build.packagedResources requires distinct relative source paths"))
+  }
 
   private[admission] def lintPolicyC(declaration: Json): Consequence[LintPolicy] = {
     def _mapping_(value: Option[Json], name: String) =

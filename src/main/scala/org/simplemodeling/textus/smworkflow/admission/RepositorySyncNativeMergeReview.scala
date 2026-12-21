@@ -29,7 +29,30 @@ private[smworkflow] object RepositorySyncNativeMergeReview {
     indexTree: String, changedPaths: Vector[String], localDiff: String, remoteDiff: String,
     validationMode: String, validationReason: String, selectedChecks: Vector[String], checks: Vector[V.Receipt],
     judgmentMode: String = "detailed-review", uncertainties: Vector[String] = Vector.empty,
-    priorReview: Option[PriorReview] = None, interruption: Option[RepositorySyncPurposeTestInterruption.Proof] = None)
+    priorReview: Option[PriorReview] = None, interruption: Option[RepositorySyncPurposeTestInterruption.Proof] = None,
+    validationProof: Option[ReviewCheckEvidence.Reference] = None) {
+    def referenceValidation: Request = if (checks.isEmpty) this else copy(checks = Vector.empty,
+      validationProof = Some(ReviewCheckEvidence.reference(NativeWorkflowOperationOutput.repositoryReviewEvidenceOwner(instanceIdentity, this), checks)))
+
+    def restoreValidationC(validation: N.Stage): Consequence[Request] = validationProof match {
+      case None => Consequence.success(this)
+      case Some(proof) =>
+        val payload = validation.payload
+        val observed = payload.purposes match {
+          case Some(progress) if progress.candidate.exists(x => x.tree == indexTree && x.parent == localTip && x.parent == remoteTip) &&
+              progress.selection.exists(s => s.checks.map(_.identity) == selectedChecks && s.depth == validationMode && s.reason == validationReason) =>
+            Some(progress.receipts.drop(1))
+          case None if payload.indexTree.contains(indexTree) && payload.before.head == localTip && payload.mergeHead.contains(remoteTip) =>
+            payload.validation.filter(s => s.selected.map(_.identity) == selectedChecks && s.mode == validationMode && s.reason == validationReason).map(_.receipts)
+          case _ => None
+        }
+        val owner = NativeWorkflowOperationOutput.repositoryReviewEvidenceOwner(instanceIdentity, this)
+        observed.filter(receipts => validation.record.identity.value == instanceIdentity &&
+          validation.record.revision.value.toString == validatedRevision && ReviewCheckEvidence.reference(owner, receipts) == proof)
+          .map(receipts => Consequence.success(copy(checks = receipts, validationProof = None)))
+          .getOrElse(invalid("Issued review crosses its original RepositorySync validation receipt"))
+    }
+  }
   final case class RepairContext(reference: ContextReference, indexTree: String, findings: Vector[Finding],
     rationale: String, affectedPaths: Vector[String])
   final case class PriorReview(context: RepairContext, repairDelta: String)
@@ -260,7 +283,7 @@ private[smworkflow] object RepositorySyncNativeMergeReview {
   private given Encoder[Request] = deriveEncoder[Request].mapJson(_.mapObject(fields =>
     (if (fields("judgmentMode").contains(Json.fromString("detailed-review"))) fields.remove("judgmentMode") else fields)
       .filter { case ("uncertainties", value) => !value.asArray.exists(_.isEmpty);
-        case ("priorReview" | "interruption", value) => !value.isNull; case _ => true }))
+        case ("priorReview" | "interruption" | "validationProof", value) => !value.isNull; case _ => true }))
   private val _request_decoder: Decoder[Request] = deriveDecoder
   private given Decoder[Request] = Decoder.instance(c =>
     if (c.downField("interruption").focus.exists(_.isNull))
@@ -268,7 +291,12 @@ private[smworkflow] object RepositorySyncNativeMergeReview {
     else _request_decoder.decodeJson(c.value.mapObject(fields => {
       val mode = if (fields("judgmentMode").isEmpty) fields.add("judgmentMode", Json.fromString("detailed-review")) else fields
       if (mode("uncertainties").isEmpty) mode.add("uncertainties", Json.arr()) else mode
-    })))
+    })).flatMap { value =>
+      val structural = if (value.localTip == value.remoteTip) Vector.empty else Vector("index-local", "index-remote")
+      Either.cond(value.validationProof.forall(proof => value.checks.isEmpty &&
+        ReviewCheckEvidence.referenceValid(proof, NativeWorkflowOperationOutput.repositoryReviewEvidenceOwner(value.instanceIdentity, value),
+          structural ++ value.selectedChecks)), value, io.circe.DecodingFailure("Invalid referenced repository validation proof", c.history))
+    })
   private given Encoder[Finding] = deriveEncoder
   private given Decoder[Finding] = deriveDecoder
   private given Encoder[OutstandingQuestion] = deriveEncoder

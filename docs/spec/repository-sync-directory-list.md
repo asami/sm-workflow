@@ -16,6 +16,21 @@ repository, assemble operation bindings, choose Git commands, or run an AI-owned
 per-directory loop. Mechanical runtime progress may be displayed through the
 existing presentation without additional AI calls or periodic caller monitoring.
 
+The installed runtime registers the same public operations with or without
+`sm-workflow.runtime.definition`. An explicit definition contributes its
+workflow settings at operation binding. Directory synchronization still resolves
+each directory through the process plan and uses the same native child
+workflow. For an exactly matching root, branch, remote and endpoint, the
+definition supplies the repository validation, semantic conflict scope and
+review policy. It does not register a directory or grant Git access. Existing
+children continue under their retained native Start and authority. A fixed
+required policy with a whole-repository Test supplies the ordered FULL checks
+when no narrower impact policy is configured. The runtime resolves each fixed
+SBT check against its configured workspace, operation and access for the selected
+repository. If a binding is missing or ambiguous, the pending merge remains
+available and the result identifies the setup to correct. Ordinary child
+Advance then selects validation for that same merge candidate.
+
 Runtime normalizes directory identities and avoids executing the same selected
 checkout twice. Different worktrees of one repository remain distinct selections;
 shared Git resources use existing exclusion/ownership rules, not a blanket new
@@ -170,10 +185,42 @@ or atomic remote transaction: completed repositories remain completed if another
 fails. A new synchronization intent against later repository changes is distinct
 from collecting a previous terminal result.
 
+## Typed operation context — cutover contract
+
+The ordinary directory-list entry takes an absolute checkout directory as its
+business input. CNCF resolves the admitted workspace, checkout root, local
+branch, remote, destination branch and endpoint from the relevant trusted
+policy and Git observations. The workflow selects the ordinary sync and
+validation policies for that context. Each operation uses its own trusted
+permissions. A local publication setting applies to publication alone.
+
+At cutover, remove the obsolete public
+`textus.subsystem.process-execution.plan` property from CAR defaults and
+operator settings. Use the new operation settings or ordinary defaults. Map
+any intended restriction to the new trusted permissions before enabling its
+affected operation. The launcher has one operation context path. Historical
+Session records remain readable.
+
+On continuation, compare the original Session's checkout, source and
+destination with the currently admitted operation, and verify the retained
+candidate and the checks applicable to the next action. Unrelated settings
+are outside the comparison. A changed target or missing permission is a
+specific setup or admission outcome before its effect. The workflow retains
+the original Session, accepted results and history.
+
+Acceptance exercises the installed directory-only entry using the NICT
+KnowledgeHub settings shape after the one-time configuration change. Use an
+isolated checkout with a local upstream and the equivalent trusted local
+publication capability. Verify actual native child Start, and qualify the
+unrelated-setting and crossed-target cases during ordinary continuation.
+Keep the existing defaults for sync mode and uncommitted changes.
+
 ## B1 configured clean-batch entry — 2026-11-05
 
-`RepositorySyncService.syncRepositoryDirectories` accepts only explicit
-`syncMode: FULL_STATE` business intent and an optional aggregate `sessionId`.
+`RepositorySyncService.syncRepositoryDirectories` needs only the selected
+directories. The runtime uses `FULL_STATE` when `input` or `syncMode` is omitted
+and continues to accept explicit `FULL_STATE`. Policy overrides and the
+aggregate `sessionId` remain optional.
 The optional Component setting `sm-workflow.repository-sync.directories` is a
 JSON array of absolute checkout paths. Normal configuration resolution owns its
 selection; an absent setting is an explicit setup failure. Runtime resolves
@@ -262,6 +309,12 @@ The actual Test receipt must include a complete report with at least one
 executed successful test and no failures, cancellations or aborted suites.
 Every selected check and any required lint or review still applies. Assessment
 consumes the retained check receipts for the current candidate.
+
+A selected native check batch uses its declared checks without allocating an
+extra SBT Compile fallback. Leaving SBT batch admission therefore keeps the
+candidate slot stable. A previously allocated native candidate with the old
+unused fallback can reopen if its exact legacy slot is still derivable from
+the current host policy. The fallback is not selected for execution.
 
 Every known managed continuation independently derives its logical binding and
 Slot from the current ordinary per-call validation and assessment policy. The

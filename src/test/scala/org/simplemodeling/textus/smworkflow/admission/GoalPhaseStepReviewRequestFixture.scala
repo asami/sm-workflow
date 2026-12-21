@@ -123,9 +123,10 @@ private[admission] trait GoalPhaseStepReviewRequestFixture extends GoalPhaseVali
       _authorize(GoalPhaseNativeClosure.Input(target.sessionId, target.sourceRevision, target.plan.identity,
         target.plan.revision, target.step, target.generation, parent, target.candidate, None, Some(target.admission)), name)
     }
-    def authorizeReviewed(review: V.GoalPhaseAdvanceResult, reference: ContextReference, name: String): Unit = {
+    def authorizeReviewed(review: V.GoalPhaseAdvanceResult, reference: ContextReference, name: String,
+      observedParent: Option[O.Snapshot] = None): Unit = {
       val input = _issued_input(review)
-      val parent = input.completed.lastOption.map(s => O.Snapshot(s.commit.identity, s.commit.tree))
+      val parent = observedParent.orElse(input.completed.lastOption.map(s => O.Snapshot(s.commit.identity, s.commit.tree)))
         .getOrElse(input.originalBase)
       _authorize(GoalPhaseNativeClosure.Input(review.sessionId, current(review.sessionId).revision.value.toString,
         input.selectedPlan.identity, input.selectedPlan.revision, input.stepIdentity.get, input.generation,

@@ -273,14 +273,14 @@ private[smworkflow] object GoalPhaseReleaseFocusedTests {
     facts <- receipt.sbt.filter(facts => facts.kind == Kind.Test && facts.effectiveTestScope ==
       org.goldenport.cncf.processexecution.SbtTestScope.Full)
     if GoalPhaseNativeValidation.successful(saved.payload.receipts.take(index), saved.payload.selected)
-    termination <- receipt.processObservation
     failed <- facts.outcome match {
       case WorkflowSbtValidation.Outcome.Failed if index == saved.payload.receipts.size - 1 &&
           saved.payload.outcome.exists(Set("failed", "repair-required", "repair-limit-reached")) =>
-        failedSuites(termination)
+        receipt.managedSbt.flatMap(_.failedSuites).orElse(receipt.processObservation.flatMap(failedSuites))
       case WorkflowSbtValidation.Outcome.Succeeded if saved.payload.outcome.contains("passed") &&
           GoalPhaseNativeValidation.successful(saved.payload.receipts, saved.payload.selected) &&
-          SbtTestReassessment.assessFull(termination).isRight => Some(Vector.empty[String])
+          (receipt.managedSbt.exists(_.fullPassed.contains(true)) ||
+            receipt.processObservation.exists(SbtTestReassessment.assessFull(_).isRight)) => Some(Vector.empty[String])
       case _ => None
     }
   } yield PriorFull(source, saved.record.revision.value, saved.payload.candidate, full.identity, failed)
@@ -385,7 +385,7 @@ private[smworkflow] object GoalPhaseReleaseFocusedTests {
     payload.qualification.flatMap(value => captured(value.target)).forall { programs =>
       programs.forall { program =>
         payload.receipts.filter(_.identity == program.check.identity).forall { receipt =>
-          receipt.processObservation.exists(_.safeProgramIdentity == program.identity) &&
+          receipt.sbtProgram.contains(program.identity) &&
             receipt.sbt.flatMap(_.selection).forall(_.testClasses == program.classes)
         }
       }

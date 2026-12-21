@@ -4,8 +4,8 @@ import scala.meta._
 import scalafix.v1._
 
 /** Actual standard equality method families and caller operand queries.
-  * @since Nov. 19, 2026
-  * @version Nov. 19, 2026
+  * @since   Nov. 19, 2026
+  * @version Dec. 14, 2026
   * @author ASAMI, Tomoharu
   */
 private[scalalint] object SafetyEquality {
@@ -19,7 +19,7 @@ private[scalalint] object SafetyEquality {
   val membership: Set[String] = Set("contains", "indexOf", "lastIndexOf", "containsSlice", "sameElements", "diff", "intersect", "get", "getOrElse", "apply", "removed", "updated")
   val aggregate: Set[String] = Set("distinct", "distinctBy", "groupBy", "groupMap", "groupMapReduce", "toSet", "toMap")
 
-  def operation(tree: Tree)(implicit doc: SemanticDocument): Option[String] = {
+  def operation(tree: Tree)(implicit doc: SemanticDocument, analysis: SafetySemantic.Analysis): Option[String] = {
     if (SafetySemantic.standard(tree)) SafetySemantic.info(tree).map(_.displayName).filter { operation =>
       !Set("get", "getOrElse", "apply", "removed", "updated")(operation) ||
         SafetySemantic.receiver(tree).flatMap(SafetySemantic.tpe).exists(found => SafetySemantic.bases(found).exists(base =>
@@ -29,7 +29,7 @@ private[scalalint] object SafetyEquality {
     else None
   }
 
-  def pairs(tree: Tree)(implicit doc: SemanticDocument): List[(SemanticType, SemanticType)] = {
+  def pairs(tree: Tree)(implicit doc: SemanticDocument, analysis: SafetySemantic.Analysis): List[(SemanticType, SemanticType)] = {
     val args = SafetySemantic.arguments(tree)
     val receiver = SafetySemantic.receiver(tree)
     if (direct(tree)) receiver.flatMap(SafetySemantic.tpe).toList.flatMap(left => args.headOption.flatMap(SafetySemantic.tpe).map(left -> _))

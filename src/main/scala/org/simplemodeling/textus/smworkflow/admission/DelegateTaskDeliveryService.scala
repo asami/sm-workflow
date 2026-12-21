@@ -131,15 +131,36 @@ private[smworkflow] object DelegateTaskDeliveryService {
   } yield NativeWorkflowDescriptionMetadata.service(declared, spec.OperationDefinitionGroup(NonEmptyVector.of(
     new Operation(false, h, definition, evidence), new Operation(true, h, definition, evidence))))
 
+  private def acceptanceEvidenceC(evidence: NativeExternalEvidence.Reader, core: ActionCall.Core,
+    state: StandaloneFixExecution.State): Consequence[Unit] =
+    state.acceptanceRevisions.getOrElse(Vector.empty).foldLeft(Consequence.unit) { (prior, amendment) => for {
+      _ <- prior
+      admitted <- evidence.delegateAcceptanceEvidenceC(core, amendment.reference)
+      binding = admitted.evidence.binding.hcursor.downField("delegateTaskSemanticContinuation")
+      raw <- binding.get[Json]("target").fold(error => N.invalid(error.message), Consequence.success)
+      target <- DelegateTaskSemanticContinuation.targetC(raw.noSpaces)
+      answer = binding.downField("answer")
+      original = target.business.state.input
+      _ <- if (target.sessionId == amendment.session && target.frontierRevision == amendment.frontier &&
+        target.participant == amendment.participant && original.conditions == amendment.previous &&
+        answer.get[String]("choice").contains(DelegateTaskAcceptanceRevision.choice) &&
+        answer.get[Vector[String]]("revisedConditions").contains(amendment.revised) &&
+        state.input.ownedPaths.startsWith(original.ownedPaths) && state.input.sourceReferences.startsWith(original.sourceReferences) &&
+        original.copy(conditions = state.input.conditions, submissionConditions = state.input.submissionConditions,
+          ownedPaths = state.input.ownedPaths, sourceReferences = state.input.sourceReferences) == state.input)
+        Consequence.unit else Consequence.securityPermissionDenied("Returned condition revision crosses the independently admitted Human evidence")
+    } yield () }
+
   private def targetC(core: ActionCall.Core, host: BoundedWorkRuntime.Host, current: InstanceRecord, state: StandaloneFixExecution.State,
-    hydrate: StandaloneFixExecution.State => Consequence[StandaloneFixExecution.State]): Consequence[DelegateTask.AdoptionTarget] = for {
+    hydrate: StandaloneFixExecution.State => Consequence[StandaloneFixExecution.State],
+    acceptanceEvidence: DelegateTask.AcceptanceEvidence): Consequence[DelegateTask.AdoptionTarget] = for {
     delivery <- state.delivery.map(Consequence.success).getOrElse(N.invalid("No requester result is retained"))
     result <- delivery.returned.map(Consequence.success).getOrElse(N.invalid("No producer result is received"))
     destination <- delivery.destinationSessionId.map(Consequence.success).getOrElse(N.invalid("No actual destination Session is retained"))
     _ <- if (state.input.delegation.exists(_.role == "requester") && state.stage == "ResultReceived") Consequence.unit
       else N.invalid("Adoption description requires its actual requester receipt frontier")
     _ <- if (delivery.phaseDelivery.nonEmpty) ProviderPhaseDelivery.receivedC(host, state, core)
-      else DelegateTask.returnedC(state.input, result, hydrate)
+      else DelegateTask.returnedC(state.input, result, hydrate, acceptanceEvidence)
   } yield DelegateTask.AdoptionTarget(core.component.get.core.instanceId.canonicalKey, current.identity.value,
     current.revision.value.toString, state.participant, state.input, result, destination)
 
@@ -179,8 +200,12 @@ private[smworkflow] object DelegateTaskDeliveryService {
               ManagedDevelopmentBoundedWork.receivedC(storage, definition, payload.state, selected).map(_.state)
             else payload.state.delivery.flatMap(_.destinationSessionId).map(id => hydrateReturnedC(selected, id, producer))
               .getOrElse(N.invalid("Returned capture has no observed destination Session"))
+          acceptanceEvidence = (producer: StandaloneFixExecution.State) =>
+            if (h.managedDevelopment.exists(_.dependencyWorkEdge.nonEmpty) && payload.state.delivery.exists(_.returned.nonEmpty))
+              Consequence.unit // The managed hydrate above verifies the actual destination history.
+            else acceptanceEvidenceC(evidence, selected, producer)
           response <- if (describe) for {
-            target <- targetC(selected, h, current, payload.state, hydrate)
+            target <- targetC(selected, h, current, payload.state, hydrate, acceptanceEvidence)
             raw <- { import io.circe.syntax.*; N.recordC(summon[io.circe.Encoder[DelegateTask.AdoptionTarget]].apply(target)) }
           } yield NativeWorkflowOperationOutput.response(V.DelegateTaskAdoptionContext(target.componentInstance, target.sessionId, target.sourceRevision, raw))
           else for {
@@ -199,9 +224,9 @@ private[smworkflow] object DelegateTaskDeliveryService {
                 ManagedDevelopmentBoundedWork.scopedLocalRequester(h, payload.state) &&
                 !payload.state.delivery.exists(_.observations.exists(_.event == "result-received")))
                 N.invalid("Collect a managed local destination through ordinary Advance; bind-local-result is for an already retained receipt")
-              else DelegateTask.observeC(payload.state, observation, hydrate, chatCompletion)
+              else DelegateTask.observeC(payload.state, observation, hydrate, chatCompletion, acceptanceEvidence)
             _ <- if (observation.event != "adopt" || next == payload.state) Consequence.unit else for {
-              target <- targetC(selected, h, current, payload.state, hydrate)
+              target <- targetC(selected, h, current, payload.state, hydrate, acceptanceEvidence)
               admitted <- evidence.loadC(selected, NativeExternalEvidence.Purpose.DelegateAdoption,
                 ThreeWorkflowExternalEvidencePorts.key(observation.sourceReference.identity, observation.sourceReference.revision),
                 DelegateTask.adoptionBinding(target, observation))

@@ -201,6 +201,35 @@ private[admission] object BoundedWorkIncludedAi {
       state.reviewReference, state.receipts.map(_.identity))
   }
 
+  /** Reopen the exact admitted provider Review before renewing a repair window. */
+  def admittedBlockingReviewC(owner: BoundedWorkNativeRun, storage: WorkflowComponentStorage,
+    current: InstanceRecord, payload: Payload, core: ActionCall.Core): Consequence[Option[S.State]] = {
+    val selected = payload.includedAi.filter(attempt => attempt.status == Status.Accepted && attempt.boundary.stage == "Review" &&
+      payload.state.reviewReference.contains(attempt.resultReference))
+    selected match {
+      case None => Consequence.success(None)
+      case Some(accepted) => for {
+        _ <- if (accepted.boundary.sourceRevision > 0L && accepted.boundary.sourceRevision < accepted.resultRevision &&
+          accepted.resultRevision < current.revision.value) Consequence.unit
+          else owner.invalid("Blocking provider Review crosses its retained revisions")
+        source <- owner.loadPayloadC(storage, current.identity.value, accepted.boundary.sourceRevision, core)
+        returned <- owner.loadPayloadC(storage, current.identity.value, accepted.resultRevision, core)
+        attempt <- returned.includedAi.filter(value => value.status == Status.Returned && value.evidence.nonEmpty &&
+          value.copy(status = Status.Accepted, reason = Reason.ResultAccepted, reply = None) == accepted)
+          .map(Consequence.success).getOrElse(owner.invalid("Blocking provider Review has no matching actual returned result"))
+        reply <- attempt.reply.filter(value => value.patch.isEmpty && value.result.outcome == "repair" &&
+          !accepted.origin.contains(value.worker) && !source.implementationWorker.contains(value.worker) &&
+          !source.implementationWorkers.exists(_.contains(value.worker)))
+          .map(Consequence.success).getOrElse(owner.invalid("Blocking provider Review has no independent repair verdict"))
+        _ <- if (_boundary(current, source).copy(sourceRevision = accepted.boundary.sourceRevision) == accepted.boundary &&
+          returned.copy(includedAi = source.includedAi) == source) Consequence.unit
+          else owner.invalid("Blocking provider Review differs from the exact issued source")
+        next <- S.completedC(S.Work(current.identity.value, accepted.boundary.sourceRevision.toString, "Review", source.state),
+          reply.result, accepted.resultReference)
+      } yield Some(next)
+    }
+  }
+
   private def _same_boundary(retained: Boundary, current: Boundary): Boolean =
     retained.sourceRevision <= current.sourceRevision && retained.copy(sourceRevision = current.sourceRevision) == current
 
@@ -309,7 +338,10 @@ private[admission] object BoundedWorkIncludedAi {
   private def _prepare_c(plan: Execution, record: InstanceRecord, payload: Payload,
     repair: Boolean): Consequence[Either[Skip, Prepared]] = for {
     origin <- _origin_c(plan, payload.state)
-    prepared <- (origin, payload.state.candidate, _check_evidence(payload.state, repair)) match {
+    review = if (plan.owner.delegation && !repair)
+      ReviewCheckEvidence.delegateOwner(record.identity.value, record.revision.value.toString, payload.state)
+      else None
+    prepared <- (origin, payload.state.candidate, _check_evidence(payload.state, repair, review)) match {
       case (None, _, _) => Consequence.success(Left(Skip(Reason.IndependentReviewUnavailable)))
       case (Some(context), Some(candidate), Some(checks)) => for {
         _ <- plan.owner.freshC(payload, plan.core)
@@ -551,7 +583,7 @@ private[admission] object BoundedWorkIncludedAi {
     }.map(matches => Option.when(matches)(Json.obj("output" -> source.output.asJson, "outcome" -> source.actionOutcome.asJson)))
   }
 
-  private def _check_evidence(state: S.State, repair: Boolean): Option[Vector[Json]] = {
+  private def _check_evidence(state: S.State, repair: Boolean, review: Option[ReviewCheckEvidence.Owner]): Option[Vector[Json]] = {
     val checks = state.receipts.zip(state.selected)
     val prior = state.priorReview.exists(_.outcome == "repair")
     val exact = state.receipts.nonEmpty && checks.size == state.receipts.size &&
@@ -569,9 +601,11 @@ private[admission] object BoundedWorkIncludedAi {
               (out.value.nonEmpty || err.value.nonEmpty))
         else None
         Option.when(success || failure.nonEmpty) {
-          val base = Json.obj("identity" -> receipt.identity.asJson, "facts" -> receipt.sbt.asJson,
-            "termination" -> receipt.termination.asJson, "exitCode" -> receipt.exitCode.asJson)
-          failure.fold(base) { (out, err) => base.mapObject(_.add("stdout", out.value.asJson).add("stderr", err.value.asJson)) }
+          review.fold {
+            val base = Json.obj("identity" -> receipt.identity.asJson, "facts" -> receipt.sbt.asJson,
+              "termination" -> receipt.termination.asJson, "exitCode" -> receipt.exitCode.asJson)
+            failure.fold(base) { (out, err) => base.mapObject(_.add("stdout", out.value.asJson).add("stderr", err.value.asJson)) }
+          }(owner => ReviewCheckEvidence.delegateSummary(owner, receipt))
         }
       }
       val complete = if (repair) prior || checks.lastOption.exists((receipt, check) =>
@@ -896,13 +930,15 @@ private[admission] object BoundedWorkIncludedAi {
       else S.completedC(work, reply.result, attempt.resultReference) match {
         case Consequence.Failure(_) => _fallback_c(plan, record, payload,
           attempt.copy(status = Status.Rejected, reason = Reason.InvalidResult, reply = None))
-        case Consequence.Success(next) => reply.patch match {
-          case None => _accept_c(plan, record, payload, attempt, reply, next)
-          case Some(patch) if S.submissionSatisfied(payload.state, reply.result.conditions) &&
-            reply.result.unresolvedQuestions.isEmpty => _apply_c(plan, record, payload, attempt, reply, patch, next)
-          case _ => _fallback_c(plan, record, payload,
-            attempt.copy(status = Status.Rejected, reason = Reason.InvalidResult, reply = None))
-        }
+        case Consequence.Success(completed) =>
+          val next = if (work.kind == "Repair") BoundedWorkRuntime.afterCompletedRepair(payload, completed) else completed
+          reply.patch match {
+            case None => _accept_c(plan, record, payload, attempt, reply, next)
+            case Some(patch) if S.submissionSatisfied(payload.state, reply.result.conditions) &&
+              reply.result.unresolvedQuestions.isEmpty => _apply_c(plan, record, payload, attempt, reply, patch, next)
+            case _ => _fallback_c(plan, record, payload,
+              attempt.copy(status = Status.Rejected, reason = Reason.InvalidResult, reply = None))
+          }
       }
     case _ => plan.owner.invalid("Retained included AI result has no typed reply at the recorded checkpoint")
   }

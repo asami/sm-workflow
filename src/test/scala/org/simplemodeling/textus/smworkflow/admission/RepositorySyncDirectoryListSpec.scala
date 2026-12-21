@@ -149,8 +149,7 @@ final class RepositorySyncDirectoryListSpec extends AnyWordSpec with Matchers wi
       Given("an admitted directory selection whose first checkout has no configured Git destination")
       _with_runtime_(root, "MissingTarget", hostParameters = parameters) { (owner, component, actor, _) =>
         val response = take(owner.executeOperationResponseInContext(Request.of(component = component.name,
-          service = "RepositorySyncService", operation = RepositorySyncDirectoryList.syncOperation,
-          properties = List(Property("input", Record.data("syncMode" -> "FULL_STATE"), None))), actor))
+          service = "RepositorySyncService", operation = RepositorySyncDirectoryList.syncOperation), actor))
         original = _json(response)
         session = original.hcursor.get[String]("sessionId").toOption.get
         revision = original.hcursor.downField("resultReference").get[String]("revision").toOption.get
@@ -200,10 +199,14 @@ final class RepositorySyncDirectoryListSpec extends AnyWordSpec with Matchers wi
           })
           commands.foldLeft(prior)((previous, command) => previous.flatMap(_ => _run_setup_command_(command)))
         })
-        When("the authenticated caller requests FULL_STATE for the configured directory list")
-        val response = take(owner.executeOperationResponseInContext(Request.of(component = component.name,
-          service = "RepositorySyncService", operation = RepositorySyncDirectoryList.syncOperation,
-          properties = List(Property("input", Record.data("syncMode" -> "FULL_STATE"), None))), actor))
+        def _invoke_(properties: List[Property]) = owner.executeOperationResponseInContext(Request.of(
+          component = component.name, service = "RepositorySyncService", operation = RepositorySyncDirectoryList.syncOperation,
+          properties = properties), actor)
+        When("the caller omits the mode after incompatible explicit mode and authority inputs are refused")
+        Vector(Record.data("syncMode" -> "PUSH_ONLY"), Record.data("workspace" -> "batch-repository-0")).foreach { input =>
+          _invoke_(List(Property("input", input, None))).isSuccess shouldBe false
+        }
+        val response = take(_invoke_(Nil))
         result = _json(response)
         session = result.hcursor.get[String]("sessionId").toOption.get
         revision = result.hcursor.downField("resultReference").get[String]("revision").toOption.get

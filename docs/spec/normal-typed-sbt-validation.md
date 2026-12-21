@@ -151,13 +151,103 @@ independent capability grants, a real absolute normal `sbtExecutable`, finite
 limits and environment. CNCF owns binding, command rendering and terminal
 interpretation. The exact vector after the executable is
 `--batch -Dsbt.server.autostart=false -Dsbt.supershell=false -Dsbt.color=false test`.
-SBT owns its native locks and legitimate tool/JVM children. Product execution
-requires neither a global wrapper nor scripted, Java/SBT JAR fallback, custom
-executor main, isolated caches or permission-symlink workarounds.
+SBT owns its native locks and legitimate tool/JVM children.
+
+## Process completion by execution ID — cutover contract
+
+The shared SBT completion path is used by ordinary GoalPhase checks,
+RepositorySync merge, integration and Purpose checks, and validation in
+Standalone Fix and DelegateTask. Selecting a check still uses the owning
+workflow's plan, candidate and host admission. A fixed TestOnly selector,
+an estimated TestOnly body after TestCompile, and each compiled-discovery
+build or selected batch have their own execution intent when they use this
+path. Independent typed native-tool validation retains its existing contract.
+Dependency checks, source-consumption checks and the existing specialized
+review follow-up/reselection contracts use their current evidence owners.
+RepositorySync's special Purpose TestOnly extension and FixCheck retain the
+evidence required by their current continuation contracts.
+
+For each new execution, the workflow generates one CNCF `ProcessExecutionId`
+using the runtime's ID generation context. It saves the ID and selected check
+in the native intent before invoking the typed runtime. On restart it uses the
+same ID. The Session owns the decision to issue or retry an attempt.
+
+CNCF has one writer per execution and stores its completion at
+`<completion-root>/<owner-id>/<execution-id>/`. These components are the
+authenticated owner's stable, filesystem-safe ID and the execution ID's
+canonical value. CNCF closes the single managed `stdout` and `stderr` files
+before writing `terminal.json`. The terminal record retains actual termination,
+stream lengths and completeness, and the operation's typed evidence. GoalPhase
+supplies a typed caller context containing its Session, Step when applicable,
+source revision, candidate, check and attempt. CNCF persists it through the
+caller's codec and treats its business meaning as opaque.
+
+On resume, the typed SBT lookup returns process completion and SBT facts.
+GoalPhase matches the original execution ID, typed context, actual candidate
+and logical SBT target and operation before adopting the result once. Current
+executable, environment and absolute path spelling do not reconstruct or
+change that binding. Earlier stored UUID intents and terminal records are
+read through the same typed lookup using the historical boundary codec.
+A previously launched or uncertain attempt remains recoverable by its
+original ID. A recorded pre-launch rejection retains its cause and may
+authorize a new attempt with a fresh typed ID under the existing Session
+policy. An unresolved legacy UUID conveys no permission to launch.
+
+Workflow receipts and issued work keep typed facts and references. Captured
+output stays in CNCF's managed files. A successful estimated TestCompile
+retains its execution reference and elapsed time so the body can use the
+original preparation without replay. A compiled discovery result retains
+its typed build information. Repair and review can address the original
+stream by execution ID. Each grouped check reports its build and batch
+execution IDs. For a grouped check with several captures, a range read must
+select one of those IDs within the exact issued check and receipt. Bounded
+failure summaries contain observed line ranges and excerpts. Existing ADMISSION reporter interpretation and compiler
+tool binding may read the original bytes on demand without storing a second
+process capture in the workflow history. Generic reads use the original ID
+under the same owner and check storage consistency and the requested range. Reading
+another range does not repeat SBT result admission. Missing, unfinished,
+incomplete, inconsistent or unreadable records retain their own disposition
+and do not supply either a passing result or authority to relaunch.
+
+Acceptance and independent review cover the literal owner and execution
+directories, three managed files, typed context round trip and owner
+separation. Exercise one normal typed launch, loss of acknowledgement after
+the terminal record is written, and ordinary continuation that adopts one
+result with zero additional launches. Check old UUID lookup, candidate or
+check mismatch, absent terminal data, missing or short output, unreadable or
+inconsistent completion, and bounded output reads. Mandatory digest scans, content or block hashes,
+file identity and timestamp comparisons, reservations, locks, concurrent
+writer guarantees, read-side fsync and forced directory sync are outside
+this contract. Review evaluates actual adherence to the single-writer
+Session flow. If a real caller can start two writers for one execution,
+report the caller and sequence for correction in the Session owner.
+Ordinary build locks and other storage contracts keep their own semantics.
+
+## Host-selected shared SBT wrapper
+
+A CNCF runtime that supports process plan v11 lets the operator set
+`serialWrapper` on each applicable `sbtPrograms` entry. Set it to the
+absolute path of `run-native-sbt-serial.sh` and keep `sbtExecutable` pointing
+to the approved SBT launcher. The native entry prepares the invocation's
+permission metadata and invokes the shared `run-sbt-serial.sh`, which
+consumes the metadata before acquiring the same host lock used by
+standalone SBT. When upgrading a v8 plan, keep the
+existing declarations and supply the v11 `flutterPrograms` and
+`scalaToolPrograms` arrays, using empty arrays when those tools are absent.
+The same Scala tool and Flutter declarations are available on subsequent
+GoalPhase Steps.
+
+Each matching typed validation operation uses the host declaration across
+Steps and Sessions. CNCF issues and observes each invocation. The shared
+wrapper serializes participating invocations for one OS user across
+checkouts while SBT keeps its native locks. A confirmed nonstart, a completed
+nonzero exit, and an unconfirmed termination retain their respective
+outcomes in the ordinary GoalPhase validation path. Existing plans without
+a selected wrapper retain their configured CNCF launch behavior.
 
 Development validation follows AGENTS: the registered `cncf_command_runner`
-uses the stable `run-sbt-serial.sh` entry, while sbt owns required native locks.
-Independent top-level invocations can run concurrently without a global lock.
+uses the stable `run-sbt-serial.sh` entry. Independent top-level SBT launches
+on this workstation follow the shared serialization policy.
 The label adapter applies the same preparation to ordinary `testOnly` and its
 `runtimeTestOnly` alias when selected operations require runtime artifacts.
 Ordinary `test` selects FULL through the

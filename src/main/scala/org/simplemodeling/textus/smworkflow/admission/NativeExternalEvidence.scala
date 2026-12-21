@@ -10,10 +10,12 @@ import scala.util.control.NonFatal
 import org.goldenport.Consequence
 import org.goldenport.cncf.action.ActionCall
 import org.goldenport.cncf.datastore.{ComponentDataStore, DataStore}
+import org.goldenport.cncf.workflow.ContextReference
 import org.goldenport.configuration.{ConfigurationValue, ResolvedConfiguration}
 import org.simplemodeling.model.datatype.EntityCollectionId
 import org.simplemodeling.textus.smworkflow.SmWorkflowComponent
 import RepositorySyncPurposeTestInterruption as T
+import RepositorySyncLegacyCommitFailure as K
 
 /** Read-only ingress for independently issued development-host evidence.
   * The owning host provisions records through normal Subsystem storage setup.
@@ -66,6 +68,7 @@ private[smworkflow] object NativeExternalEvidence {
     case RepositoryRepairScopeCorrection extends Purpose(RepositorySyncRepairScopeCorrection.purpose)
     case RepositoryRepairBudgetContinuation extends Purpose(RepositorySyncRepairBudgetContinuation.purpose)
     case RepositoryPushContinuation extends Purpose(RepositorySyncPushContinuation.purpose)
+    case RepositoryLegacyCommitFailure extends Purpose(K.purpose)
     case CandidateRecovery extends Purpose(GoalPhaseCandidateRecovery.purpose)
     case CandidateObservationContinuation extends Purpose(GoalPhaseCandidateObservationContinuation.purpose)
     case WholePhaseCandidateRecovery extends Purpose(GoalPhaseWholePhaseCandidateRecovery.purpose)
@@ -157,6 +160,28 @@ private[smworkflow] object NativeExternalEvidence {
       else Consequence.stateConflict("Native host evidence read differs from the owning host declaration")
     }
 
+  def legacyCommitFailureC(core: ActionCall.Core, scope: K.Scope): Consequence[Option[K.Observation]] = for {
+    configured <- core.component.flatMap(_.subsystem).map(s => Consequence.success(s.configuration))
+      .getOrElse(Consequence.configurationInvalid("Legacy commit evidence requires the owning host configuration"))
+    declaration <- decodeDeclarationC(configured)
+    purpose = Purpose.RepositoryLegacyCommitFailure
+    key = K.key(scope)
+    row <- ManagedInputRecordRead.loadNativeEvidenceC(core, declaration.storeName, declaration.collection, recordIdentity(purpose, key))
+    result <- row match {
+      case None => Consequence.success(Option.empty[K.Observation])
+      case Some(record) => for {
+        raw <- record.getString(storageField).map(Consequence.success)
+          .getOrElse(Consequence.stateConflict("Legacy commit failure evidence has no typed payload"))
+        value <- decodeStorageC(raw)
+        _ <- observeValidatedC(value, declaration, purpose, key, value.binding, core.executionContext.clock.instant())
+        observation <- K.fromJson(value.binding).fold(Consequence.stateConflict(_), Consequence.success)
+        _ <- if (observation.scope == scope && value.participant == scope.participant &&
+            value.reference == observation.trace && value.revision == "1") Consequence.unit
+          else Consequence.securityPermissionDenied("Legacy commit failure evidence crosses its original scope and trace")
+      } yield Some(observation)
+    }
+  } yield result
+
   final class Reader private[NativeExternalEvidence] (val declaration: Declaration) {
     /** Exact request/frontier discovery inside the independently installed
       * evidence store. The native owner still checks the entire scope. */
@@ -246,7 +271,7 @@ private[smworkflow] object NativeExternalEvidence {
     } yield observation
 
     def loadC(core: ActionCall.Core, purpose: Purpose, identity: String,
-      binding: Json): Consequence[Option[Observed]] = for {
+      binding: Json, legacyReviewBinding: => Option[Json] = None): Consequence[Option[Observed]] = for {
       record <- ManagedInputRecordRead.loadNativeEvidenceC(core, declaration.storeName, declaration.collection,
         recordIdentity(purpose, identity))
       observed <- record match {
@@ -256,10 +281,33 @@ private[smworkflow] object NativeExternalEvidence {
             Consequence.stateConflict("Native host evidence record has no typed payload"))
           value <- decodeStorageC(raw)
           current <- decodeDeclarationC(core.component.get.subsystem.get.configuration)
-          admitted <- observeValidatedC(value, current, purpose, identity, binding, core.executionContext.clock.instant())
+          target = if (purpose == Purpose.StandaloneReview &&
+              binding.hcursor.downField("attestation").downField("target").downField("state")
+                .get[Vector[Json]]("receipts").toOption.contains(Vector.empty) &&
+              value.binding.hcursor.downField("attestation").downField("target").downField("state")
+                .get[Vector[Json]]("receipts").toOption.exists(_.nonEmpty)) legacyReviewBinding.getOrElse(binding) else binding
+          admitted <- observeValidatedC(value, current, purpose, identity, target, core.executionContext.clock.instant())
         } yield Some(admitted)
       }
     } yield observed
+
+    /** Destination Human proof admitted by this requester's configured host.
+      * The caller compares its selected business fields to the delivered revision. */
+    def delegateAcceptanceEvidenceC(core: ActionCall.Core, reference: ContextReference): Consequence[Observed] = {
+      val identity = ThreeWorkflowExternalEvidencePorts.key(reference.identity, reference.revision)
+      val purpose = Purpose.DelegateTaskSemanticContinuation
+      for {
+        record <- ManagedInputRecordRead.loadNativeEvidenceC(core, declaration.storeName, declaration.collection,
+          recordIdentity(purpose, identity))
+        raw <- record.flatMap(_.getString(storageField)).map(Consequence.success)
+          .getOrElse(Consequence.securityPermissionDenied("Requester has no independently admitted DelegateTask condition revision"))
+        value <- decodeStorageC(raw)
+        _ <- if (value.reference == reference.identity && value.revision == reference.revision) Consequence.unit
+          else Consequence.securityPermissionDenied("Requester condition evidence crosses the required Human reference")
+        current <- decodeDeclarationC(core.component.get.subsystem.get.configuration)
+        admitted <- observeValidatedC(value, current, purpose, identity, value.binding, core.executionContext.clock.instant())
+      } yield admitted
+    }
   }
 
   // Actual evidence-to-call relationship, not repeated validation of a saved
@@ -470,6 +518,7 @@ private[smworkflow] object NativeExternalEvidence {
       case Purpose.RepositoryRepairScopeCorrection => RepositorySyncRepairScopeCorrection.selectBinding(value)
       case Purpose.RepositoryRepairBudgetContinuation => RepositorySyncRepairBudgetContinuation.selectBinding(value)
       case Purpose.RepositoryPushContinuation => RepositorySyncPushContinuation.selectBinding(value)
+      case Purpose.RepositoryLegacyCommitFailure => K.select(value)
       case Purpose.CandidateRecovery => GoalPhaseCandidateRecovery.selectBinding(value)
       case Purpose.CandidateObservationContinuation => GoalPhaseCandidateObservationContinuation.selectBinding(value)
       case Purpose.WholePhaseCandidateRecovery => GoalPhaseWholePhaseCandidateRecovery.selectBinding(value)

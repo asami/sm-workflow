@@ -163,12 +163,13 @@ final class GoalPhaseDocumentLiveOperationSpec extends AnyWordSpec with GivenWhe
       actual.get
     }
     def complete(work: WorkflowInteraction[S.Request, Nothing]): ContinuationResult[S.Result] = {
-      val order = work.current.asInstanceOf[WorkflowContinuation.WorkOrder[S.Request]].request
+      val assigned = work.current.asInstanceOf[WorkflowContinuation.WorkOrder[S.Request]]
+      val order = assigned.request
       val reference = ContextReference("verification-live-semantic-result", order.expectedRevision.value)
       val result = ContinuationResult(work.handle, order.runId, order.continuationId, order.expectedRevision,
         order.context.snapshot, TypedValue(S.resultCodec.typeIdentity,
           S.Result("completed", "Specification-owned assigned implementation is complete", Vector.empty)),
-        reference, Vector.empty, ExecutionEvidence(Vector(reference), Some("specification-implementer")))
+        reference, Vector.empty, fixture_goal_execution(assigned, reference, "specification-implementer"))
       invoke[V.GoalPhaseWorkSubmissionResult]("submitGoalPhaseWorkResult",
         take(NativeWorkflowOperationInputFixture.submissionC(result))).accepted shouldBe true
       result

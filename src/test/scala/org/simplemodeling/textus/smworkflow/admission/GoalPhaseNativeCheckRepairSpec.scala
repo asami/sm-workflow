@@ -71,6 +71,46 @@ final class GoalPhaseNativeCheckRepairSpec extends AnyWordSpec with Matchers wit
   private val _review = GoalPhaseNativeReview.Context(Vector("src/one.scala"), "Actual reviewed diff", Vector.empty)
   private def _replace_payload(wire: Json, payload: Json): Json = wire.mapObject(_.add("payload", payload))
 
+  "Scala tool routing on a host with serial SBT" should {
+    "select the same formatter and BSP discovery capabilities in process plans v10 and v11" in {
+      import org.goldenport.cncf.action.{ActionCall, CommandAction}
+      import org.goldenport.cncf.config.ResolvedParameters
+      import org.goldenport.cncf.testutil.RuntimeBindingAdmissionFixture
+      import org.goldenport.configuration.{Configuration, ConfigurationOrigin, ConfigurationResolution,
+        ConfigurationTrace, ConfigurationValue, ResolvedConfiguration}
+
+      Given("the same Scala tool declarations with either supported process plan version")
+      val workspace = "sm-workflow-repository"
+      val declarations = Vector("scalafmt-effective-preview", "scalafmt-apply", "bsp-target-discovery").map { operation =>
+        Json.obj("target" -> Json.fromString(workspace), "profile" -> Json.fromString("local"),
+          "operation" -> Json.fromString(operation))
+      }
+      val key = "textus.subsystem.process-execution.plan"
+      val action = new CommandAction {
+        val request = Request.of(component = "SmWorkflow", service = "GoalPhaseService", operation = "advanceGoalPhase")
+        def createCall(core: ActionCall.Core): ActionCall = fail("The routing probe does not execute an operation")
+      }
+      val context = ExecutionContext.create()
+      val core = ActionCall.Core(action, context, None, None)
+      def _select_(version: String): (Boolean, Boolean, Boolean) = {
+        val plan = Json.obj("schema" -> Json.fromString("cncf.runtime-process-execution." + version),
+          "scalaToolPrograms" -> Json.fromValues(declarations))
+        val value = ConfigurationValue.StringValue(plan.noSpaces)
+        val trace = ConfigurationTrace(Map(key -> ConfigurationResolution(key, value, ConfigurationOrigin.Project, Nil)))
+        val parameters = ResolvedParameters.fromResolvedConfiguration(
+          ResolvedConfiguration(Configuration(Map(key -> value)), trace))
+        RuntimeBindingAdmissionFixture.withResolvedParameters(context, parameters)
+        (GoalPhaseNativeScalaCleanup.configured(core),
+          _take(ScalaMetalsProcess.discoveryOptInC(core, workspace)),
+          _take(ScalaMetalsProcess.discoveryOptInC(core, "other-workspace")))
+      }
+      When("the GoalPhase formatter and diagnostic recovery read the selected host plan")
+      val routes = Vector("v10", "v11").map(_select_)
+      Then("both versions preserve the scoped formatter and BSP selection")
+      routes shouldBe Vector((true, true, false), (true, true, false))
+    }
+  }
+
   "Scalafix retained diagnostic routing" should {
     "retain only strict diagnostic progress for either applied project tool" in {
       import org.goldenport.cncf.processexecution.{ProcessExecutionCapture, ProcessExecutionResult, ProcessExecutionTermination}

@@ -489,6 +489,91 @@ class NativeHostProgressionSpecification(unittest.TestCase):
         self.assertNotEqual(status, 0)
         self.assertEqual(len(calls), 1)
 
+    def standalone_start_fixture(self):
+        self.route.unlink()
+        source = self.root / "standalone-input.json"
+        approval = self.root / "standalone-approval.json"
+        value = {"requestIdentity": "fixture-check", "checks": ["compile"]}
+        selection = "standalone-fix:fixture-check"
+        collection = "entity:smworkflow.cli.goal_selection"
+        self.save(source, value)
+        self.save(approval, {
+            "schema": "sm-workflow.standalone-start-approval.v1", "decision": "approve",
+            "sourceReference": {"identity": "fixture-operator-approval", "revision": "1"},
+            "input": value, "participant": "fixture-user", "selectionCollection": collection,
+        })
+        reference = {"schemaVersion": "sm-workflow.prepared-import.v1",
+                     "operation": "prepareStandaloneFixStart", "participantIdentity": "fixture-user"}
+        prepared = {"status": "prepared", "retainedImport": reference}
+        importer = {"datastore": [{"collection": collection,
+                    "records": [{"id": selection, "selectionPayload": "fixture-native-encoding"}]}]}
+        started = {"session_id": "fixture-standalone", "kind": "Started", "message": "Actual fixture Start"}
+        advanced = {"session_id": "fixture-standalone", "kind": "Terminal", "message": "Actual fixture Advance"}
+        output = self.output()
+        args = ["--executable", str(self.executable), "--runtime-root", str(self.runtime_root),
+                "--task", str(self.task), "--action", "start-standalone-fix", "--output", str(output),
+                "--input", str(source), "--approval", str(approval)]
+        return output, args, [prepared, importer, started, advanced], approval
+
+    def test_standalone_start_imports_before_start_and_advances_the_native_session_once(self):
+        output, args, responses, _ = self.standalone_start_fixture()
+        status, observed, diagnostic, calls, _ = self.call(output, responses, argv=args)
+        self.assertEqual(status, 0, diagnostic)
+        self.assertEqual([command[1].split(".")[-1] for command in calls],
+                         ["prepareStandaloneFixStart", "readPreparedImport", "startStandaloneFix", "advanceStandaloneFix"])
+        self.assertEqual(json.loads(calls[1][3]), responses[0]["retainedImport"])
+        self.assertEqual(json.loads(calls[2][3]), {"requestIdentity": "fixture-check", "checks": ["compile"]})
+        self.assertIn("--textus.import.data.file=" + str(output / "import/response.json"), calls[2])
+        self.assertEqual((output / "import/response.json").read_bytes(), self.raw(responses[1]))
+        self.assertEqual(calls[3][2:], ["--sessionId", "fixture-standalone", "--json"])
+        self.assertEqual(json.loads(self.route.read_text()), {"family": "StandaloneFix", "sessionId": "fixture-standalone"})
+        self.assertEqual([json.loads(line) for line in observed.getvalue().splitlines()], responses[2:])
+
+    def test_standalone_start_requires_real_selected_approval_and_exact_scope(self):
+        output, args, responses, approval = self.standalone_start_fixture()
+        approved = json.loads(approval.read_text())
+        cases = (
+            {},
+            dict(approved, decision="decline"),
+            dict(approved, input={"requestIdentity": "fixture-check", "checks": ["test-only"]}),
+        )
+        for value in cases:
+            with self.subTest(approval=value):
+                self.save(approval, value)
+                args[args.index("--output") + 1] = str(self.output())
+                status, _, diagnostic, calls, _ = self.call(output, responses, argv=args)
+                self.assertEqual(status, 2)
+                self.assertIn("approval", diagnostic)
+                self.assertEqual(calls, [])
+        approval.unlink()
+        args[args.index("--output") + 1] = str(self.output())
+        status, _, diagnostic, calls, _ = self.call(output, responses, argv=args)
+        self.assertEqual(status, 2)
+        self.assertIn("host-selected approval file", diagnostic)
+        self.assertEqual(calls, [])
+
+    def test_standalone_start_refusal_never_advances_or_repeats_start(self):
+        output, args, responses, _ = self.standalone_start_fixture()
+        status, _, diagnostic, calls, _ = self.call(output, responses, fault=(2, "nonzero"), argv=args)
+        self.assertEqual(status, 2)
+        self.assertIn("start: native process exited unsuccessfully", diagnostic)
+        self.assertEqual(len(calls), 3)
+        self.assertFalse(self.route.exists())
+        args[args.index("--output") + 1] = str(self.output())
+        status, _, diagnostic, calls, _ = self.call(output, responses, argv=args)
+        self.assertEqual(status, 2)
+        self.assertIn("collect its retained result", diagnostic)
+        self.assertEqual(calls, [])
+
+    def test_standalone_first_advance_failure_leaves_the_accepted_session(self):
+        output, args, responses, _ = self.standalone_start_fixture()
+        status, observed, diagnostic, calls, _ = self.call(output, responses, fault=(3, "nonzero"), argv=args)
+        self.assertEqual(status, 2)
+        self.assertIn("advance: native process exited unsuccessfully", diagnostic)
+        self.assertEqual(len(calls), 4)
+        self.assertEqual(json.loads(self.route.read_text())["sessionId"], "fixture-standalone")
+        self.assertEqual([json.loads(line) for line in observed.getvalue().splitlines()], [responses[2]])
+
     def test_human_missing_or_invalid_supplied_records_stop_before_effects(self):
         # Given absent provenance, nonobject/extra submission fields, and strict invalid provenance JSON.
         cases = [("missing", None), ("submission", {}), ("submission", {"answer": []}),

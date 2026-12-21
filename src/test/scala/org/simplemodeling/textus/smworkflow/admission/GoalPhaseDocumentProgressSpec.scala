@@ -137,6 +137,20 @@ final class GoalPhaseDocumentProgressSpec extends AnyWordSpec with GivenWhenThen
       Vector(missing, overlap, pasted).foreach(_reject)
     }
 
+    "keep a reconstructed checklist read-only unless progress is selected or was previously written" in {
+      Given("selected documents outside the current Step and host candidate scope")
+      val readonly = _plan.copy(steps = _plan.steps.map(step => step.copy(ownedPaths = step.ownedPaths.filterNot(_paths.contains))))
+      When("a saved reconstruction selects a checklist with no top-level progress fence")
+      val narrative = "~~~markdown\n" + _block(_empty) + "~~~\n"
+      Then("reading that selection does not require the document write scope")
+      take(P.selectedPolicyC(readonly, _documents, Vector.empty, narrative, false)) shouldBe None
+      When("the checklist opts in or the controller has already written progress")
+      Then("the exact write scope remains mandatory")
+      _reject(P.selectedPolicyC(readonly, _documents, Vector.empty, _block(_empty), false))
+      _reject(P.selectedPolicyC(readonly, _documents, Vector.empty, narrative, true))
+      take(P.selectedPolicyC(_plan, _documents, _paths, _block(_empty), false)) shouldBe Some(P.Policy(_source))
+    }
+
     "require both exact source filenames in every Step and the fixed host staging policy" in {
       Given("valid source bindings with two explicitly owned filenames")
       val implicitcoverage = _plan.copy(steps = _plan.steps.map(_.copy(ownedPaths = Vector("docs"))))

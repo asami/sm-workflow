@@ -69,6 +69,13 @@ private[smworkflow] object GoalPhaseDocumentProgress {
     _ <- Policy(documents.source).validateC(plan, fixedCandidatePaths)
   } yield Policy(documents.source)
 
+  def selectedPolicyC(plan: O.Plan, documents: D.Bound, fixedCandidatePaths: Vector[String],
+    checklistText: String, previouslyWritten: Boolean): Consequence[Option[Policy]] =
+    _block(checklistText).fold(_invalid, Consequence.success).flatMap { block =>
+      if (previouslyWritten || block.nonEmpty) policyC(plan, documents, fixedCandidatePaths).map(Some(_))
+      else Consequence.success(None)
+    }
+
   def mergeC(currentText: String, phase: String, previous: Option[Projection],
     desired: Projection): Consequence[Merged] = {
     val merged = for {

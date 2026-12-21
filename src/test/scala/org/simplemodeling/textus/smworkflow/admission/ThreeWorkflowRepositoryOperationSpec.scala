@@ -49,6 +49,81 @@ import SplitPhaseTypedStartFixture as StorageFixture
   */
 private[admission] trait ThreeWorkflowManagedRepositoryFixture extends Matchers {
   protected def goal_completion_policy: String = GoalPhasePostCompletionSync.strictPolicy
+  protected def fixture_goal_execution(order: WorkflowContinuation.WorkOrder[GoalPhaseNativeWork.Request],
+    reference: ContextReference, worker: String): ExecutionEvidence = {
+    val profile = order.request.input.flatMap(_.value.operatingProfile)
+    val selected = profile.flatMap(value => value.dispatchDecision.map { decision =>
+      require(decision.transport == "codex", "The fixture completes only its assigned caller work")
+      decision.role
+    }.orElse(value.selected.map(_.identity)).orElse(value.dispatch.flatMap(_.candidates.headOption)))
+    val observation = for {
+      disposition <- order.requirement.disposition
+      identity <- selected
+    } yield ExecutionObservation(disposition.placement, disposition.originContextIdentity,
+      if (disposition.placement == ExecutionPlacement.Inline) disposition.originContextIdentity else worker, identity)
+    ExecutionEvidence(Vector(reference), Some(observation.fold(worker)(_.executorContextIdentity)), execution = observation)
+  }
+
+  protected def fixture_goal_submission(prepare: (Setup => Consequence[Unit]) => Unit,
+    advance: V.GoalPhaseAdvanceResult, result: V.GoalPhaseWorkResult, name: String,
+    worker: String = "specification-goal-worker"): List[Property] = {
+    val (_, order) = _fixture_goal_order(prepare, advance.sessionId)
+    val reference = ContextReference(name, "1")
+    val observed = fixture_goal_execution(order, reference, worker)
+    val evidence = V.WorkflowExecutionEvidence(Vector(V.WorkflowArtifactReference(reference.identity, reference.revision)),
+      observed.workerIdentity, None, observed.execution.map(value => V.WorkflowExecutionObservation(value.placement.value,
+        value.originContextIdentity, value.executorContextIdentity, value.profileIdentity)))
+    List(Property("sessionId", advance.sessionId, None), Property("result", result.toRecord(), None),
+      Property("resultReference", V.WorkflowArtifactReference(reference.identity, reference.revision).toRecord(), None),
+      Property("executionEvidence", evidence, None))
+  }
+
+  protected def fixture_goal_implementation(prepare: (Setup => Consequence[Unit]) => Unit,
+    advance: V.GoalPhaseAdvanceResult): List[Property] =
+    fixture_goal_submission(prepare, advance,
+      V.GoalPhaseWorkResult("completed", "Test-owned selected semantic implementation", Vector.empty,
+        None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None,
+        contextAssessment = None), "recovery-implementation")
+
+  protected def accept_fixture_goal_step(prepare: (Setup => Consequence[Unit]) => Unit,
+    review: V.GoalPhaseAdvanceResult,
+    call: (String, List[Property]) => Consequence[OperationResponse]): Unit = {
+    val (interaction, order) = _fixture_goal_order(prepare, review.sessionId)
+    val selected = order.request.input.get.value
+    val reference = ContextReference("known-failed-fixture-step-review", "1")
+    val evidence = fixture_goal_execution(order, reference, "fixture-independent-reviewer")
+    val completion = ContinuationResult(interaction.handle, order.request.runId, order.request.continuationId,
+      order.request.expectedRevision, order.request.context.snapshot, TypedValue(GoalPhaseNativeWork.resultCodec.typeIdentity,
+        GoalPhaseNativeWork.Result("accept", "Independent fixture reviewer accepts the exact Step", Vector.empty)),
+      reference, Vector.empty, evidence)
+    prepare(action => ThreeWorkflowExternalEvidencePorts.goalReviewBindingC(action.core, selected, completion)
+      .flatMap(binding => action.evidenceC(NativeExternalEvidence.Purpose.GoalReview,
+        ThreeWorkflowExternalEvidencePorts.key(reference.identity, reference.revision), reference,
+        evidence.workerIdentity.get, binding)))
+    read_value[V.GoalPhaseWorkSubmissionResult](take(call("submitGoalPhaseWorkResult",
+      take(NativeWorkflowOperationInputFixture.submissionC(completion))))).accepted shouldBe true
+    val parent = selected.completed.lastOption.map(step => GoalPhaseOrderedProgression.Snapshot(step.commit.identity, step.commit.tree))
+      .getOrElse(selected.originalBase)
+    prepare(action => for {
+      pending <- action.goalCurrentC(InstanceIdentity(review.sessionId))
+      closure = GoalPhaseNativeClosure.Input(review.sessionId, pending.revision.value.toString,
+        selected.selectedPlan.identity, selected.selectedPlan.revision, selected.stepIdentity.get,
+        selected.generation, parent, selected.candidate.get, reference.identity)
+      binding <- ThreeWorkflowExternalEvidencePorts.stepClosureBindingC(action.core, closure)
+      _ <- action.evidenceC(NativeExternalEvidence.Purpose.StepClosure,
+        ThreeWorkflowExternalEvidencePorts.key(closure.instance, closure.sourceRevision),
+        ContextReference("fixture-step-authority", "1"), "participant", binding)
+    } yield ())
+  }
+
+  private def _fixture_goal_order(prepare: (Setup => Consequence[Unit]) => Unit, session: String):
+    (WorkflowInteraction[GoalPhaseNativeWork.Request, Nothing], WorkflowContinuation.WorkOrder[GoalPhaseNativeWork.Request]) = {
+    var selected = Option.empty[WorkflowInteraction[GoalPhaseNativeWork.Request, Nothing]]
+    prepare(action => action.goalWorkC(InstanceIdentity(session)).map(value => { selected = Some(value); () }))
+    val interaction = selected.getOrElse(fail("Fixture GoalPhase work was not issued"))
+    interaction -> interaction.current.asInstanceOf[WorkflowContinuation.WorkOrder[GoalPhaseNativeWork.Request]]
+  }
+
   protected def advance_with_test_strategy(root: Path, next: () => V.GoalPhaseAdvanceResult,
     caller: String = "strategy-fixture-caller")(
     call: GoalPhaseStrategyCallerFixture.Operation): V.GoalPhaseAdvanceResult = {
@@ -182,6 +257,10 @@ private[admission] trait ThreeWorkflowManagedRepositoryFixture extends Matchers 
   protected def _assert_product_check_(root: Path, stdout: String): Unit = {
     stdout should include("PRODUCT_CHECK_ENTERED " + root.resolve("repository"))
     stdout should include("PRODUCT_CHECK_PASSED")
+    _assert_product_process_(root)
+  }
+
+  protected def _assert_product_process_(root: Path): Unit = {
     val pids = Files.readString(root.resolve("sbt-executions.txt")).linesIterator.map(_.toLong).toVector
     pids should not be empty
     pids.distinct shouldBe pids
@@ -441,7 +520,9 @@ private[admission] trait ThreeWorkflowManagedRepositoryFixture extends Matchers 
     val syncfixcheck = RepositorySyncPolicies.fixCheck.name
     val globalfixcheck = WorkflowFixCheckPolicy.global.name
     val config = Json.obj((raw - stepauthority).toVector.map((key, value) =>
-      key -> (if (key == syncfixcheck || key == globalfixcheck) Json.fromBoolean(value.toBoolean) else Json.fromString(value)))*)
+      key -> (if (key == syncfixcheck || key == globalfixcheck) Json.fromBoolean(value.toBoolean)
+        else if (key == org.goldenport.cncf.processexecution.SbtTestOutputParameters.stdoutKey) Json.fromLong(value.toLong)
+        else Json.fromString(value)))*)
     val configuredauthority = raw.get(stepauthority).map(value => Json.fromBoolean(value.toBoolean))
       .orElse(Option.when(requires_separate_step_authority)(Json.False))
     Files.writeString(directory.resolve("config.json"),
@@ -489,8 +570,12 @@ private[admission] trait ThreeWorkflowManagedRepositoryFixture extends Matchers 
         |  ordering:
         |    mode: deterministic
         |""".stripMargin
-    Files.writeString(directory.resolve("test.yaml"), if (!realtime_scheduler) testDescriptor else
-      testDescriptor.replace("profile: controlled", "profile: seeded")
+    // Keep the controlled fixture reproducible on reopen while isolating IDs
+    // from other fixture roots that use the same authenticated component.
+    val isolatedDescriptor = testDescriptor.replace("seed: direct-repository-spec",
+      "seed: '" + root.getFileName.toString.replace("'", "''") + "'")
+    Files.writeString(directory.resolve("test.yaml"), if (!realtime_scheduler) isolatedDescriptor else
+      isolatedDescriptor.replace("profile: controlled", "profile: seeded")
         .replace("mode: manual\n    start-at: '2026-10-07T00:00:00Z'", "mode: system")
         .replace("mode: deterministic", "mode: production")
         .replace("scheduler:\n    mode: manual", "scheduler:\n    mode: realtime")
@@ -538,7 +623,8 @@ private[admission] trait ThreeWorkflowManagedRepositoryFixture extends Matchers 
                 sync <- RepositorySyncManagedServiceAssembly.bindRuntimeC(creation, repository.declaration,
                   nativeProgression = true, nativeAcknowledgement = acknowledge, conflictPolicy = repository.conflicts,
                   validationPolicy = Some(repository.validation), nativeReview = repository.review,
-                  convergence = Some(repository.convergence), humanConflict = repository.humanConflict)
+                  convergence = Some(repository.convergence), humanConflict = repository.humanConflict,
+                  repositoryContinuation = repository.repositoryContinuation)
                 definition <- RepositorySyncDefinitionBinding.bindC
               } yield services.map(service => if (service.name == "RepositorySyncService")
                 NativeWorkflowSessionInput.repository(NativeWorkflowResultInput.repository(sync, creation, repository.declaration, definition),
@@ -716,7 +802,8 @@ final class ThreeWorkflowRepositoryOperationSpec extends AnyWordSpec with GivenW
         order.requirement.disposition shouldBe Some(ExecutionDisposition(ExecutionPlacement.Delegated, ExecutionIndependence.Required,
           RepositoryExecutionFixture.origin.current.contextIdentity))
         response.review.get.changedPaths shouldBe Vector("local.txt", "remote.txt")
-        _assert_product_check_(root, response.review.get.checks.last.stdout)
+        response.review.get.checks.last.stdout shouldBe empty
+        _assert_product_process_(root)
         Files.readString(root.resolve("sbt-executions.txt")).linesIterator.size shouldBe 1
         if (!reopened) {
           When("the host prepares this first actual public issue with its canonical Component snapshot")
@@ -984,7 +1071,7 @@ final class ThreeWorkflowRepositoryOperationSpec extends AnyWordSpec with GivenW
             if (scenario == "LocalAhead") Files.writeString(root.resolve("repository/intended.txt"), "intended local work\n")
             When("public Start durably records the selected invocation")
             val started = _invoke_[V.RepositorySyncStartResult]("startRepositorySync", start)
-          execution = Some(InstanceIdentity(started.sessionId))
+            execution = Some(InstanceIdentity(started.sessionId))
             var before = Option.empty[InstanceRecord]
             prepare(call => call.currentC(identity).map(value => { before = Some(value); () }))
             When("the actual target is changed while caller stage argv and diagnostic fields are retained")
@@ -1035,7 +1122,8 @@ final class ThreeWorkflowRepositoryOperationSpec extends AnyWordSpec with GivenW
           val product = validation.get.receipts.last
           product.termination shouldBe "exited"
           product.exitCode shouldBe Some(0)
-          _assert_product_check_(root, product.stdout)
+          product.stdout shouldBe empty
+          _assert_product_process_(root)
           Files.readString(root.resolve("sbt-executions.txt")).linesIterator.size shouldBe 1
           if (scenario == "LocalAhead") Files.readString(root.resolve("repository/intended.txt")) shouldBe "intended local work\n"
         }
@@ -1284,7 +1372,8 @@ final class ThreeWorkflowRepositoryOperationSpec extends AnyWordSpec with GivenW
             response.kind shouldBe "Request"
             response.review.get.changedPaths shouldBe Vector(path)
             response.review.get.checks.map(_.identity) shouldBe Vector("index-local", "index-remote", "test")
-            _assert_product_check_(root, response.review.get.checks.last.stdout)
+            response.review.get.checks.last.stdout shouldBe empty
+            _assert_product_process_(root)
             prepare(call => call.repositoryWorkC(identity, RepositorySyncNativeMergeReviewContinuation.completionOperation,
               RepositorySyncNativeMergeReview.inputCodec).map(value => { review = Some(value); () }))
             _assert_issued_context(response.issuedWorkContext, review.get, "review", RepositorySyncNativeMergeReview.inputCodec)
@@ -1602,7 +1691,8 @@ final class ThreeWorkflowRepositoryOperationSpec extends AnyWordSpec with GivenW
           Then("the current review Request retains changed paths, actual SBT cwd/pass/PID and the actual host context")
           response.kind shouldBe "Request"
           response.review.get.changedPaths shouldBe Vector("local.txt", "remote.txt")
-          _assert_product_check_(root, response.review.get.checks.last.stdout)
+          response.review.get.checks.last.stdout shouldBe empty
+          _assert_product_process_(root)
           reviewcontext = response.review.get.reviewContext
           reviewcontext should not be empty
           var actual = Option.empty[WorkflowInteraction[RepositorySyncNativeMergeReview.Request, Nothing]]
@@ -1627,7 +1717,8 @@ final class ThreeWorkflowRepositoryOperationSpec extends AnyWordSpec with GivenW
           input.localDiff should include("remote addition")
           input.remoteDiff should include("local addition")
           input.checks.map(_.identity) shouldBe Vector("index-local", "index-remote", "test")
-          _assert_product_check_(root, input.checks.last.stdout)
+          input.checks.last.stdout shouldBe empty
+          _assert_product_process_(root)
           order.completionOperation shouldBe RepositorySyncNativeMergeReviewContinuation.completionOperation
           issued = Some(request)
           pending = Some(_current_())

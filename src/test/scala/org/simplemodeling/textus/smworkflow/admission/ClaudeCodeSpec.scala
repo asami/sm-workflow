@@ -1,17 +1,39 @@
 /**
  * @since   Dec. 10, 2026
- * @version Dec. 10, 2026
+ * @version Dec. 16, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
+import org.scalatest.GivenWhenThen
 import io.circe.Json
 
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.AdmissionTestDeclaration])
-final class ClaudeCodeSpec extends AnyWordSpec with Matchers {
+final class ClaudeCodeSpec extends AnyWordSpec with Matchers with GivenWhenThen {
   "The Claude Code response boundary" should {
+    "use the shared structured observation for workflow and diagnostic evidence" in {
+      Given("a schema-checked Claude Code reply from Textus AI")
+      val observation = io.circe.jawn.JawnParser(allowDuplicateKeys = false).parse(
+        """{"disposition":"completed","reason":"completed","program":"textus-ai-claude-no-tools","provider":"claude-code","elapsedMillis":12,"exitCode":0,"output":{"reply":"pong"},"model":"claude-fixture","inputTokens":4}""").toOption.get
+      val execution = ClaudeCode.Execution.Shared(observation)
+
+      When("the workflow projects the admitted producer result")
+      val diagnostic = ClaudeCode.diagnosticResult(execution, None, true).hcursor
+      val workflow = ClaudeCode.repairObservationC("textus-ai-claude-no-tools", execution).toOption.get
+
+      Then("both retain the actual result and the workflow binds it to the selected program")
+      diagnostic.get[String]("disposition").toOption shouldBe Some("completed")
+      diagnostic.get[String]("model").toOption shouldBe Some("claude-fixture")
+      diagnostic.get[Long]("inputTokens").toOption shouldBe Some(4L)
+      workflow.program shouldBe Some("textus-ai-claude-no-tools")
+      workflow.exitCode shouldBe Some(0)
+      workflow.result.flatMap(_.hcursor.get[String]("reply").toOption) shouldBe Some("pong")
+      ClaudeCode.wasLaunched(execution) shouldBe true
+      ClaudeCode.repairObservationC("other-program", execution).isSuccess shouldBe false
+    }
+
     "construct only the bounded no-tools capability request" in {
       val request = ClaudeCode.requestC("Review this candidate", Json.obj("type" -> Json.fromString("object"))).toOption.get
       request.capability.value shouldBe ClaudeCode.capability

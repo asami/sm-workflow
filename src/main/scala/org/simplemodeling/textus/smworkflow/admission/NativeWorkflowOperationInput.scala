@@ -51,9 +51,13 @@ private[smworkflow] object NativeWorkflowOperationInput {
     }
 
   def recordC(request: Request, name: String): Consequence[Record] =
+    optionalRecordC(request, name).flatMap(_.map(Consequence.success)
+      .getOrElse(_invalid("Workflow requires named business parameter " + name)))
+
+  def optionalRecordC(request: Request, name: String): Consequence[Option[Record]] =
     _parameter_c(request, name).flatMap {
-      case Some(value) => _record_c(value, name)
-      case None => _invalid("Workflow requires named business parameter " + name)
+      case Some(value) => _record_c(value, name).map(Some(_))
+      case None => Consequence.success(None)
     }
 
   def optionalTextC(request: Request, name: String): Consequence[Option[String]] =

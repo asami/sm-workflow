@@ -92,7 +92,7 @@ private[smworkflow] object RepositorySyncObservedPurposeMaterialization {
         !selection.reused.exists(_.check == receipt.identity) && selection.checks.exists(check =>
           check.identity == receipt.identity && workspace.slot.checkWorkspaces.getOrElse(check.identity, workspace.alias) == workspace.alias))) ||
       progress.ordinaryGroups.valuesIterator.exists(group =>
-        group.workspace == workspace.alias && group.sourceTree == candidate.tree && group.build.exists(b => _exited(b.process)))
+        group.workspace == workspace.alias && group.sourceTree == candidate.tree && group.build.exists(_.exited))
 
   private def _intent_c(store: N.Store, progress: P.Progress, prefix: String): Consequence[N.Stage] = for {
     candidate <- _candidate_c(progress)

@@ -51,6 +51,7 @@ private[smworkflow] object RepositorySyncNativeProgressStore {
     reviewSupplemental: Option[RepositorySyncReviewInputContinuation.SupplementalEvidence] = None,
     purposeAdditionalTestOnly: Option[RepositorySyncPurposeTestOnlyContinuation.Direction] = None,
     validationExecutionError: Option[ValidationExecutionError] = None,
+    commitFailure: Option[Json] = None,
     formatting: Option[BoundedWorkRuntime.FormattingProgress] = None)
   final case class ValidationExecutionError(check: String, intent: String, kind: String, conclusion: Json,
     observation: Option[Json] = None)
@@ -71,6 +72,20 @@ private[smworkflow] object RepositorySyncNativeProgressStore {
         case _ => false
       })
   }
+  def reviewValidationC(storage: WorkflowComponentStorage, current: InstanceRecord,
+    work: RepositorySyncNativeMergeReview.Request, core: ActionCall.Core): Consequence[Stage] = for {
+    source <- RepositorySyncPurposeContentContinuation.prefixC(current, work.validatedRevision)
+    prefix = "native-repository:" + current.identity.value + ":"
+    _ <- if (work.instanceIdentity == current.identity.value && source.causation.value.startsWith(prefix)) Consequence.unit
+      else invalid("Review validation source belongs to another RepositorySync history")
+    key = source.causation.value.stripPrefix(prefix)
+    adapter <- storage.bindMechanicalC(RepositorySyncManagedFetch.advanceOperation, codec)
+    value <- adapter.loadRetainedC(WorkflowMechanicalTransition.Reference(work.instanceIdentity + ":native-" + key, "1"))(using core.executionContext)
+      .flatMap(_.map(Consequence.success).getOrElse(invalid("Original RepositorySync validation receipt is unavailable")))
+    _ <- if (value.receipt.next == source && Set("MergeValidated", "PurposeChecked")(value.receipt.payload.value.stage))
+      Consequence.unit else invalid("Original review validation is not the exact successful RepositorySync frontier")
+  } yield Stage(source, value.receipt.payload.value)
+
   final case class Stage(record: InstanceRecord, payload: Payload)
   final case class Candidate(namespace: String, pending: Stage)
   def candidateKey(namespace: String, key: String): String =
@@ -131,9 +146,10 @@ private[smworkflow] object RepositorySyncNativeProgressStore {
       "reviewSupplemental" -> value.reviewSupplemental.asJson,
       "purposeAdditionalTestOnly" -> value.purposeAdditionalTestOnly.asJson,
       "validationExecutionError" -> value.validationExecutionError.asJson,
+      "commitFailure" -> value.commitFailure.asJson,
       "formatting" -> value.formatting.asJson
     )).mapJson(_.mapObject(_.filter {
-      case ("assessment" | "repairContext" | "continuation" | "hygiene" | "records" | "purposes" | "requiredLint" | "reviewInputs" | "publication" | "formalFailure" | "purposeContent" | "purposePreparation" | "purposePreparationIntent" | "purposeMaterialization" | "repairBudget" | "pushContinuation" | "pushObservation" | "mergeCheckContinuation" | "validationPreparation" | "purposeTestEvidenceRequirement" | "reviewSupplemental" | "purposeAdditionalTestOnly" | "validationExecutionError" | "formatting", value) => !value.isNull
+      case ("assessment" | "repairContext" | "continuation" | "hygiene" | "records" | "purposes" | "requiredLint" | "reviewInputs" | "publication" | "formalFailure" | "purposeContent" | "purposePreparation" | "purposePreparationIntent" | "purposeMaterialization" | "repairBudget" | "pushContinuation" | "pushObservation" | "mergeCheckContinuation" | "validationPreparation" | "purposeTestEvidenceRequirement" | "reviewSupplemental" | "purposeAdditionalTestOnly" | "validationExecutionError" | "commitFailure" | "formatting", value) => !value.isNull
       case _ => true
     }))
     given Decoder[Payload] = Decoder.instance(cursor => for {
@@ -171,6 +187,10 @@ private[smworkflow] object RepositorySyncNativeProgressStore {
       purposeadditionaltestonly <- GoalPhaseNativeMetadata.optional[RepositorySyncPurposeTestOnlyContinuation.Direction](
         cursor, "purposeAdditionalTestOnly")
       executionerror <- GoalPhaseNativeMetadata.optional[ValidationExecutionError](cursor, "validationExecutionError")
+      commitfailure <- GoalPhaseNativeMetadata.optional[Json](cursor, "commitFailure")
+      _ <- Either.cond(commitfailure.forall(value => stage == "NativeCommitPreparing" &&
+        RepositorySyncNativeConvergence.validCommitFailure(value)), (),
+        DecodingFailure("Invalid pending Git commit failure", cursor.history))
       formatting <- GoalPhaseNativeMetadata.optional[BoundedWorkRuntime.FormattingProgress](cursor, "formatting")
       _ <- Either.cond(executionerror.forall(e => validExecutionError(e) &&
         Set("IntegrationValidationChecking", "ValidationChecking", "PurposeMaterialized")(stage)), (),
@@ -190,7 +210,7 @@ private[smworkflow] object RepositorySyncNativeProgressStore {
       pushObservation = pushobservation, mergeCheckContinuation = mergecheckcontinuation,
       validationPreparation = validationpreparation, purposeTestEvidenceRequirement = evidencerequirement,
       reviewSupplemental = reviewsupplemental, purposeAdditionalTestOnly = purposeadditionaltestonly,
-      validationExecutionError = executionerror, formatting = formatting))
+      validationExecutionError = executionerror, commitFailure = commitfailure, formatting = formatting))
   }
   val codec: WorkflowResultJsonV1.PayloadCodec[Payload] = new WorkflowResultJsonV1.PayloadCodec[Payload] {
     val typeIdentity = "RepositorySyncNativeProgressReceipt"

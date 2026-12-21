@@ -38,6 +38,21 @@ final class WorkflowValidationInitializationSpec extends AnyWordSpec with Matche
   private def assessment(paths: String*) = RepositorySyncDocumentInputs.Assessment(paths.toVector, Vector.empty, paths.toVector, Vector.empty, "actual merge delta")
 
   "Shared validation initialization" should {
+    "register exact packaged resources with ordinary sbt validation" in {
+      Given("a Markdown resource packaged by the build and a sibling document")
+      val path = "docs/spec/embedded.md"
+      val yaml = s"build:\n  packagedResources:\n    - $path\n"
+      val declared = take(WorkflowProjectDeclaration.fromC(Some("fixture build"), Some(yaml)))
+      When("the runtime initializes the ordinary repository checks")
+      val initialized = take(I.assembleC(root, normal, declared, None, None, repositorySync = true))
+      Then("the exact packaged source is consumed by registered checks")
+      initialized.documents.get.consumedPaths should contain (path)
+      initialized.documents.get.consumedPaths should not contain "docs/spec"
+      initialized.program.get.fullPaths should contain (path)
+      initialized.program.get.coverage.foreach(_.inputPaths should contain (path))
+      WorkflowProjectDeclaration.fromC(Some(""), Some("build:\n  packagedResources: [../escape.md]\n")).isSuccess shouldBe false
+    }
+
     "bind Flutter declarations to exactly one matching host profile and workspace" in {
       import WorkflowValidation.*
       // Given a declared web build and a matching v9 program
@@ -75,6 +90,98 @@ final class WorkflowValidationInitializationSpec extends AnyWordSpec with Matche
       val duplicate = host.mapObject(fields => fields.add("validationChecks",
         fields("validationChecks").get.mapArray(rows => rows ++ rows)))
       I.assembleC(root, duplicate, Some(marker), None, None).isSuccess shouldBe false
+    }
+    "defer Python discovery setup until RepositorySync observes an applicable candidate" in {
+      val marker = WorkflowProjectDeclaration.Project(Vector("src", "tests", "pyproject.toml"), Vector("README.md"),
+        "Python marker", false, pythonProject = true)
+      val workspace = Json.obj("identity" -> "project".asJson, "root" -> root.toString.asJson)
+      val row = Json.obj("target" -> "project".asJson, "checkIdentity" -> "python-tests".asJson,
+        "identity" -> "python-unittest".asJson, "purpose" -> "behavior".asJson,
+        "executable" -> "/usr/bin/python3".asJson, "fixedArguments" -> Vector("-m", "unittest", "discover").asJson)
+      def _policy_for_(workspaces: Vector[Json], rows: Vector[Json]) = {
+        val host = Json.obj("workspaces" -> Json.arr(workspaces*), "validationChecks" -> Json.arr(rows*))
+        val initialized = take(I.assembleC(root, host, Some(marker), None, None, repositorySync = true))
+        StandardWorkflowRuntime.normalRepositoryValidation(initialized.program, pythonDefaultInputs = initialized.pythonDefaultInputs,
+          pythonDefaultUnregistered = initialized.pythonDefaultUnregistered)
+      }
+      def policy(rows: Json*) = _policy_for_(Vector(workspace), rows.toVector)
+      def assessment(changed: String, consumed: Boolean = false, unknown: Boolean = false) =
+        RepositorySyncDocumentInputs.Assessment(Vector(changed), Vector(changed).filter(_ => consumed),
+          Vector(changed).filter(_ => unknown), Vector.empty, "Observed paths")
+      def setup(policy: RepositorySyncNativeMergeValidation.Policy, input: RepositorySyncDocumentInputs.Assessment) =
+        RepositorySyncNativeMergeValidation.setupReason(policy, input)
+      def selection(policy: RepositorySyncNativeMergeValidation.Policy, input: RepositorySyncDocumentInputs.Assessment) =
+        RepositorySyncNativeMergeValidation.ordinarySelection(policy, input).get
+      val docs = assessment("README.md")
+      val source = assessment("src/example.py", consumed = true)
+      val distributed = assessment("scripts/test/example_spec.py", unknown = true)
+      val lisp = assessment("machines/mac-mini/emacs/workbench.el", unknown = true)
+      setup(policy(), docs) shouldBe None
+      setup(policy(), source) shouldBe None
+      selection(policy(), source).skippedAll shouldBe true
+      setup(policy(row, row), source).get should include ("ambiguous")
+      setup(policy(row.mapObject(_.add("target", "other".asJson))), source).get should include ("does not match")
+      val foreign = Json.obj("identity" -> "other".asJson, "root" -> root.resolveSibling("other").toString.asJson)
+      val foreignRow = row.mapObject(_.add("target", "other".asJson))
+      selection(_policy_for_(Vector(workspace, foreign), Vector(foreignRow)), source).skippedAll shouldBe true
+      val working = policy(row)
+      working.checks.head.native.get.binding shouldBe "python-unittest"
+      setup(working, source) shouldBe None
+      val rootTest = assessment("test_example.py", unknown = true)
+      setup(working, rootTest) shouldBe None
+      selection(working, rootTest).checks shouldBe working.checks
+      selection(working, assessment("test-bad-name.py", unknown = true)).skippedAll shouldBe true
+      selection(working, assessment("tests/nested/example_spec.py", consumed = true)).skippedAll shouldBe true
+      selection(working, distributed).skippedInputs shouldBe Some(distributed.changedPaths)
+      selection(policy(), lisp).skippedAll shouldBe true
+      selection(working, lisp).skippedAll shouldBe true
+      val mixed = source.copy(changedPaths = source.changedPaths ++ lisp.changedPaths, unknownPaths = lisp.unknownPaths)
+      selection(working, mixed).skippedInputs shouldBe Some(lisp.changedPaths)
+      selection(working, mixed).checks shouldBe working.checks
+      val custom = row.mapObject(_.add("checkIdentity", "targeted-discovery".asJson)
+        .add("fixedArguments", Vector("-m", "unittest", "discover", "-s", "tests").asJson))
+      setup(policy(row, custom), source) shouldBe None
+
+      val declaration = WorkflowValidation.Declaration("distributed-tests", Vector("scripts", "common"), "python-unittest", "project",
+        None, Vector.empty, "unittest-complete", Some(WorkflowValidation.Purpose.Test), Some(WorkflowValidation.SelectionKind.All))
+      val explicitRow = row.mapObject(_.add("checkIdentity", "distributed-tests".asJson)
+        .add("fixedArguments", Vector("-m", "unittest", "discover", "-s", "scripts/test", "-p", "*_spec.py").asJson))
+      def explicit(rows: Json*) = {
+        val host = Json.obj("workspaces" -> Json.arr(workspace), "validationChecks" -> Json.arr(rows*))
+        val initialized = take(I.assembleC(root, host, Some(marker.copy(checks = Vector(declaration))), None, None,
+          repositorySync = true))
+        StandardWorkflowRuntime.normalRepositoryValidation(initialized.program, pythonDefaultInputs = initialized.pythonDefaultInputs)
+      }
+      setup(explicit(), docs) shouldBe None
+      setup(explicit(), distributed).get should include ("distributed-tests")
+      setup(explicit(), lisp) shouldBe None
+      selection(explicit(), lisp).skippedAll shouldBe true
+      setup(explicit(explicitRow), distributed) shouldBe None
+      explicit(explicitRow).checks.head.native.get.fixedBinding shouldBe Some(explicitRow)
+    }
+    "surface an attributed prelaunch Python admission failure without classifying uncertainty as setup" in {
+      val request = WorkflowValidation.Request("python-tests", WorkflowValidation.Purpose.Test,
+        WorkflowValidation.Selection(WorkflowValidation.SelectionKind.All, Vector.empty), "python-unittest", "project",
+        None, None, None, "unittest-complete")
+      val check = RepositorySyncNativeMergeValidation.Check(request.check, 1, workspace = Some("project"), native = Some(request))
+      val prefix = Vector("index-local", "index-remote").map(RepositorySyncNativeMergeValidation.Receipt(_, "exited", Some(0), "", ""))
+      val validation = RepositorySyncNativeMergeValidation.State("required", "Tests", Vector(check), "3", prefix)
+      val error = RepositorySyncNativeProgressStore.ValidationExecutionError(check.identity, "exact-intent", "admission-rejected",
+        Json.obj("interpretation" -> "Argument policy violation".asJson, "policy" -> "process.execution.capability-grant".asJson,
+          "parameter" -> "validation-check".asJson, "capability" -> "python-test".asJson))
+      val before = RepositorySyncManagedGitObservation.Observed("main", "a" * 40, "b" * 40, Vector.empty, None, None)
+      val payload = RepositorySyncNativeProgressStore.Payload("ValidationChecking", root.toString, before,
+        validation = Some(validation), validationExecutionError = Some(error))
+      val setup = RepositorySyncNativeMergeValidation.pythonAdmissionSetup(payload).get
+      setup should include ("python-tests in workspace project")
+      setup should include ("policy=process.execution.capability-grant")
+      setup should include ("capability=python-test")
+      RepositorySyncNativeMergeValidation.mayRunCheck(payload.copy(validationExecutionError = None), 2, merge = true) shouldBe true
+      RepositorySyncNativeMergeValidation.mayRunCheck(payload, 2, merge = true) shouldBe false
+      RepositorySyncNativeMergeValidation.pythonAdmissionSetup(payload.copy(
+        validationExecutionError = Some(error.copy(kind = "uncertain")))) shouldBe None
+      RepositorySyncNativeMergeValidation.pythonAdmissionSetup(payload.copy(
+        validationExecutionError = Some(error.copy(check = "other-check")))) shouldBe None
     }
     "read explicit validation check declarations without granting execution" in {
       val declaration = """validation:

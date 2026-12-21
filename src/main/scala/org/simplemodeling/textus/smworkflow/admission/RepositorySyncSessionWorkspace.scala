@@ -13,7 +13,18 @@ import RepositorySyncPurpose as P
   * @version Dec.  2, 2026
   */
 private[smworkflow] object RepositorySyncSessionWorkspace {
-  def resolveC(store: N.Store, progress: P.Progress, policy: Option[V.Policy]): Consequence[P.SessionWorkspace] = for {
+  private final case class ResolvedWorkspace(current: P.SessionWorkspace, legacySlot: Option[P.Slot])
+
+  def resolveC(store: N.Store, progress: P.Progress, policy: Option[V.Policy]): Consequence[P.SessionWorkspace] =
+    _resolve_c(store, progress, policy).map(_.current)
+
+  private[admission] def slots(base: P.Slot, fallback: Vector[V.Check], nativeBatch: Boolean):
+      (P.Slot, Option[P.Slot]) = {
+    val extended = base.copy(checks = base.checks ++ fallback)
+    if (nativeBatch) (base, Option.when(fallback.nonEmpty)(extended)) else (extended, None)
+  }
+
+  private def _resolve_c(store: N.Store, progress: P.Progress, policy: Option[V.Policy]): Consequence[ResolvedWorkspace] = for {
     plan <- RepositorySyncPurposeMaterializationContinuation.hostPlanC(store.core)
     rows <- plan.hcursor.get[Option[Vector[io.circe.Json]]]("sessionCandidateWorkspaces")
       .fold(e => N.invalid(e.message), values => Consequence.success(values.getOrElse(Vector.empty)))
@@ -54,7 +65,7 @@ private[smworkflow] object RepositorySyncSessionWorkspace {
     // The merge owner already distinguishes declared document exemptions from
     // missing program coverage. Use that same rule before allocating a slot:
     // supplying the ordinary prerequisite can then resume PurposePrepared.
-    reason = if (progress.batchAdmission.nonEmpty && !document)
+    reason = if (!selectedPolicy.skipUnregistered && progress.sessionWorkspace.nonEmpty && progress.batchAdmission.nonEmpty && !document)
       selectedPolicy.setupRequired.orElse(Option.when(selectedPolicy.impact.isEmpty)("Ordinary project coverage is unavailable"))
       else V.setupReason(selectedPolicy, inputs)
     _ <- reason.fold(Consequence.unit)(N.invalid[Unit])
@@ -64,18 +75,26 @@ private[smworkflow] object RepositorySyncSessionWorkspace {
       assessment.detailedReview, if (assessment.scalaLint == "required") "required" else "off", "off", Vector.empty)
     _ <- GoalPhaseStepAssessment.validatePurposePolicyC(action)
     checks = selectedPolicy.checks
-    compile = if (progress.batchAdmission.nonEmpty && !document && !checks.exists(_.kind == WorkflowSbtValidation.Kind.Compile))
+    effective = V.ordinarySelection(selectedPolicy, inputs).toVector.flatMap(_.checks)
+    nativebatch = effective.exists(_.native.nonEmpty)
+    hadbatch = progress.batchAdmission.nonEmpty || progress.selection.exists(_.checks.exists(_.native.nonEmpty))
+    sbtbatch = progress.sessionWorkspace.exists(_.slot.checks.exists(_.identity == "purpose-compile")) ||
+      effective.exists(check => check.setupRequired.isEmpty && check.sbtKind.nonEmpty)
+    compile = if (hadbatch && sbtbatch && !document && !checks.exists(_.sbtKind.contains(WorkflowSbtValidation.Kind.Compile)))
       plan.hcursor.get[Vector[io.circe.Json]]("sbtPrograms").toOption.toVector.flatten.filter(row =>
         row.hcursor.get[String]("target").contains(alias) && row.hcursor.get[String]("operation").contains("compile")) match {
         case Vector(_) => Vector(V.Check("purpose-compile", 1, WorkflowSbtValidation.Kind.Compile, Some(alias)))
         case _ => Vector.empty
       }
       else Vector.empty
-    slot = P.Slot(alias, checks ++ compile, action)
+    // Older native candidates retained an unused SBT fallback in their slot.
+    // Reconstruct that exact slot from the current policy without selecting the fallback.
+    slotspec = slots(P.Slot(alias, checks, action), compile, nativebatch)
+    (slot, legacyslot) = slotspec
     result = P.SessionWorkspace(component, source, parent, alias, store.identity,
       allocationIdentity(store.phase, progress), slot)
     _ <- SessionCandidateWorkspaceReference.fromRecordC(record(result))
-  } yield result
+  } yield ResolvedWorkspace(result, legacyslot)
 
   def record(value: P.SessionWorkspace): SessionCandidateWorkspaceRecord =
     SessionCandidateWorkspaceRecord(value.component, value.source, value.parent, value.alias, value.session, value.candidate)
@@ -88,14 +107,31 @@ private[smworkflow] object RepositorySyncSessionWorkspace {
   def requireCurrentBindingC(store: N.Store, progress: P.Progress): Consequence[P.SessionWorkspace] = for {
     retained <- progress.sessionWorkspace.map(Consequence.success)
       .getOrElse(N.invalid("Retained Session candidate binding is absent"))
-    selected <- resolveC(store, progress, store.declaration.purposeValidation)
+    resolved <- _resolve_c(store, progress, store.declaration.purposeValidation)
+    selected = resolved.current
     // Older Sessions already allocated their unprefixed directory. Its source,
     // Session and slot must still match before reopening it.
     legacy = selected.copy(candidate = RepositorySyncPurposeRuntime.allocationIdentity(progress))
-    _ <- if ((record(selected) == record(retained) || record(legacy) == record(retained)) &&
-      selected.slot == retained.slot) Consequence.unit
+    _ <- if (record(selected) == record(retained) || record(legacy) == record(retained)) Consequence.unit
       else N.invalid("Retained Session candidate differs from current ordinary validation or host policy")
-  } yield retained
+    bound <- if (selected.slot == retained.slot || resolved.legacySlot.contains(retained.slot)) Consequence.success(retained)
+      else if (unselectedNativeReplacement(progress, retained.slot, selected.slot))
+        Consequence.success(retained.copy(slot = selected.slot))
+      else N.invalid("Retained Session candidate differs from current ordinary validation or host policy")
+  } yield bound
+
+  /** A legacy slot containing only unavailable checks and the SBT batching
+    * fallback never selected validation. Keep its workspace allocation and
+    * allow an eligible native selection before the first check intent. */
+  private[admission] def unselectedNativeReplacement(progress: P.Progress, before: P.Slot, after: P.Slot): Boolean =
+    progress.selection.isEmpty && progress.receipts.isEmpty && progress.assessment.isEmpty &&
+      progress.ordinaryGroups.isEmpty && progress.reusable.isEmpty && progress.review.isEmpty &&
+      before.workspace == after.workspace && before.actionPolicy == after.actionPolicy &&
+      before.checks.exists(_.setupRequired.nonEmpty) &&
+      before.checks.forall(check => check.setupRequired.nonEmpty ||
+        (check.identity == "purpose-compile" && check.sbtKind.contains(WorkflowSbtValidation.Kind.Compile))) &&
+      after.checks.nonEmpty && after.checks.forall(check => check.setupRequired.isEmpty &&
+        check.native.exists(_.workspace == after.workspace))
 
   def emptyCoreC(core: ActionCall.Core, value: P.SessionWorkspace): Consequence[ActionCall.Core] = for {
     reference <- SessionCandidateWorkspaceReference.fromRecordC(record(value))

@@ -1,7 +1,7 @@
 /**
  * @since   Nov. 29, 2026
  *  version Nov. 30, 2026
- * @version Dec. 15, 2026
+ * @version Dec. 16, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -157,7 +157,8 @@ private[smworkflow] object WorkflowAiDispatch {
       socket.exists(supportsContinuation(_, runner))
     }
 
-  private val _routing_profiles = Set("mini-full", "mini-local", "mini-api", "air-full")
+  private val _air_claude_profiles = Set("air-full", "air-local-claude")
+  private val _routing_profiles = Set("mini-full", "mini-local", "mini-api") ++ _air_claude_profiles
   private val _routing_settings = Vector("textus.ai.bounded-task.provider-routing", "textus.ai.bounded-task.phase-25.4-routing")
 
   private def _selected_runtime_profile(configuration: ResolvedConfiguration): Option[String] =
@@ -166,6 +167,24 @@ private[smworkflow] object WorkflowAiDispatch {
 
   private[admission] def selectedRuntimeProfile(core: ActionCall.Core): Option[String] =
     Option(core).flatMap(_.component).flatMap(_.subsystem).flatMap(subsystem => _selected_runtime_profile(subsystem.configuration))
+
+  /** Select the ordinary Phase policy. Textus AI authorizes and orders the individual routes. */
+  private[admission] def ordinaryPhasePrepaid(core: ActionCall.Core): Boolean =
+    Option(core).flatMap(_.component).exists { component =>
+      !component.initializationParameters.resolve(ThreeWorkflowRuntimeParameters.aiRoutingPolicy)
+        .toOption.exists(_.value.nonEmpty) &&
+      component.subsystem.exists(subsystem =>
+        RuntimeConfig.getString(subsystem.configuration, "textus.ai.bounded-task.openai-credit-mode")
+          .contains("prepaid-no-auto-recharge"))
+    }
+
+  private[admission] def selectsCodexOnlyReview(core: ActionCall.Core): Boolean =
+    core.component.flatMap(_.subsystem).exists { subsystem =>
+      val configuration = subsystem.configuration
+      _selected_runtime_profile(configuration).exists(Set("codex", "codex-cli")) &&
+        RuntimeConfig.getString(configuration, "textus.ai.bounded-task.openai").contains("false") &&
+        RuntimeConfig.getString(configuration, "textus.ai.bounded-task.local-ollama").contains("false")
+    }
 
   private def _declared(values: Map[String, ConfigurationValue], path: String): Boolean =
     values.contains(path) || values.exists {
@@ -479,8 +498,7 @@ private[smworkflow] object WorkflowAiDispatch {
       val codes = causes.map(_.code)
       val attestations = codes.count(_ == preparationNoSendCode)
       dispatchEffect match {
-        case "not-dispatched" => attestations == 1 &&
-          codes.takeRight(3) == Vector(_preparation_code, preparationNoSendCode, _adapter_code)
+        case "not-dispatched" => preparationCodesNotDispatched(codes)
         case "unconfirmed" => attestations == 0 && codes.takeRight(2) == Vector(_preparation_code, _adapter_code)
         case _ => false
       }
@@ -512,6 +530,16 @@ private[smworkflow] object WorkflowAiDispatch {
     * attest that the entire synchronous request ended before any dispatch. */
   def configurationPreflight(value: Conclusion, dailyProperty: Option[String] = None): Option[ConfigurationPreflight] = {
     _configuration_preflight(value.causes.toVector, dailyProperty)
+  }
+
+  private[admission] def preparationNotDispatched(value: Conclusion): Boolean =
+    preparationCodesNotDispatched(value.causes.toVector.map(_cause_code))
+
+  private[admission] def preparationCodesNotDispatched(codes: Vector[String]): Boolean = {
+    val preparation = Vector(_preparation_code, preparationNoSendCode)
+    codes.count(_ == preparationNoSendCode) == 1 &&
+      (codes.endsWith(preparation :+ _adapter_code) ||
+        codes.endsWith(preparation ++ Vector("ai.task.dispatch", _adapter_code)))
   }
 
   private[admission] def diagnosticConfigurationPreflight(value: Conclusion): Option[ConfigurationPreflight] = {
@@ -704,6 +732,37 @@ private[smworkflow] object WorkflowAiDispatch {
   private val _timeout_reasons = Set("provider-http-timeout", "provider-timeout-before-dispatch",
     "provider-timeout-after-dispatch")
   private val _provider_routes = Set("local-ollama", "openai-daily", "openai-complimentary-monthly", "openai-prepaid-credit")
+
+  private[admission] def unresolvedApi(value: GenericOutcome): Boolean =
+    value.disposition == Disposition.ApiUncertain || value.apiDisposition.contains(ApiDisposition.Uncertain) ||
+      value.metadata.get("ai.task.route_attempts").flatMap(raw => io.circe.parser.parse(raw).toOption)
+        .flatMap(_.hcursor.get[Vector[Json]]("attempts").toOption)
+        .exists(_.exists(_.hcursor.get[String]("disposition").contains("uncertain")))
+
+  private[admission] def prepaidNoSend(value: GenericOutcome, request: String, work: String): Boolean =
+    value.disposition == Disposition.Unavailable && value.apiDisposition.isEmpty &&
+      value.metadata.get("ai.task.contract").contains("textus-ai.generic-dispatch.v1") &&
+      value.metadata.get("ai.task.id").contains(request) &&
+      value.metadata.get("ai.task.routing_policy").contains("default-v1") &&
+      (value.metadata.get("ai.task.route_attempts") match {
+        case None => value.reason.exists(_.wire == "No eligible route")
+        case Some(raw) => io.circe.parser.parse(raw).toOption.exists { json =>
+          val cursor = json.hcursor
+          cursor.get[String]("schema_version").contains("textus-ai.route-attempts.v1") &&
+            cursor.get[String]("request_id").contains(request) &&
+            cursor.get[String]("work_identity").contains(work) &&
+            cursor.get[Option[String]]("active_attempt_id").contains(None) &&
+            cursor.get[Vector[Json]]("attempts").toOption.exists { attempts =>
+              val entries = attempts.map(_.hcursor)
+              val ids = entries.flatMap(_.get[String]("attempt_id").toOption)
+              entries.nonEmpty && ids.size == entries.size && ids.forall(ExternalId.isValidValue) &&
+                ids.distinct.size == ids.size && entries.forall { entry =>
+                  entry.get[String]("route").toOption.exists(_provider_routes) &&
+                    entry.get[String]("disposition").contains("declined")
+                }
+            }
+        }
+      })
 
   def providerTimeout(facts: Json, request: String, work: String, terminalOnly: Boolean = false): Option[String] =
     facts.hcursor.get[String]("ai.task.route_attempts").toOption.flatMap(io.circe.parser.parse(_).toOption)

@@ -677,6 +677,9 @@ relationship classification, integration, validation/review selection, commit,
 non-force push and final confirmation. The caller passes authorized intent and
 renders the returned outcome; it does not preflight repositories, choose Git
 commands or assemble a separate validation Task for ordinary synchronization.
+RepositorySync resolves the effective uncommitted-change policy and owns any
+Human decision that policy requires. The caller neither classifies dirty paths
+before launch nor asks separately whether to include them.
 Generic "ordinary Git/external mutations run in the parent" rules apply outside
 this runtime-owned scope, not as a fallback for dirty inputs, missing setup or
 an unsupported intent. Preserve the actual requested scope and existing Session;
@@ -703,8 +706,11 @@ a checkout launcher or development classpath for this installed route.
 Escalation is a platform execution request, not workflow effect authority or
 provider/model placement escalation. It grants no Start selection, semantic
 acceptance, Human answer, Git effect, Submit or Advance beyond the existing
-authorized operation. A platform denial stops the call with its actual reason;
-retain actual output and uncertainty without replaying an uncertain effect.
+authorized operation. Pass the requested operation and scope to the platform
+without adding a file-by-file approval step. If the platform denies launch,
+stop the call, report the platform's reason and preserve the user's requested
+scope. A denial before process creation contains no runtime policy decision.
+Retain actual output and uncertainty without replaying an uncertain effect.
 Do not disable platform controls or broaden the command to evade a denial.
 The existing host completion and caller-loop contracts still govern accepted
 Submit and the following explicit Advance.
@@ -822,6 +828,22 @@ preparation use the retained history conformance result for that candidate.
 Keep the original diagnostic and the tool or rollback outcome distinct from
 final validation. The approved Phase 28.1 local release and its focused
 qualification leave production-project qualification separate.
+
+#### Repair provider preparation
+
+GoalPhase uses the retained generic dispatch conclusion to distinguish a
+preparation failure with proof of non-dispatch from an unconfirmed attempt.
+Exact non-dispatch on the first ordinary RepairStep provider attempt gives
+control back to the already selected Codex fallback when available. The
+owner restores the same candidate, Plan, review and repair count. Advance
+can apply this interpretation to an older retained unconfirmed outcome
+after checking its native intent, result and work binding. If old software
+already retained consecutive ordinary attempts at the same repair boundary,
+each must prove non-dispatch and bind to the same candidate and check.
+Advance then issues the retained Codex assignment from the latest result.
+Historical rows and the repair count stay intact. Missing or crossed
+evidence prevents that handback, and a repeated Advance issues no further
+provider or caller work.
 
 #### Bounded API review and provider usage
 
@@ -2428,6 +2450,86 @@ against the raw launch return and never re-resolves current configuration.
 Captured fallback subsets are validated against versioned edges, then followed
 exactly; full mapping edges cannot extend the captured chain.
 
+For artifact-backed agent work that permits reading the retained files,
+`claim_launch` takes the prepared state and the currently issued Request.
+It writes the full prepared instructions under the admitted checkout's
+`target/sm-workflow/tasks` and returns short launch arguments pointing to
+that file. Pass them to the tool unchanged and retain the observed tool
+return through `launched`. Preparation and the handoff establish no observed
+launch or worker result. The handoff is exclusive for the same issued
+WorkOrder and selected candidate. A confirmed model/effort nonstart may
+still proceed along the existing typed fallback. A package-only review
+continues to use its inline package with no file reads.
+
+`retry_interrupted_launch` takes the original state, a current reread of the
+same issued Request, and the original stop observation. A claimed STARTED
+state must have an exact launch and an observed interruption of that same
+worker with no return or native submission. This case needs no name
+collision. For the historical PREPARED implementation missing the read-only
+inspection instruction, supply the actual mismatched launch, its confirmed
+interruption, and the subsequent name collision before a second launch.
+Both forms require a clean admitted checkout at the issued source.
+The adapter retains the old evidence and selects a distinct launch name
+once, preserving the model, reasoning effort, scope, continuation and
+completion contract. Workers that might still be running, unclear or crossed
+observations, and changed source or WorkOrders cannot qualify.
+
+### Phase and Step design caller
+
+For a GoalPhase `Wait` with control schema
+`sm-workflow.phase-design-state.v1` and `disposition=caller-ready`, use the
+retained `callerIdentity` and current Session, strategy reference, attempt,
+source revision and pending revision in `GoalPhaseService.claimGoalPhaseStrategicAttempt`.
+Claim does not start the designer. Prepare the exact claimed design input
+with `goal-phase-dispatch.py phase_design_prepare`, using the current
+`caller-claimed` state. The adapter writes the complete original launch message
+to a private UTF-8 file in the task evidence directory. The returned `launch`
+contains a short reference to that file and the original model, effort and
+other tool arguments. Pass the returned `launch` object unchanged to the tool
+once. The designer reads the referenced instructions in full before acting.
+
+When an older adapter already produced a literal `PREPARED` launch, first
+confirm from actual tool activity that the caller never invoked it. Run
+`phase_design_handoff` with the original complete prepare output as `prepared`,
+the current `caller-claimed` control summary as `current`, and the original
+absolute `evidence_directory`. Keep the same Session, attempt, claim revision
+and task. The adapter checks the retained claim and emits the short launch only
+once. If the launch already occurred or its status is unknown, continue
+collecting the original outcome. A `PREPARED` file alone establishes only
+preparation.
+
+Record the actual tool arguments and return through `phase_design_launched` and
+`phase_design_capture`. Send the resulting managed Resource reference through
+`GoalPhaseService.reportGoalPhaseStrategicObservation`, then follow ordinary
+Advance. A pending claim or unresolved effect requires its original outcome
+before any replacement. Preserve accepted predecessor Steps and their evidence.
+
+If a completed Phase design was retained but failed structural validation,
+the same worker may return a corrected design for the original claim. Capture
+the actual corrected terminal return with `phase_design_capture`, using the
+original `STARTED` state and a new private evidence directory. Submit its
+Resource pointer through `reportGoalPhaseStrategicObservation`, with the
+current rejected result revision as `pendingRevision` and the original Session,
+source revision, strategy reference and attempt identity. The Resource still
+names the original claim revision. The runtime verifies that both captures
+belong to the same execution and that the corrected design covers the current
+Plan. It appends the accepted result once and retains the earlier rejection.
+Ordinary Advance then issues any pending work. Unknown execution, attribution
+failure and Step design results are ineligible for this correction path.
+
+The selection, claim and report use the same effective origin as ordinary
+GoalPhase work, with explicit origins and participant authorization still
+effective. Ordinary Advance can replace a conclusively unsent historical
+missing-origin attempt after the origin becomes available.
+
+New Phase and difficult or unclassified Step designs use the Astra family.
+New routine Step designs use Sol. Until the Textus AI caller interface exposes
+the family directly for designs, the strategy resolver reads the existing
+effective `textus.ai.model-families.astra` and `.sol` settings, with packaged
+defaults `gpt-6.3-astra` and `gpt-6.2-sol`. New launch choices require a
+versioned model from the requested family. An issued claim keeps the
+concrete model and reasoning effort captured at selection.
+
 Passive caller observations use the existing normal Phase completion-recording
 owner, with the closed property contract in ai-operating-profiles.md. They are
 bound to actual retained native work and accepted commits, persisted once in the
@@ -2445,18 +2547,27 @@ retained independent Codex assignment when its route remains authorized.
 The caller handles only an issued Request. Exceptional eligible reissues may
 still use the separately authorized `reissueUnknownReview` operation option.
 
+For a routed review whose producer explicitly attests that the complete
+preparation stopped before dispatch, retain the structured causes and make the
+existing admitted independent alternate eligible. Keep the separate daily
+configuration diagnostic. A route-local failure, an adapter failure without
+the producer attestation, or an unresolved dispatch retains the existing
+unknown behavior. Provider diagnostics alone do not change a saved attempt.
+
 New GoalTask and destination DelegateTask Starts preflight their prospective
 semantic stages through the same pure operating-profile capture used by GoalPhase.
 A destination requires a valid actual logical origin with the
 standard dispatch policy, or the existing complete concrete mapping/origin pair.
 Invalid logical origins, partial concrete pairs and contradictory contexts refuse
 before Start effects. Component initialization through
-`ThreeWorkflowRuntimeParameters` remains the configuration owner. Logical
-GoalTask and destination DelegateTask support both the configured
-`sm-workflow.runtime.definition` host/declaration route and the deferred
-`StandardWorkflowRuntime` route without a runtime definition. Both logical
-routes require the actual typed configured origin and standard dispatch policy;
-the deferred route also retains its existing concrete execution path.
+`ThreeWorkflowRuntimeParameters` owns the common public operation catalogue.
+`sm-workflow.runtime.definition` contributes explicit host settings when a
+GoalTask or destination DelegateTask is bound for its actual request. It does
+not add or remove operations. On continuation the runtime compares those
+settings with the retained checkout, scope and selected checks before using
+them. Logical execution requires the actual typed configured origin and
+standard dispatch policy. The existing concrete execution path also remains
+available under its own requirements.
 
 ### Bounded Task work classification
 

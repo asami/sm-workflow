@@ -26,10 +26,10 @@ import SplitPhaseExplicitPartitionFixture.take
 @org.scalatest.tags.Slow
 final class RepositorySyncDirectoryListMergeSpec extends AnyWordSpec with GivenWhenThen
     with Phase69ConfiguredRepositoryFixture {
-  private val compileCheck = C.Check("compile", 1, WorkflowSbtValidation.Kind.Compile)
-  private val focused = C.Check("bounded-product", 2)
-  private val full = C.Check("ordinary-full", 3)
   private val ordinaryWorkspace = "project-validation"
+  private val compileCheck = C.Check("compile", 1, WorkflowSbtValidation.Kind.Compile, workspace = Some(ordinaryWorkspace))
+  private val focused = C.Check("bounded-product", 2, workspace = Some(ordinaryWorkspace))
+  private val full = C.Check("ordinary-full", 3, workspace = Some(ordinaryWorkspace))
   private val broad = Vector("build.sbt", "project")
   private val inputs = Vector("src", "value.txt") ++ broad
   private val coverage = P.Policy(Vector(
@@ -74,11 +74,11 @@ final class RepositorySyncDirectoryListMergeSpec extends AnyWordSpec with GivenW
     val workspace = Json.obj("identity" -> Json.fromString(ordinaryWorkspace), "root" -> Json.fromString(root.resolve("repository").toString))
     val grant = Json.obj("componentId" -> Json.fromString("org.simplemodeling.textus.SmWorkflow"),
       "workspaceId" -> Json.fromString(ordinaryWorkspace), "access" -> Json.fromString("manage"))
-    git.mapObject(fields => fields.add("sbtPrograms", Json.fromValues(programs))
+    Phase69ConfiguredRepositoryFixture.withInitializationSources(git.mapObject(fields => fields.add("sbtPrograms", Json.fromValues(programs))
       .add("workspaces", Json.fromValues(array(git, "workspaces") :+ workspace))
       .add("workspaceGrants", Json.fromValues(array(git, "workspaceGrants") :+ grant))
       .add("grants", fields("grants").get.mapArray(_.map(_.mapObject(g => g.add("capabilities",
-        g("capabilities").get.mapArray(_ ++ programs.map(_.hcursor.get[Json]("capability").toOption.get))))))))
+        g("capabilities").get.mapArray(_ ++ programs.map(_.hcursor.get[Json]("capability").toOption.get)))))))))
   }
 
   override protected def _setup_commands_(root: Path, scenario: String): Vector[Vector[String]] = {
@@ -91,7 +91,8 @@ final class RepositorySyncDirectoryListMergeSpec extends AnyWordSpec with GivenW
       Vector("init", "--initial-branch=main", repository.toString),
       Vector("-C", repository.toString, "add", "--", "docs/base.md") ++
         (if (scenario.startsWith("Managed")) Vector("src/main/java/Bounded.java") else Vector.empty) ++
-        (if (scenario.startsWith("ManagedAdapter")) Vector("project/LabelledTests.scala") else Vector.empty), commit(repository, "initial product"),
+        (if (scenario == "Focused" || scenario.startsWith("ManagedAdapter")) Vector("project/LabelledTests.scala")
+          else Vector.empty), commit(repository, "initial product"),
       Vector("-C", repository.toString, "push", remote.toString, "HEAD:refs/heads/main"),
       Vector("clone", "--no-local", remote.toString, peer.toString),
       Vector("-C", peer.toString, "add", "--", "docs/remote.md"), commit(peer, "remote documentation"),
@@ -122,7 +123,9 @@ final class RepositorySyncDirectoryListMergeSpec extends AnyWordSpec with GivenW
   }
 
   override protected def _prepare_sbt_build_(root: Path, scenario: String): Unit = {
-    if (!scenario.startsWith("Managed")) super._prepare_sbt_build_(root, scenario)
+    if (scenario == "Focused" && !Files.exists(root.resolve("repository/build.sbt")))
+      TypedSbtHostPlanFixture.buildSourceCarryThroughAdmission(root)
+    else if (!scenario.startsWith("Managed")) super._prepare_sbt_build_(root, scenario)
     else {
       TypedSbtHostPlanFixture.buildMetadata(root)
       val buildfile = root.resolve("repository/build.sbt")
@@ -244,6 +247,27 @@ final class RepositorySyncDirectoryListMergeSpec extends AnyWordSpec with GivenW
   private def root(name: String): Path = Files.createTempDirectory(
     Files.createDirectories(Path.of("target/directory-list-merge").toAbsolutePath), name + "-")
 
+  private def batchOutput(core: org.goldenport.cncf.action.ActionCall.Core,
+    batch: RepositorySyncProgramImpact.BatchRecord): (String, String) =
+    batch.managed.map(ref => take(WorkflowSbtCompletion.diagnosticsC(core, ref, 1024 * 1024)))
+      .getOrElse {
+        val process = batch.process.get
+        WorkflowSbtCapture.text(process.stdout).value -> WorkflowSbtCapture.text(process.stderr).value
+      }
+
+  override def run(testName: Option[String], args: org.scalatest.Args): org.scalatest.Status =
+    if (sys.env.get("SM_WORKFLOW_SPEC_REPOSITORY_SYNC_CHECKS_ONLY").contains("focused") && testName.isEmpty) {
+      val selected = testNames.filter(_.contains("actual Focused merge"))
+      require(selected.size == 1, "Select the RepositorySync ADMISSION check case")
+      super.run(selected.headOption, args)
+    } else if (sys.env.get("SM_WORKFLOW_SPEC_REPOSITORY_SYNC_CHECKS_ONLY").contains("true") && testName.isEmpty) {
+      val selected = testNames.filter(name => name.contains("through ordinary project bindings") ||
+        name.contains("pre-launch refusal") || name.contains("uncovered inputs") ||
+        name.contains("timed-out check") || name.contains("failed product result"))
+      require(selected.size == 8, "Select the eight RepositorySync product check cases")
+      new org.scalatest.CompositeStatus(selected.toVector.sorted.map(name => super.run(Some(name), args)).toSet)
+    } else super.run(testName, args)
+
   "Directory-list automatic merge" should {
     for (scenario <- Vector("Managed", "ManagedForked", "ManagedAdapter", "ManagedFailure")) {
       s"connect the actual $scenario fetched merge through ordinary build products, discovery and complete mode batches" in {
@@ -267,14 +291,9 @@ final class RepositorySyncDirectoryListMergeSpec extends AnyWordSpec with GivenW
                 val batches = state.receipts.flatMap(_.group.toVector.flatMap(_.batches))
                 if (batches.isEmpty) "No retained managed child batch is available.\n"
                 else batches.zipWithIndex.map { (batch, index) =>
-                  val process = batch.process
-                  val stdout = WorkflowSbtCapture.text(process.stdout)
-                  val stderr = WorkflowSbtCapture.text(process.stderr)
-                  s"Retained child batch ${index + 1}: termination=${process.termination} elapsedMillis=${process.elapsedMillis}\n" +
-                    s"stdout: bytes=${process.stdout.byteCount} truncated=${process.stdout.truncated} textStatus=${stdout.textStatus}\n" +
-                    stdout.value + "\n" +
-                    s"stderr: bytes=${process.stderr.byteCount} truncated=${process.stderr.truncated} textStatus=${stderr.textStatus}\n" +
-                    stderr.value + "\n"
+                  val (stdout, stderr) = batchOutput(call.core, batch)
+                  s"Retained child batch ${index + 1}: outcome=${batch.facts.outcome}\n" +
+                    stdout + "\n" + stderr + "\n"
                 }.mkString
               }
             })
@@ -300,7 +319,27 @@ final class RepositorySyncDirectoryListMergeSpec extends AnyWordSpec with GivenW
             if (scenario == "ManagedFailure") group.knownFailure shouldBe true
             else group.batches.flatMap(_.facts.batch.get).forall(_.status == "passed") shouldBe true
             if (scenario.startsWith("ManagedAdapter")) group.batches.foreach(batch =>
-              WorkflowSbtCapture.text(batch.process.stdout).value should include("P611_EXISTING_LABELLED_ADAPTER"))
+              batchOutput(call.core, batch)._1 should include("P611_EXISTING_LABELLED_ADAPTER"))
+            if (scenario == "Managed") {
+              val receipt = state.receipts.find(_.identity == "ordinary-project-full").get
+              val evidence = ReviewCheckEvidence.Owner(identity.value, group.sourceTree, "fixture-validation", "1")
+              val range = ReviewCheckEvidence.Range(receipt.identity, "stdout", 1, 1)
+              val refs = group.build.get.managed.toVector ++ group.batches.flatMap(_.managed)
+              refs.size shouldBe 2
+              val ambiguous = take(ReviewCheckEvidence.excerptC(call.core, evidence, Vector(receipt), range))
+              ambiguous.getString("status") shouldBe Some("unavailable")
+              refs.foreach { ref =>
+                val id = ref.intent.executionId
+                val input = range.copy(executionId = Some(id))
+                val excerpt = take(ReviewCheckEvidence.excerptC(call.core, evidence, Vector(receipt), input))
+                excerpt.getString("status") shouldBe Some("available")
+                excerpt.getString("executionId") shouldBe Some(id.value)
+                excerpt.getString("text").exists(_.nonEmpty) shouldBe true
+                val foreign = take(ReviewCheckEvidence.excerptC(call.core,
+                  evidence.copy(session = "foreign-session"), Vector(receipt), input))
+                foreign.getString("status") shouldBe Some("unavailable")
+              }
+            }
             ()
           })
           val executions = Files.readString(directory.resolve("sbt-executions.txt"))
@@ -328,7 +367,8 @@ final class RepositorySyncDirectoryListMergeSpec extends AnyWordSpec with GivenW
           val group = saved.getOrElse(fail("Missing expected native stage validation-result-2; actual public repository response: " +
             child.noSpaces)).payload.validation.get.receipts.find(_.identity == "ordinary-project-full").get.group.get
           val batch = group.batches.head
-          val output = WorkflowSbtCapture.text(batch.process.stdout).value + WorkflowSbtCapture.text(batch.process.stderr).value
+          val (stdout, stderr) = batchOutput(call.core, batch)
+          val output = stdout + stderr
           output should include("does not support Test / fork=true")
           batch.facts.batch.get.forall(_.status != "passed") shouldBe true
           group.successful shouldBe false
@@ -385,7 +425,12 @@ final class RepositorySyncDirectoryListMergeSpec extends AnyWordSpec with GivenW
               state.inputs.get.documentOnly shouldBe true
             } else {
               state.selected.map(_.workspaceIdentity).distinct shouldBe Vector(ordinaryWorkspace)
-              state.impact.get.depth shouldBe (if (Set("Build", "BuildNoCompile")(scenario)) "FULL" else "FOCUSED")
+              state.impact.get.depth shouldBe (if (Set("Build", "BuildNoCompile")(scenario)) "FULL" else "ADMISSION")
+              if (scenario == "Focused") {
+                val admission = state.receipts.find(_.identity == focused.identity).get
+                admission.sbt.flatMap(_.admissionCases).map(_.size) shouldBe Some(1)
+                admission.managedSbt should not be empty
+              }
               state.selected.map(_.identity) shouldBe (if (Set("Build", "BuildNoCompile")(scenario)) Vector(full.identity) else Vector(compileCheck.identity, focused.identity))
               state.receipts.drop(2).foreach(receipt => C.productSuccessful(receipt,
                 state.selected.find(_.identity == receipt.identity).get.kind) shouldBe true)
@@ -398,53 +443,47 @@ final class RepositorySyncDirectoryListMergeSpec extends AnyWordSpec with GivenW
       }
     }
 
-    for (scenario <- Vector("MissingBinding", "MissingCoverage")) {
-      s"retain the actual candidate and report bounded setup for $scenario without a test failure or push" in {
-        val directory = root(scenario)
-        var outstanding = Option.empty[V.RepositoryDirectoryBatchResult]
-        Given("a real program merge whose required ordinary binding or coverage cannot be established")
-        _with_runtime_(directory, scenario, hostParameters = parameters(directory, scenario != "MissingCoverage")) {
-          (owner, component, actor, prepare) =>
-          prepare(_.setupC(_setup_commands_(directory, scenario).size, scenario = scenario))
-          When("the normal directory-list owner resolves validation before product effects")
+    "retain a typed pre-launch refusal for a required unregistered program" in {
+      val directory = root("MissingBinding")
+      _with_runtime_(directory, "MissingBinding", hostParameters = parameters(directory)) { (owner, component, actor, prepare) =>
+        prepare(_.setupC(_setup_commands_(directory, "MissingBinding").size, scenario = "MissingBinding"))
+        val result = json(take(owner.executeOperationResponseInContext(request(component.name), actor)))
+        result.hcursor.get[String]("outcome").toOption shouldBe Some("AttentionRequired")
+        val child = result.hcursor.get[Vector[Json]]("repositories").toOption.get.head
+        child.hcursor.get[String]("kind").toOption shouldBe Some("Wait")
+        child.hcursor.get[String]("condition").toOption shouldBe Some("ValidationPreparationRejected")
+        Files.exists(directory.resolve("repository/.git/MERGE_HEAD")) shouldBe true
+        Files.exists(directory.resolve("sbt-executions.txt")) shouldBe false
+        prepare(call => call.nativeStageC(ThreeWorkflowNormalHostFixture.definition(directory).repository.input,
+          InstanceIdentity(child.hcursor.get[String]("sessionId").toOption.get), directory,
+          "validation-preparation-rejected-2").map { stage =>
+          val refused = stage.get.payload
+          refused.validationPreparation.get.kind shouldBe WorkflowSbtValidation.Kind.Compile
+          refused.validationPreparation.get.workspaceId shouldBe ordinaryWorkspace
+          refused.validation.flatMap(_.sbtIntent).map(_.target.workspace.value) shouldBe Some(ordinaryWorkspace)
+          ()
+        })
+        json(take(owner.executeOperationResponseInContext(request(component.name,
+          result.hcursor.get[String]("sessionId").toOption), actor))) shouldBe result
+      }
+    }
+
+    "record uncovered inputs as skipped when there is no registered validation policy" in {
+      val directory = root("MissingCoverage")
+      _with_runtime_(directory, "MissingCoverage", hostParameters = parameters(directory, includeCoverage = false)) {
+        (owner, component, actor, prepare) =>
+          prepare(_.setupC(_setup_commands_(directory, "MissingCoverage").size, scenario = "MissingCoverage"))
           val result = json(take(owner.executeOperationResponseInContext(request(component.name), actor)))
-          outstanding = Some(take(V.RepositoryDirectoryBatchResult.createC(GoalPhaseNativeMetadata.record(result))))
-          Then("the owning Session remains unfinished with its original pending merge and precise setup reason")
-          result.hcursor.get[String]("outcome").toOption shouldBe Some("AttentionRequired")
+          result.hcursor.get[String]("outcome").toOption shouldBe Some("Completed")
           val child = result.hcursor.get[Vector[Json]]("repositories").toOption.get.head
-          child.hcursor.get[String]("kind").toOption shouldBe Some("Wait")
-          child.hcursor.get[String]("condition").toOption shouldBe Some("ValidationSetupRequired")
-          val diagnostic = child.hcursor.get[String]("diagnostic").toOption.get
-          diagnostic should include(if (scenario == "MissingBinding") "compile" else "coverage/FULL")
-          diagnostic should not include "stdout"
-          Files.exists(directory.resolve("repository/.git/MERGE_HEAD")) shouldBe true
+          prepare(call => call.validationC(ThreeWorkflowNormalHostFixture.definition(directory).repository.input,
+            InstanceIdentity(child.hcursor.get[String]("sessionId").toOption.get), directory, "merge-validated").map { state =>
+            state.selected shouldBe empty
+            state.impact.map(_.depth) shouldBe Some("SKIPPED")
+            state.impact.flatMap(_.skippedInputs).toVector.flatten should contain("src/main/java/Bounded.java")
+            ()
+          })
           Files.exists(directory.resolve("sbt-executions.txt")) shouldBe false
-          val collected = json(take(owner.executeOperationResponseInContext(request(component.name,
-            result.hcursor.get[String]("sessionId").toOption), actor)))
-          collected shouldBe result
-        }
-        When("normal host configuration is corrected and its exact same aggregate revision is explicitly refreshed")
-        _with_runtime_(directory, "Program", hostParameters = parameters(directory)) { (owner, component, actor, _) =>
-          val previous = outstanding.get
-          def refresh(revision: String) = owner.executeOperationResponseInContext(Request.of(component = component.name,
-            service = "RepositorySyncService", operation = RepositorySyncDirectoryList.refreshOperation, properties = List(
-              Property("sessionId", previous.sessionId, None), Property("revision", revision, None))), actor)
-          refresh((previous.resultReference.revision.toLong - 1).toString).isSuccess shouldBe false
-          val resumed = read_control_value[V.RepositoryDirectoryBatchResult](take(refresh(previous.resultReference.revision)))
-          Then("only unfinished native validation resumes and both historical and completed aggregate results remain attributable")
-          resumed.sessionId shouldBe previous.sessionId
-          resumed.repositories.map(_.sessionId) shouldBe previous.repositories.map(_.sessionId)
-          resumed.outcome shouldBe "Completed"
-          val checks = Files.readString(directory.resolve("sbt-executions.txt"))
-          val collected = read_control_value[V.RepositoryDirectoryBatchResult](take(owner.executeOperationResponseInContext(
-            request(component.name, Some(previous.sessionId)), actor)))
-          collected shouldBe resumed
-          Files.readString(directory.resolve("sbt-executions.txt")) shouldBe checks
-          val historical = read_control_value[V.RepositoryDirectoryBatchResult](take(owner.executeOperationResponseInContext(
-            Request.of(component = component.name, service = "RepositorySyncService", operation = RepositorySyncDirectoryList.readOperation,
-              properties = List(Property("sessionId", previous.sessionId, None), Property("revision", previous.resultReference.revision, None))), actor)))
-          historical shouldBe previous
-        }
       }
     }
 
@@ -484,8 +523,11 @@ final class RepositorySyncDirectoryListMergeSpec extends AnyWordSpec with GivenW
         val child = result.hcursor.get[Vector[Json]]("repositories").toOption.get.head
         child.hcursor.get[String]("kind").toOption should not be Some("Terminal")
         prepare(call => call.nativeStageC(ThreeWorkflowNormalHostFixture.definition(directory).repository.input,
-          InstanceIdentity(child.hcursor.get[String]("sessionId").toOption.get), directory, "validation-result-3").map { stage =>
-          stage.get.payload.validation.get.receipts.last.exitCode.exists(_ != 0) shouldBe true
+          InstanceIdentity(child.hcursor.get[String]("sessionId").toOption.get), directory, "validation-result-2").map { stage =>
+          val receipt = stage.get.payload.validation.get.receipts.last
+          receipt.identity shouldBe full.identity
+          receipt.managedSbt should not be empty
+          receipt.exitCode.exists(_ != 0) shouldBe true
           ()
         })
         val executed = Files.readString(directory.resolve("sbt-executions.txt"))

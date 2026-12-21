@@ -1,5 +1,24 @@
 # Explicit adoption of a remaining Plan
 
+## Current Step files after a Review Decision
+
+An independently admitted current `ReviewStep` may leave several findings
+and an unanswered Human question. To continue implementation under the same
+purpose, describe a fresh Plan revision that appends finite literal paths to
+that Step alone. The description binds the retained review, its candidate
+and successful check receipt, the existing host path order, and the exact
+append. The normal host can project those extra paths for description and
+adoption. An explicitly configured host must already register them.
+
+The existing `remaining-plan-adoption` evidence binds the complete described
+target and actual Human rationale. Adoption verifies the current worktree
+against the reviewed candidate, supersedes that exact unanswered question
+once, and returns the Step to Implementation. It preserves the original Plan
+values apart from the revision and path append, the document bindings, accepted
+Steps, review, open issues, historical checks, and repair counts. The next
+ordinary Advance owns the new assignment. Its edits require normal checks and
+independent review.
+
 The distinct [Phase repair inventory continuation](goal-phase-repair-inventory-continuation.md)
 reuses these public Operations only with its explicit closed schema target. It
 preserves all accepted Steps and supports the actual ordinary phase-repair Human
@@ -231,9 +250,9 @@ no installed delivery, genuine Human approval or live Session adoption.
 
 ## Current primary-Component inventory continuation (R13–R16, E3)
 
-R13. A distinct pure `adoptCurrentInventoryRevisionC` applies only at the actual
-unanswered Implementation/Repair Decision, with cursor equal to completed count
-and below Step count. Document decisions, pending repair, closure intent,
+R13. The pure `adoptCurrentInventoryRevisionC` applies at an actual unanswered
+Implementation, Repair, or checked current-Step Review Decision, with the
+cursor equal to the completed count and below the Step count. Document decisions, pending repair, closure intent,
 accepted Phase review and generation overflow refuse. The complete proposed Plan
 must equal the saved Plan apart from a fresh revision and a strict ordered append
 to the current Step's `ownedPaths`. Purpose, checks, action policy, classification,
@@ -247,9 +266,10 @@ be mixed into inventory adoption. The current engineering use adds exactly
 R14. Additions are finite, unique, standard-valid literal relative paths.
 Duplicate, already owned/covered, traversal/root, wildcard, parent expansion and
 overlapping additions refuse. Description requires every added literal path in
-the actual same-repository host's explicit finite `candidatePaths`. The target's
-optional typed `currentInventory` contains exactly `componentInstance`,
-`stepIdentity`, `appendedPaths` and complete ordered `candidatePaths`. Description
+the same-repository host's finite `candidatePaths`. The target's optional typed
+`currentInventory` contains `componentInstance`, `stepIdentity`, `appendedPaths`
+and complete ordered `candidatePaths`. A checked Review source adds `review`
+with the exact `candidate` and `checksReceipt`. Description
 shows the path-to-staging-ordinal mapping and explains the separate registration
 of the current Step's Git selection. Existing ordinals and earlier Step selections
 must remain intact. Plan direction does not grant File, staging, Git or commit

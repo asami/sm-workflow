@@ -37,8 +37,11 @@ private[smworkflow] object WorkflowForceClosureService {
     _ <- C.validateC(direction)
   } yield direction
 
-  def bindC(creation: ComponentCreate, d: GoalPhaseNativeRun.Declaration): Consequence[spec.ServiceDefinition] = for {
-    evidence <- NativeExternalEvidence.bindBoundedC(creation.configuration, BoundedWorkRuntime.host(d))
+  def bindC(creation: ComponentCreate, d: GoalPhaseNativeRun.Declaration): Consequence[spec.ServiceDefinition] =
+    bindC(creation, GoalPhaseRuntimeParameters.Persistence(d.configuration, d.instances, d.continuations))
+
+  def bindC(creation: ComponentCreate, d: GoalPhaseRuntimeParameters.Persistence): Consequence[spec.ServiceDefinition] = for {
+    evidence <- NativeExternalEvidence.bindC(creation.configuration, d)
     collection <- collectionC(creation.configuration, d, evidence.declaration.collection)
   } yield NativeWorkflowDescriptionMetadata.service(declared,
     spec.OperationDefinitionGroup(NonEmptyVector.of(new Operation(true, creation, d, evidence, collection),
@@ -48,7 +51,7 @@ private[smworkflow] object WorkflowForceClosureService {
     * external input. Configuration selects a destination; normal host storage
     * admission must independently grant this exact component/collection.
     */
-  private def collectionC(host: ResolvedConfiguration, d: GoalPhaseNativeRun.Declaration,
+  private def collectionC(host: ResolvedConfiguration, d: GoalPhaseRuntimeParameters.Persistence,
     input: DataStore.CollectionId): Consequence[Option[DataStore.CollectionId]] =
     GoalPhaseInputRecordReadPolicy.storedValue(host.configuration.values, collectionKey) match {
       case None => Consequence.success(None)
@@ -86,7 +89,7 @@ private[smworkflow] object WorkflowForceClosureService {
     V.WorkflowForceClosureView(target.sessionId, target.family, if (direction.nonEmpty) "ForcedClosed" else "Description",
       target.asJson.noSpaces, false, direction.map(_.asJson.noSpaces), C.limitation)
 
-  private def admittedStoreC(core: ActionCall.Core, d: GoalPhaseNativeRun.Declaration, target: C.Target,
+  private def admittedStoreC(core: ActionCall.Core, d: GoalPhaseRuntimeParameters.Persistence, target: C.Target,
     source: InstanceRecord, reference: ContextReference, collection: Option[DataStore.CollectionId]): Consequence[ComponentRecordStorage] =
     collection.map(selected => ComponentRecordStorage.bindForCallC(core, d.configuration.workflowStore.name, selected,
       DataStore.StringEntryId(C.admittedKey(target, source.revision.value, reference))))
@@ -116,7 +119,7 @@ private[smworkflow] object WorkflowForceClosureService {
     }
   } yield result
 
-  private final class Operation(describe: Boolean, creation: ComponentCreate, d: GoalPhaseNativeRun.Declaration,
+  private final class Operation(describe: Boolean, creation: ComponentCreate, d: GoalPhaseRuntimeParameters.Persistence,
     evidence: NativeExternalEvidence.Reader, collection: Option[DataStore.CollectionId]) extends spec.OperationDefinition {
     val specification = NativeWorkflowDescriptionMetadata.operation(if (describe)
       declared.DescribeWorkflowForceClosureOperation else declared.ForceCloseWorkflowOperation)

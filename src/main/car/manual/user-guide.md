@@ -17,8 +17,7 @@ incomplete never retries it. Unknown/live/unconfirmed termination, missing raw
 capture and unresolved intent remain Wait; do not restart or replay Submit to
 bypass them. AdmissionBlocked is a separate confirmed nonstart case. Product
 failures continue through ordinary bounded Repair. A corrected setting is not a
-passing test result. Source 0.1.1-SNAPSHOT requires normal validation, independent
-review and local publication before installed consumer qualification.
+passing test result.
 
 ## Prepare the owning runtime
 

@@ -178,6 +178,88 @@ Operational artifacts stay under
 and [qualification design](../design/phase8-qualification-connection.md) retain
 the original requirements and the distinction between authored and verified work.
 
+## Session and Task configuration isolation
+
+Mac mini owns P22-15 and P22-16 on the existing Phase 22 schedule. These
+Steps carry forward the stabilization work from the former P36-03 and
+P36-04 proposal. Air can proceed with Toolchain Runner P1-07 independently.
+Reuse the fixture and
+verified evidence from the [Cozy Phase 97 startup bug fix](../journal/2026/12/2026-12-14-sm-workflow-repair-candidates.md#expired-workspace-bindings-block-cozy-phase-97-startup).
+These Steps do not delay Cozy Phase 97.
+
+### P22-15 — Eliminate temporary persistent writes
+
+Audit GoalPhase, delegated work and RepositorySync, including callers,
+generated helpers and failure paths. Separate confirmed writers from readers.
+Ordinary operations must never create, patch, replace or restore Home or
+project configuration, even temporarily.
+
+Keep Session choices and durable store references in Session records. Pass
+invocation-specific values through typed operation inputs. Derive Task bindings
+from admitted scope and expire them when their owner finishes. On crash,
+reconcile ownership before reuse or retirement. Do not delete user directories
+or retained evidence. Remove any identified save/edit/restore paths from normal
+callers, examples and helpers. Keep explicit operator provisioning separate.
+Cover concurrent Sessions and preserve unrelated operator changes.
+
+### P22-16 — Qualify the installed path
+
+Exercise a Cozy Phase 97 equivalent on an ordinary checkout and linked worktree
+through prepare, Start and first issued work. Exercise resume, delegated return
+and repository sync separately. Verify no transient writes with a filesystem
+write observer or read-only configuration fixture as well as before/after
+comparison. Document recovery for existing installations and update the
+caller contract. Do not require a project-specific workaround.
+
+Exercise absent, valid and legacy configurations. Cover cancellation, restart,
+concurrent edits and Task retirement. Verify that another Task cannot inherit
+a grant and that operator changes survive interrupted work.
+
+## P22-17 — Repository-wide FixCheck cleanup
+
+Run FixCheck on all sm-workflow Scala production and test sources, including
+untouched lines and shared fixtures. Resolve `NoOptionGet` (including paths
+that can reach `None.get`) and the other active FixCheck findings. Investigate
+unavailable analysis so the findings can be evaluated. Correct the owning
+code or rule and qualify the complete source set with the active profile.
+Follow the [structured failure and FixCheck rationale](../journal/2026/12/2026-12-16-fixcheck-and-structured-failures.md#model-absence-and-retain-structured-failure-information).
+Phase 29 owns qualification of the new string-only `fail(...)` check.
+
+## P22-18 — Defer a failed FixCheck after RepositorySync Start
+
+Deliver this as immediate RepositorySync maintenance for operational use.
+Phase 22 carries the resulting acceptance record.
+
+Add an explicit decision to the existing public validation continuation that
+defers a completed FixCheck failure for the current Session and candidate.
+Preserve the failure, diagnostics, conflict resolution and applicable passing
+checks. Record the user decision and continue the remaining validation and
+ordinary merge progression through Advance. Show the deferral in the result.
+Verify that the decision cannot carry over to another candidate, an unconfirmed
+check execution or another type of check. Follow the
+[RepositorySync deferral rationale](../journal/2026/12/2026-12-16-fixcheck-and-structured-failures.md#defer-one-failed-fixcheck-in-repositorysync).
+
+## P22-19 — Migrate remaining internal IDs to UniversalId
+
+Phase 22 owns the remaining identifier migration. The common process
+execution and recovery work can proceed using the existing CNCF
+`ProcessExecutionId` and typed caller context independently of this Step.
+
+Inventory ID issuers and persisted references across GoalPhase, RepositorySync
+and DelegateTask. Migrate workflow-owned Session, Workflow, Invocation,
+WorkOrder, Request, Review, Continuation and Evidence IDs in groups. Use
+distinct `UniversalId` types, allocate once via `IdGenerationContext`, and
+serialize the canonical `.value` at storage and protocol boundaries. Reuse
+shared CNCF identity types where applicable and coordinate any shared
+contract changes with the owner.
+
+Keep replay and idempotency keys stable when separating them from newly
+issued IDs. Preserve plan and Step labels, user keys, Git and provider IDs,
+and external references. Exercise new issuance and legacy lookup through
+ordinary Start, Advance, retry and delegated return. Verify that reopening
+an existing Session retains its original assignments, accepted results,
+evidence and repair history without reissuing work or repeating effects.
+
 ## Delivery method
 
 Select one coherent failing path. First establish its end-to-end isolated

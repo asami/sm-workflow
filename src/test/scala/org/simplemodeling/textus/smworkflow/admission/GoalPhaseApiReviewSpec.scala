@@ -905,7 +905,7 @@ final class GoalPhaseApiReviewSpec extends AnyWordSpec with Matchers with GivenW
       val resource = "sm-workflow-work:fixture"
       val candidate = V.GoalPhaseNativeSnapshot("head", "tree")
       val sbt = V.WorkflowSbtValidationFacts("test", "succeeded", None, None, None)
-      val check = V.GoalPhaseNativeCheckReceipt("test", "exited", Some(0), "x" * 600000, "", Some(sbt), None)
+      val check = V.GoalPhaseNativeCheckReceipt("test", "exited", Some(0), "x" * 600000, "", Some(sbt), None, None)
       val originalText = "承認します。 ログ: 接続成功"
       val diff = "diff --git a/code b/code\nindex 0123456..abcdef0 100644\n--- a/code\n+++ b/code\n" +
         s"@@ -1 +1 @@\n-before\n+$originalText\n"

@@ -33,6 +33,8 @@ class Phase8QualificationConnectionDeclaration extends org.simplemodeling.textus
   declaration = classOf[Phase8QualificationConnectionDeclaration])
 final class GoalPhaseQualificationOperationSpec extends AnyWordSpec with GivenWhenThen with GoalPhaseValidationRecoveryOperationFixture
     with org.simplemodeling.textus.smworkflow.testing.DevelopFixtureValidation {
+  override protected def recoveryStrategyFixture: Boolean = true
+
   private val suffix = GoalPhaseNativeValidation.Check("qualification-product", 2, WorkflowSbtValidation.Kind.TestOnly)
   private val inventory = Q.Policy("finite-qualification-fixture", "1", Vector(Q.Scope("step-1", Vector(suffix))))
   private var _triage_policy = false
@@ -146,7 +148,7 @@ final class GoalPhaseQualificationOperationSpec extends AnyWordSpec with GivenWh
   }
   private def executions(root: Path): Vector[String] = {
     val path = root.resolve("sbt-executions.txt")
-    if (Files.exists(path)) Files.readString(path).linesIterator.toVector else Vector.empty
+    if (Files.exists(path)) Files.readString(path).linesIterator.toVector.distinct else Vector.empty
   }
   private def describe(e: RecoveryEpisode, id: String): V.GoalPhaseQualificationDescriptionResult =
     e.invoke[V.GoalPhaseQualificationDescriptionResult](Q.describeOperation,
@@ -156,6 +158,13 @@ final class GoalPhaseQualificationOperationSpec extends AnyWordSpec with GivenWh
   private def _same_state(actual: InstanceRecord, expected: InstanceRecord): Unit =
     io.circe.parser.parse(take(WorkflowInstanceRecordJsonV1.encodeC(actual))).toOption.get shouldBe
       io.circe.parser.parse(take(WorkflowInstanceRecordJsonV1.encodeC(expected))).toOption.get
+
+  override def run(testName: Option[String], args: org.scalatest.Args): org.scalatest.Status =
+    if (sys.env.get("SM_WORKFLOW_SPEC_MANAGED_DISCOVERY_ONLY").contains("true") && testName.isEmpty) {
+      val selected = testNames.filter(_.contains("discover a newly compiled product"))
+      require(selected.size == 1, "Select the managed discovery and reopen case")
+      super.run(selected.headOption, args)
+    } else super.run(testName, args)
 
   "Same-Session finite qualification" should {
     "discover a newly compiled product through actual managed fullClasspath and retain review without replay after reopen" in {
@@ -182,7 +191,8 @@ final class GoalPhaseQualificationOperationSpec extends AnyWordSpec with GivenWh
           val actual = e.retained(id, source.toString, "validation").get.payload
           actual.outcome shouldBe Some("passed")
           actual.receipts.map(_.identity).take(2) shouldBe Vector("compile", _build.identity)
-          actual.receipts(1).processObservation should not be empty
+          actual.receipts(1).processObservation shouldBe None
+          actual.receipts(1).managedSbt.flatMap(_.discoveryBuild) should not be empty
           actual.metadata.head.inventory.completeness shouldBe D.Completeness.COMPLETE
           actual.metadata.head.inventory.operations.map(_.selector.suiteClassName).distinct shouldBe Vector(_managed_suite)
           val exported = take(GoalPhaseNativeMetadata.buildsC(Vector(_build, policy.scopes.head.checks.last), actual.receipts)).values.head
@@ -191,7 +201,7 @@ final class GoalPhaseQualificationOperationSpec extends AnyWordSpec with GivenWh
           GoalPhaseNativeValidation.codec.decode(GoalPhaseNativeValidation.codec.encode(actual)) shouldBe Right(actual)
           val crossed = actual.copy(receipts = actual.receipts.updated(1, actual.receipts(1).copy(identity = "foreign-build")))
           GoalPhaseNativeValidation.codec.decode(GoalPhaseNativeValidation.codec.encode(crossed)).isLeft shouldBe true
-          val missing = actual.copy(receipts = actual.receipts.updated(1, actual.receipts(1).copy(processObservation = None)))
+          val missing = actual.copy(receipts = actual.receipts.updated(1, actual.receipts(1).copy(managedSbt = None)))
           GoalPhaseNativeValidation.codec.decode(GoalPhaseNativeValidation.codec.encode(missing)).isLeft shouldBe true
           val changedBatch = actual.metadata.head.copy(profile = actual.metadata.head.profile.copy(buildCheckIdentity = Some("compile")))
           GoalPhaseNativeValidation.codec.decode(GoalPhaseNativeValidation.codec.encode(actual.copy(metadata = Vector(changedBatch)))).isLeft shouldBe true

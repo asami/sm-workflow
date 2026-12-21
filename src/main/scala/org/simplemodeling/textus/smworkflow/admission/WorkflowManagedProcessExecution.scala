@@ -113,37 +113,41 @@ private[smworkflow] object WorkflowManagedProcessExecution {
   /** Check the existing fixed SBT declarations before preparation returns an importer. */
   def preflightBoundedSbtC(plan: Json, root: String, check: GoalPhaseNativeValidation.Check): Consequence[Unit] =
     check.sbtKind.fold(Consequence.unit) { kind =>
-      val workspace = check.workspaceIdentity
-      val owner = SmWorkflowComponent.componentId.name
-      val diagnostic = s"DelegateTask destination check '${check.identity}' (${kind.wire}, $workspace)"
-      val roots = plan.hcursor.get[Vector[Json]]("workspaces").getOrElse(Vector.empty)
-        .filter(_.hcursor.get[String]("identity").contains(workspace))
-      val programs = plan.hcursor.get[Vector[Json]]("sbtPrograms").getOrElse(Vector.empty).filter { row =>
-        row.hcursor.get[String]("target").contains(workspace) && row.hcursor.get[String]("operation").contains(kind.wire)
-      }
-      for {
-        _ <- if (roots.size == 1 && roots.head.hcursor.get[String]("root").contains(root)) Consequence.unit
-          else Consequence.configurationInvalid(diagnostic + " needs one workspace at the selected repository root")
-        program <- if (programs.size == 1) Consequence.success(programs.head)
-          else Consequence.configurationInvalid(diagnostic + " needs one fixed SBT program")
-        _ <- if (kind != WorkflowSbtValidation.Kind.TestOnly ||
-            (program.hcursor.get[Vector[String]]("testClasses").toOption.exists(classes => classes.nonEmpty && classes.forall(_.nonEmpty)) &&
-              !program.hcursor.get[Boolean]("discoveredTests").contains(true))) Consequence.unit
-          else Consequence.configurationInvalid(diagnostic + " needs nonempty fixed TestOnly classes")
-        capability <- program.hcursor.get[String]("capability").toOption.filter(_.nonEmpty).map(Consequence.success)
-          .getOrElse(Consequence.configurationInvalid(diagnostic + " needs a declared process capability"))
-        granted = plan.hcursor.get[Vector[Json]]("grants").getOrElse(Vector.empty).exists { row =>
-          row.hcursor.get[String]("componentId").contains(owner) &&
-            row.hcursor.get[Vector[String]]("capabilities").toOption.exists(_.contains(capability))
-        }
-        managed = plan.hcursor.get[Vector[Json]]("workspaceGrants").getOrElse(Vector.empty).exists { row =>
-          row.hcursor.get[String]("componentId").contains(owner) && row.hcursor.get[String]("workspaceId").contains(workspace) &&
-            row.hcursor.get[String]("access").contains("manage")
-        }
-        _ <- if (granted) Consequence.unit else Consequence.configurationInvalid(diagnostic + " needs Component capability " + capability)
-        _ <- if (managed) Consequence.unit else Consequence.configurationInvalid(diagnostic + " needs Component workspace manage access")
-      } yield ()
+      preflightFixedSbtC(plan, root, check.workspaceIdentity, kind, s"DelegateTask destination check '${check.identity}'")
     }
+
+  private[admission] def preflightFixedSbtC(plan: Json, root: String, workspace: String,
+    kind: WorkflowSbtValidation.Kind, subject: String): Consequence[Unit] = {
+    val diagnostic = s"$subject (${kind.wire}, $workspace)"
+    val owner = SmWorkflowComponent.componentId.name
+    val roots = plan.hcursor.get[Vector[Json]]("workspaces").getOrElse(Vector.empty)
+      .filter(_.hcursor.get[String]("identity").contains(workspace))
+    val programs = plan.hcursor.get[Vector[Json]]("sbtPrograms").getOrElse(Vector.empty).filter { row =>
+      row.hcursor.get[String]("target").contains(workspace) && row.hcursor.get[String]("operation").contains(kind.wire)
+    }
+    for {
+      _ <- if (roots.size == 1 && roots.head.hcursor.get[String]("root").contains(root)) Consequence.unit
+        else Consequence.configurationInvalid(diagnostic + " needs one workspace at the selected repository root")
+      program <- if (programs.size == 1) Consequence.success(programs.head)
+        else Consequence.configurationInvalid(diagnostic + " needs one fixed SBT program")
+      _ <- if (kind != WorkflowSbtValidation.Kind.TestOnly ||
+          (program.hcursor.get[Vector[String]]("testClasses").toOption.exists(classes => classes.nonEmpty && classes.forall(_.nonEmpty)) &&
+            !program.hcursor.get[Boolean]("discoveredTests").contains(true))) Consequence.unit
+        else Consequence.configurationInvalid(diagnostic + " needs nonempty fixed TestOnly classes")
+      capability <- program.hcursor.get[String]("capability").toOption.filter(_.nonEmpty).map(Consequence.success)
+        .getOrElse(Consequence.configurationInvalid(diagnostic + " needs a declared process capability"))
+      granted = plan.hcursor.get[Vector[Json]]("grants").getOrElse(Vector.empty).exists { row =>
+        row.hcursor.get[String]("componentId").contains(owner) &&
+          row.hcursor.get[Vector[String]]("capabilities").toOption.exists(_.contains(capability))
+      }
+      managed = plan.hcursor.get[Vector[Json]]("workspaceGrants").getOrElse(Vector.empty).exists { row =>
+        row.hcursor.get[String]("componentId").contains(owner) && row.hcursor.get[String]("workspaceId").contains(workspace) &&
+          row.hcursor.get[String]("access").contains("manage")
+      }
+      _ <- if (granted) Consequence.unit else Consequence.configurationInvalid(diagnostic + " needs Component capability " + capability)
+      _ <- if (managed) Consequence.unit else Consequence.configurationInvalid(diagnostic + " needs Component workspace manage access")
+    } yield ()
+  }
 
   private def _goal_stage_c(core: ActionCall.Core, ordinal: Int, path: String): Consequence[(GitTarget, GitOperation[Unit])] = for {
     _ <- if (ordinal > 0) Consequence.unit else Consequence.stateConflict("Workflow Git semantic selection requires a positive ordinal")
@@ -227,6 +231,17 @@ private[smworkflow] object WorkflowManagedProcessExecution {
     _ <- attemptTargetC(result, target, SbtOperation.TestOnly)
   } yield result
 
+  private[admission] def reviewTestCaseAttemptC(core: ActionCall.Core, workspace: String,
+    scenario: org.goldenport.cncf.processexecution.SbtScenarioSelection,
+    root: Path): Consequence[SbtExecutionAttempt] = for {
+    _ <- scenario.validateC
+    id <- WorkspaceId.parseC(workspace)
+    target <- RepositorySyncConsumedInputs.targetC(core, SbtTarget(id, scenario = Some(scenario)))
+    execution = new Execution(core)
+    result <- _validation_attempt_c(core, target, SbtOperation.TestOnly, Some(root))(
+      execution.runSbtAttemptC(execution.prepareSbtAttempt(target, WorkflowSbtValidation.Kind.TestOnly)))
+  } yield result
+
   /** Admission and uncertain execution remain distinct from observed process facts. */
   def repositoryValidationAttemptC(core: ActionCall.Core, ordinal: Int,
     kind: WorkflowSbtValidation.Kind = WorkflowSbtValidation.Kind.Test,
@@ -270,6 +285,35 @@ private[smworkflow] object WorkflowManagedProcessExecution {
     }
   } yield result
 
+  private[admission] def managedValidationOperationTargetC(core: ActionCall.Core,
+    bound: B.BoundOperation): Consequence[SbtTarget] = for {
+    _ <- if (bound != null && bound.operation != null && bound.operation.selector != null &&
+        bound.intent != null && bound.intent.operation == SbtOperation.TestOnly &&
+        bound.intent.target.scenario.exists(s => s != null && s.suiteClassName == bound.operation.selector.suiteClassName &&
+          s.testName == bound.operation.selector.testName)) Consequence.unit
+      else Consequence.stateConflict("Workflow metadata validation requires its exact bound TestOnly selector")
+    target <- RepositorySyncConsumedInputs.targetC(core, bound.intent.target)
+  } yield target
+
+  /** Prepare the same ordinary target without dispatching an effect. */
+  private[admission] def managedValidationTargetC(core: ActionCall.Core, ordinal: Int,
+    kind: WorkflowSbtValidation.Kind, workspaceIdentity: Option[String],
+    lintBase: Option[String] = None, testScope: SbtTestScope = SbtTestScope.Full,
+    lintPaths: Option[Vector[String]] = None, compilerEvidenceRequested: Boolean = false,
+    lintCandidateWorkspace: Option[String] = None): Consequence[SbtTarget] = for {
+    workspace <- WorkspaceId.parseC(workspaceIdentity.getOrElse("sm-workflow-repository-validation-" + ordinal))
+    lint <- _fix_check_lint_c(core, kind, workspace, lintBase, lintCandidateWorkspace, lintPaths)
+    target <- RepositorySyncConsumedInputs.targetC(core, SbtTarget(workspace, lintInput = lint, testScope = testScope,
+      compilerEvidenceRequested = compilerEvidenceRequested))
+  } yield target
+
+  private[admission] def launchSbtCompletionC(core: ActionCall.Core, intent: WorkflowSbtCompletion.Intent,
+    expectedWorkspaceRoot: Option[Path]): Consequence[SbtDurableExecutionAttempt[WorkflowSbtCompletion.Context]] =
+    checkValidationWorkspaceC(core, intent.target.workspace, expectedWorkspaceRoot) match {
+      case Consequence.Failure(reason) => Consequence.success(SbtDurableExecutionAttempt.PreLaunchRejected(reason))
+      case Consequence.Success(_) => runSbtCompletionC(core, intent.target.sbt, intent.operation, intent)
+    }
+
   private def _fix_check_lint_c(core: ActionCall.Core, kind: WorkflowSbtValidation.Kind,
     workspace: WorkspaceId, base: Option[String], candidateworkspace: Option[String],
     lintPaths: Option[Vector[String]] = None): Consequence[Option[SbtLintInput]] =
@@ -300,19 +344,48 @@ private[smworkflow] object WorkflowManagedProcessExecution {
       Consequence.unit
     else Consequence.stateConflict("Workflow validation workspace does not match the selected candidate checkout")
 
-  private def _validation_attempt_c(core: ActionCall.Core, target: SbtTarget, operation: SbtOperation,
-    expected: Option[Path])(run: => Consequence[SbtExecutionAttempt]): Consequence[SbtExecutionAttempt] = {
-    val binding = expected.fold(Consequence.unit) { root =>
+  private[admission] def runSbtCompletionC(core: ActionCall.Core, target: SbtTarget, operation: SbtOperation,
+    intent: WorkflowSbtCompletion.Intent): Consequence[SbtDurableExecutionAttempt[WorkflowSbtCompletion.Context]] = for {
+    _ <- if (intent.valid && intent.operation == operation &&
+        intent.target.identity == SbtCompletionTargetIdentity.from(target)) Consequence.unit
+      else Consequence.stateConflict("SBT launch differs from its saved execution intent")
+    id <- intent.executionId match {
+      case value: ProcessExecutionId => Consequence.success(value)
+      case _: StoredProcessExecutionId.LegacyUuid =>
+        Consequence.stateConflict("Launching a saved legacy SBT UUID requires its original runtime pair")
+    }
+    attempt <- new Execution(core).runDurableSbtC(target, operation, id, intent.ownerContext)
+    _ <- attempt match {
+      case SbtDurableExecutionAttempt.Uncertain(actual, _) if actual != id =>
+        Consequence.stateConflict("Uncertain SBT execution differs from its saved ID")
+      case _ => Consequence.unit
+    }
+  } yield attempt
+
+  private[admission] def readSbtCompletionC(core: ActionCall.Core,
+    intent: WorkflowSbtCompletion.Intent): Consequence[Option[WorkflowSbtCompletion.Observed]] =
+    new Execution(core).readCompletionC(intent.executionId).flatMap(WorkflowSbtCompletion.observedC(intent, _))
+
+  private[admission] def readProcessOutputC(core: ActionCall.Core, executionId: StoredProcessExecutionId, stream: ProcessExecutionStream,
+    offset: Long, length: Int): Consequence[ProcessOutputRange] =
+    new Execution(core).readOutputC(executionId, stream, offset, length)
+
+  private[admission] def checkValidationWorkspaceC(core: ActionCall.Core, workspace: WorkspaceId,
+    expected: Option[Path]): Consequence[Unit] = expected.fold(Consequence.unit) { root =>
       for {
         plan <- RepositorySyncPurposeMaterializationContinuation.hostPlanC(core)
         rows <- plan.hcursor.get[Vector[Json]]("workspaces").fold(e => Consequence.stateConflict(e.message), Consequence.success)
-        actual <- rows.filter(_.hcursor.get[String]("identity").contains(target.workspaceId.value)) match {
+        actual <- rows.filter(_.hcursor.get[String]("identity").contains(workspace.value)) match {
           case Vector(row) => row.hcursor.get[String]("root").fold(e => Consequence.stateConflict(e.message), Consequence.success)
-          case _ => Consequence.stateConflict("Workflow validation requires one fixed workspace binding for " + target.workspaceId.value)
+          case _ => Consequence.stateConflict("Workflow validation requires one fixed workspace binding for " + workspace.value)
         }
         _ <- validationWorkspaceRootC(root, actual)
       } yield ()
     }
+
+  private def _validation_attempt_c(core: ActionCall.Core, target: SbtTarget, operation: SbtOperation,
+    expected: Option[Path])(run: => Consequence[SbtExecutionAttempt]): Consequence[SbtExecutionAttempt] = {
+    val binding = checkValidationWorkspaceC(core, target.workspaceId, expected)
     val attempt = binding match {
       case Consequence.Success(_) => run
       case Consequence.Failure(reason) => Consequence.success(SbtExecutionAttempt.AdmissionRejected(target, operation, reason))
@@ -379,8 +452,7 @@ private[smworkflow] object WorkflowManagedProcessExecution {
         else Consequence.configurationInvalid("Flutter request differs from its fixed host binding")
       plan <- RepositorySyncPurposeMaterializationContinuation.hostPlanC(core)
       programs = plan.hcursor.get[Vector[Json]]("flutterPrograms").getOrElse(Vector.empty)
-      _ <- if (plan.hcursor.get[String]("schema").contains("cncf.runtime-process-execution.v9") &&
-        request.fixedBinding.exists(binding => programs.count(_ == binding) == 1)) Consequence.unit
+      _ <- if (request.fixedBinding.exists(binding => programs.count(_ == binding) == 1)) Consequence.unit
         else Consequence.configurationInvalid("Flutter fixed host binding is absent or changed")
       target <- WorkflowFlutterValidation.targetC(request)
       result <- new Execution(core).runFlutterAttemptC(target)
@@ -481,6 +553,13 @@ private[smworkflow] object WorkflowManagedProcessExecution {
       case WorkflowSbtValidation.Kind.FixCheck => sbt_fix_check_attempt(target)
     }
     def runSbtAttemptC(program: ExecUowM[SbtExecutionAttempt]): Consequence[SbtExecutionAttempt] = executeProgram(program)
+    def runDurableSbtC(target: SbtTarget, operation: SbtOperation, id: ProcessExecutionId,
+      context: WorkflowSbtCompletion.Context): Consequence[SbtDurableExecutionAttempt[WorkflowSbtCompletion.Context]] =
+      executeProgram(sbt_exec_durable_attempt(target, operation, id, context.candidateTree.value, Some(context)))
+    def readCompletionC(id: StoredProcessExecutionId): Consequence[SbtCompletionState[WorkflowSbtCompletion.Context]] =
+      executeProgram(sbt_completion[WorkflowSbtCompletion.Context](id))
+    def readOutputC(id: StoredProcessExecutionId, stream: ProcessExecutionStream, offset: Long, length: Int): Consequence[ProcessOutputRange] =
+      executeProgram(process_output_range(id, stream, offset, length))
     def runValidationCheckAttemptC(target: ValidationCheckTarget): Consequence[ValidationCheckExecutionAttempt] =
       executeProgram(validation_check_attempt(target))
     def runFlutterAttemptC(target: FlutterTarget): Consequence[FlutterExecutionAttempt] = target match {

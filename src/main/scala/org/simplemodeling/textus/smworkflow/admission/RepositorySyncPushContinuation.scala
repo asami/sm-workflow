@@ -590,13 +590,28 @@ private[smworkflow] object RepositorySyncPushContinuation {
 
   def waitC(store: N.Store, stage: String): Consequence[V.RepositorySyncAdvanceResult] = Consequence.success(
     NativeWorkflowOperationOutput.repositoryWait(store.identity, message + " Use " + describeOperation + " --sessionId " + store.identity + ".", stage))
+
+  // Retained review-input qualification can add observed input coverage to
+  // already completed programs. It cannot change a push's execution binding.
+  private[admission] def reviewInputPolicyMatches(original: C.Policy, current: C.Policy): Boolean =
+    current.matchesRetained(original) || ((original.impact, current.impact) match {
+      case (Some(before), Some(after)) =>
+        current.copy(impact = Some(before)).matchesRetained(original) &&
+          after.copy(coverage = before.coverage) == before &&
+          before.coverage.size == after.coverage.size &&
+          before.coverage.zip(after.coverage).forall { (prior, actual) =>
+            actual.copy(inputPaths = prior.inputPaths) == prior && actual.inputPaths.startsWith(prior.inputPaths)
+          }
+      case _ => false
+    })
+
   /** Dispatch before old Purpose and original merge/fetch caches. */
   def advanceC(base: N.Store, selected: Saved, current: InstanceRecord,
     conflicts: Option[RepositorySyncNativeConflictContinuation.Port], validation: Option[C.Policy],
     review: Option[RepositorySyncNativeMergeReviewContinuation.Port],
     convergence: Option[RepositorySyncNativeConvergence.AuthorityPort],
     repair: Option[RepositorySyncNativeMergeRepairContinuation.Port]): Consequence[V.RepositorySyncAdvanceResult] = for {
-    policy <- validation.filter(_ == selected.direction.target.validationPolicy).map(Consequence.success)
+    policy <- validation.filter(_.matchesRetained(selected.direction.target.validationPolicy)).map(Consequence.success)
       .getOrElse(N.invalid("push continuation requires unchanged original fixed validation bindings"))
     store = base.scoped(selected.namespace, pushDirection = Some(selected.direction))
     stage = current.currentProgression.map(_.value.stripPrefix("sync.")).getOrElse("")

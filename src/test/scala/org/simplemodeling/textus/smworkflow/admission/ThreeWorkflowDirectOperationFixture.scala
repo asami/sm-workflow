@@ -204,9 +204,11 @@ private[admission] trait ThreeWorkflowDirectOperationFixture extends Matchers wi
     val persistence = take(EventStorePersistenceDeclaration.createC("events", collection("cursor"), collection("events"),
       collection("indexes"), Vector(EventStorePersistenceDeclaration.WorkflowGrant(SmWorkflowComponent.componentId,
         "workflow", declaration.instances, declaration.continuations))))
-    val grants = take(ComponentRecordStorageDeclaration.createC((ThreeWorkflowNormalHostFixture.recordCollections ++
-      executionParameters.get("sm-workflow.journal").toVector.flatMap(raw =>
-        io.circe.parser.parse(raw).toOption.flatMap(_.hcursor.get[String]("collection").toOption))).distinct.map { name =>
+    val journalcollections: Vector[String] = executionParameters.get("sm-workflow.journal").toVector.flatMap(raw =>
+      io.circe.parser.parse(raw).toOption.flatMap(_.hcursor.get[String]("collection").toOption))
+    val standardcollections: Vector[String] = ThreeWorkflowNormalHostFixture.recordCollections
+    val collections: Vector[String] = standardcollections ++ journalcollections
+    val grants = take(ComponentRecordStorageDeclaration.createC(collections.distinct.map { name =>
       ComponentRecordStorageDeclaration.CreateGrant(SmWorkflowComponent.componentId, "workflow",
         DataStore.CollectionId.EntityStore(take(EntityCollectionId.parse(name))))
     }))
@@ -262,23 +264,28 @@ private[admission] trait ThreeWorkflowDirectOperationFixture extends Matchers wi
     try {
       val selectedowner = embedded match {
         case Some(runtime) =>
+          val testhome = Files.createTempDirectory(root, "test-home-").toRealPath()
           val handle = take(runtime.initializeHandle(BootstrapConfig(cwd = root,
             args = Array(s"--textus.assembly.descriptor=${root.resolve(".textus/assembly.yaml")}",
-              s"--textus.test.descriptor=${root.resolve(".textus/test.yaml")}"))))
+              s"--textus.test.descriptor=${root.resolve(".textus/test.yaml")}",
+              s"--textus.test.home.path=$testhome",
+              "--textus.test.home.inherit.runtime=false"))))
           embeddedhandle = Some(handle)
           handle.subsystem
-        case None => bootstrap.get.subsystem
+        case None => bootstrap.map(_.subsystem).getOrElse(fail("Direct operation fixture has no subsystem"))
       }
       val owner = RuntimeBindingAdmissionFixture.admit(selectedowner)
       var setup: Setup => Consequence[Unit] = _ => Consequence.unit
       val probe = new spec.OperationDefinition {
         val specification = spec.OperationDefinition.Specification(name = "prepareInput",
           request = spec.RequestDefinition.empty, response = spec.ResponseDefinition.void)
-        def createOperationRequest(r: Request): Consequence[OperationRequest] = Consequence.success(new CommandAction {
-          val request = r
-          override def commandExecutionMode = CommandExecutionMode.Sync
-          def createCall(core: ActionCall.Core): ActionCall = new Setup(core, setup)
-        })
+        def createOperationRequest(r: Request): Consequence[OperationRequest] = {
+          Consequence.success(new CommandAction {
+            val request = r
+            override def commandExecutionMode = CommandExecutionMode.Sync
+            def createCall(core: ActionCall.Core): ActionCall = new Setup(core, setup)
+          })
+        }
       }
       // All public Operations and ports come from the normal decoder/binder.
       // Optional spec-owned observations surround only genuine actions, keeping
@@ -288,35 +295,43 @@ private[admission] trait ThreeWorkflowDirectOperationFixture extends Matchers wi
         (creation, parameters, resolved) => for {
           host <- ThreeWorkflowRuntimeParameters.decodeC(creation, parameters, resolved)
           services <- ThreeWorkflowLauncherAssembly.bindC(creation, host)(using resolved)
-        } yield services.map { service =>
-          if (service.name == "SplitPhaseService" && completionobservation.nonEmpty) {
-              val operations = service.operations.operations.toVector.map { operation =>
-                if (operation.name == "submitPartitionSemanticResult")
+        } yield services.map(service => {
+          val servicename: String = service.name
+          completionobservation match {
+            case Some(observe) if servicename == "SplitPhaseService" => {
+              val operations = service.operations.operations.toVector.map(operation => {
+                val operationname: String = operation.name
+                if (operationname == "submitPartitionSemanticResult") {
                   new spec.OperationDefinition {
                     val specification = operation.specification
-                    def createOperationRequest(request: Request): Consequence[OperationRequest] =
+                    def createOperationRequest(request: Request): Consequence[OperationRequest] = {
                       operation.createOperationRequest(request).map {
                         case command: CommandAction => new CommandAction {
                           val request = command.request
                           override def commandExecutionMode = command.commandExecutionMode
-                          def createCall(capsule: ActionCall.Core): ActionCall = new ProcedureActionCall {
-                            val core = capsule
-                            private val _delegate = command.createCall(core)
-                            def execute(): Consequence[OperationResponse] = _delegate.execute().flatMap(response =>
-                              completionobservation.get(core).map(_ => response))
-                            override def afterCommitResponseC(response: OperationResponse): Consequence[OperationResponse] =
-                              _delegate.afterCommitResponseC(response)
+                          def createCall(capsule: ActionCall.Core): ActionCall = {
+                            new ProcedureActionCall {
+                              val core = capsule
+                              private val _delegate = command.createCall(core)
+                              def execute(): Consequence[OperationResponse] = _delegate.execute().flatMap(response =>
+                                observe(core).map(_ => response))
+                              override def afterCommitResponseC(response: OperationResponse): Consequence[OperationResponse] =
+                                _delegate.afterCommitResponseC(response)
+                            }
                           }
                         }
                         case other => other
                       }
+                    }
                   }
-                else operation
-              }
+                } else operation
+              })
               spec.ServiceDefinition.Instance(service.specification.copy(operations =
                 spec.OperationDefinitionGroup(NonEmptyVector.fromVectorUnsafe(operations))))
-          } else service
-        } :+ spec.ServiceDefinition("SpecificationSetup", spec.OperationDefinitionGroup(NonEmptyVector.of(probe))),
+            }
+            case _ => service
+          }
+        }) :+ spec.ServiceDefinition("SpecificationSetup", spec.OperationDefinitionGroup(NonEmptyVector.of(probe))),
         ThreeWorkflowLauncherAssembly.publishedMcpOperations).primaryFactory
       val componentId = SmWorkflowComponent.componentId
       val creation = ComponentCreate(owner, ComponentOrigin.Builtin, Vector(ComponentDescriptor(
@@ -349,8 +364,13 @@ private[admission] trait ThreeWorkflowDirectOperationFixture extends Matchers wi
               Request.of(component = component.name, service = WorkflowRetainedWork.serviceName,
                 operation = WorkflowRetainedWork.readOperation, properties = List(Property("input", reference, None))), actor))).response
             record.getRecord("journalRecording") match {
-              case Some(recording) => Record.createFull(retained.fields.filterNot(_.key == "journalRecording")
-                .map(value => value.key -> value.value.single)) ++ Record.data("journalRecording" -> recording)
+              case Some(recording) =>
+                val fields = retained.fields.filterNot { value =>
+                  val name: String = value.key
+                  name == "journalRecording"
+                }
+                Record.createFull(fields.map(value => value.key -> value.value.single)) ++
+                  Record.data("journalRecording" -> recording)
               case None => retained
             }
           case None => record
@@ -366,11 +386,18 @@ private[admission] trait ThreeWorkflowDirectOperationFixture extends Matchers wi
           val overlay = record.getRecord("controlSummary").flatMap(_.getRecord(field.fieldName)).getOrElse(Record.empty)
           val restored = Record.createFull(detail.material.fields.filterNot(value => overlay.getAny(value.key).nonEmpty)
             .map(value => value.key -> value.value.single)) ++ overlay
-          Record.createFull(prior.fields.filterNot(_.key == field.fieldName).map(value => value.key -> value.value.single)) ++
-            Record.data(field.fieldName -> restored)
+          val fieldname: String = field.fieldName
+          val fields = prior.fields.filterNot { value =>
+            val name: String = value.key
+            name == fieldname
+          }
+          Record.createFull(fields.map(value => value.key -> value.value.single)) ++ Record.data(fieldname -> restored)
         }
         val expanded = take(WorkflowRetainedSnapshot.expandTextC(take(selected.toJsonStringC), {
-          case reference: org.goldenport.cncf.resource.ResourceReference.Url if reference.scheme == "sm-workflow-snapshot" =>
+          case reference: org.goldenport.cncf.resource.ResourceReference.Url if {
+            val scheme: String = reference.scheme
+            scheme == "sm-workflow-snapshot"
+          } =>
             WorkflowRetainedSnapshot.decodeResourceC(reference.uri.toString).flatMap { snapshot =>
               owner.executeOperationResponseInContext(Request.of(component = component.name, service = WorkflowRetainedWork.serviceName,
                 operation = WorkflowRetainedSnapshot.readOperation,

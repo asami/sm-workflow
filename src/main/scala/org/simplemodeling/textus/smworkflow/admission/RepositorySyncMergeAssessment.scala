@@ -65,13 +65,25 @@ private[smworkflow] object RepositorySyncMergeAssessment {
         V.successful(state.receipts, merge = true, selected = state.selected)) Consequence.unit
       else N.invalid("merge assessment requires complete successful merge checks")
     _ <- V.preconditionsC(store, source)
+    deferred <- RepositorySyncMergeCheckContinuation.deferredCheck(source.payload.mergeCheckContinuation) match {
+      case None => Consequence.success(Option.empty[V.Check])
+      case Some(check) => for {
+        candidate <- store.currentMergeCandidateC(source.record)
+        _ <- if (candidate.pending.payload.mergeCheckContinuation == source.payload.mergeCheckContinuation &&
+            source.payload.mergeCheckContinuation.exists(direction =>
+              source.payload.indexTree.contains(direction.target.indexTree) &&
+                state.selected == RepositorySyncMergeCheckContinuation.remainingChecks(direction))) Consequence.unit
+          else N.invalid("Merge assessment crosses the admitted FixCheck deferral")
+      } yield Some(check)
+    }
     _ <- if (!store.declaration.runtimeCleanSync) Consequence.unit else for {
       actual <- {
         val hostpolicy = store.declaration.documentInputs
         val selectedpolicy = source.payload.reviewInputs.fold(hostpolicy)(_.assessmentPolicy(hostpolicy))
         RepositorySyncDocumentInputs.captureC(store, source, selectedpolicy)
       }
-      _ <- if (state.inputs.exists(_.applicableTo(actual)) && (actual.documentOnly || state.impact.exists(_.checks == state.selected))) Consequence.unit
+      _ <- if (state.inputs.exists(_.applicableTo(actual)) &&
+          (actual.documentOnly || state.impact.exists(_.checks.filterNot(deferred.contains) == state.selected))) Consequence.unit
         else N.invalid("merge assessment has no applicable retained input/impact observation")
     } yield ()
     local <- GitObjectId.parseC(source.payload.before.head)
@@ -81,13 +93,17 @@ private[smworkflow] object RepositorySyncMergeAssessment {
     _ <- V.preconditionsC(store, source)
     overlap = (localPaths.map(_.value).toSet intersect remotePaths.map(_.value).toSet).toVector.sorted
     changed = (localPaths ++ remotePaths).map(_.value).distinct.sorted
-    _ <- if (!policy.requiresLint(changed) || state.impact.exists(_.lintScope.contains(Vector.empty)) || state.selected.exists(_.kind == WorkflowSbtValidation.Kind.FixCheck))
+    _ <- if (!policy.requiresLint(changed) || deferred.nonEmpty || state.impact.exists(_.lintScope.contains(Vector.empty)) ||
+        state.selected.exists(_.kind == WorkflowSbtValidation.Kind.FixCheck))
       Consequence.unit else N.invalid("required merge lint has no selected actual fix-check result")
     contracts = changed.filter(path => policy.contractPaths.exists(prefix => path == prefix || path.startsWith(prefix + "/")))
     resolved = source.record.history.exists(_.currentProgression.exists(p =>
       Set("sync.MergeConflicted", "sync.MaterializingConflict", "sync.MergeResolutionAdmitted")(p.value)))
     reviewRepair = source.payload.repairContext.nonEmpty
     submodules = state.inputs.exists(_.submoduleChanges)
+    skipped = state.impact.flatMap(_.skippedInputs).getOrElse(Vector.empty)
+    uncertain = state.inputs.exists(i => i.binaryPaths.nonEmpty || i.unknownPaths.exists(path =>
+      !skipped.contains(path) || !i.ordinaryUnknownPaths.exists(_.contains(path))))
     commentParent = state.impact.filter(impact => impact.checks == state.selected &&
       RepositorySyncProgramImpact.retainedCommentChecks(impact)).flatMap(_.commentParent)
       .filter(proof => RepositorySyncProgramImpact.validCommentParent(proof) &&
@@ -95,7 +111,7 @@ private[smworkflow] object RepositorySyncMergeAssessment {
     branch = if (policy.detailedReview == "required" || reviewRepair || submodules) "detailed-review"
       else if (commentParent.nonEmpty) "admit"
       else if (resolved) "detailed-review"
-      else if (overlap.nonEmpty || contracts.nonEmpty || state.inputs.exists(i => i.binaryPaths.nonEmpty || i.unknownPaths.nonEmpty)) "semantic-uncertainty" else "admit"
+      else if (overlap.nonEmpty || contracts.nonEmpty || uncertain) "semantic-uncertainty" else "admit"
     reason = if (policy.detailedReview == "required") "Selected policy requires independent detailed review"
       else if (branch == "admit" && commentParent.nonEmpty)
         "Successful structural checks; only ordinary Scala comments differ from the one verified parent " + commentParent.get.tip
@@ -103,13 +119,16 @@ private[smworkflow] object RepositorySyncMergeAssessment {
       else if (reviewRepair) "Original review findings and the affected repair delta require independent detailed re-review"
       else if (submodules) "Changed submodule references or configuration require independent detailed review"
       else if (branch == "semantic-uncertainty") "Actual parent overlap, selected contract paths or binary document inputs require scoped semantic judgment"
-      else "Actual selected checks passed without unresolved merge interaction; no semantic Action selected"
+      else if (state.impact.exists(_.skippedAll)) "Actual structural checks passed; no product check ran or passed for these inputs"
+      else "Remaining selected checks passed without unresolved merge interaction; no semantic Action selected"
     applicability = state.impact.map(impact => "; " + impact.reason +
       "; reused native checks=" + impact.reused.map(r => r.check + " from " + r.validation).mkString(",") +
       "; applicable original review context=" + impact.reused.flatMap(_.review).distinct.mkString(",") +
       "; passing validation is not semantic review acceptance").getOrElse(state.inputs.map(inputs =>
       "; no changed declared consumed input invalidates prior applicable program evidence; no new program PASS is claimed. Document classification: " + inputs.reason).getOrElse(""))
-  } yield Result(policy, source.record.revision.value.toString, branch, reason + applicability, overlap, contracts, resolved)
+  } yield Result(policy, source.record.revision.value.toString, branch,
+    reason + applicability + RepositorySyncMergeCheckContinuation.deferredMessage(source.payload.mergeCheckContinuation),
+    overlap, contracts, resolved)
 
   def admitC(store: N.Store, source: N.Stage, validation: V.Policy, namespace: String): Consequence[N.Stage] = for {
     configured <- validation.assessment.map(Consequence.success)

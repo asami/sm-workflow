@@ -17,7 +17,7 @@ import SplitPhaseExplicitPartitionFixture.take
   * check is fabricated. Product test bindings/grants are deliberately absent.
   * @since   Oct. 28, 2026
   *  version Oct. 27, 2026
-  * @version Nov. 16, 2026
+  * @version Dec. 17, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
@@ -227,7 +227,7 @@ final class Phase69MergeAssessmentSpec extends AnyWordSpec with Matchers with Gi
       }
     }
 
-    "exclude consumed documents from the document-only shortcut and leave their program validation unresolved" in {
+    "retain consumed document paths as skipped when no product check is registered" in {
       Given("configured consumed documents in divergent repositories without actual project validation checks")
       val directory = root()
       _with_runtime_(directory, "Documents", hostParameters = parameters(directory, consumed = true)) { (owner, component, actor, prepare) =>
@@ -238,14 +238,23 @@ final class Phase69MergeAssessmentSpec extends AnyWordSpec with Matchers with Gi
         val result = read_value[V.RepositorySyncAdvanceResult](take(owner.executeOperationResponseInContext(Request.of(
           component = component.name, service = "RepositorySyncService", operation = "advanceRepositorySync",
           properties = List(Property("sessionId", started.sessionId, None))), actor)))
-        Then("validation setup remains required with no accepted review, convergence or SBT execution and the pending merge retained")
-        result.kind shouldBe "Wait"
-        result.condition shouldBe Some("ValidationSetupRequired")
-        result.message should include("consumed=docs/local.md,docs/remote.md")
+        Then("the candidate retains both consumed paths and only successful structural checks before convergence")
+        result.kind shouldBe "Terminal"
         result.review shouldBe None
-        result.convergence shouldBe None
+        result.convergence should not be empty
+        prepare(call => call.validationC(ThreeWorkflowNormalHostFixture.definition(directory).repository.input,
+          InstanceIdentity(started.sessionId), directory, "merge-validated").map { validation =>
+          val paths = Vector("docs/local.md", "docs/remote.md")
+          validation.inputs.get.consumedPaths shouldBe paths
+          validation.inputs.get.documentOnly shouldBe false
+          validation.impact.get.skippedInputs shouldBe Some(paths)
+          validation.impact.get.skippedAll shouldBe true
+          validation.selected shouldBe empty
+          validation.receipts.map(_.identity) shouldBe Vector("index-local", "index-remote")
+          ()
+        })
         Files.exists(directory.resolve("sbt-executions.txt")) shouldBe false
-        Files.exists(directory.resolve("repository/.git/MERGE_HEAD")) shouldBe true
+        Files.exists(directory.resolve("repository/.git/MERGE_HEAD")) shouldBe false
       }
     }
   }

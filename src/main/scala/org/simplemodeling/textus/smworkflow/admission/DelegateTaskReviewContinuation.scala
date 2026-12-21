@@ -96,7 +96,8 @@ private[smworkflow] object DelegateTaskReviewContinuation {
       target.original.sourceRevision > 0 && target.original.sourceRevision < Long.MaxValue &&
       target.original.work.sourceRevision == target.original.sourceRevision.toString &&
       issuedRequest.get[String]("expectedRevision").toOption.contains((target.original.sourceRevision + 1).toString) &&
-      issuedWork.asJson == target.original.work.asJson &&
+      (issuedWork.asJson == target.original.work.asJson ||
+        (issuedWork.validationProof.nonEmpty && target.original.work.referenceValidation == issuedWork)) &&
       issuedRequest.downField("context").focus.exists(_.isObject) &&
       target.asJson == json && Vector(target.componentInstance, target.sessionId, target.participant).forall(exact) &&
       target.frontierRevision > 0 && target.frontier.isObject && target.participant == target.business.state.participant &&
@@ -113,7 +114,7 @@ private[smworkflow] object DelegateTaskReviewContinuation {
       s.generation > 0 && s.automaticCount >= 0 && s.ordinaryCount >= 0 &&
       s.repairControl.policy == GoalPhaseRuntimeRepairControl.version &&
       s.repairControl.selectedLimit == s.input.repairLimit && s.repairControl.effectiveLimit > 0 &&
-      s.automaticCount < s.repairControl.effectiveLimit && s.ordinaryCount <= s.automaticCount && s.repairControl.stop.isEmpty &&
+      s.automaticCount < s.effectiveRepairLimit && s.ordinaryCount <= s.automaticCount && s.repairControl.stop.isEmpty &&
       s.candidate.nonEmpty && s.selected.nonEmpty && s.receipts.nonEmpty && s.pendingCheck.isEmpty &&
       s.commit.isEmpty && s.commitExecution.isEmpty && s.commitReconciliation.isEmpty &&
       s.reviewReference.nonEmpty && p.supersededWork.isEmpty && p.hygiene.isEmpty &&
@@ -156,7 +157,15 @@ private[smworkflow] object DelegateTaskReviewContinuation {
 
   /** Find the most recent retained Review completion matching the materialized reference. */
   def originalC(storage: WorkflowComponentStorage, current: InstanceRecord,
-    core: ActionCall.Core, reference: ContextReference): Consequence[Original] = {
+    core: ActionCall.Core, reference: ContextReference): Consequence[Original] =
+    _original_c(storage, current, core, reference, blocking = false)
+
+  def blockingOriginalC(storage: WorkflowComponentStorage, current: InstanceRecord,
+    core: ActionCall.Core, reference: ContextReference): Consequence[Original] =
+    _original_c(storage, current, core, reference, blocking = true)
+
+  private def _original_c(storage: WorkflowComponentStorage, current: InstanceRecord,
+    core: ActionCall.Core, reference: ContextReference, blocking: Boolean): Consequence[Original] = {
     val causes = current.history.reverse.map(_.causation.value).filter(_.startsWith(prefix)).distinct
     def find(rest: List[String]): Consequence[Original] = rest match {
       case Nil => N.invalid("Matching original Review completion is absent")
@@ -182,12 +191,15 @@ private[smworkflow] object DelegateTaskReviewContinuation {
                 issuedJson <- WorkflowWorkOrderJsonV1.encodeC(interaction, N.inputCodec).flatMap(s =>
                   io.circe.parser.parse(s).fold(e => N.invalid(e.message), Consequence.success))
                 source <- N.loadPayloadC(storage, current.identity.value, revision, core)
-                hydrated <- N.hydrateStateC(work.state, current.identity.value, core, Some(source))
-                actualWork = work.copy(state = hydrated)
+                hydrated <- if (work.validationProof.nonEmpty && work.matchesCheckpoint(source.state)) Consequence.success(source.state)
+                  else N.hydrateStateC(work.state, current.identity.value, core, Some(source))
+                actualWork = work.copy(state = hydrated, validationProof = None)
                 _ <- if (work.session == current.identity.value && work.sourceRevision == revision.toString &&
                   hydrated == source.state && work.state.stage == "Review" &&
-                  completion.result.value.outcome == "decision-needed" && completion.result.value.unresolvedQuestions.nonEmpty)
-                  Consequence.unit else N.invalid("Matching completion is not an unresolved Review")
+                  (if (blocking) completion.result.value.outcome == "repair" && completion.result.value.findings.nonEmpty
+                    else completion.result.value.outcome == "decision-needed" && completion.result.value.unresolvedQuestions.nonEmpty))
+                  Consequence.unit else N.invalid(if (blocking) "Matching completion is not a blocking Review"
+                    else "Matching completion is not an unresolved Review")
                 _ <- S.completedC(actualWork, completion.result.value, completion.resultReference)
               } yield Original(parts(1), revision, actualWork, completion.result.value, completion.resultReference, issuedJson)
           } yield found

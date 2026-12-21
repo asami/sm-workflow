@@ -209,6 +209,42 @@ private[admission] object TypedSbtHostPlanFixture {
       |""".stripMargin, java.nio.file.StandardOpenOption.APPEND)
   }
 
+  /** Real framework execution, shared build-owned selector and genuine success
+    * reporter. This fixture is not claimed qualified until its native run. */
+  def buildSourceCarryThroughAdmission(root: Path): Unit = {
+    buildMetadata(root, classOf[RepositorySyncNativeValidationApplicabilitySpec])
+    val repository = root.resolve("repository")
+    Files.writeString(repository.resolve("value.txt"), "expected\n")
+    val suite = "org.simplemodeling.textus.smworkflow.fixture.SourceCarryThroughSpec"
+    val build = repository.resolve("build.sbt")
+    Files.writeString(build, Files.readString(build).replace(classOf[RepositorySyncNativeValidationApplicabilitySpec].getName, suite))
+    val source = repository.resolve("src/test/scala/ProductCheck.scala")
+    Files.createDirectories(source.getParent)
+    Files.writeString(source, """package org.simplemodeling.textus.smworkflow.fixture
+      |final class SourceCarryThroughDeclaration
+      |    extends org.simplemodeling.textus.smworkflow.testing.AdmissionTestDeclaration
+      |
+      |@org.goldenport.cncf.validation.annotation.ValidationSpecification(
+      |  declaration = classOf[SourceCarryThroughDeclaration])
+      |final class SourceCarryThroughSpec extends org.scalatest.wordspec.AnyWordSpec
+      |    with org.scalatest.matchers.should.Matchers with org.scalatest.GivenWhenThen {
+      |  "source carry-through" should {
+      |    "retain the actual selected Java behavior" in {
+      |      Given("a source file carried from one merge parent")
+      |      val selected = Class.forName("Bounded").getMethod("value")
+      |      When("the actual candidate behavior executes")
+      |      val actual = selected.invoke(null)
+      |      Then("its original result is preserved")
+      |      actual shouldBe Integer.valueOf(42)
+      |      java.nio.file.Files.writeString(java.nio.file.Path.of("../sbt-bodies.txt"), "source-body\n",
+      |        java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND)
+      |    }
+      |  }
+      |}
+      |""".stripMargin)
+    appendAdmissionTask(repository)
+  }
+
   /** Two finite typed SBT targets share the existing typed Git boundary. */
   def authoringPlan(root: Path, executable: Path, git: Json, compileFirst: Boolean = false, lint: Boolean = false): Json = {
     val ordinary = plan(root, executable, Vector(1), Some(git),

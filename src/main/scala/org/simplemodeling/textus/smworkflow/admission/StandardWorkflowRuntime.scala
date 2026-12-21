@@ -26,7 +26,7 @@ import org.simplemodeling.textus.smworkflow.value.{DelegateTaskInput, GoalPhaseD
   * @since   Oct. 27, 2026
   *  version Oct. 28, 2026
   *  version Nov. 29, 2026
-  * @version Dec.  4, 2026
+  * @version Dec. 13, 2026
   */
 private[smworkflow] object StandardWorkflowRuntime {
   private final case class Shared(persistence: GoalPhaseRuntimeParameters.Persistence,
@@ -39,17 +39,94 @@ private[smworkflow] object StandardWorkflowRuntime {
   def bindForCallC(creation: ComponentCreate, parameters: ComponentInitializationParameters,
     request: Request, core: ActionCall.Core): Consequence[Vector[spec.ServiceDefinition]] = for {
     shared <- sharedC(creation, parameters, core.executionContext)
-    services <- request.service match {
+    configured <- parameters.resolve(ThreeWorkflowRuntimeParameters.definition).map(_.value)
+    bound <- configured.fold(Consequence.success(Option.empty[Vector[spec.ServiceDefinition]]))(
+      settings => _configured_binding_c(creation, parameters, shared, request, core, settings))
+    services <- bound.fold(_ordinary_binding_c(creation, parameters, shared, request, core, configured))(
+      Consequence.success)
+  } yield services
+
+  /** A fixed host may still own previously issued work. Select its configured
+    * handler without changing the public catalogue or reinterpreting a retained
+    * ordinary RepositorySync Start as a different authority. */
+  private def _configured_binding_c(creation: ComponentCreate, parameters: ComponentInitializationParameters,
+    shared: Shared, request: Request, core: ActionCall.Core, settings: ThreeWorkflowRuntimeParameters.Definition)
+      : Consequence[Option[Vector[spec.ServiceDefinition]]] = for {
+    fixed <- request.service match {
+      case Some("RepositorySyncService") if RepositorySyncDirectoryList.operations(request.operation) =>
+        Consequence.success(false)
+      case Some("RepositorySyncService") if request.operation == "startRepositorySync" => for {
+        session <- NativeWorkflowOperationInput.optionalTextC(request, "sessionId")
+        definition <- RepositorySyncDefinitionBinding.bindC
+        retained <- session.fold(Consequence.success(Option.empty[WorkflowManagedMechanicalTransition.Retained[RepositorySyncManagedFetch.Payload]]))(
+          id => _find_repository_start_c(creation, shared.persistence, definition, id, core))
+        business <- NativeWorkflowOperationInput.recordC(request, "input")
+        expected = settings.repository.input
+      } yield retained.flatMap(_.receipt.payload.value.context).fold(
+        Vector("repositoryIdentity" -> expected.repositoryIdentity, "localBranch" -> expected.localBranch,
+          "trackingRemote" -> expected.trackingRemote, "trackingBranch" -> expected.trackingBranch,
+          "remoteEndpointIdentity" -> expected.remoteEndpointIdentity, "syncMode" -> expected.syncMode)
+          .forall((key, value) => business.getString(key).contains(value)))(context => !StandardRepositorySyncIntent.owns(context))
+      case Some("RepositorySyncService") => for {
+        session <- _repository_session_c(request, core)
+        definition <- RepositorySyncDefinitionBinding.bindC
+        retained <- _repository_start_c(creation, shared.persistence, definition, session, core)
+      } yield !retained.receipt.payload.value.context.exists(StandardRepositorySyncIntent.owns)
+      case Some("WorkflowRetainedWorkService" | "JournalService" | "EvidenceService" | "LocalPublicationService") =>
+        Consequence.success(false)
+      case Some("GoalPhaseService") if request.operation == "startGoalPhase" =>
+        NativeWorkflowOperationInput.valueC[GoalPhaseStartInput](request, "input").map(_ == settings.goal.input)
+      case Some("GoalPhaseService") => for {
+        catalog <- GoalPhaseRuntimeCatalog.loadC()
+        session <- _goal_session_c(request, core, None)
+        retained <- retainedGoalC(creation, shared.persistence, catalog.definition, session.get, core)
+      } yield retained.root == settings.target.root && retained.branch == settings.target.localBranch &&
+        retained.plan.phase == settings.goal.input.phaseIdentity && retained.plan.repository == settings.goal.input.repositoryIdentity &&
+        retained.plan.phaseOwnedPaths.forall(settings.goal.candidatePaths.contains) &&
+        retained.plannedStepCommitPolicy.forall(_ == settings.goal.closure)
+      case Some("StandaloneFixService" | "GoalTaskService" | "DelegateTaskService" | "DelegateTaskDeliveryService")
+          if request.operation.startsWith("start") =>
+        NativeWorkflowOperationInput.recordC(request, "input").map(_.getString("repositoryIdentity")
+          .contains(settings.goal.input.repositoryIdentity))
+      case Some("StandaloneFixService" | "GoalTaskService" | "DelegateTaskService" | "DelegateTaskDeliveryService") => for {
+        selected <- _bounded_family_c(request)
+        session <- _bounded_session_c(request, core)
+        storage <- WorkflowComponentStorage.bindC(creation, SmWorkflowComponent.componentId, shared.persistence.configuration,
+          Vector(selected._2), shared.persistence.instances, shared.persistence.continuations)
+        retained <- selected._1.retainedPayloadC(storage, session, core)
+      } yield retained.root == settings.target.root && retained.branch == settings.target.localBranch &&
+        retained.state.input.repositoryIdentity == settings.goal.input.repositoryIdentity &&
+        retained.state.input.ownedPaths.forall(settings.goal.candidatePaths.contains) &&
+        retained.state.selected.forall(settings.goal.stepValidation.checks.contains)
+      case _ => Consequence.success(true)
+    }
+    selected <- if (!fixed) Consequence.success(Option.empty[Vector[spec.ServiceDefinition]])
+      else for {
+        host <- ThreeWorkflowRuntimeParameters.decodeSettingsC(creation, parameters, core.executionContext, settings)
+        services <- ThreeWorkflowLauncherAssembly.bindC(creation, host, compactResponse = false)(using core.executionContext)
+      } yield Option.when(services.exists(s => request.service.contains(s.name) &&
+        s.operations.operations.exists(_.name == request.operation)))(services)
+  } yield selected
+
+  private def _ordinary_binding_c(creation: ComponentCreate, parameters: ComponentInitializationParameters,
+    shared: Shared, request: Request, core: ActionCall.Core, configured: Option[ThreeWorkflowRuntimeParameters.Definition])
+      : Consequence[Vector[spec.ServiceDefinition]] = request.service match {
       case Some("WorkflowRetainedWorkService") => Consequence.success(Vector(WorkflowRetainedWork.bind))
       case Some("SplitPhaseService") => splitC(creation, parameters, shared, core).map(Vector(_))
       case Some("GoalPhaseService") => goalC(creation, parameters, shared, request, core).map(Vector(_))
       case Some("RepositorySyncService") if RepositorySyncDirectoryList.operations(request.operation) =>
         Consequence.success(Vector(RepositorySyncDirectoryList.bind(creation, parameters, shared.persistence,
           (selectedrequest, selectedcore, selectedtarget) =>
-            repositoryC(creation, parameters, shared, selectedrequest, selectedcore, Some(selectedtarget)))))
-      case Some("RepositorySyncService") => repositoryC(creation, parameters, shared, request, core).map(Vector(_))
+            repositoryC(creation, parameters, shared, selectedrequest, selectedcore, configured, Some(selectedtarget)))))
+      case Some("RepositorySyncService") => repositoryC(creation, parameters, shared, request, core, configured).map(Vector(_))
       case Some("JournalService") => Consequence.success(Vector(DevelopmentJournalService.bind(shared.journal)))
       case Some("EvidenceService") => Consequence.success(Vector(CommonEvidenceService.bind(shared.evidence, shared.journal)))
+      case Some("WorkflowForceClosureService") =>
+        WorkflowForceClosureService.bindC(creation, shared.persistence).map(Vector(_))
+      case Some("CompletionRecordClosureService") => for {
+        development <- parameters.resolve(ManagedDevelopmentRuntime.declaration).map(_.value)
+        service <- CompletionRecordContinuation.bindC(creation, shared.persistence, shared.completionrecords, development)
+      } yield Vector(service)
       case Some("StandaloneFixService") | Some("GoalTaskService") | Some("DelegateTaskService") | Some("DelegateTaskDeliveryService") => boundedC(creation, parameters, shared, request, core).map(Vector(_))
       case Some("ManagedDevelopmentService") => for {
         value <- parameters.resolve(ManagedDevelopmentRuntime.declaration)
@@ -70,7 +147,6 @@ private[smworkflow] object StandardWorkflowRuntime {
       }
       case _ => Consequence.configurationInvalid("Standard runtime has no matching service")
     }
-  } yield services
 
   private def sharedC(creation: ComponentCreate, parameters: ComponentInitializationParameters,
     context: ExecutionContext): Consequence[Shared] = for {
@@ -114,17 +190,8 @@ private[smworkflow] object StandardWorkflowRuntime {
     reconstruction <- if (request.operation == GoalPhaseDevelopmentReconstruction.operation)
       GoalPhaseDevelopmentReconstruction.inputForCallC(request, core).map(Some(_))
       else Consequence.success(Option.empty[GoalPhaseDevelopmentReconstructionInput])
-    session <- if (request.operation == GoalPhaseQualification.describeOperation)
-      GoalPhaseQualification.descriptionForCallC(request, core).map(value => Some(value.sessionId))
-      else if (request.operation == GoalPhaseQualification.selectOperation)
-        GoalPhaseQualification.selectionForCallC(request, core).map(value => Some(value.sessionId))
-      else if (request.operation == "startGoalPhase") Consequence.success(Option.empty[String])
-      else if (request.operation == GoalPhasePrerequisitePublicationRecovery.describeOperation)
-        GoalPhasePrerequisitePublicationRecovery.descriptionForCallC(request, core).map(value => Some(value.sessionId))
-      else if (request.operation == GoalPhaseSourceHistoryNormalization.adoptionOperation)
-        GoalPhaseSourceHistoryNormalization.inputForCallC(request, core).map(value => Some(value.sessionId))
-      else reconstruction.map(value => Consequence.success(Some(value.sessionId))).getOrElse(
-        ownerSession.map(value => Consequence.success(Some(value))).getOrElse(goalSessionC(request).map(Some(_))))
+    session <- reconstruction.fold(_goal_session_c(request, core, ownerSession))(
+      value => Consequence.success(Some(value.sessionId)))
     loaded <- if (request.operation == "startGoalPhase") for {
       input <- NativeWorkflowOperationInput.recordC(request, "input")
       intent <- NativeWorkflowOperationInput.optionalValueC[org.simplemodeling.textus.smworkflow.value.GoalPhaseStartIntent](request, "intent")
@@ -143,13 +210,14 @@ private[smworkflow] object StandardWorkflowRuntime {
       retained <- retainedGoalC(creation, shared.persistence, catalog.definition, session.get, core)
     } yield (retained.plan, Option.empty[GoalPhaseNativeRun.SelectedPlan], Option.empty[ProfileStartAdmission.Selection], Some(retained))
     development <- parameters.resolve(ManagedDevelopmentRuntime.declaration).map(_.value)
-    execution <- ManagedDevelopmentRuntime.executionPlanC(core)
-    managed <- ManagedDevelopmentBoundedWork.selectC(development, loaded._1.repository, execution, loaded._4.map(p => p.root -> p.branch))
+    selection <- ManagedDevelopmentBoundedWork.selectWithPlanC(development, loaded._1.repository,
+      loaded._4.map(p => p.root -> p.branch))(_execution_plan_c(creation))
+    managed = selection.map(_.member)
     target <- managed.map(m => Consequence.success(RepositoryGitRuntimePrograms.Target(Paths.get(m.root), m.localBranch,
       m.remote, m.remoteBranch, m.endpoint))).getOrElse(targetC(creation))
-    settings <- goalSettingsC(loaded._1, target)
+    settings <- _goal_settings_c(loaded._1, target, creation, core)
     initial <- ThreeWorkflowRuntimeParameters.decodeSettingsC(creation, parameters, core.executionContext, settings)
-    _ <- managed.fold(Consequence.unit)(m => ManagedDevelopmentBoundedWork.validationBindingsC(execution, m,
+    _ <- selection.fold(Consequence.unit)(s => ManagedDevelopmentBoundedWork.validationBindingsC(s.executionPlan, s.member,
       (initial.goal.validationPolicy.toVector.flatMap(_.checks) ++ initial.goal.phaseValidationPolicy.toVector.flatMap(_.checks)).distinct))
     initialGoal = initial.goal.copy(managedValidationWorkspace = managed.map(_.workspace))
     binding <- session match {
@@ -159,10 +227,13 @@ private[smworkflow] object StandardWorkflowRuntime {
         proposal <- reconstruction.map(value => GoalPhaseDevelopmentReconstruction.proposalC(value).map(Some(_)))
           .getOrElse(goalProposalC(request))
         port <- GoalPhaseNativeWorkContinuation.bindC(initialGoal, catalog.definition)
-        selected <- port.runtimeBindingC(identity, core.copy(executionContext = context), proposal)
+        reviewinventory = Set(GoalPhaseRemainingPlanAdoption.describeOperation,
+          GoalPhaseRemainingPlanAdoption.adoptionOperation)(request.operation)
+        selected <- port.runtimeBindingC(identity, core.copy(executionContext = context), proposal, reviewinventory)
       } yield selected
     }
-    current <- goalSettingsC(binding._1, target)
+    current <- if (binding._1 == loaded._1) Consequence.success(settings)
+      else _goal_settings_c(binding._1, target, creation, core)
     composition <- ThreeWorkflowRuntimeParameters.decodeSettingsC(creation, parameters, core.executionContext,
       current.copy(goal = current.goal.copy(candidatePaths = binding._2)))
     plans = new GoalPhaseNativeRun.PlanPort {
@@ -180,6 +251,22 @@ private[smworkflow] object StandardWorkflowRuntime {
       creation, declaration, catalog.definition, loaded._3)
     selected <- RuntimeGitSelections.goalC(described, binding._1, binding._2)
   } yield managed.fold(selected)(m => RepositorySyncDirectoryList.bindWorkspace(selected, m.workspace))
+
+  private def _goal_session_c(request: Request, core: ActionCall.Core, ownerSession: Option[String]): Consequence[Option[String]] =
+    if (request.operation == GoalPhaseQualification.describeOperation)
+      GoalPhaseQualification.descriptionForCallC(request, core).map(value => Some(value.sessionId))
+    else if (request.operation == GoalPhaseQualification.selectOperation)
+      GoalPhaseQualification.selectionForCallC(request, core).map(value => Some(value.sessionId))
+    else if (request.operation == "startGoalPhase") Consequence.success(None)
+    else if (request.operation == GoalPhasePrerequisitePublicationRecovery.describeOperation)
+      GoalPhasePrerequisitePublicationRecovery.descriptionForCallC(request, core).map(value => Some(value.sessionId))
+    else if (request.operation == GoalPhaseSourceHistoryNormalization.adoptionOperation)
+      GoalPhaseSourceHistoryNormalization.inputForCallC(request, core).map(value => Some(value.sessionId))
+    else if (request.operation == GoalPhaseDevelopmentReconstruction.operation)
+      GoalPhaseDevelopmentReconstruction.inputForCallC(request, core).map(value => Some(value.sessionId))
+    else if (request.toRecord.getAny("inputResource").nonEmpty)
+      _resource_session_c(request, core).map(Some(_))
+    else ownerSession.fold(goalSessionC(request).map(Some(_)))(value => Consequence.success(Some(value)))
 
   private def goalSessionC(request: Request): Consequence[String] =
     NativeWorkflowOperationInput.optionalTextC(request, "sessionId").flatMap {
@@ -209,6 +296,7 @@ private[smworkflow] object StandardWorkflowRuntime {
 
   private def repositoryC(creation: ComponentCreate, parameters: ComponentInitializationParameters, shared: Shared,
     request: Request, core: ActionCall.Core,
+    configured: Option[ThreeWorkflowRuntimeParameters.Definition],
     selectedtarget: Option[RepositoryGitRuntimePrograms.Target] = None): Consequence[spec.ServiceDefinition] = for {
     definition <- RepositorySyncDefinitionBinding.bindC
     p = shared.persistence
@@ -218,16 +306,8 @@ private[smworkflow] object StandardWorkflowRuntime {
     sessionid <- if (request.operation == "startRepositorySync") Consequence.success(Option.empty[String])
       else adoption.fold(_repository_session_c(request, core).map(Some(_)))(value => Consequence.success(Some(value.sessionId)))
     retainedstart <- sessionid.fold(Consequence.success(
-      Option.empty[WorkflowManagedMechanicalTransition.Retained[RepositorySyncManagedFetch.Payload]])) { session =>
-      for {
-        context <- NativeWorkflowSessionInput.contextC(core.executionContext, Some(session))
-        storage <- WorkflowComponentStorage.bindC(creation, SmWorkflowComponent.componentId, p.configuration,
-          Vector(definition), p.instances, p.continuations)
-        starts <- storage.bindMechanicalC(RepositorySyncManagedFetch.startOperation, RepositorySyncManagedFetch.codec(true))
-        retained <- starts.loadRetainedC(RepositorySyncManagedFetch.reference(session, "start"))(using context)
-        selected <- retained.map(Consequence.success).getOrElse(invalid("Session has no native RepositorySync Start"))
-      } yield Some(selected)
-    }
+      Option.empty[WorkflowManagedMechanicalTransition.Retained[RepositorySyncManagedFetch.Payload]]))(
+      session => _repository_start_c(creation, p, definition, session, core).map(Some(_)))
     retained = retainedstart.map(_.receipt.payload.value)
     passive <- adoption match {
       case Some(input) => RepositorySyncValidationContinuation.anyTargetC(input.target).map {
@@ -295,6 +375,9 @@ private[smworkflow] object StandardWorkflowRuntime {
       } yield Some(RepositorySyncLocalMain.Hop(plan, cursor))
     }
     target = hop.fold(sourceTarget)(_.participant.target)
+    explicit <- configured.fold(Consequence.success(Option.empty[ThreeWorkflowRuntimeParameters.Repository]))(
+      settings => ThreeWorkflowRuntimeParameters.targetC(settings.target).map(value =>
+        Option.when(value == target)(settings.repository)))
     workspace = hop.fold(binding._2)(_.participant.workspace)
     callBase = RepositorySyncConsumedInputs.withBinding(
       RepositorySyncLocalMain.scopedCore(RepositorySyncDirectoryList.scopedCore(core, workspace), hop), selectedDependency)
@@ -318,18 +401,32 @@ private[smworkflow] object StandardWorkflowRuntime {
     classifications <- RepositorySyncNativeExecution.resolveC(parameters)
     fixCheckEnabled = policies.forall(_.fixCheckEnabled)
     initialized <- if (passive) Consequence.success(WorkflowValidationInitialization.Repository(None, None))
-      else shared.validation.repositoryC(target.root, call, fixCheckEnabled)
+      else explicit match {
+        case Some(_) => RepositorySyncDocumentInputs.resolveC(parameters)
+          .map(documents => WorkflowValidationInitialization.Repository(None, documents))
+        case None => shared.validation.repositoryC(target.root, call, fixCheckEnabled)
+      }
     documentInputs = initialized.documents
     programInputs = initialized.program
-    explicitProgramInputs <- if (passive) Consequence.success(Option.empty[RepositorySyncProgramImpact.Policy])
+    explicitProgramInputs <- if (passive || explicit.nonEmpty) Consequence.success(Option.empty[RepositorySyncProgramImpact.Policy])
       else RepositorySyncProgramImpact.resolveC(parameters)
     configuredPurpose <- RepositorySyncPurpose.resolveC(parameters)
     purposePolicy = if (fixCheckEnabled) configuredPurpose else configuredPurpose.map(RepositorySyncPurpose.withoutFixCheck)
     publication = shared.publication
     ordinaryValidation = if (passive) documentValidation else if (selectedInput._2) normalRepositoryValidation(programInputs, initialized.declarationReadFailure,
-      initialized.projectProvidesFixCheck, ordinaryMergeSources = explicitProgramInputs.isEmpty)
+      initialized.projectProvidesFixCheck, ordinaryMergeSources = explicitProgramInputs.isEmpty,
+      pythonDefaultInputs = initialized.pythonDefaultInputs,
+      pythonDefaultUnregistered = initialized.pythonDefaultUnregistered,
+      ordinaryDiscoveryInputs = initialized.ordinaryDiscoveryInputs)
       else repositoryValidation
-    validation = ordinaryValidation.copy(dependencyInputs = RepositorySyncConsumedInputs.subject(call))
+    configuredValidation <- explicit.filter(_ => !passive).fold(Consequence.success(ordinaryValidation)) { settings =>
+      if (fixCheckEnabled) Consequence.success(settings.validation)
+      else RepositorySyncNativeMergeValidation.withoutFixCheckC(settings.validation)
+    }
+    boundValidation <- if (!passive && selectedInput._2 && explicit.nonEmpty)
+      WorkflowValidationInitialization.bindFixedRepositoryC(configuredValidation, target.root, call)
+      else Consequence.success(configuredValidation)
+    validation = boundValidation.copy(dependencyInputs = RepositorySyncConsumedInputs.subject(call))
     programEvidence <- if (passive) Consequence.success(Option.empty[RepositorySyncProgramImpact.EvidencePort]) else for {
       goal <- GoalPhaseRuntimeCatalog.loadC()
       storage <- WorkflowComponentStorage.bindC(creation, SmWorkflowComponent.componentId, p.configuration,
@@ -345,6 +442,10 @@ private[smworkflow] object StandardWorkflowRuntime {
     paths <- if (passive || request.operation == "startRepositorySync") Consequence.success(Set.empty[String])
       else repositoryPathsC(declaration, definition, request, call)
     installation = RepositorySyncValidationContinuation.Installation(shared.ports.repositoryValidationContinuation)
+    conflicts = explicit.fold(RepositorySyncNativeConflictInput.Policy(paths))(settings =>
+      settings.conflicts.copy(semanticPaths = paths.filter(path =>
+        RepositorySyncProgramImpact.covers(settings.conflicts.semanticPaths.toVector, path))))
+    review = explicit.fold(repositoryReview)(_.review)
     service <- if (passive) for {
       _ <- RepositorySyncManagedFetch.validateDeclarationC(declaration)
       _ <- installation.validateC
@@ -352,10 +453,10 @@ private[smworkflow] object StandardWorkflowRuntime {
     } yield NativeWorkflowDescriptionMetadata.service(SmWorkflowComponent.RepositorySyncServiceService,
       spec.OperationDefinitionGroup(NonEmptyVector.one(operation)))
     else RepositorySyncManagedServiceAssembly.bindRuntimeC(creation, declaration, nativeProgression = true,
-      conflictPolicy = RepositorySyncNativeConflictInput.Policy(paths), validationPolicy = Some(validation),
-      nativeReview = Some(RepositorySyncNativeMergeReview.Installation(repositoryReview, shared.ports.repositoryReview)),
+      conflictPolicy = conflicts, validationPolicy = Some(validation),
+      nativeReview = Some(RepositorySyncNativeMergeReview.Installation(review, shared.ports.repositoryReview)),
       convergence = Some(if (selectedInput._2) StandardRepositorySyncIntent.authority else shared.ports.convergence),
-      humanConflict = if (paths.isEmpty) None else Some(RepositorySyncHumanConflict.Installation(shared.ports.repositoryHuman)),
+      humanConflict = if (conflicts.semanticPaths.isEmpty) None else Some(RepositorySyncHumanConflict.Installation(shared.ports.repositoryHuman)),
       repositoryContinuation = Some(installation),
       repositoryRepairScopeCorrection = Some(RepositorySyncRepairScopeCorrection.Installation(shared.ports.repositoryRepairScopeCorrection)),
       repairBudgetContinuation = Some(RepositorySyncRepairBudgetContinuation.Installation(shared.ports.repositoryRepairBudgetContinuation)),
@@ -365,6 +466,22 @@ private[smworkflow] object StandardWorkflowRuntime {
       NativeWorkflowResultInput.repository(service, creation, declaration, definition), creation, declaration, definition, runtimeIntent = true), paths)
   } yield RepositorySyncLocalMain.bindHop(RepositorySyncDirectoryList.bindWorkspace(
     StandardRepositorySyncIntent.bindInput(selected, input), workspace, selectedDependency), hop)
+
+  private def _repository_start_c(creation: ComponentCreate, p: GoalPhaseRuntimeParameters.Persistence,
+    definition: DefinitionBinding, session: String, core: ActionCall.Core):
+      Consequence[WorkflowManagedMechanicalTransition.Retained[RepositorySyncManagedFetch.Payload]] =
+    _find_repository_start_c(creation, p, definition, session, core)
+      .flatMap(_.map(Consequence.success).getOrElse(invalid("Session has no native RepositorySync Start")))
+
+  private def _find_repository_start_c(creation: ComponentCreate, p: GoalPhaseRuntimeParameters.Persistence,
+    definition: DefinitionBinding, session: String, core: ActionCall.Core):
+      Consequence[Option[WorkflowManagedMechanicalTransition.Retained[RepositorySyncManagedFetch.Payload]]] = for {
+    context <- NativeWorkflowSessionInput.contextC(core.executionContext, Some(session))
+    storage <- WorkflowComponentStorage.bindC(creation, SmWorkflowComponent.componentId, p.configuration,
+      Vector(definition), p.instances, p.continuations)
+    starts <- storage.bindMechanicalC(RepositorySyncManagedFetch.startOperation, RepositorySyncManagedFetch.codec(true))
+    retained <- starts.loadRetainedC(RepositorySyncManagedFetch.reference(session, "start"))(using context)
+  } yield retained
 
   /** The same admitted host plan resolves both a directory member and the
     * ordinary lower-level repository entry. Recollection uses its original
@@ -446,10 +563,22 @@ private[smworkflow] object StandardWorkflowRuntime {
     boundary = repositoryReviewBoundary(session.started.current, push.map(_.stage.record.revision.value))
     purpose <- purposestore.currentPurposeC(session.started.current)
     lintRepair <- RepositorySyncNativeMergeRepairContinuation.retainedLintStagePathsC(session, purposestore)
-    paths <- if (session.started.current.lifecycle == Lifecycle.Completed)
+    progression = session.started.current.currentProgression.map(_.value)
+    completed = session.started.current.lifecycle match {
+      case Lifecycle.Completed => true
+      case _ => false
+    }
+    paths <- if (completed)
       Consequence.success(Set.empty[String])
-      else if (purpose.nonEmpty) Consequence.success(purpose.get.payload.purposes.get.candidate.toVector.flatMap(_.changes.map(_.path)).toSet)
-      else if (lintRepair.nonEmpty) Consequence.success(lintRepair.get)
+      else (purpose, lintRepair) match {
+      case (Some(stage), _) => stage.payload.purposes.map { progress =>
+        val paths: Vector[String] = progress.candidate.toVector.flatMap(_.changes.map(_.path))
+        Consequence.success(paths.toSet)
+      }.getOrElse(invalid("RepositorySync purpose has no retained progress"))
+      case (_, Some(paths)) => Consequence.success(paths)
+      case _ =>
+      if (RepositorySyncRevisedMergeCandidate.checkDirectionUsesNoConflictPaths(request.operation, progression))
+        Consequence.success(Set.empty[String])
       else boundary match {
       case Some(value) => for {
         issued <- session.storage.bindIssuedC(RepositorySyncNativeMergeReviewContinuation.completionOperation,
@@ -461,21 +590,29 @@ private[smworkflow] object StandardWorkflowRuntime {
       case None => for {
         unmerged <- WorkflowManagedProcessExecution.executeGitC(selectedcore,
           org.goldenport.cncf.processexecution.GitOperation.UnmergedIndex).flatMap(_.valueC)
-        selected <- if (unmerged.nonEmpty || !session.started.current.currentProgression.exists(p =>
-            Set("sync.PendingMergePrepared", "sync.RequiredLintContinuationAdmitted", "sync.ReviewInputContinuationAdmitted", "sync.MergeCheckContinuationAdmitted", "sync.ValidationPreparationRejected", "sync.ValidationChecking", "sync.ValidationRepairRequired", "sync.MergeValidated",
-              "sync.RepairBudgetContinuationAdmitted", "sync.RepairProposalAdmitted", "sync.MaterializingRepair")(p.value))) Consequence.success(unmerged.map(_.path.value).toSet)
+        inventory: Set[String] = Set("sync.PendingMergePrepared", "sync.RequiredLintContinuationAdmitted", "sync.ReviewInputContinuationAdmitted", "sync.MergeCheckContinuationAdmitted", "sync.ValidationPreparationRejected", "sync.ValidationChecking", "sync.ValidationRepairRequired", "sync.MergeValidated",
+          "sync.RepairBudgetContinuationAdmitted", "sync.RepairProposalAdmitted", "sync.MaterializingRepair")
+        unmergedpaths: Vector[String] = unmerged.map(_.path.value)
+        selected <- if (unmerged.nonEmpty || !session.started.current.currentProgression.exists(p => inventory.exists(_.equals(p.value))))
+          Consequence.success(unmergedpaths.toSet)
           else for {
             store <- RepositorySyncNativeProgressStore.bindC(session, declaration, selectedcore, _ => Consequence.unit)
             candidate <- store.currentMergeCandidateC(session.started.current)
-            _ <- RepositorySyncNativeMergeValidation.preconditionsC(store, candidate.pending)
+            _ <- if (RepositorySyncRevisedMergeCandidate.pathDiscoveryRequiresOriginalIndex(progression))
+              RepositorySyncNativeMergeValidation.preconditionsC(store, candidate.pending)
+              else Consequence.unit
             local <- org.goldenport.cncf.processexecution.GitObjectId.parseC(candidate.pending.payload.before.head)
-            remote <- org.goldenport.cncf.processexecution.GitObjectId.parseC(candidate.pending.payload.mergeHead.get)
+            parent <- candidate.pending.payload.mergeHead.map(Consequence.success)
+              .getOrElse(invalid("RepositorySync candidate has no retained merge parent"))
+            remote <- org.goldenport.cncf.processexecution.GitObjectId.parseC(parent)
             localPaths <- WorkflowManagedProcessExecution.executeGitC(selectedcore,
               org.goldenport.cncf.processexecution.GitOperation.PendingPaths(local)).flatMap(_.valueC)
             remotePaths <- WorkflowManagedProcessExecution.executeGitC(selectedcore,
               org.goldenport.cncf.processexecution.GitOperation.PendingPaths(remote)).flatMap(_.valueC)
-          } yield (localPaths ++ remotePaths).map(_.value).toSet
+            combined: Vector[String] = (localPaths ++ remotePaths).map(_.value)
+          } yield combined.toSet
       } yield selected
+      }
     }
     supplied <- if (Set(RepositorySyncRepairScopeCorrection.prepareOperation,
         RepositorySyncRepairScopeCorrection.adoptionOperation)(request.operation))
@@ -492,13 +629,15 @@ private[smworkflow] object StandardWorkflowRuntime {
           session.started.current.identity)(using context)
           .flatMap(_.map(Consequence.success).getOrElse(invalid("Automatic inventory has no actual native supersession")))
         target = retained.receipt.payload.direction.target
+        revision: org.goldenport.cncf.workflow.WorkflowInstancePersistence.InstanceRevision = entry.revision
+        nextrevision: org.goldenport.cncf.workflow.WorkflowInstancePersistence.InstanceRevision = retained.receipt.nextRevision
         _ <- if (target.sessionId == identity && target.context == session.context &&
-            retained.receipt.nextRevision == entry.revision && RepositorySyncRepairScopeCorrection.validTarget(target))
+            nextrevision.equals(revision) && RepositorySyncRepairScopeCorrection.validTarget(target))
           Consequence.unit else invalid("Automatic inventory crosses the current Session or retained history")
         latest = session.started.current.history.reverseIterator.flatMap(_.suspension).find(
           _.continuationIdentity.value.startsWith(identity + ":native-repair:"))
-      } yield if (latest.exists(value => RepositorySyncRepairScopeCorrection.budgetIdentity(
-        value.continuationIdentity.value) == old)) target.inventory.toVector.flatMap(_.paths) else Vector.empty[String]
+      } yield if (latest.exists(value => old.equals(RepositorySyncRepairScopeCorrection.budgetIdentity(
+        value.continuationIdentity.value)))) target.inventory.toVector.flatMap(_.paths) else Vector.empty[String]
     }
     normalpaths = paths ++ (if (declaration.runtimeCleanSync) supplied ++ inventory else Vector.empty[String])
     composed <- if (normalpaths.isEmpty && Set(RepositorySyncRepairBudgetContinuation.describeOperation,
@@ -552,8 +691,8 @@ private[smworkflow] object StandardWorkflowRuntime {
     core: ActionCall.Core, preparation: Option[StandaloneFixExecution.Input] = None): Consequence[spec.ServiceDefinition] = for {
     delegation <- Consequence.success(request.service.exists(Set("DelegateTaskService", "DelegateTaskDeliveryService")))
     task = delegation || request.service.contains("GoalTaskService")
-    native = if (delegation) DelegateTaskNativeRun else if (task) GoalTaskNativeRun else StandaloneFixNativeRun
-    definition <- if (delegation) DelegateTaskRuntimeCatalog.loadC() else if (task) GoalTaskRuntimeCatalog.loadC() else StandaloneFixRuntimeCatalog.loadC()
+    selectedfamily <- _bounded_family_c(request)
+    (native, definition) = selectedfamily
     development <- parameters.resolve(ManagedDevelopmentRuntime.declaration).map(_.value)
     syncRoute <- parameters.resolve(ManagedDevelopmentRepositorySync.mainIntegration).map(_.value)
     retained <- if (request.operation.startsWith("start")) NativeWorkflowOperationInput.optionalTextC(request, "sessionId").flatMap {
@@ -658,6 +797,13 @@ private[smworkflow] object StandardWorkflowRuntime {
       _prepare_delegate_bindings_c(adopted, host, plan, enabled, request, selected, core))
   } yield managed.fold(selected)(m => RepositorySyncDirectoryList.bindWorkspace(selected, m.workspace))
 
+  private def _bounded_family_c(request: Request): Consequence[(BoundedWorkNativeRun, DefinitionBinding)] =
+    request.service match {
+      case Some("DelegateTaskService" | "DelegateTaskDeliveryService") => DelegateTaskRuntimeCatalog.loadC().map(DelegateTaskNativeRun -> _)
+      case Some("GoalTaskService") => GoalTaskRuntimeCatalog.loadC().map(GoalTaskNativeRun -> _)
+      case _ => StandaloneFixRuntimeCatalog.loadC().map(StandaloneFixNativeRun -> _)
+    }
+
   private def _prepare_delegate_bindings_c(adopted: StandaloneFixExecution.Input, host: BoundedWorkRuntime.Host,
     plan: Json, enabled: Boolean, request: Request, service: spec.ServiceDefinition, core: ActionCall.Core): Consequence[Unit] = for {
     definition <- service.operations.operations.find(_.name == request.operation).map(Consequence.success)
@@ -698,11 +844,29 @@ private[smworkflow] object StandardWorkflowRuntime {
     else if (request.operation == "adoptGoalTaskValidationContinuation") GoalTaskValidationContinuation.inputForCallC(request, core).map(_.sessionId)
     else if (request.operation == "correctDelegateTaskScope") DelegateTaskScopeCorrection.inputForCallC(request, core).map(_.sessionId)
     else if (request.operation == "correctGoalTaskScope") GoalTaskScopeCorrection.inputForCallC(request, core).map(_.sessionId)
+    else if (request.toRecord.getAny("inputResource").nonEmpty)
+      _resource_session_c(request, core)
     else NativeWorkflowOperationInput.optionalTextC(request, "sessionId").flatMap {
       case Some(value) => Consequence.success(value)
       case None => NativeWorkflowOperationInput.recordC(request, "input").flatMap(record =>
         record.getString("sessionId").map(Consequence.success).getOrElse(invalid("Bounded input requires its actual sessionId")))
     }
+
+  private def _resource_session_c(incoming: Request, call: ActionCall.Core): Consequence[String] = {
+    final class Reader extends org.goldenport.cncf.action.ProcedureActionCall {
+      val core = call
+      def execute(): Consequence[org.goldenport.protocol.operation.OperationResponse] =
+        invalid("Workflow routing reader cannot execute an operation")
+      def sessionC: Consequence[String] = for {
+        source <- NativeWorkflowResourceInput.selectC[org.goldenport.record.Record](incoming)
+        record <- NativeWorkflowResourceInput.readC(source, reference =>
+          read_resource_text(reference, Some(java.nio.charset.StandardCharsets.UTF_8)))
+        session <- record.getString("sessionId").map(Consequence.success)
+          .getOrElse(invalid("Workflow input requires its actual sessionId"))
+      } yield session
+    }
+    new Reader().sessionC
+  }
 
   /** A proposal only widens this call's inspection host. Mutation still requires
     * the independent complete-input selection and the observed native frontier;
@@ -733,15 +897,21 @@ private[smworkflow] object StandardWorkflowRuntime {
         .map(_.additionalOwnedPaths.toVector)
     else Consequence.success(Vector.empty[String])
 
-  /** Read the normally admitted typed host plan's repository data, not a
-    * second command driver, environment override or fabricated Git target.
+  /** Configuration selected for the Subsystem includes surviving CAR defaults.
+    * Operation parameters do not supply repository execution configuration.
     */
-  private def targetC(creation: ComponentCreate): Consequence[RepositoryGitRuntimePrograms.Target] = for {
-    raw <- GoalPhaseInputRecordReadPolicy.storedValue(creation.configuration.configuration.values,
-      CncfConfigurationParameterCatalog.SUBSYSTEM_PROCESS_EXECUTION_PLAN_KEY) match {
-      case Some(ConfigurationValue.StringValue(value)) => io.circe.parser.parse(value).fold(e => invalid(e.message), Consequence.success)
-      case _ => invalid("No managed repository execution profile is configured for this RuntimeRoot")
+  private def _execution_plan_c(creation: ComponentCreate): Consequence[Json] = {
+    val key = CncfConfigurationParameterCatalog.SUBSYSTEM_PROCESS_EXECUTION_PLAN_KEY
+    GoalPhaseInputRecordReadPolicy.storedValue(creation.configuration.configuration.values, key) match {
+      case Some(ConfigurationValue.StringValue(value)) =>
+        io.circe.parser.parse(value).fold(_ => invalid(s"Invalid JSON in ${key}"), Consequence.success)
+      case Some(_) => invalid(s"${key} must be a JSON string")
+      case None => invalid("No managed repository execution profile is configured for this RuntimeRoot")
     }
+  }
+
+  private def targetC(creation: ComponentCreate): Consequence[RepositoryGitRuntimePrograms.Target] = for {
+    raw <- _execution_plan_c(creation)
     repositories <- raw.hcursor.get[Vector[Json]]("gitRepositories").fold(e => invalid(e.message), Consequence.success)
     repository <- uniqueC(repositories.filter(_.hcursor.get[String]("target").contains("sm-workflow-repository")),
       "Managed profile requires exactly one sm-workflow repository target")
@@ -762,19 +932,7 @@ private[smworkflow] object StandardWorkflowRuntime {
   private[admission] def boundedChecksC(ids: Vector[String], lintRequired: Boolean, plan: Json,
     root: String, scopedTestOnly: Boolean = false, managedWorkspace: Option[String] = None,
     nativeChecks: Vector[RepositorySyncNativeMergeValidation.Check] = Vector.empty): Consequence[Vector[GoalPhaseNativeValidation.Check]] = for {
-    explicit <- ids.distinct.zipWithIndex.foldLeft(Consequence.success(Vector.empty[GoalPhaseNativeValidation.Check])) {
-      case (prior, (id, index)) => for {
-        values <- prior
-        matches = nativeChecks.filter(_.identity == id)
-        chosen <- if (matches.size > 1) invalid("Ambiguous native validation check " + id)
-          else matches.headOption match {
-            case Some(check) if check.native.nonEmpty && managedWorkspace.forall(_ == check.workspaceIdentity) =>
-              Consequence.success(GoalPhaseNativeValidation.Check(id, index + 1, managedWorkspace = Some(check.workspaceIdentity), native = check.native))
-            case Some(_) => invalid("Native validation check workspace differs from its managed owner")
-            case None => standardChecksC(Vector(id), scopedTestOnly).map(_.head.copy(ordinal = index + 1))
-          }
-      } yield values :+ chosen
-    }
+    explicit <- _resolve_checks_c(ids, scopedTestOnly, managedWorkspace, nativeChecks)
     // An explicit FixCheck still selects the Session's admitted workspace when
     // lint is not automatically required. Its list position is not a binding.
     checks <- if (!lintRequired && !explicit.exists(check =>
@@ -807,32 +965,68 @@ private[smworkflow] object StandardWorkflowRuntime {
       else explicit :+ lint
   } yield checks.map(check => check.copy(managedWorkspace = managedWorkspace))
 
+  private def _resolve_checks_c(ids: Vector[String], scopedtestonly: Boolean,
+    managedworkspace: Option[String], nativechecks: Vector[RepositorySyncNativeMergeValidation.Check]
+  ): Consequence[Vector[GoalPhaseNativeValidation.Check]] =
+    ids.distinct.zipWithIndex.foldLeft(Consequence.success(Vector.empty[GoalPhaseNativeValidation.Check])) {
+      case (prior, (id, index)) => for {
+        values <- prior
+        matches = nativechecks.filter(_.identity == id)
+        chosen <- if (matches.size > 1) invalid("Ambiguous native validation check " + id)
+          else matches.headOption match {
+            case Some(check) if check.native.nonEmpty && managedworkspace.forall(_ == check.workspaceIdentity) =>
+              Consequence.success(GoalPhaseNativeValidation.Check(id, index + 1, managedWorkspace = Some(check.workspaceIdentity), native = check.native))
+            case Some(_) => invalid("Native validation check workspace differs from its managed owner")
+            case None => standardChecksC(Vector(id), scopedtestonly).map(_.head.copy(ordinal = index + 1))
+          }
+      } yield values :+ chosen
+    }
+
   private[admission] def standardChecksC(ids: Vector[String],
     scopedTestOnly: Boolean = false): Consequence[Vector[GoalPhaseNativeValidation.Check]] =
     ids.distinct.zipWithIndex.foldLeft(Consequence.success(Vector.empty[GoalPhaseNativeValidation.Check])) {
       case (prior, (id, index)) => for {
         accumulated <- prior
-        kind <- id match {
-          case "test" => Consequence.success(WorkflowSbtValidation.Kind.Test)
-          case "test-admission" => Consequence.success(WorkflowSbtValidation.Kind.Test)
-          case "test-only" => Consequence.success(WorkflowSbtValidation.Kind.TestOnly)
-          case value if scopedTestOnly && DelegateTask.focusedTestSuite(value).nonEmpty =>
-            Consequence.success(WorkflowSbtValidation.Kind.TestOnly)
-          case "compile" => Consequence.success(WorkflowSbtValidation.Kind.Compile)
-          case "fix-check" => Consequence.success(WorkflowSbtValidation.Kind.FixCheck)
-          case _ => invalid("Check " + id + " needs an explicit runtime check binding")
-        }
+        kind <- _standard_check_kind(id, scopedTestOnly).map(Consequence.success)
+          .getOrElse(invalid("Check " + id + " needs an explicit runtime check binding"))
       } yield accumulated :+ GoalPhaseNativeValidation.Check(id, index + 1, kind,
         testScope = Option.when(id == "test-admission")("admission"))
     }
 
+  private def _standard_check_kind(id: String, scopedtestonly: Boolean = false): Option[WorkflowSbtValidation.Kind] =
+    id match {
+      case "test" | "test-admission" => Some(WorkflowSbtValidation.Kind.Test)
+      case "test-only" => Some(WorkflowSbtValidation.Kind.TestOnly)
+      case value if scopedtestonly && DelegateTask.focusedTestSuite(value).nonEmpty => Some(WorkflowSbtValidation.Kind.TestOnly)
+      case "compile" => Some(WorkflowSbtValidation.Kind.Compile)
+      case "fix-check" => Some(WorkflowSbtValidation.Kind.FixCheck)
+      case _ => None
+    }
+
+  private def _goal_settings_c(plan: GoalPhaseOrderedProgression.Plan, target: RepositoryGitRuntimePrograms.Target,
+    creation: ComponentCreate, core: ActionCall.Core): Consequence[ThreeWorkflowRuntimeParameters.Definition] = {
+    val required = (plan.steps.flatMap(_.checks) ++ plan.phaseChecks).filter(_standard_check_kind(_).isEmpty).toSet
+    if (required.isEmpty) goalSettingsC(plan, target)
+    else for {
+      execution <- _execution_plan_c(creation)
+      discovery <- WorkflowProjectDeclaration.readC(target.root, core)
+      project <- discovery.fold(failure => invalid(failure.diagnostic), Consequence.success)
+      selected = project.map(p => p.copy(checks = p.checks.filter(c => required(c.check)), pythonProject = false))
+      validation <- WorkflowValidationInitialization.assembleC(target.root, execution, selected, None, None)
+      native = validation.program.toVector.flatMap(_.checks).filter(_.native.nonEmpty)
+      settings <- goalSettingsC(plan, target, native)
+    } yield settings
+  }
+
   private[admission] def goalSettingsC(plan: GoalPhaseOrderedProgression.Plan,
-    target: RepositoryGitRuntimePrograms.Target): Consequence[ThreeWorkflowRuntimeParameters.Definition] = for {
+    target: RepositoryGitRuntimePrograms.Target,
+    nativeChecks: Vector[RepositorySyncNativeMergeValidation.Check] = Vector.empty): Consequence[ThreeWorkflowRuntimeParameters.Definition] = for {
     _ <- GoalPhaseOrderedProgression.validatePlanC(plan)
     _ <- if (!plan.phaseChecks.contains("test-admission")) Consequence.unit
       else invalid("Phase closure requires Full rather than Admission")
-    steps <- standardChecksC(plan.steps.flatMap(_.checks).distinct)
-    phase <- standardChecksC(plan.phaseChecks)
+    custom = nativeChecks.filter(c => _standard_check_kind(c.identity).isEmpty)
+    steps <- _resolve_checks_c(plan.steps.flatMap(_.checks), false, None, custom)
+    phase <- _resolve_checks_c(plan.phaseChecks, false, None, custom)
   } yield {
     val input = GoalPhaseStartInput(plan.phase, plan.repository)
     val goal = ThreeWorkflowRuntimeParameters.Goal(input, plan.phaseOwnedPaths,
@@ -851,12 +1045,17 @@ private[smworkflow] object StandardWorkflowRuntime {
   private[admission] def normalRepositoryValidation(programInputs: Option[RepositorySyncProgramImpact.Policy],
     declarationReadFailure: Option[WorkflowProjectDeclaration.ReadFailure] = None,
     projectProvidesFixCheck: Boolean = false,
-    ordinaryMergeSources: Boolean = false): RepositorySyncNativeMergeValidation.Policy = {
+    ordinaryMergeSources: Boolean = false,
+    pythonDefaultInputs: Option[Vector[String]] = None,
+    pythonDefaultUnregistered: Boolean = false,
+    ordinaryDiscoveryInputs: Option[Vector[String]] = None): RepositorySyncNativeMergeValidation.Policy = {
     val mergeinputs = programInputs.map(policy => policy.copy(ordinaryMergeSources = ordinaryMergeSources || policy.ordinaryMergeSources))
     val validation = mergeinputs.fold(documentValidation.copy(setupRequired =
       declarationReadFailure.map(failure => s"ValidationSetupRequired: ${failure.diagnostic}")))(p => documentValidation.copy(
       identity = "impact-repository-sync", mode = "required", reason = p.reason, checks = p.checks, impact = Some(p),
-      assessment = documentValidation.assessment.map(_.copy(lintReason = p.reason))))
+      assessment = documentValidation.assessment.map(_.copy(lintReason = p.reason)),
+      pythonDefaultInputs = pythonDefaultInputs)).copy(skipUnregistered = true, pythonDefaultUnregistered = pythonDefaultUnregistered,
+      ordinaryDiscoveryInputs = ordinaryDiscoveryInputs)
     if (projectProvidesFixCheck) validation.copy(assessment = validation.assessment.map(_.copy(
       scalaLint = RepositorySyncMergeAssessment.projectScalaLint,
       lintReason = "The project's project.yaml declares validation.fixCheck for Scala changes"))) else validation

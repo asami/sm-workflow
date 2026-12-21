@@ -25,6 +25,7 @@ import RepositorySyncRepairScopeCorrection as N
 import RepositorySyncNativeMergeRepair as M
 import SplitPhaseExplicitPartitionFixture.take
 import RepositorySyncRepairInventory.given
+import RepositorySyncPurpose.{given Encoder[RepositorySyncPurpose.Progress], given Decoder[RepositorySyncPurpose.Progress]}
 
 /** Explicitly selected installed-product phases, one test per invocation.
   * This tiny repository is authored here; no producer checkout is copied.
@@ -81,6 +82,8 @@ final class NativeRepositoryPurposeRepairScopeCorrectionCliSpec extends AnyWordS
     originalRecord: String, originalWorkIdentity: String, originalRequest: M.Request, progress: P.Progress,
     snapshot: Json, formal: Vector[(String, RepositorySyncNativeMergeValidation.Receipt)],
     oldDescriptionExit: Int, oldDescriptionLogs: String, oldDescriptionStdout: String, installedCommand: String)
+  private given Encoder[M.Request] = io.circe.generic.semiauto.deriveEncoder[M.Request]
+  private given Decoder[M.Request] = io.circe.generic.semiauto.deriveDecoder[M.Request]
   private given Encoder[Episode] = io.circe.generic.semiauto.deriveEncoder[Episode]
   private given Decoder[Episode] = io.circe.generic.semiauto.deriveDecoder[Episode]
   private final case class OwnershipEpisode(resolved: Episode, decision: Episode)

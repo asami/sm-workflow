@@ -44,6 +44,41 @@ check does not establish what that old attempt did.
 
 ## Rules
 
+### Build environment failures before a Step check
+
+A completed, nonzero primary Step Compile with complete output that identifies
+the sbt-cozy generator linkage failure and contains no Scala source diagnostic
+stops at validation Decision. A registered SBT task rejected by both the command
+and key parser before execution uses the same path. The diagnostic must name the
+actual selected task and contain no Scala compiler or executed-test diagnostic.
+
+After correcting the registered Cozy launcher, the participant can select the
+failed validation reported by Advance using
+`textus.sm-workflow.goal-phase.retry-toolchain-validation=<session>@<validation-revision>`
+for one ordinary Advance. Selection records a continuation and runs no Compile.
+A subsequent ordinary Advance uses the original registered Plan checks and the
+same staged candidate. Success still requires ordinary Step review.
+
+The same continuation can handle older Sessions with a retained unconfirmed
+included-provider proposal attempt and no File application or second provider
+effect. It checks the current repository, index, candidate and source files
+against the retained inputs. Provider execution can remain unknown. A result
+already available to the workflow stays on the ordinary proposal path. An
+unconfirmed local write, missing attempt evidence or a changed candidate cannot
+authorize the continuation. The original failure, provider evidence and repair
+count remain in history. See `GoalPhaseToolchainValidationRecoverySpec`.
+
+When the fix changes source or extends this Step's ownership, use
+`reconstructGoalPhaseDevelopment` on the selected, unstarted Validation frontier
+before the next Advance. Select the necessary paths in the Plan and admit them
+through the ordinary host capability. Reconstruction keeps the Step and repair
+accounting, selects a new candidate, and runs the original checks against that
+candidate. The earlier check results remain in the original candidate's history.
+For an inventory-only extension, the existing adopted strategy supplies guidance
+for validation and review of this Step. Its applicability is limited to literal
+path additions with the same purpose, checks, dependencies and acceptance. The
+reconstructed Plan and its candidate determine the actual scope and check results.
+
 ### R1 — Compatible immutable facts
 
 The existing `sm-workflow.goal-phase-native-validation.v2` payload keeps its old
