@@ -1016,17 +1016,21 @@ private[smworkflow] object GoalPhaseNativeValidation {
   private[admission] def reviewFollowupC(session: F.Session, d: F.Declaration, core: ActionCall.Core,
     candidate: GoalPhaseNativeCandidate.Saved, controller: O.State, from: InstanceRecord,
     original: Saved, suites: Vector[String], replay: Option[InstanceRecord] = None,
-    afterDecision: Boolean = false): Consequence[AdmissionResume] = for {
+    evidenceGap: Boolean = false, pendingDecision: Option[GoalPhaseOrderedHumanDecision.Source] = None): Consequence[AdmissionResume] = for {
     previous <- Consequence.success(original.payload.qualification.map(_.target))
-    _ <- if (previous.forall(target => afterDecision && target.sessionId == from.identity.value &&
+    _ <- if (previous.forall(target => target.sessionId == from.identity.value &&
         target.participant == session.participantIdentity && target.planIdentity == controller.plan.identity &&
         target.planRevision == controller.plan.revision && target.generation < controller.generation &&
         target.candidateRevision == candidate.record.revision.value &&
         GoalPhaseReviewTestReselection.captured(target).exists(scope =>
           suites.forall(name => !scope.original.classes.contains(name))) &&
         GoalPhaseQualification.orderedChecks(target) == original.payload.selected)) Consequence.unit
-      else F.invalid("Review follow-up requires the exact successful reselection and a newly selected suite after a resumed decision")
-    _ <- if ((GoalPhaseReviewFollowup.suitesValid(suites) || (suites.isEmpty && replay.nonEmpty)) && from.suspension.isEmpty &&
+      else F.invalid("Review follow-up requires the exact successful reselection and a newly selected suite")
+    _ <- if (pendingDecision.fold(from.suspension.isEmpty)(question => evidenceGap &&
+        from.revision == question.from.revision.next && from.suspension.exists(boundary =>
+          boundary.continuationIdentity.value == GoalPhaseOrderedHumanDecision.identity(question).value))) Consequence.unit
+      else F.invalid("Review validation cannot supersede a different or nontechnical Decision")
+    _ <- if ((GoalPhaseReviewFollowup.suitesValid(suites) || (suites.isEmpty && replay.nonEmpty)) &&
         from.lifecycle == Lifecycle.Active && candidate.payload.candidate.contains(original.payload.candidate) &&
         candidate.record.identity == from.identity && original.record.identity == from.identity &&
         original.record.revision.value <= from.revision.value &&
@@ -1039,20 +1043,25 @@ private[smworkflow] object GoalPhaseNativeValidation {
         original.payload.sourceConsumption.isEmpty && GoalPhaseQualification.noConsumption(candidate.payload))
       Consequence.unit else F.invalid("Review follow-up requires a complete ordinary successful native Step prefix")
     reference = from.identity.value + ":ordered-validation:" + original.payload.sourceRevision + ":validation"
-    state <- controller.reviewFollowupValidationC(original.payload.candidate, reference)
+    state <- controller.reviewFollowupValidationC(original.payload.candidate, reference, evidenceGap)
     cause = GoalPhaseReviewFollowup.causePrefix + original.record.revision.value
     entry = F.history(from, "phase.Validation", cause)
     next <- from.appendC(from.revision, entry)
     adapter <- session.storage.bindMechanicalC(F.advanceOperation, codec)
+    supersession <- pendingDecision.fold(
+      Consequence.success(Option.empty[WorkflowManagedDecisionSupersession[GoalPhaseOrderedHumanDecision.Input, Payload]]))(_ =>
+        session.storage.bindDecisionSupersessionC(GoalPhaseOrderedHumanDecision.completionOperation,
+          GoalPhaseOrderedHumanDecision.inputCodec, codec).map(Some(_)))
+    retained <- replay.fold(Consequence.success(Option.empty[Payload])) { record =>
+      if (record != next) F.invalid("Review follow-up crosses its exact successor")
+      else _review_followup_seed_c(session, core, adapter, next).map(Some(_))
+    }
     programs <- replay match {
-      case Some(record) if record == next => for {
-        seed <- _load_c(adapter, session, core, next, GoalPhaseReviewFollowup.seedKey).flatMap(
-          _.filter(_.record == next).map(Consequence.success).getOrElse(F.invalid("Retained review validation prefix is absent")))
-        captured <- seed.payload.qualification.flatMap(q => GoalPhaseReviewFollowup.captured(q.target))
+      case Some(_) => for {
+        captured <- retained.flatMap(_.qualification).flatMap(q => GoalPhaseReviewFollowup.captured(q.target))
           .filter(p => suites.isEmpty || p.flatMap(_.classes).toSet == suites.toSet)
           .map(Consequence.success).getOrElse(F.invalid("Retained review TestOnly selection crosses the independent request"))
       } yield captured
-      case Some(_) => F.invalid("Review follow-up crosses its exact successor")
       case None => for {
         _ <- if (session.current == from && GoalPhaseQualification.configured(d, controller).isEmpty &&
             GoalPhaseQualification.triageCompatible(state)) Consequence.unit
@@ -1062,22 +1071,28 @@ private[smworkflow] object GoalPhaseNativeValidation {
         _ <- if (selected == previous.fold(original.payload.selected)(_.required)) Consequence.unit
           else F.invalid("Current selected checks differ from the successful review prefix")
         _ <- _fix_check_source_current_c(d, core, candidate, controller, original, controller.candidateBase)
+        _ <- if (suites.forall(GoalPhaseReviewFollowup.missingSuite(_, original.payload.receipts))) Consequence.unit
+          else F.invalid("Review follow-up suite already has a passed retained check")
         available <- GoalPhaseReleaseFocusedTests.programsC(d, core)
         programs <- GoalPhaseReviewFollowup.selectC(suites, original.payload.selected, available)
       } yield programs
     }
-    base = GoalPhaseReviewFollowup.target(session, controller, candidate, from, original.payload, programs)
+    base = GoalPhaseReviewFollowup.target(session, state, candidate, from, original.payload, programs)
     target = previous.fold(base)(GoalPhaseReviewFollowup.continuedTarget(base, _, programs))
     effective = original.payload.copy(sourceRevision = next.revision.value.toString,
       selected = GoalPhaseQualification.orderedChecks(target), outcome = None, assessment = None,
       qualification = Some(GoalPhaseQualification.Selection(target)))
-    _ <- if (_valid_payload(effective) && domain.statemachine.GoalPhaseRunLifecycle.permits("Review",
+    _ <- if (_valid_payload(effective) && domain.statemachine.GoalPhaseRunLifecycle.permits(controller.stage.toString,
       "review-followup-validation", "Validation")) Consequence.unit else F.invalid("Native review validation prefix is invalid")
     _ <- replay match {
-      case Some(_) => _load_c(adapter, session, core, next, GoalPhaseReviewFollowup.seedKey).flatMap {
-        case Some(saved) if saved.record == next && saved.payload == effective => Consequence.unit
-        case _ => F.invalid("Retained review validation prefix differs from the original receipts")
-      }
+      case Some(_) => if (retained.contains(effective)) Consequence.unit
+        else F.invalid("Retained review validation prefix differs from the original receipts")
+      case None if pendingDecision.nonEmpty => supersession.get.executeC(
+        GoalPhaseOrderedHumanDecision.identity(pendingDecision.get), from.revision, from, entry,
+        TypedValue(codec.typeIdentity, effective))(using core.executionContext).flatMap { actual =>
+          if (actual.current == next && actual.receipt.payload == effective) Consequence.unit
+          else F.invalid("Review validation supersession changes its exact candidate or successful prefix")
+        }
       case None => adapter.executeC(WorkflowMechanicalTransition.Intent(d.configuration,
         _reference(next, GoalPhaseReviewFollowup.seedKey), from, from.revision, entry, TypedValue(codec.typeIdentity, effective)),
         ConsequenceT.pure[[X] =>> org.goldenport.cncf.Program[UnitOfWorkOp, X], Unit](()))(using core.executionContext).flatMap { actual =>
@@ -1086,6 +1101,26 @@ private[smworkflow] object GoalPhaseNativeValidation {
         }
     }
   } yield AdmissionResume(candidate, Saved(next, effective), state)
+
+  private def _review_followup_seed_c(session: F.Session, core: ActionCall.Core,
+    adapter: WorkflowManagedMechanicalTransition[Payload], frontier: InstanceRecord): Consequence[Payload] = for {
+    prior <- GoalPhaseNativeHistory.prefixC(session.current, InstanceRevision(frontier.revision.value - 1))
+    payload <- prior.suspension match {
+      case None => _load_c(adapter, session, core, frontier, GoalPhaseReviewFollowup.seedKey).flatMap(
+        _.filter(_.record == frontier).map(saved => Consequence.success(saved.payload))
+          .getOrElse(F.invalid("Retained review validation prefix is absent")))
+      case Some(boundary) if boundary.completion.value == "goal-phase-ordered-human-completion-v1" => for {
+        port <- session.storage.bindDecisionSupersessionC(GoalPhaseOrderedHumanDecision.completionOperation,
+          GoalPhaseOrderedHumanDecision.inputCodec, codec)
+        saved <- port.loadRetainedC(org.goldenport.cncf.workflow.ContinuationIdentity(boundary.continuationIdentity.value),
+          prior.identity)(using core.executionContext)
+          .flatMap(_.filter(value => value.receipt.sourceRevision == prior.revision &&
+            value.receipt.nextRevision == frontier.revision).map(Consequence.success)
+            .getOrElse(F.invalid("Retained review validation does not supersede this exact Decision")))
+      } yield saved.receipt.payload
+      case Some(_) => F.invalid("Retained review validation crosses a non-Human suspension")
+    }
+  } yield payload
 
   private def _resumed_fix_check_payload_c(failed: Saved, successor: InstanceRecord): Consequence[Payload] = {
     val old = failed.payload
@@ -1258,10 +1293,9 @@ private[smworkflow] object GoalPhaseNativeValidation {
     frontier = from.getOrElse(candidate.record)
     adapter <- session.storage.bindMechanicalC(F.advanceOperation, codec)
     reviewseed <- if (frontier.causation.value.startsWith(GoalPhaseReviewFollowup.causePrefix))
-      _load_c(adapter, session, core, frontier, GoalPhaseReviewFollowup.seedKey).flatMap {
-        case Some(seed) if seed.record == frontier && seed.payload.qualification.exists(q => GoalPhaseReviewFollowup.applies(q.target)) =>
-          Consequence.success(Some(seed.payload))
-        case _ => F.invalid("Active review follow-up has no exact retained extension")
+      _review_followup_seed_c(session, core, adapter, frontier).flatMap { seed =>
+        if (seed.qualification.exists(q => GoalPhaseReviewFollowup.applies(q.target))) Consequence.success(Some(seed))
+        else F.invalid("Active review follow-up has no exact retained extension")
       } else Consequence.success(Option.empty[Payload])
     qualification <- reviewseed match {
       case Some(seed) => Consequence.success(seed.qualification)

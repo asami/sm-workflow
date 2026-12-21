@@ -4945,6 +4945,11 @@ on = phase-repository-closed
 ##### TRANSITION
 
 to = Validation
+on = review-followup-validation
+
+##### TRANSITION
+
+to = Validation
 on = toolchain-validation-retry
 
 ##### TRANSITION
@@ -8523,7 +8528,7 @@ Ordinary Advance also recovers a conclusively returned verified daily review rej
 
 Optional reissueUnknownReview is the full native review attempt identity. The authenticated Phase participant authorizes one fresh independent review of the same checked candidate after an eligible returned UNKNOWN. A public-result, typed-conversion or canonical-result rejection is eligible when the retained receipt proves a completed provider response for the exact review and the same independent authority. An old receipt may prove completion without the original Record. New rejections attach a managed Evidence reference when available and the retry uses the recorded diagnosis. The original attempt remains UNKNOWN, and the accepted checks and repair counters remain in place. An intent without a retained return, an issued reviewer, a changed candidate, or a reissue already consumed at this frontier is ineligible. Ordinary Advance uses the recorded reissue once. If both provider reviews return unusable results, ordinary Advance can issue the retained independent Codex assignment when the same assignment is authorized and both attempts have conclusive provider receipts. This option is exclusive with releaseUnstartedReview and sourceHistoryObservationResource.
 
-Optional reviewFollowupSuite selects one exact registered fully qualified TestOnly suite on an old incomplete Step review after the original ResumeAssignedWork answer is accepted and before a new reviewer is issued. It is exclusive with the other continuation options. Use ordinary Advance afterward to use the retained successful checks, run the new check, and issue an independent review.
+Optional reviewFollowupSuite selects one exact registered fully qualified TestOnly suite. After a Step review-scope correction, an evidence-only review stop can select the suite directly, including from its already pending unanswered legacy question. A real business question and an answered Decision retain their original routes. This option also supports the existing eligible Step Review frontier after ResumeAssignedWork. Use ordinary Advance afterward to retain the successful checks, run the missing check, and issue an independent review.
 
 Optional reviewFollowupFailureResource is an absolute local file URI for the authenticated Phase participant's exact caller observation after a fixed Step review TestOnly exited nonzero but failed to save its result. Supply target from describeGoalPhaseValidationRecovery, invocation from the original Advance log, and terminalLog and junitReport references as {uri, sha256}. Use only the original caller's digest-bound records from that invocation and candidate. The runtime checks the current intent and candidate, fixed program, workspace, matching CNCF terminal event and complete failed suite before retaining a separate observation. The old native result remains absent. Ordinary Advance uses this failure for the existing repair path. This option is exclusive with other continuation options.
 

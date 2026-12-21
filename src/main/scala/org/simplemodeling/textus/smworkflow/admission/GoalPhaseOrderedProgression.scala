@@ -276,10 +276,15 @@ private[smworkflow] object GoalPhaseOrderedProgression {
           checksReceipt.isEmpty && reviewEvidence.isEmpty && closureIntent.isEmpty && stepAdmission.isEmpty)
         success(stage, newstepreviewrequired = true)
       else invalid("committed work qualification requires the unchecked selected Step Validation frontier")
-    private[admission] def reviewFollowupValidationC(snapshot: Snapshot, original: String): Consequence[State] =
-      if (stage == Stage.Review && !phaseWide && candidate.contains(snapshot) && checksReceipt.contains(original) &&
+    private[admission] def reviewFollowupValidationC(snapshot: Snapshot, original: String,
+      evidenceGap: Boolean = false): Consequence[State] =
+      if ((stage == Stage.Review && !evidenceGap ||
+          evidenceGap && stage == Stage.Decision && decisionSource.contains(Stage.Review) &&
+            !documentDecision && !policyRepairPending && repairControl.flatMap(_.stop).isEmpty && generation < Long.MaxValue) &&
+          !phaseWide && candidate.contains(snapshot) && checksReceipt.contains(original) &&
           reviewEvidence.isEmpty && closureIntent.isEmpty && pendingRepair.isEmpty && stepAdmission.isEmpty)
-        success(Stage.Validation, newChecks = None, newstepreviewrequired = true)
+        success(Stage.Validation, newChecks = None, reason = if (evidenceGap) None else decision,
+          newGeneration = if (evidenceGap) generation + 1 else generation, newstepreviewrequired = true)
       else invalid("Review follow-up crosses its exact checked Step candidate")
 
     private[admission] def resumeToolchainValidationC(snapshot: Snapshot, stepIdentity: String): Consequence[State] =

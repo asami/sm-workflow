@@ -386,7 +386,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     nativeProgramRepair: Option[ProgramRepair.Progress] = None,
     compilerNoSendReason: Option[String] = None,
     repairPlanning: Option[(GoalPhaseRepairPlanningContinuation.Proof, Vector[String])] = None,
-    suspendedReviewResult: Option[ContextReference] = None)
+    suspendedReviewResult: Option[ContextReference] = None, usedReviewFollowups: Set[String] = Set.empty)
   private final case class AppliedRepair(identity: String, tool: Option[String], origin: String,
     changes: Vector[ByteChange], sources: Vector[String])
   private final case class RepairCandidate(snapshot: O.Snapshot, step: String, applications: Vector[AppliedRepair],
@@ -405,6 +405,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     adoptedDeferral: Vector[GoalPhaseFixIssues.AdoptedDeferral] = Vector.empty,
     stepEvidenceDeferrals: Vector[(ContextReference, String, Vector[GoalPhaseFixIssues.Disposition])] = Vector.empty,
     priorReviews: Vector[GoalPhaseNativeReview.Prior] = Vector.empty,
+    reviewFollowupActions: Set[(String, O.Snapshot, String)] = Set.empty,
     interveningReview: Option[GoalPhaseNativeReview.InterveningEvidence] = None,
     completedCandidates: Vector[GoalPhaseNativeCandidate.Payload] = Vector.empty,
     inspectionSource: Option[InstanceRecord] = None,
@@ -1225,14 +1226,39 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           direction.choice == "ResumeAssignedWork" && direction.decisionReference.nonEmpty &&
             direction.requestingResult == result && cursor.from.causation.value == direction.decisionReference.get.identity)
 
+    private def _used_review_followups(cursor: Cursor, step: Option[String], candidate: Option[O.Snapshot]): Set[String] =
+      cursor.reviewFollowupActions.collect { case (identity, snapshot, action)
+          if step.contains(identity) && candidate.contains(snapshot) => action }
+
+    private def _review_scope_evidence_gap(cursor: Cursor): Boolean =
+      cursor.controller.stage == O.Stage.Decision && cursor.controller.decisionSource.contains(O.Stage.Review) &&
+        cursor.lastresult.exists { case (work, submitted) =>
+          work.kind == "ReviewStep" && work.generation == cursor.controller.generation &&
+            work.selectedPlan == cursor.controller.plan && work.candidate == cursor.controller.candidate &&
+            work.checksReceipt == cursor.controller.checksReceipt && cursor.validation.exists(_.payload.outcome.contains("passed")) &&
+            work.review.exists(_.priorReviews.exists(prior => prior.kind == "ReviewStep" &&
+              prior.step == work.stepIdentity && work.candidate.contains(prior.candidate) &&
+              work.checksReceipt.contains(prior.checksReceipt) && prior.result.reviewFollowup.exists(_.kind == "review-scope"))) &&
+            GoalPhaseReviewFollowup.scopeEvidenceGap(submitted.result.value,
+              _used_review_followups(cursor, work.stepIdentity, work.candidate))
+        }
+
     private def _review_followup_validation_c(source: F.Session, cursor: Cursor, suites: Vector[String],
-      core: ActionCall.Core, replay: Option[InstanceRecord] = None): Consequence[GoalPhaseNativeValidation.AdmissionResume] = for {
+      core: ActionCall.Core, replay: Option[InstanceRecord] = None,
+      pending: Option[(H.Source, InstanceRecord)] = None): Consequence[GoalPhaseNativeValidation.AdmissionResume] = for {
       original <- cursor.validation.map(Consequence.success).getOrElse(F.invalid("Review follow-up has no passed native validation"))
       candidate <- cursor.candidate.map(Consequence.success).getOrElse(F.invalid("Review follow-up has no retained candidate"))
-      saved <- GoalPhaseNativeValidation.reviewFollowupC(source, d, core, candidate, cursor.controller, cursor.from,
-        original, suites, replay,
-        afterDecision = _review_followup_input(cursor).exists(pair => _legacy_review_followup(cursor, pair._2.result.value)))
+      _ <- if (!_used_review_followups(cursor, Some(original.payload.step), Some(original.payload.candidate))("test-only") ||
+          _review_followup_input(cursor).exists(_._2.result.value.reviewFollowup.exists(_.kind == "test-only"))) Consequence.unit
+        else F.invalid("This Step candidate already used its TestOnly follow-up")
+      saved <- GoalPhaseNativeValidation.reviewFollowupC(source, d, core, candidate, cursor.controller, pending.fold(cursor.from)(_._2),
+        original, suites, replay, evidenceGap = _review_scope_evidence_gap(cursor), pendingDecision = pending.map(_._1))
     } yield saved
+
+    private def _review_followup_cursor(cursor: Cursor, saved: GoalPhaseNativeValidation.AdmissionResume): Cursor =
+      cursor.copy(from = saved.validation.record, controller = saved.controller, validation = Some(saved.validation),
+        reviewFollowupActions = cursor.reviewFollowupActions + ((saved.validation.payload.step,
+          saved.validation.payload.candidate, "test-only")), nativeReview = None, reissuedUnknownReview = None)
 
     private def _missing_suite_frontier(cursor: Cursor): Boolean =
       cursor.controller.stage == O.Stage.Review && cursor.dailyReviewRetry.isEmpty &&
@@ -1255,7 +1281,11 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       located <- _walk_c(source, initial, None, None, None, core)
       cursor <- located match {
         case Frontier(value) if value.from == source.current && (_missing_candidate_suite(value, suite) ||
-            _review_followup_input(value).exists(pair => _legacy_review_followup(value, pair._2.result.value))) =>
+            _review_scope_evidence_gap(value) || _review_followup_input(value).exists(pair => _legacy_review_followup(value, pair._2.result.value))) =>
+          Consequence.success(value)
+        case Human(question, _, value) if _review_scope_evidence_gap(value) && source.current.suspension.exists(boundary =>
+            source.current.revision == question.from.revision.next &&
+              boundary.continuationIdentity.value == H.identity(question).value) =>
           Consequence.success(value)
         case Paused(value, _, false) if value.nativeReview.exists(review =>
             review.record == source.current && NativeReviewAttempt.returnedUnconfirmed(review)) &&
@@ -1263,7 +1293,11 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           Consequence.success(value.copy(from = source.current))
         case _ => F.invalid("The requested suite is not missing from an available Step Review or an admitted legacy follow-up")
       }
-      saved <- _review_followup_validation_c(source, cursor, Vector(suite), core)
+      pending = located match {
+        case Human(question, _, _) => Some(question -> source.current)
+        case _ => None
+      }
+      saved <- _review_followup_validation_c(source, cursor, Vector(suite), core, pending = pending)
       result <- F.waitC(saved.validation.record, "Missing review validation selected",
         "The exact retained candidate and successful checks are preserved. Ordinary Advance runs only the selected TestOnly check, then independent review.")
     } yield result
@@ -3422,6 +3456,12 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
               else F.invalid("actual Human suspension differs from its Decision source")
             port <- _human_port_c
             policyfollowing <- GoalPhaseNativeHistory.nextC(source.current, pending)
+            reviewvalidation <- if (policyfollowing.exists(_.causation.value.startsWith(GoalPhaseReviewFollowup.causePrefix))) for {
+              _ <- if (_review_scope_evidence_gap(cursor)) Consequence.unit
+                else F.invalid("Retained review validation cannot supersede a business Decision")
+              next <- GoalPhaseNativeHistory.prefixC(source.current, policyfollowing.get.revision)
+              saved <- _review_followup_validation_c(source, cursor, Vector.empty, core, Some(next), Some(decision -> pending))
+            } yield Some(saved) else Consequence.success(Option.empty[GoalPhaseNativeValidation.AdmissionResume])
             automatic <- if (policyfollowing.exists(_.causation.value.startsWith(T.causePrefix)) &&
                 decision.sourceHistoryRecovery.nonEmpty) for {
               recovery <- decision.sourceHistoryRecovery.map(Consequence.success)
@@ -3459,10 +3499,12 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
               saved <- L.retainedC(selected, d, core).flatMap(_.map(Consequence.success)
                 .getOrElse(F.invalid("current inventory supersession has no retained receipt")))
             } yield Some(saved) else Consequence.success(Option.empty[L.Saved])
-            adopted <- if (policy.nonEmpty || inventory.nonEmpty || currentinventory.nonEmpty || decision.sourceHistoryRecovery.nonEmpty ||
-                decision.developmentReconstruction.nonEmpty) Consequence.success(Option.empty[GoalPhaseRemainingPlanAdoption.Selected])
+            adopted <- if (reviewvalidation.nonEmpty || policy.nonEmpty || inventory.nonEmpty || currentinventory.nonEmpty ||
+                decision.sourceHistoryRecovery.nonEmpty || decision.developmentReconstruction.nonEmpty)
+              Consequence.success(Option.empty[GoalPhaseRemainingPlanAdoption.Selected])
               else GoalPhaseRemainingPlanAdoption.retainedC(decision, core, Some(d))
-            result <- if (automatic.nonEmpty) {
+            result <- if (reviewvalidation.nonEmpty) _next_cursor_c(_review_followup_cursor(cursor, reviewvalidation.get))
+            else if (automatic.nonEmpty) {
               val selected = automatic.map(Consequence.success).getOrElse(F.invalid("automatic supersession selection is absent"))
               selected.flatMap { saved =>
                 _next_cursor_c(cursor.copy(from = saved.record, sourceHistoryRecovery = None, inspectionSource = None,
@@ -3760,7 +3802,14 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                       strategicAttempt = None,
                       decisioncontext = if (providerStop) cursor.decisioncontext else None,
                       validationRepair = if (!providerStop && prepared.input.kind == "ImplementStep") None else cursor.validationRepair,
-                      issues = issues, findings = findings, priorReviews = priorreviews, nativeReview = None,
+                      issues = issues, findings = findings, priorReviews = priorreviews,
+                      reviewFollowupActions = cursor.reviewFollowupActions ++ (for {
+                        action <- Option.when(prepared.input.kind == "ReviewStep")(
+                          value.completion.result.result.value.reviewFollowup.filter(_.actionable)).flatten
+                        step <- prepared.input.stepIdentity
+                        candidate <- prepared.input.candidate
+                      } yield (step, candidate, action.kind)),
+                      nativeReview = None,
                       reissuedUnknownReview = None, dailyReviewRetry = None, nativeProgramRepair = None,
                       programRepairSource = if (prepared.input.kind == "ReviewStep" && state.stage == O.Stage.Repair)
                         prepared.candidate.zip(cursor.validation) else None,
@@ -4337,6 +4386,12 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           }
         } yield result
       }
+      case O.Stage.Decision if entry.causation.value.startsWith(GoalPhaseReviewFollowup.causePrefix) &&
+          _review_scope_evidence_gap(cursor) => for {
+        record <- GoalPhaseNativeHistory.prefixC(source.current, entry.revision)
+        saved <- _review_followup_validation_c(source, cursor, Vector.empty, core, Some(record))
+        next <- _next_cursor_c(_review_followup_cursor(cursor, saved))
+      } yield next
       case O.Stage.Review if entry.causation.value.startsWith(GoalPhaseReviewFollowup.causePrefix) => for {
         suites <- {
           val review = _review_followup_input(cursor).map(_._2.result.value)
@@ -4356,8 +4411,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
               case _ => F.invalid("Returned review can only be followed by a missing candidate suite")
             }
         else Consequence.unit
-        next <- _next_cursor_c(cursor.copy(from = record, controller = retained.controller,
-          validation = Some(retained.validation), nativeReview = None, reissuedUnknownReview = None))
+        next <- _next_cursor_c(_review_followup_cursor(cursor, retained))
       } yield next
       case O.Stage.Review if entry.causation.value.startsWith("ordered-review-completion:") => for {
         selected <- _review_completion_source_c(cursor).flatMap(_.map(Consequence.success)
@@ -4639,7 +4693,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       adoptedDeferral = cursor.adoptedDeferral, metricRepairCandidate = cursor.metricRepairCandidate,
       metricRetainedRepairs = cursor.metricRetainedRepairs, operations = cursor.operations, nativeReview = cursor.nativeReview,
       nativeProgramRepair = cursor.nativeProgramRepair, compilerNoSendReason = _compiler_no_send_reason(cursor),
-      repairPlanning = _repair_planning(cursor, input.kind))
+      repairPlanning = _repair_planning(cursor, input.kind),
+      usedReviewFollowups = _used_review_followups(cursor, input.stepIdentity, input.candidate))
 
     /** Only the walker installs this fact after the retained native owner and
       * pure controller have authenticated the exact formal-failure edge. */
@@ -5387,6 +5442,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       } yield result
       case O.Stage.Decision if _admission_reassessment_ready(cursor) =>
         _advance_admission_reassessment_c(source, cursor, core)
+      case O.Stage.Decision if _review_scope_evidence_gap(cursor) =>
+        _wait_cursor_c(cursor, "Independent Step review still needs evidence. Select the exact registered missing suite with " +
+          "advanceGoalPhase --reviewFollowupSuite for this Session, then use ordinary Advance.")
       case O.Stage.Decision if cursor.controller.decisionSource.contains(O.Stage.PhaseValidation) &&
           GoalPhaseFixCheckDeferral.configuration(d).nonEmpty &&
           cursor.validation.exists(saved => GoalPhaseNativeValidation.failedOnlyFixCheck(saved.payload)) =>
@@ -9187,7 +9245,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       GoalPhaseStepTriage.completedC(plan.input, submitted.result.value, submitted.resultReference, plan.controller)
     else if (_is_review(plan.input))
       GoalPhaseNativeReview.completedRequestC(plan.input, submitted.result.value, submitted.resultReference.identity,
-        plan.controller, plan.reviewContext)
+        plan.controller, plan.reviewContext, plan.usedReviewFollowups)
     else if (Set("declined", "blocked")(submitted.result.value.outcome)) for {
       _ <- S.admitProviderStopC(plan.input, submitted.result.value)
       state <- if (submitted.result.value.outcome == "blocked")

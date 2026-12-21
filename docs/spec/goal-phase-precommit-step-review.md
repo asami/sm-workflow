@@ -162,6 +162,23 @@ passed TestOnly check for another suite does not cover this request. The runtime
 retains the original receipts and selects only the missing suite. The
 supplemental TestOnly must demonstrate actual execution of the selected suite.
 
+Each Step candidate may use one scope correction and one TestOnly follow-up.
+A scope correction prompts a fresh independent review of the same candidate.
+That review can request the separate validation action using typed TestOnly.
+An already covered suite or repeated action cannot dispatch another check.
+
+For a legacy report that resolves its recorded findings and has no decision
+fields, the authenticated participant can select the missing test if the
+immediately preceding review requested a scope correction for the same
+candidate and checks. Use `advanceGoalPhase --sessionId ID --reviewFollowupSuite
+fully.qualified.Suite`. This also continues an already issued, unanswered
+legacy question for that exact report. The runtime retains the old question
+and supersedes it without recording a Human answer. A genuine explicit
+question, repair finding or business proposal retains its original route.
+The native host must grant the exact fixed TestOnly program. The review prose
+does not select a program. Successful checks remain in the validation prefix,
+and independent re-review still owns all acceptance conditions.
+
 The owner can also select that missing suite after the bounded provider call
 has returned an explicitly retained unknown result without an issued review
 worker. The old attempt remains unknown in history. The supplemental
