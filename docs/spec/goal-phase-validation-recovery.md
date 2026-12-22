@@ -67,6 +67,9 @@ already available to the workflow stays on the ordinary proposal path. An
 unconfirmed local write, missing attempt evidence or a changed candidate cannot
 authorize the continuation. The original failure, provider evidence and repair
 count remain in history. See `GoalPhaseToolchainValidationRecoverySpec`.
+A managed SBT result classifies the complete output when it is received and
+keeps the recognized toolchain failure with its reference. A managed result
+saved without that classification keeps its ordinary failure handling.
 
 When the fix changes source or extends this Step's ownership, use
 `reconstructGoalPhaseDevelopment` on the selected, unstarted Validation frontier

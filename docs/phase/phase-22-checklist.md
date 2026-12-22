@@ -101,7 +101,76 @@ changes neither that history nor any earlier successful or uncertain result.
       diagnostics. Verify remaining validation and ordinary merge progression,
       an explicit deferred disposition, and rejection of stale decisions,
       other checks and unconfirmed execution.
-- [ ] P22-19: [Migrate remaining internal IDs to UniversalId](phase-22.md#p22-19--migrate-remaining-internal-ids-to-universalid).
+- [ ] P22-19: [Automatic cleanup and retention after completion](phase-22.md#p22-19--automatic-cleanup-and-retention-after-completion).
+      Verify automatic cleanup after completion and expiry across GoalPhase,
+      delegated Tasks and RepositorySync with a controlled clock. Check
+      documented defaults, overrides, holds, delayed consumers and restart.
+      Confirm that dry runs leave files intact and that concurrent use,
+      uncertain outcomes, user edits, symlink escapes and unknown ownership
+      prevent removal. Exercise partial failure and idempotent retry. Verify
+      that retained evidence remains readable, suspended work resumes and
+      completed work stays closed. Compare estimated bytes with observed
+      free-space change on repeated runs using disposable fixtures.
+- [ ] P22-20: [Workflow State Integrity](phase-22.md#p22-20--workflow-state-integrity).
+      Complete the following cases across the five workflow owners using
+      the installed entry points and disposable persistence fixtures.
+  - [ ] P22-20.a: Reconcile the control-field inventory with operation schemas,
+        adapters and stored transitions. Identify the source and disposition
+        of every field. Exercise an ordinary call without AI-supplied derived
+        parameters and reject conflicting legacy inputs.
+  - [ ] P22-20.b: Reject malformed values, valid but foreign paths or references,
+        stale revisions, wrong attempts and illegal transitions before mutation.
+        Verify a field-specific diagnostic and identical accepted state,
+        outstanding work, counters and effects across a process restart.
+  - [ ] P22-20.c: Resubmit corrected input on the same assignment. Race duplicate
+        and conflicting submissions. Verify one accepted successor, no duplicate
+        effect and no repair charge for input correction.
+  - [ ] P22-20.d: Persist and reopen every supported state family, including
+        legacy records, waits, failures and terminal outcomes. Confirm the same
+        next decision and usable references without rewriting history.
+  - [ ] P22-20.e: Interrupt before publication of the new state, after an external
+        effect and after persistence before reply. Observe either a complete
+        prior or successor state. Reconcile uncertain effects without replay.
+  - [ ] P22-20.f: Inject an unreadable successor and a missing required reference.
+        Preserve the damaged record, identify the last verifiable revision and
+        pass later observations to Phase 37. Verify no silent rollback or false
+        success and a Phase 40 option when automatic recovery is unsafe.
+  - [ ] P22-20.g: Replay Cozy P98-03-views with a passing summary and
+        `outcome=completed`. Verify implementation accepts this value where
+        valid. For review and re-review, independently test adapter and
+        runtime rejection with a field-specific diagnostic before mutation.
+        Confirm the pending assignment, revision, evidence and counters
+        survive unchanged and no approval is inferred.
+  - [ ] P22-20.h: Submit the original reviewer's corrected `accept` for
+        the same Session, assignment, attempt and candidate. Verify one
+        acceptance across retry and restart, with no repeated review,
+        validation or repair charge for the format error. Reject a parent
+        substitution, wrong reviewer, stale target, contradictory findings
+        and conflicting duplicate without replacing the accepted record.
+- [ ] P22-21: [Automatic Plan Scope Adjustment](phase-22.md#p22-21--automatic-plan-scope-adjustment).
+  - [ ] P22-21.a: Through installed GoalPhase, reproduce Cozy P98-02 from
+        `1d340300` in isolation with in-progress command and adapter edits.
+        Verify compilation succeeds and fixture startup exposes the missing
+        canonical component ID in the generator invocation.
+  - [ ] P22-21.b: Automatically adopt Plan revision 1 → 2 in the same Session
+        without a Human prompt. Add only root `build.sbt` to P98-02. Verify
+        the recorded rationale, evidence, intended edit and affected checks.
+        Preserve existing edits, prior Steps, acceptance and counters.
+  - [ ] P22-21.c: Pass the existing ID, regenerate, compile and run the CNCF
+        command runtime test and required suite. Confirm independent review
+        covers the actual build diff and resulting candidate before one local
+        commit. Reuse only evidence that remains applicable.
+  - [ ] P22-21.d: Exercise necessary source, test, fixture and limited build
+        changes in another project. Verify no project or filename special case.
+        Detect unrelated edits in an added file and cumulative scope drift.
+  - [ ] P22-21.e: Require Human decisions for changed goals or acceptance,
+        reduced validation, unauthorized repository expansion, publication,
+        deployment or new execution authority. Exercise ambiguous necessity
+        and refusal without modifying the added file or losing the candidate.
+  - [ ] P22-21.f: Race stale and duplicate proposals and interrupt after
+        adoption before reply. Verify one durable revision, correct recovery
+        and no duplicate execution, repair charge or repeated approval.
+- [ ] P22-22: [Migrate remaining internal IDs to UniversalId](phase-22.md#p22-22--migrate-remaining-internal-ids-to-universalid).
       Inventory issuers and references by owner. Verify typed issuance and
       canonical round trips for each migrated family. Exercise both new and
       legacy Sessions across GoalPhase, RepositorySync and DelegateTask,

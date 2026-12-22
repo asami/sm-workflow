@@ -89,6 +89,30 @@ to equal an old checkpoint; recording-only traversal uses retained native facts
 without live Git. Source, artifact, local publication and synchronization
 authority remain separate from this Step acceptance.
 
+## Intervening source commits before an accepted Step
+
+When a Step closed on a descendant of the preceding accepted tip, the next
+Step design uses that Step's actual committed tree. Native history binds the
+accepted candidate, its validation and review, and the commit that closed it.
+Before issuing a new design, the runtime checks the recorded Git parent chain
+and each intervening commit's delta. Disjoint regular-file changes qualify.
+A separate commit can also record a document-backed Plan revision that the same
+Session formally adopted before capturing the accepted candidate. The commit
+must modify only its selected Phase document. The parent and child Plan blocks
+must match the previous and adopted Plans, retaining the same checklist
+selection and bindings. Text outside the block must match, including its
+opening and closing lines. The runtime obtains both texts from the verified
+Git delta and consumes an adoption at most once along that lineage.
+
+Other changes to a completed Step's owned paths or the selected documents,
+unsupported Git changes, and contradictions in the lineage stop issuance.
+
+Earlier results remain attached to the candidates they actually qualified.
+The next Step receives the current accepted base and uses its own required
+checks and review. Whole-Phase validation and review still apply. The
+planning-only rule still applies when carrying diagnostics into an unfinished
+repair, where the successor candidate has yet to be validated and accepted.
+
 ## Reuse of a reassessed Step ADMISSION capture
 
 Ordinary Advance can re-evaluate the retained ADMISSION process output for its
@@ -123,6 +147,25 @@ candidate and recheck its applicability before acting. The original candidate,
 timed executions, Plan, accepted prefix and repair counts remain in history.
 Read-only traversal authenticates the retained association without consulting
 later workspace state.
+
+When a legacy ADMISSION report cannot be reinterpreted and the repository has
+the structured SBT result producer, ordinary Advance may select a fresh
+ADMISSION attempt for the unchanged candidate. This requires a complete zero-exit
+legacy capture recorded as InvalidReport, the exact prior check intent and
+result, and the same current staged selection and host bindings. The new
+validation starts with the earlier successful checks. A zero exit requires a
+structured event capture, and the selected Step source must still match before
+a successful result is recorded. If that source check fails, the intent
+remains unresolved. The original invalid report stays in its validation
+history. A failed structured execution is outside this one-time legacy
+transition. The new check and any subsequent independent review use their
+normal native admissions.
+
+An ordinary managed ADMISSION result adopts the typed report that CNCF sealed
+with its completion, because the retained console cannot reproduce structured
+events. The managed record does not show whether events were collected, so a
+managed InvalidReport does not select this rerun. The rerun itself keeps its
+event capture in the validation record.
 
 ## Business input
 
@@ -232,6 +275,14 @@ The generation advances once; an initial-source special generation moves to the
 ordinary later-generation capture rather than weakening its historical guards.
 
 An unstarted reconstructed capture has no candidate/check/closure/effect intent.
+When standard runtime composition reads a retained Closing record, it derives
+the Step commit ordinal from the authenticated Plan at that history cursor. An
+inserted Step can therefore retain a failed precheck and resume preparation in
+the same Session. The projection reads history and preserves the installed
+authority port. Actual commit still requires ordinary Closing admission.
+When replay finds an incomplete but resumable Step closure, live document
+selection waits until the closure owner has finished using its original
+accepted frontier. Document selection then resumes at the current frontier.
 Repeating the same effective document projection retains that record/generation;
 further unstaged edits before capture begins need no additional reconstruction.
 This makes no unchanged-worktree-byte claim. Normal candidate capture observes
@@ -252,6 +303,15 @@ stage proven to have stopped before launch uses the existing native
 [candidate recovery operations](goal-phase-candidate-recovery.md#r5--first-primary-stage-rejected-before-launch).
 They bind the proven refusal and current scoped repository observations to one
 new ordinary candidate attempt in the same Session.
+
+### Unclaimed Step design after Plan revision
+
+When the same Session adopts a different Plan revision and selects a different
+Step design, ordinary Advance may issue the new design if the earlier Step
+request is still at native caller-ready selection, with no Claim or execution
+observation. Replay checks the same predicate. The earlier request remains in
+history and cannot be claimed from the new frontier. A claimed, uncertain, or
+otherwise observed attempt keeps its reconciliation requirement.
 
 ### Strategy adoption after current candidate capture
 

@@ -607,6 +607,78 @@ class DispatchSpec(unittest.TestCase):
             'nativeSubmission': 'none',
         }
 
+    def _confirmed_name_collision(self, state):
+        occupant = '/root/' + state['launch']['task_name']
+        issued = state['request']['issued_work_context']
+        return dict(continuationId=issued['continuation_id'], expectedRevision=issued['expected_revision'],
+                    actualArguments=copy.deepcopy(state['launch']),
+                    toolResult=f'agent path `{occupant}` already exists', executionStarted=False,
+                    occupantIdentity=occupant, confirmedOccupantStatus='completed', nativeSubmission='none')
+
+    def test_name_collision_should_reuse_exact_issue_at_its_latest_accepted_step(self):
+        with tempfile.TemporaryDirectory() as directory:
+            # Given an accepted Step after the Phase base and a distinct unadmitted worker occupying the name.
+            checkout, request, prepared = self._launch_handoff_fixture(Path(directory).resolve(), work_kind='ImplementStep')
+            git = ['git', '-C', str(checkout)]
+            (checkout / 'Owned.scala').write_text('object AcceptedOwned\n', encoding='utf-8')
+            subprocess.run([*git, 'add', 'Owned.scala'], check=True)
+            self._commit_launch_fixture(checkout, 'accepted prior step')
+            head = subprocess.check_output([*git, 'rev-parse', 'HEAD'], text=True).strip()
+            tree = subprocess.check_output([*git, 'rev-parse', 'HEAD^{tree}'], text=True).strip()
+            request['work']['completed'] = [{'step': 'prior-step', 'commit': {'identity': head, 'tree': tree}}]
+            artifact = Path(prepared['requestArtifact'])
+            artifact.write_text(json.dumps(request), encoding='utf-8')
+            prepared = A.prepare(request, self.mapping, self.facts, ROOT, checkout, request_artifact=str(artifact))
+            claimed = A.claim_launch(prepared, request)
+            denied = self._confirmed_name_collision(claimed)
+            (checkout / 'Unrelated.md').write_text('Unrelated local work\n', encoding='utf-8')
+
+            # When the caller submits the actual rejected launch at the still-issued frontier.
+            recovered = A.retry_launch_name_collision(claimed, request, denied)
+
+            # Then only its new name and handoff path change; the prior worker cannot supply a result.
+            self.assertEqual(recovered['launch']['task_name'], claimed['launch']['task_name'] + '_retry_2')
+            for key in ('agent_type', 'fork_turns', 'model', 'reasoning_effort'):
+                self.assertEqual(recovered['launch'][key], claimed['launch'][key])
+            self.assertEqual(recovered['request'], claimed['request'])
+            self.assertEqual(recovered['attempts'], claimed['attempts'])
+            self.assertEqual(recovered['launchHandoff']['nameCollision'], denied)
+            self.assertEqual(Path(recovered['launchHandoff']['path']).read_bytes(),
+                             Path(claimed['launchHandoff']['path']).read_bytes())
+            with self.assertRaisesRegex(ValueError, 'already exists'):
+                A.retry_launch_name_collision(claimed, request, denied)
+            with self.assertRaisesRegex(ValueError, 'already claimed successor'):
+                A.launched(claimed, claimed['launch'], {'task_name': denied['occupantIdentity']})
+            with self.assertRaisesRegex(ValueError, 'canonical task'):
+                A.launched(recovered, recovered['launch'], {'task_name': denied['occupantIdentity']})
+            stopped = A.rejected(recovered, recovered['launch'], dict(
+                kind='task-name-conflict', executionStarted=False, source='fixture second refusal'), self.facts)
+            self.assertEqual(stopped['status'], 'STOPPED')
+            self.assertEqual(stopped['launchHandoff']['nameCollision'], denied)
+            worker = '/root/' + recovered['launch']['task_name']
+            started = A.launched(A.restore(recovered, request), recovered['launch'], {'task_name': worker})
+            result = A.complete(started, worker, {'outcome': 'completed', 'summary': 'Fixture worker return'})
+            self.assertEqual(A.restore(result, request), result)
+
+    def test_name_collision_should_refuse_crossed_or_unconfirmed_launch_and_owned_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            # Given the actual claim and the exact collision response in an isolated repository.
+            checkout, request, prepared = self._launch_handoff_fixture(Path(directory).resolve(), work_kind='ImplementStep')
+            claimed = A.claim_launch(prepared, request)
+            stop = self._confirmed_name_collision(claimed)
+
+            # When the observation crosses the issue or fails to establish nonexecution.
+            for changes in ({'expectedRevision': '0'}, {'executionStarted': True}, {'confirmedOccupantStatus': 'running'},
+                            {'toolResult': 'timeout'}, {'nativeSubmission': 'present'},
+                            {'actualArguments': dict(claimed['launch'], message='changed')}):
+                # Then no replacement launch is claimed.
+                with self.subTest(changes=list(changes)), self.assertRaisesRegex(ValueError, 'exact unstarted'):
+                    A.retry_launch_name_collision(claimed, request, dict(stop, **changes))
+            (checkout / 'Owned.scala').write_text('object Unattributed\n', encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'unchanged owned paths'):
+                A.retry_launch_name_collision(claimed, request, stop)
+            self.assertFalse(A._launch_handoff_path(claimed, started_retry=True).exists())
+
     def test_claim_should_retain_complete_instructions_and_accept_one_exact_launch(self):
         with tempfile.TemporaryDirectory() as directory:
             # Given one issued request retained through two independently prepared artifact paths.

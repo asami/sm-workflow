@@ -409,6 +409,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     reviewFollowupActions: Set[(String, O.Snapshot, String)] = Set.empty,
     interveningReview: Option[GoalPhaseNativeReview.InterveningEvidence] = None,
     completedCandidates: Vector[GoalPhaseNativeCandidate.Payload] = Vector.empty,
+    adoptedDocumentRevisions: Vector[GoalPhaseRepairPlanningContinuation.AdoptedDocumentRevision] = Vector.empty,
+    documentInventoryRevision: Option[GoalPhaseNativeDocumentPlan.InventoryRevision] = None,
     inspectionSource: Option[InstanceRecord] = None,
     sourceHistoryRecoveryConsumed: Boolean = false,
     consumedhistorysubjects: Set[ContextReference] = Set.empty,
@@ -484,6 +486,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     weeklyFact: Option[GoalPhaseStrategicTaskDesign.WeeklyFact] = None,
     strategicPriorAstra: Option[GoalPhaseStrategicTaskDesign.RouteOutcome] = None,
     phaseStrategy: Option[GoalPhaseStrategy.Saved] = None,
+    adoptedRepair: Option[O.State] = None,
     stepStrategy: Option[GoalPhaseStrategy.Saved] = None,
     adoptedStepStrategies: Map[String, GoalPhaseStrategy.Attempt] = Map.empty,
     strategyLegacySteps: Option[Set[String]] = None,
@@ -1390,6 +1393,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           _step_test_report_source_c(cursor).flatMap {
             case Some(selected) => _admit_step_test_report_c(retained, cursor, selected, core)
             case None if _admission_reassessment_ready(cursor) => _advance_admission_reassessment_c(retained, cursor, core)
+            case None if _admission_reassessment_ready(cursor, structuredRerun = true) &&
+                GoalPhaseNativeValidation.requireStructuredAdmissionProducerC(core).isSuccess =>
+              _advance_admission_reassessment_c(retained, cursor, core, structuredRerun = true)
             case None => F.sessionC(identity, d, definition, core).flatMap(_advance_session_c(_, core))
           }
         case Frontier(cursor) if cursor.controller.stage == O.Stage.PhaseClosing &&
@@ -1708,7 +1714,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
 
     private def _current_inventory_cursor(cursor: Cursor, saved: L.Saved): Cursor =
       cursor.copy(from = saved.record, controller = saved.controller, candidate = None, validation = None,
-        decisioncontext = None, recordingCandidate = None)
+        decisioncontext = None, recordingCandidate = None,
+        documentInventoryRevision = cursor.documents.map(_ =>
+          GoalPhaseNativeDocumentPlan.inventoryRevision(cursor.documentInventoryRevision, saved)))
 
     private def _current_inventory_covered(source: L.Source): Boolean =
       L.inventoryPathsC(source).toOption.exists(_.forall(d.candidatePaths.contains))
@@ -2818,14 +2826,14 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       val payload = value.payload
       val scope = payload.step
       val checks = payload.selected.map(check => check.identity -> check).toMap
-      val cause = GoalPhaseNativeValidation.admissionReassessmentCause
       val seed = cursor.validation.filter(saved => saved.record == cursor.from &&
         GoalPhaseNativeValidation.isCarriedPrefix(saved.record.causation.value) &&
         saved.payload.sourceRevision == payload.sourceRevision)
       val carried = seed.fold(0)(_.payload.receipts.size)
       val original = seed.map(saved => saved.record.identity.value + ":ordered-validation:" +
         saved.payload.fixCheckResumption.map(_.validationSourceRevision)
-          .orElse(saved.payload.admissionReuse.map(_.originalRevision)).getOrElse(saved.record.causation.value.stripPrefix(cause)) +
+          .orElse(saved.payload.admissionReuse.map(_.originalRevision)).getOrElse(saved.record.causation.value
+            .stripPrefix(GoalPhaseNativeValidation.admissionReassessmentCause).stripPrefix(GoalPhaseNativeValidation.admissionRerunCause)) +
         ":validation")
       val suffix = payload.selected.drop(carried)
       val originalsuffix = original.toVector.flatMap(ref => suffix.map(c => ref + ":" + c.identity)).toSet
@@ -2997,6 +3005,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                    else previous.value.binding != binding &&
                      (cursor.controller.stage == O.Stage.Implementation || previous.value.disposition == "adopted")) ||
                     GoalPhaseStrategy.conclusivelyUnsent(previous.value) ||
+                    step.exists(GoalPhaseStrategy.obsoleteUnclaimedStep(previous.value, binding, _)) ||
                     (previous.value.binding == binding && previous.value.stepBinding == step &&
                       GoalPhaseStrategy.canRedesign(previous.value)))
               else prior.exists(previous => GoalPhaseStrategy.follows(previous.value, retained.value))) &&
@@ -3565,11 +3574,14 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                     cursor.dependencyChain.resolveC(direction.target.predecessor)
                   else F.invalid("source direction crosses the actual reconstructed dependency lineage")
                 }
-                policy <- value.documents.map(documents => P.policyC(value.controller.plan, documents, selectedpaths).map(Some(_)))
-                  .getOrElse(Consequence.success(Option.empty[P.Policy]))
+                policy <- P.retainedPolicyC(cursor.documentpolicy, value.controller.plan, selectedpaths)
                 nextport = if (projected.nonEmpty) new Port(d.copy(candidatePaths = selectedpaths), definition,
                   acknowledgement, _projection_mode = true) else this
+                documentrevision = GoalPhaseRepairPlanningContinuation.retainedDocumentRevision(cursor.controller.plan,
+                  value.controller.plan, cursor.documents, value.documents, value.record.revision.value)
                 result <- nextport._next_cursor_c(cursor.copy(from = value.record, controller = value.controller,
+                  adoptedDocumentRevisions = cursor.adoptedDocumentRevisions ++ documentrevision,
+                  adoptedRepair = Option.when(value.controller.stage == O.Stage.Repair)(value.controller),
                   projectedpaths = projected.orElse(cursor.projectedpaths),
                   documents = value.documents, documentpolicy = policy, candidate = None, validation = None,
                   decisioncontext = value.decisionContext, recordingCandidate = None,
@@ -3631,7 +3643,11 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                     DependencyDevelopmentDelivery.humanScopeApproval(choice))(
                     Comparison.Approval(answer.continuationId.value, pending.revision.value.toString,
                       Some(next.revision.value.toString), input.developmentOccurredAt))
+                  documentrevision = Option.when(choice == "AdoptPlanRevision")(
+                    GoalPhaseRepairPlanningContinuation.retainedDocumentRevision(cursor.controller.plan, state.plan,
+                      cursor.documents, documents, next.revision.value)).flatten
                   resumed = cursor.copy(from = next, controller = state, documents = documents, deferredHuman = deferred,
+                    adoptedDocumentRevisions = cursor.adoptedDocumentRevisions ++ documentrevision,
                     operations = cursor.operations.copy(approvals = cursor.operations.approvals ++ approval),
                     metricRequests = cursor.metricRequests :+ Comparison.NativeWork(input.work.stepIdentity,
                       "HumanDecision", None, Some(answer.continuationId.value), Some("completed"),
@@ -4108,9 +4124,11 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         result <- _next_cursor_c(cursor.copy(from = saved.validation.record, controller = saved.controller,
           validation = Some(saved.validation), decisioncontext = None))
       } yield result
-      case O.Stage.Decision if entry.causation.value.startsWith(GoalPhaseNativeValidation.admissionReassessmentCause) => for {
+      case O.Stage.Decision if entry.causation.value.startsWith(GoalPhaseNativeValidation.admissionReassessmentCause) ||
+          entry.causation.value.startsWith(GoalPhaseNativeValidation.admissionRerunCause) => for {
         next <- GoalPhaseNativeHistory.prefixC(source.current, entry.revision)
-        retained <- _continue_admission_reassessment_c(source, cursor, core, Some(next))
+        retained <- _continue_admission_reassessment_c(source, cursor, core, Some(next),
+          structuredRerun = entry.causation.value.startsWith(GoalPhaseNativeValidation.admissionRerunCause))
         (saved, state) = retained
         result <- _next_cursor_c(cursor.copy(from = saved.record, controller = state, validation = Some(saved),
           decisioncontext = None))
@@ -4444,16 +4462,19 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           stepReviewRequest = Some(retained.request)))
       } yield result
       case O.Stage.Closing => for {
+        closuredeclaration <- Consequence.success(if (_projection_mode && historyonly)
+          d.copy(closureInstallation = StandardWorkflowRuntime.stepClosureForHistory(d.closureInstallation, cursor.controller.plan))
+        else d)
         retained <- if (soughtrecording.nonEmpty || historyonly)
-          GoalPhaseNativeClosure.retainedRecordingHistoryOptionC(source, d, core, cursor.from, cursor.controller, cursor.candidate)
-        else GoalPhaseNativeClosure.retainedOptionC(source, d, core, cursor.from, cursor.controller, cursor.candidate)
+          GoalPhaseNativeClosure.retainedRecordingHistoryOptionC(source, closuredeclaration, core, cursor.from, cursor.controller, cursor.candidate)
+        else GoalPhaseNativeClosure.retainedOptionC(source, closuredeclaration, core, cursor.from, cursor.controller, cursor.candidate)
         result <- retained match {
           case None => for {
-            message <- GoalPhaseNativeClosure.waitMessageC(source, d, core, cursor.from, cursor.controller)
+            message <- GoalPhaseNativeClosure.waitMessageC(source, closuredeclaration, core, cursor.from, cursor.controller)
             stopped <- _paused_c(source, cursor.copy(closureSource = Some(cursor.from)), message)
           } yield stopped
           case Some(value) if value.payload.commit.isEmpty =>
-            Consequence.success[Located](Frontier(cursor))
+            Consequence.success[Located](Frontier(cursor.copy(closureSource = Some(cursor.from))))
           case Some(value) => for {
             record <- _native_record_c(source, cursor.from, value.record, "ordered-step-closure:", value.controller.stage)
             chain <- _accepted_dependency_c(cursor, record, value.controller)
@@ -5035,6 +5056,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       }
       else if (cursor.findings.pending.nonEmpty && !N.awaitsPhaseAcceptance(recording) && !N.awaitsCurrentStepAcceptance(recording) && Set(O.Stage.Implementation, O.Stage.PhaseInspection,
           O.Stage.PhaseClosing)(cursor.controller.stage)) F.invalid("pending observations cross the completed Step or Phase recording frontier")
+      else if (cursor.controller.stage == O.Stage.Closing && cursor.closureSource.contains(cursor.from) &&
+          cursor.from.revision.value < source.current.revision.value)
+        _dispatch_c(source, cursor, core)
       else _document_frontier_c(source, cursor, core)
       }
     }
@@ -5043,7 +5067,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = for {
       selected <- cursor.documents match {
         case Some(documents) if cursor.controller.stage != O.Stage.Decision && cursor.controller.stage != O.Stage.Closed =>
-          GoalPhaseNativeDocumentPlan.advanceC(source, d, core, cursor.from, cursor.controller, documents, cursor.lastresult.nonEmpty)
+          GoalPhaseNativeDocumentPlan.advanceC(source, d, core, cursor.from, cursor.controller, documents,
+            cursor.lastresult.nonEmpty, cursor.documentInventoryRevision)
         case _ => Consequence.success(Option.empty[GoalPhaseNativeDocumentPlan.Selected])
       }
       result <- selected match {
@@ -5553,15 +5578,24 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         }
     }
 
+    /** A remaining Plan adopted at Repair changes the Plan that the old design
+      * covers. Its unissued repair takes the current design first. Any later
+      * semantic result changes the controller and ends this frontier.
+      */
+    private def _adopted_repair_strategy(cursor: Cursor): Boolean =
+      cursor.controller.stage == O.Stage.Repair && cursor.phaseStrategy.nonEmpty &&
+        cursor.controller.cursor < cursor.controller.plan.steps.size && cursor.adoptedRepair.contains(cursor.controller)
+
     private def _strategy_frontier(cursor: Cursor): Boolean =
-      cursor.controller.stage == O.Stage.Implementation || _reconstructed_validation_strategy(cursor)
+      cursor.controller.stage == O.Stage.Implementation || _reconstructed_validation_strategy(cursor) ||
+        _adopted_repair_strategy(cursor)
 
     private def _reconstructed_validation_source(cursor: Cursor): Option[GoalPhaseNativeValidation.Saved] =
       cursor.reconstructedValidationSource.filter(saved => _reconstructed_validation_strategy(cursor) &&
         cursor.controller.candidate.contains(saved.payload.candidate))
 
     private def _reconstructed_strategy_current_c(source: F.Session, cursor: Cursor, core: ActionCall.Core): Consequence[Unit] =
-      if (cursor.controller.stage == O.Stage.Implementation) Consequence.unit
+      if (cursor.controller.stage == O.Stage.Implementation || _adopted_repair_strategy(cursor)) Consequence.unit
       else if (!_reconstructed_validation_strategy(cursor) ||
           GoalPhaseNativeValidation.isCarriedPrefix(cursor.from.causation.value) ||
           cursor.from.causation.value.startsWith("ordered-qualification-selected:"))
@@ -5588,7 +5622,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       val state = cursor.controller
       val phase = GoalPhaseStrategy.Binding(source.current.identity.value, state.plan, state.base)
       if (!cursor.phaseStrategy.exists(saved => GoalPhaseStrategy.adopted(saved.value, phase))) {
-        if (state.stage == O.Stage.Validation && cursor.phaseStrategy.exists(saved => saved.value.binding != phase &&
+        if (state.stage != O.Stage.Implementation && cursor.phaseStrategy.exists(saved => saved.value.binding != phase &&
             saved.value.disposition != "adopted" && !GoalPhaseStrategy.conclusivelyUnsent(saved.value)))
           _wait_cursor_c(cursor, "Prior Phase strategy requires reconciliation before a new design can be issued.")
         else _reconstructed_strategy_current_c(source, cursor, core).flatMap(_ => GoalPhaseStrategy.advanceC(source, d, cursor.from, phase,
@@ -5601,7 +5635,13 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         else for {
           _ <- _reconstructed_strategy_current_c(source, cursor, core)
           _ <- if (cursor.stepStrategy.exists(_.value.stepBinding.contains(binding))) Consequence.unit
-            else GoalPhaseRepairPlanningContinuation.verifyAcceptedPredecessorsC(core, predecessors)
+            else {
+              val documents = cursor.documents.toVector.flatMap(value =>
+                Vector(value.source.phasePath, value.source.checklistPath))
+              val protectedpaths = documents ++ cursor.documentpolicy.toVector.flatMap(_.paths) ++ N.managementPaths(cursor.findings)
+              GoalPhaseRepairPlanningContinuation.verifyAcceptedPredecessorsC(core, predecessors, protectedpaths,
+                cursor.adoptedDocumentRevisions)
+            }
           output <- GoalPhaseStrategy.advanceC(source, d, cursor.from, phase, cursor.stepStrategy, core, Some(binding))
         } yield output
       } yield result
@@ -5830,27 +5870,31 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       result <- _after_native_c(source, cursor, waiting, core)
     } yield result
 
-    private def _admission_reassessment_ready(cursor: Cursor): Boolean =
+    private def _admission_reassessment_ready(cursor: Cursor, structuredRerun: Boolean = false): Boolean =
       cursor.controller.stage == O.Stage.Decision && cursor.controller.decisionSource.contains(O.Stage.Validation) &&
         GoalPhaseQualification.configured(d, cursor.controller).isEmpty && cursor.from.revision.value < Long.MaxValue &&
         cursor.validation.exists(v => GoalPhaseNativeValidation.reassessedAdmissionPrefix(
-          v.payload, cursor.from.revision.next.value.toString).nonEmpty)
+          v.payload, cursor.from.revision.next.value.toString, structuredRerun).nonEmpty)
 
-    private def _advance_admission_reassessment_c(source: F.Session, cursor: Cursor, core: ActionCall.Core):
+    private def _advance_admission_reassessment_c(source: F.Session, cursor: Cursor, core: ActionCall.Core,
+      structuredRerun: Boolean = false):
       Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = for {
-      retained <- _continue_admission_reassessment_c(source, cursor, core)
+      retained <- _continue_admission_reassessment_c(source, cursor, core, structuredRerun = structuredRerun)
       (saved, _) = retained
-      waiting <- F.waitC(saved.record, "Retained Step Admission report reassessed",
-        "The original unverified report and successful checks remain in history. The next ordinary Advance continues validation from the retained checks.")
+      waiting <- if (structuredRerun) F.waitC(saved.record, "Structured Step Admission rerun selected",
+        "The original unverified report and successful checks remain in history. The next ordinary Advance runs the selected Admission check with structured results.")
+        else F.waitC(saved.record, "Retained Step Admission report reassessed",
+          "The original unverified report and successful checks remain in history. The next ordinary Advance continues validation from the retained checks.")
     } yield NativeWorkflowOperationOutput.withFindingRecording(waiting.copy(validation =
       Some(NativeWorkflowOperationOutput.goalValidation(saved.payload))), cursor.findings)
 
     private def _continue_admission_reassessment_c(source: F.Session, cursor: Cursor, core: ActionCall.Core,
-      retained: Option[InstanceRecord] = None): Consequence[(GoalPhaseNativeValidation.Saved, O.State)] = for {
+      retained: Option[InstanceRecord] = None, structuredRerun: Boolean = false):
+        Consequence[(GoalPhaseNativeValidation.Saved, O.State)] = for {
       candidate <- cursor.candidate.map(Consequence.success).getOrElse(F.invalid("Admission reassessment has no exact Step candidate"))
       failed <- cursor.validation.map(Consequence.success).getOrElse(F.invalid("Admission reassessment has no exact failed Step validation"))
       continued <- GoalPhaseNativeValidation.continueAdmissionReassessmentC(source, d, core, candidate, cursor.controller,
-        cursor.from, failed, cursor.documentpolicy, N.managementPaths(cursor.findings), cursor.dependencyChain, retained)
+        cursor.from, failed, cursor.documentpolicy, N.managementPaths(cursor.findings), cursor.dependencyChain, retained, structuredRerun)
     } yield continued
 
     private def _step_test_report_provenance(cursor: Cursor): Option[U.Saved] =
@@ -8422,7 +8466,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     private def _step_binding_c(cursor: Cursor):
       Consequence[(GoalPhaseStepStrategy.Binding, Vector[GoalPhaseRepairPlanningContinuation.AcceptedPredecessor])] =
       cursor.phaseStrategy.map(saved => GoalPhaseStepStrategy.bindingWithPlanningC(cursor.controller, saved.value,
-        cursor.completedCandidates, reconstructedValidation = _reconstructed_validation_strategy(cursor)))
+        cursor.completedCandidates, reconstructedValidation = _reconstructed_validation_strategy(cursor),
+        adoptedRepair = _adopted_repair_strategy(cursor)))
         .getOrElse(F.invalid("Step strategy requires its adopted Phase design"))
 
     private def _issued_purpose(cursor: Cursor, semantic: O.Semantic, failure: Option[S.CheckFailureContext],

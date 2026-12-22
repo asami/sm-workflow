@@ -177,6 +177,11 @@ private[smworkflow] object ThreeWorkflowRuntimeParameters extends ThreeWorkflowL
     for {
       _ <- GoalPhaseRuntimeParameters.decodeC(parameters)
       configured <- parameters.resolve(definition)
+      _ <- configured.value.fold(Consequence.unit) { _ => for {
+        profiles <- WorkflowExecutionProfileParameters.resolveC(parameters)
+        origin <- GoalPhaseNativeExecution.resolveOriginC(parameters)
+        _ <- GoalPhaseNativeExecution.validatePairC(profiles, origin)
+      } yield () }
     } yield DeferredWorkflowServices.bind(ThreeWorkflowLauncherAssembly.deferredDeclarations,
       (request, core) => StandardWorkflowRuntime.bindForCallC(creation, parameters, request, core)) :+
       NativeWorkflowPreparationServiceAssembly.bindWithDelegatePreparation((input, core) =>

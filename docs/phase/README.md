@@ -73,8 +73,13 @@ across five workflows), X11 (bounded evidence and external
 tool output) and X12 (initial and supplemental Python checks and reconciliation
 after manual sync). Continue with X7 → X9 → X8 → X1/X2 → X3/X4 → X5 for Task,
 Standalone Fix, delegation and combined [acceptance](phase-17-checklist.md).
-[Phase 37](phase-37.md) uses P17-07 to reconstruct the next action from
-retained facts on ordinary Advance. Its [checklist](phase-37-checklist.md)
+[Phase 37](phase-37.md) uses P17-07 to resume automatically within a usable
+Session despite partial information loss, allowing safe, proportionate
+rework. If the next action is uncertain, recovery is too costly or the
+Session is lost, return a recovery error with the reconstructed facts for
+an explicit Phase 40 decision. GoalPhase takes the selected Phase and any supplied checklist as
+authoritative and reconciles progress with Git, work in progress, validation
+and review evidence. Its [checklist](phase-37-checklist.md)
 covers corrected results, legacy Sessions and recovery without duplicate
 effects across the five workflows. See the [design rationale](../journal/2026/12/2026-12-15-session-reconstruction.md).
 [Phase 38](phase-38.md) moves DelegateTask preparation, cross-chat tracking
@@ -101,6 +106,19 @@ Phase 39 owns formal publication to SimpleModeling.org; it is separate from
 Git catch-up, workspace upgrade, and RepositorySync. Phase 40 collects recurring
 work found during earlier phases and implements a bounded first batch; its
 intake can start as soon as an item is found.
+
+The [Phase 40 first batch](phase-40.md#first-batch--explicit-session-cancellation-and-restart)
+includes explicit Session cancellation and restart through sm-repository-sync,
+sm-goal-phase and sm-goal-task, and two [local commit choices](phase-40.md#p40-04--commit-selected-changes-locally)
+before Phase 25.6. The content-review choice reuses applicable reviews from the
+Session. Explicit restart can accept disclosed gaps in the old Session’s
+history. Phase 40 uses [Phase 37](phase-37.md) evidence to start a new
+Session at the earliest unverified prerequisite.
+[P40-05](phase-40.md#p40-05--start-goalphase-from-ordinary-development-plans)
+also lets `sm-goal-phase` interpret existing development plans without
+rewriting them. The runtime validates and retains the execution Plan.
+Checklists and HOCON, YAML or JSON execution settings are optional.
+
 Prioritize moving routine repository catch-up, workspace operations and
 investigation into sm-workflow to reduce repeated AI work. Prefer deterministic
 operations for known steps and reserve AI for cases that need interpretation.
@@ -853,7 +871,7 @@ in Phase 6, using the corrected runtime contract.
 | [20: Phase Completion AI Consumption Summary](phase-20.md) | Aggregate attributable usage across one Phase execution, including repair and closure | Depends on accepted Phase 13 measurement; [checklist](phase-20-checklist.md); planned, not started |
 | [21: Recursive Repository Catch-up](phase-21.md) | Existing local repository/worktree and registered dependency catch-up from remote/local main; fast-forward, explicit rebase/merge and resumable Human decisions | Restores former P13-01–06 as P21-01–06; scheduled between Phases 17 and 15; [checklist](phase-21-checklist.md); no implicit push/publication |
 | [8: Runtime extensions and practical closure](phase-8.md) | Resolve necessary Phase 2 carryover and observed operational problems, including [work classification](phase-8.md#work-classification-in-practice--selected-for-phase-8), [review handoffs](phase-8.md#review-handoff-between-assignments) and [completion reports](phase-8.md#completion-reports-for-consumers) | FORMAL local release closed 2026-11-19; additional validation/review NOT RUN — USER-APPROVED; residuals in Phase 22; next 8.1 |
-| [22: Runtime stabilization and difficult continuations](phase-22.md) | Phase 8 residual reconstruction, ordering/history robustness, extended assurance, remaining unverified requirements and native management reconciliation | Scheduled after Phase 25.5; [checklist](phase-22-checklist.md); not a retrospective Phase 8 gate |
+| [22: Runtime stabilization and difficult continuations](phase-22.md) | Phase 8 residual reconstruction, ordering/history robustness, extended assurance, remaining unverified requirements, native management reconciliation and [automatic cleanup and retention after completion](phase-22.md#p22-19--automatic-cleanup-and-retention-after-completion) | Scheduled after Phase 25.5; [checklist](phase-22-checklist.md); not a retrospective Phase 8 gate |
 | [24: Context Packaging and practical API-credit use](phase-24.md) | Deterministic bounded context, existing textus-ai/OpenAI connection, ordinary acceptance, bounded agent handoff and no-paid-overage setup | [Formal local release](phase-24.md#formal-local-release--2026-11-22) on 2026-11-22; operational qualification follows the release; [checklist](phase-24-checklist.md) |
 | [25: textus-ai Task API and provider expansion](phase-25.md) | Reusable task contract, capability/quota-aware provider selection and selected additional-provider integration | Immediately after 28, followed by 28.1; [checklist](phase-25-checklist.md) |
 | [25.1: OpenAI daily allowance reservation and settlement](phase-25.1.md) | Request-sized reservations for code review and bounded bug fixes, followed by settlement that returns unused tokens | After 28.1 and before 25.2; [checklist](phase-25.1-checklist.md) |

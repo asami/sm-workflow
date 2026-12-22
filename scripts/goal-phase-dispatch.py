@@ -1020,14 +1020,14 @@ LEGACY_READ_ONLY_INSPECTION = 'Read-only search/file/Git inspection needed for t
 INTERRUPTED_LAUNCH_SCHEMA = 'sm-workflow.interrupted-caller-launch.v1'
 
 
-def _launch_worktree(state, require_clean=False):
+def _launch_worktree(state, require_clean=False, collision=False):
     checkout = Path(state['repository'])
     env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
     env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull, GIT_OPTIONAL_LOCKS='0',
                GIT_NO_REPLACE_OBJECTS='1', GIT_NO_LAZY_FETCH='1')
 
     def read_git(*arguments):
-        return subprocess.run(['git', '-C', str(checkout), '-c', 'core.fsmonitor=false', *arguments],
+        return subprocess.run(['git', '--literal-pathspecs', '-C', str(checkout), '-c', 'core.fsmonitor=false', *arguments],
                               capture_output=True, check=True, timeout=10, env=env).stdout
 
     try:
@@ -1035,7 +1035,18 @@ def _launch_worktree(state, require_clean=False):
             raise ValueError('Launch requires the canonical admitted Git workspace')
         if Path(os.fsdecode(read_git('rev-parse', '--show-toplevel')).rstrip('\n')).resolve() != checkout:
             raise ValueError('Launch requires the canonical admitted Git workspace')
-        if require_clean:
+        if collision:
+            work = state['request']['work']
+            completed = work.get('completed') or []
+            tip = completed[-1]['commit'] if completed else {}
+            expected_head = tip.get('identity') if completed else state['pinnedWork']['baseCommit']
+            expected_tree = tip.get('tree') if completed else None
+            if (read_git('rev-parse', '--verify', 'HEAD').decode().strip() != expected_head or
+                    (completed and read_git('rev-parse', '--verify', 'HEAD^{tree}').decode().strip() != expected_tree) or
+                    read_git('status', '--porcelain=v1', '-z', '--untracked-files=all', '--',
+                             *state['pinnedWork']['requiredPaths'])):
+                raise ValueError('Name collision recovery requires the issued accepted tip and unchanged owned paths')
+        elif require_clean:
             pinned = state['pinnedWork']
             if (read_git('rev-parse', '--verify', 'HEAD').decode().strip() != pinned['baseCommit'] or
                     (pinned['candidateTree'] is not None and
@@ -1232,7 +1243,8 @@ def retry_interrupted_launch(state, request, stop):
         return _claim_launch(state, request, stop)
     handoff = state.get('launchHandoff')
     if (state.get('status') != 'STARTED' or not isinstance(handoff, dict) or not state.get('launchReturn') or
-            handoff.get('interruption') is not None or _launch_retry_start(state, None) is not None):
+            handoff.get('interruption') is not None or 'nameCollision' in handoff or
+            _launch_retry_start(state, None) is not None):
         raise ValueError('Recovery requires the initial claimed STARTED work without a prior recovery')
     state = _launch_claim_source(state, request)
     full = handoff['fullLaunch']
@@ -1247,17 +1259,61 @@ def retry_interrupted_launch(state, request, stop):
     return _save_launch_handoff(state, full, interruption)
 
 
+def _validate_name_collision(state, full, stop):
+    issued = alias(state['request'], 'issuedWorkContext', 'issued_work_context')
+    original_path = _launch_handoff_path(state)
+    if (not isinstance(stop, dict) or set(stop) != {'continuationId', 'expectedRevision',
+            'actualArguments', 'toolResult', 'executionStarted', 'occupantIdentity',
+            'confirmedOccupantStatus', 'nativeSubmission'} or
+            stop['continuationId'] != alias(issued, 'continuationId', 'continuation_id') or
+            stop['expectedRevision'] != alias(issued, 'expectedRevision', 'expected_revision') or
+            stop['actualArguments'] != _handoff_arguments(state, original_path, full) or
+            stop['executionStarted'] is not False or stop['nativeSubmission'] != 'none' or
+            stop['confirmedOccupantStatus'] not in ('completed', 'interrupted') or
+            not isinstance(stop['occupantIdentity'], str) or
+            not re.fullmatch(r'/(?:[A-Za-z0-9_]+/)*' + re.escape(full['task_name']), stop['occupantIdentity']) or
+            stop['toolResult'] != f"agent path `{stop['occupantIdentity']}` already exists"):
+        raise ValueError('Recovery requires the exact unstarted name collision and a confirmed ended occupant')
+
+
+def retry_launch_name_collision(state, request, stop):
+    """Claim one successor to a rejected ImplementStep handoff without adopting its occupant."""
+    handoff = state.get('launchHandoff')
+    if (state.get('status') != 'PREPARED' or not state.get('pinnedWork') or
+            state['request']['work']['kind'] != 'ImplementStep' or not isinstance(handoff, dict) or
+            handoff.get('interruption') is not None or 'nameCollision' in handoff or
+            state.get('launchReturn') is not None or state.get('executorIdentity') is not None or
+            _launch_retry_start(state, None) is not None):
+        raise ValueError('Name collision recovery requires the initial claimed, unstarted ImplementStep')
+    state = _launch_claim_source(state, request)
+    full = state['launchHandoff']['fullLaunch']
+    _validate_name_collision(state, full, stop)
+    _launch_worktree(state, collision=True)
+    _match_prepared_launch(state, full)
+    path = _launch_handoff_path(state, started_retry=True)
+    _write_launch_handoff(path, full['message'].encode('utf-8'))
+    state['launchHandoff'].update(path=str(path), nameCollision=copy.deepcopy(stop))
+    state['launch'] = _handoff_arguments(state, path, full, 2)
+    return state
+
+
 def _retained_launch_handoff(state):
     handoff = state['launchHandoff']
-    if not isinstance(handoff, dict) or set(handoff) != {'path', 'fullLaunch', 'interruption'}:
+    if not isinstance(handoff, dict) or set(handoff) - {'nameCollision'} != {'path', 'fullLaunch', 'interruption'}:
         raise ValueError('Retained launch handoff is incomplete')
-    path = _launch_handoff_path(state, started_retry=_modern_interruption(handoff['interruption']))
+    collision = 'nameCollision' in handoff
+    path = _launch_handoff_path(state, started_retry=collision or _modern_interruption(handoff['interruption']))
+    full = handoff['fullLaunch']
     if (handoff['path'] != str(path) or not isinstance(handoff['fullLaunch'], dict) or
             not isinstance(handoff['fullLaunch'].get('message'), str) or not handoff['fullLaunch']['message'] or
             not isinstance(handoff['fullLaunch'].get('task_name'), str) or
-            state['launch'] != _handoff_launch(state, path, handoff['fullLaunch'], handoff['interruption'])):
+            state['launch'] != (_handoff_arguments(state, path, full, 2) if collision else
+                                _handoff_launch(state, path, full, handoff['interruption']))):
         raise ValueError('Retained launch differs from its exact generated handoff')
-    full = handoff['fullLaunch']
+    if collision:
+        if handoff['interruption'] is not None:
+            raise ValueError('An unstarted name collision cannot also be a started interruption')
+        _validate_name_collision(state, full, handoff['nameCollision'])
     if handoff['interruption'] is not None:
         _interrupted_launch_identity(state, full, handoff['interruption'])
     if state['status'] != 'PREPARED':
@@ -1279,7 +1335,8 @@ def _retained_launch_handoff(state):
 
 def _require_active_launch(state):
     handoff = state.get('launchHandoff')
-    if (not handoff or handoff.get('interruption') is not None or _launch_retry_start(state, None) is not None or
+    if (not handoff or handoff.get('interruption') is not None or 'nameCollision' in handoff or
+            _launch_retry_start(state, None) is not None or
             not state.get('pinnedWork')):
         return
     path = _launch_handoff_path(state, started_retry=True)
@@ -1289,7 +1346,7 @@ def _require_active_launch(state):
             os.stat(path.name, dir_fd=directory, follow_symlinks=False)
     except FileNotFoundError:
         return
-    raise ValueError('This interrupted launch has an already claimed successor')
+    raise ValueError('This launch has an already claimed successor')
 
 
 def attach_subscription_capabilities(exchange, capabilities):
@@ -1789,13 +1846,14 @@ def rejected(state, arguments, rejection, capabilities):
         _require_active_launch(state)
     state = copy.deepcopy(state)
     state['rejection'] = copy.deepcopy(rejection)
-    if rejection.get('kind') != 'model-effort-unavailable' or rejection.get('executionStarted') is not False or not rejection.get('source'):
+    handoff = state.get('launchHandoff') or {}
+    if ('nameCollision' in handoff or rejection.get('kind') != 'model-effort-unavailable' or
+            rejection.get('executionStarted') is not False or not rejection.get('source')):
         state['status'] = 'STOPPED'
         return state
     attempt = dict(candidate=state['resolved']['candidate'], concrete=state['resolved']['concrete'],
                    status='UNAVAILABLE', executionStarted=False, reason=rejection)
-    handoff = state.get('launchHandoff')
-    if handoff is not None and handoff['interruption'] is not None:
+    if handoff.get('interruption') is not None:
         attempt['interruptedLaunch'] = dict(fullLaunch=handoff['fullLaunch'], interruption=handoff['interruption'])
     state['attempts'].append(attempt)
     state['launch'] = None
@@ -2398,7 +2456,7 @@ def _record_codex_opportunity_transition(operation, previous, state):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=['prepare', 'review_package', 'assemble_review_package', 'claim_launch', 'retry_interrupted_launch', 'launched', 'recover_delivery_launch', 'rejected', 'complete', 'clarify_delivery_result', 'uncertain', 'api_prepare', 'api_started', 'api_complete', 'api_uncertain', 'api_execution_evidence', 'inline_complete', 'execution_evidence', 'caller_route_observation', 'submission_with_caller_route', 'restore', 'phase_design_prepare', 'phase_design_handoff', 'phase_design_launched', 'phase_design_capture', 'subscription_prepare', 'subscription_design_launched', 'subscription_design_receipt', 'attach_subscription_capabilities'])
+    parser.add_argument('operation', choices=['prepare', 'review_package', 'assemble_review_package', 'claim_launch', 'retry_interrupted_launch', 'retry_launch_name_collision', 'launched', 'recover_delivery_launch', 'rejected', 'complete', 'clarify_delivery_result', 'uncertain', 'api_prepare', 'api_started', 'api_complete', 'api_uncertain', 'api_execution_evidence', 'inline_complete', 'execution_evidence', 'caller_route_observation', 'submission_with_caller_route', 'restore', 'phase_design_prepare', 'phase_design_handoff', 'phase_design_launched', 'phase_design_capture', 'subscription_prepare', 'subscription_design_launched', 'subscription_design_receipt', 'attach_subscription_capabilities'])
     parser.add_argument('input', help='JSON object containing operation arguments; output is stdout only')
     args = parser.parse_args()
     values = json.loads(Path(args.input).read_text())

@@ -354,7 +354,8 @@ private[smworkflow] object WorkflowSbtValidation {
     report: SbtAdmissionTestReport): Option[AdmissionInventory] = {
     val stdout = WorkflowSbtCapture.text(process.stdout)
     val stderr = WorkflowSbtCapture.text(process.stderr)
-    if (Set[ProcessExecutionTermination](ProcessExecutionTermination.NotStarted, ProcessExecutionTermination.LaunchFailed,
+    if (process.admissionEvents.nonEmpty ||
+      Set[ProcessExecutionTermination](ProcessExecutionTermination.NotStarted, ProcessExecutionTermination.LaunchFailed,
         ProcessExecutionTermination.TerminationUnconfirmed)(process.termination) ||
         process.stdout.truncated || process.stderr.truncated || stdout.textStatus != "complete" || stderr.textStatus != "complete" || stderr.value.contains(_inventory_marker)) None
     else {

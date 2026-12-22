@@ -200,6 +200,7 @@ private[smworkflow] object GoalPhaseNativeValidation {
     validation: Saved, controller: O.State)
 
   private[admission] val admissionReassessmentCause = "ordered-step-admission-report-reassessment:"
+  private[admission] val admissionRerunCause = "ordered-step-admission-structured-rerun:"
   private[admission] val admissionReassessmentKey = "admission-reassessment"
   private[admission] val resumeCause = "ordered-step-admission-resume-candidate:"
   private[admission] val resumeKey = "admission-current-candidate"
@@ -215,7 +216,7 @@ private[smworkflow] object GoalPhaseNativeValidation {
   } yield ()
 
   private[admission] def isAdmissionPrefix(cause: String): Boolean =
-    cause.startsWith(admissionReassessmentCause) || cause.startsWith(resumeCause)
+    cause.startsWith(admissionReassessmentCause) || cause.startsWith(admissionRerunCause) || cause.startsWith(resumeCause)
 
   private[admission] def isCarriedPrefix(cause: String): Boolean =
     isAdmissionPrefix(cause) || cause.startsWith(fixCheckResumeCause) ||
@@ -262,7 +263,8 @@ private[smworkflow] object GoalPhaseNativeValidation {
   }
 
   /** A corrected interpretation carries the same capture and successful prefix. */
-  private[admission] def reassessedAdmissionPrefix(payload: Payload, successorSourceRevision: String): Option[Payload] = for {
+  private[admission] def reassessedAdmissionPrefix(payload: Payload, successorSourceRevision: String,
+    structuredRerun: Boolean = false): Option[Payload] = for {
     original <- Option(payload).filter(value => _valid_payload(value) && value.admissionReuse.isEmpty && value.outcome.contains("failed"))
     oldrevision <- _positive_revision(original.sourceRevision)
     newrevision <- _positive_revision(successorSourceRevision).filter(_ > oldrevision)
@@ -278,9 +280,14 @@ private[smworkflow] object GoalPhaseNativeValidation {
       successful(original.receipts.take(index), original.selected)
     last <- original.receipts.lastOption.filter(r => r.identity == check.identity && r.group.isEmpty && r.externalCapture.isEmpty)
     facts <- last.sbt
-    corrected <- _reassessed_admission(last, facts)
-    effective = original.copy(sourceRevision = newrevision.toString,
-      receipts = original.receipts.updated(index, V.withSbtFacts(last, corrected)), outcome = None)
+    // Only the inline capture shows whether events were collected, so a managed report is never rerun here.
+    effectiveReceipts <- if (structuredRerun) last.processObservation.filter(process =>
+      facts.outcome == WorkflowSbtValidation.Outcome.Unverified && facts.reason.contains("InvalidReport") &&
+        process.admissionEvents.isEmpty && process.termination == ProcessExecutionTermination.Exited(0) &&
+        WorkflowSbtCapture.valid(process, facts)).map(_ => original.receipts.take(index))
+      else _reassessed_admission(last, facts)
+        .map(corrected => original.receipts.updated(index, V.withSbtFacts(last, corrected)))
+    effective = original.copy(sourceRevision = newrevision.toString, receipts = effectiveReceipts, outcome = None)
     if _valid_payload(effective) && successful(effective.receipts, effective.selected)
   } yield effective
 
@@ -731,7 +738,8 @@ private[smworkflow] object GoalPhaseNativeValidation {
   private[admission] def continueAdmissionReassessmentC(session: F.Session, d: F.Declaration,
     core: ActionCall.Core, candidate: GoalPhaseNativeCandidate.Saved, controller: O.State, from: InstanceRecord,
     failed: Saved, documentPolicy: Option[GoalPhaseDocumentProgress.Policy], recordingPaths: Vector[String],
-    dependencyChain: GoalPhaseNativeWorkContinuation.DependencyChain, retained: Option[InstanceRecord] = None):
+    dependencyChain: GoalPhaseNativeWorkContinuation.DependencyChain, retained: Option[InstanceRecord] = None,
+    structuredRerun: Boolean = false):
     Consequence[(Saved, O.State)] = for {
     originalrevision <- _positive_revision(failed.payload.sourceRevision).filter(_ < from.revision.value)
       .map(Consequence.success).getOrElse(F.invalid("Step Admission reassessment has no earlier actual validation source"))
@@ -744,16 +752,17 @@ private[smworkflow] object GoalPhaseNativeValidation {
         GoalPhaseQualification.configured(d, state).isEmpty &&
         !isAdmissionPrefix(original.causation.value) && from.revision.value < Long.MaxValue)
       Consequence.unit else F.invalid("Step Admission reassessment crosses its actual Step candidate or Decision")
-    cause = admissionReassessmentCause + originalrevision
+    cause = (if (structuredRerun) admissionRerunCause else admissionReassessmentCause) + originalrevision
     successor <- from.appendC(from.revision, F.history(from, "phase.Validation", cause))
-    _ <- if (domain.statemachine.GoalPhaseRunLifecycle.permits("Decision", "step-admission-report-reassessed", "Validation"))
+    event = if (structuredRerun) "step-admission-structured-rerun" else "step-admission-report-reassessed"
+    _ <- if (domain.statemachine.GoalPhaseRunLifecycle.permits("Decision", event, "Validation"))
       Consequence.unit else F.invalid("Step Admission reassessment is not a declared GoalPhase transition")
     effective <- retained match {
       case Some(record) => for {
         _ <- if (record == successor) Consequence.unit else F.invalid("Step Admission reassessment has an unrelated successor")
         store <- _store_c(session, d, core, candidate, state, _ => Consequence.unit, Some(record), documentPolicy,
           recordingPaths, Some(dependencyChain), historyonly = true)
-        expected <- reassessedAdmissionPrefix(failed.payload, record.revision.value.toString).map(Consequence.success)
+        expected <- reassessedAdmissionPrefix(failed.payload, record.revision.value.toString, structuredRerun).map(Consequence.success)
           .getOrElse(F.invalid("Retained reassessment has no exact former Admission receipt"))
         _ <- if (store.initial == expected) Consequence.unit else F.invalid("Retained reassessment changes the original validated prefix")
       } yield Saved(record, store.initial)
@@ -761,9 +770,15 @@ private[smworkflow] object GoalPhaseNativeValidation {
         _ <- if (session.current == from) Consequence.unit else F.invalid("Step Admission reassessment omits later actual native history")
         store <- _store_c(session, d, core, candidate, state, _ => Consequence.unit, Some(original), documentPolicy,
           recordingPaths, Some(dependencyChain), historyonly = true)
-        expected <- store.reassessedAdmissionC(from, successor.revision.value.toString)
+        expected <- store.reassessedAdmissionC(from, successor.revision.value.toString, structuredRerun)
         actual <- store.loadC("validation")
         _ <- if (actual.contains(failed)) Consequence.unit else F.invalid("Step Admission reassessment crosses its original validation result")
+        _ <- if (!structuredRerun) Consequence.unit else for {
+          _ <- requireStructuredAdmissionProducerC(core)
+          parent <- B.parentC(controller.tipSnapshot, candidate.payload.continuation)
+          _ <- _selected_candidate_current_c(d, core, candidate, controller, failed, parent)
+          _ <- _reconstruction_programs_c(d, core, expected)
+        } yield ()
         adapter <- session.storage.bindMechanicalC(F.advanceOperation, codec)
         appended <- adapter.executeC(WorkflowMechanicalTransition.Intent(d.configuration,
           _reference(successor, admissionReassessmentKey), from, from.revision, F.history(from, "phase.Validation", cause),
@@ -774,6 +789,15 @@ private[smworkflow] object GoalPhaseNativeValidation {
       } yield Saved(successor, expected)
     }
   } yield effective -> state
+
+  private[admission] def requireStructuredAdmissionProducerC(core: ActionCall.Core): Consequence[Unit] = for {
+    workspace <- WorkspaceId.parseC("sm-workflow-repository")
+    path <- org.goldenport.cncf.workspace.WorkspaceFilePath.parseC(
+      org.goldenport.cncf.processexecution.SbtAdmissionEventCapture.producerPath)
+    observed <- WorkflowFileExecution.readTextC(core, org.goldenport.cncf.workspace.FileTarget(workspace), path)
+    _ <- if (observed.text.exists(_.nonEmpty)) Consequence.unit
+      else F.invalid("Structured Admission producer is unavailable in the selected repository")
+  } yield ()
 
   /** The old reassessment remains at its exact historical candidate. Its immediate
     * successor binds reuse to a separately observed current Step candidate. */
@@ -917,7 +941,7 @@ private[smworkflow] object GoalPhaseNativeValidation {
           stepFixCheckSuppression = state.stepFixCheckSuppression)
         _ <- if (selected == effective.selected) Consequence.unit
           else F.invalid("The remaining fixed host checks differ from the actual failed Step")
-        _ <- _fix_check_source_current_c(d, core, candidate, controller, failed, parent)
+        _ <- _selected_candidate_current_c(d, core, candidate, controller, failed, parent)
         actual <- adapter.executeC(WorkflowMechanicalTransition.Intent(d.configuration,
           _reference(successor, fixCheckResumeKey), from, from.revision, entry, TypedValue(codec.typeIdentity, effective)),
           ConsequenceT.pure[[X] =>> org.goldenport.cncf.Program[UnitOfWorkOp, X], Unit](()))(using core.executionContext)
@@ -982,7 +1006,7 @@ private[smworkflow] object GoalPhaseNativeValidation {
           stepFixCheckSuppression = controller.stepFixCheckSuppression)
         _ <- if (current == old.required) Consequence.unit
           else F.invalid("Required Step checks differ from the authenticated successful prefix")
-        _ <- _fix_check_source_current_c(d, core, candidate, controller, failed, controller.candidateBase)
+        _ <- _selected_candidate_current_c(d, core, candidate, controller, failed, controller.candidateBase)
         available <- GoalPhaseReleaseFocusedTests.programsC(d, core)
         _ <- if (available.contains(program)) Consequence.unit
           else Consequence.configurationInvalid("Review TestOnly reselection needs its original exact registered program and workspace")
@@ -1071,7 +1095,7 @@ private[smworkflow] object GoalPhaseNativeValidation {
           stepFixCheckSuppression = state.stepFixCheckSuppression)
         _ <- if (selected == previous.fold(original.payload.selected)(_.required)) Consequence.unit
           else F.invalid("Current selected checks differ from the successful review prefix")
-        _ <- _fix_check_source_current_c(d, core, candidate, controller, original, controller.candidateBase)
+        _ <- _selected_candidate_current_c(d, core, candidate, controller, original, controller.candidateBase)
         _ <- if (suites.forall(GoalPhaseReviewFollowup.missingSuite(_, original.payload.receipts))) Consequence.unit
           else F.invalid("Review follow-up suite already has a passed retained check")
         available <- GoalPhaseReleaseFocusedTests.programsC(d, core)
@@ -1146,7 +1170,7 @@ private[smworkflow] object GoalPhaseNativeValidation {
     }
   }
 
-  private def _fix_check_source_current_c(d: F.Declaration, core: ActionCall.Core, candidate: GoalPhaseNativeCandidate.Saved,
+  private def _selected_candidate_current_c(d: F.Declaration, core: ActionCall.Core, candidate: GoalPhaseNativeCandidate.Saved,
     controller: O.State, failed: Saved, parent: O.Snapshot): Consequence[Unit] =
     failed.payload.admissionReuse match {
       case Some(reuse) => GoalPhaseAdmissionResumeCandidate.currentC(d, core, candidate, controller, reuse.proof)
@@ -1157,13 +1181,10 @@ private[smworkflow] object GoalPhaseNativeValidation {
         _ <- if (root == d.target.root.toString && actual.branch == d.target.localBranch &&
             actual.head == parent.head && actual.tree == parent.tree && index == failed.payload.candidate.tree &&
             B.scopedDirty(actual.dirty, candidate.payload.selectedPaths, true) &&
-            _unchanged_step_scope(actual.dirty, controller.step.ownedPaths, candidate.payload.selectedPaths)) Consequence.unit
-          else F.invalid("Step FixCheck repair changed the current source; reconcile its partial changes before carrying the prior checks")
+            B.stepChangesWithinSelection(actual.dirty, controller.step.ownedPaths, candidate.payload.selectedPaths)) Consequence.unit
+          else F.invalid("The selected Step source changed; reconcile its partial changes before carrying the prior checks")
       } yield ()
     }
-
-  private def _unchanged_step_scope(dirty: Vector[G.DirtyPath], owned: Vector[String], selected: Vector[String]): Boolean =
-    dirty.filter(B.touches(_, owned)).forall(change => selected.contains(change.path))
 
   private enum StorePurpose {
     case Execution, ReadRetained, UnstartedPrimaryPublication
@@ -1436,8 +1457,11 @@ private[smworkflow] object GoalPhaseNativeValidation {
         _ <- _admission_reuse_candidate_c(candidate, controller, seed.payload, reuse)
         _ <- _carried_slots_empty_c(adapter, session, core, frontier, expected.receipts.size)
       } yield seed.payload
-      else if (frontier.causation.value.startsWith(admissionReassessmentCause)) for {
-        revision <- _positive_revision(frontier.causation.value.stripPrefix(admissionReassessmentCause))
+      else if (frontier.causation.value.startsWith(admissionReassessmentCause) ||
+          frontier.causation.value.startsWith(admissionRerunCause)) for {
+        rerun <- Consequence.success(frontier.causation.value.startsWith(admissionRerunCause))
+        cause = if (rerun) admissionRerunCause else admissionReassessmentCause
+        revision <- _positive_revision(frontier.causation.value.stripPrefix(cause))
           .filter(_ < frontier.revision.value - 1).map(Consequence.success)
           .getOrElse(F.invalid("Retained Admission reassessment has no earlier original validation source"))
         original <- GoalPhaseNativeHistory.prefixC(current, InstanceRevision(revision))
@@ -1446,11 +1470,11 @@ private[smworkflow] object GoalPhaseNativeValidation {
             decision.currentProgression.contains(ProgressionReference("phase.Decision")) && decision.suspension.isEmpty &&
             candidate.payload.committedWork.isEmpty) Consequence.unit
           else F.invalid("Retained Admission reassessment crosses its original Step Decision")
-        _ <- _adjacent_record_c(decision, frontier, admissionReassessmentCause + revision,
+        _ <- _adjacent_record_c(decision, frontier, cause + revision,
           Some(ProgressionReference("phase.Validation")))
         owner <- _authenticated_store_c(session, d, core, candidate, controller, acknowledgement, Some(original),
           documentpolicy, recordingpaths, dependencychain, historyonly = true)
-        expected <- owner.reassessedAdmissionC(decision, initial.sourceRevision)
+        expected <- owner.reassessedAdmissionC(decision, initial.sourceRevision, rerun)
         seed <- _load_c(adapter, session, core, frontier, admissionReassessmentKey)
           .flatMap(_.map(Consequence.success).getOrElse(F.invalid("Actual Admission reassessment has no retained receipt")))
         _ <- if (seed.record == frontier && seed.payload == expected && _compatible_payload(initial, seed.payload))
@@ -1679,16 +1703,24 @@ private[smworkflow] object GoalPhaseNativeValidation {
         selected => _car_lint_target_c(selected, store.initial).flatMap(target =>
           _run_car_lint_c(store.core, target, store.repositoryRoot)),
         payload => store.evidenceC(payload).map(_ => ()))
-      else if (_managed_sbt_check(store.initial, check)) _managed_sbt_check_c(store, current, check, index)
-      else runCheckC(check, index, store.initial.qualification.exists(q => GoalPhaseReviewFollowup.applies(q.target)) ||
-          store.initial.dependency.nonEmpty || store.initial.dependencySource.nonEmpty || store.dependencyChain.exists(_.accepted.nonEmpty))(
+      else if (_managed_sbt_check(store.initial, check) && !(check.effectiveTestScope == SbtTestScope.Admission &&
+          store.frontier.causation.value.startsWith(admissionRerunCause)))
+        _managed_sbt_check_c(store, current, check, index)
+      else runCheckC(check, index, store.frontier.causation.value.startsWith(admissionRerunCause) ||
+          store.initial.qualification.exists(q => GoalPhaseReviewFollowup.applies(q.target)) ||
+          store.initial.dependency.nonEmpty || store.initial.dependencySource.nonEmpty || store.dependencyChain.exists(_.accepted.nonEmpty),
+          verifySuccessBeforeRecording = store.frontier.causation.value.startsWith(admissionRerunCause))(
         () => store._check_progress_c(current, index), () => {
           val disabled = if (store.whole) GoalPhaseFixCheckDeferral.configuration(store.d)
             else GoalPhaseStepFixCheckSuppression.configuration(store.d)
           if (check.kind == WorkflowSbtValidation.Kind.FixCheck && disabled.nonEmpty)
             Consequence.configurationInvalid("FixCheck is disabled by " + disabled.get +
               "; the retained check selection and earlier results remain available")
-          else store.preconditionsC.flatMap(_ =>
+          else store.preconditionsC.flatMap { _ =>
+            if (store.frontier.causation.value.startsWith(admissionRerunCause) &&
+                check.effectiveTestScope == SbtTestScope.Admission) requireStructuredAdmissionProducerC(store.core)
+            else Consequence.unit
+          }.flatMap(_ =>
             GoalPhaseReleaseFocusedTests.beforeCheckC(store.d, store.core, store.initial.qualification, check))
             .flatMap(_ => GoalPhaseReviewFollowup.beforeCheckC(store.d, store.core, store.initial.qualification, check))
         },
@@ -1708,7 +1740,9 @@ private[smworkflow] object GoalPhaseNativeValidation {
                 Set(WorkflowSbtValidation.Kind.Compile, WorkflowSbtValidation.Kind.TestCompile)(selected.kind)))
           else N.operationC(selected, store.initial.metadata).flatMap(E.validationOperationAttemptC(store.core, _, expected))
         },
-        payload => store.evidenceC(payload).map(_ => ()))
+        payload => store.evidenceC(payload).map(_ => ())).flatMap { saved =>
+          structuredAdmissionEvidenceC(store.frontier.causation.value, saved.payload).map(_ => saved)
+        }
     }}
 
   private def _managed_sbt_check(payload: Payload, check: Check): Boolean =
@@ -1802,6 +1836,16 @@ private[smworkflow] object GoalPhaseNativeValidation {
     }}
   }
 
+  private[admission] def structuredAdmissionEvidenceC(cause: String, payload: Payload): Consequence[Unit] = {
+    val missing = cause.startsWith(admissionRerunCause) && payload.selected.zip(payload.receipts).exists {
+      case (check, receipt) => check.effectiveTestScope == SbtTestScope.Admission &&
+        receipt.exitCode.contains(0) && !receipt.processObservation.exists(_.admissionEvents.nonEmpty)
+    }
+    if (missing) Consequence.configurationInvalid(
+      "Structured Admission rerun returned no event capture; inspect the retained result and the CNCF runtime and producer")
+    else Consequence.unit
+  }
+
   private[admission] def mayRunCheck(receipts: Vector[V.Receipt], selected: Vector[Check], index: Int): Boolean =
     selected.isDefinedAt(index) && receipts.size == index && successful(receipts, selected)
 
@@ -1810,12 +1854,13 @@ private[smworkflow] object GoalPhaseNativeValidation {
     * A returned command error exits after recording. Only a newly saved actual
     * NotStarted observation permits another dispatch within the same call.
     */
-  private[admission] def runCheckC(check: Check, index: Int, verifyAfter: Boolean = false)(
+  private[admission] def runCheckC(check: Check, index: Int, verifyAfter: Boolean = false,
+    verifySuccessBeforeRecording: Boolean = false)(
     progressC: () => Consequence[CheckProgress], preconditionsC: () => Consequence[Unit],
     saveC: (String, InstanceRecord, Payload) => Consequence[Saved],
     acknowledgeC: String => Consequence[Unit], runC: Check => Consequence[SbtExecutionAttempt],
     evidenceC: Payload => Consequence[Unit]): Consequence[Saved] =
-    _run_attempt_c[SbtExecutionAttempt](check, index, verifyAfter)(
+    _run_attempt_c[SbtExecutionAttempt](check, index, verifyAfter, verifySuccessBeforeRecording)(
       progressC, preconditionsC, saveC, acknowledgeC, runC, attemptPayloadC,
       actual => if (check.dependency.nonEmpty) None else actual match {
         case SbtExecutionAttempt.Uncertain(_, _, reason) => Some(reason)
@@ -1835,7 +1880,8 @@ private[smworkflow] object GoalPhaseNativeValidation {
         case _ => None
       }, evidenceC)
 
-  private def _run_attempt_c[A](check: Check, index: Int, verifyAfter: Boolean)(
+  private def _run_attempt_c[A](check: Check, index: Int, verifyAfter: Boolean,
+    verifySuccessBeforeRecording: Boolean = false)(
     progressC: () => Consequence[CheckProgress], preconditionsC: () => Consequence[Unit],
     saveC: (String, InstanceRecord, Payload) => Consequence[Saved], acknowledgeC: String => Consequence[Unit],
     runC: Check => Consequence[A], payloadC: (Payload, Check, Int, A) => Consequence[Payload],
@@ -1850,13 +1896,17 @@ private[smworkflow] object GoalPhaseNativeValidation {
             actual <- runC(check)
             _ <- acknowledgeC("goal-check-executed:" + check.identity)
             payload <- payloadC(progress.saved.payload, check, attempt, actual)
+            stopped = payload.stopped.size == progress.saved.payload.stopped.size + 1
+            received = payload.receipts.size == progress.saved.payload.receipts.size + 1
+            verifySuccess = verifySuccessBeforeRecording && received && successful(payload.receipts, payload.selected)
+            // The candidate must still qualify before a successful result can
+            // survive Advance. A failure here leaves the intent unresolved.
+            _ <- if (verifySuccess) preconditionsC() else Consequence.unit
             saved <- saveC(_attempt_key("result", index, attempt), prepared.record, payload)
             _ <- acknowledgeC("goal-check-recorded:" + check.identity)
             _ <- commandError(actual).fold(Consequence.unit)(Consequence.Failure(_))
             _ <- evidenceC(saved.payload)
-            stopped = saved.payload.stopped.size == progress.saved.payload.stopped.size + 1
-            observed = stopped || saved.payload.receipts.size == progress.saved.payload.receipts.size + 1
-            _ <- if ((verifyAfter || check.dependency.nonEmpty) && observed) preconditionsC()
+            _ <- if ((verifyAfter || check.dependency.nonEmpty) && (stopped || received) && !verifySuccess) preconditionsC()
               else Consequence.unit
             _ <- saved.payload.stopped.lastOption.filter(r => stopped && _native_launch_failed(r)) match {
               case Some(receipt) =>
@@ -2033,6 +2083,7 @@ private[smworkflow] object GoalPhaseNativeValidation {
 
   private def _outcome_c(store: Store, current: Saved): Consequence[Saved] =
       if (current.payload.receipts.size == store.initial.selected.size || !successful(current.payload.receipts, store.initial.selected)) for {
+        _ <- structuredAdmissionEvidenceC(store.frontier.causation.value, current.payload)
         // A returned interruption settles the already admitted candidate. Runtime
         // stop closes process admission, including Git, before this durable result.
         _ <- if (store.compatible(current.payload) && _returned_interruption(current.payload)) Consequence.unit
@@ -2233,13 +2284,14 @@ private[smworkflow] object GoalPhaseNativeValidation {
       _ <- _adjacent_record_c(result.record, saved.record, "ordered-validation:validation",
         Some(ProgressionReference("phase.Decision")))
     } yield (attempts.size - 1, intent, result, saved)
-    def reassessedAdmissionC(decision: InstanceRecord, successorRevision: String): Consequence[Payload] = for {
+    def reassessedAdmissionC(decision: InstanceRecord, successorRevision: String,
+      structuredRerun: Boolean): Consequence[Payload] = for {
       failed <- loadC("validation").flatMap(_.map(Consequence.success)
         .getOrElse(F.invalid("Step Admission reassessment has no original final validation")))
       _ <- if (!whole && initial.receipts.isEmpty && failed.record == decision) Consequence.unit
         else F.invalid("Step Admission reassessment is not at its original final Step Decision")
       _ <- completedC(failed)
-      corrected <- reassessedAdmissionPrefix(failed.payload, successorRevision).map(Consequence.success)
+      corrected <- reassessedAdmissionPrefix(failed.payload, successorRevision, structuredRerun).map(Consequence.success)
         .getOrElse(F.invalid("Original Admission capture does not prove its retained selected cases succeeded"))
       index = failed.payload.receipts.size - 1
       intent <- loadC(_attempt_key("intent", index, 0)).flatMap(_.map(Consequence.success)
@@ -2364,6 +2416,7 @@ private[smworkflow] object GoalPhaseNativeValidation {
       _compatible_payload(initial, payload)
     def completedC(saved: Saved): Consequence[Saved] = for {
       prefix <- _chain_saved_c(Saved(selectionRecord.getOrElse(frontier), initial))
+      _ <- structuredAdmissionEvidenceC(frontier.causation.value, prefix.payload)
       _ <- if (Option(saved).exists(value => compatible(value.payload))) Consequence.unit
         else F.invalid("retained check outcome crosses its selected candidate or binding")
       _ <- if (saved.payload.receipts == prefix.payload.receipts && _same_attempt_facts(saved.payload, prefix.payload) && saved.payload.lintRepairs == prefix.payload.lintRepairs &&
@@ -2420,9 +2473,11 @@ private[smworkflow] object GoalPhaseNativeValidation {
             actual.dirty.filter(B.touches(_, plan.phaseRepairInventory)).forall(p =>
               plan.phasePathsOwned((Vector(p.path) ++ p.renamedFrom.toVector).distinct)))) Consequence.unit
         else F.invalid("actual native candidate cannot establish the selected check preconditions")
-      _ <- if (initial.fixCheckResumption.isEmpty || initial.admissionReuse.nonEmpty ||
-          _unchanged_step_scope(actual.dirty, ownedPaths, scoped)) Consequence.unit
-        else F.invalid("Step FixCheck resumption no longer has its unchanged active Step source")
+      unchangedStepSelection = frontier.causation.value.startsWith(admissionRerunCause) ||
+        (initial.fixCheckResumption.nonEmpty && initial.admissionReuse.isEmpty)
+      _ <- if (!unchangedStepSelection ||
+          B.stepChangesWithinSelection(actual.dirty, ownedPaths, scoped)) Consequence.unit
+        else F.invalid("Validation resumption no longer has its unchanged selected Step source")
       oid <- GitObjectId.parseC(parent.head)
       paths <- E.executeGitC(core, GitOperation.PendingPaths(oid)).flatMap(_.valueC)
       _ <- if (B.pathsOwned(paths.map(_.value), scoped) && (!whole || plan.phasePathsOwned(paths.map(_.value)))) Consequence.unit
@@ -2432,8 +2487,8 @@ private[smworkflow] object GoalPhaseNativeValidation {
       afterroot <- G.rootC(core)
       _ <- if (afterroot == root && after.branch == actual.branch && after.head == parent.head && after.tree == parent.tree &&
           index == initial.candidate.tree && B.scopedDirty(after.dirty, scoped, true) &&
-          (initial.fixCheckResumption.isEmpty || initial.admissionReuse.nonEmpty ||
-            _unchanged_step_scope(after.dirty, ownedPaths, scoped)) && (!whole ||
+          (!unchangedStepSelection ||
+            B.stepChangesWithinSelection(after.dirty, ownedPaths, scoped)) && (!whole ||
             after.dirty.filter(B.touches(_, plan.phaseRepairInventory)).forall(p =>
               plan.phasePathsOwned((Vector(p.path) ++ p.renamedFrom.toVector).distinct)))) Consequence.unit
         else F.invalid("native validation frontier drifted during observation")

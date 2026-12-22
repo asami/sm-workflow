@@ -25,7 +25,8 @@ import SplitPhaseExplicitPartitionFixture.take
   * Human direction and semantic responses are specification-owned inputs.
   * @since   Oct. 20, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 28, 2026
+  *  version Nov. 28, 2026
+  * @version Dec. 22, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -35,6 +36,9 @@ final class GoalPhaseRemainingPlanOperationSpec extends AnyWordSpec with GivenWh
   "Remaining Plan adoption through normal Operations" should {
     "carry retained original-purpose inventory authority through ABI selection and one ordinary commit" in {
       new GoalPhaseNativeFindingRecordingSpec().qualifyRetainedInventoryAuthority(this)
+    }
+    "keep selected documents outside the candidate scope read-only after an inventory adoption" in {
+      new GoalPhaseNativeFindingRecordingSpec().qualifyReadOnlyDocumentInventoryAdoption(this)
     }
     "retain an accepted Step and the old unanswered Human while adopting only remaining work and reopening the same Session" in {
       new GoalPhaseNativeFindingRecordingSpec().qualifyRemainingPlanAdoption(this)
@@ -66,7 +70,7 @@ final class GoalPhaseRemainingPlanOperationSpec extends AnyWordSpec with GivenWh
       })))
   }
   private def _episode(root: Path, initialize: Boolean = false)(task: Episode => Unit): Unit =
-    _with_runtime_(root, "Goal", Some(_host(root))) { (owner, component, actor, prepare) =>
+    _with_runtime_(root, "Goal", Some(_host(root)), GoalPhaseStrategyCallerFixture.parameters(root)) { (owner, component, actor, prepare) =>
       if (initialize) prepare(call => for {
         _ <- call.setupC(_setup_commands_(root, "Goal").size)
         selection = _goal_selection_(_input, "spec-cbd12-selection", "spec-cbd12-start")
@@ -75,7 +79,7 @@ final class GoalPhaseRemainingPlanOperationSpec extends AnyWordSpec with GivenWh
         _ <- call.createC("goal_plans", selection.selectionId, Record.data(GoalPhaseSelectedPlanJsonV1.storageField ->
           take(GoalPhaseSelectedPlanJsonV1.encodeStorageC(GoalPhaseNativeRun.SelectedPlan(selection.selectionId, selection.participantIdentity, _plan)))))
       } yield ())
-      task(new Episode(owner, component, actor, prepare))
+      task(new Episode(root, owner, component, actor, prepare))
     }
   private def _request[A](work: WorkflowInteraction[A, Nothing]): ContinuationRequest[A] =
     work.current.asInstanceOf[WorkflowContinuation.WorkOrder[A]].request
@@ -84,12 +88,13 @@ final class GoalPhaseRemainingPlanOperationSpec extends AnyWordSpec with GivenWh
     val file = root.resolve("sbt-executions.txt")
     if (Files.exists(file)) Files.readString(file).linesIterator.size else 0
   }
-  private final class Episode(owner: Subsystem, component: Component, actor: ExecutionContext,
+  private final class Episode(root: Path, owner: Subsystem, component: Component, actor: ExecutionContext,
     prepare: (Setup => Consequence[Unit]) => Unit) {
     def call(operation: String, properties: List[Property]) = owner.executeOperationResponseInContext(
       Request.of(component = component.name, service = "GoalPhaseService", operation = operation, properties = properties), actor)
     def invoke[A: org.goldenport.convert.ValueReader](operation: String, properties: List[Property]): A = read_value[A](take(call(operation, properties)))
-    def advance(id: String): V.GoalPhaseAdvanceResult = invoke[V.GoalPhaseAdvanceResult]("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(id))
+    def advance(id: String): V.GoalPhaseAdvanceResult = advance_with_test_strategy(root, () =>
+      invoke[V.GoalPhaseAdvanceResult]("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(id)))(call)
     def current(id: String): InstanceRecord = {
       var saved = Option.empty[InstanceRecord]
       prepare(call => call.goalCurrentC(InstanceIdentity(id)).map(value => { saved = Some(value); () }))

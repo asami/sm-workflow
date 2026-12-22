@@ -234,7 +234,8 @@ private[smworkflow] object WorkflowSbtCompletion {
     diagnosis: Option[IncrementalSbtFailureDiagnosis.View] = None, multipleReportsClean: Option[Boolean] = None,
     discoveryBuild: Option[DiscoveryBuild] = None,
     compilerFinding: Option[DeterministicRepair.DeterministicCompilerFinding] = None,
-    reassessedAdmission: Option[Vector[WorkflowSbtValidation.AdmissionCase]] = None) {
+    reassessedAdmission: Option[Vector[WorkflowSbtValidation.AdmissionCase]] = None,
+    toolchainFailure: Option[String] = None) {
     /** The original process ended, or was left, without an exit result of its own. */
     def interrupted: Boolean = exitCode.isEmpty &&
       Set("cancelled", "timed-out", "termination-unconfirmed", "output-limit-exceeded")(termination)
@@ -254,6 +255,8 @@ private[smworkflow] object WorkflowSbtCompletion {
       reassessedAdmission != null && reassessedAdmission.forall(cases =>
         intent.target.testScope == SbtTestScope.Admission && exitCode.contains(0) &&
           stdoutComplete && stderrComplete && cases.nonEmpty && cases.distinct == cases) &&
+      toolchainFailure != null && toolchainFailure.forall(name => diagnosis.nonEmpty &&
+        GoalPhaseToolchainValidationRecovery.Failure.values.exists(_.toString == name)) &&
       discoveryBuild != null && discoveryBuild.forall(build =>
         intent.target.discovery && build.workspace == intent.target.workspace.value && build.buildC.isSuccess)
   }
@@ -262,7 +265,8 @@ private[smworkflow] object WorkflowSbtCompletion {
     import IncrementalSbtFailureDiagnosis.given
     import WorkflowSbtValidation.given
     given Encoder[Reference] = deriveEncoder[Reference].mapJson(_.mapObject(_.filter {
-      case ("fullPassed" | "failedSuites" | "diagnosis" | "multipleReportsClean" | "discoveryBuild" | "compilerFinding" | "reassessedAdmission", value) => !value.isNull
+      case ("fullPassed" | "failedSuites" | "diagnosis" | "multipleReportsClean" | "discoveryBuild" | "compilerFinding" | "reassessedAdmission" |
+        "toolchainFailure", value) => !value.isNull
       case _ => true
     }))
     given Decoder[Reference] = deriveDecoder[Reference].emap(r =>
@@ -309,6 +313,23 @@ private[smworkflow] object WorkflowSbtCompletion {
     retained.validateC.map(_ => retained)
   }
 
+  /** Facts and any reassessed legacy cases for one managed ADMISSION result.
+    * Structured events are sealed only in the typed report. A console that
+    * reads differently from that report cannot replace its verdict.
+    */
+  private[admission] def admissionFactsC(kind: WorkflowSbtValidation.Kind, target: Target, operation: SbtOperation,
+    evidence: SbtCompletionEvidence, process: ProcessExecutionResult):
+      Consequence[(WorkflowSbtValidation.Facts, Option[Vector[WorkflowSbtValidation.AdmissionCase]])] =
+    evidence.admissionReport.filterNot(_ == SbtAdmissionTestReport.assess(process)) match {
+      case Some(report) => _typed_facts_c(kind, target, evidence).flatMap { facts =>
+        val rows = report.selected.map((suite, test) => WorkflowSbtValidation.AdmissionCase(suite, test))
+        val retained = facts.copy(testScope = Some("admission"), admissionCases = Option.when(rows.nonEmpty)(rows))
+        retained.validateC.map(_ => retained -> None)
+      }
+      case None => WorkflowSbtValidation.factsC(kind, SbtExecutionResult(target.sbt, operation, process)).map(facts =>
+        facts -> WorkflowSbtValidation.reassessAdmission(facts, process).flatMap(_.admissionCases))
+    }
+
   /** Open original bytes only for consumers that still require the process
     * capture, such as exact ADMISSION marker interpretation or compiler tools.
     */
@@ -345,13 +366,14 @@ private[smworkflow] object WorkflowSbtCompletion {
     remainingTestsSelected: Boolean = false): Consequence[RepositorySyncNativeMergeValidation.Receipt] = for {
     admission <- if (intent.target.testScope == SbtTestScope.Admission)
       processResultC(core, observed.completion).map(Some(_)) else Consequence.success(Option.empty[ProcessExecutionResult])
-    facts <- admission.fold(_typed_facts_c(kind, intent.target, observed.evidence))(process =>
-      WorkflowSbtValidation.factsC(kind, SbtExecutionResult(intent.target.sbt, intent.operation, process)))
+    assessed <- admission.fold(_typed_facts_c(kind, intent.target, observed.evidence).map(
+      _ -> Option.empty[Vector[WorkflowSbtValidation.AdmissionCase]]))(
+      admissionFactsC(kind, intent.target, intent.operation, observed.evidence, _))
+    (facts, reassessed) = assessed
     full = observed.evidence.fullReport.map(_.isRight)
     discovered = observed.evidence.discovery.collect {
       case SbtValidationDiscovery.Result.Available(build) => DiscoveryBuild.from(build)
     }
-    reassessed = admission.flatMap(WorkflowSbtValidation.reassessAdmission(facts, _)).flatMap(_.admissionCases)
     base = reference(intent, observed.completion).copy(fullPassed = full, discoveryBuild = discovered,
       reassessedAdmission = reassessed)
     compact = RepositorySyncNativeMergeValidation.managedSbtReceipt(intent.ownerContext.check, facts, base)
@@ -367,7 +389,9 @@ private[smworkflow] object WorkflowSbtCompletion {
     } yield compact.copy(managedSbt = Some(base.copy(diagnosis = Some(diagnosis), failedSuites = suites,
       multipleReportsClean = Option.when(facts.reason.contains("InvalidReport"))(
         TerminatedValidationContinuation.multipleReportsWithoutFailures(detail)),
-      compilerFinding = DeterministicRepair.retainedCompilerFinding(detail, kind, diagnosis))))
+      compilerFinding = DeterministicRepair.retainedCompilerFinding(detail, kind, diagnosis),
+      toolchainFailure = GoalPhaseToolchainValidationRecovery.observedFailure(process, kind,
+        intent.target.testScope, diagnosis).map(_.toString))))
     else Consequence.success(compact)
     _ <- if (RepositorySyncNativeMergeValidation.storedProductOutputValid(analyzed)) Consequence.unit
       else _invalid_c[Unit]("result")

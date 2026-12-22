@@ -2474,6 +2474,25 @@ once, preserving the model, reasoning effort, scope, continuation and
 completion contract. Workers that might still be running, unclear or crossed
 observations, and changed source or WorkOrders cannot qualify.
 
+`retry_launch_name_collision` handles a claimed `ImplementStep` that remains
+`PREPARED` after the tool rejects its exact launch because the canonical task
+name is occupied. Pass `state`, the current full `request`, and `stop`. The
+stop contains `continuationId`, `expectedRevision`, the exact `actualArguments`,
+the raw `toolResult` string ``agent path `<path>` already exists``,
+`executionStarted: false`, `occupantIdentity`, `confirmedOccupantStatus`
+(`completed` or `interrupted`), and `nativeSubmission: none`. Take these facts
+from the actual caller and native observations. The occupied agent's result
+provides no implementation evidence.
+
+The live workspace HEAD and tree must match the latest accepted Step in the
+issued Request, or HEAD must match the issued base when no Step is accepted.
+The owned paths must be clean. Unrelated local changes are allowed. The
+adapter keeps the original handoff, stores the refusal separately from model
+availability, and emits a single successor launch with the same instructions,
+model, effort and WorkOrder. Pass its arguments unchanged to the spawn tool,
+then record the actual new identity through `launched`. A further refusal
+ends the retry and is retained as a stop.
+
 ### Phase and Step design caller
 
 For a GoalPhase `Wait` with control schema

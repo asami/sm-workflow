@@ -135,6 +135,58 @@ read-only inspection directive. Bind each actual launch to its own attempt
 and preserve the issued role, model, effort and work scope across retries.
 Keep the first launch and its observed outcome even when arguments differ.
 
+For GoalPhase implementation, repair, review and re-review, have the adapter
+pass the generated launch arguments directly to the executor. The AI must
+never retype the handoff path or reconstruct the message. Check the actual
+arguments against the issued attempt before dispatch. Reject a substituted
+path or a lost read-only directive and retain the discrepancy. Distinguish
+worker startup from successful delivery of the assignment.
+
+#### Work start acknowledgement
+
+Use one attempt protocol for implementation, repair, review and re-review.
+Keep the WorkOrder stable across attempts. Record the following observations
+through the existing controller and expose them to the installed adapter.
+
+| State | Evidence required |
+| --- | --- |
+| Prepared | The owner has issued an assignment for the current candidate and prepared its exact arguments. |
+| Launched | The executor returned an actual worker identity for this attempt. |
+| WorkStarted | The worker has loaded and validated the complete assignment and the owner has accepted its acknowledgement before substantive work. |
+| Completed | The attributed worker returned a result for this assignment and attempt. |
+| Accepted | The owning workflow validated and accepted that result exactly once. |
+
+Bind the acknowledgement to Session, WorkOrder, attempt, worker and candidate
+revision. Accept an identical duplicate idempotently. Reject a mismatched or
+superseded acknowledgement before work. If the acknowledgement response is
+lost, query the owner's recorded decision before proceeding. A missing
+acknowledgement alone cannot establish that the worker did nothing. Preserve
+the distinction for historical attempts without this protocol.
+
+#### Reviewer result delivery (P17-07)
+
+Use Cozy Phase 98 P98-03-views as the return-path regression. The independent
+re-review reported a pass, but the submitted result carried the implementation
+outcome `completed`. Submission returned HTTP 409. After automatic permission
+review denied a parent-side rewrite, the reviewer supplied `accept` for the
+same candidate. This worker had completed the review, unlike the P98-01-model
+handoff failure in X7.
+
+Select the result contract from the issued work kind and supply it to the
+worker at dispatch. For reviews and re-reviews, forward the reviewer's
+structured verdict, findings, summary and evidence references through the
+installed adapter using the original result or its retained reference.
+Bind delivery to the issued Session, WorkOrder, attempt, reviewer and candidate.
+Keep worker completion separate from the review verdict and workflow acceptance.
+The parent AI must neither transcribe the verdict nor infer it from prose,
+empty findings or a successful process exit.
+
+If the result has the wrong form, report the expected contract to the issuing
+reviewer. Preserve the original submission and use the reviewer's corrected
+result under [P22-20](phase-22.md#p22-20--workflow-state-integrity) while
+the assignment remains current. A format error alone requires no new review.
+Respect execution permission decisions throughout.
+
 ### X11 — Bounded validation evidence (P17-16)
 
 Start with RepositorySync merge validation and share the storage path with
@@ -229,6 +281,27 @@ a fresh worker name without consuming a source repair or asking again for
 existing authority. Reconcile live, uncertain or partially applied work
 before another launch. Keep supplier delivery and consumer verification
 independent when a continuation explicitly authorizes a local artifact.
+
+Include the Cozy Phase 98 P98-01-model independent re-review as a second
+regression case. The worker started with a nonexistent handoff path, failed
+its only read and exited before review. The corrected launch was refused
+because the worker name was occupied. Use the same recovery policy for this
+ReviewStep and the interrupted implementation. Verify the original assignment,
+current candidate, terminal worker activity, absence of effects and absence
+of a submitted or pending result. A failed read alone is insufficient.
+
+For that confirmed stop, issue one successor attempt with a fresh name
+and the original generated instructions. Keep the Session, WorkOrder,
+review independence, read-only scope, accepted compile and test results
+and repair counts. Retain both the misdirected launch and the name refusal.
+Do not mark the review complete until the independent result is accepted.
+Repeated or concurrent requests must converge on the same attempt.
+
+Base reassignment on the recorded start state, worker termination, pending
+results and outstanding effects. A confirmed pre-work stop permits a fresh
+attempt. Reconcile started or uncertain work first. Keep the failed read as
+a fixture only. The decision must also handle a missing input or rejected
+handoff without depending on a path, read count or diagnostic string.
 
 ## Commit existing changes (X8)
 

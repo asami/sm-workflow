@@ -316,6 +316,30 @@ final class GoalPhaseNativeCandidateBoundarySpec extends AnyWordSpec with Matche
   }
 
   "Scoped candidate ownership" should {
+    "keep Step changes within selected paths when carrying validation" in {
+      Given("a broad Step with one selected directory and one selected file")
+      val owned = Vector("src", "docs")
+      val selected = Vector("src/selected", "docs/contract.md")
+      val allowed = Vector(
+        _dirty('M', ' ', "src/selected/nested/Example.scala"),
+        _dirty('M', ' ', "docs/contract.md"),
+        _dirty('R', ' ', "src/selected/New.scala", Some("docs/contract.md")))
+      val refused = Vector(
+        _dirty('M', ' ', "src/selected-other/Example.scala"),
+        _dirty(' ', 'M', "src/unselected/Example.scala"),
+        _dirty('M', ' ', "docs/contract.md.bak"),
+        _dirty('R', ' ', "src/selected/New.scala", Some("src/unselected/Old.scala")),
+        _dirty('R', ' ', "src/unselected/New.scala", Some("src/selected/Old.scala")),
+        _dirty('R', ' ', "src/selected/New.scala", Some("external/Old.scala")),
+        _dirty('R', ' ', "external/New.scala", Some("src/selected/Old.scala")))
+      When("the Step checks the staged changes against its selected paths")
+      val accepted = B.stepChangesWithinSelection(allowed, owned, selected)
+      val escaped = refused.map(entry => B.stepChangesWithinSelection(allowed :+ entry, owned, selected))
+      Then("directory descendants and exact files qualify while both affected rename endpoints stay selected")
+      accepted shouldBe true
+      escaped shouldBe Vector.fill(refused.size)(false)
+    }
+
     "validate selected staging within broad Step ownership while preserving unselected worktree entries" in {
       Given("M3-PC-001: broad Step owners include an unselected preserved document alongside two selected paths")
       val owned = Vector("value.txt", "docs/phase.md", "docs/preserved.md")

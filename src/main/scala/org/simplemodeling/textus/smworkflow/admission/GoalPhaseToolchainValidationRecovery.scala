@@ -6,7 +6,7 @@ import org.goldenport.{Consequence, ConsequenceT}
 import org.goldenport.cncf.Program
 import org.goldenport.cncf.action.ActionCall
 import org.goldenport.cncf.config.RuntimeConfig
-import org.goldenport.cncf.processexecution.SbtTestScope
+import org.goldenport.cncf.processexecution.{ProcessExecutionResult, SbtTestScope}
 import org.goldenport.cncf.unitofwork.UnitOfWorkOp
 import org.goldenport.cncf.workflow.{WorkflowMechanicalTransition, WorkflowResultJsonV1}
 import org.goldenport.cncf.workflow.ContextReference
@@ -18,7 +18,8 @@ import GoalPhaseNativeValidation as V
 import GoalPhaseNativeProgramRepair as P
 
 /** Same-candidate continuation after the Cozy launcher failed before Scala compilation.
-  * @since Dec. 14, 2026
+  * @since   Dec. 14, 2026
+  * @version Dec. 22, 2026
   */
 private[admission] object GoalPhaseToolchainValidationRecovery {
   val causePrefix = "ordered-toolchain-validation-retry:"
@@ -40,10 +41,10 @@ private[admission] object GoalPhaseToolchainValidationRecovery {
         output.contains("NoSuchFieldError"))
   }
 
-  private def _sbt_task(check: V.Check): String = check.kind match {
+  private def _sbt_task(kind: WorkflowSbtValidation.Kind, scope: SbtTestScope): String = kind match {
     case WorkflowSbtValidation.Kind.Compile => "compile"
     case WorkflowSbtValidation.Kind.TestCompile => "compile"
-    case WorkflowSbtValidation.Kind.Test if check.effectiveTestScope == SbtTestScope.Admission => "testAdmission"
+    case WorkflowSbtValidation.Kind.Test if scope == SbtTestScope.Admission => "testAdmission"
     case WorkflowSbtValidation.Kind.Test => "test"
     case WorkflowSbtValidation.Kind.TestOnly => "testOnly"
     case WorkflowSbtValidation.Kind.FixCheck => "fixCheck"
@@ -59,14 +60,22 @@ private[admission] object GoalPhaseToolchainValidationRecovery {
     _ <- Option.when(V.repairable(payload))(())
     check <- payload.selected.lift(payload.receipts.size - 1).filter(c => c.dependency.isEmpty && !c.carLint && c.native.isEmpty)
     receipt = payload.receipts.last
-    process <- receipt.processObservation
+    cause <- receipt.managedSbt match {
+      case Some(reference) => reference.toolchainFailure.flatMap(name => Failure.values.find(_.toString == name))
+      case None => receipt.processObservation.flatMap(observedFailure(_, check.kind, check.effectiveTestScope,
+        IncrementalSbtFailureDiagnosis.extract(receipt, check.kind, payload.sourceRevision, payload.candidate)))
+    }
+  } yield cause
+
+  /** Classify complete output once, while the original capture is available. */
+  def observedFailure(process: ProcessExecutionResult, kind: WorkflowSbtValidation.Kind, scope: SbtTestScope,
+    diagnosis: IncrementalSbtFailureDiagnosis.View): Option[Failure] = for {
+    _ <- Option.when(diagnosis.omittedGroups == 0 && !diagnosis.groups.exists(group => group.kind == "compiler-error" || group.kind.startsWith("test-") || group.kind == "suite-abort"))(())
     stdout = WorkflowSbtCapture.text(process.stdout)
     stderr = WorkflowSbtCapture.text(process.stderr)
     if stdout.textStatus == "complete" && stderr.textStatus == "complete"
-    diagnosis = IncrementalSbtFailureDiagnosis.extract(receipt, check.kind, payload.sourceRevision, payload.candidate)
-    if diagnosis.omittedGroups == 0 && !diagnosis.groups.exists(group => group.kind == "compiler-error" || group.kind.startsWith("test-") || group.kind == "suite-abort")
-    cause <- Option.when(check.kind == WorkflowSbtValidation.Kind.Compile && generatorLinkageFailure(stdout.value, stderr.value))(
-      Failure.GeneratorLinkage).orElse(Option.when(missingBuildTask(stdout.value + "\n" + stderr.value, _sbt_task(check)))(Failure.MissingBuildTask))
+    cause <- Option.when(kind == WorkflowSbtValidation.Kind.Compile && generatorLinkageFailure(stdout.value, stderr.value))(
+      Failure.GeneratorLinkage).orElse(Option.when(missingBuildTask(stdout.value + "\n" + stderr.value, _sbt_task(kind, scope)))(Failure.MissingBuildTask))
   } yield cause
 
   def failed(payload: V.Payload): Boolean = failure(payload).nonEmpty

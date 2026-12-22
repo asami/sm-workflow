@@ -17,7 +17,6 @@ import org.simplemodeling.model.datatype.EntityCollectionId
 import org.simplemodeling.textus.smworkflow.SmWorkflowComponent
 import org.simplemodeling.textus.smworkflow.runtime.RepositoryGitRuntimePrograms
 import org.simplemodeling.textus.smworkflow.value.GoalPhaseStartInput
-import org.goldenport.protocol.{Property, Request}
 import org.scalatest.GivenWhenThen
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
@@ -26,8 +25,7 @@ import SplitPhaseExplicitPartitionFixture.take
 /** All descriptors and observations here are specification-owned data, never
   * genuine installed executor, reviewer, permission or provider provenance.
   * @since   Oct. 14, 2026
-  *  version Oct. 24, 2026
-  * @version Dec. 22, 2026
+  * @version Oct. 24, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
@@ -53,15 +51,12 @@ final class GoalPhaseNativeExecutionSpec extends AnyWordSpec with Matchers with 
     ConfigurationValue.BooleanValue.apply, n => ConfigurationValue.NumberValue(n.toBigDecimal.get),
     ConfigurationValue.StringValue.apply, values => ConfigurationValue.ListValue(values.map(configuration).toList),
     obj => ConfigurationValue.ObjectValue(obj.toMap.view.mapValues(configuration).toMap))
-  private def create(values: Map[String, ConfigurationValue]): ComponentCreate = _create(_subsystem(values))
-  private def _subsystem(values: Map[String, ConfigurationValue]): Subsystem =
-    RuntimeBindingAdmissionFixture.admit(Subsystem(
+  private def create(values: Map[String, ConfigurationValue]): ComponentCreate = {
+    val id = SmWorkflowComponent.componentId
+    ComponentCreate(RuntimeBindingAdmissionFixture.admit(Subsystem(
       name = "spec-execution", version = None,
       configuration = ResolvedConfiguration(HostConfiguration(values), ConfigurationTrace.empty),
-      aliasResolver = AliasResolver.empty, runMode = RunMode.Command))
-  private def _create(owner: Subsystem): ComponentCreate = {
-    val id = SmWorkflowComponent.componentId
-    ComponentCreate(owner, ComponentOrigin.Builtin,
+      aliasResolver = AliasResolver.empty, runMode = RunMode.Command)), ComponentOrigin.Builtin,
       Vector(ComponentDescriptor(name = Some(id.name), componentName = Some(id.name), version = Some("0.1.0"),
         schemaVersion = Some(3), componentId = Some(id))))
   }
@@ -220,7 +215,7 @@ final class GoalPhaseNativeExecutionSpec extends AnyWordSpec with Matchers with 
       configured.executionOrigin.get.current shouldBe _origin.current
       configured.executionOrigin.get.current.profile shouldBe profile
     }
-    "reject partial configuration when an operation of the canonical normal host executes" in {
+    "reject partial configuration through the canonical normal host factory" in {
       Given("normal host values and persistence settings with exactly one operational half configured")
       val prefix = "sm-workflow.goal-phase.persistence."
       val base = ThreeWorkflowNormalHostFixture.values(Path.of("/spec/repository")) ++ Map(
@@ -230,22 +225,14 @@ final class GoalPhaseNativeExecutionSpec extends AnyWordSpec with Matchers with 
         prefix + "continuation-collection" -> ThreeWorkflowNormalHostFixture.collection("continuations"))
       val partial = Vector(Map(WorkflowExecutionProfileParameters.declaration.name -> _mapping_json.noSpaces),
         Map(GoalPhaseNativeExecution.declaration.name -> _origin_json.noSpaces))
-      def _advance_(extra: Map[String, String]): String = {
-        val owner = _subsystem((base ++ extra).view.mapValues(ConfigurationValue.StringValue.apply).toMap)
-        val component = take(ThreeWorkflowRuntimeParameters.factory.primaryFactory.createPrimaryC(_create(owner)))
-        owner.add(component)
-        val response = owner.executeOperationResponseInContext(Request.of(component = component.name,
-          service = "GoalPhaseService", operation = "advanceGoalPhase",
-          properties = List(Property("sessionId", "SPEC-absent-session", None))), component.logic.executionContext())
-        response.isSuccess shouldBe false
-        response.toString
+      When("the actual normal factory consumes each canonical parameter snapshot")
+      val rejected = partial.map(extra => ThreeWorkflowRuntimeParameters.factory.primaryFactory.createPrimaryC(
+        create((base ++ extra).view.mapValues(ConfigurationValue.StringValue.apply).toMap)))
+      Then("both reject the missing operational half before storage or execution can be bound")
+      rejected.foreach { result =>
+        result.isSuccess shouldBe false
+        result.toString should include("requires both profiles and origin")
       }
-      When("the actual normal factory admits each parameter snapshot and an ordinary operation executes")
-      val rejected = partial.map(_advance_)
-      val unmapped = _advance_(Map.empty)
-      Then("both operations reject the missing operational half before storage or execution can be bound")
-      rejected.foreach(_ should include("requires both profiles and origin"))
-      unmapped should not include "requires both profiles and origin"
       GoalPhaseNativeExecution.validatePairC(null, None).isSuccess shouldBe false
       GoalPhaseNativeExecution.validatePairC(None, None).isSuccess shouldBe true
     }

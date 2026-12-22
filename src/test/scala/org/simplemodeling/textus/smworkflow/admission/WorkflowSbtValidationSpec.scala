@@ -348,6 +348,106 @@ final class WorkflowSbtValidationSpec extends AnyWordSpec with Matchers with Giv
       GoalPhaseNativeValidation.reassessedAdmissionPrefix(original.copy(receipts = original.receipts :+ later),
         "39") shouldBe None
     }
+    "retain structured Admission evidence and carry only the proven prefix of a legacy report failure" in {
+      import GoalPhaseNativeValidation.{Check, Payload}
+      Given("a retained zero-exit legacy report failure and a separate complete structured result")
+      val invocation = "cncf-admission-11a02774-797e-49d6-9f6e-717a799744ba.bin"
+      val bytes = new java.io.ByteArrayOutputStream()
+      val stream = new java.io.DataOutputStream(bytes)
+      stream.writeUTF("cncf.sbt.admission.events.v2")
+      stream.writeUTF(invocation)
+      Vector(1, 1).zipWithIndex.foreach { case (count, section) =>
+        stream.writeInt(count)
+        stream.writeUTF("org.example.EventSpec")
+        stream.writeUTF("selected case")
+        if (section == 1) stream.writeUTF("Success")
+      }
+      stream.writeBoolean(true)
+      stream.close()
+      val raw = _result(SbtOperation.Test)
+      val target = raw.target.copy(testScope = SbtTestScope.Admission)
+      val mixed = raw.processResult.copy(stdout = _capture("legacy marker[info] unrelated console output"))
+      val recorded = mixed.copy(admissionEvents = Some(SbtAdmissionEventCapture(invocation, bytes.toByteArray.toVector)))
+      val historic = take(V.sbtReceiptC("test-admission", Kind.Test, raw.copy(target = target, processResult = mixed)))
+      val compile = take(V.sbtReceiptC("compile", Kind.Compile, _result(SbtOperation.Compile)))
+      val checks = Vector(Check("compile", 1, Kind.Compile),
+        Check("test-admission", 2, Kind.Test, testScope = Some("admission")))
+      val old = Payload("37", "S1", GoalPhaseOrderedProgression.Snapshot("a" * 40, "b" * 40),
+        checks, Vector(compile, historic), Some("failed"))
+
+      When("the legacy prefix is selected for a structured rerun and the new process is retained")
+      val seed = GoalPhaseNativeValidation.reassessedAdmissionPrefix(old, "39", structuredRerun = true)
+        .getOrElse(fail("Expected the proven successful Compile prefix"))
+      val fresh = take(V.sbtReceiptC("test-admission", Kind.Test, raw.copy(target = target, processResult = recorded)))
+      val wire = WorkflowSbtCapture.encode(recorded)
+
+      Then("the historical failure stays failed, and the new capture is an independently verifiable result")
+      historic.sbt.flatMap(_.reason) shouldBe Some("InvalidReport")
+      seed shouldBe old.copy(sourceRevision = "39", receipts = Vector(compile), outcome = None)
+      WorkflowSbtCapture.decode(wire) shouldBe Right(recorded)
+      fresh.sbt.map(_.outcome) shouldBe Some(Outcome.Succeeded)
+      scopeReceiptValid(fresh.sbt, Some(recorded), SbtTestScope.Admission) shouldBe true
+      scopeReceiptValid(fresh.sbt, Some(mixed), SbtTestScope.Admission) shouldBe false
+      GoalPhaseNativeValidation.reassessedAdmissionPrefix(old.copy(receipts = Vector(compile, fresh)),
+        "39", structuredRerun = true) shouldBe None
+
+      def token(value: String): String = java.util.Base64.getUrlEncoder.withoutPadding()
+        .encodeToString(value.getBytes(java.nio.charset.StandardCharsets.UTF_8))
+      val legacyRow = token("org.example.EventSpec") + ":" + token("selected case")
+      val legacyOutput = Vector("CNCF-ADMISSION-V1 selected " + legacyRow,
+        "CNCF-ADMISSION-V1 succeeded " + legacyRow, "[info] org.example.EventSpec:",
+        "[info] Total number of tests run: 1", "[info] Suites: completed 1, aborted 0",
+        "[info] Tests: succeeded 1, failed 0, canceled 0, ignored 0, pending 0",
+        "[info] All tests passed.", "CNCF-ADMISSION-V1 completed").mkString("\n")
+      val legacyProcess = mixed.copy(stdout = _capture(legacyOutput))
+      val legacy = take(V.sbtReceiptC("test-admission", Kind.Test, raw.copy(target = target, processResult = legacyProcess)))
+      legacy.sbt.map(_.outcome) shouldBe Some(Outcome.Succeeded)
+
+      val failed = take(V.sbtReceiptC("test-admission", Kind.Test, raw.copy(target = target,
+        processResult = legacyProcess.copy(termination = ProcessExecutionTermination.Exited(1)))))
+      val cause = GoalPhaseNativeValidation.admissionRerunCause + "37"
+      for (receipt <- Vector(fresh, failed))
+        GoalPhaseNativeValidation.structuredAdmissionEvidenceC(cause, seed.copy(receipts = Vector(compile, receipt))).isSuccess shouldBe true
+      val legacyOnly = seed.copy(receipts = Vector(compile, legacy))
+      GoalPhaseNativeValidation.structuredAdmissionEvidenceC(cause, legacyOnly).isSuccess shouldBe false
+      GoalPhaseNativeValidation.structuredAdmissionEvidenceC("ordinary", legacyOnly).isSuccess shouldBe true
+    }
+    "adopt the sealed structured Admission report of a managed result over its console output" in {
+      import GoalPhaseNativeValidation.{Check, Payload}
+      Given("a managed result whose console has no complete Admission report")
+      val process = _result(SbtOperation.Test).processResult.copy(stdout = _capture("[info] interleaved output"))
+      val target = take(WorkflowSbtCompletion.Target.fromC(
+        _result(SbtOperation.Test).target.copy(testScope = SbtTestScope.Admission)))
+      val row = "org.example.EventSpec" -> "selected case"
+      def _evidence_(outcome: SbtExecutionOutcome, report: SbtAdmissionTestReport) =
+        SbtCompletionEvidence(outcome, None, None, Some(report), None, None, None, None, None, None)
+      def _facts_(evidence: SbtCompletionEvidence, observed: ProcessExecutionResult = process) =
+        take(WorkflowSbtCompletion.admissionFactsC(Kind.Test, target, SbtOperation.Test, evidence, observed))
+
+      When("the sealed typed report confirms or refuses the selected events")
+      val passed = _facts_(_evidence_(SbtExecutionOutcome.Succeeded, SbtAdmissionTestReport(Vector(row), None)))
+      val refused = _facts_(_evidence_(SbtExecutionOutcome.UnverifiedTests(SbtTestSelectionFailure.InventoryMismatch),
+        SbtAdmissionTestReport(Vector.empty, Some(SbtTestSelectionFailure.InventoryMismatch))))
+      val legacy = _facts_(_evidence_(SbtExecutionOutcome.UnverifiedTests(SbtTestSelectionFailure.InvalidReport),
+        SbtAdmissionTestReport.assess(process)))
+
+      Then("the managed facts follow that report and never reassess the console")
+      passed._1.outcome shouldBe Outcome.Succeeded
+      passed._1.effectiveTestScope shouldBe SbtTestScope.Admission
+      passed._1.admissionCases shouldBe Some(Vector(AdmissionCase(row._1, row._2)))
+      refused._1.outcome shouldBe Outcome.Unverified
+      refused._1.reason shouldBe Some("InventoryMismatch")
+      legacy._1.reason shouldBe Some("InvalidReport")
+      Vector(passed, refused, legacy).map(_._2) shouldBe Vector(None, None, None)
+
+      And("a managed InvalidReport is not selected for the one-time legacy rerun")
+      val compile = take(V.sbtReceiptC("compile", Kind.Compile, _result(SbtOperation.Compile)))
+      val receipt = V.Receipt("test-admission", "exited", Some(0), "", "", Some(legacy._1))
+      GoalPhaseNativeValidation.reassessedAdmissionPrefix(Payload("37", "S1",
+        GoalPhaseOrderedProgression.Snapshot("a" * 40, "b" * 40), Vector(Check("compile", 1, Kind.Compile),
+          Check("test-admission", 2, Kind.Test, testScope = Some("admission"))), Vector(compile, receipt), Some("failed")),
+        "39", structuredRerun = true) shouldBe None
+    }
     "retain only bounded same-pass Admission inventory from a complete capture" in {
       Given("one selected case and a separate same-pass inventory marker")
       def token(value: String): String = java.util.Base64.getUrlEncoder.withoutPadding()

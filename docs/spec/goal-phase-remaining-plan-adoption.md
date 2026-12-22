@@ -141,6 +141,10 @@ work, candidate inspection, checks and independent review still owed.
 The narrow Review branch instead resumes that Step at Repair, consuming one
 ordinary repair as described below.
 
+Adoption retains the Session's current document-progress selection. It does not
+enable progress for documents that were read-only. An existing progress policy
+is validated against the adopted Plan and the fixed host candidate paths.
+
 The old question is no longer an actionable frontier. A stale answer, duplicate
 adoption or concurrent submission must fail through the native revision/claim
 contract. If the transition outcome is unknown, observe its exact retained
@@ -222,6 +226,14 @@ candidate/check/review/closure state clears as for an ordinary new repair; old
 receipts remain historical and cannot certify the new candidate. The issue
 stays OPEN until actual repair and acceptance. Normal candidate inspection,
 affected checks and independent review follow repair Submit.
+
+When the Session already has an adopted Phase strategy, that design covers the
+previous Plan. Before issuing this `RepairStep`, ordinary Advance requests the
+current Phase design and the affected Step design through the ordinary strategy
+Claim and Report operations. These transitions stay at Repair and preserve the
+generation, repair counts, OPEN issue and accepted prefix. An unresolved prior
+design stops this path. Repairs under an unchanged Plan keep their adopted
+strategy, and a Session without a strategy issues its repair directly.
 
 R12. Stale targets, stale old answers, duplicate adoption, concurrent completion
 and crossed source references fail under the existing native revision/claim

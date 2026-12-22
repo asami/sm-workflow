@@ -337,6 +337,20 @@ private[smworkflow] object GoalPhaseStrategy {
 
   /** Replay the observation admitted by the Resource bridge without rereading
     * its original file. The retained observation includes the exact returned bytes. */
+  /** A native caller-ready choice is issued before Claim can authorize a launch.
+    * A different adopted Plan can replace that unattended Step request while
+    * the original intent remains in history. A Claim or execution observation
+    * requires its own reconciliation.
+    */
+  def obsoleteUnclaimedStep(value: Attempt, binding: Binding, step: GoalPhaseStepStrategy.Binding): Boolean =
+    value.binding.session == binding.session && value.binding.base == binding.base &&
+      value.binding.plan.identity == binding.plan.identity && value.binding.plan.phase == binding.plan.phase &&
+      value.binding.plan.repository == binding.plan.repository && value.binding.plan.revision != binding.plan.revision &&
+      value.stepBinding.exists(_ != step) && value.disposition == "caller-ready" &&
+      value.callerRoute.exists(_.context.nonEmpty) && value.callerChoice.nonEmpty && value.callerClaim.isEmpty &&
+      value.design.isEmpty && value.stepDesign.isEmpty && value.observedDesigner.isEmpty &&
+      value.reason.isEmpty && value.evidence == _selection_facts(value)
+
   private def _retained_caller_capture(value: Attempt): Option[(Json, CallerResource, Attempt)] = for {
     claim <- value.callerClaim
     pending <- scala.util.Try(BigInt(claim.pendingRevision)).toOption.filter(_ >= 0)
@@ -711,8 +725,9 @@ private[smworkflow] object GoalPhaseStrategy {
         else actual.reason.getOrElse("Phase strategy was not admitted; implementation remains unissued."))
     } yield response
     (retained, prior) match {
-      case (None, Some(saved)) if step.nonEmpty && (!Set("adopted", "unavailable")(saved.value.disposition) ||
-          saved.value.disposition == "unavailable" && !conclusivelyUnsent(saved.value)) =>
+      case (None, Some(saved)) if step.exists(selected => !obsoleteUnclaimedStep(saved.value, binding, selected)) &&
+          (!Set("adopted", "unavailable")(saved.value.disposition) ||
+            saved.value.disposition == "unavailable" && !conclusivelyUnsent(saved.value)) =>
         waitC(source, saved.value, "Prior Step strategy requires reconciliation",
           "Changed inputs cannot authorize a replacement for an unresolved inference or caller claim.")
       case (Some(saved), _) if conclusivelyUnsent(saved.value) &&
