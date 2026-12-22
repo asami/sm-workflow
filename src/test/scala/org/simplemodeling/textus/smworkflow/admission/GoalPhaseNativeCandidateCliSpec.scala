@@ -17,7 +17,7 @@ import NativeWorkflowCliFixture as F
   * @since   Oct. 21, 2026
   *  version Oct. 25, 2026
   *  version Nov. 28, 2026
-  * @version Dec. 22, 2026
+  * @version Dec. 23, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -255,6 +255,7 @@ final class GoalPhaseNativeCandidateCliSpec extends AnyWordSpec with Matchers wi
       scenario.candidateStatus should include("M docs/user.md")
       scenario.candidateStatus should include("?? docs/local-draft.md")
       _executions(scenario).size shouldBe 3
+      phase.message should startWith(phase.work.get.purpose)
       _read(scenario, _advance(scenario, episode.task)) shouldBe phase
       _executions(scenario).size shouldBe 3
     }

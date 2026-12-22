@@ -43,7 +43,11 @@ For ordinary new GoalPhase reviews and repairs, the effective
 `prepaid-no-auto-recharge` credit setting lets Textus AI evaluate its
 configured credit route after local Ollama. A host with a trusted 0% daily
 share omits daily routing. Eligible provider outcomes can continue to the
-registered Claude Code CLI, then Codex. The explicit
+registered Claude Code CLI, then Codex. A repair provider can also finish with
+an answer that cannot be admitted, for example when it omits an assigned issue.
+The Claude slot is then recorded as skipped and the caller receives the ordinary
+repair. An unconfirmed or timed-out outcome does not start another repair
+through this rule. The explicit
 `sm-workflow.ai.routing-policy=local-complimentary-priority` restriction and
 previously issued routing choices remain effective.
 
