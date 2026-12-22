@@ -1727,8 +1727,9 @@ final class ThreeWorkflowRepositoryOperationSpec extends AnyWordSpec with GivenW
           input.changedPaths shouldBe Vector("local.txt", "remote.txt")
           input.localDiff should include("remote addition")
           input.remoteDiff should include("local addition")
-          input.checks.map(_.identity) shouldBe Vector("index-local", "index-remote", "test")
-          input.checks.last.stdout shouldBe empty
+          input.checks shouldBe empty
+          input.validationProof.get.checks.flatMap(_.hcursor.get[String]("identity").toOption) shouldBe
+            Vector("index-local", "index-remote", "test")
           _assert_product_process_(root)
           order.completionOperation shouldBe RepositorySyncNativeMergeReviewContinuation.completionOperation
           issued = Some(request)

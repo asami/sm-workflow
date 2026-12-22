@@ -24,7 +24,8 @@ import RepositorySyncNativeMergeValidation as V
   * review acceptance. Exact consumed Git blobs, modes and paths decide reuse.
   * @since   Oct. 28, 2026
   *  version Nov. 28, 2026
-  * @version Dec.  4, 2026
+  *  version Dec.  4, 2026
+  * @version Dec. 22, 2026
   */
 private[smworkflow] object RepositorySyncProgramImpact {
   final case class BuildRecord(workspace: String, binding: Option[SD.Binding],
@@ -186,6 +187,8 @@ private[smworkflow] object RepositorySyncProgramImpact {
     def _key_(suffix: String): String = N.candidateKey(namespace, prefix + "-" + suffix)
     def _group_(stage: N.Stage): Group = stage.payload.validation.get.groups.getOrElse(check.identity,
       Group(candidate.payload.indexTree.get, check.workspaceIdentity))
+    def _interrupted_(group: Group, suffix: String): Boolean =
+      (if (suffix == "build") group.build.flatMap(_.managed) else group.batches.lastOption.flatMap(_.managed)).exists(_.interrupted)
     def occurrenceC(suffix: String, from: N.Stage, cases: Vector[SM.Case]): Consequence[N.Stage] = for {
       saved <- store.loadC(_key_(suffix + "-intent"))
       result <- store.loadC(_key_(suffix + "-result"))
@@ -221,7 +224,8 @@ private[smworkflow] object RepositorySyncProgramImpact {
               intent.target.batch == cases) Consequence.unit else N.invalid("Managed occurrence crosses its candidate or selected check")
           actual <- groupObservationC(store.core, group, intent, launch = saved.isEmpty)
           updated <- actual.map(Consequence.success).getOrElse(N.uncertain("Managed ordinary occurrence has no confirmed result"))
-          _ <- V.preconditionsC(store, candidate)
+          // A stopped runtime admits no Git process. Save its interruption first.
+          _ <- if (_interrupted_(updated, suffix)) Consequence.unit else V.preconditionsC(store, candidate)
           _ <- store.acknowledgeC("ordinary-" + suffix + "-executed:" + check.identity)
           next <- store.saveC(_key_(suffix + "-result"), "native-check-recorded", prepared.record,
             _group_payload(prepared, check.identity, updated))
@@ -232,7 +236,7 @@ private[smworkflow] object RepositorySyncProgramImpact {
     for {
       _ <- V.preconditionsC(store, candidate)
       built <- occurrenceC("build", prepared, Vector.empty)
-      _ <- V.preconditionsC(store, candidate)
+      _ <- if (_interrupted_(_group_(built), "build")) Consequence.unit else V.preconditionsC(store, candidate)
       selected <- if (_group_(built).refusal.nonEmpty || !_group_(built).build.exists(_.available.nonEmpty)) Consequence.success(built)
         else store.loadC(_key_("selection-refused")).flatMap {
           case Some(value) if value.record.revision == built.record.revision.next && value.record.history.dropRight(1) == built.record.history =>

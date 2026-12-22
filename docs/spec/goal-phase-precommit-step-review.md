@@ -163,6 +163,9 @@ retains the original receipts and selects only the missing suite. The
 supplemental TestOnly must demonstrate actual execution of the selected suite.
 
 Each Step candidate may use one scope correction and one TestOnly follow-up.
+After a successful opt-in TestOnly reselection, the participant may still select
+one new suite as described above. That suite ends the exception, and a later
+TestOnly selection for the same candidate is refused.
 A scope correction prompts a fresh independent review of the same candidate.
 That review can request the separate validation action using typed TestOnly.
 An already covered suite or repeated action cannot dispatch another check.

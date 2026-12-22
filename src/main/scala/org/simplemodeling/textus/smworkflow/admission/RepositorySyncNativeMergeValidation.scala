@@ -26,7 +26,8 @@ import WorkflowValidation.given
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
   *  version Nov. 29, 2026
-  * @version Dec.  5, 2026
+  *  version Dec.  5, 2026
+  * @version Dec. 22, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object RepositorySyncNativeMergeValidation {
@@ -942,9 +943,11 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
       observed: Option[WorkflowSbtCompletion.Observed]): Consequence[N.Stage] = observed match {
       case None => Consequence.success(prepared)
       case Some(actual) => for {
-        _ <- preconditionsC(store, pending)
         receipt <- WorkflowSbtCompletion.receiptC(store.core, check.kind, intent, actual)
         _ <- if (receiptMatches(receipt, check)) Consequence.unit else N.invalid("Managed check result crosses its selection")
+        // Runtime stop closes Git admission too. Save the interruption of this
+        // exact admitted candidate before any new process.
+        _ <- if (receipt.managedSbt.exists(_.interrupted)) Consequence.unit else preconditionsC(store, pending)
         recorded <- store.saveC(N.candidateKey(namespace, "validation-result-" + index + suffix),
           "native-check-recorded", prepared.record,
           prepared.payload.copy(validation = Some(state.copy(receipts = state.receipts :+ receipt, sbtIntent = None))))

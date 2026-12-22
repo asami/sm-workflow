@@ -235,6 +235,10 @@ private[smworkflow] object WorkflowSbtCompletion {
     discoveryBuild: Option[DiscoveryBuild] = None,
     compilerFinding: Option[DeterministicRepair.DeterministicCompilerFinding] = None,
     reassessedAdmission: Option[Vector[WorkflowSbtValidation.AdmissionCase]] = None) {
+    /** The original process ended, or was left, without an exit result of its own. */
+    def interrupted: Boolean = exitCode.isEmpty &&
+      Set("cancelled", "timed-out", "termination-unconfirmed", "output-limit-exceeded")(termination)
+
     def valid: Boolean = intent != null && intent.valid && program != null && program.nonEmpty &&
       stdoutBytes >= 0 && stderrBytes >= 0 && elapsedMillis >= 0 && termination != null &&
       exitCode != null && (termination == "exited") == exitCode.nonEmpty &&

@@ -1250,7 +1250,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       original <- cursor.validation.map(Consequence.success).getOrElse(F.invalid("Review follow-up has no passed native validation"))
       candidate <- cursor.candidate.map(Consequence.success).getOrElse(F.invalid("Review follow-up has no retained candidate"))
       _ <- if (!_used_review_followups(cursor, Some(original.payload.step), Some(original.payload.candidate))("test-only") ||
-          _review_followup_input(cursor).exists(_._2.result.value.reviewFollowup.exists(_.kind == "test-only"))) Consequence.unit
+          _review_followup_input(cursor).exists(_._2.result.value.reviewFollowup.exists(_.kind == "test-only")) ||
+          // A successful reselection still permits one participant-selected new suite.
+          original.payload.qualification.exists(q => GoalPhaseReviewTestReselection.captured(q.target).nonEmpty)) Consequence.unit
         else F.invalid("This Step candidate already used its TestOnly follow-up")
       saved <- GoalPhaseNativeValidation.reviewFollowupC(source, d, core, candidate, cursor.controller, pending.fold(cursor.from)(_._2),
         original, suites, replay, evidenceGap = _review_scope_evidence_gap(cursor), pendingDecision = pending.map(_._1))
