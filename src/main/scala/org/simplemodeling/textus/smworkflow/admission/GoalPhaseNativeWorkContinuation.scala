@@ -6686,7 +6686,10 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           val prior = progress.copy(claude = None, pendingSlot = None)
           val proposal = ProgramRepair.proposal(prior, input, d.target.root)
           val eligible = IncludedAttempt.claudeRepairEligible(progress.attempt)
-          if (!eligible && proposal.isEmpty)
+          // A finished outcome without an admitted proposal belongs to the caller's
+          // ordinary repair. Only an unfinished or timed-out one keeps waiting.
+          val finished = IncludedAttempt.repairFinishedWithoutClaude(progress.attempt)
+          if (!eligible && !finished && proposal.isEmpty)
             _wait_cursor_c(cursor, "The preceding provider outcome cannot authorize Claude or an alternate repair.")
           else for {
             recipe <- _retained_claude_repair_request_c(binding, progress.material)
@@ -6694,9 +6697,10 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             _ <- ProgramRepair.currentC(d, core, progress.material, Vector.empty)
             claudeBinding = binding.copy(sourceRevision = progress.attempt.record.revision.value,
               requestSuffix = Some("repair-claude-1"), decision = None)
-            saved <- if (proposal.nonEmpty)
+            saved <- if (proposal.nonEmpty || !eligible)
               IncludedAttempt.skipClaudeC(source.storage, F.advanceOperation, d.configuration, core,
-                progress.attempt.record, claudeBinding, program, recipe, "prior-proposal-admissible")
+                progress.attempt.record, claudeBinding, program, recipe,
+                if (proposal.nonEmpty) "prior-proposal-admissible" else "prior-not-eligible")
             else IncludedAttempt.startClaudeC(source.storage, F.advanceOperation, d.configuration, core,
               progress.attempt.record, claudeBinding, program, recipe,
               intended => Vector("candidate", "selected").foreach(event =>

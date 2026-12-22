@@ -31,7 +31,7 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Executable specification for the actual GoalPhase Advance review route.
   * @since   Nov. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 16, 2026
+  * @version Dec. 22, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.PackagedRuntimeTestDeclaration])
@@ -862,7 +862,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
       else if (groupedFreeOnly) Vector("grouped-completed", "independent-repair")
       else if (prelaunchOnly) Vector("claude-compiler-prelaunch", "claude-compiler-launch-uncertain")
       else if (assignedOnly) Vector("claude-assigned-bug", "claude-assigned-timeout", "claude-assigned-unconfirmed")
-      else if (claudeOnly) Vector("claude-fake-review", "claude-compiler", "claude-compiler-refused") else if (retainedEmptyAcceptanceOnly) Vector("retained-empty-criteria-review") else if (canonicalFallbackOnly) canonicalmodes ++ automaticmodes else if (checkpointOnly) checkpointmodes else if (partitionOnly) partitionModes
+      else if (claudeOnly) Vector("claude-fake-review", "claude-compiler", "claude-compiler-refused", "claude-compiler-unadmitted") else if (retainedEmptyAcceptanceOnly) Vector("retained-empty-criteria-review") else if (canonicalFallbackOnly) canonicalmodes ++ automaticmodes else if (checkpointOnly) checkpointmodes else if (partitionOnly) partitionModes
       else if (repairPreparationOnly)
         Vector("repair-preparation-no-send", "repair-preparation-legacy", "repair-preparation-unproven",
           "repair-preparation-legacy-retry", "repair-preparation-unproven-retry", "repair-preparation-unproven-prior")
@@ -922,7 +922,10 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
         val interruptedDaily = mode == "interrupted-daily-repair" || interruptedFirst
         val interruptedGroup = mode == "interrupted-group-repair"
         val repairpreparation = mode.startsWith("repair-preparation-")
-        val apiFormatRoute = Map("claude-compiler-local-success" -> "local-ollama",
+        // The provider answers, but omits the disposition of its assigned issue.
+        val unadmitted = mode == "claude-compiler-unadmitted"
+        val callerRepair = mode == "claude-compiler-refused" || prelaunchOnly || unadmitted
+        val apiFormatRoute = Map("claude-compiler-local-success" -> "local-ollama", "claude-compiler-unadmitted" -> "local-ollama",
           "claude-compiler-openai-success" -> "openai-daily").get(mode)
         val compiler = apiFormatRoute.nonEmpty || shortcompile || compileconfig || excluded || auditRepair || mode == "compiler-preflight-no-policy" || Set("compiler-independent-daily", "claude-compiler", "claude-compiler-refused", "claude-compiler-prelaunch", "claude-compiler-launch-uncertain")(mode)
         val independent = mode == "independent-repair" || groupedClaudeRepairOnly || many
@@ -1007,7 +1010,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
         var liverepairintents = Map.empty[String, String]
         var fixtureErrors = Vector.empty[String]
         var replayStarted = Option.empty[Long]
-        def _repaired_(packet: Json): Record = {
+        def _repaired_(packet: Json, disposed: Boolean = true): Record = {
           val literal = _advisory_replay.fold("42") { case (candidate, replacement, _) =>
             packet.hcursor.get[String]("candidate").toOption shouldBe Some(candidate)
             replayStarted = Some(System.nanoTime())
@@ -1029,7 +1032,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
               "expected" -> original, "replacement" -> (if (formattingOnly) replacement.replace("= 42", "=42") else replacement))
           }
           Record.dataAuto("outcome" -> "completed", "summary" -> "Restored both bounded source values.",
-            "files" -> files, "issues" -> dispositions)
+            "files" -> files, "issues" -> (if (disposed) dispositions else Vector.empty[Record]))
         }
         val runner = new AiRunner {
           def generate(req: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] =
@@ -1297,7 +1300,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
               val facts = observed ++ Map("ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> typedId,
                 "ai.task.routing_policy" -> "verified-free-v1", "ai.task.thinking_model" -> thinking,
                 "ai.task.disposition" -> "api-completed", "ai.task.route_attempts" -> routes.noSpaces)
-              Consequence.success(AiRecordResponse(_repaired_(_repairPacket(req)), Some(model), facts))
+              Consequence.success(AiRecordResponse(_repaired_(_repairPacket(req), !unadmitted), Some(model), facts))
             }
             else if ((mode == "claude-fake-review" || mode == "reissue-canonical-rejection" && calls.size > 1 ||
                 mode == "automatic-daily-exhausted" && calls.size == 2 ||
@@ -2023,7 +2026,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
               history.count(_.causation.value.endsWith(":file-result")) shouldBe 0
               scala.util.boundary.break(())
             }
-            if (mode != "claude-compiler-refused" && !prelaunchOnly) {
+            if (!callerRepair) {
               after shouldBe expected
               if (formattingOnly) verifyFormattedRepair(first)
             }
@@ -2063,7 +2066,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
               revalidation.restored shouldBe false
               revalidation.diagnostic.exists(_.contains("[E007]")) shouldBe true
             }
-            if (mode == "claude-compiler-refused" || prelaunchOnly) {
+            if (callerRepair) {
               // The caller receives the actual evidence that was materialized for
               // the provider, including its identity and outcome, not a summary.
               val callerEvidence = first.work.flatMap(_.repairToolEvidence).map(record =>
@@ -2081,7 +2084,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
               .get[String]("routingPolicy").toOption shouldBe Some("verified-free-v1")
             var history = Vector.empty[HistoryEntry]
             prepare(call => call.goalCurrentC(session).map(value => { history = value.history; () }))
-            history.count(_.causation.value.endsWith(":file-result")) shouldBe (if (mode != "claude-compiler-refused" && !prelaunchOnly) 1 else 0)
+            history.count(_.causation.value.endsWith(":file-result")) shouldBe (if (!callerRepair) 1 else 0)
             if (formattingOnly && mode == "claude-compiler-refused") {
               var pending = Option.empty[WorkflowInteraction[GoalPhaseNativeWork.Request, Nothing]]
               prepare(call => call.goalWorkC(session).map(value => { pending = Some(value); () }))
@@ -2113,7 +2116,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
               scala.util.boundary.break(())
             }
             val second = read_value[V.GoalPhaseAdvanceResult](_advance_())
-            if (mode == "claude-compiler-refused" || prelaunchOnly) second.issuedWorkContext shouldBe first.issuedWorkContext
+            if (callerRepair) second.issuedWorkContext shouldBe first.issuedWorkContext
             if (prelaunchOnly || apiFormatRoute.nonEmpty) Files.exists(trace) shouldBe false
             else Files.readAllLines(trace).size shouldBe 1
             if (apiFormatRoute.nonEmpty) dailyAttempts shouldBe empty
