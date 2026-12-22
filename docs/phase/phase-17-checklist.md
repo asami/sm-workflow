@@ -73,6 +73,16 @@ then measures diagnostic enrichment before Phase 35 optimizes routing.
   no acceptance. Drop the acknowledgement response, read back the recorded
   decision and redeliver it once. Verify one start, rejection of a crossed
   worker, attempt or candidate, and no work on a superseded attempt.
+  **Reviewer result delivery (Cozy P98-03-views).** Exercise review and
+  re-review through the installed adapter. Confirm that each worker receives
+  the correct result contract and that its verdict, findings, summary and
+  evidence references reach the owner without parent AI transcription.
+  Exercise both acceptance and a request for repair. Replay a passing summary
+  with `outcome=completed` and verify no automatic conversion to `accept`,
+  parent rewrite or duplicate review. Route correction to the same reviewer
+  and verify the original and corrected submissions remain attributable.
+  Confirm exactly one acceptance under
+  [P22-20](phase-22.md#work-specific-result-validation-and-correction).
 - [ ] P17-08 (X7): In a controlled installed environment, verify delegate
   dispatch through checks, local commit, required `publishLocal`, return and
   requester adoption/re-entry. Preserve evidence and fence out duplicate

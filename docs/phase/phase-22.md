@@ -315,6 +315,31 @@ unreadable, preserve the record and expose the last verifiable state and
 later observations to [Phase 37](phase-37.md). Use its reconstruction policy
 and the [Phase 40](phase-40.md) explicit restart boundary.
 
+### Work-specific result validation and correction
+
+Use Cozy P98-03-views to qualify the admission side of
+[P17-07 reviewer result delivery](phase-17.md#reviewer-result-delivery-p17-07).
+The attempted independent re-review submission carried `completed` despite
+a passing summary. The generic conflict about the review report or target
+did not identify which input to correct.
+
+Derive the expected result type from the issued assignment. Construct
+distinct validated values for implementation outcomes and review verdicts.
+Validate before adapter submission and again at the receiving operation
+before any workflow state change. For a review or re-review, reject
+`outcome=completed` with the field, actual value, permitted verdicts for the
+issued kind and correction route. Distinguish a malformed verdict from a
+wrong reviewer, stale candidate or inconsistent findings. Keep the original
+rejected input as diagnostic evidence. Never convert it to approval.
+
+Allow the original reviewer to correct the format for the same pending
+assignment, attempt and candidate in the same Session. Recheck attribution,
+independence, evidence and current revision before admission. Preserve
+applicable validation, pending work and repair counts. Accept the valid
+result once, reconcile duplicates against the recorded decision and reject
+conflicting or superseded results. A changed review target requires normal
+reassessment.
+
 ## P22-21 — Automatic Plan Scope Adjustment
 
 Let GoalPhase extend the current Step's `ownedPaths` in the same Session

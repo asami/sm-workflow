@@ -144,6 +144,30 @@ lost, query the owner's recorded decision before proceeding. A missing
 acknowledgement alone cannot establish that the worker did nothing. Preserve
 the distinction for historical attempts without this protocol.
 
+#### Reviewer result delivery (P17-07)
+
+Use Cozy Phase 98 P98-03-views as the return-path regression. The independent
+re-review reported a pass, but the submitted result carried the implementation
+outcome `completed`. Submission returned HTTP 409. After automatic permission
+review denied a parent-side rewrite, the reviewer supplied `accept` for the
+same candidate. This worker had completed the review, unlike the P98-01-model
+handoff failure in X7.
+
+Select the result contract from the issued work kind and supply it to the
+worker at dispatch. For reviews and re-reviews, forward the reviewer's
+structured verdict, findings, summary and evidence references through the
+installed adapter using the original result or its retained reference.
+Bind delivery to the issued Session, WorkOrder, attempt, reviewer and candidate.
+Keep worker completion separate from the review verdict and workflow acceptance.
+The parent AI must neither transcribe the verdict nor infer it from prose,
+empty findings or a successful process exit.
+
+If the result has the wrong form, report the expected contract to the issuing
+reviewer. Preserve the original submission and use the reviewer's corrected
+result under [P22-20](phase-22.md#p22-20--workflow-state-integrity) while
+the assignment remains current. A format error alone requires no new review.
+Respect execution permission decisions throughout.
+
 ### X11 — Bounded validation evidence (P17-16)
 
 Start with RepositorySync merge validation and share the storage path with

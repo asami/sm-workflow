@@ -135,6 +135,18 @@ changes neither that history nor any earlier successful or uncertain result.
         Preserve the damaged record, identify the last verifiable revision and
         pass later observations to Phase 37. Verify no silent rollback or false
         success and a Phase 40 option when automatic recovery is unsafe.
+  - [ ] P22-20.g: Replay Cozy P98-03-views with a passing summary and
+        `outcome=completed`. Verify implementation accepts this value where
+        valid. For review and re-review, independently test adapter and
+        runtime rejection with a field-specific diagnostic before mutation.
+        Confirm the pending assignment, revision, evidence and counters
+        survive unchanged and no approval is inferred.
+  - [ ] P22-20.h: Submit the original reviewer's corrected `accept` for
+        the same Session, assignment, attempt and candidate. Verify one
+        acceptance across retry and restart, with no repeated review,
+        validation or repair charge for the format error. Reject a parent
+        substitution, wrong reviewer, stale target, contradictory findings
+        and conflicting duplicate without replacing the accepted record.
 - [ ] P22-21: [Automatic Plan Scope Adjustment](phase-22.md#p22-21--automatic-plan-scope-adjustment).
   - [ ] P22-21.a: Through installed GoalPhase, reproduce Cozy P98-02 from
         `1d340300` in isolation with in-progress command and adapter edits.
