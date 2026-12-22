@@ -15,7 +15,7 @@ import org.goldenport.record.Record
 /** Passive endpoint observations in the owning native records. Metrics never
   * select work, authorize an effect, acquire usage or change a close outcome.
   * @since   Oct. 29, 2026
-  * @version Dec.  3, 2026
+  * @version Dec. 22, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhasePhaseMetrics {
@@ -323,7 +323,9 @@ private[smworkflow] object GoalPhasePhaseMetrics {
         val outcome = receipt.flatMap(_.sbt).map(_.outcome)
         val started = receipt.flatMap { value =>
           if (outcome.contains("not-executed")) Some(false)
-          else Option.when(value.processObservation.nonEmpty &&
+          // Managed SBT receipts carry no process observation here. Their SBT facts
+          // come from a completion, and only a launched process has these terminations.
+          else Option.when((value.processObservation.nonEmpty || value.sbt.nonEmpty) &&
             Set("exited", "cancelled", "timed-out").contains(value.termination))(true)
         }
         Some(Json.obj("identity" -> Json.fromString(session + ":validation-intent:" + intent._4),

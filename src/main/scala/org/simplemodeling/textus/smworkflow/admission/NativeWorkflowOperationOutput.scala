@@ -18,7 +18,8 @@ import org.simplemodeling.textus.smworkflow.value as V
   * @since   Oct. 12, 2026
   *  version Oct. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 12, 2026
+  *  version Dec. 12, 2026
+  * @version Dec. 22, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object NativeWorkflowOperationOutput {
@@ -44,10 +45,10 @@ private[smworkflow] object NativeWorkflowOperationOutput {
     V.GoalPhaseWorkView(value.kind, value.purpose, value.stepIdentity, _goal_plan(value.selectedPlan),
       _goal_snapshot(value.originalBase), value.completed.map(_goal_closed), value.candidate.map(_goal_snapshot),
       value.checksReceipt, value.repairDirective.map(d => V.GoalPhaseRepairDirective(d.reason, d.findings)),
-      value.review.map(r => V.GoalPhaseNativeReviewContext(r.changedPaths, r.diff, r.validationProof.fold(
-        r.checks.map(receipt => evidenceOwner.fold(_goal_check(receipt))(owner =>
-          V.GoalPhaseNativeCheckReceipt(receipt.identity, receipt.termination, receipt.exitCode, "", "",
-            receipt.sbt.map(_sbt_facts), None, Some(ReviewCheckEvidence.summary(owner, receipt))))))(_.checks.flatMap(check =>
+      value.review.map(r => V.GoalPhaseNativeReviewContext(r.changedPaths, r.diff, r.validationProof.orElse(
+        // First issue and later reads present the same evidence for the same receipts.
+        evidenceOwner.map(owner => ReviewCheckEvidence.reference(owner, r.checks))).fold(
+        r.checks.map(_goal_check))(_.checks.flatMap(check =>
           check.hcursor.get[String]("checkIdentity").toOption.map(identity => V.GoalPhaseNativeCheckReceipt(identity,
             check.hcursor.get[String]("termination").getOrElse("unavailable"), check.hcursor.get[Int]("exitCode").toOption, "", "",
             check.hcursor.get[WorkflowSbtValidation.Facts]("facts").toOption.map(_sbt_facts), None,

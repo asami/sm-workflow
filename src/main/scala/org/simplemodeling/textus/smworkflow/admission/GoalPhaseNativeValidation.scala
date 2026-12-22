@@ -35,7 +35,8 @@ import GoalPhaseCanonicalCheckConsumption as Q
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 12, 2026
+  *  version Dec. 12, 2026
+  * @version Dec. 22, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeValidation {
@@ -1721,8 +1722,7 @@ private[smworkflow] object GoalPhaseNativeValidation {
       observation: Option[WorkflowSbtCompletion.Observed]): Consequence[Saved] = observation match {
       case None => store.preconditionsC.map(_ => intentRecord)
       case Some(value) => for {
-        _ <- store.preconditionsC
-        intent = intentRecord.payload.sbtIntent.get
+        intent <- Consequence.success(intentRecord.payload.sbtIntent.get)
         receipt <- WorkflowSbtCompletion.receiptC(store.core, check.kind, intent, value, retainFailedSuites = store.whole)
         buildProfiles = Option.when(intent.target.discovery)(
           store.requested.flatMap(_.metadata).filter(_.buildCheckIdentity.contains(check.identity))).toVector.flatten
@@ -1735,6 +1735,9 @@ private[smworkflow] object GoalPhaseNativeValidation {
         payload = if (_not_executed(receipt)) base.payload.copy(stopped = base.payload.stopped :+ receipt, sbtIntent = None)
           else base.payload.copy(receipts = base.payload.receipts :+ receipt, sbtIntent = None, lintRepairs = base.payload.lintRepairs ++
             intent.target.lintInput.flatMap(input => ScalaLintRepair.attest(check.identity, input)).toVector)
+        // Runtime stop closes Git admission too. Save its actual interruption before
+        // any new process; _outcome_c settles the same admitted candidate at Decision.
+        _ <- if (store.compatible(payload) && _returned_interruption(payload)) Consequence.unit else store.preconditionsC
         saved <- store.saveC(_attempt_key("result", index, attempt), intentRecord.record, payload)
         _ <- store.acknowledgeC("goal-check-recorded:" + check.identity)
         _ <- store.evidenceC(payload)

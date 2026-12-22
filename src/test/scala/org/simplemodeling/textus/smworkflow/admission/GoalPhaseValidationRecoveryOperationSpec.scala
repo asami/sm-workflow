@@ -108,6 +108,8 @@ private[admission] trait GoalPhaseValidationRecoveryOperationFixture extends Thr
     if (Files.exists(marker)) Files.readString(marker).linesIterator.map(_.toLong).toVector else Vector.empty
   }
   protected def recoveryStrategyFixture: Boolean = false
+  /** Each reopened runtime issues new process execution IDs, as production does. */
+  override protected def distinct_reopen_ids: Boolean = true
   protected def withRecoveryEpisode(root: Path, initialize: Boolean = false, interrupt: Boolean = false,
     admission: String = "allowed", sequential: Boolean = false,
     acknowledgement: Option[String => Consequence[Unit]] = None,
@@ -195,6 +197,22 @@ private[admission] trait GoalPhaseValidationRecoveryOperationFixture extends Thr
         _ = observed = saved.map(value => N.Saved(value.receipt.next, value.receipt.payload.value))
       } yield ())
       observed
+    }
+    /** Read the retained stream files directly: the output API refuses an
+      * incomplete capture, although an interrupted process keeps its bytes. */
+    def managedOutput(receipt: RepositorySyncNativeMergeValidation.Receipt): (String, String) = {
+      import scala.jdk.CollectionConverters.*
+      val saved = receipt.managedSbt.get
+      val records = Path.of(System.getProperty("user.home"), ".cncf", "process-completions-v2")
+      val directory = scala.util.Using.resource(Files.list(records)) { owners =>
+        owners.iterator().asScala.map(_.resolve(saved.intent.executionId.value)).filter(Files.isDirectory(_)).toVector
+      } match {
+        case Vector(value) => value
+        case values => fail("One managed record is required for the execution, found " + values.size)
+      }
+      Files.size(directory.resolve("stdout")) shouldBe saved.stdoutBytes
+      Files.size(directory.resolve("stderr")) shouldBe saved.stderrBytes
+      (Files.readString(directory.resolve("stdout")), Files.readString(directory.resolve("stderr")))
     }
     def proof(description: V.GoalPhaseValidationRecoveryDescriptionResult, choice: String,
       rationale: String, reference: V.WorkflowArtifactReference, participant: String = "participant"):
@@ -783,8 +801,11 @@ final class GoalPhaseValidationRecoveryOperationSpec extends AnyWordSpec with Gi
         receipt.termination shouldBe "cancelled"
         receipt.exitCode shouldBe None
         receipt.sbt.get.outcome shouldBe WorkflowSbtValidation.Outcome.Incomplete
-        receipt.stdout should include("CANCELLED_COMPILE_STDOUT")
-        receipt.stderr should include("CANCELLED_COMPILE_STDERR")
+        receipt.stdout shouldBe empty
+        receipt.stderr shouldBe empty
+        val (stdout, stderr) = episode.managedOutput(receipt)
+        stdout should include("CANCELLED_COMPILE_STDOUT")
+        stderr should include("CANCELLED_COMPILE_STDERR")
         validation.payload shouldBe result.payload.copy(outcome = Some("failed"))
         validation.payload.selected.map(_.identity) shouldBe Vector("compile", "compile-second")
         validation.payload.receipts.map(_.identity) shouldBe Vector("compile")
@@ -885,14 +906,16 @@ final class GoalPhaseValidationRecoveryOperationSpec extends AnyWordSpec with Gi
           val implementation = episode.advance(identity)
           episode.submitImplementation(implementation).accepted shouldBe true
           When("ordinary Advance reaches the owning UoW's actual admission check")
-          val waiting = episode.advance(identity)
+          val stopped = episode.call("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(identity))
           val current = episode.current(identity)
           val source = current.history.find(_.currentProgression.contains(ProgressionReference("phase.Validation"))).get.revision.value.toString
           failed = episode.retained(identity, source, "check-result-0")
-          Then("one actual admission diagnostic is retained without a process receipt or repair update")
-          waiting.kind shouldBe "Wait"
-          waiting.message should include("admission")
-          waiting.repairProgress shouldBe Some(V.GoalPhaseRepairProgress(0, 0, 2, Some("sm-workflow.repair-trend.v1"), Some(2), Some(2)))
+          Then("the original error returns after its one actual admission diagnostic is retained without a process receipt")
+          stopped match {
+            case Consequence.Failure(cause) => cause.show should include(failed.get.payload.admissionFailures.head.diagnostic)
+            case _ => fail("Expected the original typed pre-launch rejection")
+          }
+          current.currentProgression shouldBe Some(ProgressionReference("phase.Validation"))
           failed.get.payload.admissionFailures.map(_.checkIdentity) shouldBe Vector("compile")
           failed.get.payload.admissionFailures.head.diagnostic.trim should not be empty
           failed.get.payload.receipts shouldBe empty
@@ -1050,7 +1073,8 @@ final class GoalPhaseValidationRecoveryOperationSpec extends AnyWordSpec with Gi
         val result = episode.retained(identity, target.sourceRevision, "check-result-0-retry-1").get
         result.payload.newAttempts shouldBe saved.payload.newAttempts
         result.payload.receipts.head.exitCode shouldBe Some(0)
-        result.payload.receipts.head.stdout should include("COMPILE_GENERATOR_ENTERED")
+        result.payload.receipts.head.stdout shouldBe empty
+        episode.managedOutput(result.payload.receipts.head)._1 should include("COMPILE_GENERATOR_ENTERED")
         episode.retained(identity, target.sourceRevision, "check-result-0") shouldBe None
         compileExecutions(root).size shouldBe 1
         episode.call(R.describeOperation, List(Property("sessionId", identity, None))).isSuccess shouldBe false

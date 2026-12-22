@@ -20,7 +20,7 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Real managed current-workspace acquisition plus retained-native completion
   * and passive caller-resource fixtures. Numeric fixtures are not live usage.
   * @since   Oct. 29, 2026
-  * @version Dec.  3, 2026
+  * @version Dec. 22, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -79,6 +79,8 @@ final class Phase610PhaseMetricsSpec extends AnyWordSpec with Matchers with Give
       val bound = io.circe.parser.parse(current.toJsonStringC.toOption.get).toOption.get.hcursor
       bound.downField("validationAttempts").downN(0).get[String]("outcome").toOption shouldBe None
       bound.downField("validationAttempts").downN(1).get[String]("outcome").toOption shouldBe Some("succeeded")
+      bound.downField("validationAttempts").downN(0).downField("processStarted").focus.forall(_.isNull) shouldBe true
+      bound.downField("validationAttempts").downN(1).get[Boolean]("processStarted").toOption shouldBe Some(true)
       bound.downField("counts").downN(0).get[Int]("completed").toOption shouldBe Some(1)
     }
 
