@@ -60,7 +60,8 @@ import RepositorySyncManagedGitObservation as G
   *  version Oct. 29, 2026
   *  version Nov. 30, 2026
   *  version Dec. 16, 2026
-  * @version Dec. 22, 2026
+  *  version Dec. 22, 2026
+  * @version Dec. 23, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeWorkContinuation {
@@ -7689,12 +7690,13 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             inspected <- plan.source.storage.bindWorkOrderSupersessionC(F.completionOperation, S.inputCodec,
               NativeReviewAttempt.codec)
             pending <- inspected.inspectC(ContinuationIdentity(scope.prior.binding.continuation), plan.pending.identity)(using core.executionContext)
-            _ <- if (pending.exists { value =>
+            matches <- pending.fold(Consequence.success(false))(value => _issued_work_matches_c(plan, value.issued))
+            _ <- if (matches && pending.exists { value =>
                 val available = value.continuation.status match {
                   case ContinuationRuntimePersistence.Status.Available => true
                   case _ => false
                 }
-                value.current.equals(plan.pending) && value.issued.equals(plan.work) && available && value.continuation.claimId.isEmpty
+                value.current.equals(plan.pending) && available && value.continuation.claimId.isEmpty
               })
               Consequence.unit else F.invalid("Claude review WorkOrder is no longer available")
             nonce <- ClaudeCode.ReviewStore.claimC(core, policy, scope)
@@ -7755,7 +7757,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             original.origin.contains(disposition.originContextIdentity))) Consequence.unit
         else F.invalid("The pending review crosses its retained candidate or independent launch owner")
       resource <- _native_review_resource_c(plan, core)
-    } yield GoalPhaseSuspendedReviewRoute.Scope(resource, original.copy(profile = plan.input.operatingProfile))
+    } yield GoalPhaseSuspendedReviewRoute.scope(resource, original, plan.input)
 
     private def _suspended_review_advance_c(plan: Prepared, released: Option[String], core: ActionCall.Core):
       Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = for {
@@ -7791,7 +7793,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           inspected <- plan.source.storage.bindWorkOrderSupersessionC(F.completionOperation, S.inputCodec,
             NativeReviewAttempt.codec)
           pending <- inspected.inspectC(ContinuationIdentity(scope.binding.continuation), plan.pending.identity)(using core.executionContext)
-          _ <- if (pending.exists(value => value.current == plan.pending && value.issued == plan.work &&
+          matches <- pending.fold(Consequence.success(false))(value => _issued_work_matches_c(plan, value.issued))
+          _ <- if (matches && pending.exists(value => value.current == plan.pending &&
               value.continuation.status == ContinuationRuntimePersistence.Status.Available && value.continuation.claimId.isEmpty))
             Consequence.unit else F.invalid("The issued review is no longer available for a release")
           nonce <- GoalPhaseSuspendedReviewRoute.claimC(core, policy, scope)
@@ -8726,10 +8729,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           !withfallback.input.operatingProfile.flatMap(_.dispatchDecision).exists(WorkflowAiDispatch.roleResolved))
         _caller_local_decision_c(withfallback, core)
       else Consequence.success(withfallback)
-      order <- _work_order_c(observed)
-      retained = if (observed.validation.exists(value => observed.input.checksReceipt.contains(_provider_validation_reference(value))))
-        GoalPhaseNativeReview.validationReference(observed.input) else observed.input
-      durable = observed.work.copy(current = order.copy(request = order.request.copy(input = order.request.input.map(_.copy(value = retained)))))
+      durable <- _durable_work_c(observed)
       _ <- issued.suspendC(intent, durable)(using core.executionContext)
       _ = observed.work.current match {
         case order: WorkflowContinuation.WorkOrder[S.Request]
@@ -8828,6 +8828,19 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         work = order.copy(request = order.request.copy(input = order.request.input.map(_.copy(value = input))))
       } yield plan.copy(work = plan.work.copy(current = work), input = input) }
     }
+
+    /** The issued review retains a reference to the validation receipts it was issued with. */
+    private def _durable_work_c(plan: Prepared): Consequence[WorkflowInteraction[S.Request, Nothing]] =
+      _work_order_c(plan).map { order =>
+        val retained = if (plan.validation.exists(value => plan.input.checksReceipt.contains(_provider_validation_reference(value))))
+          GoalPhaseNativeReview.validationReference(plan.input) else plan.input
+        plan.work.copy(current = order.copy(request = order.request.copy(input = order.request.input.map(_.copy(value = retained)))))
+      }
+
+    /** Saved work matches in its retained form, or inline when it was issued before receipt references. */
+    private def _issued_work_matches_c(plan: Prepared, saved: WorkflowInteraction[S.Request, Nothing]): Consequence[Boolean] =
+      if (saved.equals(plan.work)) Consequence.success(true)
+      else _durable_work_c(plan).map(saved.equals(_))
 
     private def _work_order_c(plan: Prepared): Consequence[WorkflowContinuation.WorkOrder[S.Request]] =
       plan.work.current match {

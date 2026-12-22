@@ -19,7 +19,8 @@ import GoalPhaseOrderedProgression as O
   * @since   Nov. 29, 2026
   *  version Nov. 30, 2026
   *  version Dec. 11, 2026
-  * @version Dec. 15, 2026
+  *  version Dec. 15, 2026
+  * @version Dec. 23, 2026
   */
 private[admission] object GoalPhaseNativeReviewAttempt {
   val intentCause = "ordered-native-review-api:intent"
@@ -1255,7 +1256,11 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       (requiredCriteria.isEmpty && result.acceptance.isEmpty)) Consequence.unit
       else F.invalid("follow-up verdict does not cover every applicable criterion")
     request = order.request
-    _ <- if (binding.matches(input) && input.operatingProfile == binding.profile &&
+    // A released review keeps the API assignment of its unstarted attempt.
+    assigned = if (retainedReference.exists(GoalPhaseSuspendedReviewRoute.ownsReference))
+      GoalPhaseSuspendedReviewRoute.scope(resource, binding, input).binding.profile
+      else input.operatingProfile
+    _ <- if (binding.matches(input) && assigned == binding.profile &&
         work.handle.instanceIdentity.value == binding.session && request.runId.value == binding.session &&
         request.continuationId.value == binding.continuation && request.expectedRevision.value == binding.revision.toString &&
         request.evidence.requiredEvidence.isEmpty && request.completion.requiredFacts.isEmpty) Consequence.unit

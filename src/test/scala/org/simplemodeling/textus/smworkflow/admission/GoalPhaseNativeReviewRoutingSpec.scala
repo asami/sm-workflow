@@ -31,7 +31,8 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Executable specification for the actual GoalPhase Advance review route.
   * @since   Nov. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 22, 2026
+  *  version Dec. 22, 2026
+  * @version Dec. 23, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.PackagedRuntimeTestDeclaration])
@@ -1539,17 +1540,27 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
           // Each scenario begins after two actual, admitted native strategy
           // gates. Their controlled designer is isolated from the scenario's
           // routing capabilities, provider counters and model observations.
-          val phasedesign = GoalPhaseStrategy.Design(plan.steps.map(step => GoalPhaseStrategy.Step(step.identity,
-            Vector("Compile the declared fixture sources"), step.ownedPaths, step.dependencies,
-            GoalPhaseStrategy.criteria(plan), Vector("Preserve the scenario's source and routing boundary"),
-            step.checks, Vector("Check interactions with retained evidence"))), GoalPhaseStrategy.criteria(plan),
-            Vector("Preserve independent review and mandatory validation"), plan.phaseChecks)
-          val stepdesign = GoalPhaseStepStrategy.Design(plan.steps.head.ownedPaths,
-            Vector("Keep the scenario's declared invariants"), Vector("Use the adopted Phase strategy"),
-            Vector("Exercise the declared scenario without replacing its provider outcomes"),
-            Vector("Read retained candidate and check receipts"), plan.steps.head.checks,
-            Vector("Review interactions and repair regressions"), "Repair only the declared source paths")
-          socket.installSpiMembers(Vector.empty)
+          val (phasedesign, stepdesign) = GoalPhaseStrategyDesignFixture.designs(plan)
+          // A profile that selects provider routing requires its runner to stay
+          // active, so the design gates see one that accepts no request.
+          socket.installSpiMembers(if (profileDefaultsOnly && !callerOnly) {
+            val inert = new AiRunner {
+              def generate(req: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] =
+                Consequence.operationInvalid("The design gates accept no provider request")
+              def chat(req: AiChatRequest)(using ExecutionContext): Consequence[AiChatResponse] =
+                Consequence.operationInvalid("The design gates accept no provider request")
+              def generateRecord(req: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] =
+                Consequence.operationInvalid("The design gates accept no provider request")
+            }
+            Vector(ResolvedSpiMember[AiRunner](inert, SpiMemberMetadata(socket.spiContract.name, provider.name,
+              ComponentInstanceId.default(provider), capabilities = Set("textus-ai.generic-dispatch.v1",
+                WorkflowAiDispatch.phaseRoutingCapability), isDefault = true)))
+          } else Vector.empty)
+          // Without an explicit origin the runtime profile derives the caller.
+          val designcaller = if (profile.nonEmpty && !explicitOrigin)
+            GoalPhaseNativeExecution.defaultOrigin(effectiveActor, sys.env.get("CODEX_THREAD_ID"))
+              .getOrElse(fail("The fixture participant has no default caller origin"))
+          else caller
           def _strategy_history_(): Vector[HistoryEntry] = {
             var history = Vector.empty[HistoryEntry]
             prepare(call => call.goalCurrentC(session).map(value => { history = value.history; () }))
@@ -1557,45 +1568,15 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
           }
           def admitDesign(kind: String, design: Json): Unit = {
             val ready = read_value[V.GoalPhaseAdvanceResult](_advance_())
-            ready.kind shouldBe "Wait"
-            val summary = ready.controlSummary.get
-            summary.getString("disposition") shouldBe Some("caller-ready")
-            summary.getString("strategyKind") shouldBe Some(kind)
+            val designer = ready.controlSummary.flatMap(_.getString("requestedDesigner"))
             if (repairpreparation || codexReviewOnly)
-              summary.getString("requestedDesigner").exists(_.matches("gpt-6(?:\\.[0-9]+)?-astra")) shouldBe true
-            else summary.getString("requestedDesigner") shouldBe Some("gpt-6.3-astra")
-            val input = V.GoalPhaseStrategicClaimInput(session.value, summary.getString("strategyReference").get,
-              summary.getString("sourceRevision").get, summary.getString("pendingRevision").get,
-              summary.getString("attemptIdentity").get, caller)
-            val ack = _invoke_[V.GoalPhaseStrategicClaimResult]("claimGoalPhaseStrategicAttempt",
-              List(Property("input", input, None)))
-            val execution = "controlled-strategy-designer"
-            val bytes = design.noSpaces
-            val observation = Json.obj("schema" -> "sm-workflow.phase-design-observation.v1".asJson,
-              "callerIdentity" -> ack.callerIdentity.asJson, "participantIdentity" -> ack.participantIdentity.asJson,
-              "request" -> ack.strategyReference.asJson, "work" -> ack.attemptIdentity.asJson, "outcome" -> "completed".asJson,
-              "rawObservation" -> Json.obj("launchReturn" -> Json.obj("task_name" -> execution.asJson),
-                "terminalReturn" -> Json.obj("executorIdentity" -> execution.asJson, "status" -> "completed".asJson,
-                  "resultBytes" -> bytes.asJson), "observed" -> Json.obj("executorIdentity" -> execution.asJson),
-                "designBytes" -> bytes.asJson))
-            val receipt = GoalPhaseStrategy.CallerEvidence("sm-workflow.phase-design-caller-evidence.v1",
-              "project-caller-observed", "goal-phase-dispatch.phase-design.v1", ack.sessionId, ack.strategyReference,
-              ack.attemptIdentity, ack.sourceRevision, ack.pendingRevision, ack.claimRevision, ack.callerIdentity,
-              ack.participantIdentity, observation)
-            val capture = Json.obj("schema" -> "sm-workflow.phase-design-caller-capture.v1".asJson,
-              "claimIdentity" -> Json.obj("sessionId" -> ack.sessionId.asJson, "strategyReference" -> ack.strategyReference.asJson,
-                "attemptIdentity" -> ack.attemptIdentity.asJson, "claimRevision" -> ack.claimRevision.asJson),
-              "state" -> receipt.asJson).noSpaces
-            val evidenceDir = Files.createDirectories(root.resolve("repository/target/strategy-fixture"))
-            val artifact = Files.writeString(evidenceDir.resolve(kind + ".json"), capture)
-            val pointer = GoalPhaseStrategy.CallerResource("sm-workflow.phase-design-caller-resource.v1",
-              artifact.toUri.toString, GoalPhaseStrategy.sha256(capture))
-            val report = V.GoalPhaseStrategicObservationInput(ack.sessionId, ack.strategyReference, ack.sourceRevision,
-              ack.claimRevision, ack.attemptIdentity, pointer.asJson.noSpaces)
-            val result = _invoke_[V.GoalPhaseAdvanceResult]("reportGoalPhaseStrategicObservation",
-              List(Property("input", report, None)))
-            result.controlSummary.flatMap(_.getString("disposition")) shouldBe Some("adopted")
-            result.controlSummary.flatMap(_.getString("observedModel")) shouldBe Some("unknown")
+              designer.exists(_.matches("gpt-6(?:\\.[0-9]+)?-astra")) shouldBe true
+            else designer shouldBe Some("gpt-6.3-astra")
+            GoalPhaseStrategyDesignFixture.admit(root, session.value, designcaller, kind, design, ready,
+              input => _invoke_[V.GoalPhaseStrategicClaimResult]("claimGoalPhaseStrategicAttempt",
+                List(Property("input", input, None))),
+              report => _invoke_[V.GoalPhaseAdvanceResult]("reportGoalPhaseStrategicObservation",
+                List(Property("input", report, None))))
           }
           admitDesign("phase", phasedesign.asJson)
           val phasehistory = _strategy_history_()

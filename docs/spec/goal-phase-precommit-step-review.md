@@ -211,7 +211,12 @@ can render the retained projection directly. Legacy body or excerpt requests
 read the owning source checkpoint, with no latest-check substitution. Existing
 inline WorkOrders are readable without migration. Source checkpoints belong to
 the same retained Session history as their issued work. A missing checkpoint
-or crossed capture cannot establish validation success.
+or crossed capture cannot establish validation success. Claiming a pending review
+for a registered Claude process or an explicit release compares the saved work
+in this retained form, or inline when it was issued before receipt references.
+A release keeps the API assignment of its unstarted attempt when a caller
+fallback has since reissued the review for Codex. The provider result, its
+retained outcome and completion use that assignment.
 
 Use the exact issued `retained_work` reference with
 `WorkflowRetainedWorkService.readWorkflowRetainedWork`, view
