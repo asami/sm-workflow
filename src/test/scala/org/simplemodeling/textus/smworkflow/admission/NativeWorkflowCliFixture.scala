@@ -153,7 +153,7 @@ private[admission] object NativeWorkflowCliFixture {
     val original = Files.readString(descriptor)
     require(original.contains("components: []"), "Only the direct producer fixture descriptor is selected")
     Files.writeString(descriptor, original.replace("components: []",
-      "components:\n  - namespace: org.simplemodeling.textus\n    id: SmWorkflow\n    version: 0.1.1-SNAPSHOT"))
+      "components:\n  - namespace: org.simplemodeling.textus\n    id: SmWorkflow\n    version: 0.1.2-SNAPSHOT"))
     new Scenario(root, host, plan, None, None)
   }
 
@@ -165,7 +165,7 @@ private[admission] object NativeWorkflowCliFixture {
     private val original = Files.readString(descriptor)
     require(original.contains("components: []"), "Select the actual direct producer descriptor once")
     Files.writeString(descriptor, original.replace("components: []",
-      "components:\n  - namespace: org.simplemodeling.textus\n    id: SmWorkflow\n    version: 0.1.1-SNAPSHOT"))
+      "components:\n  - namespace: org.simplemodeling.textus\n    id: SmWorkflow\n    version: 0.1.2-SNAPSHOT"))
     private var index = 0
     def call(service: String, operation: String, parameters: Vector[String]): Result = {
       require(Set("SplitPhaseService", "RepositorySyncService", "JournalService")(service))
@@ -565,6 +565,22 @@ private[admission] object NativeWorkflowCliFixture {
       _candidate_git(Vector("commit", "--no-verify", "--no-gpg-sign", "-m", "Independent imported contribution"))
       _candidate_git(Vector("checkout", "main"))
       _candidate_git(Vector("merge", "--no-ff", "--no-edit", "--no-verify", "--no-gpg-sign", "candidate-import"))
+      candidateHead
+    }
+    /** Upstream implementation of the selected Step joined by one real merge commit. */
+    def mergeCandidateStepWork(anchor: String, stepText: String): String = {
+      require(anchor.matches("[0-9a-f]{40}"), "Select the fixture's actual original base")
+      val repository = Path.of(host.target.root)
+      _candidate_git(Vector("checkout", "-b", "candidate-upstream", anchor))
+      Files.writeString(repository.resolve("docs/phase.md"), stepText)
+      Files.writeString(repository.resolve("docs/imported.md"), "Imported main contribution\n")
+      _candidate_git(Vector("add", "--", "docs/phase.md", "docs/imported.md"))
+      _candidate_git(Vector("commit", "--no-verify", "--no-gpg-sign", "-m", "Upstream Step implementation"))
+      _candidate_git(Vector("checkout", "main"))
+      _candidate_git(Vector("merge", "--no-ff", "--no-commit", "candidate-upstream"))
+      Files.writeString(repository.resolve("docs/resolved.md"), "Merge-owned resolution\n")
+      _candidate_git(Vector("add", "--", "docs/resolved.md"))
+      _candidate_git(Vector("commit", "--no-verify", "--no-gpg-sign", "-m", "Join upstream Step implementation"))
       candidateHead
     }
     def replaceCandidateHistory(): String = {
@@ -1371,7 +1387,7 @@ private[admission] object NativeWorkflowCliFixture {
       host.goal.candidatePaths, Vector.empty, Vector("test"), classification)) ++
       Option.when(repairContinuation)(GoalPhaseOrderedProgression.Step("step-2",
         "Append the next guide entry to docs/phase.md", Vector("docs/phase.md") ++
-          Option.when(documentRevision)("docs/checklist.md"), Vector.empty, Vector("test"), None)) ++
+          Option.when(documentRevision)("docs/checklist.md"), Vector("step-1"), Vector("test"), None)) ++
       laterPlanPurpose.toVector.map(purpose => GoalPhaseOrderedProgression.Step("later-retained-step", purpose,
         host.goal.candidatePaths, Vector("step-1"), Vector("test")))
     val plan = GoalPhaseOrderedProgression.Plan("native-selected-plan", "1", host.goal.input.phaseIdentity,
@@ -2974,7 +2990,7 @@ private[admission] object NativeWorkflowCliFixture {
         |components:
         |  - namespace: org.simplemodeling.textus
         |    id: SmWorkflow
-        |    version: 0.1.1-SNAPSHOT
+        |    version: 0.1.2-SNAPSHOT
         |security:
         |  authentication:
         |    convention: enabled

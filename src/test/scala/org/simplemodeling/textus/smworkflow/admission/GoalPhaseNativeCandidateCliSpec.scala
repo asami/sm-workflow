@@ -1,7 +1,11 @@
 package org.simplemodeling.textus.smworkflow.admission
 
+import io.circe.Json
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path}
+import org.goldenport.Consequence
+import org.goldenport.protocol.Property
+import org.goldenport.protocol.operation.OperationResponse
 import org.scalatest.{GivenWhenThen}
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
@@ -29,6 +33,13 @@ final class GoalPhaseNativeCandidateCliSpec extends AnyWordSpec with Matchers wi
   private def _result(outcome: String) = V.GoalPhaseWorkResult(outcome,
     "SPECIFICATION-OWNED selected candidate disposition", Vector.empty,
     None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
+  /** Execution observation in the role this issued work selected; None when it selected no dispatch. */
+  private def _execution(request: V.GoalPhaseAdvanceResult, name: String, worker: String): V.WorkflowExecutionEvidence = {
+    val role = request.issuedWorkContext.toVector.flatMap(context => Vector("dispatchDecision", "dispatch_decision")
+      .flatMap(json(context.toRecord()).findAllByKey)).flatMap(_.hcursor.get[String]("role").toOption).headOption
+    V.WorkflowExecutionEvidence(Vector(_reference(name)), Some(worker), None,
+      role.map(V.WorkflowExecutionObservation("DELEGATED", "strategy-fixture-caller", worker, _)))
+  }
   private def _submit_call(scenario: F.Scenario, request: V.GoalPhaseAdvanceResult, name: String,
     outcome: String, execution: Option[V.WorkflowExecutionEvidence]): F.Result =
     scenario.call("command", request.submitOperation.get, Vector("--sessionId", request.submitSessionId.get,
@@ -37,7 +48,8 @@ final class GoalPhaseNativeCandidateCliSpec extends AnyWordSpec with Matchers wi
       execution.toVector.flatMap(value => Vector("--executionEvidence", json(value.toRecord()).noSpaces)))
   private def _submit(scenario: F.Scenario, request: V.GoalPhaseAdvanceResult, name: String,
     outcome: String = "completed", execution: Option[V.WorkflowExecutionEvidence] = None): V.GoalPhaseWorkSubmissionResult =
-    _submit_call(scenario, request, name, outcome, execution).business[V.GoalPhaseWorkSubmissionResult]
+    _submit_call(scenario, request, name, outcome,
+      execution.orElse(Some(_execution(request, name, "specification-implementer-" + name)))).business[V.GoalPhaseWorkSubmissionResult]
   private def _save(scenario: F.Scenario, name: String, text: String): String = {
     val file = scenario.root.resolve(name + ".json")
     Files.writeString(file, text, UTF_8)
@@ -45,25 +57,28 @@ final class GoalPhaseNativeCandidateCliSpec extends AnyWordSpec with Matchers wi
   }
   private def _prepare_review(scenario: F.Scenario, observed: F.Result, name: String): V.WorkflowExecutionEvidence = {
     val reference = _reference(name)
-    val execution = V.WorkflowExecutionEvidence(Vector(reference), Some("specification-independent-reviewer-" + name), None, None)
-    val input = V.WorkflowEvidencePreparationInput("GoalPhase", "review", observed.invocation.stdout.toUri.toASCIIString,
+    val request = _read(scenario, observed)
+    val execution = _execution(request, name, "specification-independent-reviewer-" + name)
+    val issued = observed.business[V.GoalPhaseAdvanceResult].retainedWork.map(_.resource)
+      .getOrElse(observed.invocation.stdout.toUri.toASCIIString)
+    val input = V.WorkflowEvidencePreparationInput("GoalPhase", "review", issued,
       _save(scenario, name + "-result", json(_result("accept").toRecord()).noSpaces),
       _save(scenario, name + "-reference", json(reference.toRecord()).noSpaces),
       _save(scenario, name + "-execution", json(execution.toRecord()).noSpaces),
       "normal-development-host", "2026-10-07T00:00:00Z", "entity:smworkflow.cli.host_evidence", None)
     val prepared = scenario.prepareHostInput("prepareEvidence", input.toRecord())
-    prepared.exitCode shouldBe 0
+    withClue(prepared.boundedDiagnostic) { prepared.exitCode shouldBe 0 }
     scenario.selectPreparedImport(prepared)
     execution
   }
   private def _accept_review(scenario: F.Scenario, observed: F.Result, name: String): V.GoalPhaseAdvanceResult = {
-    val request = observed.business[V.GoalPhaseAdvanceResult]
+    val request = _read(scenario, observed)
     val execution = _prepare_review(scenario, observed, name)
     _submit(scenario, request, name, "accept", Some(execution)).accepted shouldBe true
     request
   }
   private def _grant_step(scenario: F.Scenario, waiting: F.Result, name: String): Unit = {
-    val result = waiting.business[V.GoalPhaseAdvanceResult]
+    val result = _read(scenario, waiting)
     result.kind shouldBe "Wait"
     result.authorityContext.get.purpose shouldBe NativeExternalEvidence.Purpose.StepClosure.identity
     val input = V.WorkflowAuthorityPreparationInput(waiting.invocation.stdout.toUri.toASCIIString,
@@ -73,20 +88,91 @@ final class GoalPhaseNativeCandidateCliSpec extends AnyWordSpec with Matchers wi
     prepared.exitCode shouldBe 0
     scenario.selectPreparedImport(prepared)
   }
+  /** Published CAR through the installed launcher, with an isolated home that has
+    * no user configuration or credentials and no admitted external HTTP origin. */
+  private def _select_packaged(scenario: F.Scenario): Unit =
+    sys.props.get("smworkflow.spec.packagedCar").foreach { car =>
+      scenario.selectOfflineAiRuntime()
+      // The same companion capabilities and profile as the packaged assembly descriptor.
+      val assembly = scenario.root.resolve(".textus/assembly.yaml")
+      val companion = "    id: AiRuntime\n    version: 0.2.3-SNAPSHOT\n"
+      val original = Files.readString(assembly)
+      original should include(companion)
+      Files.writeString(assembly, original.replace(companion, companion + "    capabilities: [textus-ai.bounded-task.v1, " +
+        "textus-ai.bounded-included-task.v1, textus-ai.generic-dispatch.v1, textus-ai.provider-routing.v1, " +
+        "textus-ai.codex-caller-selection.v1, textus-ai.claude-structured.v1]\n"))
+      val path = scenario.root.resolve(".textus/config.json")
+      val config = io.circe.parser.parse(Files.readString(path)).fold(error => fail(error.message), identity)
+      val plan = Json.obj("schema" -> Json.fromString("cncf.runtime-http-execution.v1"),
+        "baseUrl" -> Json.fromString("http://127.0.0.1:1/"),
+        "limits" -> Json.obj("connectTimeoutMillis" -> Json.fromInt(1000),
+          "readTimeoutMillis" -> Json.fromInt(10000), "responseBytes" -> Json.fromLong(1048576L)), "grants" -> Json.arr())
+      Files.writeString(path, config.mapObject(_.add("textus.subsystem.http-execution.plan", Json.fromString(plan.noSpaces))
+        .add("textus.ai.bounded-task.openai", Json.fromString("false"))
+        .add("textus.ai.bounded-task.gemma", Json.fromString("false"))
+        .add("textus.ai.profile", Json.fromString("codex-cli"))
+        .add(GoalPhaseNativeExecution.logicalOrigin.name, Json.fromString("strategy-fixture-caller"))).noSpaces)
+      val descriptor = scenario.root.resolve(".textus/test.yaml")
+      Files.writeString(descriptor, """kind: test-descriptor
+        |home:
+        |  mode: isolated
+        |  path: test-home
+        |  inherit:
+        |    runtime: false
+        |    repositories: true
+        |    credentials: false
+        |    local-data: false
+        |""".stripMargin)
+      scenario.selectPackagedInstalled(F.PackagedInstalled(Path.of(sys.props("smworkflow.spec.cncfCommand")),
+        Path.of(car), sys.props.get("smworkflow.spec.cncfRuntime"), Some(descriptor)))
+    }
+  private def _read(scenario: F.Scenario, result: F.Result): V.GoalPhaseAdvanceResult = scenario.readGoalPhaseResult(result)
+
+  /** Answers the runtime's Phase and Step design requests with specification-owned designs. */
+  private def _advance(scenario: F.Scenario, task: Path): F.Result = {
+    def _normalize_(value: Json): Json = GoalPhaseNativeMetadata.normalizePublicJson(value).fold(error => fail(error), identity)
+    def _run_(operation: String, properties: List[Property]): Consequence[OperationResponse] = {
+      val input = properties.map(_.value) match {
+        case List(value: V.GoalPhaseStrategicClaimInput) => value.toRecord()
+        case List(value: V.GoalPhaseStrategicObservationInput) => value.toRecord()
+        case other => fail("Unexpected strategy input: " + other)
+      }
+      val result = scenario.call("command", operation, Vector("--input", json(input).noSpaces))
+      withClue(result.boundedDiagnostic) { result.exitCode shouldBe 0 }
+      val output = io.circe.parser.parse(Files.readString(result.invocation.stdout)).fold(error => fail(error.message), identity)
+      val normalized = Vector("controlSummary", "control_summary").foldLeft(output)((current, key) =>
+        current.mapObject(fields => fields(key).fold(fields)(value => fields.add(key, _normalize_(value)))))
+      new org.goldenport.record.io.RecordDecoder().json(normalized.noSpaces).map(OperationResponse.RecordResponse(_))
+    }
+    def _next_(remaining: Int): F.Result = {
+      val result = scenario.advance(task)
+      val summary = if (result.exitCode != 0) None else result.business[V.GoalPhaseAdvanceResult].controlSummary
+      if (summary.flatMap(_.getString("disposition")).contains("caller-ready")) {
+        withClue(result.boundedDiagnostic) { remaining should be > 0 }
+        val retained = _read(scenario, result)
+        val ready = retained.copy(controlSummary = retained.controlSummary.map(value =>
+          GoalPhaseNativeMetadata.record(_normalize_(json(value)))))
+        GoalPhaseStrategyCallerFixture.adopt(scenario.root, ready.controlSummary.get.getString("strategyKind").get, ready)(_run_)
+        _next_(remaining - 1)
+      } else result
+    }
+    _next_(2)
+  }
   private def _episode(name: String): Episode = {
     val scenario = F.fresh(name, sbtRepair = Some(TypedSbtHostPlanFixture.normalExecutable), repairContinuation = true)
+    _select_packaged(scenario)
     scenario.prepareCandidateBaseline()
     val task = scenario.ownTask("candidate-continuation-task")
     val started = scenario.start().business[V.GoalPhaseStartResult]
     scenario.retain(task, started)
-    val first = scenario.advance(task).business[V.GoalPhaseAdvanceResult]
+    val first = _read(scenario, _advance(scenario, task))
     Files.writeString(Path.of(scenario.host.target.root).resolve("value.txt"), "expected\n")
     _submit(scenario, first, "first-implementation").accepted shouldBe true
-    val reviewcall = scenario.advance(task)
+    val reviewcall = _advance(scenario, task)
     _accept_review(scenario, reviewcall, "first-review").work.get.kind shouldBe "ReviewStep"
-    val waiting = scenario.advance(task)
+    val waiting = _advance(scenario, task)
     _grant_step(scenario, waiting, "first")
-    val second = scenario.advance(task).business[V.GoalPhaseAdvanceResult]
+    val second = _read(scenario, _advance(scenario, task))
     second.work.get.kind shouldBe "ImplementStep"
     second.work.get.stepIdentity shouldBe Some("step-2")
     second.work.get.completed.size shouldBe 1
@@ -117,8 +203,8 @@ final class GoalPhaseNativeCandidateCliSpec extends AnyWordSpec with Matchers wi
       _edit_second(episode)
       val beforechecks = _executions(scenario)
       When("ordinary Advance observes ancestry, stages fixed owned selections and runs the selected checks")
-      val reviewcall = scenario.advance(episode.task)
-      val review = reviewcall.business[V.GoalPhaseAdvanceResult]
+      val reviewcall = _advance(scenario, episode.task)
+      val review = _read(scenario, reviewcall)
       Then("independent ReviewStep sees only the selected Step delta with the actual integrated HEAD")
       review.work.get.kind shouldBe "ReviewStep"
       review.work.get.candidate.get.head shouldBe integrated
@@ -134,7 +220,7 @@ final class GoalPhaseNativeCandidateCliSpec extends AnyWordSpec with Matchers wi
 
       Given("the retained exact candidate/check receipts and a pending independent review request")
       When("a separate ordinary Advance reconstructs the accepted native prefix without resubmitting completed work")
-      scenario.advance(episode.task).business[V.GoalPhaseAdvanceResult] shouldBe review
+      _read(scenario, _advance(scenario, episode.task)) shouldBe review
       Then("reconstruction starts no extra checks and leaves unrelated bytes and index ownership unchanged")
       _executions(scenario).size shouldBe beforechecks.size + 1
       Files.readAllBytes(user).toVector shouldBe userbytes
@@ -143,10 +229,10 @@ final class GoalPhaseNativeCandidateCliSpec extends AnyWordSpec with Matchers wi
 
       Given("specification-owned independent acceptance and an explicit local Step grant via normal host preparation")
       _accept_review(scenario, reviewcall, "second-review")
-      val waiting = scenario.advance(episode.task)
+      val waiting = _advance(scenario, episode.task)
       _grant_step(scenario, waiting, "second")
       When("ordinary Advance commits the selected Step and requests whole-Phase independent review")
-      val phase = scenario.advance(episode.task).business[V.GoalPhaseAdvanceResult]
+      val phase = _read(scenario, _advance(scenario, episode.task))
       Then("actual Git parent is the integrated HEAD and Phase context retains accepted Step evidence without imported work")
       scenario.candidateParent shouldBe integrated
       phase.work.get.kind shouldBe "ReviewPhase"
@@ -165,8 +251,40 @@ final class GoalPhaseNativeCandidateCliSpec extends AnyWordSpec with Matchers wi
       scenario.candidateStatus should include("M docs/user.md")
       scenario.candidateStatus should include("?? docs/local-draft.md")
       _executions(scenario).size shouldBe 3
-      scenario.advance(episode.task).business[V.GoalPhaseAdvanceResult] shouldBe phase.copy(message = phase.work.get.purpose)
+      _read(scenario, _advance(scenario, episode.task)) shouldBe phase.copy(message = phase.work.get.purpose)
       _executions(scenario).size shouldBe 3
+    }
+
+    "close a Step with its already committed merge after checks and independent review of the owned change" in {
+      Given("a second Step whose complete implementation reached the branch as one committed merge")
+      val episode = _episode("candidate-merge")
+      val scenario = episode.scenario
+      val original = episode.first.work.get.originalBase
+      val checks = _executions(scenario)
+      val merge = scenario.mergeCandidateStepWork(original.head,
+        "# Owned native qualification candidate\n\nSecond selected contribution.\n")
+      _submit(scenario, episode.second, "merge-implementation").accepted shouldBe true
+      When("ordinary Advance qualifies the clean merge checkpoint")
+      val reviewcall = _advance(scenario, episode.task)
+      val review = _read(scenario, reviewcall)
+      Then("the selected checks run and the reviewer receives the owned change without unrelated upstream work")
+      review.work.get.kind shouldBe "ReviewStep"
+      review.work.get.candidate.get.head shouldBe merge
+      review.work.get.review.get.changedPaths shouldBe Vector("docs/phase.md")
+      review.work.get.review.get.diff should include("Second selected contribution")
+      review.work.get.review.get.diff should not include "Imported main contribution"
+      review.work.get.review.get.diff should not include "Merge-owned resolution"
+      _executions(scenario).size shouldBe checks.size + 1
+      When("independent acceptance and local Step authority permit closure")
+      _accept_review(scenario, reviewcall, "merge-review")
+      _grant_step(scenario, _advance(scenario, episode.task), "merge")
+      val phase = _read(scenario, _advance(scenario, episode.task))
+      Then("the merge itself becomes the Step result without another commit")
+      phase.work.get.kind shouldBe "ReviewPhase"
+      phase.work.get.completed.map(_.commit.identity).last shouldBe merge
+      scenario.candidateHead shouldBe merge
+      scenario.candidateIndex shouldBe ""
+      phase.work.get.review.get.diff should include("Second selected contribution")
     }
 
     "reject a foreign staged document before any selected staging or checks" in {
@@ -179,7 +297,7 @@ final class GoalPhaseNativeCandidateCliSpec extends AnyWordSpec with Matchers wi
       val index = scenario.candidateIndex
       val checks = _executions(scenario)
       When("ordinary Advance attempts candidate inspection")
-      val failed = scenario.advance(episode.task)
+      val failed = _advance(scenario, episode.task)
       Then("the exact foreign index remains untouched and no owned path or check is executed")
       failed.exitCode should not be 0
       failed.invocation.logs should include("selected Step ownership")
@@ -197,7 +315,7 @@ final class GoalPhaseNativeCandidateCliSpec extends AnyWordSpec with Matchers wi
       _edit_second(episode)
       val checks = _executions(scenario)
       When("ordinary Advance tries to prove a descendant path to the original accepted tip")
-      val failed = scenario.advance(episode.task)
+      val failed = _advance(scenario, episode.task)
       Then("the bounded ancestry refusal occurs before selected staging or validation")
       failed.exitCode should not be 0
       failed.invocation.logs should (include("no common ancestor") or include("no bounded path"))
@@ -212,8 +330,8 @@ final class GoalPhaseNativeCandidateCliSpec extends AnyWordSpec with Matchers wi
         val episode = _episode("candidate-drift-" + drift)
         val scenario = episode.scenario
         _edit_second(episode)
-        val observed = scenario.advance(episode.task)
-        val request = observed.business[V.GoalPhaseAdvanceResult]
+        val observed = _advance(scenario, episode.task)
+        val request = _read(scenario, observed)
         request.work.get.kind shouldBe "ReviewStep"
         val execution = _prepare_review(scenario, observed, "drift-review")
         val checks = _executions(scenario)
