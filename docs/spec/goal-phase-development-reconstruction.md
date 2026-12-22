@@ -94,9 +94,17 @@ When a Step closed on a descendant of the preceding accepted tip, the next
 Step design uses that Step's actual committed tree. Native history binds the
 accepted candidate, its validation and review, and the commit that closed it.
 Before issuing a new design, the runtime checks the recorded Git parent chain
-and each intervening commit's delta. Only disjoint regular-file changes qualify.
-A change to a completed Step's owned paths or the selected Phase or checklist,
-an unsupported Git change, or a contradiction in the lineage stops issuance.
+and each intervening commit's delta. Disjoint regular-file changes qualify.
+A separate commit can also record a document-backed Plan revision that the same
+Session formally adopted before capturing the accepted candidate. The commit
+must modify only its selected Phase document. The parent and child Plan blocks
+must match the previous and adopted Plans, retaining the same checklist
+selection and bindings. Text outside the block must match, including its
+opening and closing lines. The runtime obtains both texts from the verified
+Git delta and consumes an adoption at most once along that lineage.
+
+Other changes to a completed Step's owned paths or the selected documents,
+unsupported Git changes, and contradictions in the lineage stop issuance.
 
 Earlier results remain attached to the candidates they actually qualified.
 The next Step receives the current accepted base and uses its own required

@@ -1,5 +1,6 @@
 package org.simplemodeling.textus.smworkflow.admission
 
+import java.nio.charset.StandardCharsets
 import org.goldenport.Consequence
 import org.goldenport.cncf.action.ActionCall
 import org.goldenport.cncf.processexecution.{GitObjectId, GitOperation, GitTreeChange}
@@ -14,7 +15,17 @@ private[smworkflow] object GoalPhaseRepairPlanningContinuation {
   final case class Proof(candidate: O.Snapshot, parent: O.CandidateContinuation, paths: Vector[String])
     derives io.circe.Codec.AsObject
   final case class AcceptedPredecessor(commit: O.Commit, continuation: O.CandidateContinuation,
-    protectedPaths: Vector[String])
+    protectedPaths: Vector[String], candidateRevision: Option[Long])
+  final case class AdoptedDocumentRevision(previous: O.Plan, revised: O.Plan,
+    documents: GoalPhaseDocumentSource.Bound, adoptedAt: Long)
+
+  def retainedDocumentRevision(previous: O.Plan, revised: O.Plan,
+    previousDocuments: Option[GoalPhaseDocumentSource.Bound], revisedDocuments: Option[GoalPhaseDocumentSource.Bound],
+    adoptedAt: Long): Option[AdoptedDocumentRevision] =
+    previousDocuments.filter(revisedDocuments.contains).filter(_ =>
+      revised.identity == previous.identity && revised.phase == previous.phase &&
+        revised.repository == previous.repository && revised.revision != previous.revision
+    ).map(AdoptedDocumentRevision(previous, revised, _, adoptedAt))
 
   def captureC(d: F.Declaration, core: ActionCall.Core, candidate: GoalPhaseNativeCandidate.Saved,
     validation: GoalPhaseNativeValidation.Saved, step: O.Step,
@@ -72,24 +83,24 @@ private[smworkflow] object GoalPhaseRepairPlanningContinuation {
         .map(Consequence.success).getOrElse(F.invalid("Step strategy predecessor lacks its exact accepted candidate continuation"))
       protectedpaths = (state.plan.steps.take(index + 1).flatMap(_.ownedPaths) ++
         candidates.take(index + 1).flatMap(_.changedPaths)).distinct
-    } yield retained :+ AcceptedPredecessor(closed.commit, proof, protectedpaths) }
+    } yield retained :+ AcceptedPredecessor(closed.commit, proof, protectedpaths, candidate.sourceRevision.toLongOption) }
   }
 
   /** Verify actual Git only before issuing a new strategy. Native replay uses
     * the exact retained Step candidates and the strategy's issued binding. */
   def verifyAcceptedPredecessorsC(core: ActionCall.Core, predecessors: Vector[AcceptedPredecessor],
-    protectedPaths: Vector[String]): Consequence[Unit] =
+    protectedPaths: Vector[String], adoptedRevisions: Vector[AdoptedDocumentRevision]): Consequence[Unit] =
     if (predecessors.isEmpty) Consequence.unit
     else for {
       replacements <- E.executeGitC(core, GitOperation.Replacements).flatMap(_.valueC)
       _ <- if (replacements.isEmpty) Consequence.unit
         else F.invalid("Step strategy cannot verify accepted ancestry through Git replacements")
       _ <- predecessors.foldLeft(Consequence.unit)((previous, value) =>
-        previous.flatMap(_ => _verify_predecessor_c(core, value, protectedPaths)))
+        previous.flatMap(_ => _verify_predecessor_c(core, value, protectedPaths, adoptedRevisions)))
     } yield ()
 
   private def _verify_predecessor_c(core: ActionCall.Core, value: AcceptedPredecessor,
-    protectedpaths: Vector[String]): Consequence[Unit] = for {
+    protectedpaths: Vector[String], adoptedrevisions: Vector[AdoptedDocumentRevision]): Consequence[Unit] = for {
     _ <- value.continuation.lineage.foldLeft(Consequence.unit)((checked, commit) => checked.flatMap(_ =>
       G.commitC(core, commit.identity).flatMap(actual =>
         if (actual.tree == commit.tree && actual.parents == commit.parents) Consequence.unit
@@ -101,16 +112,64 @@ private[smworkflow] object GoalPhaseRepairPlanningContinuation {
     // parent. The gap must preserve previously accepted work and the selected
     // requirements. The newly issued Step uses the closed successor as its base.
     protectedinputs = (value.protectedPaths ++ protectedpaths).distinct
-    _ <- value.continuation.lineage.zip(value.continuation.lineage.drop(1)).foldLeft(Consequence.unit) {
+    // Retained lineage runs from the candidate's parent back to the previous
+    // accepted commit. Consume each adopted transition at most once in Git order.
+    edges = value.continuation.lineage.zip(value.continuation.lineage.drop(1)).reverse
+    _ <- edges.foldLeft(Consequence.success(Set.empty[Long])) {
       case (previous, (next, parent)) => for {
-        _ <- previous
+        used <- previous
         files <- _changes_c(core, parent.tree, next.tree)
         _ <- if (files.isEmpty == (parent.tree == next.tree)) Consequence.unit
           else F.invalid("Step strategy history has a contradictory Git tree delta")
-        _ <- acceptedSourceChangesC(files, protectedinputs)
-      } yield ()
+        applicable = adoptedrevisions.filter(revision =>
+          value.candidateRevision.exists(revision.adoptedAt <= _) && !used(revision.adoptedAt))
+        nextused <- _verify_source_changes_c(core, files, protectedinputs, applicable).map(used ++ _)
+      } yield nextused
     }
   } yield ()
+
+  private def _verify_source_changes_c(core: ActionCall.Core, files: Vector[GitTreeChange], protectedpaths: Vector[String],
+    revisions: Vector[AdoptedDocumentRevision]): Consequence[Option[Long]] =
+    files match {
+      case Vector(change) if change.status == "M" && _regular_source_change(change) &&
+          !_disjoint(change.path.value, protectedpaths) =>
+        val selected = revisions.filter(_.documents.source.phasePath == change.path.value)
+        if (selected.isEmpty) acceptedSourceChangesC(files, protectedpaths).map(_ => None)
+        else for {
+          before <- _blob_text_c(core, change.oldBlob.get)
+          after <- _blob_text_c(core, change.newBlob.get)
+          matched <- adoptedDocumentChangeC(files, selected, before, after)
+          accepted <- matched match {
+            case Some(value) => Consequence.success(Some(value))
+            case None => acceptedSourceChangesC(files, protectedpaths).map(_ => None)
+          }
+        } yield accepted
+      case _ => acceptedSourceChangesC(files, protectedpaths).map(_ => None)
+    }
+
+  private[admission] def adoptedDocumentChangeC(files: Vector[GitTreeChange], revisions: Vector[AdoptedDocumentRevision],
+    before: String, after: String): Consequence[Option[Long]] =
+    files match {
+      case Vector(change) if change.status == "M" && _regular_source_change(change) =>
+        revisions.filter(_.documents.source.phasePath == change.path.value).foldLeft(
+          Consequence.success(Vector.empty[Long])) { (prior, revision) => for {
+            found <- prior
+            matches <- GoalPhaseDocumentPlan.matchesRevisionC(before, after, revision.previous, revision.revised,
+              revision.documents.bindings)
+          } yield if (matches) found :+ revision.adoptedAt else found
+        }.map {
+          case Vector(revision) => Some(revision)
+          case _ => None
+        }
+      case _ => Consequence.success(None)
+    }
+
+  private def _blob_text_c(core: ActionCall.Core, identity: GitObjectId): Consequence[String] = for {
+    blob <- E.executeGitC(core, GitOperation.BlobContent(identity)).flatMap(_.valueC)
+    text <- blob.text.filter(value => !value.contains('\u0000') &&
+      value.getBytes(StandardCharsets.UTF_8).toVector == blob.bytes).map(Consequence.success)
+      .getOrElse(F.invalid("Adopted Phase document requires complete UTF-8 Git text"))
+  } yield text
 
   private[admission] def acceptedSourceChangesC(files: Vector[GitTreeChange],
     protectedPaths: Vector[String]): Consequence[Unit] =

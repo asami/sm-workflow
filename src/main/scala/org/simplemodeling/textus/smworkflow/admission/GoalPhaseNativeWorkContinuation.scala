@@ -403,6 +403,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     priorReviews: Vector[GoalPhaseNativeReview.Prior] = Vector.empty,
     interveningReview: Option[GoalPhaseNativeReview.InterveningEvidence] = None,
     completedCandidates: Vector[GoalPhaseNativeCandidate.Payload] = Vector.empty,
+    adoptedDocumentRevisions: Vector[GoalPhaseRepairPlanningContinuation.AdoptedDocumentRevision] = Vector.empty,
     inspectionSource: Option[InstanceRecord] = None,
     sourceHistoryRecoveryConsumed: Boolean = false,
     consumedhistorysubjects: Set[ContextReference] = Set.empty,
@@ -3526,7 +3527,10 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                 policy <- P.retainedPolicyC(cursor.documentpolicy, value.controller.plan, selectedpaths)
                 nextport = if (projected.nonEmpty) new Port(d.copy(candidatePaths = selectedpaths), definition,
                   acknowledgement, _projection_mode = true) else this
+                documentrevision = GoalPhaseRepairPlanningContinuation.retainedDocumentRevision(cursor.controller.plan,
+                  value.controller.plan, cursor.documents, value.documents, value.record.revision.value)
                 result <- nextport._next_cursor_c(cursor.copy(from = value.record, controller = value.controller,
+                  adoptedDocumentRevisions = cursor.adoptedDocumentRevisions ++ documentrevision,
                   adoptedRepair = Option.when(value.controller.stage == O.Stage.Repair)(value.controller),
                   projectedpaths = projected.orElse(cursor.projectedpaths),
                   documents = value.documents, documentpolicy = policy, candidate = None, validation = None,
@@ -3589,7 +3593,11 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                     DependencyDevelopmentDelivery.humanScopeApproval(choice))(
                     Comparison.Approval(answer.continuationId.value, pending.revision.value.toString,
                       Some(next.revision.value.toString), input.developmentOccurredAt))
+                  documentrevision = Option.when(choice == "AdoptPlanRevision")(
+                    GoalPhaseRepairPlanningContinuation.retainedDocumentRevision(cursor.controller.plan, state.plan,
+                      cursor.documents, documents, next.revision.value)).flatten
                   resumed = cursor.copy(from = next, controller = state, documents = documents, deferredHuman = deferred,
+                    adoptedDocumentRevisions = cursor.adoptedDocumentRevisions ++ documentrevision,
                     operations = cursor.operations.copy(approvals = cursor.operations.approvals ++ approval),
                     metricRequests = cursor.metricRequests :+ Comparison.NativeWork(input.work.stepIdentity,
                       "HumanDecision", None, Some(answer.continuationId.value), Some("completed"),
@@ -5535,7 +5543,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
               val documents = cursor.documents.toVector.flatMap(value =>
                 Vector(value.source.phasePath, value.source.checklistPath))
               val protectedpaths = documents ++ cursor.documentpolicy.toVector.flatMap(_.paths) ++ N.managementPaths(cursor.findings)
-              GoalPhaseRepairPlanningContinuation.verifyAcceptedPredecessorsC(core, predecessors, protectedpaths)
+              GoalPhaseRepairPlanningContinuation.verifyAcceptedPredecessorsC(core, predecessors, protectedpaths,
+                cursor.adoptedDocumentRevisions)
             }
           output <- GoalPhaseStrategy.advanceC(source, d, cursor.from, phase, cursor.stepStrategy, core, Some(binding))
         } yield output

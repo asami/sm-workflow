@@ -394,6 +394,58 @@ final class GoalPhaseStepPlanningContinuationSpec extends AnyWordSpec with Match
       refused shouldBe Vector.fill(7)(false)
     }
 
+    "admit only the retained document Plan revision across an accepted Step's Git gap" in {
+      Given("a Phase document committed after adoption to record the next Plan revision")
+      val plan = O.Plan("fixture-plan", "1", "fixture-phase", "fixture-repository", Vector(
+        O.Step("first", "Record prior work", Vector("src/one.scala"), Vector.empty, Vector("compile")),
+        O.Step("second", "Complete current work", Vector("src/two.scala"), Vector("first"), Vector("compile")),
+        O.Step("third", "Design the next work", Vector("src/three.scala"), Vector("second"), Vector("compile"))
+      ), Vector("compile"))
+      val source = GoalPhaseDocumentSource.Source("plans/current.md", "plans/checklist.md")
+      val bindings = plan.steps.map(step => GoalPhaseDocumentPlan.Binding(step.identity, Vector(step.identity)))
+      val documents = GoalPhaseDocumentSource.Bound(source, bindings,
+        plan.steps.map(step => GoalPhaseDocumentPlan.Item(step.identity, step.purpose, false)))
+      val revised = plan.copy(revision = "2", steps = plan.steps.updated(1,
+        plan.steps(1).copy(ownedPaths = plan.steps(1).ownedPaths :+ "build.sbt")))
+      val adoption = GoalPhaseRepairPlanningContinuation.retainedDocumentRevision(plan, revised,
+        Some(documents), Some(documents), 20L).get
+      def _document_(selected: O.Plan, items: Vector[GoalPhaseDocumentPlan.Binding] = bindings): String =
+        "# Phase\n\n```sm-workflow-plan\n" + Json.obj(
+          "schemaVersion" -> Json.fromString("sm-workflow.phase-plan.v1"),
+          "plan" -> selected.asJson,
+          "bindings" -> Json.fromValues(items.map(row => Json.obj(
+            "step" -> Json.fromString(row.step), "items" -> row.items.asJson)))).spaces2 + "\n```\n"
+      val change = GitTreeChange("100644", "100644", Some(take(GitObjectId.parseC("a" * 40))),
+        Some(take(GitObjectId.parseC("b" * 40))), "M", take(GitPath.parseC(source.phasePath)))
+      val before = _document_(plan)
+      val after = _document_(revised)
+      val protectedpaths = Vector(source.phasePath, source.checklistPath, "src/two.scala")
+      def _observed_(files: Vector[GitTreeChange], oldtext: String, newtext: String,
+        retained: Vector[GoalPhaseRepairPlanningContinuation.AdoptedDocumentRevision] = Vector(adoption)) =
+        take(GoalPhaseRepairPlanningContinuation.adoptedDocumentChangeC(files, retained, oldtext, newtext))
+
+      When("the Git change is compared with the same Session's recorded transition")
+      val accepted = _observed_(Vector(change), before, after)
+
+      Then("only the exact Plan materialization is admitted at the protected boundary")
+      accepted shouldBe Some(20L)
+      GoalPhaseRepairPlanningContinuation.acceptedSourceChangesC(Vector(change), protectedpaths).isSuccess shouldBe false
+      _observed_(Vector(change), before, after, Vector.empty) shouldBe None
+      _observed_(Vector(change), before, after, Vector(adoption, adoption.copy(adoptedAt = 21L))) shouldBe None
+      _observed_(Vector(change), _document_(plan.copy(revision = "0")), after) shouldBe None
+      _observed_(Vector(change), before, _document_(revised.copy(repairLimit = 9), bindings)) shouldBe None
+      _observed_(Vector(change), before, _document_(revised, bindings.reverse)) shouldBe None
+      _observed_(Vector(change), before, after + "Unadopted prose\n") shouldBe None
+      _observed_(Vector(change.copy(newMode = "100755")), before, after) shouldBe None
+      Vector(source.checklistPath, "src/two.scala").foreach { path =>
+        val extra = change.copy(path = take(GitPath.parseC(path)))
+        _observed_(Vector(change, extra), before, after) shouldBe None
+        _observed_(Vector(extra), before, after) shouldBe None
+      }
+      GoalPhaseRepairPlanningContinuation.retainedDocumentRevision(plan, revised, Some(documents),
+        Some(documents.copy(items = Vector.empty)), 20L) shouldBe None
+    }
+
     "issue the next design after accepted work and a disjoint code commit without replaying prior work" in {
       Vector("planning", "code", "protected").foreach { scenario => new GoalPhaseStepReviewRequestFixture {
         override protected def recoveryStrategyFixture: Boolean = true
