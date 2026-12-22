@@ -177,3 +177,9 @@ changes neither that history nor any earlier successful or uncertain result.
       including restart, retry and delegated return. Confirm stable replay
       keys, original evidence and repair history, unchanged external IDs
       and zero duplicate assignments or effects.
+- [ ] P22-23: [Native candidate CLI qualification](phase-22.md#p22-23--native-candidate-cli-qualification).
+      Attribute the "Packaged Scala tools require the actual selected CAR
+      archive" startup refusal shared by the five deferred
+      `GoalPhaseNativeCandidateCliSpec` cases, including the change that
+      introduced it. Pass all five through an actual selected CAR and
+      preserve the original failed results.
