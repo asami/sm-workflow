@@ -25,7 +25,7 @@ import RepositorySyncPostReviewValidation as P
   * review. Native references retain the old checks and decision-needed result.
   * @since   Nov.  3, 2026
   *  version Nov. 26, 2026
-  * @version Dec. 15, 2026
+  * @version Dec. 22, 2026
   */
 private[smworkflow] object RepositorySyncReviewInputContinuation {
   val policy = "sm-workflow.repository-sync-review-input-continuation.v3"
@@ -36,6 +36,15 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
     "records direction only. Ordinary Advance observes the configured Git ignore exception, then runs the fixed FixCheck. " +
     "Both actual successes are required before fresh independent detailed review of the same candidate. " +
     "Original successful checks and the decision-needed review are retained. Both lifecycle assertion flags are false. Defer writes nothing."
+  private val _native_supplemental_message = "The corrected host input mapping requires additional validation. Human adoption " +
+    "records direction only. Ordinary Advance runs each registered check named in the target once, in its declared order. " +
+    "Every added check must succeed before fresh independent detailed review of the same candidate. " +
+    "Original successful checks and the decision-needed review are retained. Both lifecycle assertion flags are false. Defer writes nothing."
+  private def _target_message(target: Target): String = target.supplemental match {
+    case None => message
+    case Some(plan) if plan.native.isEmpty => _supplemental_message
+    case Some(_) => _native_supplemental_message
+  }
   val message = "The corrected host document-input mapping is a proposal only. Adoption retains the original " +
     "successful checks and decision-needed review, and stores source direction only. Separate ordinary Advance " +
     "creates a revised validation source and requests fresh independent detailed review of unresolved coverage " +
@@ -99,6 +108,7 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
   enum RefusalKind(val wire: String) {
     case NotDispatched extends RefusalKind("not-dispatched")
     case CandidateDrifted extends RefusalKind("candidate-drifted")
+    case PrerequisiteUnavailable extends RefusalKind("prerequisite-unavailable")
   }
   object RefusalKind {
     given Encoder[RefusalKind] = Encoder.encodeString.contramap(_.wire)
@@ -111,15 +121,25 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
     given Decoder[SupplementalRefusal] = deriveDecoder[SupplementalRefusal].emap(value =>
       Either.cond(value.detail.trim.nonEmpty, value, "Supplemental refusal requires its actual detail"))
   }
+  /** `native` holds the added registered checks in declaration order. */
   final case class SupplementalEvidence(git: Option[P.GitReceipt], lint: Option[C.Receipt],
-    refusal: Option[SupplementalRefusal] = None)
+    refusal: Option[SupplementalRefusal] = None, native: Vector[C.Receipt] = Vector.empty) {
+    def nonEmpty: Boolean = git.nonEmpty || lint.nonEmpty || native.nonEmpty
+  }
   object SupplementalEvidence {
-    given Encoder[SupplementalEvidence] = deriveEncoder[SupplementalEvidence].mapJson(_.dropNullValues)
-    private val _decoder: Decoder[SupplementalEvidence] = deriveDecoder
-    given Decoder[SupplementalEvidence] = Decoder.instance(cursor => _decoder(cursor).flatMap(value =>
-      if ((value.git.nonEmpty || (value.lint.isEmpty && value.refusal.exists(_.kind == RefusalKind.NotDispatched))) &&
-          value.asJson == cursor.value) Right(value)
-      else Left(io.circe.DecodingFailure("Supplemental evidence requires its exact typed receipt fields", cursor.history))))
+    given Encoder[SupplementalEvidence] = deriveEncoder[SupplementalEvidence].mapJson(_.dropNullValues.mapObject(fields =>
+      if (fields("native").exists(_.asArray.exists(_.isEmpty))) fields.remove("native") else fields))
+    given Decoder[SupplementalEvidence] = Decoder.instance(cursor => for {
+      git <- GoalPhaseNativeMetadata.optional[P.GitReceipt](cursor, "git")
+      lint <- GoalPhaseNativeMetadata.optional[C.Receipt](cursor, "lint")
+      refusal <- GoalPhaseNativeMetadata.optional[SupplementalRefusal](cursor, "refusal")
+      native <- GoalPhaseNativeMetadata.optional[Vector[C.Receipt]](cursor, "native")
+      value = SupplementalEvidence(git, lint, refusal, native.getOrElse(Vector.empty))
+      _ <- Either.cond((value.git.nonEmpty || (value.lint.isEmpty &&
+          (value.native.nonEmpty || value.refusal.exists(_.kind == RefusalKind.NotDispatched)))) &&
+          value.asJson == cursor.value, (),
+        io.circe.DecodingFailure("Supplemental evidence requires its exact typed receipt fields", cursor.history))
+    } yield value)
   }
   final case class Source(session: F.Session, store: N.Store, candidate: N.Candidate,
     saved: R.SavedReview, target: Target)
@@ -169,9 +189,8 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
   private val _different_selection = "Proposed impact selects different ordered checks from the original successful selection"
   private val _unresolved_supplement = "Configured post-review inputs still require an exact supplemental validation plan"
 
-  private def _obligations(binding: P.Binding): Vector[String] = binding.ignoreFile +: binding.lintInputs
   private def _configured_obligation(original: D.Assessment, validation: C.Policy): Boolean =
-    validation.impact.flatMap(_.postReviewValidation).exists(binding => _obligations(binding).exists(original.unknownPaths.contains))
+    validation.impact.flatMap(_.postReviewValidation).exists(binding => binding.obligations.exists(original.unknownPaths.contains))
 
   private def _uncovered(original: D.Assessment, proposed: D.Assessment, validation: C.Policy,
     selected: Vector[C.Check]): Vector[String] = {
@@ -184,16 +203,18 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
     selected: Vector[C.Check]): Option[P.Plan] =
     if (!_configured_obligation(original, validation) || validation.setupRequired.nonEmpty) None
     else P.selectC(validation, selected, _uncovered(original, proposed, validation, selected)).toOption.flatten
-      .filter(plan => validation.checks == (selected :+ plan.check) &&
-        _obligations(plan.binding).forall(original.unknownPaths.contains))
+      .filter(plan => validation.checks == (selected ++ plan.checks) &&
+        plan.binding.obligations.forall(original.unknownPaths.contains))
 
   private def _applicability_issues(original: D.Assessment, proposed: D.Assessment, validation: C.Policy,
     selected: Vector[C.Check], supplemental: Option[P.Plan]): Vector[String] = {
     val issues = eligibilityIssues(original, proposed, validation, selected)
     supplemental match {
       case Some(plan) =>
-        val covered = _obligations(plan.binding).map(_uncovered_issue + _)
-        val expanded = validation.impact.exists(p => RepositorySyncProgramImpact.selectRetained(p, proposed, selected).checks == (selected :+ plan.check))
+        val covered = plan.binding.obligations.map(_uncovered_issue + _)
+        // The retained checks and the exact added checks together decide whether this is still the original FULL selection.
+        val combined = selected ++ plan.checks
+        val expanded = validation.impact.exists(p => RepositorySyncProgramImpact.selectRetained(p, proposed, combined).checks == combined)
         issues.filterNot(issue => covered.contains(issue) || (expanded && issue == _different_selection))
       case None if _configured_obligation(original, validation) => issues :+ _unresolved_supplement
       case None => issues
@@ -266,8 +287,43 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
     (t.continuationPolicy != supplementalPolicy || t.validationPolicy.mode == "required")
   def decodeTarget(value: Json): Either[String, Target] = Option(value).toRight("Review-input target is absent")
     .flatMap(_.as[Target].left.map(_.message))
-  def decodePublicTarget(value: Json): Either[String, Target] =
-    GoalPhaseNativeMetadata.normalizePublicJson(value).flatMap(decodeTarget)
+  def decodePublicTarget(value: Json): Either[String, Target] = for {
+    entries <- _map_environments(value)(_environment_entries)
+    normalized <- GoalPhaseNativeMetadata.normalizePublicJson(entries)
+    literal <- _map_environments(normalized)(_environment_object)
+    target <- decodeTarget(literal)
+  } yield target
+
+  // Environment names of a fixed host binding are literals. The public form lists them
+  // as name/value entries because public object keys follow the input naming rule.
+  private val _fixed_binding_names = Set("fixedBinding", "fixed_binding", "fixed-binding")
+  private def _map_environments(value: Json)(convert: Json => Either[String, Json]): Either[String, Json] = {
+    def _fields_(fields: Vector[(String, Json)])(f: (String, Json) => Either[String, Json]): Either[String, Json] =
+      fields.foldLeft[Either[String, Vector[(String, Json)]]](Right(Vector.empty)) { case (prior, (key, nested)) =>
+        prior.flatMap(done => f(key, nested).map(converted => done :+ (key -> converted)))
+      }.map(converted => Json.obj(converted*))
+    value.arrayOrObject[Either[String, Json]](Right(value),
+      items => items.foldLeft[Either[String, Vector[Json]]](Right(Vector.empty)) { (prior, item) =>
+        prior.flatMap(done => _map_environments(item)(convert).map(done :+ _))
+      }.map(Json.fromValues(_)),
+      fields => _fields_(fields.toVector) { (key, nested) =>
+        nested.asObject.filter(_ => _fixed_binding_names(key)) match {
+          case Some(binding) => _fields_(binding.toVector)((name, field) => if (name == "environment") convert(field) else Right(field))
+          case None => _map_environments(nested)(convert)
+        }
+      })
+  }
+  private def _environment_entries(value: Json): Either[String, Json] = Right(value.asObject.filter(_.nonEmpty).fold(value)(fields =>
+    Json.fromValues(fields.toVector.sortBy(_._1).map((name, field) => Json.obj("name" -> name.asJson, "value" -> field)))))
+  private def _environment_object(value: Json): Either[String, Json] = value.asArray.fold[Either[String, Json]](Right(value)) { entries =>
+    val fields = entries.flatMap(entry => for {
+      field <- entry.asObject if field.keys.toSet == Set("name", "value")
+      name <- field("name").flatMap(_.asString).filter(_.nonEmpty)
+      text <- field("value").filter(_.isString)
+    } yield name -> text)
+    Either.cond(entries.nonEmpty && fields.size == entries.size && fields.map(_._1).distinct.size == fields.size,
+      Json.obj(fields*), "Public fixed binding environment requires distinct name/value text entries")
+  }
   def decodeAnswer(value: Json): Either[String, RepositorySyncValidationContinuation.Answer] = for {
     wire <- Option(value).toRight("Review-input answer is absent")
     answer <- wire.as[RepositorySyncValidationContinuation.Answer].left.map(_.message)
@@ -276,7 +332,9 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
   } yield answer
   def decodePublicAnswer(value: Json): Either[String, RepositorySyncValidationContinuation.Answer] =
     GoalPhaseNativeMetadata.normalizePublicJson(value).flatMap(decodeAnswer)
-  def targetRecord(value: Target): Record = GoalPhaseNativeMetadata.record(value.asJson)
+  def targetRecord(value: Target): Record = _public_record(value.asJson)
+  private def _public_record(value: Json): Record =
+    GoalPhaseNativeMetadata.record(_map_environments(value)(_environment_entries).getOrElse(value))
   def bindingC(component: String, target: Target, choice: String, rationale: String, participant: String,
     reference: ContextReference, ended: Boolean, accepted: Boolean): Consequence[Json] =
     if (!validTarget(target) || component != target.componentInstance || !availableChoices(target).contains(choice) ||
@@ -318,7 +376,7 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
     changes = (localdelta ++ remotedelta).groupBy(_.path.value)
     workspace <- WorkspaceId.parseC(RepositorySyncDirectoryList.workspace(store.core, "sm-workflow-repository"))
     target = FileTarget(workspace)
-    matches <- _obligations(plan.binding).foldLeft(Consequence.success(true)) { (previous, path) =>
+    matches <- plan.binding.obligations.foldLeft(Consequence.success(true)) { (previous, path) =>
       previous.flatMap {
         case false => Consequence.success(false)
         case true =>
@@ -337,6 +395,15 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
       }
     }
   } yield matches
+
+  private def _host_scope_issue(store: N.Store, plan: P.Plan): Option[String] = P.qualifyHostC(store, plan) match {
+    case Consequence.Success(_) => None
+    case Consequence.Failure(_) if plan.native.isEmpty =>
+      Some("Fixed typed Git ignore and FixCheck bindings must match the candidate repository and configured inputs")
+    case Consequence.Failure(conclusion) =>
+      Some(("Added check setup required. Correct the host binding, then describe this Session again: " + conclusion.show)
+        .map(character => if (character.isControl) ' ' else character).trim)
+  }
 
   /** Authenticate original receipts in their source namespace. Required-lint
     * seeds keep their original provenance; they acquire no replacement rows. */
@@ -368,7 +435,8 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
         else _load_c(store, N.candidateKey(candidate.namespace, "validation-result-" + (index - 1))).map(_.record)
       _ <- if (intentprefix == intent.record && resultprefix == result.record &&
           result.record.revision == intent.record.revision.next && result.record.history.dropRight(1) == intent.record.history &&
-          intent.payload == candidate.pending.payload.copy(stage = "ValidationChecking", validation = Some(state.copy(receipts = state.receipts.take(index)))) &&
+          intent.payload == candidate.pending.payload.copy(stage = "ValidationChecking", validation = Some(
+            RepositorySyncValidationContinuation.intentState(state, index, current.identity))) &&
           result.payload == candidate.pending.payload.copy(stage = "ValidationChecking", validation = Some(state.copy(receipts = state.receipts.take(index + 1)))) &&
           intent.record.causation.value == "native-repository:" + store.identity + ":" + N.phaseKey(store.phase, candidate.namespace, "validation-intent-" + index) &&
           result.record.causation.value == "native-repository:" + store.identity + ":" + N.phaseKey(store.phase, candidate.namespace, "validation-result-" + index) &&
@@ -430,7 +498,7 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
     (proposedpolicy, proposed) = proposal
     supplemental = _plan(original, proposed, validation, state.selected)
     present <- supplemental.fold(Consequence.success(true))(plan => _candidate_inputs_c(store, candidate.pending, plan))
-    definedscope = supplemental.forall(plan => P.qualifyLintWorkspaceC(store, plan).isSuccess)
+    scopeissue = supplemental.flatMap(_host_scope_issue(store, _))
     native <- G.inspectC(core)
     tree <- G.indexTreeC(core)
     _ <- C.preconditionsC(store, candidate.pending)
@@ -438,7 +506,7 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
       (if (C.applies(state, validation)) Vector.empty else Vector("Current validation mode or selected check effects differ")) ++
       (if (proposedpolicy.nonEmpty) Vector.empty else Vector("Current proposed document-input mapping is absent")) ++
       (if (present) Vector.empty else Vector("Supplemental inputs must be regular indexed blobs with matching physical worktree bytes")) ++
-      (if (definedscope) Vector.empty else Vector("Fixed typed Git ignore and FixCheck bindings must match the candidate repository and configured inputs"))).distinct
+      scopeissue).distinct
     target = Target(identity, session.context, core.component.get.core.instanceId.canonicalKey,
       candidate.pending.payload.root, declaration.target.endpoint, current.revision.value.toString, current.causation.value,
       candidate.namespace, Candidate(NativeReference(ContextReference(identity + ":native-" + store.key(N.pendingKey(candidate.namespace, candidate.pending)), "1"),
@@ -513,7 +581,7 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
     validation: C.Policy, acknowledge: String => Consequence[Unit], review: R.Port): Consequence[V.RepositorySyncValidationContinuationDescriptionResult] =
     sourceC(identity, declaration, definition, core, validation, acknowledge, review).map(source =>
       V.RepositorySyncValidationContinuationDescriptionResult(identity, "adoption-required",
-        if (source.target.continuationPolicy == supplementalPolicy) _supplemental_message else message,
+        _target_message(source.target),
         source.target.componentInstance, targetRecord(source.target), availableChoices(source.target), RepositorySyncValidationContinuation.adoptionOperation))
   def adoptC(input: V.RepositorySyncValidationContinuationAdoptionInput, declaration: F.Declaration,
     definition: DefinitionBinding, core: ActionCall.Core, validation: C.Policy,
@@ -586,59 +654,97 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
     }
   } yield adoption
 
-  private enum SupplementalStep(val suffix: String) {
+  private[admission] enum SupplementalStep(val suffix: String) {
     case Adopted extends SupplementalStep("adopted")
     case GitIntent extends SupplementalStep("git-intent")
     case GitResult extends SupplementalStep("git-result")
     case LintIntent extends SupplementalStep("lint-intent")
     case LintResult extends SupplementalStep("lint-result")
+    case NativeIntent(index: Int) extends SupplementalStep("native-" + (index + 1) + "-intent")
+    case NativeResult(index: Int) extends SupplementalStep("native-" + (index + 1) + "-result")
+
+    def result: Option[SupplementalStep] = this match {
+      case GitIntent => Some(GitResult)
+      case LintIntent => Some(LintResult)
+      case NativeIntent(index) => Some(NativeResult(index))
+      case _ => None
+    }
   }
-  private final case class SupplementalTransition(step: SupplementalStep, retryOf: Option[String] = None)
+  /** Each effect has one intent, in the order Git, FixCheck, then declared native checks. */
+  private def _intents(plan: P.Plan): Vector[SupplementalStep] =
+    (if (plan.binding.hasLint) Vector(SupplementalStep.GitIntent, SupplementalStep.LintIntent) else Vector.empty) ++
+      plan.native.indices.map(SupplementalStep.NativeIntent(_))
+  private[admission] final case class SupplementalTransition(step: SupplementalStep, retryOf: Option[String] = None)
   private final case class SupplementalProgress(transition: SupplementalTransition, native: N.Stage,
     results: Map[SupplementalStep, N.Stage] = Map.empty) {
     def step: SupplementalStep = transition.step
 
-    def followedBy(next: SupplementalTransition, saved: N.Stage): SupplementalProgress = next.step match {
-      case SupplementalStep.GitResult | SupplementalStep.LintResult =>
-        SupplementalProgress(next, saved, results.updated(next.step, saved))
-      case _ => SupplementalProgress(next, saved, results)
-    }
+    def followedBy(next: SupplementalTransition, saved: N.Stage): SupplementalProgress =
+      SupplementalProgress(next, saved, if (next.step.result.isEmpty) results.updated(next.step, saved) else results)
   }
   private val _admitted = ProgressionReference("sync.ReviewInputContinuationAdmitted")
   private def _supplemental_key(target: Target, transition: SupplementalTransition): String =
     "review-inputs-" + target.frontierRevision + "-" + transition.step.suffix +
       transition.retryOf.fold("")(revision => "-retry-after-" + revision)
 
-  private def _actual_lint(receipt: C.Receipt, plan: P.Plan): Boolean =
-    receipt.identity == plan.check.identity && receipt.sbt.exists(_.kind == plan.check.kind) &&
+  private def _actual_lint(receipt: C.Receipt, check: C.Check): Boolean =
+    receipt.identity == check.identity && receipt.sbt.exists(_.kind == check.kind) &&
       receipt.processObservation.nonEmpty && C.storedProductOutputValid(receipt)
 
-  private def _matches_outcome(hasreceipt: Boolean, refusal: Option[SupplementalRefusal]): Boolean = refusal.map(_.kind) match {
-    case Some(RefusalKind.NotDispatched) => !hasreceipt
-    case Some(RefusalKind.CandidateDrifted) | None => hasreceipt
-  }
+  private def _actual_native(receipt: C.Receipt, check: C.Check): Boolean =
+    receipt.identity == check.identity && C.receiptMatches(receipt, check)
+
+  private def _matches_outcome(receipt: Option[C.Receipt], hasreceipt: Boolean, refusal: Option[SupplementalRefusal]): Boolean =
+    refusal.map(_.kind) match {
+      case Some(RefusalKind.NotDispatched) => !hasreceipt
+      case Some(RefusalKind.PrerequisiteUnavailable) =>
+        receipt.flatMap(_.native).exists(WorkflowValidation.retryablePrerequisite)
+      case Some(RefusalKind.CandidateDrifted) | None => hasreceipt
+    }
   private def _successful_git(evidence: SupplementalEvidence, plan: P.Plan): Boolean =
     evidence.refusal.isEmpty && evidence.git.exists(_.accepted(plan))
 
-  private def _next_supplemental(progress: SupplementalProgress, plan: P.Plan): Option[SupplementalTransition] = {
-    val evidence = progress.native.payload.reviewSupplemental
-    val refused = evidence.flatMap(_.refusal).exists(_.kind == RefusalKind.NotDispatched)
-    val revision = progress.native.record.revision.value.toString
-    progress.step match {
-      case SupplementalStep.Adopted => Some(SupplementalTransition(SupplementalStep.GitIntent))
-      case SupplementalStep.GitIntent => Some(progress.transition.copy(step = SupplementalStep.GitResult))
-      case SupplementalStep.GitResult if refused => Some(SupplementalTransition(SupplementalStep.GitIntent, Some(revision)))
-      case SupplementalStep.GitResult if evidence.exists(_successful_git(_, plan)) =>
-        Some(SupplementalTransition(SupplementalStep.LintIntent))
-      case SupplementalStep.LintIntent => Some(progress.transition.copy(step = SupplementalStep.LintResult))
-      case SupplementalStep.LintResult if refused => Some(SupplementalTransition(SupplementalStep.LintIntent, Some(revision)))
-      case _ => None
+  private def _successful(evidence: SupplementalEvidence, plan: P.Plan, step: SupplementalStep): Boolean =
+    evidence.refusal.isEmpty && (step match {
+      case SupplementalStep.GitResult => _successful_git(evidence, plan)
+      case SupplementalStep.LintResult => _successful_git(evidence, plan) && plan.lint.exists(check =>
+        evidence.lint.exists(receipt => C.productSuccessful(receipt, check.kind)))
+      case SupplementalStep.NativeResult(index) =>
+        (!plan.binding.hasLint || _successful(evidence, plan, SupplementalStep.LintResult)) &&
+          evidence.native.size == index + 1 && evidence.native.zip(plan.native).forall((receipt, check) =>
+            _actual_native(receipt, check) && C.productSuccessful(receipt, check))
+      case _ => false
+    })
+
+  private def _next_supplemental(progress: SupplementalProgress, plan: P.Plan): Option[SupplementalTransition] =
+    nextTransition(progress.transition, progress.native.payload.reviewSupplemental,
+      progress.native.record.revision.value.toString, plan)
+
+  /** The single effect that may follow a retained step. An intent leads only to
+    * its own result, and only a proved nonexecution opens a linked retry. */
+  private[admission] def nextTransition(transition: SupplementalTransition, evidence: Option[SupplementalEvidence],
+    revision: String, plan: P.Plan): Option[SupplementalTransition] = {
+    val intents = _intents(plan)
+    transition.step match {
+      case SupplementalStep.Adopted => intents.headOption.map(SupplementalTransition(_))
+      case step if step.result.nonEmpty => step.result.map(result => transition.copy(step = result))
+      case step =>
+        val retryable = evidence.flatMap(_.refusal).exists(refusal =>
+          Set(RefusalKind.NotDispatched, RefusalKind.PrerequisiteUnavailable)(refusal.kind))
+        val index = intents.indexWhere(_.result.contains(step))
+        if (index < 0) None
+        else if (retryable) Some(SupplementalTransition(intents(index), Some(revision)))
+        else if (evidence.exists(_successful(_, plan, step))) intents.lift(index + 1).map(SupplementalTransition(_))
+        else None
     }
   }
 
+  /** A new intent keeps earlier successes and drops the refused attempt, which stays in history. */
   private def _intent_evidence(payload: N.Payload, step: SupplementalStep): Option[SupplementalEvidence] = step match {
     case SupplementalStep.GitIntent => None
     case SupplementalStep.LintIntent => payload.reviewSupplemental.map(_.copy(refusal = None))
+    case SupplementalStep.NativeIntent(index) => payload.reviewSupplemental
+      .map(evidence => evidence.copy(refusal = None, native = evidence.native.take(index))).filter(_.nonEmpty)
     case _ => payload.reviewSupplemental
   }
 
@@ -648,11 +754,21 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
     val valid = step match {
       case SupplementalStep.GitIntent => evidence == _intent_evidence(previous, step)
       case SupplementalStep.GitResult => evidence.exists(value =>
-        value.lint.isEmpty && _matches_outcome(value.git.nonEmpty, value.refusal))
+        value.lint.isEmpty && value.native.isEmpty && _matches_outcome(None, value.git.nonEmpty, value.refusal))
       case SupplementalStep.LintIntent => evidence == _intent_evidence(previous, step) && evidence.exists(_successful_git(_, plan))
       case SupplementalStep.LintResult => evidence.exists(value =>
-        prior.exists(previous => previous.git == value.git && _successful_git(previous, plan)) &&
-          _matches_outcome(value.lint.nonEmpty, value.refusal) && value.lint.forall(_actual_lint(_, plan)))
+        prior.exists(previous => previous.git == value.git && _successful_git(previous, plan)) && value.native.isEmpty &&
+          _matches_outcome(value.lint, value.lint.nonEmpty, value.refusal) &&
+          value.lint.forall(receipt => plan.lint.exists(_actual_lint(receipt, _))))
+      case SupplementalStep.NativeIntent(index) => evidence == _intent_evidence(previous, step) &&
+        evidence.fold(0)(_.native.size) == index
+      case SupplementalStep.NativeResult(index) => evidence.exists { value =>
+        val earlier = prior.getOrElse(SupplementalEvidence(None, None))
+        val receipt = value.native.lift(index)
+        value.git == earlier.git && value.lint == earlier.lint && value.native.take(index) == earlier.native &&
+          value.native.size <= index + 1 && _matches_outcome(receipt, receipt.nonEmpty, value.refusal) &&
+          receipt.forall(actual => plan.native.lift(index).exists(_actual_native(actual, _)))
+      }
       case SupplementalStep.Adopted => false
     }
     valid && current == previous.copy(reviewSupplemental = evidence)
@@ -683,9 +799,8 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
   }
 
   private def _terminal_evidence(progress: SupplementalProgress, plan: P.Plan): Option[SupplementalEvidence] =
-    progress.native.payload.reviewSupplemental.filter(evidence => progress.step == SupplementalStep.LintResult &&
-        _successful_git(evidence, plan) &&
-        evidence.lint.exists(receipt => C.productSuccessful(receipt, plan.check.kind)))
+    progress.native.payload.reviewSupplemental.filter(evidence =>
+      _intents(plan).lastOption.flatMap(_.result).contains(progress.step) && _successful(evidence, plan, progress.step))
 
   private def _validated_predecessor_c(store: N.Store, current: InstanceRecord, adoption: N.Stage,
     target: Target): Consequence[(N.Stage, Option[SupplementalEvidence])] = target.supplemental match {
@@ -693,7 +808,7 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
     case Some(plan) => for {
       progress <- _supplemental_history_c(store, current, adoption, target, plan)
       evidence <- _terminal_evidence(progress, plan).map(Consequence.success)
-        .getOrElse(N.invalid("revised review source has no actual terminal success for both supplemental checks"))
+        .getOrElse(N.invalid("revised review source has no actual terminal success for every supplemental check"))
     } yield (progress.native, Some(evidence))
   }
 
@@ -729,10 +844,10 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
   private def _revised_payload(original: N.Payload, direction: Direction,
     evidence: Option[SupplementalEvidence]): N.Payload = {
     val state = original.validation.get
-    val selected = state.selected ++ direction.target.supplemental.map(_.check)
+    val selected = state.selected ++ direction.target.supplemental.toVector.flatMap(_.checks)
     val impact = direction.target.validationPolicy.impact.map(p => RepositorySyncProgramImpact.selectRetained(p, direction.target.proposedInputs, selected))
     original.copy(stage = "MergeValidated", validation = Some(state.copy(selected = selected,
-      receipts = state.receipts ++ evidence.flatMap(_.lint), inputs = Some(direction.target.proposedInputs),
+      receipts = state.receipts ++ evidence.toVector.flatMap(value => value.lint.toVector ++ value.native), inputs = Some(direction.target.proposedInputs),
       impact = impact.map(i => i.copy(checks = selected, reused = state.impact.toVector.flatMap(_.reused))))),
       reviewInputs = Some(direction), reviewSupplemental = evidence)
   }
@@ -749,7 +864,7 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
     if (original == null || target == null || validation == null || !validation.validateC.isSuccess ||
         !_assessment(proposed)) return Vector("Current retained validation or input assessment is incomplete")
     val supplemental = target.supplemental
-    val selected = target.selectedChecks ++ supplemental.map(_.check)
+    val selected = target.selectedChecks ++ supplemental.toVector.flatMap(_.checks)
     (_applicability_issues(target.originalInputs, proposed, validation, target.selectedChecks, supplemental) ++
       (if (C.applies(original, validation)) Vector.empty else Vector("Current validation mode or selected check effects differ")) ++
       (if (original.selected == target.selectedChecks) Vector.empty else Vector("Original native selected checks differ from adopted selection")) ++
@@ -798,7 +913,7 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
         native.observed == direction.target.actual && tree == direction.target.indexTree)
       Consequence.unit else N.invalid("review-input adopted candidate, mapped policy, current observation or check applicability drifted")
     _ <- direction.target.supplemental.fold(Consequence.unit) { plan => for {
-      _ <- P.qualifyLintWorkspaceC(store, plan)
+      _ <- P.qualifyHostC(store, plan)
       present <- _candidate_inputs_c(store, candidate.pending, plan)
       _ <- if (present) Consequence.unit else N.invalid("supplemental input worktree bytes differ from the adopted indexed blobs")
     } yield () }
@@ -829,18 +944,46 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
           " Once corrected, ordinary Advance can retry the unstarted check on the same candidate.")
       case Some(SupplementalRefusal(RefusalKind.CandidateDrifted, detail)) =>
         "validation-candidate-drifted" -> ("The actual check result is retained and the candidate could not be requalified. " + detail)
+      case Some(SupplementalRefusal(RefusalKind.PrerequisiteUnavailable, detail)) =>
+        "validation-setup-required" -> ("The added check could not run its tests in the registered environment. " + detail +
+          " Once the environment is corrected, ordinary Advance can retry this check on the same candidate.")
       case None => progress.step match {
+        case SupplementalStep.Adopted if !plan.binding.hasLint =>
+          "validation-pending" -> ("The additional validation direction is retained. Ordinary Advance can run " + _native_name(plan, 0) + ".")
         case SupplementalStep.Adopted => "validation-pending" -> "The additional validation direction is retained. Ordinary Advance can start the Git ignore observation."
         case SupplementalStep.GitIntent => "validation-paused" -> "The Git ignore intent has no attributable retained result. Its effect remains uncertain."
         case SupplementalStep.GitResult if progress.native.payload.reviewSupplemental.exists(_successful_git(_, plan)) =>
           "validation-pending" -> "The actual Git ignore observation passed. Ordinary Advance can run the fixed FixCheck."
         case SupplementalStep.GitResult => "validation-failed" -> "The retained Git observation does not prove the required ignore exception."
         case SupplementalStep.LintIntent => "validation-paused" -> "The FixCheck intent has no attributable retained result. Its effect remains uncertain."
+        case SupplementalStep.LintResult if plan.native.nonEmpty &&
+            progress.native.payload.reviewSupplemental.exists(_successful(_, plan, progress.step)) =>
+          "validation-pending" -> ("The actual FixCheck passed. Ordinary Advance can run " + _native_name(plan, 0) + ".")
         case SupplementalStep.LintResult if _terminal_evidence(progress, plan).nonEmpty =>
           "validation-collected" -> "Both actual supplemental checks passed. Ordinary Advance can request independent detailed review."
         case SupplementalStep.LintResult => "validation-failed" -> "The retained typed FixCheck result does not establish terminal success."
+        case SupplementalStep.NativeIntent(index) => "validation-paused" ->
+          ("The intent for " + _native_name(plan, index) + " has no attributable retained result. Its effect remains uncertain.")
+        case SupplementalStep.NativeResult(_) if _terminal_evidence(progress, plan).nonEmpty =>
+          "validation-collected" -> "Every added check passed. Ordinary Advance can request independent detailed review."
+        case SupplementalStep.NativeResult(index)
+            if progress.native.payload.reviewSupplemental.exists(_successful(_, plan, progress.step)) =>
+          "validation-pending" -> (_native_name(plan, index) + " passed. Ordinary Advance can run " + _native_name(plan, index + 1) + ".")
+        case SupplementalStep.NativeResult(index) => "validation-failed" ->
+          ("The retained result of " + _native_name(plan, index) + " does not establish success: " +
+            progress.native.payload.reviewSupplemental.flatMap(_.native.lift(index)).fold("no receipt")(_native_outcome) + ".")
       }
     }
+
+  private def _native_name(plan: P.Plan, index: Int): String =
+    "added check " + plan.native.lift(index).fold((index + 1).toString)(_.identity)
+
+  private def _native_outcome(receipt: C.Receipt): String = {
+    val attempt = receipt.native.map(_.attempt)
+    "verdict " + attempt.fold("unknown")(_.verdict.toString) + ", executed tests " +
+      attempt.flatMap(_.evidence.coverage).flatMap(_.executed).fold("unknown")(_.toString) +
+      ", termination " + receipt.termination + ", exit " + receipt.exitCode.fold("unknown")(_.toString)
+  }
 
   def describeRunningC(session: F.Session, declaration: F.Declaration, core: ActionCall.Core,
     acknowledge: String => Consequence[Unit]): Consequence[Option[V.RepositorySyncValidationContinuationDescriptionResult]] = for {
@@ -855,13 +998,16 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
         progress <- _supplemental_history_c(store, current, adoption, direction.target, plan)
         _ <- if (progress.native == saved) Consequence.unit else N.invalid("supplemental description crosses its actual frontier")
         status = _supplemental_status(progress, plan)
+        nativeresults = plan.native.indices.toVector.flatMap(index =>
+          _result_reference(store, progress, SupplementalStep.NativeResult(index)))
         detail = Json.obj("continuationPolicy" -> supplementalPolicy.asJson, "step" -> progress.step.suffix.asJson,
           "nativeRevision" -> current.revision.value.toString.asJson, "plan" -> plan.asJson,
           "gitResult" -> _result_reference(store, progress, SupplementalStep.GitResult).asJson,
           "lintResult" -> _result_reference(store, progress, SupplementalStep.LintResult).asJson,
+          "nativeResults" -> Option.when(plan.native.nonEmpty)(nativeresults).asJson,
           "evidence" -> saved.payload.reviewSupplemental.asJson).dropNullValues
       } yield Some(V.RepositorySyncValidationContinuationDescriptionResult(store.identity, status._1, status._2,
-        direction.target.componentInstance, GoalPhaseNativeMetadata.record(detail), Vector.empty,
+        direction.target.componentInstance, _public_record(detail), Vector.empty,
         RepositorySyncValidationContinuation.adoptionOperation))
     }
   } yield description
@@ -886,6 +1032,8 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
         case Consequence.Success(_) => observe match {
           case Consequence.Success(P.Attempt.NotDispatched(detail)) =>
             _save_(None, Some(SupplementalRefusal(RefusalKind.NotDispatched, detail)))
+          case Consequence.Success(P.Attempt.Unavailable(actual, detail)) =>
+            _save_(Some(actual), Some(SupplementalRefusal(RefusalKind.PrerequisiteUnavailable, detail)))
           case Consequence.Success(P.Attempt.Observed(actual)) =>
             qualifyCurrentC(store, prepared.record, prepared, validation) match {
               case Consequence.Success(_) => _save_(Some(actual), None)
@@ -918,6 +1066,17 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
             intent, SupplementalStep.LintResult, P.observeLintC(store, plan, direction.target.candidate.before.head),
             receipt => SupplementalEvidence(saved.payload.reviewSupplemental.flatMap(_.git), receipt))
         }.flatMap(_advance_supplemental_c(store, _, validation, port, direction, plan, allowretry = false))
+      case Some(intent @ SupplementalTransition(SupplementalStep.NativeIntent(index), _)) =>
+        for {
+          _ <- qualifyCurrentC(store, saved.record, saved, validation)
+          check <- plan.native.lift(index).map(Consequence.success)
+            .getOrElse(N.invalid("review-input supplemental plan has no such native check"))
+          earlier = _intent_evidence(saved.payload, intent.step).getOrElse(SupplementalEvidence(None, None))
+          recorded <- _record_supplemental_c[C.Receipt](store, progress, validation, direction.target,
+            intent, SupplementalStep.NativeResult(index), P.observeNativeC(store, check),
+            receipt => earlier.copy(native = earlier.native ++ receipt))
+          output <- _advance_supplemental_c(store, recorded, validation, port, direction, plan, allowretry = false)
+        } yield output
       case _ => _terminal_evidence(progress, plan) match {
         case None => _wait_
         case Some(evidence) => for {
@@ -1038,9 +1197,32 @@ private[smworkflow] object RepositorySyncReviewInputContinuation {
     retained <- latestValidatedC(store, source.record, candidate)
     _ <- if (retained.contains(source)) Consequence.unit else N.invalid("review-input follow-up crosses its supplemental validation source")
     evidence <- source.payload.reviewSupplemental.map(Consequence.success).getOrElse(N.invalid("review-input supplemental evidence is absent"))
+    progress <- _supplemental_history_c(store, source.record, adoption, target, plan)
+    linted <- if (plan.binding.hasLint) _lint_followup_c(store, progress, plan, evidence) else Consequence.success(Vector.empty[String])
+    checked <- plan.native.zipWithIndex.foldLeft(Consequence.success(Vector.empty[String])) { case (prior, (check, index)) =>
+      for {
+        lines <- prior
+        receipt <- evidence.native.lift(index).map(Consequence.success)
+          .getOrElse(N.invalid("review-input added check receipt is absent: " + check.identity))
+        reference <- _result_reference(store, progress, SupplementalStep.NativeResult(index)).map(Consequence.success)
+          .getOrElse(N.invalid("review-input added check result reference is absent: " + check.identity))
+      } yield lines :+ _native_followup(plan, check, receipt, reference)
+    }
+  } yield linted ++ checked
+
+  private def _native_followup(plan: P.Plan, check: C.Check, receipt: C.Receipt, reference: NativeReference): String = {
+    val request = check.native
+    val inputs = plan.binding.nativeChecks.filter(_.checkIdentity == check.identity).flatMap(_.inputs)
+    "Actual added check " + check.identity + " at " + reference.reference.identity + " native revision=" + reference.nativeRevision +
+      " covered inputs " + inputs.mkString(",") + " with binding " + request.fold("")(_.binding) +
+      ", targets " + request.map(_.selection.targets).filter(_.nonEmpty).fold("all discovered")(_.mkString(",")) +
+      ", environment " + request.flatMap(_.environment).getOrElse("unnamed") + "; " + _native_outcome(receipt)
+  }
+
+  private def _lint_followup_c(store: N.Store, progress: SupplementalProgress, plan: P.Plan,
+    evidence: SupplementalEvidence): Consequence[Vector[String]] = for {
     git <- evidence.git.map(Consequence.success).getOrElse(N.invalid("review-input supplemental Git receipt is absent"))
     lint <- evidence.lint.map(Consequence.success).getOrElse(N.invalid("review-input supplemental FixCheck receipt is absent"))
-    progress <- _supplemental_history_c(store, source.record, adoption, target, plan)
     gitref <- _result_reference(store, progress, SupplementalStep.GitResult)
       .map(Consequence.success).getOrElse(N.invalid("review-input supplemental Git result reference is absent"))
     lintref <- _result_reference(store, progress, SupplementalStep.LintResult)

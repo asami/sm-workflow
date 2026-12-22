@@ -55,6 +55,14 @@ The ordinary runner summary reports an executed count, not a discovery count;
 the latter remains unknown. Real interpreter and project qualification is still
 required in the owning workflow.
 
+A `pyproject.toml` file identifies a Python project. It does not establish which
+tests a command discovers. Tests kept beside skills or scripts need a declared
+check whose inputs name those directories and whose fixed arguments select
+their tests. RepositorySync reports a missing, ambiguous or mismatched binding
+only when a changed input needs that check. Correct the host binding and resume
+the same Session. When a review finds uncovered inputs after other checks have
+succeeded, use [an added registered check](repository-sync-validation-continuation.md#added-registered-checks).
+
 The versioned `pytest-complete-v2` and `pytest-selected-v1` policies classify an
 exact Python `No module named pytest` startup diagnostic as an unavailable
 prerequisite rather than a test failure. Other nonzero results remain failures.

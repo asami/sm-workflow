@@ -515,9 +515,14 @@ For a retained decision-needed review with uncovered consumed inputs, compare
 the recorded check coverage with the inputs actually consumed. A separate
 focused check is evidence of that execution and does not extend an old
 receipt's coverage. If Describe offers only `Defer`, retain the result and
-identify the uncovered inputs. The current post-review supplemental path is
-the exact Git ignore and scoped FixCheck contract, with its own offered
-adoption. See [review input classification](../../docs/spec/repository-sync-validation-continuation.md#retained-review-input-classification-continuation-v3)
+identify the uncovered inputs. The host can declare a post-review Git ignore
+observation with a scoped FixCheck, registered test checks such as Python
+unittest, or both. Describe then offers
+`AuthorizeAdditionalValidationAndContinueReview`; after adoption, ordinary
+Advance runs only the added checks. A `validation-not-started` or
+`validation-setup-required` result calls for a host or environment correction
+and another Advance. A `validation-failed` result needs its failure examined.
+See [review input classification](../../docs/spec/repository-sync-validation-continuation.md#retained-review-input-classification-continuation-v3)
 and [supplemental input validation](../../docs/spec/repository-sync-validation-continuation.md#post-review-supplemental-input-validation).
 
 For a pending, unsubmitted detailed review with an incomplete parent diff, use

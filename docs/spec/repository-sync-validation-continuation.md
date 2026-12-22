@@ -698,6 +698,67 @@ covered by the separately observed Git rule, with its actual source, line and
 pattern. Adding either path to the old check coverage cannot substitute for an
 executed supplemental check.
 
+### Added registered checks
+
+The binding can also contain `nativeChecks`, an ordered list of registered test
+checks such as Python unittest or pytest. Each entry has a `checkIdentity` and
+the literal changed `inputs` that check must cover. A binding contains the four
+Git and FixCheck fields, `nativeChecks`, or both. An empty list, a repeated
+identity and an unknown or null field are refused. A binding without
+`nativeChecks` keeps its original wire form.
+
+For example, a merge can pass its SBT checks while its review finds that no
+check read two changed JSON examples:
+
+```json
+"postReviewValidation": {
+  "nativeChecks": [
+    {
+      "checkIdentity": "live-profile-tests",
+      "inputs": [
+        "examples/ai-profiles/live-review-diagnostic.json",
+        "examples/ai-profiles/live-review-profiles.json"
+      ]
+    }
+  ]
+}
+```
+
+The same `program-inputs` policy appends the check to `fullChecks` and gives it
+a coverage row for those inputs. The original checks keep their identity and
+order. The check's `native` request names one fixed host binding and uses a
+success policy that requires observed test cases: `unittest-complete`,
+`unittest-selected-v1`, `pytest-complete`, `pytest-complete-v2` or
+`pytest-selected-v1`. All declared inputs together must equal the newly consumed
+inputs that no selected check covers.
+
+A missing, repeated or different host row, or a workspace at another root, leaves
+`Defer` as the only choice. The description gives the reason. A host value that
+ordinary project initialization already refuses, such as a named environment that
+does not resolve to its interpreter, is returned as that configuration error.
+After the host is corrected, describe the same Session again. If the original
+Test used the admission scope, only `Defer` is available.
+
+The described target lists a host row's `environment` as `name` and `value`
+entries, because variable names are literals. Supply the target unchanged.
+
+Advance runs the Git observation and FixCheck first when they are declared, then
+each native check in list order. Each check has its own intent and result. The
+next check starts only after every earlier one succeeds. Zero collected tests,
+all tests skipped, incomplete output and a nonzero exit are not successes. An
+unavailable pytest module is reported as `validation-setup-required` under
+`pytest-complete-v2` and `pytest-selected-v1`, with its
+receipt retained, and ordinary Advance can retry the check after the environment
+is corrected. The original SBT checks do not run again. A check must leave the
+candidate worktree unchanged. For example, ignore or disable Python bytecode
+files, because a new untracked file is a candidate change.
+
+A Session started with FixCheck disabled has no post-review binding, so it cannot
+add a check after review. The declared check stays in the ordinary program
+coverage and is selected at the start when its inputs change.
+
+### Direction and execution
+
 Follow the existing describe and adopt operations, independently provisioning
 the complete target and answer for `AuthorizeAdditionalValidationAndContinueReview`.
 Both original-uncertainty fields are false. Adoption records the direction. A
@@ -718,9 +779,11 @@ it records in that same call. Successful earlier checks are retained, and the
 fresh review refers to the successful attempt. An unmatched intent remains
 uncertain even when an earlier attempt is known not to have started.
 
-After both added validations succeed, the next independent detailed review
+After every added validation succeeds, the next independent detailed review
 sees the old candidate and original validation together with the newly
-executed `FixCheck` and Git rule observation. The old decision-needed result
+executed checks and any Git rule observation. For each native check, it states
+the result reference, covered inputs, targets, environment, verdict and
+executed count. The old decision-needed result
 retains its original meaning. Check success does not authorize the merge or
 push. The classification-only v3 route remains available for its original
 eligibility conditions.

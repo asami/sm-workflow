@@ -12,7 +12,7 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Shared defaults never create grants, precise coverage or successful results.
   * @since   Nov.  9, 2026
   *  version Nov. 28, 2026
-  * @version Dec.  5, 2026
+  * @version Dec. 22, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -158,6 +158,71 @@ final class WorkflowValidationInitializationSpec extends AnyWordSpec with Matche
       selection(explicit(), lisp).skippedAll shouldBe true
       setup(explicit(explicitRow), distributed) shouldBe None
       explicit(explicitRow).checks.head.native.get.fixedBinding shouldBe Some(explicitRow)
+    }
+    "reproduce a Python project whose skill tests are distributed outside standard discovery" in {
+      import WorkflowValidation.*
+      Given("a development-workstation layout with pyproject.toml, a declared skill check and a separate Scala check")
+      val workspace = Json.obj("identity" -> "project".asJson, "root" -> root.toString.asJson)
+      def _row_(check: String, arguments: String*) = Json.obj("target" -> "project".asJson, "checkIdentity" -> check.asJson,
+        "identity" -> "python-unittest".asJson, "purpose" -> "behavior".asJson, "executable" -> "/usr/bin/python3".asJson,
+        "fixedArguments" -> (Vector("-m", "unittest", "discover") ++ arguments).asJson)
+      def _declaration_(check: String, inputs: String*) = Declaration(check, inputs.toVector, "python-unittest", "project",
+        None, Vector.empty, "unittest-complete", Some(Purpose.Test), Some(SelectionKind.All))
+      val marker = WorkflowProjectDeclaration.Project(Vector("src", "tests", "pyproject.toml"), Vector("README.md", "docs"),
+        "Python marker", false, pythonProject = true)
+      val declared = marker.copy(checks = Vector(_declaration_("mail-skill", "skills/mail"), _declaration_("calendar-skill", "skills/calendar")))
+      val rows = Vector(_row_("mail-skill", "-s", "skills/mail/tests"), _row_("calendar-skill", "-s", "skills/calendar/tests"))
+      def _policy_(project: WorkflowProjectDeclaration.Project, bindings: Vector[Json]) = {
+        val initialized = take(I.assembleC(root, Json.obj("workspaces" -> Json.arr(workspace),
+          "validationChecks" -> Json.arr(bindings*)), Some(project), None, None, repositorySync = true))
+        StandardWorkflowRuntime.normalRepositoryValidation(initialized.program, pythonDefaultInputs = initialized.pythonDefaultInputs,
+          pythonDefaultUnregistered = initialized.pythonDefaultUnregistered)
+      }
+      def _changed_(path: String, consumed: Boolean) = RepositorySyncDocumentInputs.Assessment(Vector(path),
+        Vector(path).filter(_ => consumed), Vector.empty, Vector.empty, "Observed path")
+      def _setup_(bindings: Vector[Json], path: String, consumed: Boolean = true) =
+        RepositorySyncNativeMergeValidation.setupReason(_policy_(declared, bindings), _changed_(path, consumed))
+      val script = "skills/mail/scripts/send.py"
+      When("documents, one skill script and incorrect host rows are evaluated")
+      val selected = RepositorySyncNativeMergeValidation.ordinarySelection(_policy_(declared, rows), _changed_(script, consumed = true)).get
+      val standard = RepositorySyncNativeMergeValidation.ordinarySelection(
+        _policy_(marker, Vector(_row_("python-tests"))), _changed_(script, consumed = true)).get
+      Then("the changed skill selects its own check, and the project marker alone claims no skill coverage")
+      selected.checks.map(_.identity) shouldBe Vector("mail-skill")
+      standard.skippedInputs shouldBe Some(Vector(script))
+      _setup_(Vector.empty, "docs/guide.md", consumed = false) shouldBe None
+      _setup_(rows, script) shouldBe None
+      And("each applicable binding problem is an actionable setup result that a corrected host resolves")
+      Vector(rows.tail, rows :+ rows.head, rows.updated(0, _row_("mail-skill", "-s", "../other"))).foreach { bindings =>
+        val reason = _setup_(bindings, script).getOrElse(fail("The applicable binding problem was not reported"))
+        reason should include ("mail-skill")
+        reason should include ("resume this Session")
+      }
+    }
+    "keep an added Python check valid when FixCheck is disabled for the Session" in {
+      Given("a broad source policy whose added check covers only two examples")
+      val python = RepositorySyncAddedPythonCheckFixture.python
+      val examples = RepositorySyncAddedPythonCheckFixture.examples
+      val existing = Vector(RepositorySyncNativeMergeValidation.Check("compile1", 1, WorkflowSbtValidation.Kind.Compile),
+        RepositorySyncNativeMergeValidation.Check("lint2", 2, WorkflowSbtValidation.Kind.FixCheck),
+        RepositorySyncNativeMergeValidation.Check("test3", 3, WorkflowSbtValidation.Kind.Test))
+      val policy = RepositorySyncProgramImpact.Policy(existing.map(RepositorySyncProgramImpact.Coverage(_, Vector("src"), Vector("src"),
+        "Existing source coverage")) :+ RepositorySyncProgramImpact.Coverage(python, examples, examples, "Both examples are read"),
+        existing :+ python, Vector("src"), "Source changes need every check", Vector.empty,
+        postReviewValidation = Some(RepositorySyncAddedPythonCheckFixture.binding))
+      When("the policy is initialized with and without FixCheck")
+      val enabled = take(I.assembleC(root, normal, project, Some(policy), None)).program.get
+      val disabled = take(I.assembleC(root, normal, project, Some(policy), None, fixCheckEnabled = false)).program.get
+      Then("both policies are valid and only the disabled Session loses the post-review binding")
+      enabled.postReviewValidation shouldBe policy.postReviewValidation
+      disabled.postReviewValidation shouldBe None
+      RepositorySyncProgramImpact.withoutFixCheck(enabled) shouldBe Some(disabled)
+      RepositorySyncProgramImpact.validateC(disabled).isSuccess shouldBe true
+      And("the examples still select the Python check while source changes select every remaining check")
+      def _checks_(path: String) = RepositorySyncProgramImpact.select(disabled,
+        RepositorySyncDocumentInputs.Assessment(Vector(path), Vector(path), Vector.empty, Vector.empty, "Observed path")).checks.map(_.identity)
+      examples.foreach(path => _checks_(path) shouldBe Vector(python.identity))
+      _checks_("src/Main.scala") shouldBe Vector("compile1", "test3", python.identity)
     }
     "surface an attributed prelaunch Python admission failure without classifying uncertainty as setup" in {
       val request = WorkflowValidation.Request("python-tests", WorkflowValidation.Purpose.Test,
