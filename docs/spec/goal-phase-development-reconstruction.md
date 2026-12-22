@@ -268,6 +268,14 @@ The generation advances once; an initial-source special generation moves to the
 ordinary later-generation capture rather than weakening its historical guards.
 
 An unstarted reconstructed capture has no candidate/check/closure/effect intent.
+When standard runtime composition reads a retained Closing record, it derives
+the Step commit ordinal from the authenticated Plan at that history cursor. An
+inserted Step can therefore retain a failed precheck and resume preparation in
+the same Session. The projection reads history and preserves the installed
+authority port. Actual commit still requires ordinary Closing admission.
+When replay finds an incomplete but resumable Step closure, live document
+selection waits until the closure owner has finished using its original
+accepted frontier. Document selection then resumes at the current frontier.
 Repeating the same effective document projection retains that record/generation;
 further unstaged edits before capture begins need no additional reconstruction.
 This makes no unchanged-worktree-byte claim. Normal candidate capture observes
@@ -288,6 +296,15 @@ stage proven to have stopped before launch uses the existing native
 [candidate recovery operations](goal-phase-candidate-recovery.md#r5--first-primary-stage-rejected-before-launch).
 They bind the proven refusal and current scoped repository observations to one
 new ordinary candidate attempt in the same Session.
+
+### Unclaimed Step design after Plan revision
+
+When the same Session adopts a different Plan revision and selects a different
+Step design, ordinary Advance may issue the new design if the earlier Step
+request is still at native caller-ready selection, with no Claim or execution
+observation. Replay checks the same predicate. The earlier request remains in
+history and cannot be claimed from the new frontier. A claimed, uncertain, or
+otherwise observed attempt keeps its reconciliation requirement.
 
 ### Strategy adoption after current candidate capture
 

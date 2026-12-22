@@ -404,6 +404,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     interveningReview: Option[GoalPhaseNativeReview.InterveningEvidence] = None,
     completedCandidates: Vector[GoalPhaseNativeCandidate.Payload] = Vector.empty,
     adoptedDocumentRevisions: Vector[GoalPhaseRepairPlanningContinuation.AdoptedDocumentRevision] = Vector.empty,
+    documentInventoryRevision: Option[GoalPhaseNativeDocumentPlan.InventoryRevision] = None,
     inspectionSource: Option[InstanceRecord] = None,
     sourceHistoryRecoveryConsumed: Boolean = false,
     consumedhistorysubjects: Set[ContextReference] = Set.empty,
@@ -1672,7 +1673,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
 
     private def _current_inventory_cursor(cursor: Cursor, saved: L.Saved): Cursor =
       cursor.copy(from = saved.record, controller = saved.controller, candidate = None, validation = None,
-        decisioncontext = None, recordingCandidate = None)
+        decisioncontext = None, recordingCandidate = None,
+        documentInventoryRevision = cursor.documents.map(_ =>
+          GoalPhaseNativeDocumentPlan.inventoryRevision(cursor.documentInventoryRevision, saved)))
 
     private def _current_inventory_covered(source: L.Source): Boolean =
       L.inventoryPathsC(source).toOption.exists(_.forall(d.candidatePaths.contains))
@@ -2964,6 +2967,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
                    else previous.value.binding != binding &&
                      (cursor.controller.stage == O.Stage.Implementation || previous.value.disposition == "adopted")) ||
                     GoalPhaseStrategy.conclusivelyUnsent(previous.value) ||
+                    step.exists(GoalPhaseStrategy.obsoleteUnclaimedStep(previous.value, binding, _)) ||
                     (previous.value.binding == binding && previous.value.stepBinding == step &&
                       GoalPhaseStrategy.canRedesign(previous.value)))
               else prior.exists(previous => GoalPhaseStrategy.follows(previous.value, retained.value))) &&
@@ -4389,16 +4393,19 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           stepReviewRequest = Some(retained.request)))
       } yield result
       case O.Stage.Closing => for {
+        closuredeclaration <- Consequence.success(if (_projection_mode && historyonly)
+          d.copy(closureInstallation = StandardWorkflowRuntime.stepClosureForHistory(d.closureInstallation, cursor.controller.plan))
+        else d)
         retained <- if (soughtrecording.nonEmpty || historyonly)
-          GoalPhaseNativeClosure.retainedRecordingHistoryOptionC(source, d, core, cursor.from, cursor.controller, cursor.candidate)
-        else GoalPhaseNativeClosure.retainedOptionC(source, d, core, cursor.from, cursor.controller, cursor.candidate)
+          GoalPhaseNativeClosure.retainedRecordingHistoryOptionC(source, closuredeclaration, core, cursor.from, cursor.controller, cursor.candidate)
+        else GoalPhaseNativeClosure.retainedOptionC(source, closuredeclaration, core, cursor.from, cursor.controller, cursor.candidate)
         result <- retained match {
           case None => for {
-            message <- GoalPhaseNativeClosure.waitMessageC(source, d, core, cursor.from, cursor.controller)
+            message <- GoalPhaseNativeClosure.waitMessageC(source, closuredeclaration, core, cursor.from, cursor.controller)
             stopped <- _paused_c(source, cursor.copy(closureSource = Some(cursor.from)), message)
           } yield stopped
           case Some(value) if value.payload.commit.isEmpty =>
-            Consequence.success[Located](Frontier(cursor))
+            Consequence.success[Located](Frontier(cursor.copy(closureSource = Some(cursor.from))))
           case Some(value) => for {
             record <- _native_record_c(source, cursor.from, value.record, "ordered-step-closure:", value.controller.stage)
             chain <- _accepted_dependency_c(cursor, record, value.controller)
@@ -4979,6 +4986,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       }
       else if (cursor.findings.pending.nonEmpty && !N.awaitsPhaseAcceptance(recording) && !N.awaitsCurrentStepAcceptance(recording) && Set(O.Stage.Implementation, O.Stage.PhaseInspection,
           O.Stage.PhaseClosing)(cursor.controller.stage)) F.invalid("pending observations cross the completed Step or Phase recording frontier")
+      else if (cursor.controller.stage == O.Stage.Closing && cursor.closureSource.contains(cursor.from) &&
+          cursor.from.revision.value < source.current.revision.value)
+        _dispatch_c(source, cursor, core)
       else _document_frontier_c(source, cursor, core)
       }
     }
@@ -4987,7 +4997,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = for {
       selected <- cursor.documents match {
         case Some(documents) if cursor.controller.stage != O.Stage.Decision && cursor.controller.stage != O.Stage.Closed =>
-          GoalPhaseNativeDocumentPlan.advanceC(source, d, core, cursor.from, cursor.controller, documents, cursor.lastresult.nonEmpty)
+          GoalPhaseNativeDocumentPlan.advanceC(source, d, core, cursor.from, cursor.controller, documents,
+            cursor.lastresult.nonEmpty, cursor.documentInventoryRevision)
         case _ => Consequence.success(Option.empty[GoalPhaseNativeDocumentPlan.Selected])
       }
       result <- selected match {

@@ -41,6 +41,7 @@ final class GoalPhaseDocumentLiveOperationSpec extends AnyWordSpec with GivenWhe
   private val _input = V.GoalPhaseStartInput("verification-p61-document-live", "sm-workflow")
   private val _plan = O.Plan("verification-live-document-plan", "1", _input.phaseIdentity, _input.repositoryIdentity,
     Vector(_step("step-1"), _step("step-2")), Vector("test"), repairLimit = 1)
+  private val _inventory_paths = Vector("fixture-needed-first.txt", "fixture-needed-second.txt")
 
   override protected def process_plan(root: Path, scenario: String, goal: ThreeWorkflowRuntimeParameters.Goal): Json =
     TypedGitHostPlanFixture.plan(Programs.Target(root.resolve("repository"), "main", "origin", "main",
@@ -52,7 +53,7 @@ final class GoalPhaseDocumentLiveOperationSpec extends AnyWordSpec with GivenWhe
     Path.of("target/sm-workflow/work/document-live").toAbsolutePath), "episode-").toRealPath()
   private def _host(root: Path): ThreeWorkflowRuntimeParameters.Definition = {
     val host = ThreeWorkflowNormalHostFixture.definition(root)
-    host.copy(goal = host.goal.copy(input = _input))
+    host.copy(goal = host.goal.copy(input = _input, candidatePaths = host.goal.candidatePaths ++ _inventory_paths))
   }
   private def _phase(plan: O.Plan, reverse: Boolean = false): String = {
     val bindings = plan.steps.map { step =>
@@ -162,13 +163,14 @@ final class GoalPhaseDocumentLiveOperationSpec extends AnyWordSpec with GivenWhe
       prepare(call => call.observeC().map(value => { actual = Some(value); () }))
       actual.get
     }
-    def complete(work: WorkflowInteraction[S.Request, Nothing]): ContinuationResult[S.Result] = {
+    def complete(work: WorkflowInteraction[S.Request, Nothing],
+      value: S.Result = S.Result("completed", "Specification-owned assigned implementation is complete", Vector.empty)):
+        ContinuationResult[S.Result] = {
       val assigned = work.current.asInstanceOf[WorkflowContinuation.WorkOrder[S.Request]]
       val order = assigned.request
       val reference = ContextReference("verification-live-semantic-result", order.expectedRevision.value)
       val result = ContinuationResult(work.handle, order.runId, order.continuationId, order.expectedRevision,
-        order.context.snapshot, TypedValue(S.resultCodec.typeIdentity,
-          S.Result("completed", "Specification-owned assigned implementation is complete", Vector.empty)),
+        order.context.snapshot, TypedValue(S.resultCodec.typeIdentity, value),
         reference, Vector.empty, fixture_goal_execution(assigned, reference, "specification-implementer"))
       invoke[V.GoalPhaseWorkSubmissionResult]("submitGoalPhaseWorkResult",
         take(NativeWorkflowOperationInputFixture.submissionC(result))).accepted shouldBe true
@@ -213,6 +215,51 @@ final class GoalPhaseDocumentLiveOperationSpec extends AnyWordSpec with GivenWhe
   }
 
   "Live document selection through normal GoalPhase Operations" should {
+    "retain accepted inventory revisions while rereading the unchanged document Plan" in {
+      val root = _root()
+      var identity = ""
+      var selected = _plan
+      _with_episode(root) { episode =>
+        identity = episode.start().sessionId
+        episode.advance(identity)
+        // The first implementation keeps its Start-based continuation identity.
+        // This scenario exercises an ordinary later-generation implementation.
+        episode.complete(episode.work(identity),
+          S.Result("decision-needed", "Specification-owned pause before continuing implementation", Vector.empty))
+        val paused = episode.advance(identity)
+        paused.kind shouldBe "Human"
+        episode.answer(identity, paused, "ResumeAssignedWork")
+        episode.advance(identity)
+        val original = _input_of(episode.work(identity))
+        _inventory_paths.zipWithIndex.foreach { case (path, index) =>
+          val issued = episode.work(identity)
+          val before = _input_of(issued).selectedPlan
+          val revision = (index + 2).toString
+          selected = before.copy(revision = revision, steps = before.steps.updated(0,
+            before.steps.head.copy(ownedPaths = before.steps.head.ownedPaths :+ path)))
+          val proposal = GoalPhasePlanRevision.Proposal(before.identity, revision,
+            "The existing Step needs another literal source path", selected)
+          episode.complete(issued, S.Result("decision-needed", "Request current Step inventory", Vector.empty,
+            planRevision = Some(proposal)))
+          val continued = episode.advance(identity)
+          continued.human shouldBe None
+          val work = _input_of(episode.work(identity))
+          work.selectedPlan shouldBe selected
+          work.originalBase shouldBe original.originalBase
+          work.completed shouldBe original.completed
+        }
+        val history = episode.current(identity)
+        history.history.count(_.causation.value == GoalPhaseCurrentInventoryContinuation.causation) shouldBe 2
+        _document_events(history) shouldBe empty
+        Files.readString(root.resolve("repository").resolve(_source.phasePath)) shouldBe _phase(_plan)
+      }
+      _with_episode(root, initialize = false) { episode =>
+        episode.advance(identity).human shouldBe None
+        _input_of(episode.work(identity)).selectedPlan shouldBe selected
+        _document_events(episode.current(identity)) shouldBe empty
+      }
+    }
+
     "select a changed unissued purpose and reordered added tail and retain the exact issue across reopening" in {
       Given("an Operation-created Start with isolated source documents and an original clean native base")
       val root = _root()

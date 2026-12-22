@@ -92,6 +92,31 @@ final class ConfigFreeWorkflowStartupSpec extends AnyWordSpec with Matchers with
       GoalPhaseNativeReleaseClosure.codec.decode(GoalPhaseNativeReleaseClosure.codec.encode(receipt)) shouldBe Right(receipt)
     }
 
+    "project Step commit programs from the adopted Plan while reading standard closure history" in {
+      Given("an initial Plan and a later revision inserting a Step after its completed prefix")
+      val first = GoalPhaseOrderedProgression.Step("first", "Complete predecessor", Vector("src/First.scala"),
+        Vector.empty, Vector("compile"))
+      val later = first.copy(identity = "later", ownedPaths = Vector("src/Later.scala"), dependencies = Vector("first"))
+      val initial = GoalPhaseOrderedProgression.Plan("plan", "1", "PHASE-7", "project", Vector(first, later), Vector("test"))
+      val inserted = later.copy(identity = "inserted", ownedPaths = Vector("src/Inserted.scala"))
+      val adopted = initial.copy(revision = "2", steps = Vector(first, inserted, later))
+      val authority = new GoalPhaseNativeClosure.AuthorityPort {
+        def isGrantedC(core: org.goldenport.cncf.action.ActionCall.Core, input: GoalPhaseNativeClosure.Input) =
+          org.goldenport.Consequence.success(false)
+      }
+      val installation = GoalPhaseNativeClosure.Installation(StandardWorkflowRuntime.stepClosurePolicy(initial), authority)
+
+      When("the standard runtime reads history at the adopted Plan cursor")
+      val actual = StandardWorkflowRuntime.stepClosureForHistory(Some(installation), adopted).get
+
+      Then("the new Step has its adopted ordinal without replacing or granting the installed authority")
+      installation.policy.programs.map(_.step) shouldBe Vector("first", "later", "phase-release")
+      actual.policy.programs.map(program => program.step -> program.ordinal) shouldBe
+        Vector("first" -> 1, "inserted" -> 2, "later" -> 3, "phase-release" -> 4)
+      actual.authority shouldBe theSameInstanceAs(authority)
+      StandardWorkflowRuntime.stepClosureForHistory(None, adopted) shouldBe None
+    }
+
     "compose ordered Step and Phase checks with the selected fixed host bindings" in {
       Given("a Plan with native application checks and an existing standard compile check")
       val target = RepositoryGitRuntimePrograms.Target(Path.of("/tmp/app-repository"), "feature", "origin", "main",

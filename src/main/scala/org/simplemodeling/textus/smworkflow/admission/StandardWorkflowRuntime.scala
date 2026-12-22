@@ -1032,15 +1032,24 @@ private[smworkflow] object StandardWorkflowRuntime {
     val goal = ThreeWorkflowRuntimeParameters.Goal(input, plan.phaseOwnedPaths,
       GoalPhaseNativeValidation.Policy("standard-step-checks", 1, steps),
       GoalPhaseNativeValidation.Policy("standard-phase-checks", 1, phase), GoalPhaseNativeReview.Policy("independent-review", 1),
-      GoalPhaseNativeClosure.Policy("standard-step-commits", 1, plan.steps.zipWithIndex.map((step,index) =>
-        GoalPhaseNativeClosure.StepProgram(step.identity, index + 1)) :+
-        GoalPhaseNativeClosure.StepProgram(GoalPhaseNativeReleaseClosure.programIdentity, plan.steps.size + 1)))
+      stepClosurePolicy(plan))
     val repository = ThreeWorkflowRuntimeParameters.Repository(RepositorySyncStartInput(plan.repository,
       target.localBranch, target.remote, target.remoteBranch, target.endpoint, "FULL_STATE", None, None), repositoryValidation,
       RepositorySyncNativeConflictInput.Policy(goal.candidatePaths.toSet), repositoryReview)
     ThreeWorkflowRuntimeParameters.Definition(ThreeWorkflowRuntimeParameters.schema,
       ThreeWorkflowRuntimeParameters.Target(target.root.toString, target.localBranch, target.remote, target.remoteBranch, target.endpoint), goal, repository)
   }
+
+  private[admission] def stepClosurePolicy(plan: GoalPhaseOrderedProgression.Plan): GoalPhaseNativeClosure.Policy =
+    GoalPhaseNativeClosure.Policy("standard-step-commits", 1, plan.steps.zipWithIndex.map { case (step, index) =>
+      GoalPhaseNativeClosure.StepProgram(step.identity, index + 1)
+    } :+ GoalPhaseNativeClosure.StepProgram(GoalPhaseNativeReleaseClosure.programIdentity, plan.steps.size + 1))
+
+  private[admission] def stepClosureForHistory(
+    installation: Option[GoalPhaseNativeClosure.Installation],
+    plan: GoalPhaseOrderedProgression.Plan
+  ): Option[GoalPhaseNativeClosure.Installation] =
+    installation.map(value => value.copy(policy = stepClosurePolicy(plan)))
 
   private[admission] def normalRepositoryValidation(programInputs: Option[RepositorySyncProgramImpact.Policy],
     declarationReadFailure: Option[WorkflowProjectDeclaration.ReadFailure] = None,

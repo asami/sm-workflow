@@ -107,6 +107,34 @@ final class GoalPhaseStepStrategySpec extends AnyWordSpec with Matchers {
         GoalPhaseStepStrategy.adopted(selected, changed) shouldBe false
       }
     }
+    "replace only the unattended Step design superseded by an adopted Plan" in {
+      val previous = phase()
+      val oldstep = take(bindingC(closeFirst(), previous))
+      val intent = GoalPhaseStrategy.stepIntent(previous.binding, oldstep, "8")
+      val decision = WorkflowAiDispatch.Decision("codex", "ordinary", intent.requestedDesigner, "medium", "Fixture design")
+      val ready = intent.copy(disposition = "caller-ready",
+        callerRoute = Some(GoalPhaseStrategy.CallerRoute(Some("fixture-caller"), "/fixture/project")),
+        callerChoice = Some(WorkflowAiDispatch.CallerChoice(decision, "Fixture selection")),
+        evidence = Map("strategy.requested.designer" -> decision.model,
+          "strategy.selection.reason" -> selectionReason(oldstep)))
+      val inserted = plan.steps(1).copy(identity = "display", purpose = "Discover a Display provider",
+        ownedPaths = Vector("src/display.scala"))
+      val revised = plan.copy(revision = "2", steps = plan.steps.patch(1, Vector(inserted), 0))
+      val selected = phase(revised)
+      val nextstep = take(bindingC(closeFirst(revised), selected))
+
+      GoalPhaseStrategy.obsoleteUnclaimedStep(ready, selected.binding, nextstep) shouldBe true
+      GoalPhaseStrategy.obsoleteUnclaimedStep(ready, previous.binding, oldstep) shouldBe false
+      GoalPhaseStrategy.obsoleteUnclaimedStep(ready, selected.binding, oldstep) shouldBe false
+      GoalPhaseStrategy.obsoleteUnclaimedStep(ready, selected.binding.copy(session = "foreign"), nextstep) shouldBe false
+      GoalPhaseStrategy.obsoleteUnclaimedStep(ready, selected.binding.copy(base = base.copy(tree = "c" * 40)), nextstep) shouldBe false
+      val claim = GoalPhaseStrategy.Claim("fixture-caller", "participant", "9")
+      val started = ready.copy(disposition = "caller-claimed", callerClaim = Some(claim))
+      Vector(started, started.copy(disposition = "uncertain"), ready.copy(callerClaim = Some(claim)),
+        ready.copy(evidence = ready.evidence.updated("execution_id", "already-started"))).foreach { observed =>
+        GoalPhaseStrategy.obsoleteUnclaimedStep(observed, selected.binding, nextstep) shouldBe false
+      }
+    }
     "reject missing anchors, altered checks, attribution and cross-attempt receipts while retaining unknown usage" in {
       val binding = take(bindingC(closeFirst(), phase()))
       val selected = adopted(binding)
