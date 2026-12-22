@@ -1,6 +1,7 @@
 /**
  * @since   Nov. 18, 2026
- * @version Nov. 23, 2026
+ *  version Nov. 23, 2026
+ * @version Dec. 22, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -223,6 +224,7 @@ final class DelegateTaskReviewContinuationOperationSpec extends AnyWordSpec with
     targetJson.hcursor.downField("frontier").succeeded shouldBe false
     Vector("work", "result", "issued").foreach(name => targetJson.hcursor.downField("original").downField(name).succeeded shouldBe false)
     var retainedTarget: Option[R.Target] = None
+    var retainedProcess: Option[org.goldenport.cncf.processexecution.ProcessExecutionResult] = None
     _with_runtime_(root, "TaskReview", hostParameters = parameters, componentInstance = "default") { (_, _, _, prepare) =>
       prepare { setup => for {
         definition <- DelegateTaskRuntimeCatalog.loadC()
@@ -241,16 +243,32 @@ final class DelegateTaskReviewContinuationOperationSpec extends AnyWordSpec with
         original <- R.originalC(store, current, selected, reference)
         frontier <- WorkflowInstanceRecordJsonV1.encodeC(current).flatMap(s =>
           io.circe.parser.parse(s).fold(e => Consequence.stateConflict(e.message), Consequence.success))
-        _ = { retainedTarget = Some(R.Target(compactTarget.componentInstance, session, compactTarget.participant,
-          current.revision.value, frontier, payload, original)) }
+        managed <- payload.state.receipts.headOption.flatMap(_.managedSbt).map(Consequence.success)
+          .getOrElse(Consequence.stateConflict("SPEC actual selected receipt has no managed output"))
+        observed <- WorkflowManagedProcessExecution.readSbtCompletionC(selected, managed.intent)
+          .flatMap(_.map(Consequence.success).getOrElse(Consequence.stateConflict("SPEC managed output is absent")))
+        process <- WorkflowSbtCompletion.processResultC(selected, observed.completion)
+        _ = {
+          retainedTarget = Some(R.Target(compactTarget.componentInstance, session, compactTarget.participant,
+            current.revision.value, frontier, payload, original))
+          retainedProcess = Some(process)
+        }
       } yield () }
     }
     val target = retainedTarget.get
     val retainedBytes = target.asJson.noSpaces.getBytes(java.nio.charset.StandardCharsets.UTF_8).length
+    val process = retainedProcess.get
+    // The earlier format carried the complete stream in each retained receipt.
+    val inlineReceipt = target.business.state.receipts.head.copy(managedSbt = None,
+      stdout = WorkflowSbtCapture.text(process.stdout).value, stderr = WorkflowSbtCapture.text(process.stderr).value,
+      processObservation = Some(process))
+    val legacyWork = target.original.work.copy(state = target.original.work.state.copy(receipts = Vector(inlineReceipt)))
     val legacyIssued = target.original.issued.mapObject(fields => fields.add("request",
       fields("request").get.mapObject(request => request.add("input", request("input").get.mapObject(input =>
-        input.add("value", DelegateTaskNativeRun.inputCodec.encode(target.original.work)))))))
-    val legacyTarget = target.copy(original = target.original.copy(issued = legacyIssued))
+        input.add("value", DelegateTaskNativeRun.inputCodec.encode(legacyWork)))))))
+    val legacyTarget = target.copy(business = target.business.copy(state =
+      target.business.state.copy(receipts = Vector(inlineReceipt))),
+      original = target.original.copy(work = legacyWork, issued = legacyIssued))
     val legacyBytes = legacyTarget.asJson.noSpaces.getBytes(java.nio.charset.StandardCharsets.UTF_8).length
     withClue("same legacy target with the original inline check evidence") { legacyBytes should be >= 1708731 }
     withClue("the actual issue retains references in place of the validation stream") { retainedBytes should be < legacyBytes }
@@ -259,9 +277,16 @@ final class DelegateTaskReviewContinuationOperationSpec extends AnyWordSpec with
     val actualDiff = target.business.state.candidate.get.diff
     actualDiff.getBytes(java.nio.charset.StandardCharsets.UTF_8).length should be >= (if (large) 150000 else 80000)
     val actualReceipt = target.business.state.receipts.head
-    actualReceipt.processObservation.nonEmpty shouldBe true
+    actualReceipt.processObservation shouldBe None
+    actualReceipt.stdout shouldBe empty
+    actualReceipt.managedSbt.exists(_.stdoutComplete) shouldBe true
+    actualReceipt.managedSbt.map(_.stdoutBytes) shouldBe Some(process.stdout.byteCount)
+    process.stdout.truncated shouldBe false
+    withClue("the managed file retains the complete validation stream") {
+      WorkflowSbtCapture.text(process.stdout).value should include("D" * (if (large) 600000 else 500000))
+    }
     val receiptBytes = actualReceipt.asJson.noSpaces.getBytes(java.nio.charset.StandardCharsets.UTF_8).length
-    withClue("real retained validation receipt") { receiptBytes should be >= (if (large) 750000 else 500000) }
+    withClue("real retained validation receipt") { receiptBytes should be < 16384 }
     compactTarget.original.resultReference shouldBe target.original.resultReference
     compactTarget.original.continuationId shouldBe target.original.continuationId
     target.original.result.unresolvedQuestions shouldBe Vector("SPEC original contract question")
@@ -307,8 +332,6 @@ final class DelegateTaskReviewContinuationOperationSpec extends AnyWordSpec with
         selected = setup.core.copy(executionContext = context)
         receipt <- stopped.state.receipts.headOption.map(Consequence.success)
           .getOrElse(Consequence.stateConflict("SPEC actual selected receipt is absent"))
-        process <- receipt.processObservation.map(Consequence.success)
-          .getOrElse(Consequence.stateConflict("SPEC actual selected process is absent"))
         facts <- receipt.sbt.map(Consequence.success)
           .getOrElse(Consequence.stateConflict("SPEC actual selected facts are absent"))
         check <- stopped.state.selected.headOption.map(Consequence.success)
@@ -320,7 +343,7 @@ final class DelegateTaskReviewContinuationOperationSpec extends AnyWordSpec with
         limit = org.goldenport.cncf.resource.ResourceReadLimits(WorkflowSbtCapture.maximumArtifactBytes)
         ref <- WorkflowSbtCapture.archiveC(selected, "sm-workflow-validation-artifacts", "validation/SPEC-review.json",
           association, facts, process, limit)
-        external = receipt.copy(externalCapture = Some(ref))
+        external <- RepositorySyncNativeMergeValidation.compactExternalC(check.identity, facts, process, ref)
         externalWork = target.original.work.copy(state =
           target.original.work.state.copy(receipts = Vector(external)))
         externalIssued = target.original.issued.hcursor.downField("request").downField("input")

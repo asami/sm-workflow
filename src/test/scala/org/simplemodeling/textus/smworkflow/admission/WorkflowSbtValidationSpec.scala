@@ -15,7 +15,8 @@ import SplitPhaseExplicitPartitionFixture.take
   * @since   Oct. 15, 2026
   *  version Oct. 25, 2026
   *  version Nov. 29, 2026
-  * @version Dec.  4, 2026
+  *  version Dec.  4, 2026
+  * @version Dec. 22, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -474,7 +475,7 @@ final class WorkflowSbtValidationSpec extends AnyWordSpec with Matchers with Giv
       receipt.sbt shouldBe Some(Facts(Kind.TestCompile, Outcome.Unverified, None, Some("DiscoveryUnavailable")))
       receipt.asJson.as[V.Receipt] shouldBe Right(receipt)
       V.productSuccessful(receipt, Kind.TestCompile) shouldBe false
-      Vector(Kind.Compile, Kind.Test, Kind.FixCheck).foreach(kind =>
+      Vector(Kind.Compile, Kind.FixCheck).foreach(kind =>
         Facts(kind, Outcome.Unverified, None, Some("DiscoveryUnavailable")).valid shouldBe false)
       Facts(Kind.TestCompile, Outcome.Unverified, None, Some("MissingSelection")).valid shouldBe false
       Facts(Kind.TestCompile, Outcome.Unverified, Some(Selection(_classes, 2, 3L)), Some("DiscoveryUnavailable")).valid shouldBe false
@@ -755,12 +756,17 @@ final class WorkflowSbtValidationSpec extends AnyWordSpec with Matchers with Giv
       Given("raw historical Test receipt and contradictory constructed typed facts")
       val raw = take(V.receiptC("focused", _result(SbtOperation.TestOnly).processResult))
       val invalid = Vector(Facts(Kind.TestOnly, Outcome.Succeeded, None, None),
-        Facts(Kind.Test, Outcome.Unverified, None, Some("MissingSelection")),
+        Facts(Kind.Test, Outcome.Unverified, None, Some("unknown")),
         Facts(Kind.TestOnly, Outcome.Unverified, None, Some("unknown")),
         Facts(Kind.TestOnly, Outcome.Failed, Some(Selection(_classes, 2, 1L)), None))
       When("the pure product gate and canonical facts decoder consume those values")
       val accepted = invalid.map(facts => V.productSuccessful(raw.copy(sbt = Some(facts)), Kind.TestOnly))
       val valid = Facts(Kind.TestOnly, Outcome.Succeeded, Some(Selection(_classes, 2, 1L)), None).asJson
+      val unverified = Facts(Kind.Test, Outcome.Unverified, None, Some("MissingSelection"))
+      Then("a typed unverified Test is retained without becoming a successful product")
+      unverified.validateC.isSuccess shouldBe true
+      unverified.asJson.as[Facts] shouldBe Right(unverified)
+      V.productSuccessful(raw.copy(sbt = Some(unverified))) shouldBe false
       Then("raw Test compatibility stays explicit and invalid constructed or numeric facts fail")
       V.productSuccessful(raw) shouldBe true
       V.productSuccessful(raw, Kind.TestOnly) shouldBe false

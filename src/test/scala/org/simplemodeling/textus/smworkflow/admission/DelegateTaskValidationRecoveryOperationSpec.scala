@@ -19,7 +19,8 @@ import DelegateTaskValidationRecovery.given
 
 /** Managed validation recovery and retained-capture qualification.
   * @since   Nov. 12, 2026
-  * @version Nov. 23, 2026
+  *  version Nov. 23, 2026
+  * @version Dec. 22, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
@@ -436,13 +437,22 @@ class DelegateTaskValidationRecoveryOperationSpec extends AnyWordSpec with Match
           old <- DelegateTaskNativeRun.loadPayloadC(store, session, target.frontierRevision, setup.core)
           next <- DelegateTaskNativeRun.loadPayloadC(store, session, target.frontierRevision + 3, setup.core)
           _ = Then("native history preserves the original Incomplete, successful prefix, candidate and accounting")
-          _ <- if (old.state.stage == "Wait" && old.state.receipts.last.sbt.exists(_.outcome == WorkflowSbtValidation.Outcome.Incomplete) &&
-            old.state.receipts.last.processObservation.exists(_.stdout.truncated) &&
-            next.state.receipts.take(2) == old.state.receipts.take(2) && next.state.receipts.last.externalCapture.nonEmpty &&
-            RepositorySyncNativeMergeValidation.productSuccessful(next.state.receipts.last, WorkflowSbtValidation.Kind.TestOnly) &&
-            next.state.automaticCount == old.state.automaticCount && next.state.ordinaryCount == old.state.ordinaryCount &&
-            next.state.candidate == old.state.candidate && next.state.conditionReport == old.state.conditionReport)
-            Consequence.unit else Consequence.stateConflict("SPEC recovery replayed prefix or changed native outcome/accounting")
+          _ = {
+            val stoppedreceipt = old.state.receipts.last
+            val recovered = next.state.receipts.last
+            old.state.stage shouldBe "Wait"
+            stoppedreceipt.sbt.map(_.outcome) shouldBe Some(WorkflowSbtValidation.Outcome.Incomplete)
+            stoppedreceipt.managedSbt.map(_.termination) shouldBe Some("output-limit-exceeded")
+            stoppedreceipt.managedSbt.map(_.stdoutComplete) shouldBe Some(false)
+            next.state.receipts.take(2) shouldBe old.state.receipts.take(2)
+            recovered.managedSbt.map(_.stdoutComplete) shouldBe Some(true)
+            recovered.managedSbt.map(_.intent.executionId) should not be stoppedreceipt.managedSbt.map(_.intent.executionId)
+            RepositorySyncNativeMergeValidation.productSuccessful(recovered, WorkflowSbtValidation.Kind.TestOnly) shouldBe true
+            next.state.automaticCount shouldBe old.state.automaticCount
+            next.state.ordinaryCount shouldBe old.state.ordinaryCount
+            next.state.candidate shouldBe old.state.candidate
+            next.state.conditionReport shouldBe old.state.conditionReport
+          }
         } yield () }
       }
     }
@@ -966,8 +976,11 @@ class DelegateTaskValidationRecoveryOperationSpec extends AnyWordSpec with Match
         selectedReceipts.foreach { (identity, kind) =>
           val receipt = producer.receipts.find(_.identity == identity).get
           receipt.sbt.map(_.kind) shouldBe Some(kind)
-          receipt.externalCapture should not be empty
-          receipt.externalCapture.get.association.check shouldBe identity
+          if (kind == WorkflowSbtValidation.Kind.Test) receipt.externalCapture.map(_.association.check) shouldBe Some(identity)
+          else {
+            receipt.externalCapture shouldBe None
+            receipt.managedSbt.map(_.intent.ownerContext.check) shouldBe Some(identity)
+          }
         }
         returnedJson.noSpaces should include(WorkflowSbtCapture.externalReceiptSchema)
         val a = association.get
@@ -982,13 +995,15 @@ class DelegateTaskValidationRecoveryOperationSpec extends AnyWordSpec with Match
         currentParameters = currentParameters + (key -> policy.noSpaces)
         _with_runtime_(root, "Equal", Some(host), currentParameters, componentInstance = "default") { (_, _, _, provision) =>
           provision { setup =>
-            DelegateTaskDeliveryService.hydrateReturnedC(setup.core, session, producer).isSuccess shouldBe true
+            def _returned_(state: StandaloneFixExecution.State) =
+              DelegateTaskDeliveryService.hydrateReturnedC(setup.core, session, state).flatMap(DelegateTask.deliveryEffectsC)
+            _returned_(producer).isSuccess shouldBe true
             selectedReceipts.foreach { (identity, kind) =>
               val crossedKind = if (kind == WorkflowSbtValidation.Kind.Test) WorkflowSbtValidation.Kind.TestOnly
                 else WorkflowSbtValidation.Kind.Test
               val crossed = producer.copy(selected = producer.selected.map(check =>
                 if (check.identity == identity) check.copy(kind = crossedKind) else check))
-              DelegateTaskDeliveryService.hydrateReturnedC(setup.core, session, crossed).isSuccess shouldBe false
+              _returned_(crossed).isSuccess shouldBe false
             }
             Consequence.unit
           }
@@ -1085,10 +1100,17 @@ class DelegateTaskValidationRecoveryOperationSpec extends AnyWordSpec with Match
             _ = When("the requester reopens and its native consumer resolves the actual producer checkpoint without a cross-workspace binding")
             requesterstate <- DelegateTaskNativeRun.loadPayloadC(store, requester.sessionId, current.revision.value, setup.core)
             native <- ManagedDevelopmentBoundedWork.receivedC(store, current.definition, requesterstate.state, setup.core)
+            managed <- native.state.receipts.find(_.identity == "test-only").flatMap(_.managedSbt).map(Consequence.success)
+              .getOrElse(Consequence.stateConflict("SPEC received TestOnly has no managed output"))
+            reopened <- WorkflowManagedProcessExecution.readSbtCompletionC(setup.core, managed.intent)
+              .flatMap(_.map(Consequence.success).getOrElse(Consequence.stateConflict("SPEC received managed output is absent")))
+            output <- WorkflowSbtCompletion.processResultC(setup.core, reopened.completion)
             _ = {
               Then("the same-store consumer reloads the genuine producer checkpoint and its archived successful Test without a cross-workspace binding")
               native.state.receipts.exists(r => r.externalCapture.nonEmpty && r.processObservation.nonEmpty &&
                 RepositorySyncNativeMergeValidation.productSuccessful(r)) shouldBe true
+              output.stdout.byteCount shouldBe managed.stdoutBytes
+              output.stdout.truncated shouldBe false
               native.state.commit shouldBe producer.commit
               requesterstate.state.stage shouldBe "ResultReceived"
             }

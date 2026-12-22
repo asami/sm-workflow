@@ -13,7 +13,8 @@ import RepositorySyncProgramImpact as P
 
 /** Consumer binding over explicitly scoped synthetic inventory; no build or merge coverage claim.
  * @since   Nov.  6, 2026
- * @version Nov.  8, 2026
+ *  version Nov.  8, 2026
+ * @version Dec. 22, 2026
  */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
@@ -63,7 +64,7 @@ class RepositorySyncManagedModeSelectionSpec extends AnyWordSpec with Matchers w
       D.selectC(historical, D.SelectionQuery()).toOption.get should have size 1
     }
 
-    "resolve the ordinary declared TestOnly binding and refuse raw Test as new framework coverage" in {
+    "resolve the ordinary declared TestOnly binding and accept raw Test only as a whole-repository FULL policy" in {
       Given("an existing ordinary workspace and normal TestOnly declaration")
       val policy = P.Policy(Vector.empty, Vector(_check), Vector.empty, "Standard project FULL", Vector.empty)
       val plan = Json.obj("workspaces" -> Json.arr(Json.obj("identity" -> Json.fromString("ordinary-project"),
@@ -75,7 +76,14 @@ class RepositorySyncManagedModeSelectionSpec extends AnyWordSpec with Matchers w
       resolved.checks.head.workspace shouldBe Some("ordinary-project")
       resolved.checks.head.metadata shouldBe Some(_profile)
       val raw = policy.copy(fullChecks = Vector(V.Check("raw-test", 1)))
-      P.validateC(raw).isFaillure shouldBe true
+      When("a raw Test without a metadata declaration supplies the FULL checks")
+      val whole = P.validateC(raw)
+      Then("only the unscoped whole-repository Test is accepted and it claims no framework metadata")
+      whole.isSuccess shouldBe true
+      raw.fullChecks.head.metadata shouldBe None
+      P.validateC(raw.copy(fullPaths = Vector("src"))).isFaillure shouldBe true
+      P.validateC(raw.copy(fullChecks = raw.fullChecks.map(_.copy(testScope = Some("admission"))))).isFaillure shouldBe true
+      P.validateC(raw.copy(fullChecks = Vector(V.Check("raw-compile", 1, WorkflowSbtValidation.Kind.Compile)))).isFaillure shouldBe true
     }
   }
 }
