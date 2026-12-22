@@ -408,6 +408,33 @@ ordinary Start, Advance, retry and delegated return. Verify that reopening
 an existing Session retains its original assignments, accepted results,
 evidence and repair history without reissuing work or repeating effects.
 
+## P22-23 — Native candidate CLI qualification
+
+On 2026-12-22 the Human deferred the five failing cases of
+`GoalPhaseNativeCandidateCliSpec` to stabilization. They were observed on
+`5ae70e72` with CNCF `aa95eecd`, in an explicitly selected run that the
+Human then chose to stop. The ordinary `test` selection excludes this suite
+and passed on the same source.
+
+- close an owned Step against actual integrated HEAD while retaining
+  unrelated edits and scoped whole-Phase evidence
+- close a Step with its already committed merge after checks and independent
+  review of the owned change
+- reject a foreign staged document before any selected staging or checks
+- reject unrelated replacement history before staging or checks without
+  rewriting accepted Steps
+- refuse review completion after actual HEAD or the global index drifts from
+  the retained candidate
+
+Every case stops when the fixture starts the runtime with
+`--component-dev-dir`. CNCF returns `configuration.invalid`: "Packaged Scala
+tools require the actual selected CAR archive". The behavior named by each
+case was therefore not exercised. An outdated fixture launch is a possible
+cause and remains unconfirmed, as does the change that introduced the failure.
+
+Attribute the cause first. Then correct its owner and qualify all five cases
+through an actual selected CAR. Preserve the original failed results.
+
 ## Delivery method
 
 Select one coherent failing path. First establish its end-to-end isolated
