@@ -248,6 +248,12 @@ A failed push or later remote movement cannot discard accepted local commits or
 convert their result into remote success. A retained native terminal is collected
 from its actual saved convergence and closure, without fresh Git, SBT or review.
 
+When the user synchronizes manually while a Session is held for a review or
+repair decision, ordinary Advance on that Session can close the objective as
+`externally-reconciled`. See
+[external reconciliation](repository-sync-native-convergence.md#external-reconciliation-after-explicit-manual-git)
+for its evidence and refusals.
+
 The exact `installed-sync-route` source selector is
 `org.simplemodeling.textus.smworkflow.admission.Phase69InstalledRepositorySyncSpec`.
 It composes controlled normal clean/dirty Operations, interrupted integration

@@ -86,6 +86,15 @@ the source checkout, canonical local main and a fresh observation of GitHub
 main. Report that Git outcome separately from the held native Session and its
 checks. The exception applies only to the user's selected scope.
 
+After the push, update the tracking ref and run ordinary Advance once on the
+Session that held the merge candidate for a review or repair decision. An
+`externally-reconciled` Terminal means that the Session verified the actual tips
+and the retained changes. Report its unresolved obligations. It is not review
+acceptance. `ExternalReconciliationIncomplete` names the missing facts and keeps
+the objective open. Correct them only within the user's scope, then Advance
+again. Do not Start a replacement Session or resubmit the review to close it.
+See [external reconciliation](../../docs/spec/repository-sync-native-convergence.md#external-reconciliation-after-explicit-manual-git).
+
 ## Compact runtime responses
 
 When an issued response contains retained references, follow the shared

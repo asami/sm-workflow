@@ -19,7 +19,7 @@ import GoalPhasePostCompletionSync.Synchronization
   * Neither local delivery nor its queue waits for later child resolution.
   * @since   Nov. 12, 2026
   *  version Nov. 18, 2026
-  * @version Dec.  2, 2026
+  * @version Dec. 22, 2026
   */
 private[smworkflow] object DevelopmentDeliverySynchronization {
   final case class Selection(repositoryIdentity: String, localBranch: String, trackingRemote: String,
@@ -190,7 +190,7 @@ private[smworkflow] object DevelopmentDeliverySynchronization {
       List(Property("input", input(selected, mainRoute), None), Property("sessionId", child, None)))
     actual <- GoalPhaseNativeRepositoryClosure.invokeC[V.RepositorySyncAdvanceResult](core, "advanceRepositorySync",
       List(Property("sessionId", child, None)))
-    status = if (actual.kind == "Terminal" && actual.outcome.contains("converged")) "succeeded"
+    status = if (RepositorySyncNativeConvergence.fulfilled(actual.kind, actual.outcome)) "succeeded"
       else if (actual.kind == "Human") "human" else if (actual.kind == "Request") "request"
       else if (actual.outcome.exists(_.contains("failed"))) "failed" else "unknown"
   } yield Synchronization(status, "Actual single RepositorySync continuation returned " + actual.kind +

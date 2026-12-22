@@ -12,7 +12,7 @@ import RepositorySyncNativeProgressStore as N
 /** Observe one known paired child through its ordinary Workflow bindings.
   * This reader never starts, advances or repairs the child.
   * @since   Oct. 23, 2026
-  * @version Oct. 23, 2026
+  * @version Dec. 22, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object RepositorySyncPostCompletionObservation {
@@ -73,7 +73,8 @@ private[smworkflow] object RepositorySyncPostCompletionObservation {
     _ <- org.goldenport.cncf.processexecution.GitObjectId.parseC(tree)
     result = NativeWorkflowOperationOutput.repositoryConvergence(RepositorySyncNativeConvergence.Result(store.identity,
       payload.root, store.context.localBranch, store.context.trackingRemote, store.context.trackingBranch, tip, tree))
-  } yield Synchronization("succeeded", "Actual saved child convergence and native completion are retained.",
+  } yield Synchronization("succeeded", payload.external.fold("Actual saved child convergence and native completion are retained.")(
+    RepositorySyncNativeConvergence.externalMessage(tip, _)),
     Some(store.identity), None) -> Some(result)
 
   private def _pending_c(store: N.Store, current: InstanceRecord):

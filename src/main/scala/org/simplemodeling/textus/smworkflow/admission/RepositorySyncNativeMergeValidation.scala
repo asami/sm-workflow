@@ -26,7 +26,7 @@ import WorkflowValidation.given
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
   *  version Nov. 29, 2026
-  * @version Dec. 15, 2026
+  * @version Dec. 22, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object RepositorySyncNativeMergeValidation {
@@ -285,8 +285,8 @@ private[smworkflow] object RepositorySyncNativeMergeValidation {
 
     /** The historical merge-repair parent derived six fields, including sbt:null. */
     val mergeRepairEncoder: Encoder[Receipt] = Encoder.instance(value =>
-      if (value.native.nonEmpty || value.processObservation.nonEmpty || value.group.nonEmpty || value.externalCapture.nonEmpty ||
-          value.carLint.nonEmpty) summon[Encoder[Receipt]].apply(value)
+      if (value.managedSbt.nonEmpty || value.native.nonEmpty || value.processObservation.nonEmpty || value.group.nonEmpty ||
+          value.externalCapture.nonEmpty || value.carLint.nonEmpty) summon[Encoder[Receipt]].apply(value)
       else Json.obj("identity" -> value.identity.asJson, "termination" -> value.termination.asJson,
         "exitCode" -> value.exitCode.asJson, "stdout" -> value.stdout.asJson,
         "stderr" -> value.stderr.asJson, "sbt" -> value.sbt.asJson))

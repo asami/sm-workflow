@@ -21,7 +21,7 @@ import RepositorySyncNativeProgressStore as N
   * written as executions in the fresh candidate namespace.
   * @since   Nov.  3, 2026
   *  version Nov. 26, 2026
-  * @version Dec. 15, 2026
+  * @version Dec. 22, 2026
   * @author ASAMI, Tomoharu
   */
 private[smworkflow] object RepositorySyncRequiredLintContinuation {
@@ -237,6 +237,12 @@ private[smworkflow] object RepositorySyncRequiredLintContinuation {
     store.loadC(N.candidateKey(namespace, key)).flatMap(_.map(Consequence.success)
       .getOrElse(N.invalid("required-lint original native receipt is absent: " + key)))
 
+  /** The check intent row keeps its managed SBT execution intent; the result row holds only receipts. */
+  private[admission] def retainedCheck(state: C.State, index: Int, session: InstanceIdentity,
+    intent: Option[C.State], result: Option[C.State]): Boolean =
+    intent.contains(RepositorySyncValidationContinuation.intentState(state, index, session)) &&
+      result.contains(state.copy(receipts = state.receipts.take(index + 1)))
+
   /** Authenticate each retained result against its original contiguous native
     * intent/result pair. The target itself supplies no success authority. */
   private def _origins_c(store: N.Store, current: InstanceRecord, candidate: N.Candidate,
@@ -259,8 +265,7 @@ private[smworkflow] object RepositorySyncRequiredLintContinuation {
       actualresult <- _prefix_c(current, result.record.revision.value.toString)
       _ <- if (intent.record == actualintent && result.record == actualresult &&
           result.record.revision == intent.record.revision.next && result.record.history.dropRight(1) == intent.record.history &&
-          intent.payload.validation.contains(state.copy(receipts = state.receipts.take(index))) &&
-          result.payload.validation.contains(state.copy(receipts = state.receipts.take(index + 1))) &&
+          retainedCheck(state, index, current.identity, intent.payload.validation, result.payload.validation) &&
           intent.payload.stage == "ValidationChecking" && result.payload.stage == "ValidationChecking" &&
           intent.record.causation.value == "native-repository:" + store.identity + ":" + store.scoped(candidate.namespace).key("validation-intent-" + index) &&
           result.record.causation.value == "native-repository:" + store.identity + ":" + store.scoped(candidate.namespace).key("validation-result-" + index) &&

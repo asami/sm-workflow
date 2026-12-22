@@ -7736,6 +7736,11 @@ on = native-review-rejected
 
 ##### TRANSITION
 
+to = Converged
+on = external-reconciliation-observed
+
+##### TRANSITION
+
 to = RepairBudgetContinuationAdmitted
 on = repair-budget-continuation
 
@@ -7821,10 +7826,20 @@ on = native-repair-candidate-observed
 
 ##### TRANSITION
 
+to = Converged
+on = external-reconciliation-observed
+
+##### TRANSITION
+
 to = MergeCheckContinuationAdmitted
 on = native-merge-check-continuation-admitted
 
 #### ReviewDecisionRequired
+
+##### TRANSITION
+
+to = Converged
+on = external-reconciliation-observed
 
 ##### TRANSITION
 

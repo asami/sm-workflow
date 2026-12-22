@@ -16,7 +16,7 @@ import RepositorySyncNativeProgressStore.*
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 15, 2026
+  * @version Dec. 22, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object RepositorySyncNativeProgression {
@@ -53,10 +53,10 @@ private[smworkflow] object RepositorySyncNativeProgression {
           conflicts, configuredvalidation, review, convergence, repair)
       }(result => Set("Terminal", "Request", "Human").contains(result.kind) ||
         (result.kind == "Wait" && result.condition.exists(Set("MergeAdmitted", "MergeValidated",
-          "ValidationPreparationRejected", "ValidationSetupRequired"))) ||
+          "ValidationPreparationRejected", "ValidationSetupRequired", RepositorySyncNativeConvergence.externalGapCondition))) ||
         (result.kind == "Progress" && result.condition.contains("PendingMergePrepared")))
     } yield result
-    result <- if (policy.isEmpty || output.kind != "Terminal" || !output.outcome.contains("converged"))
+    result <- if (policy.isEmpty || !RepositorySyncNativeConvergence.fulfilled(output.kind, output.outcome))
       Consequence.success(output)
     else output.convergence match {
       case None => Consequence.success(output)
@@ -71,7 +71,10 @@ private[smworkflow] object RepositorySyncNativeProgression {
             identity + "@" + current.revision.value.toString + ":" + current.causation.value)
           sync = RepositorySyncNativeConvergence.Result(identity, completed.repositoryRoot, completed.localBranch,
             completed.remote, completed.remoteBranch, completed.tip, completed.tree)
-          retirement <- ManagedDevelopmentRuntime.retireAfterConvergenceC(core, sync)
+          // Retirement removes a temporary checkout. An external closure only releases the Session claim.
+          retirement <- if (output.outcome.contains(RepositorySyncNativeConvergence.externalOutcome))
+            Consequence.success(Option.empty[String])
+            else ManagedDevelopmentRuntime.retireAfterConvergenceC(core, sync)
         } yield retirement.fold(output)(reason => output.copy(message = output.message + " " + reason)))
           .recoverWith(error => Consequence.success(output.copy(message = output.message + " Retirement protected: " + error.show)))
     }
@@ -99,7 +102,10 @@ private[smworkflow] object RepositorySyncNativeProgression {
     continuationstore <- bindC(session, declaration, core, acknowledgement)
     pushcontinuation <- RepositorySyncPushContinuation.selectedC(continuationstore, session.started.current)
     continuation <- RepositorySyncValidationContinuation.selectedC(continuationstore, session.started.current)
-    revisedpush <- if (policyGate.isEmpty && remoteGate.isEmpty && pushcontinuation.nonEmpty &&
+    external <- if (policyGate.isEmpty && remoteGate.isEmpty) RepositorySyncNativeConvergence.externalC(continuationstore,
+      session.started.current, () => _terminal_store_c(continuationstore, session.started.current))
+      else Consequence.success(Option.empty[V.RepositorySyncAdvanceResult])
+    revisedpush <- if (external.isEmpty && policyGate.isEmpty && remoteGate.isEmpty && pushcontinuation.nonEmpty &&
         session.started.current.suspension.isEmpty && session.started.current.currentProgression.exists(p =>
           Set("sync.MergeValidated", "sync.MergeAdmitted", "sync.ReviewAccepted",
             "sync.NativeCommitPreparing", "sync.NativeCommitObserved")(p.value))) for {
@@ -111,7 +117,7 @@ private[smworkflow] object RepositorySyncNativeProgression {
       validationPolicy.fold(Consequence.success(Option.empty[org.simplemodeling.textus.smworkflow.value.RepositorySyncAdvanceResult]))(
         RepositorySyncFormalFailureContinuation.reconstructionWaitC(continuationstore, session.started.current, _))
       else Consequence.success(None)
-    technical <- if (policyGate.isEmpty && remoteGate.isEmpty && session.started.current.suspension.isEmpty &&
+    technical <- if (external.isEmpty && policyGate.isEmpty && remoteGate.isEmpty && session.started.current.suspension.isEmpty &&
         session.started.current.currentProgression.contains(WorkflowInstancePersistence.ProgressionReference("sync.ReviewDecisionRequired")) &&
         !RepositorySyncPurposeRuntime.selected(session.started.current)) (validationPolicy, review) match {
       case (Some(policy), Some(port)) =>
@@ -121,7 +127,8 @@ private[smworkflow] object RepositorySyncNativeProgression {
         else invalid("retained push review changes its fixed validation bindings")
       case _ => Consequence.success(None)
     } else Consequence.success(None)
-    output <- if (technical.nonEmpty) Consequence.success(technical.get)
+    output <- if (external.nonEmpty) Consequence.success(external.get)
+      else if (technical.nonEmpty) Consequence.success(technical.get)
       else if (policyGate.nonEmpty) Consequence.success(policyGate.get)
       else if (remoteGate.nonEmpty) Consequence.success(remoteGate.get)
       else if (reconstruction.nonEmpty) Consequence.success(reconstruction.get)
@@ -265,15 +272,20 @@ private[smworkflow] object RepositorySyncNativeProgression {
     }
   } yield RepositorySyncLocalMain.report(output, declaration)
 
+  /** The store whose scope owns the saved closure of this Session. */
+  private def _terminal_store_c(base: Store, current: WorkflowInstancePersistence.InstanceRecord): Consequence[Store] = for {
+    selected <- RepositorySyncValidationContinuation.selectedC(base, current)
+    validationstore = selected.fold(base)(value => base.scoped(value.namespace, Some(value.direction)))
+    store <- RepositorySyncPushContinuation.activeStoreC(validationstore, current)
+  } yield store
+
   /** Read the exact saved convergence. Retirement is owned by the ordinary
     * caller after any synchronization invocation claim has ended. */
   private def _retained_terminal_c(session: Fetch.Session, declaration: Fetch.Declaration,
     core: ActionCall.Core, acknowledgement: String => Consequence[Unit]): Consequence[org.simplemodeling.textus.smworkflow.value.RepositorySyncAdvanceResult] = for {
     base <- bindC(session, declaration, core, acknowledgement)
     current = session.started.current
-    selected <- RepositorySyncValidationContinuation.selectedC(base, current)
-    validationstore = selected.fold(base)(value => base.scoped(value.namespace, Some(value.direction)))
-    store <- RepositorySyncPushContinuation.activeStoreC(validationstore, current)
+    store <- _terminal_store_c(base, current)
     _ <- if (current.lifecycle == Lifecycle.Completed && current.suspension.isEmpty &&
         current.currentProgression.isEmpty && current.identity.value == store.identity &&
         current.causation.value == "native-repository-completed:" + store.identity) Consequence.unit
@@ -300,11 +312,13 @@ private[smworkflow] object RepositorySyncNativeProgression {
         after.counts.contains(RepositorySyncManagedGitObservation.Counts(0, 0)) &&
         after.trackingTip.contains(tip) && after.mergeBase.contains(tip)) Consequence.unit
       else invalid("saved convergence contradicts its final tip, tree or clean equal observation")
-    journal <- DevelopmentJournalMergeAssessment.recordC(store, saved.payload, saved.record)
+    journal <- if (saved.payload.external.nonEmpty) Consequence.success(None)
+      else DevelopmentJournalMergeAssessment.recordC(store, saved.payload, saved.record)
     result = RepositorySyncNativeConvergence.Result(current.identity.value, saved.payload.root,
       session.context.localBranch, session.context.trackingRemote, session.context.trackingBranch, tip, tree)
-  } yield NativeWorkflowOperationOutput.repositoryComplete(current.identity.value, result, saved.payload.mergeCheckContinuation)
-    .copy(journalRecording = journal)
+  } yield saved.payload.external.map(RepositorySyncNativeConvergence.externalComplete(result, _)).getOrElse(
+    NativeWorkflowOperationOutput.repositoryComplete(current.identity.value, result, saved.payload.mergeCheckContinuation)
+      .copy(journalRecording = journal))
 
   /** The native suspension is the already selected assignment. Fetch and
     * completed-stage discovery do not run merely to display pending work.

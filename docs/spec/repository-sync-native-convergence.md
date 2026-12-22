@@ -11,6 +11,68 @@ Repeated continuation consumes completed stages without duplicate mutations.
 The [delivery checklist](../phase/repository-sync-git-correction.md) remains open;
 historical passes do not establish that this behavior is installed.
 
+## External reconciliation after explicit manual Git
+
+A user can choose to synchronize manually while a Session holds a merge
+candidate for a decision. The Session can then close its original objective from
+observed Git facts. This closure is not review acceptance or a check result.
+
+The route applies to an Active, unsuspended Session at `ReviewDecisionRequired`,
+`ReviewRepairRequired` or `RepairDecisionRequired` with a retained merge
+candidate. While the branch, local tip and pending merge are still those of the
+candidate, ordinary Advance keeps its existing route. Otherwise Advance observes
+Git and never fetches, commits, merges, pushes or runs a check.
+
+Closure requires all of the following:
+
+- the original repository root and branch, no pending merge and a clean checkout
+- one commit at the local branch, the tracking ref and the live remote branch
+- both retained parents in the history of that commit
+- every path that the retained candidate changed from its merge base has the
+  candidate's content in the observed tree. Other paths may differ.
+
+Matching tips alone are not enough. For example, a merge that kept only one side
+reports the missing paths. A deliberate change to a candidate path is also
+reported as a gap, because the retained evidence cannot prove that it includes
+the requested change.
+
+A Session that integrates through a local main checkout, validates a dependency
+with its consumer, or requires a local publication or completion records first
+reports that obligation as a gap. An unfinished or uncertain commit, push or
+fetch is not an eligible state and keeps its existing recovery route.
+
+A gap returns `Wait` with condition `ExternalReconciliationIncomplete` and names
+the missing facts. It writes nothing, and a later Advance evaluates the current
+facts again. History inspection above the retained parents is bounded. A parent
+that is not found within the bound is reported as a gap.
+
+Success appends one `external-reconciliation-observed` transition to `Converged`
+and the native completion. The saved payload has an `external` value with the
+held state, the candidate, the observed commit, tree and parents, the basis and
+the unresolved obligations. The basis is `candidate-tree` when the trees are
+equal and `included-changes` otherwise. The payload carries no validation or
+assessment, because none was made for this closure. The result is `Terminal`
+with outcome `externally-reconciled`. Its message lists the unresolved
+obligations. Repeated Advance returns the same saved closure.
+
+The unresolved obligations come from the records of the retained candidate, also
+when the observed tree equals the candidate tree. They name the unanswered
+decision, the required check that failed and the checks that did not run, and the
+findings of a review that requested an uncompleted repair. They also state when no
+review accepted the candidate, when nothing examined the observed tree and when
+an earlier push was never confirmed.
+
+An interruption after the transition leaves the saved closure. The next Advance
+completes it from that record and does not observe Git again.
+
+Directory lists, managed delivery and paired completion treat this outcome as a
+completed synchronization. A directory list keeps the closure message as the
+diagnostic of that member. The Session claim on the checkout is released, but a
+temporary checkout is not removed.
+
+`RepositorySyncExternalReconciliationSpec` covers the decisions and the public
+Operations with controlled repositories. It is not evidence of an installed run.
+
 ## Current Phase 5.2 C18 contract
 
 This section supersedes the historical v9/v10 requirements below. The current

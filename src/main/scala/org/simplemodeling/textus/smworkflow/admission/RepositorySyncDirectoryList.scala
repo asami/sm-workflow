@@ -32,7 +32,8 @@ import org.simplemodeling.textus.smworkflow.value as V
   * Only small business relations are retained here; sources and execution
   * captures remain with their existing owners.
   * @since   Nov.  5, 2026
-  * @version Nov. 28, 2026
+  *  version Nov. 28, 2026
+  * @version Dec. 22, 2026
   */
 private[smworkflow] object RepositorySyncDirectoryList {
   val syncOperation = "syncRepositoryDirectories"
@@ -415,7 +416,7 @@ private[smworkflow] object RepositorySyncDirectoryList {
             case Right(value) => Result(member.repositoryIdentity, member.workspace, member.sessionId, value.kind,
               value.outcome.getOrElse(if (value.kind == "Terminal") "completed" else "unfinished"), value.condition,
               child.map(_.revision.value.toString), value.convergence.map(_.tip), value.convergence.map(_.tree),
-              _diagnostic(value),
+              resultDiagnostic(value),
               _work_reference(value, child))
             case Left(diagnostic) => Result(member.repositoryIdentity, member.workspace, member.sessionId, "Indeterminate", "indeterminate",
               Some("Native call returned no observed business result; inspect its owning Session before continuation. " + diagnostic),
@@ -439,7 +440,7 @@ private[smworkflow] object RepositorySyncDirectoryList {
     * or checked by A. Keep that unavailable integration subject explicit. */
   private[admission] def dependencyBlock(state: Payload, member: Member): Option[String] = {
     val providers = state.dependencies.getOrElse(member.sessionId, Vector.empty)
-    val unresolved = providers.filterNot(id => state.results.exists(r => r.sessionId == id && r.kind == "Terminal" && r.outcome == "converged"))
+    val unresolved = providers.filterNot(id => state.results.exists(r => r.sessionId == id && RepositorySyncNativeConvergence.fulfilled(r.kind, Some(r.outcome))))
     if (unresolved.nonEmpty) Some("DependencyValidationPending: " + member.repositoryIdentity +
       " waits for selected provider Sessions " + unresolved.mkString(","))
     else {
@@ -523,7 +524,7 @@ private[smworkflow] object RepositorySyncDirectoryList {
                 case Right(value) => Result(member.repositoryIdentity, member.workspace, member.sessionId, value.kind,
                   value.outcome.getOrElse(if (value.kind == "Terminal") "completed" else "unfinished"), value.condition,
                   after.map(_.revision.value.toString), value.convergence.map(_.tip), value.convergence.map(_.tree),
-                  _diagnostic(value),
+                  resultDiagnostic(value),
                   _work_reference(value, after))
                 case Left(diagnostic) => result.copy(kind = "Indeterminate", outcome = "indeterminate", work = None,
                   condition = Some("Native continuation returned no observed business result; inspect its owning Session. " + diagnostic),
@@ -576,7 +577,7 @@ private[smworkflow] object RepositorySyncDirectoryList {
     selected <- collected._2.members.foldLeft(Consequence.success(collected)) { (prior, member) => prior.flatMap { (frontier, state) =>
       state.consumerInputs.get(member.sessionId) match {
         case Some(change) if change.after.isEmpty && state.dependencies.getOrElse(member.sessionId, Vector.empty).forall(id =>
-            state.results.exists(r => r.sessionId == id && r.kind == "Terminal" && r.outcome == "converged")) => for {
+            state.results.exists(r => r.sessionId == id && RepositorySyncNativeConvergence.fulfilled(r.kind, Some(r.outcome)))) => for {
           observed <- RepositorySyncConsumedInputs.observeC(core, member)
           saved <- _save_c(adapter, persistence, core, frontier, state.copy(consumerInputs = state.consumerInputs.updated(member.sessionId, change.copy(after = Some(observed)))))
         } yield saved
@@ -621,7 +622,7 @@ private[smworkflow] object RepositorySyncDirectoryList {
     }}
     state = launched._2
     completed = state.attempts.isEmpty && state.results.size == state.members.size &&
-      state.results.forall(r => r.kind == "Terminal" && (state.dependencies.isEmpty || r.outcome == "converged"))
+      state.results.forall(r => r.kind == "Terminal" && (state.dependencies.isEmpty || RepositorySyncNativeConvergence.fulfilled(r.kind, Some(r.outcome))))
     reasons = state.members.filterNot(m => state.results.exists(_.sessionId == m.sessionId) || state.attempts.contains(m.sessionId))
       .flatMap(dependencyBlock(state, _))
     next = state.copy(stage = if (state.stage == "Indeterminate") state.stage else if (completed) "Completed" else "AttentionRequired",
@@ -702,7 +703,7 @@ private[smworkflow] object RepositorySyncDirectoryList {
               observed = value match {
                 case Right(v) if v.sessionId == member.sessionId => Result(member.repositoryIdentity, member.workspace, member.sessionId,
                   v.kind, v.outcome.getOrElse(if (v.kind == "Terminal") "completed" else "unfinished"), v.condition,
-                  child.map(_.revision.value.toString), v.convergence.map(_.tip), v.convergence.map(_.tree), _diagnostic(v), _work_reference(v, child))
+                  child.map(_.revision.value.toString), v.convergence.map(_.tip), v.convergence.map(_.tree), resultDiagnostic(v), _work_reference(v, child))
                 case _ => Result(member.repositoryIdentity, member.workspace, member.sessionId, "Indeterminate", "indeterminate",
                   Some("Native child Job " + attempt.job.get + " has no matching observed result; no replay. " + value.left.toOption.getOrElse("crossed Session")),
                   child.map(_.revision.value.toString), None, None)
@@ -727,10 +728,12 @@ private[smworkflow] object RepositorySyncDirectoryList {
 
   /** Keep the actual native refusal visible without expanding captures or work.
     * The condition and exact child revision remain alongside this bounded text.
+    * An external closure keeps its unresolved obligations in the same place.
     */
-  private def _diagnostic(value: V.RepositorySyncAdvanceResult): Option[String] =
+  private[admission] def resultDiagnostic(value: V.RepositorySyncAdvanceResult): Option[String] =
     if (value.condition.contains("ValidationSetupRequired")) Some(value.message)
-    else if (value.kind == "Wait") Some(value.message.take(4096))
+    else if (value.kind == "Wait" || value.kind == "Terminal" &&
+        value.outcome.contains(RepositorySyncNativeConvergence.externalOutcome)) Some(value.message.take(4096))
     else None
 
   private def _execute_c(member: Member, core: ActionCall.Core, repository: BindRepository,
