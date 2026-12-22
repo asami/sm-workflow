@@ -178,8 +178,12 @@ changes neither that history nor any earlier successful or uncertain result.
       keys, original evidence and repair history, unchanged external IDs
       and zero duplicate assignments or effects.
 - [ ] P22-23: [Native candidate CLI qualification](phase-22.md#p22-23--native-candidate-cli-qualification).
-      Attribute the "Packaged Scala tools require the actual selected CAR
-      archive" startup refusal shared by the five deferred
-      `GoalPhaseNativeCandidateCliSpec` cases, including the change that
-      introduced it. Pass all five through an actual selected CAR and
-      preserve the original failed results.
+      The outdated fixture launch and submissions are corrected, and all five
+      `GoalPhaseNativeCandidateCliSpec` cases passed on 2026-12-23 before
+      commit. Pass them again on the committed source and preserve the
+      original failed results.
+- [ ] P22-24: [Heavy specification qualification](phase-22.md#p22-24--heavy-specification-qualification).
+      Rerun `DeterministicRepairSpec` with its unverified corrections,
+      including the `ScalaMetalsRepair` regression case. Attribute and resolve
+      its three open cases, the four installed delegate cases and the one
+      semantic result projection case without weakening any check.

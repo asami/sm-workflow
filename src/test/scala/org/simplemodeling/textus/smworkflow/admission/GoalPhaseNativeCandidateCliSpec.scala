@@ -16,11 +16,12 @@ import NativeWorkflowCliFixture as F
   * review attestations and local effect grants. No live Session or external AI.
   * @since   Oct. 21, 2026
   *  version Oct. 25, 2026
-  * @version Nov. 28, 2026
+  *  version Nov. 28, 2026
+  * @version Dec. 22, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
-  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
+  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.PackagedRuntimeTestDeclaration])
 final class GoalPhaseNativeCandidateCliSpec extends AnyWordSpec with Matchers with GivenWhenThen {
   import NativeCallerExecutionFixture.json
   private final case class Episode(scenario: F.Scenario, task: Path,
@@ -90,42 +91,45 @@ final class GoalPhaseNativeCandidateCliSpec extends AnyWordSpec with Matchers wi
   }
   /** Published CAR through the installed launcher, with an isolated home that has
     * no user configuration or credentials and no admitted external HTTP origin. */
-  private def _select_packaged(scenario: F.Scenario): Unit =
-    sys.props.get("smworkflow.spec.packagedCar").foreach { car =>
-      scenario.selectOfflineAiRuntime()
-      // The same companion capabilities and profile as the packaged assembly descriptor.
-      val assembly = scenario.root.resolve(".textus/assembly.yaml")
-      val companion = "    id: AiRuntime\n    version: 0.2.3-SNAPSHOT\n"
-      val original = Files.readString(assembly)
-      original should include(companion)
-      Files.writeString(assembly, original.replace(companion, companion + "    capabilities: [textus-ai.bounded-task.v1, " +
-        "textus-ai.bounded-included-task.v1, textus-ai.generic-dispatch.v1, textus-ai.provider-routing.v1, " +
-        "textus-ai.codex-caller-selection.v1, textus-ai.claude-structured.v1]\n"))
-      val path = scenario.root.resolve(".textus/config.json")
-      val config = io.circe.parser.parse(Files.readString(path)).fold(error => fail(error.message), identity)
-      val plan = Json.obj("schema" -> Json.fromString("cncf.runtime-http-execution.v1"),
-        "baseUrl" -> Json.fromString("http://127.0.0.1:1/"),
-        "limits" -> Json.obj("connectTimeoutMillis" -> Json.fromInt(1000),
-          "readTimeoutMillis" -> Json.fromInt(10000), "responseBytes" -> Json.fromLong(1048576L)), "grants" -> Json.arr())
-      Files.writeString(path, config.mapObject(_.add("textus.subsystem.http-execution.plan", Json.fromString(plan.noSpaces))
-        .add("textus.ai.bounded-task.openai", Json.fromString("false"))
-        .add("textus.ai.bounded-task.gemma", Json.fromString("false"))
-        .add("textus.ai.profile", Json.fromString("codex-cli"))
-        .add(GoalPhaseNativeExecution.logicalOrigin.name, Json.fromString("strategy-fixture-caller"))).noSpaces)
-      val descriptor = scenario.root.resolve(".textus/test.yaml")
-      Files.writeString(descriptor, """kind: test-descriptor
-        |home:
-        |  mode: isolated
-        |  path: test-home
-        |  inherit:
-        |    runtime: false
-        |    repositories: true
-        |    credentials: false
-        |    local-data: false
-        |""".stripMargin)
-      scenario.selectPackagedInstalled(F.PackagedInstalled(Path.of(sys.props("smworkflow.spec.cncfCommand")),
-        Path.of(car), sys.props.get("smworkflow.spec.cncfRuntime"), Some(descriptor)))
-    }
+  private def _select_packaged(scenario: F.Scenario): Unit = {
+    val car = sys.props.get("smworkflow.spec.packagedCar").map(Path.of(_))
+      .getOrElse(Path.of(Files.readString(Path.of("target/sm-workflow/packaged-test-car.txt")).trim))
+    val command = F.candidateCommand(car)
+    scenario.selectOfflineAiRuntime()
+    // The same companion capabilities and profile as the packaged assembly descriptor.
+    val assembly = scenario.root.resolve(".textus/assembly.yaml")
+    val companion = "    id: AiRuntime\n    version: 0.2.3-SNAPSHOT\n"
+    val original = Files.readString(assembly)
+    original should include(companion)
+    Files.writeString(assembly, original.replace(companion, companion + "    capabilities: [textus-ai.bounded-task.v1, " +
+      "textus-ai.bounded-included-task.v1, textus-ai.generic-dispatch.v1, textus-ai.provider-routing.v1, " +
+      "textus-ai.codex-caller-selection.v1, textus-ai.claude-structured.v1]\n"))
+    val path = scenario.root.resolve(".textus/config.json")
+    val config = io.circe.parser.parse(Files.readString(path)).fold(error => fail(error.message), identity)
+    val plan = Json.obj("schema" -> Json.fromString("cncf.runtime-http-execution.v1"),
+      "baseUrl" -> Json.fromString("http://127.0.0.1:1/"),
+      "limits" -> Json.obj("connectTimeoutMillis" -> Json.fromInt(1000),
+        "readTimeoutMillis" -> Json.fromInt(10000), "responseBytes" -> Json.fromLong(1048576L)), "grants" -> Json.arr())
+    Files.writeString(path, config.mapObject(_.add("textus.subsystem.http-execution.plan", Json.fromString(plan.noSpaces))
+      .add("textus.ai.bounded-task.openai", Json.fromString("false"))
+      .add("textus.ai.bounded-task.gemma", Json.fromString("false"))
+      .add("textus.ai.bounded-task.local-ollama", Json.fromString("false"))
+      .add("textus.ai.bounded-task.ollama", Json.fromString("false"))
+      .add("textus.ai.profile", Json.fromString("codex-cli"))
+      .add(GoalPhaseNativeExecution.logicalOrigin.name, Json.fromString("strategy-fixture-caller"))).noSpaces)
+    val descriptor = scenario.root.resolve(".textus/test.yaml")
+    Files.writeString(descriptor, """kind: test-descriptor
+      |home:
+      |  mode: isolated
+      |  path: test-home
+      |  inherit:
+      |    runtime: false
+      |    repositories: true
+      |    credentials: false
+      |    local-data: false
+      |""".stripMargin)
+    scenario.selectPackagedInstalled(F.PackagedInstalled(Path.of(command.head), car, Some(command(2)), Some(descriptor)))
+  }
   private def _read(scenario: F.Scenario, result: F.Result): V.GoalPhaseAdvanceResult = scenario.readGoalPhaseResult(result)
 
   /** Answers the runtime's Phase and Step design requests with specification-owned designs. */
@@ -251,7 +255,7 @@ final class GoalPhaseNativeCandidateCliSpec extends AnyWordSpec with Matchers wi
       scenario.candidateStatus should include("M docs/user.md")
       scenario.candidateStatus should include("?? docs/local-draft.md")
       _executions(scenario).size shouldBe 3
-      _read(scenario, _advance(scenario, episode.task)) shouldBe phase.copy(message = phase.work.get.purpose)
+      _read(scenario, _advance(scenario, episode.task)) shouldBe phase
       _executions(scenario).size shouldBe 3
     }
 

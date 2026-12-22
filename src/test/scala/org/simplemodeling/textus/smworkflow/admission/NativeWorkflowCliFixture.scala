@@ -26,7 +26,8 @@ import GoalPhaseAcceptanceBoundary as A
   * @since   Oct. 13, 2026
   *  version Oct. 28, 2026
   *  version Nov. 27, 2026
-  * @version Dec. 12, 2026
+  *  version Dec. 12, 2026
+  * @version Dec. 22, 2026
   * @author  ASAMI, Tomoharu
   */
 private[admission] object NativeWorkflowCliFixture {
@@ -110,6 +111,14 @@ private[admission] object NativeWorkflowCliFixture {
     require(car.isAbsolute && Files.isRegularFile(car), "Select the actual packaged candidate CAR")
     require(runtime.forall(_.matches("[A-Za-z0-9._-]+")), "Select a valid ordinary runtime version")
     require((testDescriptor.toVector ++ companionCars).forall(path => path.isAbsolute && Files.isRegularFile(path)))
+  }
+
+  /** The AI SPI companion CAR: an explicit selection, or the ordinary local publication. */
+  def offlineAiRuntimeCar: Path = {
+    val car = sys.props.get("smworkflow.spec.aiRuntimeCar").orElse(sys.env.get("SM_WORKFLOW_SPEC_AI_RUNTIME_CAR"))
+      .map(Path.of(_)).getOrElse(Path.of(System.getProperty("user.home"), ".cncf/local/repository/car/org/simplemodeling/textus/textus-ai-runtime/0.2.3-SNAPSHOT/textus-ai-runtime-0.2.3-SNAPSHOT.car"))
+    require(car.isAbsolute && Files.isRegularFile(car), "Select an existing AiRuntime companion CAR")
+    car
   }
 
   def runtimeArguments(runtime: Option[String]): Vector[String] =
@@ -218,9 +227,7 @@ private[admission] object NativeWorkflowCliFixture {
     /** Bind the ordinary AI SPI companion only for scenarios which require it. */
     def selectOfflineAiRuntime(isolateHome: Boolean = false): Unit = {
       require(_sequence.isEmpty && _additional_components.isEmpty, "Select the companion before invoking the scenario")
-      val car = sys.props.get("smworkflow.spec.aiRuntimeCar").orElse(sys.env.get("SM_WORKFLOW_SPEC_AI_RUNTIME_CAR"))
-        .map(Path.of(_)).getOrElse(Path.of(System.getProperty("user.home"), ".cncf/local/repository/car/org/simplemodeling/textus/textus-ai-runtime/0.2.3-SNAPSHOT/textus-ai-runtime-0.2.3-SNAPSHOT.car"))
-      require(car.isAbsolute && Files.isRegularFile(car), "Select an existing AiRuntime companion CAR")
+      val car = offlineAiRuntimeCar
       val descriptor = Files.readString(_assembly)
       val marker = "security:"
       require(descriptor.contains(marker) && !descriptor.contains("id: AiRuntime"), "Expected scenario assembly")

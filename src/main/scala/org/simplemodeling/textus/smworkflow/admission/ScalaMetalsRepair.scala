@@ -6,7 +6,8 @@ import org.simplemodeling.textus.smworkflow.admission.DeterministicRepair.*
 /** Bounded LSP projection over a host-owned transport; never starts a process.
   * @since   Nov. 22, 2026
   *  version Nov. 24, 2026
-  * @version Dec. 12, 2026
+  *  version Dec. 12, 2026
+  * @version Dec. 23, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object ScalaMetalsRepair {
@@ -112,7 +113,7 @@ private[smworkflow] object ScalaMetalsRepair {
     (range, name) = selected
     lines = material.diagnostic.message.linesIterator.toVector
     message <- lines.collectFirst {
-      case line if line.matches("\\[error\\] +\\| *Not found: (?:(?:type|value) )?" + name + "(?: - did you mean .+)? *") =>
+      case line if line.matches("\\[error\\] +\\| *Not found: (?:(?:type|value) )?" + java.util.regex.Pattern.quote(name) + "(?: - did you mean .+)? *") =>
         line.replaceFirst("^\\[error\\] +\\| *", "").trim
     }
     if name.matches("[A-Z][A-Za-z0-9_]*") && material.diagnostic.producer == "scala-compiler" &&

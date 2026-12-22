@@ -143,7 +143,8 @@ final class P17MetalsSnapshotRecoverySpec extends AnyWordSpec with Matchers with
 /** Executable specification for bounded diagnostic proposals.
   * @since   Nov. 22, 2026
   *  version Nov. 28, 2026
-  * @version Dec. 12, 2026
+  *  version Dec. 12, 2026
+  * @version Dec. 22, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -305,6 +306,21 @@ final class DeterministicRepairSpec extends AnyWordSpec with Matchers with Given
         diagnostic = material.diagnostic.copy(range = Range(Position(0, start - 1), Position(0, start - 1)), message = message))
       ScalaMetalsRepair.productionDiagnostic(selected).map(_.message) shouldBe Some("Not found: type ReceiptLabel")
     }
+
+    "decline a compiler diagnostic whose selected text is punctuation" in {
+      Given("a procedure-syntax error which the compiler reports at the opening brace")
+      val (_, material, _) = _direct_metals_fixture()
+      val source = "object A {\n  def run { println(1) }\n}\n"
+      val column = "  def run ".length
+      val message = s"[error] -- Error: /work/src/main/scala/A.scala:2:$column\n[error] 2 |  def run { println(1) }\n" +
+        "[error]   |" + (" " * column) + "^\n[error]   |" + (" " * column) + "Procedure syntax no longer supported"
+      val selected = material.copy(document = material.document.copy(text = source),
+        diagnostic = material.diagnostic.copy(range = Range(Position(1, column), Position(1, column)), message = message))
+      When("the missing-import rule inspects the diagnostic")
+      val result = ScalaMetalsRepair.productionDiagnostic(selected)
+      Then("it returns no Metals diagnostic instead of failing")
+      result shouldBe None
+    }
   }
   private val _compiler_path = "src/main/scala/RepairExample.scala"
   private val _bounded_compiler_readback_case =
@@ -442,6 +458,14 @@ final class DeterministicRepairSpec extends AnyWordSpec with Matchers with Given
 
   private def _install_empty_http_plan(scenario: F.Scenario): Unit = {
     scenario.selectOfflineAiRuntime()
+    // The same companion capabilities and profile as the packaged assembly descriptor.
+    val assembly = scenario.root.resolve(".textus/assembly.yaml")
+    val companion = "    id: AiRuntime\n    version: 0.2.3-SNAPSHOT\n"
+    val original = Files.readString(assembly)
+    original should include(companion)
+    Files.writeString(assembly, original.replace(companion, companion + "    capabilities: [textus-ai.bounded-task.v1, " +
+      "textus-ai.bounded-included-task.v1, textus-ai.generic-dispatch.v1, textus-ai.provider-routing.v1, " +
+      "textus-ai.codex-caller-selection.v1, textus-ai.claude-structured.v1]\n"))
     val path = scenario.root.resolve(".textus/config.json")
     val config = parse(Files.readString(path)).fold(error => fail(error.message), identity)
     val plan = Json.obj(
@@ -451,6 +475,7 @@ final class DeterministicRepairSpec extends AnyWordSpec with Matchers with Given
         "readTimeoutMillis" -> Json.fromInt(10000), "responseBytes" -> Json.fromLong(1048576L)),
       "grants" -> Json.arr())
     Files.writeString(path, config.mapObject(_.add("textus.subsystem.http-execution.plan", Json.fromString(plan.noSpaces))
+      .add("textus.ai.profile", Json.fromString("codex-cli"))
       .add("textus.ai.bounded-task.openai", Json.fromString("false"))
       .add("textus.ai.bounded-task.gemma", Json.fromString("false"))
       .add("textus.ai.bounded-task.local-ollama", Json.fromString("false"))
@@ -485,6 +510,38 @@ final class DeterministicRepairSpec extends AnyWordSpec with Matchers with Given
     }
     Files.writeString(path, updated.spaces2)
   }
+
+  /** Retained stdout of one check, read through the public review excerpt view. */
+  private def _review_check_output(scenario: F.Scenario, control: F.Result, check: String): String = {
+    val reference = control.business[V.GoalPhaseAdvanceResult].retainedWork.getOrElse(fail("Missing retained review work"))
+    Iterator.from(1).map { line =>
+      val range = Json.obj("check" -> Json.fromString(check), "stream" -> Json.fromString("stdout"),
+        "firstLine" -> Json.fromInt(line), "lastLine" -> Json.fromInt(line)).noSpaces
+      scenario.callService("WorkflowRetainedWorkService", "readWorkflowRetainedWork", Vector("--input",
+        NativeCallerExecutionFixture.json(reference.toRecord()).noSpaces, "--view", ReviewCheckEvidence.view, "--range", range))
+        .business[V.WorkflowRetainedWorkReadResult].response
+    }.takeWhile(_.getString("status").contains("available")).flatMap(_.getString("text")).mkString
+  }
+
+  /** Diagnostic messages which the failed check gives to its repair worker. */
+  private def _failure_messages(failure: V.GoalPhaseNativeValidationView, check: String): Vector[String] =
+    failure.diagnostics.map(value => NativeCallerExecutionFixture.json(value).hcursor)
+      .filter(_.get[String]("check").toOption.contains(check))
+      .flatMap(_.downField("groups").values.toVector.flatten)
+      .flatMap(_.hcursor.get[String]("message").toOption)
+
+  /** Execution observation in the role which this issued work selected. */
+  private def _execution_evidence(request: V.GoalPhaseAdvanceResult, reference: V.WorkflowArtifactReference,
+    worker: String): V.WorkflowExecutionEvidence = {
+    val role = request.issuedWorkContext.toVector.flatMap(context => Vector("dispatchDecision", "dispatch_decision")
+      .flatMap(NativeCallerExecutionFixture.json(context.toRecord()).findAllByKey))
+      .flatMap(_.hcursor.get[String]("role").toOption).headOption
+    V.WorkflowExecutionEvidence(Vector(reference), Some(worker), None,
+      role.map(V.WorkflowExecutionObservation("DELEGATED", "strategy-fixture-caller", worker, _)))
+  }
+  private def _execution_arguments(request: V.GoalPhaseAdvanceResult, reference: V.WorkflowArtifactReference): Vector[String] =
+    Vector("--executionEvidence", NativeCallerExecutionFixture.json(
+      _execution_evidence(request, reference, "specification-implementer-" + reference.identity).toRecord()).noSpaces)
 
   private def _formatter_adopt_strategies(scenario: F.Scenario, task: Path): Unit = {
     def normalizeSummary(value: Json): Json =
@@ -601,7 +658,10 @@ final class DeterministicRepairSpec extends AnyWordSpec with Matchers with Given
     val plan = GoalPhaseOrderedProgression.Plan("fixture-format", "1", input.phaseIdentity, input.repositoryIdentity,
       Vector(GoalPhaseOrderedProgression.Step("step-1", "Apply one bounded Scala source correction", paths, Vector.empty,
         checks.map(_.identity))), checks.map(_.identity), repairLimit = 4)
-    _with_runtime_(root, "Goal", Some(host)) { (owner, component, actor, prepare) =>
+    // FixCheck is an explicit opt-in; the lint fixture selects it.
+    val parameters = GoalPhaseStrategyCallerFixture.parameters(root) ++
+      Option.when(lint)(WorkflowFixCheckPolicy.global.name -> "true")
+    _with_runtime_(root, "Goal", Some(host), parameters) { (owner, component, actor, prepare) =>
       prepare(call => for {
         _ <- call.setupC(_setup_commands_(root, "Goal").size)
         selection = _goal_selection_(input, "format-selection", "format-start")
@@ -642,7 +702,9 @@ final class DeterministicRepairSpec extends AnyWordSpec with Matchers with Given
         prepare(call => call.goalCurrentC(InstanceIdentity(started.sessionId)).map(current => { causes = current.history.map(_.causation.value); () }))
         causes
       }
-      val implementation = _advance_()
+      def _call_(operation: String, properties: List[Property]) = owner.executeOperationResponseInContext(
+        Request.of(component = component.name, service = "GoalPhaseService", operation = operation, properties = properties), actor)
+      val implementation = advance_with_test_strategy(root, () => _advance_())(_call_)
       implementation.work.map(_.kind) shouldBe Some("ImplementStep")
       val source = root.resolve("repository").resolve(_compiler_path)
       Files.createDirectories(source.getParent)
@@ -1625,15 +1687,12 @@ while True:
             }
           }
         }
-        _with_runtime_(root, "Goal", Some(host)) { (owner, component, actor, prepare) => {
+        _with_runtime_(root, "Goal", Some(host), GoalPhaseStrategyCallerFixture.parameters(root)) { (owner, component, actor, prepare) => {
           val socket = component.port.entries.collectFirst { case value: AiRunnerSocketSet => value }.getOrElse {
             val created = new AiRunnerSocketSet {}
             component.withPort(Component.Port.input(created).orElse(component.port))
             created
           }
-          socket.installSpiMembers(Vector(ResolvedSpiMember[AiRunner](runner,
-            SpiMemberMetadata("ai-runner", providerid.name, ComponentInstanceId.default(providerid),
-              capabilities = Set("textus-ai.generic-dispatch.v1"), isDefault = true))))
           prepare(call => for {
             _ <- call.setupC(_setup_commands_(root, "Goal").size)
             selection = _goal_selection_(input, "fixture-bounded-compiler-selection", "fixture-bounded-compiler-start")
@@ -1650,8 +1709,14 @@ while True:
           val started = _invoke_[V.GoalPhaseStartResult]("startGoalPhase", NativeWorkflowOperationInputFixture.goal(input))
           def _advance_(): V.GoalPhaseAdvanceResult = _invoke_[V.GoalPhaseAdvanceResult]("advanceGoalPhase",
             NativeWorkflowOperationInputFixture.advance(started.sessionId))
-          val implementation = _advance_()
+          def _call_(operation: String, properties: List[Property]) = owner.executeOperationResponseInContext(
+            Request.of(component = component.name, service = "GoalPhaseService", operation = operation, properties = properties), actor)
+          val implementation = advance_with_test_strategy(root, () => _advance_())(_call_)
           implementation.work.map(_.kind) shouldBe Some("ImplementStep")
+          // The provider serves only the compiler repair; the caller owns the design requests above.
+          socket.installSpiMembers(Vector(ResolvedSpiMember[AiRunner](runner,
+            SpiMemberMetadata("ai-runner", providerid.name, ComponentInstanceId.default(providerid),
+              capabilities = Set("textus-ai.generic-dispatch.v1"), isDefault = true))))
           Files.createDirectories(source.getParent)
           Files.writeString(source, original)
           val result = V.GoalPhaseWorkResult("completed", "Fixture failing Scala source", Vector.empty,
@@ -1813,6 +1878,7 @@ while True:
           _.add("sourceRoots", Json.arr(Json.fromString("src/test/scala"))))
         Files.writeString(configpath, config.mapObject(_.add("sm-workflow.source.history.style", Json.fromString("goldenport"))
           .add("sm-workflow.source.history.rule", rule)).spaces2)
+        _formatter_strategy_config(scenario)
         val descriptor = _isolated_test_descriptor(scenario)
         scenario.selectPackagedInstalled(F.PackagedInstalled(Path.of(command.head), car, Some(command(2)), Some(descriptor)))
         val prepared = scenario.prepareHostInput("prepareGoalStart", scenario.selectedGoalPreparationInput.toRecord())
@@ -1831,6 +1897,7 @@ while True:
         val task = scenario.ownTask("circe-repair-task")
         val started = scenario.start().business[V.GoalPhaseStartResult]
         scenario.retain(task, started)
+        _formatter_adopt_strategies(scenario, task)
         val implementation = scenario.readGoalPhaseResult(scenario.advance(task))
         implementation.work.getOrElse(fail("expected implementation work")).kind shouldBe "ImplementStep"
         Files.writeString(source, original)
@@ -1844,7 +1911,8 @@ while True:
         val reference = V.WorkflowArtifactReference("circe-fixture-implementation", "1")
         scenario.call("command", implementation.submitOperation.getOrElse(fail("expected submit operation")), Vector("--sessionId", implementation.submitSessionId.getOrElse(fail("expected submit session")),
           "--result", NativeCallerExecutionFixture.json(result.toRecord()).noSpaces,
-          "--resultReference", NativeCallerExecutionFixture.json(reference.toRecord()).noSpaces))
+          "--resultReference", NativeCallerExecutionFixture.json(reference.toRecord()).noSpaces) ++
+          _execution_arguments(implementation, reference))
           .business[V.GoalPhaseWorkSubmissionResult].accepted shouldBe true
         When("native validation attempts the Circe correction and runs the independent check")
         val advance = scenario.advance(task)
@@ -2237,10 +2305,13 @@ while True:
         diagnosticRepair = None, contextAssessment = None)
       val submitted = scenario.call("command", issued.submitOperation.get, Vector("--sessionId", issued.submitSessionId.get,
         "--result", NativeCallerExecutionFixture.json(result.toRecord()).noSpaces,
-        "--resultReference", NativeCallerExecutionFixture.json(V.WorkflowArtifactReference("metals-formatting-implementation", "1").toRecord()).noSpaces))
+        "--resultReference", NativeCallerExecutionFixture.json(V.WorkflowArtifactReference("metals-formatting-implementation", "1").toRecord()).noSpaces) ++
+        _execution_arguments(issued, V.WorkflowArtifactReference("metals-formatting-implementation", "1")))
       submitted.business[V.GoalPhaseWorkSubmissionResult].accepted shouldBe true
-      val next = Iterator.continually(scenario.readGoalPhaseResult(scenario.advance(task))).take(8)
-        .find(_.work.exists(result => Set("ReviewStep", "RepairStep")(result.kind))).getOrElse(fail("No successor was issued"))
+      val (control, next) = Iterator.continually(scenario.advance(task)).take(8)
+        .map(result => result -> scenario.readGoalPhaseResult(result))
+        .find((_, result) => result.work.exists(value => Set("ReviewStep", "RepairStep")(value.kind)))
+        .getOrElse(fail("No successor was issued"))
       val work = next.work.getOrElse(fail("Missing successor work"))
       withClue(next.message) { work.kind shouldBe "ReviewStep" }
       val formatted = Files.readString(source)
@@ -2250,7 +2321,7 @@ while True:
       val checks = work.review.getOrElse(fail("Missing review checks")).checks
       checks.map(check => check.identity -> check.exitCode) shouldBe Vector(
         "compile" -> Some(0), "repaired-source-test" -> Some(0))
-      checks.last.stdout should include ("PRODUCT_CHECK_PASSED")
+      _review_check_output(scenario, control, checks.last.identity) should include ("PRODUCT_CHECK_PASSED")
       val formattedHash = GoalPhaseNativeScalaCleanup.hashText(formatted)
       val previews = _retained_formatter_previews(scenario)
       previews.size should be >= 2
@@ -2293,6 +2364,7 @@ while True:
             |        if mode == "timeout":""".stripMargin) else metalsServerSource
         val scenario = F.freshPackagedMetals(car, scala3, server, mode)
         _install_empty_http_plan(scenario)
+        _formatter_strategy_config(scenario)
         val descriptor = _isolated_test_descriptor(scenario)
         scenario.selectPackagedInstalled(F.PackagedInstalled(Path.of(command.headOption.getOrElse(fail("Candidate command is empty"))),
           car, Some(command(2)), Some(descriptor)))
@@ -2302,6 +2374,7 @@ while True:
         val task = scenario.ownTask("packaged-metals")
         val started = scenario.start().business[V.GoalPhaseStartResult]
         scenario.retain(task, started)
+        _formatter_adopt_strategies(scenario, task)
         val issued = scenario.readGoalPhaseResult(scenario.advance(task))
         issued.work.map(_.kind) shouldBe Some("ImplementStep")
         val source = Path.of(scenario.host.target.root).resolve("src/main/scala/RepairExample.scala")
@@ -2317,7 +2390,8 @@ while True:
         val session = issued.submitSessionId.getOrElse(fail("Issued work has no submission session"))
         val submitted = scenario.call("command", operation, Vector("--sessionId", session,
           "--result", NativeCallerExecutionFixture.json(result.toRecord()).noSpaces,
-          "--resultReference", NativeCallerExecutionFixture.json(reference.toRecord()).noSpaces))
+          "--resultReference", NativeCallerExecutionFixture.json(reference.toRecord()).noSpaces) ++
+          _execution_arguments(issued, reference))
         submitted.business[V.GoalPhaseWorkSubmissionResult].accepted shouldBe true
         When("ordinary Advance performs the eligible repair and its normal validation")
         val first = scenario.readGoalPhaseResult(scenario.advance(task))
@@ -2378,7 +2452,7 @@ while True:
           val result = V.GoalPhaseWorkResult("accept", "Independent fixture accepts the actual candidate", Vector.empty,
             None, None, None, None, None, None, None, None, dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
           val reference = V.WorkflowArtifactReference("scalafix-terminal-" + kind + "-" + iteration, "1")
-          val execution = V.WorkflowExecutionEvidence(Vector(reference), Some("scalafix-independent-reviewer"), None, None)
+          val execution = _execution_evidence(state, reference, "scalafix-independent-reviewer")
           val actual = output.business[V.GoalPhaseAdvanceResult]
           val request = actual.retainedWork.map(_.resource).getOrElse(output.invocation.stdout.toUri.toASCIIString)
           val preparation = V.WorkflowEvidencePreparationInput("GoalPhase", "review", request,
@@ -2417,6 +2491,7 @@ while True:
         val scenario = F.freshPackagedMetals(car, false, metalsServerSource, "completed",
           scalafixRule = Some("RedundantSyntax"), terminalMetrics = true)
         _install_empty_http_plan(scenario)
+        _formatter_strategy_config(scenario)
         val descriptor = _isolated_test_descriptor(scenario)
         scenario.selectPackagedInstalled(F.PackagedInstalled(Path.of(command.head), car, Some(command(2)), Some(descriptor)))
         scenario.enablePreparedImportRetention()
@@ -2426,6 +2501,7 @@ while True:
         val task = scenario.ownTask("packaged-scalafix-metrics")
         val started = scenario.start().business[V.GoalPhaseStartResult]
         scenario.retain(task, started)
+        _formatter_adopt_strategies(scenario, task)
         val issued = scenario.readGoalPhaseResult(scenario.advance(task))
         issued.work.map(_.kind) shouldBe Some("ImplementStep")
         val source = Path.of(scenario.host.target.root).resolve(_compiler_path)
@@ -2436,7 +2512,8 @@ while True:
         val reference = V.WorkflowArtifactReference("scalafix-metrics-implementation", "1")
         val submitted = scenario.call("command", issued.submitOperation.get, Vector("--sessionId", issued.submitSessionId.get,
           "--result", NativeCallerExecutionFixture.json(result.toRecord()).noSpaces,
-          "--resultReference", NativeCallerExecutionFixture.json(reference.toRecord()).noSpaces))
+          "--resultReference", NativeCallerExecutionFixture.json(reference.toRecord()).noSpaces) ++
+          _execution_arguments(issued, reference))
         submitted.business[V.GoalPhaseWorkSubmissionResult].accepted shouldBe true
         When("the workflow completes the cleanup and records its metrics")
         val terminal = _terminal_scalafix_fixture(scenario, task)
@@ -2502,7 +2579,8 @@ while True:
         dependencyValidation = None, diagnosticRepair = None, contextAssessment = None)
       val submitted = scenario.call("command", issued.submitOperation.get, Vector("--sessionId", issued.submitSessionId.get,
         "--result", NativeCallerExecutionFixture.json(result.toRecord()).noSpaces,
-        "--resultReference", NativeCallerExecutionFixture.json(V.WorkflowArtifactReference("managed-formatter", "1").toRecord()).noSpaces))
+        "--resultReference", NativeCallerExecutionFixture.json(V.WorkflowArtifactReference("managed-formatter", "1").toRecord()).noSpaces) ++
+        _execution_arguments(issued, V.WorkflowArtifactReference("managed-formatter", "1")))
       withClue(submitted.invocation.logs) { submitted.business[V.GoalPhaseWorkSubmissionResult].accepted shouldBe true }
       val reviewed = scenario.readGoalPhaseResult(scenario.advance(task))
       val work = reviewed.work.getOrElse(fail(reviewed.message))
@@ -2641,7 +2719,8 @@ while True:
         } else base
         val submitted = scenario.call("command", work.submitOperation.get, Vector("--sessionId", work.submitSessionId.get,
           "--result", NativeCallerExecutionFixture.json(result.toRecord()).noSpaces,
-          "--resultReference", NativeCallerExecutionFixture.json(V.WorkflowArtifactReference(label, "1").toRecord()).noSpaces))
+          "--resultReference", NativeCallerExecutionFixture.json(V.WorkflowArtifactReference(label, "1").toRecord()).noSpaces) ++
+          _execution_arguments(work, V.WorkflowArtifactReference(label, "1")))
         submitted.business[V.GoalPhaseWorkSubmissionResult].accepted shouldBe true
       }
       def successor(): V.GoalPhaseAdvanceResult = Iterator.continually(scenario.readGoalPhaseResult(scenario.advance(task))).take(8)
@@ -2743,7 +2822,8 @@ while True:
         val submitted = scenario.call("command", work.submitOperation.getOrElse(fail("Missing submit operation")),
           Vector("--sessionId", work.submitSessionId.getOrElse(fail("Missing submit session")),
             "--result", NativeCallerExecutionFixture.json(result.toRecord()).noSpaces,
-            "--resultReference", NativeCallerExecutionFixture.json(reference.toRecord()).noSpaces))
+            "--resultReference", NativeCallerExecutionFixture.json(reference.toRecord()).noSpaces) ++
+            _execution_arguments(work, reference))
         submitted.business[V.GoalPhaseWorkSubmissionResult].accepted shouldBe true
       }
       submit(issued, "formatter-syntax-implementation")
@@ -2761,7 +2841,7 @@ while True:
       val firstFailure = repair.work.flatMap(_.checkFailure).getOrElse(fail("Missing first compiler failure")).validation
       val firstCompile = firstFailure.checks.find(_.identity == "compile").getOrElse(fail("Missing first Compile"))
       firstCompile.exitCode shouldBe Some(1)
-      (firstCompile.stdout + firstCompile.stderr) should include ("Syntax Error")
+      _failure_messages(firstFailure, "compile").exists(_.contains("Syntax Error")) shouldBe true
       val firstCandidate = firstFailure.candidate
       scenario.candidateSource(firstCandidate.tree, _compiler_path) shouldBe invalid
       // This is a controlled caller edit submitted through the public work contract, not a live AI invocation.
@@ -2774,7 +2854,7 @@ while True:
       val secondFailure = remaining.work.flatMap(_.checkFailure).getOrElse(fail("Missing residual compiler failure")).validation
       val secondCompile = secondFailure.checks.find(_.identity == "compile").getOrElse(fail("Missing residual Compile"))
       secondCompile.exitCode shouldBe Some(1)
-      (secondCompile.stdout + secondCompile.stderr) should include ("Type Mismatch Error")
+      _failure_messages(secondFailure, "compile").exists(_.contains("Type Mismatch Error")) shouldBe true
       secondFailure.candidate should not be firstFailure.candidate
       val secondCandidate = secondFailure.candidate
       secondCandidate.tree should not be firstCandidate.tree
@@ -2856,7 +2936,8 @@ while True:
         When("the ordinary workflow inspects and validates the candidate")
         val submitted = scenario.call("command", operation, Vector("--sessionId", session,
           "--result", NativeCallerExecutionFixture.json(result.toRecord()).noSpaces,
-          "--resultReference", NativeCallerExecutionFixture.json(reference.toRecord()).noSpaces))
+          "--resultReference", NativeCallerExecutionFixture.json(reference.toRecord()).noSpaces) ++
+          _execution_arguments(issued, reference))
         submitted.business[V.GoalPhaseWorkSubmissionResult].accepted shouldBe true
         val next = scenario.readGoalPhaseResult(scenario.advance(task))
         Then("the included candidate is formatted and the excluded candidate keeps its history under explicit none")
@@ -2916,6 +2997,7 @@ while True:
           "components:\n  - namespace: org.simplemodeling.textus\n    id: SmWorkflow\n    version: 0.1.1-SNAPSHOT\n",
           "components: []\n"))
       }
+      _formatter_strategy_config(scenario)
       val descriptor = _isolated_test_descriptor(scenario)
       scenario.selectPackagedInstalled(F.PackagedInstalled(Path.of(command.head), car, Some(command(2)), Some(descriptor), companion))
       val prepared = scenario.prepareHostInput("prepareGoalStart", scenario.selectedGoalPreparationInput.toRecord())
@@ -2924,6 +3006,7 @@ while True:
       val task = scenario.ownTask("packaged-procedure-syntax")
       val started = scenario.start().business[V.GoalPhaseStartResult]
       scenario.retain(task, started)
+      _formatter_adopt_strategies(scenario, task)
       val issued = scenario.readGoalPhaseResult(scenario.advance(task))
       issued.work.map(_.kind) shouldBe Some("ImplementStep")
       val repository = Path.of(scenario.host.target.root)
@@ -2940,7 +3023,8 @@ while True:
       When("the ordinary workflow observes and repairs the compiler diagnostic")
       val submitted = scenario.call("command", operation, Vector("--sessionId", session,
         "--result", NativeCallerExecutionFixture.json(result.toRecord()).noSpaces,
-        "--resultReference", NativeCallerExecutionFixture.json(reference.toRecord()).noSpaces))
+        "--resultReference", NativeCallerExecutionFixture.json(reference.toRecord()).noSpaces) ++
+        _execution_arguments(issued, reference))
       submitted.business[V.GoalPhaseWorkSubmissionResult].accepted shouldBe true
       val first = scenario.readGoalPhaseResult(scenario.advance(task))
       val next = if (first.work.exists(_.kind == "ReviewStep") || first.work.exists(_.kind == "RepairStep")) first
@@ -2971,6 +3055,7 @@ while True:
       val scenario = F.freshPackagedMetals(car, true, metalsServerSource, "completed", formatter = true,
         scalafixRule = Some("ProcedureSyntax"), rejectFormattedCandidate = true)
       _install_empty_http_plan(scenario)
+      _formatter_strategy_config(scenario)
       val descriptor = _isolated_test_descriptor(scenario)
       scenario.selectPackagedInstalled(F.PackagedInstalled(Path.of(command.headOption.getOrElse(fail("Candidate command is empty"))),
         car, Some(command(2)), Some(descriptor)))
@@ -2980,6 +3065,7 @@ while True:
       val task = scenario.ownTask("packaged-combined-rollback")
       val started = scenario.start().business[V.GoalPhaseStartResult]
       scenario.retain(task, started)
+      _formatter_adopt_strategies(scenario, task)
       val work = scenario.readGoalPhaseResult(scenario.advance(task))
       work.work.map(_.kind) shouldBe Some("ImplementStep")
       val repository = Path.of(scenario.host.target.root)
@@ -2992,7 +3078,8 @@ while True:
       val reference = V.WorkflowArtifactReference("packaged-combined-rollback-implementation", "1")
       val submitted = scenario.call("command", work.submitOperation.getOrElse(fail("Missing submit operation")), Vector("--sessionId", work.submitSessionId.getOrElse(fail("Missing submit session")),
         "--result", NativeCallerExecutionFixture.json(result.toRecord()).noSpaces,
-        "--resultReference", NativeCallerExecutionFixture.json(reference.toRecord()).noSpaces))
+        "--resultReference", NativeCallerExecutionFixture.json(reference.toRecord()).noSpaces) ++
+        _execution_arguments(work, reference))
       submitted.business[V.GoalPhaseWorkSubmissionResult].accepted shouldBe true
       When("the native Compile check rejects the formatted successor")
       val next = Iterator.continually(scenario.readGoalPhaseResult(scenario.advance(task))).take(5)
@@ -3014,6 +3101,7 @@ while True:
       val scenario = F.freshPackagedMetals(car, true, metalsServerSource, "completed", formatter = true,
         scalafixRule = Some("OrganizeImports"), history = true)
       _install_empty_http_plan(scenario)
+      _formatter_strategy_config(scenario)
       val descriptor = _isolated_test_descriptor(scenario)
       scenario.selectPackagedInstalled(F.PackagedInstalled(Path.of(command.headOption.getOrElse(fail("Candidate command is empty"))),
         car, Some(command(2)), Some(descriptor)))
@@ -3023,6 +3111,7 @@ while True:
       val task = scenario.ownTask("packaged-combined-semantic")
       val started = scenario.start().business[V.GoalPhaseStartResult]
       scenario.retain(task, started)
+      _formatter_adopt_strategies(scenario, task)
       val issued = scenario.readGoalPhaseResult(scenario.advance(task))
       issued.work.map(_.kind) shouldBe Some("ImplementStep")
       val repository = Path.of(scenario.host.target.root)
@@ -3037,7 +3126,8 @@ while True:
       When("the actual packaged workflow handles the diagnostic and final candidate")
       val submitted = scenario.call("command", issued.submitOperation.getOrElse(fail("Missing submit operation")), Vector("--sessionId", issued.submitSessionId.getOrElse(fail("Missing submit session")),
         "--result", NativeCallerExecutionFixture.json(result.toRecord()).noSpaces,
-        "--resultReference", NativeCallerExecutionFixture.json(reference.toRecord()).noSpaces))
+        "--resultReference", NativeCallerExecutionFixture.json(reference.toRecord()).noSpaces) ++
+        _execution_arguments(issued, reference))
       submitted.business[V.GoalPhaseWorkSubmissionResult].accepted shouldBe true
       val next = Iterator.continually(scenario.readGoalPhaseResult(scenario.advance(task))).take(12)
         .find(_.work.exists(result => Set("ReviewStep", "RepairStep")(result.kind))).getOrElse(fail("No successor was issued"))

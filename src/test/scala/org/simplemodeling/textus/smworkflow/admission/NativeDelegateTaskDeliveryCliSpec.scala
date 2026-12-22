@@ -20,10 +20,11 @@ import scala.jdk.CollectionConverters.*
 
 /** Public CLI transport with specification-owned return data.
   * @since   Nov.  7, 2026
-  * @version Nov. 18, 2026
+  *  version Nov. 18, 2026
+  * @version Dec. 22, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
-  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
+  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.PackagedRuntimeTestDeclaration])
 final class NativeDelegateTaskDeliveryCliSpec extends AnyWordSpec with Matchers with GivenWhenThen
     with org.simplemodeling.textus.smworkflow.testing.DevelopFixtureValidation {
   private def json(value: RecordPresentable): String = take(value.toRecord().toJsonStringC)
@@ -40,10 +41,9 @@ final class NativeDelegateTaskDeliveryCliSpec extends AnyWordSpec with Matchers 
       val repo = Path.of(sys.props("user.dir")).toAbsolutePath
       var sequence = 0
       def call(service: String, operation: String, args: Vector[String]): F.Result = installed.fold {
-        val argv = Vector(repo.resolve("bin/launcher").toString, "--classpath-file",
-          repo.resolve("target/cncf.d/runtime-classpath.txt").toString, "--main-class",
-          "org.goldenport.cncf.CncfMain", "--", "--force-exit", "--component-dev-dir", repo.toString,
-          s"--textus.assembly.descriptor=${root.resolve(".textus/assembly.yaml")}", "command",
+        val car = Path.of(Files.readString(repo.resolve("target/sm-workflow/packaged-test-car.txt")).trim)
+        val argv = F.candidateCommand(car) ++ Vector(
+          s"--textus.assembly.descriptor=${root.resolve(".textus/assembly.yaml")}",
           s"org.simplemodeling.textus.SmWorkflow.$service.$operation") ++ args ++ Vector("--json")
         val out = root.resolve(s"delivery-$sequence.json")
         val err = root.resolve(s"delivery-$sequence.err")

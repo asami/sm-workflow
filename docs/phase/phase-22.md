@@ -426,14 +426,65 @@ and passed on the same source.
 - refuse review completion after actual HEAD or the global index drifts from
   the retained candidate
 
-Every case stops when the fixture starts the runtime with
-`--component-dev-dir`. CNCF returns `configuration.invalid`: "Packaged Scala
-tools require the actual selected CAR archive". The behavior named by each
-case was therefore not exercised. An outdated fixture launch is a possible
-cause and remains unconfirmed, as does the change that introduced the failure.
+Original result: every case stopped when the fixture started the runtime with
+`--component-dev-dir`. CNCF returned `configuration.invalid`: "Packaged Scala
+tools require the actual selected CAR archive".
 
-Attribute the cause first. Then correct its owner and qualify all five cases
-through an actual selected CAR. Preserve the original failed results.
+The cause was in the specification. The fixture still used the retired
+development launch and sent no execution observation with its submissions. It
+now launches the packaged CAR, sends the observation for the issued role, and
+expects a repeated whole-Phase request to equal the first one, including its
+provider notice. On 2026-12-23 all five cases passed in one selected run on
+`5afee029` plus the corrections later committed with this record. The CNCF
+change that began refusing the old launch was not identified. Close this item
+after the five cases pass again on the committed source.
+
+## P22-24 — Heavy specification qualification
+
+On 2026-12-23 the Human put the remaining corrections of specifications outside
+the ordinary `test` selection on hold and assigned them to stabilization.
+The run covered 17 previously unrun suites on `5ae70e72` with CNCF `aa95eecd`:
+232 cases passed and 27 failed. Corrections were then made in the
+specifications, with one product correction. Later runs used the local CNCF
+`0.5.8-SNAPSHOT` published on 2026-12-22 at 21:33 JST.
+
+These suites passed in full after correction: `Phase69ProgramImpactSpec`,
+`NativeDelegateTaskDeliveryCliSpec` and
+`NativeDelegateTaskScopeCorrectionCliSpec`.
+
+### DeterministicRepairSpec
+
+The last completed run had 36 passes and 7 failures. Corrections followed for
+the cases marked "corrected". They compile, but two attempts to rerun this
+suite were stopped before any of its cases reported, so their results are
+unknown.
+
+| Case | Observed cause | State |
+| --- | --- | --- |
+| format the early Metals repair before compiling, testing and reviewing | Review checks no longer carry inline output | corrected: reads the public review excerpt |
+| retain one accepted revalidated edit and an unchanged pass | The fixture review had no execution observation | corrected |
+| retry formatting after a syntax repair | Failed checks no longer carry inline output | corrected: reads the structured diagnostics |
+| run default Scalafix after Metals returns no edit | Product defect: compiler text `{` was placed unquoted in a regular expression, and Advance failed with `PatternSyntaxException` | corrected in `ScalaMetalsRepair`, with a new regression case that has not run |
+| restore the original file after diagnostic repair and formatting fail revalidation | Scalafix was selected but reported no program definition for the admitted workspace, profile and operation, so no formatted candidate was compiled | open: decide whether fixture configuration or product owns it |
+| derive an exact token deletion from real pinned Scalafix | After the fixture enabled FixCheck, automatic repair skipped the failed check as `unsupported-check-kind` and issued a semantic repair | open: establish the intended owner of this repair |
+| preserve legal Scala 3 leaves while repairing an indented structural body | A failed `scala-lint` check gives its repair worker neither output text nor a recognized diagnostic | open: likely needs a product decision on exposing lint violations |
+
+### Other open cases
+
+- `NativeCommonDelegateTaskCliSpec` (3) and `NativeDelegateTaskRequesterCliSpec`
+  (1) fail at startup with an installed command. The messages reject the
+  `AiRuntime` component identity or require an OpenAI routing profile.
+  `NativeDelegateTaskScopeCorrectionCliSpec` had similar failures and passed
+  once its fixture declared the companion capabilities and isolated the user's
+  home configuration. Whether that also corrects these four is unconfirmed.
+- `NativeSemanticResultProjectionCliSpec`, "read a selected real issued work and
+  file artifact using the packaged public Operation", stops at "fixture must
+  retain its exact issued work". It was not in the original run and its cause
+  is not established. Design adoption missing from the fixture is one candidate.
+
+Rerun `DeterministicRepairSpec` first, then attribute the open cases to a
+specification or product owner. Do not weaken or skip a check to obtain a
+pass. Preserve the original failed results.
 
 ## Delivery method
 
