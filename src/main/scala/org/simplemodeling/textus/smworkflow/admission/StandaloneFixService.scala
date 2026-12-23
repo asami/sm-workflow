@@ -19,7 +19,7 @@ import GoalTaskRepairContinuation.given
 
 /** Ordinary public operations around the canonical CNCF continuation engine.
   * @since   Oct. 26, 2026
-  * @version Dec. 15, 2026
+  * @version Dec. 23, 2026
   */
 private[smworkflow] object StandaloneFixService {
   def bindC(creation: ComponentCreate, declaration: GoalPhaseNativeRun.Declaration): Consequence[spec.ServiceDefinition] = for {
@@ -48,7 +48,8 @@ private[smworkflow] object StandaloneFixService {
     }
     service = NativeWorkflowDescriptionMetadata.service(SmWorkflowComponent.StandaloneFixServiceService,
       spec.OperationDefinitionGroup(NonEmptyVector.of(new Operation(true, h, definition, selections),
-        new Operation(false, h, definition, selections), new ReviewOriginStart(h, definition, selections), new InformationOperation(h, definition), wrapped)
+        new Operation(false, h, definition, selections), new ReviewOriginStart(h, definition, selections),
+        new CommitStart(CommitExisting.reviewRoute, h, definition, selections), new CommitStart(CommitExisting.directRoute, h, definition, selections), new InformationOperation(h, definition), wrapped)
         .concat(recovery).concat(Vector(new RepairRenewal(false, h, definition, renewal),
           new RepairRenewal(true, h, definition, renewal)))))
   } yield NativeWorkflowResultInput.standalone(service, creation, h, definition)
@@ -86,7 +87,7 @@ private[smworkflow] object StandaloneFixService {
             else Consequence.success(current.revision.value)
           payload <- N.loadPayloadC(storage, session, source, selected)
           _ <- if (payload.state.input.task.isEmpty && payload.state.input.delegation.isEmpty &&
-            !Set("Accepted", "NoChange")(payload.state.stage)) Consequence.unit
+            payload.state.input.commitSelection.isEmpty && !Set("Accepted", "NoChange")(payload.state.stage)) Consequence.unit
             else N.invalid("Standalone renewal cannot reopen another owner or a terminal result")
           _ <- GoalPhaseParticipantAdmission.admitC(payload.state.participant, context)
           owner = selected.component.get.core.instanceId.canonicalKey
@@ -190,6 +191,30 @@ private[smworkflow] object StandaloneFixService {
     })
   }
 
+  private final class CommitStart(route: String, h: N.Host, definition: DefinitionBinding,
+    selections: ProfileStartAdmission.CallScopedSelectionPort) extends spec.OperationDefinition {
+    val specification = NativeWorkflowDescriptionMetadata.operation(
+      if (route == CommitExisting.directRoute) SmWorkflowComponent.StandaloneFixServiceService.StartDirectCommitOperation
+      else SmWorkflowComponent.StandaloneFixServiceService.StartReviewedCommitOperation)
+    def createOperationRequest(incoming: Request): Consequence[OperationRequest] = Consequence.success(new CommandAction {
+      val request = incoming
+      override def commandExecutionMode = CommandExecutionMode.Sync
+      def createCall(c: ActionCall.Core): ActionCall = new ProcedureActionCall {
+        val core = c
+        def execute(): Consequence[OperationResponse] = for {
+          session <- NativeWorkflowOperationInput.startSessionC(incoming, core.executionContext)
+          context <- NativeWorkflowSessionInput.contextC(core.executionContext, Some(session))
+          supplied <- NativeWorkflowOperationInput.valueC[V.CommitExistingInput](incoming, "input")
+          input <- CommitExisting.fromPublicC(route, supplied)
+          selection <- NativeWorkflowOperationInput.textC(incoming, "selectionId")
+          participant <- NativeWorkflowOperationInput.textC(incoming, "participant")
+          key <- NativeWorkflowOperationInput.textC(incoming, "idempotencyKey")
+          result <- N.startC(input, participant, key, selection, selections, h, definition, core.copy(executionContext = context))
+        } yield NativeWorkflowOperationOutput.response(result)
+      }
+    })
+  }
+
   private final class InformationOperation(h: N.Host, definition: DefinitionBinding) extends spec.OperationDefinition {
     val specification = NativeWorkflowDescriptionMetadata.operation(
       SmWorkflowComponent.StandaloneFixServiceService.ResolveStandaloneFixDiagnosticInformationOperation)
@@ -275,7 +300,8 @@ private[smworkflow] object StandaloneFixService {
           observation <- RepositorySyncManagedGitObservation.observeC(call)
           root <- RepositorySyncManagedGitObservation.rootC(call)
           _ <- if (root == payload.root && observation.branch == payload.branch && observation.head == payload.baseHead &&
-            observation.dirty.forall(d => S.owned(d.path, payload.state.input.ownedPaths) && d.renamedFrom.forall(S.owned(_, payload.state.input.ownedPaths))))
+            (payload.state.input.commitSelection.nonEmpty || observation.dirty.forall(d =>
+              payload.unrelated.exists(_.contains(d)) || S.owned(d.path, payload.state.input.ownedPaths) && d.renamedFrom.forall(S.owned(_, payload.state.input.ownedPaths)))))
             Consequence.unit else N.invalid("Semantic completion changed HEAD or exceeded ownership")
           _ <- if (work.kind == "Review") for {
             _ <- N.freshC(payload, call)

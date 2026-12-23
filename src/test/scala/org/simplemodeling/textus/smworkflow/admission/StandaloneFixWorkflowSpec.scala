@@ -17,7 +17,7 @@ import RepositorySyncNativeMergeValidation as V
   * These do not assert installed delivery or execution of a real SBT process.
   * @since   Oct. 26, 2026
   *  version Nov.  6, 2026
-  * @version Dec. 15, 2026
+  * @version Dec. 23, 2026
   * @author ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -110,6 +110,29 @@ final class StandaloneFixWorkflowSpec extends AnyWordSpec with Matchers with Giv
       BoundedWorkIncludedAi.decodeRepair(reply.mapObject(_.add("extra", true.asJson)), files) shouldBe false
       BoundedWorkIncludedAi.decodeRepair(reply.mapObject(_.add("path", "foreign.scala".asJson)), files) shouldBe false
       BoundedWorkIncludedAi.decodeRepair(reply.mapObject(_.add("replacement", source.asJson)), files) shouldBe false
+    }
+  }
+
+  "The adopted check selection" should {
+    "stay focused or full through repair and revalidation" in {
+      val full = GoalPhaseNativeValidation.Check("full", 3, T.Kind.Test)
+      Vector(checks, checks.dropRight(1) :+ full).foreach { selection =>
+        Given("a request that adopted " + selection.map(_.identity).mkString(", "))
+        val request = input.copy(checks = selection.map(_.identity))
+        val state = take(S.candidateC(take(S.startC(request, "human", selection)), candidate))
+        When("the first check fails and the repaired candidate is captured")
+        val failed = observe(state, receipt(selection.head, false, "[error] retained failure"))
+        val repairedstate = take(S.completedC(S.Work("selection-session", "3", "Repair", failed),
+          S.Result("completed", "Corrected only the selected behavior", Vector.empty,
+            Vector(S.Condition("behavior", true, "Selected boundary condition addressed")), Vector.empty),
+          ContextReference("selection-repair", "1")))
+        val revalidated = take(S.candidateC(repairedstate, candidate.copy(tree = "c" * 40)))
+        Then("the same checks are required again and no other check replaces them")
+        revalidated.selected shouldBe selection
+        revalidated.input.checks shouldBe selection.map(_.identity)
+        revalidated.receipts shouldBe empty
+        S.startC(request, "human", selection.dropRight(1)).isSuccess shouldBe false
+      }
     }
   }
 

@@ -19,7 +19,8 @@ import org.simplemodeling.textus.smworkflow.value as V
   * @since   Oct. 15, 2026
   *  version Oct. 27, 2026
   *  version Nov. 18, 2026
-  * @version Nov. 21, 2026
+  *  version Nov. 21, 2026
+  * @version Dec. 23, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object NativeWorkflowPreparationServiceAssembly {
@@ -53,6 +54,16 @@ private[smworkflow] object NativeWorkflowPreparationServiceAssembly {
           "selection-collection" -> input.selectionCollection), reader)),
       new BoundOperation[V.WorkflowStandaloneReviewFixStartPreparationInput](_declared.PrepareStandaloneReviewFixStartOperation,
         (input, reader) => NativeStandaloneReviewFixStartInput.prepareC(Map(
+          "input" -> input.input, "selection-id" -> input.selectionId, "participant" -> input.participant,
+          "origin" -> input.origin, "idempotency-key" -> input.idempotencyKey,
+          "selection-collection" -> input.selectionCollection), reader)),
+      new BoundOperation[V.WorkflowCommitExistingStartPreparationInput](_declared.PrepareReviewedCommitStartOperation,
+        (input, reader) => NativeCommitStartInput.prepareC(CommitExisting.reviewRoute, Map(
+          "input" -> input.input, "selection-id" -> input.selectionId, "participant" -> input.participant,
+          "origin" -> input.origin, "idempotency-key" -> input.idempotencyKey,
+          "selection-collection" -> input.selectionCollection), reader)),
+      new BoundOperation[V.WorkflowCommitExistingStartPreparationInput](_declared.PrepareDirectCommitStartOperation,
+        (input, reader) => NativeCommitStartInput.prepareC(CommitExisting.directRoute, Map(
           "input" -> input.input, "selection-id" -> input.selectionId, "participant" -> input.participant,
           "origin" -> input.origin, "idempotency-key" -> input.idempotencyKey,
           "selection-collection" -> input.selectionCollection), reader)),

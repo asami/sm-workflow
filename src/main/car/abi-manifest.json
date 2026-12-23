@@ -569,6 +569,20 @@
         },
         {
           "service": "StandaloneFixService",
+          "name": "startReviewedCommit",
+          "kind": "COMMAND",
+          "input": "StartReviewedCommitInput",
+          "output": "StandaloneFixView"
+        },
+        {
+          "service": "StandaloneFixService",
+          "name": "startDirectCommit",
+          "kind": "COMMAND",
+          "input": "StartDirectCommitInput",
+          "output": "StandaloneFixView"
+        },
+        {
+          "service": "StandaloneFixService",
           "name": "advanceStandaloneFix",
           "kind": "COMMAND",
           "input": "StandaloneFixAdvanceInput",
@@ -670,6 +684,20 @@
           "name": "prepareStandaloneReviewFixStart",
           "kind": "COMMAND",
           "input": "WorkflowStandaloneReviewFixStartPreparationInput",
+          "output": "WorkflowPreparationResult"
+        },
+        {
+          "service": "NativeWorkflowPreparationService",
+          "name": "prepareReviewedCommitStart",
+          "kind": "COMMAND",
+          "input": "PrepareReviewedCommitStartInput",
+          "output": "WorkflowPreparationResult"
+        },
+        {
+          "service": "NativeWorkflowPreparationService",
+          "name": "prepareDirectCommitStart",
+          "kind": "COMMAND",
+          "input": "PrepareDirectCommitStartInput",
           "output": "WorkflowPreparationResult"
         },
         {
@@ -7213,6 +7241,96 @@
           ]
         },
         {
+          "name": "StartReviewedCommitInput",
+          "kind": "value",
+          "fields": [
+            {
+              "name": "input",
+              "type": "CommitExistingInput",
+              "multiplicity": "1",
+              "required": true
+            }
+          ]
+        },
+        {
+          "name": "StartDirectCommitInput",
+          "kind": "value",
+          "fields": [
+            {
+              "name": "input",
+              "type": "CommitExistingInput",
+              "multiplicity": "1",
+              "required": true
+            }
+          ]
+        },
+        {
+          "name": "CommitExistingInput",
+          "kind": "value",
+          "fields": [
+            {
+              "name": "repositoryIdentity",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "requestIdentity",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "objective",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "message",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "ownedPaths",
+              "type": "string",
+              "multiplicity": "+",
+              "required": true
+            },
+            {
+              "name": "checks",
+              "type": "string",
+              "multiplicity": "*",
+              "required": false
+            },
+            {
+              "name": "skippedChecks",
+              "type": "string",
+              "multiplicity": "*",
+              "required": false
+            },
+            {
+              "name": "conditions",
+              "type": "string",
+              "multiplicity": "+",
+              "required": true
+            },
+            {
+              "name": "sourceReferences",
+              "type": "WorkflowArtifactReference",
+              "multiplicity": "+",
+              "required": true
+            },
+            {
+              "name": "kind",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            }
+          ]
+        },
+        {
           "name": "StandaloneReviewFixFinding",
           "kind": "value",
           "fields": [
@@ -7328,6 +7446,72 @@
         },
         {
           "name": "WorkflowStandaloneReviewFixStartPreparationInput",
+          "kind": "value",
+          "fields": [
+            {
+              "name": "input",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "selectionId",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "participant",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "origin",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "idempotencyKey",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "selectionCollection",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            }
+          ]
+        },
+        {
+          "name": "PrepareReviewedCommitStartInput",
+          "kind": "value",
+          "fields": [
+            {
+              "name": "input",
+              "type": "WorkflowCommitExistingStartPreparationInput",
+              "multiplicity": "1",
+              "required": true
+            }
+          ]
+        },
+        {
+          "name": "PrepareDirectCommitStartInput",
+          "kind": "value",
+          "fields": [
+            {
+              "name": "input",
+              "type": "WorkflowCommitExistingStartPreparationInput",
+              "multiplicity": "1",
+              "required": true
+            }
+          ]
+        },
+        {
+          "name": "WorkflowCommitExistingStartPreparationInput",
           "kind": "value",
           "fields": [
             {

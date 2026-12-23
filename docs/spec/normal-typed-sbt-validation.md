@@ -99,8 +99,10 @@ implementation results and check receipts.
 CNCF owns the finite native capture limits for managed typed SBT execution.
 After a typed result returns, application receipt admission requires nonnegative
 byte counts equal to the actual captured bytes, the selected identity and operation kind,
-and the actual termination/outcome mapping. Successful results require complete
-strict UTF-8 stdout and stderr without NUL. Output-limit and unconfirmed incomplete
+and the actual termination/outcome mapping. Managed SBT completion keeps the output
+outside the receipt: exit 0 with complete streams passes, also when the output
+contains NUL. Receipts that embed their capture still require complete strict UTF-8
+stdout and stderr without NUL. Output-limit and unconfirmed incomplete
 results preserve raw captures, including truncated output. It imposes no second application byte
 ceiling on complete typed SBT output. Retained typed receipts use the same strict
 text validity without the historical 65536-byte limit, including genuine nonzero
@@ -287,8 +289,7 @@ shared line selects only the closed connected/failed/indeterminate/intent-only
 mode: connected passes; failed raises a real assertion and exits 1; indeterminate
 sleeps 180000 ms under the 90000 ms managed lifecycle limit and yields an
 indeterminate receipt with no exit code; intent-only prints and flushes an actual
-NUL before returning normally, so bounded receipt conversion refuses it and
-retains intent without result. Each negative branch creates its actual PID
+NUL before returning normally, so the check exits 0 and passes. Each negative branch creates its actual PID
 marker exclusively. Later Advance must Wait without changing either PID marker.
 No check receipt, native intent or output is supplied by the fixture.
 

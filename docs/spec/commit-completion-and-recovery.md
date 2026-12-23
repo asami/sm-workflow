@@ -3,6 +3,8 @@
 Status: adopted target specification; implementation and qualification pending.
 Owner: sm-workflow development.
 
+The standalone commit starts are defined in [commit of existing changes](commit-existing-changes.md).
+
 ### Qualified interrupted Phase record capture
 
 An actual contiguous complete recording stage prefix can precede a failed

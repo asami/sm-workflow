@@ -31,7 +31,7 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Executable specification for the actual GoalPhase Advance review route.
   * @since   Nov. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 16, 2026
+  * @version Dec. 23, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.PackagedRuntimeTestDeclaration])
@@ -1214,6 +1214,11 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
                   "ai.task.thinking_model" -> thinking, "ai.task.route_attempts" -> attempts.noSpaces) ++
                   wire.get[String]("routingPolicy").toOption.map("ai.task.routing_policy" -> _)))
               }
+              if (wire.get[Boolean]("callerEligible").contains(false))
+                return Consequence.success(AiRecordResponse(Record.empty, None, Map(
+                  "ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> id,
+                  "ai.task.disposition" -> "api-uncertain", "ai.task.reason" -> "provider outcome unknown",
+                  "ai.task.thinking_model" -> thinking, "ai.usage.reservation_basis" -> "verified-daily-reservation")))
               return Consequence.success(AiRecordResponse(Record.empty, None, Map(
                 "ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> id,
                 "ai.task.disposition" -> "caller-execution", "ai.task.api_disposition" -> "api-uncertain",
@@ -1234,7 +1239,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
                 "ai.usage.reservation_basis" -> "verified-daily-reservation")))
             }
             if (compileconfig && program || mode == "configuration-preflight" ||
-                (mode == "configuration-no-send" && !configurationCorrected)) {
+                mode == "configuration-no-send") {
               val preparation = Consequence.configurationInvalid(
                 "Invalid textus.ai.bounded-task.openai-groups: private-fixture-detail").conclusion ++
                 Consequence.operationIllegal("ai.task.generic.preparation", "Generic task preparation failed").conclusion
@@ -1315,7 +1320,13 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
                 "ai.task.disposition" -> "unavailable", "ai.task.reason" -> "known-exhausted")))
             }
             else if (Set("declined", "reissue-unknown", "claude-fake-review")(mode) || mode == "reissue-canonical-rejection" && calls.size > 1 || repairing && !program && calls.size > 1) {
-              Consequence.success(AiRecordResponse(Record.empty, None, Map(
+              if (wire.get[Boolean]("callerEligible").contains(false))
+                Consequence.success(AiRecordResponse(Record.empty, None, Map(
+                  "ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> typedId,
+                  "ai.task.disposition" -> "api-declined", "ai.task.reason" -> "known-exhausted",
+                  "ai.task.thinking_model" -> thinking) ++
+                  wire.get[String]("routingPolicy").toOption.map("ai.task.routing_policy" -> _)))
+              else Consequence.success(AiRecordResponse(Record.empty, None, Map(
                 "ai.task.contract" -> "textus-ai.generic-dispatch.v1", "ai.task.id" -> typedId,
                 "ai.task.disposition" -> "caller-execution", "ai.task.api_disposition" -> "api-declined",
                 "ai.task.api_result" -> Json.obj("schema_version" -> Json.fromString("textus-ai.api-observation.v1"),
@@ -2209,7 +2220,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
             Files.writeString(root.resolve("retained-acceptance.json"), proof.noSpaces)
             scala.util.boundary.break(())
           }
-          if (Set("configuration-preflight", "configuration-no-send")(mode)) {
+          if (mode == "configuration-preflight") {
             def history() = {
               var entries = Vector.empty[HistoryEntry]
               prepare(call => call.goalCurrentC(session).map(value => { entries = value.history; () }))
@@ -2235,39 +2246,27 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
             causes.count(_ == GoalPhaseNativeReviewAttempt.resultCause) shouldBe 1
             causes should not contain GoalPhaseNativeReviewAttempt.followupIntentCause
             sentReviews shouldBe empty
-            if (mode == "configuration-preflight") {
-              calls.size shouldBe 1
-              history() shouldBe retained
-            } else {
-              calls.size shouldBe 1
-              dailyAttempts.size shouldBe 1
-              val failed = history()
-              failed.take(retained.size) shouldBe retained
-              failed.drop(retained.size).map(_.causation.value) shouldBe
-                Vector(GoalPhaseNativeReviewAttempt.intentCause, GoalPhaseNativeReviewAttempt.resultCause)
-              configurationCorrected = true
-              val resumed = read_value[V.GoalPhaseAdvanceResult](_advance_())
-              _advance_()
-              val stepSends = sentReviews.filter(_.metadata.get("ai.task.continuation").exists(_.contains(":ordered-review:")))
-              stepSends.size shouldBe 1
-              val accepted = stepSends.head
-              accepted.metadata("ai.task.id") should not be _id(calls.head)
-              accepted.prompt should include (_packet(calls.head).hcursor.downField("candidate").get[String]("tree").toOption.get)
-              accepted.prompt should include (_packet(calls.head).hcursor.get[String]("checksReceipt").toOption.get)
-              val completed = history()
-              completed.take(failed.size) shouldBe failed
-              val successor = completed.drop(failed.size)
-              val resultCause = accepted.metadata("ai.task.id") + ":result"
-              val acceptedIndex = successor.indexWhere(_.causation.value == resultCause)
-              acceptedIndex should be >= 0
-              successor.take(acceptedIndex).exists(_.causation.value.startsWith("ordered-validation")) shouldBe false
-              successor.count(_.causation.value == resultCause) shouldBe 1
-              resumed.repairProgress.foreach { progress =>
-                progress.automaticCount shouldBe 0
-                progress.ordinaryCount shouldBe 0
-                progress.limit shouldBe 4
-              }
-            }
+            calls.size shouldBe 1
+            history() shouldBe retained
+            scala.util.boundary.break(())
+          }
+          if (mode == "configuration-no-send") {
+            val first = read_value[V.GoalPhaseAdvanceResult](_advance_())
+            val second = read_value[V.GoalPhaseAdvanceResult](_advance_())
+            Then("the attested preparation stop issues the independent alternate once without exposing its configuration")
+            first.work.map(_.kind) shouldBe Some("ReviewStep")
+            first.message should include ("provider-preparation-not-dispatched")
+            first.message should not include ("private-fixture-detail")
+            second.issuedWorkContext shouldBe first.issuedWorkContext
+            calls.size shouldBe 1
+            sentReviews shouldBe empty
+            prepare(call => call.goalCurrentC(session).map { state =>
+              val causes = state.history.map(_.causation.value)
+              // This route records its reserved follow-up slots without a second call.
+              Vector(GoalPhaseNativeReviewAttempt.resultCause, GoalPhaseNativeReviewAttempt.followupIntentCause,
+                GoalPhaseNativeReviewAttempt.followupResultCause).map(cause => causes.count(_ == cause)) shouldBe Vector(1, 1, 1)
+              ()
+            })
             scala.util.boundary.break(())
           }
           if (mode == "daily-uncertain") {
@@ -2608,7 +2607,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
           val nextControl = read_control_value[V.GoalPhaseAdvanceResult](nextResponse)
           val second = read_value[V.GoalPhaseAdvanceResult](nextResponse)
           withClue(s"Fixture provider errors for $mode: ") { fixtureErrors shouldBe empty }
-          if (mode == "generic-uncertain") {
+          if (mode == "declined") {
             var resource = Option.empty[String]
             prepare(call => for {
               current <- call.goalWorkC(session)
@@ -2681,11 +2680,11 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
             second.work.map(_.kind) should not contain "RepairStep"
           } else if (mode == "generic-uncertain") {
             calls.size shouldBe 1
-            first.work.map(_.kind) shouldBe Some("ReviewStep")
-            second.work.map(_.kind) shouldBe Some("ReviewStep")
-            second.issuedWorkContext shouldBe first.issuedWorkContext
-            first.message should include ("provider outcome unknown")
-            second.message should include ("provider outcome unknown")
+            Vector(first, second).foreach { result =>
+              result.kind shouldBe "Wait"
+              result.work shouldBe None
+              result.message should include ("UNKNOWN")
+            }
           } else if (mode == "file-effect-uncertain") {
             val attempt = _id(calls.find(_isRepair).getOrElse(fail("The typed repair was not dispatched")))
             first.kind shouldBe "Wait"
@@ -2944,7 +2943,10 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
               GoalPhasePurposeRepair.validateRequestC(retainedReview.copy(purposeRepair = Some(
                 purposeContract.copy(ownedPaths = purposeContract.ownedPaths :+ "unowned.scala")))).isSuccess shouldBe false
               GoalPhasePurposeRepair.validateRequestC(retainedReview.copy(review = None)).isSuccess shouldBe false
-              rereviewOrder.presentation.reason.getOrElse("") should include ("known-exhausted")
+              // The verified-free policy names the refusal of its candidate; the other policies name the declined allowance.
+              rereviewOrder.presentation.reason.getOrElse("") should include (
+                if (_generic(calls.last).get[String]("routingPolicy").contains("verified-free-v1")) "known-exhausted"
+                else "included-allowance-declined")
               if (mode == "review-repair") {
                 val focused = stepcalls.last
                 val focusedPrompt = _materialized.get(focused)
@@ -3006,11 +3008,11 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
               opportunity.get[String]("workflow").toOption shouldBe Some("goal-phase")
               opportunity.get[String]("checkout").toOption shouldBe Some(checkout.toAbsolutePath.normalize().toString)
               opportunity.get[String]("continuation").toOption shouldBe first.issuedWorkContext.map(_.continuationId)
-              control.message should include ("known-exhausted")
-              first.message should include ("known-exhausted")
-              second.message should include ("known-exhausted")
-              first.message.sliding("known-exhausted".length).count(_ == "known-exhausted") shouldBe 1
-              second.message.sliding("known-exhausted".length).count(_ == "known-exhausted") shouldBe 1
+              control.message should include ("included-allowance-declined")
+              first.message should include ("included-allowance-declined")
+              second.message should include ("included-allowance-declined")
+              first.message.sliding("included-allowance-declined".length).count(_ == "included-allowance-declined") shouldBe 1
+              second.message.sliding("included-allowance-declined".length).count(_ == "included-allowance-declined") shouldBe 1
               second.issuedWorkContext shouldBe first.issuedWorkContext
               causes should not contain completion
             case "context-incomplete" =>

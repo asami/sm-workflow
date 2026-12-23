@@ -80,6 +80,12 @@ and `adoptGoalPhaseFailedPhaseRepair` for a separately evidenced corrective Plan
 after one known failed whole-Phase check. Their choices are `AdoptRepairPlan`
 and `Defer`; a later ordinary Advance issues the corrective Step.
 
+StandaloneFixService also publishes `startReviewedCommit` and `startDirectCommit`
+for changes that already exist in the repository. The first commits only the tree
+that an independent review accepted. The second commits with the supplied message
+and without AI review. Both keep unrelated work and never push. The host setting
+`sm-workflow.commit.review=required` refuses the direct start.
+
 Start requires a configured host's independently admitted user selection; JSON
 input does not prove consent. A WorkOrder identifies the semantic request,
 execution requirement, snapshot and completion operation. The client returns

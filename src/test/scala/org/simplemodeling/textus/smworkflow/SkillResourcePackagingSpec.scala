@@ -13,12 +13,13 @@ import org.scalatest.wordspec.AnyWordSpec
  * @since   Oct.  2, 2026
  *  version Oct. 28, 2026
  *  version Nov. 24, 2026
- * @version Dec. 17, 2026
+ * @version Dec. 23, 2026
  */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
 final class SkillResourcePackagingSpec extends AnyWordSpec with Matchers with GivenWhenThen {
-  private val _skill_paths = Vector("sm-goal-phase", "sm-split-phase", "sm-repository-sync", "sm-test-fix", "sm-goal-task", "sm-review-fix", "sm-delegate-task")
+  private val _skill_paths = Vector("sm-goal-phase", "sm-split-phase", "sm-repository-sync", "sm-test-fix", "sm-goal-task", "sm-review-fix", "sm-delegate-task",
+    "sm-review-commit", "sm-commit")
     .map(name => s"skills/$name/SKILL.md")
   private val _contract_paths = Vector(
     "docs/spec/native-host-execution.md",
@@ -34,6 +35,9 @@ final class SkillResourcePackagingSpec extends AnyWordSpec with Matchers with Gi
         "docs/spec/native-delegate-task-caller.md",
         "docs/spec/commit-completion-and-recovery.md",
     "docs/spec/standalone-review-fix-runtime.md",
+    "docs/spec/commit-existing-changes.md",
+    "docs/spec/runtime-owned-repair-control.md",
+    "docs/spec/repository-sync-native-convergence.md",
     "docs/spec/goal-phase-acceptance-boundary.md",
     "docs/spec/goal-phase-precommit-step-review.md",
     "docs/spec/goal-phase-release-repair-continuation.md",
@@ -67,12 +71,13 @@ final class SkillResourcePackagingSpec extends AnyWordSpec with Matchers with Gi
     })
 
   "Component-owned skill resources" should {
-    "retain exactly the seven public semantic skill sources in the actual component JAR" in {
+    "retain exactly the nine public semantic skill sources in the actual component JAR" in {
       Given("the official packageBin component artifact and the independently readable authoring sources")
       val artifact = PackagingInputs.jar
       withClue("Run packageBin before this artifact acceptance spec: ")(Files.isRegularFile(artifact) shouldBe true)
       val prefix = "META-INF/sm-workflow/skills/"
-      val names = Vector("sm-goal-phase", "sm-split-phase", "sm-repository-sync", "sm-test-fix", "sm-goal-task", "sm-review-fix", "sm-delegate-task")
+      val names = Vector("sm-goal-phase", "sm-split-phase", "sm-repository-sync", "sm-test-fix", "sm-goal-task", "sm-review-fix", "sm-delegate-task",
+    "sm-review-commit", "sm-commit")
       val expected = names.map(name => s"$prefix$name/SKILL.md") ++ _dispatch_paths.filter(_.startsWith("skills/")).map("META-INF/sm-workflow/" + _)
       val jar = new JarFile(artifact.toFile)
       try {

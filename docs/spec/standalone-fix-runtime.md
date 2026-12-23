@@ -116,9 +116,10 @@ worker cannot be its own reviewer. Follow-up review retains prior findings and
 candidate and judges the repair delta and affected meaning. Unknown or missing
 provenance does not become accepted review.
 
-Accepted standalone changes remain uncommitted, including any selected index
+Accepted standalone FIX changes remain uncommitted, including any selected index
 staging. There is no commit, push, release, Phase Review or Release Review operation
-in this route. The entire adopted condition list must be satisfied. Initially
+in this route. The separate starts in [commit of existing changes](commit-existing-changes.md)
+share this Session but are chosen explicitly. The entire adopted condition list must be satisfied. Initially
 passing checks yield a distinct NoChange state without inventing a semantic repair
 or condition assessment. A byte-identical candidate reuses its complete applicable
 successful check batch. Changed bytes receive fresh selected checks. All old
@@ -127,10 +128,11 @@ history. Reentry reconstructs execution data from current source and retained
 purpose; inapplicable checks restart through normal capture and validation.
 Terminal redisplay executes no validation or repository operation.
 
-Start retains its selected ownership admission. Later unrelated unstaged or
-untracked work is preserved outside the selected candidate; it does not block
-normal source reconstruction. Unrelated staged changes still require an actual
-candidate decision. Genuine
+Start accepts unrelated unstaged and untracked work, records it and preserves it
+outside the selected candidate. Such work that appears later does not block normal
+source reconstruction either. Start refuses unrelated staged content before any
+effect, so that content also stays as it is. Selected checks stay as adopted: a
+focused selection is not widened to a full run, and a full run is not reduced. Genuine
 scope or effect expansion returns Human rather than silently widening the host.
 Existing active Phase repairs remain in their existing Session.
 

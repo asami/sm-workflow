@@ -15,7 +15,7 @@ import org.simplemodeling.textus.smworkflow.SmWorkflowComponent
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
   *  version Nov. 29, 2026
-  * @version Dec. 15, 2026
+  * @version Dec. 23, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object ThreeWorkflowLauncherAssembly {
@@ -59,7 +59,8 @@ private[smworkflow] object ThreeWorkflowLauncherAssembly {
     "GoalTaskService.describeGoalTaskValidationContinuation", "GoalTaskService.adoptGoalTaskValidationContinuation",
     "GoalTaskService.describeGoalTaskRepairContinuation", "GoalTaskService.resumeGoalTaskRepair",
     "GoalTaskService.describeGoalTaskMalformedIssuedWorkRecovery", "GoalTaskService.recoverGoalTaskMalformedIssuedWork",
-    "StandaloneFixService.startStandaloneReviewFix",
+    "StandaloneFixService.startStandaloneReviewFix", "StandaloneFixService.startReviewedCommit",
+    "StandaloneFixService.startDirectCommit",
     "StandaloneFixService.startStandaloneFix", "StandaloneFixService.advanceStandaloneFix",
     "StandaloneFixService.submitStandaloneFixWorkResult", "StandaloneFixService.resolveStandaloneFixDiagnosticInformation",
     "StandaloneFixService.describeStandaloneFixRepairContinuation", "StandaloneFixService.resumeStandaloneFixRepair",
@@ -163,7 +164,7 @@ private[smworkflow] object ThreeWorkflowLauncherAssembly {
     strategicSources: Option[GoalPhaseStrategicTaskDesign.HostSources] = None): Component.BundleFactory = {
     require(host != null, "Three-workflow factory requires a trusted host decoder")
     val common = Vector(WorkflowFixCheckPolicy.global, WorkflowFixCheckPolicy.phase, WorkflowFixCheckPolicy.step,
-      RepositorySyncPolicies.fixCheck, WorkflowConfigurationRecovery.key)
+      RepositorySyncPolicies.fixCheck, WorkflowConfigurationRecovery.key, CommitExisting.reviewPolicy)
     val keys = declarations ++ common.filterNot(declarations.contains) :+ DelegateTaskDeliveryService.captureReadDeclaration
     new SmWorkflowConfiguredComponentFactory(keys, routes, (creation, parameters, context) => for {
       selected <- host.decodeC(creation, parameters, context)

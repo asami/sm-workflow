@@ -1844,17 +1844,16 @@ explicitly issued. Role instructions do not create filesystem permissions.
 The parent admits matching actual profile/identity and genuine independence;
 never relabel an inherited or different execution as the selected role.
 
-The workstation's `scripts/sm-workflow-tools.py` packages seven sm-* skills,
-twenty-two contracts, four scripts (finite caller, passive authority caller,
-offline caller-format migration and logical dispatch adapter), six agent files
-and a standalone installer (42 files). It installs only
+The workstation's `scripts/sm-workflow-tools.py` packages nine sm-* skills,
+thirty contracts, four scripts (finite caller, passive authority caller,
+offline caller-format migration and logical dispatch adapter), two dispatch
+mappings, six agent files and a standalone installer (52 files). It installs only
 those selected files, shared skill links and regular deployed sm agent files.
 Dry-run is the default; occupied discovery paths or differing contents stop
 before writes unless file replacement was explicitly selected. See the
 workstation's `docs/design/sm-workflow-agent-distribution.md` for installation.
-The product's normal `skillBundle` and component JAR contain seven skills,
-twenty-two contracts, four scripts, five semantic agent definitions and portable
-`install-sm-workflow.py` (41 files); the workstation waiter is not a product role.
+The product's normal `skillBundle` and component JAR contain the same
+files and `sm-workflow-metals-bridge.py` (53 files).
 Product installation follows
 `docs/spec/native-client-installation.md`; the selected installer works without
 a development-workstation checkout. File installation and actual newly loaded

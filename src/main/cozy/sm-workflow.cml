@@ -12623,6 +12623,45 @@ Explicit original review-fix request selection metadata and absolute local file:
 | idempotencyKey | string | 1 |
 | selectionCollection | string | 1 |
 
+## WorkflowCommitExistingStartPreparationInput
+
+- input-kind :: COMMAND
+
+### DESCRIPTION
+
+Explicit commit request selection metadata and absolute local file: URI reference. Supplied facts authenticate no origin and grant no effect.
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| input | string | 1 |
+| selectionId | string | 1 |
+| participant | string | 1 |
+| origin | string | 1 |
+| idempotencyKey | string | 1 |
+| selectionCollection | string | 1 |
+
+## PrepareReviewedCommitStartInput
+
+- input-kind :: COMMAND
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| input | WorkflowCommitExistingStartPreparationInput | 1 |
+
+## PrepareDirectCommitStartInput
+
+- input-kind :: COMMAND
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| input | WorkflowCommitExistingStartPreparationInput | 1 |
+
 ## WorkflowGoalTaskStartPreparationInput
 
 - input-kind :: COMMAND
@@ -14141,6 +14180,68 @@ WorkflowStandaloneReviewFixStartPreparationInput
 
 WorkflowPreparationResult
 
+#### prepareReviewedCommitStart
+
+##### DESCRIPTION
+
+Default compact format retains only the derived importer through configured CommonEvidence/File authority and returns its confirmed reference. Use readPreparedImport with retainedImport for complete importer data. Explicit --preparationFormat legacy-full preserves historical complete output without retention. Missing setup/storage never falls back to full bodies. Preparation is prepared, never check acceptance.
+
+Prepare only the explicitly selected commit request for startReviewedCommit and its normal selection import, without a Phase or Plan. The returned import grants no execution authority.
+
+##### TYPE
+
+COMMAND
+
+##### INPUT
+
+###### TYPE
+
+PrepareReviewedCommitStartInput
+
+##### PARAMETER
+
+| name | type | multiplicity |
+|------+------|--------------|
+| input | WorkflowCommitExistingStartPreparationInput | 1 |
+| preparationFormat | string | ? |
+
+##### OUTPUT
+
+###### TYPE
+
+WorkflowPreparationResult
+
+#### prepareDirectCommitStart
+
+##### DESCRIPTION
+
+Default compact format retains only the derived importer through configured CommonEvidence/File authority and returns its confirmed reference. Use readPreparedImport with retainedImport for complete importer data. Explicit --preparationFormat legacy-full preserves historical complete output without retention. Missing setup/storage never falls back to full bodies. Preparation is prepared, never check acceptance.
+
+Prepare only the explicitly selected commit request for startDirectCommit and its normal selection import, without a Phase or Plan. The returned import grants no execution authority.
+
+##### TYPE
+
+COMMAND
+
+##### INPUT
+
+###### TYPE
+
+PrepareDirectCommitStartInput
+
+##### PARAMETER
+
+| name | type | multiplicity |
+|------+------|--------------|
+| input | WorkflowCommitExistingStartPreparationInput | 1 |
+| preparationFormat | string | ? |
+
+##### OUTPUT
+
+###### TYPE
+
+WorkflowPreparationResult
+
 #### prepareDelegateTaskStart
 
 ##### DESCRIPTION
@@ -14896,6 +14997,14 @@ operation = StandaloneFixService.startStandaloneFix
 
 operation = StandaloneFixService.startStandaloneReviewFix
 
+#### startReviewedCommit
+
+operation = StandaloneFixService.startReviewedCommit
+
+#### startDirectCommit
+
+operation = StandaloneFixService.startDirectCommit
+
 #### advanceStandaloneFix
 
 operation = StandaloneFixService.advanceStandaloneFix
@@ -14941,7 +15050,7 @@ on = standalone-accepted
 
 ### DESCRIPTION
 
-Standalone bounded repair. Native WorkOrder, managed checks, diagnosis and repair policy own execution. Acceptance leaves changes uncommitted; this service has no commit or push operation.
+Standalone bounded repair. Native WorkOrder, managed checks, diagnosis and repair policy own execution. Repair acceptance leaves changes uncommitted. Only the explicit commit starts create a local commit; this service never pushes.
 
 ### OPERATION
 
@@ -15138,6 +15247,70 @@ StandaloneReviewFixInput
 | name | type | multiplicity |
 |------+------|--------------|
 | input | StandaloneReviewFixInput | 1 |
+| selectionId | string | 1 |
+| participant | string | 1 |
+| idempotencyKey | string | 1 |
+| sessionId | string | ? |
+
+##### OUTPUT
+
+###### TYPE
+
+StandaloneFixView
+
+#### startReviewedCommit
+
+##### DESCRIPTION
+
+Commit already existing selected changes after an independent review accepts them. Selected checks run first. Findings, an unavailable reviewer, a failed check or changed content end the request with the changes uncommitted. No repair and no push.
+
+##### TYPE
+
+COMMAND
+
+##### INPUT
+
+###### TYPE
+
+StartReviewedCommitInput
+
+##### PARAMETER
+
+| name | type | multiplicity |
+|------+------|--------------|
+| input | CommitExistingInput | 1 |
+| selectionId | string | 1 |
+| participant | string | 1 |
+| idempotencyKey | string | 1 |
+| sessionId | string | ? |
+
+##### OUTPUT
+
+###### TYPE
+
+StandaloneFixView
+
+#### startDirectCommit
+
+##### DESCRIPTION
+
+Commit already existing selected changes with the supplied message and no AI review. Selected checks run first; skipped checks are reported as not executed. Refused when the host requires review. No repair and no push.
+
+##### TYPE
+
+COMMAND
+
+##### INPUT
+
+###### TYPE
+
+StartDirectCommitInput
+
+##### PARAMETER
+
+| name | type | multiplicity |
+|------+------|--------------|
+| input | CommitExistingInput | 1 |
 | selectionId | string | 1 |
 | participant | string | 1 |
 | idempotencyKey | string | 1 |
@@ -16187,6 +16360,49 @@ GoalTaskWorkResult
 
 
 # VALUE
+
+## CommitExistingInput
+
+- input-kind :: COMMAND
+
+### DESCRIPTION
+
+Selected already existing changes, the exact commit message and the selected checks. The start operation, never this value, decides whether an AI review is required.
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| repositoryIdentity | string | 1 |
+| requestIdentity | string | 1 |
+| objective | string | 1 |
+| message | string | 1 |
+| ownedPaths | string | + |
+| checks | string | * |
+| skippedChecks | string | * |
+| conditions | string | + |
+| sourceReferences | WorkflowArtifactReference | + |
+| kind | string | 1 |
+
+## StartReviewedCommitInput
+
+- input-kind :: COMMAND
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| input | CommitExistingInput | 1 |
+
+## StartDirectCommitInput
+
+- input-kind :: COMMAND
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| input | CommitExistingInput | 1 |
 
 ## StandaloneReviewFixInput
 

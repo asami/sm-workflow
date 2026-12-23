@@ -43,7 +43,7 @@ final class RepositorySyncNativeMergeRepairContinuationSpec extends AnyWordSpec 
     sys.props.get("smworkflow.spec.mergeRepairOnly").filter(_.nonEmpty) match {
       case None => super.run(testName, args)
       case Some("intent-only") =>
-        val selected = testNames.filter(_.endsWith("retain the actual intent-only new check and never replay it or issue a new review"))
+        val selected = testNames.filter(_.endsWith("accept a passing check whose output contains NUL and issue the new review once"))
         require(selected.size == 1, "intent-only selection requires exactly one registered test")
         require(testName.forall(selected.contains), "supplied test name must match the intent-only selection")
         super.run(selected.headOption, args)
@@ -954,10 +954,34 @@ final class RepositorySyncNativeMergeRepairContinuationSpec extends AnyWordSpec 
   "C4 changed candidate check uncertainty" should afterWord(
     "in spec:repository-sync-native-merge-repair, example:C4, rules:R6"
   ) {
-    for (mode <- Vector("failed", "indeterminate", "intent-only")) {
+    "accept a passing check whose output contains NUL and issue the new review once" in {
+      Given("a tracked ordinary SBT build whose repaired text prints NUL and exits normally")
+      _with_episode("intent-only") { episode =>
+        episode.completeRepairReview(episode.originalReview())
+        val namespace = "repair-" + episode.current().revision.value
+        episode.advance()
+        episode.submitRepair(episode.repaired(episode.repairWork()))
+        When("separate Advance executes the fresh selected check")
+        val output = episode.advance()
+        val executions = Files.readString(episode.root.resolve("sbt-executions.txt"))
+        Then("exit 0 with complete managed streams is a passing receipt")
+        val receipts = episode.stage(N.candidateKey(namespace, "validation-result-2")).get.payload.validation.get.receipts
+        receipts.map(_.identity) shouldBe Vector("index-local", "index-remote", "test")
+        receipts.last.termination shouldBe "exited"
+        receipts.last.exitCode shouldBe Some(0)
+        receipts.last.managedSbt.map(_.stdoutComplete) shouldBe Some(true)
+        episode.output(receipts.last)._1 should include("\u0000")
+        episode.stage(N.candidateKey(namespace, "merge-validated")) should not be empty
+        And("the independent review of the new candidate is issued without another check")
+        output.review should not be empty
+        episode.advance().review shouldBe output.review
+        Files.readString(episode.root.resolve("sbt-executions.txt")) shouldBe executions
+      }
+    }
+    for (mode <- Vector("failed", "indeterminate")) {
       s"retain the actual $mode new check and never replay it or issue a new review" in {
         Given("a tracked ordinary SBT build whose actual resolved shared text passes and whose repaired text selects " + mode)
-        def _verify_(): Unit = _with_episode(mode) { episode =>
+        _with_episode(mode) { episode =>
           episode.completeRepairReview(episode.originalReview())
           val revision = episode.current().revision
           val namespace = "repair-" + revision.value
@@ -969,7 +993,7 @@ final class RepositorySyncNativeMergeRepairContinuationSpec extends AnyWordSpec 
           val entered = Files.readString(marker)
           val executions = Files.readString(episode.root.resolve("sbt-executions.txt"))
           val result = episode.stage(N.candidateKey(namespace, "validation-result-2"))
-          Then("two actual external SBT entries retain the real failure, timeout or NUL-refused intent before any new review")
+          Then("two actual external SBT entries retain the real failure or timeout before any new review")
           val pids = executions.linesIterator.map(_.toLong).toVector
           pids.size shouldBe 2
           pids.distinct shouldBe pids
@@ -980,35 +1004,26 @@ final class RepositorySyncNativeMergeRepairContinuationSpec extends AnyWordSpec 
           }
           val checkintent = episode.stage(N.candidateKey(namespace, "validation-intent-2")).get
           checkintent.payload.validation.get.receipts.map(_.identity) shouldBe Vector("index-local", "index-remote")
-          if (mode == "intent-only") {
-            actual.isSuccess shouldBe false
-            actual.toString should include("typed SBT observation has invalid identity, capture or contradictory actual facts")
-            result shouldBe None
-            episode.stage(N.candidateKey(namespace, "validation-intent-2")) should not be empty
-          } else {
-            val output = read_value[V.RepositorySyncAdvanceResult](take(actual))
-            output.kind shouldBe "Wait"
-            output.review shouldBe None
-          }
+          val output = read_value[V.RepositorySyncAdvanceResult](take(actual))
+          output.kind shouldBe "Wait"
+          output.review shouldBe None
           episode.stage(N.candidateKey(namespace, "merge-validated")) shouldBe None
-          if (mode != "intent-only") {
-            val receipts = result.get.payload.validation.get.receipts
-            receipts.map(_.identity) shouldBe Vector("index-local", "index-remote", "test")
-            if (mode == "failed") {
-              val (stdout, stderr) = episode.output(receipts.last)
-              stdout should include("PRODUCT_CHECK_ENTERED " + episode.root.resolve("repository"))
-              stdout should not include "PRODUCT_CHECK_PASSED"
-              receipts.last.termination shouldBe "exited"
-              receipts.last.exitCode shouldBe Some(1)
-              (stdout + stderr) should include("actual repaired product input fails")
-            } else {
-              // The PID marker above proves the entry. A timed-out stream stays
-              // incomplete, so its owner refuses it as diagnostic text.
-              receipts.last.managedSbt.map(_.stdoutComplete) shouldBe Some(false)
-              receipts.last.managedSbt.exists(_.stdoutBytes > 0L) shouldBe true
-              receipts.last.termination shouldBe "timed-out"
-              receipts.last.exitCode shouldBe None
-            }
+          val receipts = result.get.payload.validation.get.receipts
+          receipts.map(_.identity) shouldBe Vector("index-local", "index-remote", "test")
+          if (mode == "failed") {
+            val (stdout, stderr) = episode.output(receipts.last)
+            stdout should include("PRODUCT_CHECK_ENTERED " + episode.root.resolve("repository"))
+            stdout should not include "PRODUCT_CHECK_PASSED"
+            receipts.last.termination shouldBe "exited"
+            receipts.last.exitCode shouldBe Some(1)
+            (stdout + stderr) should include("actual repaired product input fails")
+          } else {
+            // The PID marker above proves the entry. A timed-out stream stays
+            // incomplete, so its owner refuses it as diagnostic text.
+            receipts.last.managedSbt.map(_.stdoutComplete) shouldBe Some(false)
+            receipts.last.managedSbt.exists(_.stdoutBytes > 0L) shouldBe true
+            receipts.last.termination shouldBe "timed-out"
+            receipts.last.exitCode shouldBe None
           }
           val retained = episode.current().revision
           When("a later explicit Advance consumes the retained check boundary")
@@ -1020,10 +1035,6 @@ final class RepositorySyncNativeMergeRepairContinuationSpec extends AnyWordSpec 
           Files.readString(marker) shouldBe entered
           Files.readString(episode.root.resolve("sbt-executions.txt")) shouldBe executions
         }
-        // Managed SBT completion keeps output outside the receipt, so NUL output
-        // no longer refuses it and exit 0 passes. C4 still documents a refusal.
-        // The case stays pending until that contract or the runtime is changed.
-        if (mode == "intent-only") pendingUntilFixed(_verify_()) else _verify_()
       }
     }
   }

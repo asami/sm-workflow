@@ -452,7 +452,7 @@ The installed connection has separately authored executable examples:
 | C1 | R1,R2,R3,R5,R6 | Normal production Operations, SQLite and real owned Git issue from an actual paired repair review, Submit without effects, then apply/stage/check a new candidate and issue its full independent review; original records remain separately readable. |
 | C2 | R1,R2,R3,R4,R6 | Unissued/crossed/duplicate/foreign/incomplete/no-op results, absent or disallowed capture and changed expected text fail; decision-needed stays nonterminal. |
 | C3 | R1,R6 | Old or missing independent evidence cannot accept the new review; fresh acceptance still requires separate current convergence grants. |
-| C4 | R6 | Actual ordinary SBT failure (exit 1), managed timeout (indeterminate/no exit) and NUL-refused receipt with retained intent prevent new review and check replay. |
+| C4 | R6 | Actual ordinary SBT failure (exit 1) and managed timeout (indeterminate/no exit) prevent new review and check replay. A check that exits 0 with complete managed streams passes even when its output contains NUL, and issues the new review once. |
 | F1 | R3,R4,R5,R6 | Actual typed capture/observe/apply preserves literal paths, Unicode, assigned unchanged-file coverage, complete preflight and no replay under current coarse workspace authority. |
 | F2 | R4,R6 | Typed complete capture distinguishes absent from empty and preserves exact non-ASCII text; semantic NUL/UTF-8 checks remain enforced after CNCF bounded acquisition. |
 | P1 | R5,R6 | The finite normal-command caller preserves opaque Unicode rationale/replacements and a Unicode acknowledgement only on the actual assigned child route, refuses crossed routes and leaves outer routing unchanged; its subprocess is mocked. |
@@ -464,9 +464,9 @@ and inputs are explicitly specification-owned; P1 mocks only the subprocess and
 supplies no native runtime proof. C1–C4 now use a real tracked SBT 1.9.7 /
 Scala 2.12.18 ProductCheck prepared before the original initial commit. The
 resolved shared text passes the original validation. Connected repaired text
-passes a new check; closed failed/indeterminate/intent-only modes select real
-assertion failure, a 180000 ms sleep under a 90000 ms managed timeout, or actual
-NUL output rejected by the existing receipt boundary. Negative branches record
+passes a new check; closed failed/indeterminate modes select real assertion
+failure or a 180000 ms sleep under a 90000 ms managed timeout. The intent-only
+mode prints actual NUL output, exits 0 and passes. Negative branches record
 the external PID with exclusive creation; later Advance preserves that marker,
 the SBT invocation count and the saved result or intent without replay.
 The generic repair JVM probe is removed. Actual193 qualified this common-fixture

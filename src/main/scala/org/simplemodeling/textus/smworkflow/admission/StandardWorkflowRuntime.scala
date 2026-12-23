@@ -735,11 +735,14 @@ private[smworkflow] object StandardWorkflowRuntime {
         "requestIdentity" -> Json.fromString(retained.requestIdentity), "objective" -> Json.fromString(retained.objective),
         "ownedPaths" -> Json.fromValues(retained.ownedPaths.map(Json.fromString)),
         "checks" -> Json.fromValues(retained.checks.map(Json.fromString)))
+    commitStart = request.operation == "startReviewedCommit" || request.operation == "startDirectCommit"
     repository <- input.hcursor.get[String]("repositoryIdentity").fold(e => invalid(e.message), Consequence.success)
     requestIdentity <- input.hcursor.get[String]("requestIdentity").fold(e => invalid(e.message), Consequence.success)
     objective <- input.hcursor.get[String]("objective").fold(e => invalid(e.message), Consequence.success)
     paths <- input.hcursor.get[Vector[String]]("ownedPaths").fold(e => invalid(e.message), Consequence.success)
-    checkIds <- input.hcursor.get[Vector[String]]("checks").fold(e => invalid(e.message), Consequence.success)
+    // A commit request may select no check; its input then has no checks field.
+    checkIds <- input.hcursor.get[Option[Vector[String]]]("checks").fold(e => invalid(e.message), values =>
+      values.orElse(Option.when(commitStart)(Vector.empty)).map(Consequence.success).getOrElse(invalid("Selected checks are absent")))
     proposed <- if (request.service.contains("GoalTaskService")) _goal_scope_paths_c(request, core)
       else if (request.service.contains("DelegateTaskService")) _delegate_scope_paths_c(request, core)
       else Consequence.success(Vector.empty[String])

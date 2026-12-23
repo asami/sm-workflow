@@ -167,6 +167,11 @@ does not grant permission or attest consent.
   semantic Human Resume/Defer/Cancel is distinct from older Step-closure Human
   input and cannot refund repairs or authorize replay of an unknown effect.
 
+- Commit of existing changes uses `startReviewedCommit` for a review followed by a
+  commit, or `startDirectCommit` for a commit without AI review. Select the paths,
+  supply the commit message and name the checks to run or skip, then call
+  `advanceStandaloneFix`. A review that is not accepted leaves the change uncommitted.
+
 The connected examples use specification-owned repositories, remotes and
 documents. Actual managed Git/SBT/document effects remain necessary even though
 the Operation caller is direct rather than a CLI process.

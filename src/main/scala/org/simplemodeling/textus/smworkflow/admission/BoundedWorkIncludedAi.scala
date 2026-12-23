@@ -735,7 +735,11 @@ private[admission] object BoundedWorkIncludedAi {
   private def _check_evidence(state: S.State, repair: Boolean, review: Option[ReviewCheckEvidence.Owner]): Option[Vector[Json]] = {
     val checks = state.receipts.zip(state.selected)
     val prior = state.priorReview.exists(_.outcome == "repair")
-    val exact = state.receipts.nonEmpty && checks.size == state.receipts.size &&
+    // A commit request can name every check as not executed. The reviewer sees that fact.
+    val unselected = state.input.commitSelection.nonEmpty && state.selected.isEmpty
+    val skipped = state.input.commitSelection.toVector.flatMap(_.skippedChecks).map(identity =>
+      Json.obj("identity" -> identity.asJson, "termination" -> "not-executed".asJson))
+    val exact = (state.receipts.nonEmpty || unselected) && checks.size == state.receipts.size &&
       checks.forall((receipt, check) => receipt.identity == check.identity && receipt.sbt.exists(_.kind == check.kind))
     if (!exact || state.pendingCheck.nonEmpty || state.priorReview.nonEmpty != state.priorReviewCandidate.nonEmpty ||
       state.priorReviewCandidate.exists(old => !state.candidate.exists(_.head == old.head))) None
@@ -760,7 +764,7 @@ private[admission] object BoundedWorkIncludedAi {
       val complete = if (repair) prior || checks.lastOption.exists((receipt, check) =>
         !RepositorySyncNativeMergeValidation.productSuccessful(receipt, check.kind))
       else checks.size == state.selected.size
-      Option.when(complete && observed.forall(_.nonEmpty))(observed.flatten)
+      Option.when(complete && observed.forall(_.nonEmpty))(observed.flatten ++ skipped)
     }
   }
 

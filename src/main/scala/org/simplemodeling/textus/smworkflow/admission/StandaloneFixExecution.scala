@@ -24,7 +24,8 @@ private[smworkflow] object StandaloneFixExecution {
     sourceReferences: Vector[ContextReference], reviewRequired: Boolean,
     kind: String = "code", scalaLint: String = "required", repairLimit: Int = R.ceiling, task: Option[Task] = None,
     reviewOrigin: Option[StandaloneReviewFix.Origin] = None, delegation: Option[DelegateTask.Contract] = None,
-    submissionConditions: Option[Vector[String]] = None, workClassification: Option[GoalPhaseWorkClassification.Assignment] = None)
+    submissionConditions: Option[Vector[String]] = None, workClassification: Option[GoalPhaseWorkClassification.Assignment] = None,
+    commitSelection: Option[CommitExisting.Selection] = None)
   final case class Task(sourceKind: String, dependencies: Vector[String])
   final case class CommitExecution(outcome: String, selectedPaths: Vector[String], termination: String,
     exitCode: Option[Int], stdout: String, stderr: String)
@@ -105,7 +106,7 @@ private[smworkflow] object StandaloneFixExecution {
   given Encoder[DeliveryReevaluation] = deriveEncoder
   given Decoder[DeliveryReevaluation] = deriveDecoder
   given Encoder[Input] = deriveEncoder[Input].mapJson(_.mapObject(_.filter {
-    case ("task" | "reviewOrigin" | "delegation" | "submissionConditions" | "workClassification", value) => !value.isNull
+    case ("task" | "reviewOrigin" | "delegation" | "submissionConditions" | "workClassification" | "commitSelection", value) => !value.isNull
     case _ => true
   }))
   given Decoder[Input] = deriveDecoder
@@ -259,7 +260,9 @@ private[smworkflow] object StandaloneFixExecution {
 
   def inputC(input: Input): Consequence[Unit] = {
     val valid = try input != null && Vector(input.repositoryIdentity, input.requestIdentity, input.objective).forall(text) &&
-      paths(input.ownedPaths) && strings(input.checks, true) &&
+      paths(input.ownedPaths) && strings(input.checks, !input.commitSelection.exists(_.skippedChecks.nonEmpty)) &&
+      input.commitSelection.forall(c => CommitExisting.valid(c, input.checks) && input.task.isEmpty && input.delegation.isEmpty &&
+        input.reviewOrigin.isEmpty && input.kind != "validation" && input.reviewRequired == (c.route == CommitExisting.reviewRoute)) &&
       strings(input.conditions, true) && input.conditions.size <= 64 && input.sourceReferences != null &&
       input.sourceReferences.nonEmpty && input.sourceReferences.size <= 128 && input.sourceReferences.forall(r => r != null && text(r.identity) && text(r.revision)) &&
       Set("code", "documentation", "validation")(input.kind) && Set("off", "required")(input.scalaLint) &&
@@ -327,6 +330,10 @@ private[smworkflow] object StandaloneFixExecution {
         findings = findings, repairControl = control, message = control.stop.getOrElse(
           "Repair only the identified original review findings; retain original sources and attribute changes/checks")))
     }
+    else if (state.input.commitSelection.nonEmpty && candidate.paths.isEmpty) Consequence.success(state.copy(
+      stage = "NoChange", candidate = Some(candidate), message = "The selection contains no change; no commit was created"))
+    else if (state.input.commitSelection.nonEmpty && state.selected.isEmpty) Consequence.success(state.copy(
+      stage = "Assess", candidate = Some(candidate), message = "No check was selected; the skipped checks were not executed"))
     else if (!StandaloneReviewFix.attributionValid(state, candidate)) Consequence.success(state.copy(stage = "Human", candidate = Some(candidate),
       message = "Observed candidate differs from the exact original-finding change attribution; no successful disposition is recorded"))
     else if (state.candidate.contains(candidate) && state.receipts.size == state.selected.size &&
@@ -454,7 +461,10 @@ private[smworkflow] object StandaloneFixExecution {
         diagnostic.toVector.flatMap(IncrementalSbtFailureDiagnosis.trendFindings))
       val reason = control.stop.orElse(Option.when(state.automaticCount >= admittedRepairLimit.getOrElse(state.effectiveRepairLimit))(
         exhaustedRepairMessage))
-      Consequence.success(state.copy(stage = if (reason.nonEmpty || state.input.kind == "validation") "Human" else "Repair", receipts = all,
+      if (state.input.commitSelection.nonEmpty) Consequence.success(state.copy(stage = "NotCommitted", receipts = all,
+        pendingCheck = None, findings = finding,
+        message = "A selected check failed; the changes remain uncommitted and no repair was started"))
+      else Consequence.success(state.copy(stage = if (reason.nonEmpty || state.input.kind == "validation") "Human" else "Repair", receipts = all,
         pendingCheck = None, findings = finding, repairControl = control,
         message = reason.getOrElse(if (state.input.kind == "validation")
           "Selected qualification failed; Human direction is required and no source repair is authorized"
@@ -466,7 +476,24 @@ private[smworkflow] object StandaloneFixExecution {
     else Consequence.success(state.copy(stage = "Assess", receipts = all, pendingCheck = None))
   } yield next
 
-  def assessC(state: State): Consequence[State] = for {
+  def assessC(state: State): Consequence[State] =
+    if (state != null && state.input.commitSelection.nonEmpty) _assess_commit_c(state) else _assess_c(state)
+
+  /** The caller selects the checks of a commit. Every selected check must have
+    * passed on this candidate; skipped checks are reported, never inferred. */
+  private def _assess_commit_c(state: State): Consequence[State] = for {
+    _ <- inputC(state.input)
+    _ <- if (state.stage == "Assess" && state.candidate.exists(_.paths.nonEmpty) &&
+        state.receipts.map(_.identity) == state.selected.map(_.identity) &&
+        state.selected.zip(state.receipts).forall((check, receipt) =>
+          RepositorySyncNativeMergeValidation.productSuccessful(receipt, check.repositoryCheck))) Consequence.unit
+      else invalid("Commit assessment requires every selected check to pass on the selected candidate")
+    reviewed = state.input.reviewRequired
+  } yield state.copy(stage = if (reviewed) "Review" else "CommitReady", findings = Vector.empty,
+    message = if (reviewed) "Independent review of the selected changes is required before commit"
+      else "Direct commit was requested; no AI review was performed")
+
+  private def _assess_c(state: State): Consequence[State] = for {
     _ <- if (state != null && state.stage == "Assess" && state.candidate.nonEmpty) Consequence.unit
       else invalid("assessment has no current candidate")
     _ <- inputC(state.input)
@@ -576,10 +603,15 @@ private[smworkflow] object StandaloneFixExecution {
       conditionReport = result.conditions, evidenceReferences = (s.evidenceReferences :+ reference).distinct,
       findings = Vector.empty,
       message = "All retained delivery conditions evaluated after actual validation, commit and publication; return remains distinct"))
-    else if (reviewAction.contains(WorkflowDevelopmentController.Next.Accept)) Consequence.success(s.copy(stage = if (s.input.task.isEmpty) "Accepted" else if (s.candidate.exists(_.paths.isEmpty)) "NoChange" else "CommitReady",
+    else if (reviewAction.contains(WorkflowDevelopmentController.Next.Accept)) Consequence.success(s.copy(stage = if (s.input.commitSelection.nonEmpty) "CommitReady" else if (s.input.task.isEmpty) "Accepted" else if (s.candidate.exists(_.paths.isEmpty)) "NoChange" else "CommitReady",
       reviewReference = Some(reference), priorReview = Some(result), priorReviewCandidate = s.candidate, conditionReport = result.conditions, findings = Vector.empty, unresolvedQuestions = Vector.empty,
-      message = if (s.input.task.isEmpty) "Independent scoped review accepted; standalone changes remain uncommitted"
+      message = if (s.input.commitSelection.nonEmpty) "Independent review accepted the selected changes; the local commit remains to be created"
+        else if (s.input.task.isEmpty) "Independent scoped review accepted; standalone changes remain uncommitted"
         else "Integrated Task review accepted; actual selected commit is still required unless there is no change"))
+    else if (reviewAction.contains(WorkflowDevelopmentController.Next.Repair) && s.input.commitSelection.nonEmpty)
+      Consequence.success(s.copy(stage = "NotCommitted", findings = result.findings, priorReview = Some(result),
+        priorReviewCandidate = s.candidate, reviewReference = Some(reference), unresolvedQuestions = result.unresolvedQuestions,
+        message = "Review requested changes; the selected changes remain uncommitted: " + result.summary))
     else if (reviewAction.contains(WorkflowDevelopmentController.Next.Repair)) {
       val control = s.repairControl.observe(s.input.requestIdentity, reference.identity + "@" + reference.revision, result.findings)
       Consequence.success(s.copy(stage = if (control.stop.nonEmpty || s.automaticCount >= admittedRepairLimit.getOrElse(s.effectiveRepairLimit)) "Human" else "Repair",
@@ -600,21 +632,23 @@ private[smworkflow] object StandaloneFixExecution {
   } yield next
 
   def committedC(state: State, actual: Commit): Consequence[State] =
-    if (state == null || state.input.task.isEmpty || !reconcilable(state.stage, state.commitExecution) ||
-      (state.reviewReference.isEmpty && (state.input.delegation.isEmpty || state.input.reviewRequired || state.priorReview.nonEmpty || state.unresolvedQuestions.nonEmpty)) || actual == null || !Vector(actual.identity, actual.parent, actual.tree).forall(v =>
+    if (state == null || (state.input.task.isEmpty && state.input.commitSelection.isEmpty) || !reconcilable(state.stage, state.commitExecution) ||
+      (state.reviewReference.isEmpty && !state.input.commitSelection.exists(_.route == CommitExisting.directRoute) && (state.input.delegation.isEmpty || state.input.reviewRequired || state.priorReview.nonEmpty || state.unresolvedQuestions.nonEmpty)) || actual == null || !Vector(actual.identity, actual.parent, actual.tree).forall(v =>
         v != null && v.matches("(?:[0-9a-f]{40}|[0-9a-f]{64})")) ||
       !state.candidate.exists(c => c.paths.nonEmpty && c.head == actual.parent && c.tree == actual.tree && actual.identity != c.head))
       invalid("Task completion requires the actual reviewed single-parent selected commit")
     else Consequence.success(state.copy(stage = "Completed", commit = Some(actual),
       commitReconciliation = state.candidate.map(c => CommitReconciliation(state.stage,
         c.head, c.tree, c.paths, actual, state.commitExecution)),
-      message = "Integrated Task review, selected validation and actual local commit are complete"))
+      message = state.input.commitSelection.fold("Integrated Task review, selected validation and actual local commit are complete")(c =>
+        if (c.route == CommitExisting.directRoute) "The selected changes were committed without AI review as commit " + actual.identity
+        else "The selected changes were reviewed and committed as commit " + actual.identity)))
 
   /** Returned results share the owning Task commit contract. An old ordinary
     * successful execution remains readable; a failed/UNKNOWN execution needs
     * the native matching-commit observation and is never rewritten as success.
     */
-  def committedResultValid(state: State): Boolean = state != null && state.input != null && state.input.task.nonEmpty &&
+  def committedResultValid(state: State): Boolean = state != null && state.input != null && (state.input.task.nonEmpty || state.input.commitSelection.nonEmpty) &&
     state.commitReconciliation != null && state.commitExecution != null &&
     state.commit.exists(commit => Vector(commit.identity, commit.parent, commit.tree).forall(v =>
       v != null && v.matches("(?:[0-9a-f]{40}|[0-9a-f]{64})")) && state.candidate.exists { candidate =>

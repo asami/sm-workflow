@@ -16,7 +16,7 @@ import org.simplemodeling.textus.smworkflow.value as V
  * @since   Oct.  2, 2026
  *  version Oct. 28, 2026
  *  version Nov. 30, 2026
- * @version Dec. 17, 2026
+ * @version Dec. 23, 2026
  * @author  ASAMI, Tomoharu
  */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -164,6 +164,9 @@ final class ComponentPackagingDescriptorSpec extends AnyWordSpec with Matchers w
         Vector("Input", "AdvanceInput", "WorkRequest", "Condition", "WorkResult", "View").map(prefix + _)) ++
         Vector("StandaloneReviewFixInput", "StandaloneReviewFixFinding", "StandaloneReviewFixDisposition",
           "WorkflowStandaloneFixStartPreparationInput", "WorkflowStandaloneReviewFixStartPreparationInput",
+          "CommitExistingInput", "WorkflowCommitExistingStartPreparationInput",
+          "StartReviewedCommitInput", "StartDirectCommitInput",
+          "PrepareReviewedCommitStartInput", "PrepareDirectCommitStartInput",
           "WorkflowGoalTaskStartPreparationInput", "WorkflowCallerExecutionPrepareInput", "WorkflowCallerExecutionRecordInput",
           "WorkflowCallerExecutionState", "WorkflowTaskFixDeliveryPreparationInput", "WorkflowTaskFixDelivery",
           "WorkflowTaskFixAdoptionPreparationInput", "WorkflowTaskFixAdoption", "DelegateTaskContract",
@@ -229,12 +232,16 @@ final class ComponentPackagingDescriptorSpec extends AnyWordSpec with Matchers w
         "syncRepositoryDirectories", "readRepositoryDirectoryResult", "refreshRepositoryDirectoryConfiguration")
 
       names("StandaloneFixService") should contain theSameElementsAs Vector(
-        "startStandaloneFix", "startStandaloneReviewFix", "advanceStandaloneFix", "submitStandaloneFixWorkResult", "resolveStandaloneFixDiagnosticInformation",
+        "startStandaloneFix", "startStandaloneReviewFix", "startReviewedCommit", "startDirectCommit",
+        "advanceStandaloneFix", "submitStandaloneFixWorkResult", "resolveStandaloneFixDiagnosticInformation",
+        "describeStandaloneFixRepairContinuation", "resumeStandaloneFixRepair",
         "describeStandaloneFixValidationRecovery", "recoverStandaloneFixValidation")
 
       And("passive import, execution, delivery and caller-information Operations expose distinct concrete inputs and outputs")
       val preparation = Map("prepareStandaloneFixStart" -> "WorkflowStandaloneFixStartPreparationInput", "prepareGoalStart" -> "WorkflowGoalStartPreparationInput",
-        "prepareStandaloneReviewFixStart" -> "WorkflowStandaloneReviewFixStartPreparationInput", "prepareGoalTaskStart" -> "WorkflowGoalTaskStartPreparationInput",
+        "prepareStandaloneReviewFixStart" -> "WorkflowStandaloneReviewFixStartPreparationInput",
+        "prepareReviewedCommitStart" -> "PrepareReviewedCommitStartInput",
+        "prepareDirectCommitStart" -> "PrepareDirectCommitStartInput", "prepareGoalTaskStart" -> "WorkflowGoalTaskStartPreparationInput",
         "prepareDelegateTaskStart" -> "WorkflowDelegateTaskStartPreparationInput",
         "prepareGoalTaskScopeCorrection" -> "WorkflowGoalTaskScopeCorrectionPreparationInput",
         "prepareDelegateTaskScopeCorrection" -> "WorkflowDelegateTaskScopeCorrectionPreparationInput",

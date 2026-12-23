@@ -134,7 +134,8 @@ private[smworkflow] object BoundedWorkRuntime {
     includedAi: Option[BoundedWorkIncludedAi.Attempt] = None,
     phaseWorktreeStart: Option[String] = None,
     formatting: Option[FormattingProgress] = None,
-    validationSbtIntent: Option[WorkflowSbtCompletion.Intent] = None)
+    validationSbtIntent: Option[WorkflowSbtCompletion.Intent] = None,
+    commitCandidate: Option[RepositorySyncPurpose.Candidate] = None)
   private given Encoder[DelegateTaskCandidateContinuation.Checkpoint] = deriveEncoder
   private given Decoder[DelegateTaskCandidateContinuation.Checkpoint] = deriveDecoder
   private given Encoder[EstimatedValidationExecution.Compilation] = deriveEncoder[EstimatedValidationExecution.Compilation]
@@ -180,7 +181,8 @@ private[smworkflow] object BoundedWorkRuntime {
       "includedAi" -> payload.includedAi.asJson,
       "phaseWorktreeStart" -> payload.phaseWorktreeStart.asJson,
       "formatting" -> payload.formatting.asJson,
-      "validationSbtIntent" -> payload.validationSbtIntent.asJson)
+      "validationSbtIntent" -> payload.validationSbtIntent.asJson,
+      "commitCandidate" -> payload.commitCandidate.asJson)
     Json.fromFields(fields.filterNot { case (key, value) =>
       value.isNull && key != "implementationWorker"
     })
@@ -216,6 +218,7 @@ private[smworkflow] object BoundedWorkRuntime {
       phaseWorktreeStart <- cursor.get[Option[String]]("phaseWorktreeStart")
       formatting <- cursor.get[Option[FormattingProgress]]("formatting")
       validationSbtIntent <- cursor.get[Option[WorkflowSbtCompletion.Intent]]("validationSbtIntent")
+      commitCandidate <- cursor.get[Option[RepositorySyncPurpose.Candidate]]("commitCandidate")
     } yield Payload(
       state, root, branch,
       baseHead, implementationWorker, unrelated,
@@ -226,7 +229,7 @@ private[smworkflow] object BoundedWorkRuntime {
       validationCaptureReservation, managedDependency, requestReconstruction,
       dependencyDelivery, queueActivated, supplementalOwnedPaths,
       deliveryContinuations, includedAi, phaseWorktreeStart,
-      formatting, validationSbtIntent)
+      formatting, validationSbtIntent, commitCandidate)
   }
 
 
@@ -260,7 +263,7 @@ private[smworkflow] object BoundedWorkRuntime {
   * @since   Oct. 26, 2026
   *  version Oct. 28, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 15, 2026
+  * @version Dec. 23, 2026
   */
 private[smworkflow] object StandaloneFixNativeRun extends BoundedWorkNativeRun(false) {
   type Host = BoundedWorkRuntime.Host
@@ -280,6 +283,8 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
   val wire = if (delegation) "delegate-task" else if (task) "goal-task" else "standalone-fix"
   val startOperation = StateMachineOperationIdentity(entry + "Service", "start" + entry)
   val reviewStartOperation = StateMachineOperationIdentity("StandaloneFixService", "startStandaloneReviewFix")
+  val reviewedCommitStartOperation = StateMachineOperationIdentity("StandaloneFixService", "startReviewedCommit")
+  val directCommitStartOperation = StateMachineOperationIdentity("StandaloneFixService", "startDirectCommit")
   val advanceOperation = StateMachineOperationIdentity(entry + "Service", "advance" + entry)
   val completionOperation = StateMachineOperationIdentity(entry + "Service", "submit" + entry + "WorkResult")
   val closingType = StateMachineResultTypeReference(entry + "View")
@@ -296,7 +301,7 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
   lazy val stateCodec = codec[Payload](entry + "NativeState")
   lazy val inputCodec = codec[S.Work](entry + "WorkRequest")
   lazy val resultCodec = codec[S.Result](entry + "WorkResult")
-  private def terminal(stage: String): Boolean = if (delegation) DelegateTask.terminal(stage) else if (task) Set("Completed", "NoChange")(stage) else Set("Accepted", "NoChange")(stage)
+  private def terminal(stage: String): Boolean = if (delegation) DelegateTask.terminal(stage) else if (task) Set("Completed", "NoChange")(stage) else Set("Accepted", "NoChange", "Completed", "NotCommitted")(stage)
   private def reference(id: String, revision: Long) = WorkflowMechanicalTransition.Reference(id + ":standalone-state:" + revision, "1")
   private def empty = ConsequenceT.pure[[X] =>> org.goldenport.cncf.Program[UnitOfWorkOp, X], Unit](())
   def storageC(h: Host, definition: DefinitionBinding, core: ActionCall.Core): Consequence[WorkflowComponentStorage] =
@@ -322,7 +327,8 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
     projection <- if (closureComplete(h, payload)) recordEvidenceObservedC(h, core,
       from.identity.value, from.revision.next.value,
       Json.obj("state" -> payload.state.asJson, "workflowRevision" -> Json.fromLong(from.revision.next.value)),
-      "completion", "passed").map(Some(_)) else Consequence.success(None)
+      "completion", if (payload.state.stage == "NotCommitted") "failed" else "passed").map(Some(_))
+      else Consequence.success(None)
     selected = projection.fold(payload)(p => payload.copy(state = payload.state.copy(
       evidenceReferences = (payload.state.evidenceReferences ++ p.references).distinct, projectionWarning = p.warning)))
     mechanical <- storage.bindMechanicalC(advanceOperation, stateCodec)
@@ -697,7 +703,7 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
         available = if (enabled) h.checks else h.checks.filterNot(_.kind == WorkflowSbtValidation.Kind.FixCheck)
         selected <- if (delegation) DelegateTask.selectChecksC(effective, available)
           else Consequence.success(effective.checks.flatMap(id => available.find(_.identity == id)))
-        _ <- if (task) Consequence.unit else WorkflowRepairAssessment.standaloneSelectionC(effective, selected)
+        _ <- if (task || input.commitSelection.nonEmpty) Consequence.unit else WorkflowRepairAssessment.standaloneSelectionC(effective, selected)
         state <- S.startC(input, participant, selected, suppression)
       } yield state
     }
@@ -707,8 +713,10 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
       else Consequence.success(Option.empty[ManagedDevelopmentBoundedWork.Captured])
     inherited = priorPayload.flatMap(_.phaseWorktreeStart).orElse(capture.orElse(requesterroute).flatMap(_.phaseStart))
       .filter(authority => authority == selection && authority == key)
-    admissionoperation = if (input.reviewOrigin.nonEmpty) reviewStartOperation else startOperation
-    inputtype = if (input.reviewOrigin.nonEmpty) "StandaloneReviewFixInput" else entry + "Input"
+    admissionoperation = input.commitSelection.fold(if (input.reviewOrigin.nonEmpty) reviewStartOperation else startOperation)(c =>
+      if (c.route == CommitExisting.directRoute) directCommitStartOperation else reviewedCommitStartOperation)
+    inputtype = if (input.commitSelection.nonEmpty) "CommitExistingInput"
+      else if (input.reviewOrigin.nonEmpty) "StandaloneReviewFixInput" else entry + "Input"
     binding = ProfileStartAdmission.Binding(admissionoperation, definition.workflowIdentity, definition.workflowRevision, inputtype)
     _ <- if (inherited.nonEmpty) Consequence.unit else for {
       // Check one retained selection for both metadata and complete input.
@@ -729,10 +737,15 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
     preflight <- ManagedDevelopmentRuntime.bindRegisteredWorktreeC(core, h.managedDevelopment, h.root)
     root <- G.rootC(preflight)
     observed <- G.observeC(preflight)
-    _ <- if (root == h.root && observed.branch == h.branch && (requester || prior.nonEmpty || observed.dirty.forall(d =>
+    _ <- if (root == h.root && observed.branch == h.branch && (requester || prior.nonEmpty || input.commitSelection.nonEmpty || observed.dirty.forall(d =>
       (S.owned(d.path, input.ownedPaths) && d.renamedFrom.forall(S.owned(_, input.ownedPaths))) ||
-      (task && Set(' ', '?')(d.index) && !d.renamedFrom.exists(S.owned(_, input.ownedPaths)))))) Consequence.unit
+      (!requester && Set(' ', '?')(d.index) && !d.renamedFrom.exists(S.owned(_, input.ownedPaths)))))) Consequence.unit
       else invalid("Start preserves unrelated work by refusing a crossed repository or dirty scope")
+    _ <- if (prior.nonEmpty) Consequence.unit else input.commitSelection.fold(Consequence.unit)(selected => for {
+      policy <- CommitExisting.configuredPolicyC(core)
+      _ <- CommitExisting.policyC(selected, policy)
+      _ <- CommitExisting.hooksC(core)
+    } yield ())
     _ <- if (requester || prior.nonEmpty || !task || !observed.dirty.exists(d => S.owned(d.path, input.ownedPaths))) Consequence.unit
       else invalid("Task Start requires clean selected ownership so pre-existing edits cannot be silently captured")
     _ <- ManagedDevelopmentRuntime.claimRegisteredWorktreeC(core, h.managedDevelopment, root, "standalone:" + identity.value)
@@ -764,7 +777,8 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
         capturedState = if (requester && input.delegation.exists(_.providerPhase.nonEmpty)) state.copy(
           delivery = state.delivery.map(_.copy(managedContinuation = dependency))) else state
         saved <- saveC(h, store, active, Payload(capturedState, root, observed.branch, observed.head,
-          unrelated = if (requester) Some(observed.dirty) else if (task) Some(observed.dirty.filterNot(d => S.owned(d.path, input.ownedPaths))) else None,
+          unrelated = if (requester) Some(observed.dirty)
+            else Some(observed.dirty.filterNot(d => S.owned(d.path, input.ownedPaths))).filter(values => task || values.nonEmpty),
           managedDependency = dependency, dependencyDelivery = deliverybinding, phaseWorktreeStart = inherited), core)
       } yield (saved, capturedState, deliverybinding)
     }
@@ -777,6 +791,7 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
     else if (retainedStart._2.fixCheckSuppressedChecks.nonEmpty)
       "Request retained with FixCheck suppressed by the workflow setting; normal Advance owns the remaining selected checks"
     else if (task) "Task request retained; normal Advance owns implementation and selected checks"
+    else if (input.commitSelection.nonEmpty) "Commit request retained; normal Advance prepares the selected changes and runs their checks"
     else if (input.reviewOrigin.nonEmpty) "Original review findings retained; normal Advance owns bounded repair and selected checks"
     else "Standalone request retained; normal Advance owns the selected checks")
 
@@ -1261,7 +1276,14 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
 
   private def _progress_observed_c(h: Host, definition: DefinitionBinding, store: WorkflowComponentStorage,
     record: InstanceRecord, payload: Payload, core: ActionCall.Core, depth: Int): Consequence[V.StandaloneFixView] =
-    if (depth == 0 && Set("Validate", "Assess", "Review", "AdmissionBlocked", "CommitReady")(payload.state.stage)) for {
+    if (payload.state.input.commitSelection.nonEmpty && depth == 0 && payload.commitCandidate.nonEmpty &&
+        Set("Validate", "Assess", "Review", "AdmissionBlocked", "CommitReady")(payload.state.stage))
+      _commit_unchanged_c(payload, core).flatMap { same =>
+        if (same) _progress_current_c(h, definition, store, record, payload, core, depth)
+        else _end_uncommitted_c(h, store, record, payload, core,
+          "The base, index or selected content changed; earlier checks and review do not apply and nothing was committed")
+      }
+    else if (depth == 0 && Set("Validate", "Assess", "Review", "AdmissionBlocked", "CommitReady")(payload.state.stage)) for {
       source <- _implementation_source_c(h, store, record, payload, core)
       tree <- G.indexTreeC(core)
       observed <- G.observeC(core)
@@ -1427,6 +1449,7 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
           testScope = if (check.managedWorkspace.nonEmpty) check.effectiveTestScope else org.goldenport.cncf.processexecution.SbtTestScope.Full)
         response <- observeValidationC(h, definition, store, savedIntent, executing, check, check.kind, actual, core, depth)
       } yield response
+      case "Inspect" if s.input.commitSelection.nonEmpty => _prepare_commit_c(h, definition, store, record, payload, core, depth)
       case "Inspect" => for {
         source <- _implementation_source_c(h, store, record, payload, core)
         active = source._2
@@ -1628,6 +1651,9 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
       case "DeliveryAcceptance" => _route_included_ai_c(h, store, record, payload, core)
       case "RecordsReady" if task => recordsC(h, store, record, payload, core)
       case "NoChange" if task && recordPaths(h, payload).nonEmpty && payload.records.isEmpty => commitC(h, store, record, payload, core)
+      case "CommitReady" if s.input.commitSelection.nonEmpty => _commit_existing_c(h, store, record, payload, core)
+      case "CommitIntent" | "CommitUnknown" | "CommitFailed" if s.input.commitSelection.nonEmpty =>
+        _collect_commit_c(h, store, record, payload, core)
       case "CommitReady" => commitC(h, store, record, payload, core)
       case "CommitIntent" | "CommitUnknown" => reconcileC(h, store, record, payload, core)
       // A failed process may already have committed (for example a later hook
@@ -1640,7 +1666,7 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
       case "DispatchReady" => Consequence.success(view(record, s, "Dispatch", s.message))
       case "ReturnReady" => Consequence.success(view(record, s, "Return", s.message))
       case "Returned" | "Adopted" if delegation => Consequence.success(view(record, s, "Terminal", s.message))
-      case "Completed" | "Accepted" | "NoChange" =>
+      case "Completed" | "Accepted" | "NoChange" | "NotCommitted" =>
         loadPayloadC(store, record.identity.value, record.revision.value, core)
           .map(saved => view(record, saved.state, "Terminal", saved.state.message))
       case "Human" => Consequence.success(view(record, s, "Human", s.message))
@@ -1753,7 +1779,12 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
           "; select the intended candidate before validation")
   } yield observed
 
-  private[admission] def freshC(payload: Payload, core: ActionCall.Core): Consequence[Unit] = for {
+  private[admission] def freshC(payload: Payload, core: ActionCall.Core): Consequence[Unit] =
+    if (payload.state.input.commitSelection.isEmpty) _fresh_index_c(payload, core)
+    else _commit_unchanged_c(payload, core).flatMap(same => if (same) Consequence.unit
+      else invalid("The selected content changed; previous checks cannot be accepted for different bytes"))
+
+  private def _fresh_index_c(payload: Payload, core: ActionCall.Core): Consequence[Unit] = for {
     root <- G.rootC(core)
     current <- G.observeC(core)
     tree <- G.indexTreeC(core)
@@ -1886,6 +1917,101 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
     saved <- saveC(h, storage, from, next, core)
     result <- _progress_c(h, definition, storage, saved, next, core, depth + 1)
   } yield result
+
+  /** Unrelated files may move; the base, index and selected content may not. */
+  private def _commit_unchanged_c(payload: Payload, core: ActionCall.Core): Consequence[Boolean] = for {
+    root <- G.rootC(core)
+    branch <- G.branchC(core)
+    prepared <- payload.commitCandidate.map(Consequence.success).getOrElse(invalid("Commit has no prepared candidate"))
+    same <- CommitExisting.freshC(core, prepared)
+  } yield same && root == payload.root && branch == payload.branch &&
+    payload.state.candidate.exists(c => c.head == prepared.parent && c.tree == prepared.tree)
+
+  /** Checks run in the live worktree; the commit holds only the selected content. */
+  private def _check_note(payload: Payload): String = {
+    val skipped = payload.state.input.commitSelection.toVector.flatMap(_.skippedChecks)
+    val executed = payload.state.receipts.map(_.identity)
+    (if (executed.isEmpty) ". No check was executed" else ". Executed checks: " + executed.mkString(", ")) +
+      (if (executed.nonEmpty && payload.unrelated.exists(_.nonEmpty)) " (the worktree also contained unrelated changes)" else "") +
+      (if (skipped.isEmpty) "" else ". Not executed: " + skipped.mkString(", "))
+  }
+
+  private def _end_uncommitted_c(h: Host, store: WorkflowComponentStorage, from: InstanceRecord, payload: Payload,
+    core: ActionCall.Core, message: String): Consequence[V.StandaloneFixView] = {
+    val ended = payload.state.copy(stage = "NotCommitted", message = message)
+    saveC(h, store, from, payload.copy(state = ended), core).map(view(_, ended, "Terminal", message))
+  }
+
+  private def _prepare_commit_c(h: Host, definition: DefinitionBinding, store: WorkflowComponentStorage,
+    from: InstanceRecord, payload: Payload, core: ActionCall.Core, depth: Int): Consequence[V.StandaloneFixView] = for {
+    selection <- payload.state.input.commitSelection.map(Consequence.success).getOrElse(invalid("Commit selection is absent"))
+    root <- G.rootC(core)
+    native <- G.inspectC(core)
+    observed = native.observed
+    _ <- if (root == payload.root && observed.branch == payload.branch && observed.head == payload.baseHead) Consequence.unit
+      else invalid("The repository, branch or base commit changed after Start")
+    _ <- if (native.mergeHead.isEmpty && !observed.dirty.exists(_.unmerged)) Consequence.unit
+      else invalid("A merge is unfinished; resolve it before committing selected changes")
+    paths <- CommitExisting.changedPathsC(core, observed, payload.state.input.ownedPaths)
+    prepared <- if (paths.isEmpty) Consequence.success(None)
+      else CommitExisting.prepareC(core, observed, paths, selection.message).map(Some(_))
+    candidate <- prepared.fold(Consequence.success(S.Candidate(observed.head, observed.tree, Vector.empty, "")))(
+      CommitExisting.candidateC(core, observed, _))
+    next <- S.candidateC(payload.state, candidate)
+    retained = payload.copy(state = next, commitCandidate = prepared)
+    saved <- saveC(h, store, from, retained, core)
+    result <- _progress_c(h, definition, store, saved, retained, core, depth + 1)
+  } yield result
+
+  private def _commit_existing_c(h: Host, store: WorkflowComponentStorage, from: InstanceRecord, payload: Payload,
+    core: ActionCall.Core): Consequence[V.StandaloneFixView] = for {
+    _ <- freshC(payload, core)
+    selection <- payload.state.input.commitSelection.map(Consequence.success).getOrElse(invalid("Commit selection is absent"))
+    policy <- CommitExisting.configuredPolicyC(core)
+    _ <- CommitExisting.policyC(selection, policy)
+    _ <- CommitExisting.hooksC(core)
+    prepared <- payload.commitCandidate.map(Consequence.success).getOrElse(invalid("Commit has no prepared candidate"))
+    next = payload.state.copy(stage = "CommitIntent", message = "Commit intent retained; observe the branch before any retry")
+    intended = payload.copy(state = next)
+    intent <- saveC(h, store, from, intended, core)
+    actual <- CommitExisting.commitC(core, prepared)
+    p = actual.processResult
+    state = next.copy(stage = "CommitUnknown", commitExecution = Some(S.CommitExecution(actual.outcome.toString,
+      prepared.changes.map(_.path), WorkflowSbtCapture.termination(p), WorkflowSbtCapture.exitCode(p),
+      WorkflowSbtCapture.text(p.stdout).value, WorkflowSbtCapture.text(p.stderr).value)),
+      message = "Actual commit result retained: " + actual.outcome.toString)
+    retained = payload.copy(state = state)
+    saved <- saveC(h, store, intent, retained, core)
+    response <- _collect_commit_c(h, store, saved, retained, core)
+  } yield response
+
+  /** Only the exact prepared commit completes the request; nothing is committed again. */
+  private def _collect_commit_c(h: Host, store: WorkflowComponentStorage, from: InstanceRecord, payload: Payload,
+    core: ActionCall.Core): Consequence[V.StandaloneFixView] = for {
+    prepared <- payload.commitCandidate.map(Consequence.success).getOrElse(invalid("Commit has no prepared candidate"))
+    root <- G.rootC(core)
+    branch <- G.branchC(core)
+    _ <- if (root == payload.root && branch == payload.branch) Consequence.unit
+      else invalid("Commit collection crosses its repository or branch")
+    installed <- CommitExisting.installedC(core, prepared)
+    response <- installed match {
+      case CommitExisting.Installed.Committed => for {
+        committed <- S.committedC(payload.state, S.Commit(prepared.commit, prepared.parent, prepared.tree))
+        next = committed.copy(message = committed.message + _check_note(payload))
+        saved <- saveC(h, store, from, payload.copy(state = next), core)
+      } yield view(saved, next, "Terminal", next.message)
+      case CommitExisting.Installed.IndexDiffers => Consequence.success(view(from, payload.state, "Incomplete",
+        "Commit " + prepared.commit + " exists, but the index still holds other content for its files, and a later plain commit " +
+          "could undo it. Correct the staged content of those files, then advance again; the commit is not repeated"))
+      case CommitExisting.Installed.Absent if payload.state.commitExecution.exists(_.outcome.startsWith("Incomplete")) =>
+        Consequence.success(view(from, payload.state, "Incomplete",
+          "The branch still has its original base, but Git did not confirm that its commit process ended; advance again to observe it"))
+      case CommitExisting.Installed.Absent => _end_uncommitted_c(h, store, from, payload, core,
+        "The branch still has its original base; no commit was created and the attempt is not repeated")
+      case CommitExisting.Installed.Different => Consequence.success(view(from, payload.state, "Incomplete",
+        "The branch moved after the commit attempt; inspect it before another request"))
+    }
+  } yield response
 
   /** The logical selection must be registered in the actual CNCF host. The
     * Task never substitutes a Phase Step's commit selection or invents consent. */
