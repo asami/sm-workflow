@@ -15,7 +15,7 @@ import GoalPhaseRuntimeRepairControl as R
   *  version Oct. 28, 2026
   *  version Nov. 29, 2026
   *  version Dec.  2, 2026
-  * @version Dec. 22, 2026
+  * @version Dec. 24, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseOrderedProgression {
@@ -338,7 +338,8 @@ private[smworkflow] object GoalPhaseOrderedProgression {
       */
     private[admission] def reconstructDevelopmentC(proposed: Plan, changed: Boolean,
       sourceTargetGeneration: Option[Long], concerns: Vector[String] = Vector.empty,
-      adoptDecision: Boolean = false, technicalReassessment: Boolean = false): Consequence[State] = for {
+      adoptDecision: Boolean = false, technicalReassessment: Boolean = false,
+      terminatedCheck: Boolean = false): Consequence[State] = for {
       _ <- validatePlanC(proposed)
       _ <- GoalPhaseAcceptanceBoundary.savedPlanC(proposed)
       _ <- if (!awaitingHeldPhaseDeferral) Consequence.unit
@@ -359,10 +360,16 @@ private[smworkflow] object GoalPhaseOrderedProgression {
           cursor < plan.steps.size && (stage == Stage.InspectCandidate ||
             (stage == Stage.Decision && decisionSource.contains(Stage.InspectCandidate))))) Consequence.unit
         else invalid("technical reassessment requires the exact unresolved inspection without another obligation")
+      _ <- if (!terminatedCheck || (changed && concerns.isEmpty && !adoptDecision && !technicalReassessment && !stopped &&
+          !documentDecision && candidate.exists(validSnapshot) && reviewEvidence.isEmpty && closureIntent.isEmpty &&
+          stepAdmission.isEmpty && cursor < plan.steps.size && stage == Stage.Decision &&
+          decisionSource.contains(Stage.Validation))) Consequence.unit
+        else invalid("a new candidate after a terminated check requires its exact stopped Step validation")
       _ <- if (!stopped || proposed == plan) Consequence.unit
         else invalid("development reconstruction cannot amend a stopped repair reservation")
       uncertain = concerns.nonEmpty
-      origin = if ((adoptDecision || technicalReassessment) && stage == Stage.Decision) decisionSource.getOrElse(stage) else stage
+      resolved = adoptDecision || technicalReassessment || terminatedCheck
+      origin = if (resolved && stage == Stage.Decision) decisionSource.getOrElse(stage) else stage
       reserved = origin == Stage.Repair || stopped || origin == Stage.Decision
       clear = changed && !reserved && origin != Stage.Implementation && closureIntent.isEmpty
       nextstage = if (uncertain) Stage.Decision else if (clear)
@@ -382,8 +389,8 @@ private[smworkflow] object GoalPhaseOrderedProgression {
     } yield new State(proposed, nextstage, cursor, nextgeneration, repairs, base, completed,
       if (clear) None else candidate, if (clear) None else checksReceipt,
       if (clear) None else reviewEvidence, closureIntent,
-      if (uncertain) Some(concerns.mkString("; ")) else if (adoptDecision || technicalReassessment) None else decision, repositoryReceipt, repairDirective,
-      if (uncertain) Some(origin) else if (adoptDecision || technicalReassessment) None else decisionSource, documentDecision, ordinaryRepairs, pendingRepair,
+      if (uncertain) Some(concerns.mkString("; ")) else if (resolved) None else decision, repositoryReceipt, repairDirective,
+      if (uncertain) Some(origin) else if (resolved) None else decisionSource, documentDecision, ordinaryRepairs, pendingRepair,
       if (clear) None else phaseReviewedCandidate, if (clear) Vector.empty else phaseRecordingPaths,
       if (clear) None else candidateParent, if (clear) None else stepAdmission, releaseCommit,
       repairControl, policyRepairPending, repairObservations, stepReviewRequired, repairscope,

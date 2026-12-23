@@ -26,7 +26,7 @@ import RepositorySyncManagedGitObservation as G
   * contains business observations and assessment, never another controller or
   * an authority grant. Native history remains the sole progression source.
   * @since   Nov.  5, 2026
-  * @version Nov. 19, 2026
+  * @version Dec. 24, 2026
   */
 private[smworkflow] object GoalPhaseDevelopmentReconstruction {
   val operation = "reconstructGoalPhaseDevelopment"
@@ -35,6 +35,9 @@ private[smworkflow] object GoalPhaseDevelopmentReconstruction {
   val schema = "sm-workflow.goal-phase-development-reconstruction.v1"
   val prefixSchema = "sm-workflow.goal-phase-development-reconstruction.v2"
   val stagedSchema = "sm-workflow.goal-phase-development-reconstruction.v3"
+  val terminatedSchema = "sm-workflow.goal-phase-development-reconstruction.v4"
+  /** The one confirmed termination that leaves no process result to repair. */
+  val terminatedTimeout = "timed-out"
   val prefixVersion = "sm-workflow.source-history-prefix-selection.v1"
   private val _namespace = ":ordered-development-reconstruction:"
 
@@ -83,7 +86,8 @@ private[smworkflow] object GoalPhaseDevelopmentReconstruction {
     candidatePaths: Vector[String],
     previousSelection: Option[ContextReference] = None, humanAnswer: Option[ContextReference] = None,
     prefixSelection: Option[PrefixSelection] = None,
-    stagedPrimary: Option[StagedPrimary] = None)
+    stagedPrimary: Option[StagedPrimary] = None,
+    terminatedCheck: Option[String] = None)
   final case class Saved(record: InstanceRecord, controller: O.State, payload: Payload)
 
   def choicesFor(value: Payload): Vector[String] =
@@ -96,16 +100,17 @@ private[smworkflow] object GoalPhaseDevelopmentReconstruction {
   val codec = new WorkflowResultJsonV1.PayloadCodec[Payload] {
     val typeIdentity = "GoalPhaseDevelopmentReconstructionRecord"
     def encode(value: Payload): Json = Json.obj("schemaVersion" ->
-      (if (value.stagedPrimary.nonEmpty) stagedSchema
+      (if (value.terminatedCheck.nonEmpty) terminatedSchema
+        else if (value.stagedPrimary.nonEmpty) stagedSchema
         else if (value.prefixSelection.nonEmpty) prefixSchema else schema).asJson,
       "payload" -> value.asJson.mapObject(_.filter { case (key, nested) =>
         !Set("sourceTargetGeneration", "semanticResult", "candidateReference", "validationReference",
-          "previousSelection", "humanAnswer", "prefixSelection", "stagedPrimary")(key) || !nested.isNull
+          "previousSelection", "humanAnswer", "prefixSelection", "stagedPrimary", "terminatedCheck")(key) || !nested.isNull
       }))
     def decode(value: Json): Either[String, Payload] = for {
       wire <- Option(value).toRight("development reconstruction is absent")
       _ <- Either.cond(wire.asObject.exists(_.keys.toSet == Set("schemaVersion", "payload")) &&
-        wire.hcursor.get[String]("schemaVersion").exists(Set(schema, prefixSchema, stagedSchema)), (), "development reconstruction schema differs")
+        wire.hcursor.get[String]("schemaVersion").exists(Set(schema, prefixSchema, stagedSchema, terminatedSchema)), (), "development reconstruction schema differs")
       payload <- wire.hcursor.get[Payload]("payload").left.map(_.message)
       _ <- Either.cond(valid(payload) && encode(payload) == wire, (), "development reconstruction is malformed or has unknown fields")
     } yield payload
@@ -291,7 +296,8 @@ private[smworkflow] object GoalPhaseDevelopmentReconstruction {
       "completed staging reconstruction must preserve its current Step and Plan")
     state <- controller.reconstructDevelopmentC(selected, selection.freshCapture,
       payload.sourceTargetGeneration, reasons, adoptDecision = actualAnswer.nonEmpty,
-      technicalReassessment = payload.prefixSelection.nonEmpty || payload.stagedPrimary.nonEmpty)
+      technicalReassessment = payload.prefixSelection.nonEmpty || payload.stagedPrimary.nonEmpty,
+      terminatedCheck = payload.terminatedCheck.nonEmpty)
     _ <- _check(payload.prefixSelection.forall(_.newGeneration == state.generation),
       "prefix selection did not produce its recorded fresh generation")
   } yield state
@@ -400,6 +406,10 @@ private[smworkflow] object GoalPhaseDevelopmentReconstruction {
         value.candidateReference.isEmpty && value.validationReference.isEmpty &&
         value.assessment.reasons.isEmpty && value.assessment.freshCapture && !value.assessment.retainEvidence &&
         validStagedPrimary(primary, value.observation, value.candidatePaths)) &&
+    value.terminatedCheck != null && value.terminatedCheck.forall(termination => termination == terminatedTimeout &&
+      value.prefixSelection.isEmpty && value.stagedPrimary.isEmpty && value.humanAnswer.isEmpty &&
+      value.candidateReference.nonEmpty && value.validationReference.nonEmpty &&
+      value.assessment.reasons.isEmpty && value.assessment.freshCapture && !value.assessment.retainEvidence) &&
     Vector(value.semanticResult, value.candidateReference, value.validationReference,
       value.previousSelection, value.humanAnswer).forall(value => value != null && value.forall(reference =>
       reference != null && _exact(reference.identity) && _exact(reference.revision)))

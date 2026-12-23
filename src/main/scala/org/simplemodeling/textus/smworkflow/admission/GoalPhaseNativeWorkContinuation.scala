@@ -61,7 +61,7 @@ import RepositorySyncManagedGitObservation as G
   *  version Nov. 30, 2026
   *  version Dec. 16, 2026
   *  version Dec. 22, 2026
-  * @version Dec. 23, 2026
+  * @version Dec. 24, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeWorkContinuation {
@@ -551,6 +551,21 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         cursor.copy(from = source.current)
       else cursor
 
+    /** The termination of a timed-out Step check that still holds the current
+      * Decision. A later selection of changed source needs a new candidate.
+      */
+    private def _terminated_step_check(cursor: Cursor): Option[String] = {
+      val controller = cursor.controller
+      cursor.validation.filter(saved => controller.stage == O.Stage.Decision && !controller.documentDecision &&
+        controller.decisionSource.contains(O.Stage.Validation) && controller.reviewEvidence.isEmpty &&
+        controller.closureIntent.isEmpty && controller.stepAdmission.isEmpty &&
+        controller.plan.steps.lift(controller.cursor).exists(_.identity == saved.payload.step) &&
+        controller.candidate.contains(saved.payload.candidate) &&
+        GoalPhaseNativeValidation.terminalOutcome(saved.payload)
+          .contains(GoalPhaseNativeValidation.TerminalOutcome.TerminatedTimeout))
+        .map(_ => X.terminatedTimeout)
+    }
+
     private def _reconstruct_development_c(source: F.Session, cursor: Cursor,
       input: org.simplemodeling.textus.smworkflow.value.GoalPhaseDevelopmentReconstructionInput,
       core: ActionCall.Core, uncertainty: Vector[String], completedStaging: Boolean = false):
@@ -610,7 +625,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
               ContextReference(saved.record.identity.value, saved.record.revision.value.toString)),
             cursor.validation.map(saved => ContextReference(saved.record.identity.value, saved.record.revision.value.toString)),
             d.candidatePaths,
-            cursor.developmentReconstruction.map(X.contextReference), stagedPrimary = staged))
+            cursor.developmentReconstruction.map(X.contextReference), stagedPrimary = staged,
+            terminatedCheck = Option.when(assessment.reasons.isEmpty && assessment.freshCapture && staged.isEmpty)(cursor)
+              .flatMap(_terminated_step_check)))
           _ <- if (assessment.reasons.isEmpty || cursor.lastresult.nonEmpty) Consequence.unit
             else F.invalid("Reconstruction uncertainty has no genuine retained semantic result for its ordered Human context")
           saved <- X.saveC(source, cursor.from, cursor.controller, d, core, payload)
@@ -2939,6 +2956,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           _ <- saved.payload.stagedPrimary.fold(Consequence.unit)(primary =>
             nextport._staged_reconstruction_c(source, prior, saved.payload.observation, core).flatMap(actual =>
               if (actual == primary) Consequence.unit else F.invalid("completed staging reconstruction changed the retained paths")))
+          _ <- if (saved.payload.terminatedCheck.isEmpty ||
+              saved.payload.terminatedCheck == _terminated_step_check(prior)) Consequence.unit
+            else F.invalid("development reconstruction changed its terminated Step check")
           _ <- saved.payload.prefixSelection match {
             case None => if (superseded.isEmpty) Consequence.unit
               else F.invalid("legacy common reconstruction cannot supersede an unanswered Human")

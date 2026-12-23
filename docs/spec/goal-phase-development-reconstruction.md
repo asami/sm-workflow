@@ -293,6 +293,15 @@ observed HEAD and index tree match the actual candidate and every covered
 selected worktree entry is clean. Changed contents prepare fresh capture and
 affected checks. A changed candidate running the same check is ordinary work.
 
+A selected Step check that ended with a confirmed timeout stops at Decision and
+has no failure to repair. When the selected source has changed since that check,
+reconstruction records the termination, returns the Step to `InspectCandidate`
+and leaves the timed-out result in history. The next ordinary Advance captures
+the new candidate and runs the selected checks. Repair counts are unchanged.
+Cancelled, unconfirmed and output-limited checks, unchanged source and an
+unresolved effect keep the Decision. A reconstruction saved without the recorded
+termination keeps its original Decision when history is read.
+
 Normal candidate construction owns source-history selection and normalization.
 An unchanged source comment requires no File write. Current typed status proving
 already indexed identical selected content records a fresh observation instead
