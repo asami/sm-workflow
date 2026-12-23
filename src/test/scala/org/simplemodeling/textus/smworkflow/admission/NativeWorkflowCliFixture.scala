@@ -26,16 +26,30 @@ import GoalPhaseAcceptanceBoundary as A
   * @since   Oct. 13, 2026
   *  version Oct. 28, 2026
   *  version Nov. 27, 2026
-  * @version Dec. 12, 2026
+  * @version Dec. 23, 2026
   * @author  ASAMI, Tomoharu
   */
 private[admission] object NativeWorkflowCliFixture {
   private val _primary = Path.of("").toAbsolutePath.normalize
+  private val _car_descriptor = Files.readString(_primary.resolve("src/main/car/assembly-descriptor.yaml"))
+  /** The development version under test, as the packaged assembly declares it. */
+  val componentVersion: String = _descriptor_line("version: ").trim.stripPrefix("version: ")
+  private def _descriptor_line(prefix: String): String = _car_descriptor.linesIterator.find(_.startsWith(prefix))
+    .getOrElse(throw new AssertionError("The packaged assembly descriptor declares no " + prefix.trim))
   private val _participant = "participant"
   private val _component = SmWorkflowComponent.componentId.name
   private val _service = GoalPhaseNativeRun.startOperation.service
   private val _environment = Map("PATH" -> "/usr/bin:/bin", "GIT_TERMINAL_PROMPT" -> "0",
     "GIT_CONFIG_NOSYSTEM" -> "1", "GIT_CONFIG_GLOBAL" -> "/dev/null", "LC_ALL" -> "C")
+
+  /** Decode public delegated work. A Review or DeliveryAcceptance shows check evidence in place of the receipts. */
+  def delegateWork(work: Json): Either[String, StandaloneFixExecution.Work] =
+    GoalPhaseNativeMetadata.normalizePublicJson(work).left.map(_.toString).flatMap { normalized =>
+      val decodable = normalized.hcursor.downField("state").withFocus(_.mapObject(state =>
+        if (state.contains("checkEvidence") && !state.contains("receipts")) state.add("receipts", Json.arr()) else state))
+        .top.getOrElse(normalized)
+      decodable.as[StandaloneFixExecution.Work].left.map(_.message)
+    }
 
   /** Invoke the selected candidate archive through the installed CNCF runtime. */
   def candidateCommand(car: Path): Vector[String] = {
@@ -153,7 +167,7 @@ private[admission] object NativeWorkflowCliFixture {
     val original = Files.readString(descriptor)
     require(original.contains("components: []"), "Only the direct producer fixture descriptor is selected")
     Files.writeString(descriptor, original.replace("components: []",
-      "components:\n  - namespace: org.simplemodeling.textus\n    id: SmWorkflow\n    version: 0.1.1-SNAPSHOT"))
+      "components:\n  - namespace: org.simplemodeling.textus\n    id: SmWorkflow\n    version: " + componentVersion))
     new Scenario(root, host, plan, None, None)
   }
 
@@ -165,7 +179,7 @@ private[admission] object NativeWorkflowCliFixture {
     private val original = Files.readString(descriptor)
     require(original.contains("components: []"), "Select the actual direct producer descriptor once")
     Files.writeString(descriptor, original.replace("components: []",
-      "components:\n  - namespace: org.simplemodeling.textus\n    id: SmWorkflow\n    version: 0.1.1-SNAPSHOT"))
+      "components:\n  - namespace: org.simplemodeling.textus\n    id: SmWorkflow\n    version: " + componentVersion))
     private var index = 0
     def call(service: String, operation: String, parameters: Vector[String]): Result = {
       require(Set("SplitPhaseService", "RepositorySyncService", "JournalService")(service))
@@ -225,7 +239,8 @@ private[admission] object NativeWorkflowCliFixture {
       val marker = "security:"
       require(descriptor.contains(marker) && !descriptor.contains("id: AiRuntime"), "Expected scenario assembly")
       Files.writeString(_assembly, descriptor.replace(marker,
-        "  - namespace: org.simplemodeling.textus\n    id: AiRuntime\n    version: 0.2.3-SNAPSHOT\n" + marker))
+        "  - namespace: org.simplemodeling.textus\n    id: AiRuntime\n    version: 0.2.3-SNAPSHOT\n" +
+          _descriptor_line("    capabilities: ") + "\n" + marker))
       val home = Option.when(isolateHome)(Files.createDirectories(root.resolve("offline-home"))).toVector.flatMap(path =>
         Vector(s"--textus.test.home.path=$path", "--textus.test.home.inherit.runtime=false",
           "--textus.test.home.inherit.credentials=false", "--textus.test.home.inherit.repositories=true"))
@@ -2970,11 +2985,11 @@ private[admission] object NativeWorkflowCliFixture {
     Files.writeString(directory.resolve("config.json"), config.mapObject(_.add(
       ThreeWorkflowRuntimeParameters.plannedStepCommits.name, Json.False)).noSpaces)
     Files.writeString(directory.resolve("assembly.yaml"),
-      """subsystem: native-workflow-cli
+      s"""subsystem: native-workflow-cli
         |components:
         |  - namespace: org.simplemodeling.textus
         |    id: SmWorkflow
-        |    version: 0.1.1-SNAPSHOT
+        |    version: $componentVersion
         |security:
         |  authentication:
         |    convention: enabled

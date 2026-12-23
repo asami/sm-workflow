@@ -407,7 +407,13 @@ Investigate artifact selection or resolution if the continued work fails.
 legacy or explicit artifact-delivery `dispatch-observed`, `result-received`, `return-observed`, `adopt` or `defer`
 observations. Dispatch does not certify acceptance. A received result must match
 the original owners, full input, exact destination Session, accepted conditions,
-actual checks and commit, and required publication target/source. Destination
+actual checks and commit, and required publication target/source. The destination
+clears earlier findings when all selected checks pass without a pending review,
+when a required review accepts, and when DeliveryAcceptance accepts every
+condition. A result already held at `ReturnReady` may still carry the failure text
+of a selected check that later passed; receipt accepts that text and refuses every
+other finding. A request that passed its assessment before this clearing existed may keep the
+finding of an answered decision, and its result is still refused. Destination
 `ReturnReady` differs from observed `Returned`; requester `ResultReceived`
 differs from `Adopted`. Exact duplicate observations preserve the current state;
 changed observations of an already recorded event are refused.
@@ -430,6 +436,50 @@ attribution, not proof that this service performed or accepted those effects.
 Actual artifact selection, reload and affected consumer checks remain with the
 normal host/artifact owner. Publication or transport success cannot stand in for
 their evidence.
+
+### Blocker reported while the requester waits
+
+When the destination cannot continue, it sends one report through the existing
+authorized chat route. The requester records it on its own Session with
+`observeDelegateTaskDelivery`, event `blocker-received`. The observation carries
+the destination Session retained at dispatch, the actual report's
+`sourceReference`, and a `result` with exactly these members:
+
+| Member | Meaning |
+| --- | --- |
+| `summary` | What stopped the delegated work |
+| `nextOwner` | The retained requester identity, the retained destination identity, or `Human` |
+| `requiredAction` | What the next owner must do |
+
+The requester stays at `AwaitResult`. Ordinary Advance and exact Start
+redelivery show the latest blocker, next owner and required action. The report
+is attributable information. It does not accept, return, adopt or cancel the
+request, and it does not change destination state, checks or repair counts.
+
+Different reports are retained in order, each with its own `sourceReference`.
+An exact duplicate changes nothing, and a changed duplicate is refused. A report
+is also refused when its owner is not one of the three above, a member is
+missing or unknown, the destination Session differs, the requester is not at
+`AwaitResult`, or the request was deferred. A later matching `result-received`
+or `completion-received` continues the same request.
+
+Publication does not establish qualification. If delivery acceptance fails
+after publication, the destination keeps its commit and publication and reports
+the blocker. New evidence uses
+[supplemental delivery evidence](#supplemental-delivery-evidence) on the same
+destination Session. A same-purpose path addition or an allowed repair needs no
+blocker report. Report a missing grant or an unresolved condition that needs a
+decision.
+
+`DelegateTaskBlockerSpec` covers these rules and the publication binding check.
+`NativeDelegateTaskTwoChatCliSpec` runs one request over two separate controlled
+hosts, repositories and Components with the packaged Component, from a refused
+handoff to one adoption. It includes recovery of an incomplete handoff from the
+retained request and a notification-only wait in which the requester makes no
+call until the reply arrives. Its Human choices, chat messages, sharing denial
+and semantic judgments are specification-owned. It shows how the runtime
+continues after those caller decisions; it does not establish client turn
+handling, an actual transport denial or a real cross-chat delivery.
 
 `DelegateTaskWorkflowSpec` authors executable coverage of this ordinary route,
 actual fixture compile/focused checks/commit/publication, redelivery, no-change,

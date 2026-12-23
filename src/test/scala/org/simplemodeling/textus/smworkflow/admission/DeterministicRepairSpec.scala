@@ -143,7 +143,7 @@ final class P17MetalsSnapshotRecoverySpec extends AnyWordSpec with Matchers with
 /** Executable specification for bounded diagnostic proposals.
   * @since   Nov. 22, 2026
   *  version Nov. 28, 2026
-  * @version Dec. 12, 2026
+  * @version Dec. 23, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -2913,7 +2913,7 @@ while True:
         val assembly = scenario.root.resolve(".textus/assembly.yaml")
         // The selected CARs supply the components. Keep the fixture's participant and host policy.
         Files.writeString(assembly, Files.readString(assembly).replace(
-          "components:\n  - namespace: org.simplemodeling.textus\n    id: SmWorkflow\n    version: 0.1.1-SNAPSHOT\n",
+          "components:\n  - namespace: org.simplemodeling.textus\n    id: SmWorkflow\n    version: " + F.componentVersion + "\n",
           "components: []\n"))
       }
       val descriptor = _isolated_test_descriptor(scenario)

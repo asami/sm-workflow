@@ -22,7 +22,7 @@ import org.simplemodeling.textus.smworkflow.SmWorkflowComponent
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 12, 2026
+  * @version Dec. 23, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object WorkflowManagedProcessExecution {
@@ -117,20 +117,28 @@ private[smworkflow] object WorkflowManagedProcessExecution {
     }
 
   private[admission] def preflightFixedSbtC(plan: Json, root: String, workspace: String,
-    kind: WorkflowSbtValidation.Kind, subject: String): Consequence[Unit] = {
-    val diagnostic = s"$subject (${kind.wire}, $workspace)"
+    kind: WorkflowSbtValidation.Kind, subject: String): Consequence[Unit] =
+    _preflight_sbt_program_c(plan, root, workspace, kind.wire, kind == WorkflowSbtValidation.Kind.TestOnly, subject)
+
+  /** Check the existing publish-local declaration before preparation returns an importer. */
+  def preflightPublishLocalC(plan: Json, root: String, workspace: String, subject: String): Consequence[Unit] =
+    _preflight_sbt_program_c(plan, root, workspace, "publish-local", testonly = false, subject)
+
+  private def _preflight_sbt_program_c(plan: Json, root: String, workspace: String, operation: String,
+    testonly: Boolean, subject: String): Consequence[Unit] = {
+    val diagnostic = s"$subject ($operation, $workspace)"
     val owner = SmWorkflowComponent.componentId.name
     val roots = plan.hcursor.get[Vector[Json]]("workspaces").getOrElse(Vector.empty)
       .filter(_.hcursor.get[String]("identity").contains(workspace))
     val programs = plan.hcursor.get[Vector[Json]]("sbtPrograms").getOrElse(Vector.empty).filter { row =>
-      row.hcursor.get[String]("target").contains(workspace) && row.hcursor.get[String]("operation").contains(kind.wire)
+      row.hcursor.get[String]("target").contains(workspace) && row.hcursor.get[String]("operation").contains(operation)
     }
     for {
       _ <- if (roots.size == 1 && roots.head.hcursor.get[String]("root").contains(root)) Consequence.unit
         else Consequence.configurationInvalid(diagnostic + " needs one workspace at the selected repository root")
       program <- if (programs.size == 1) Consequence.success(programs.head)
         else Consequence.configurationInvalid(diagnostic + " needs one fixed SBT program")
-      _ <- if (kind != WorkflowSbtValidation.Kind.TestOnly ||
+      _ <- if (!testonly ||
           (program.hcursor.get[Vector[String]]("testClasses").toOption.exists(classes => classes.nonEmpty && classes.forall(_.nonEmpty)) &&
             !program.hcursor.get[Boolean]("discoveredTests").contains(true))) Consequence.unit
         else Consequence.configurationInvalid(diagnostic + " needs nonempty fixed TestOnly classes")

@@ -45,6 +45,17 @@ fixed host still requires its declared path bindings. If preparation reports a
 missing binding, correct the host setup and repeat preparation with the same
 Dispatch and selection identity. Preparation creates no destination Session.
 
+When the adopted request requires local publication, the standard host also checks the
+destination's publication binding. The named target must be registered for the
+request's Component and the `sm-workflow-repository` workspace. That workspace
+needs one `publish-local` program, its Component capability and manage access.
+A missing item is named before an importer is retained, so on this host a grant
+gap does not appear only after the commit. A configured fixed host checks its
+repository and paths during preparation and its publication target at Start. It
+finds a missing publication program or grant only at publication. A managed dependency worktree uses its assignment's
+publication interface. The program of a private plugin publisher is bound to
+the actual Session after Start, so preparation checks only its target.
+
 Call `DelegateTaskService.startDelegateTask` with `--input <DelegateTaskInput>`,
 `--selectionId`, `--participant`, `--idempotencyKey`; optional `--sessionId` is only
 a checked proposal. Retain the returned canonical Session. Exact redelivery uses
@@ -222,6 +233,28 @@ for that same requester. A managed requester returns its original pending Phase
 WorkOrder. A standalone requester reaches Terminal. Previously recorded
 `ResultReceived` on an assigned-chat route also continues through ordinary Advance.
 Inspect dependency resolution or publication if the resumed work fails.
+
+If the destination reports that it cannot continue, record the report on the same
+requester Session:
+
+```json
+{
+  "sessionId": "requester-session",
+  "event": "blocker-received",
+  "sourceReference": {"identity": "actual-blocker-message", "revision": "1"},
+  "destinationSessionId": "destination-session",
+  "result": {
+    "summary": "Qualification failed after publication",
+    "nextOwner": "destination-chat",
+    "requiredAction": "Supply the missing qualification evidence"
+  },
+  "rationale": "The destination reported that it cannot continue"
+}
+```
+
+Ordinary Advance then returns `Wait` with the blocker, next owner and required
+action. See the
+[blocker contract](delegate-task.md#blocker-reported-while-the-requester-waits).
 
 The operation also supports the retained `dispatch-observed`, `result-received`,
 `return-observed`, `adopt` and `defer` events. When recording dispatch, use the

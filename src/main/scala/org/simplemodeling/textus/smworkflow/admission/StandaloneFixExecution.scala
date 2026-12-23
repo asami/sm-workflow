@@ -15,7 +15,7 @@ import GoalPhaseRuntimeRepairControl as R
   * @since   Oct. 26, 2026
   *  version Oct. 27, 2026
   *  version Nov. 29, 2026
-  * @version Dec. 15, 2026
+  * @version Dec. 23, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object StandaloneFixExecution {
@@ -483,7 +483,9 @@ private[smworkflow] object StandaloneFixExecution {
   } yield state.copy(stage = if (required) "Review" else if (state.input.delegation.nonEmpty) {
       if (state.candidate.exists(_.paths.isEmpty)) "NoChange" else "CommitReady"
     } else if (state.semanticReference.isEmpty) "NoChange" else "Accepted",
-    findings = if (state.input.reviewOrigin.nonEmpty && !required) Vector.empty else state.findings,
+    // Every selected check passed and no review is pending, so earlier check
+    // failures and answered decisions leave no open finding.
+    findings = if (required) state.findings else Vector.empty,
     message = if (state.input.kind == "validation")
       "Only selected checks of the retained candidate were qualified; no code repair, commit or publication was accepted; business conditions remain unassessed"
       else if (required) "Independent scoped review is required by selected policy or unresolved meaning"
@@ -572,6 +574,7 @@ private[smworkflow] object StandaloneFixExecution {
       reviewReference = if (work.kind == "Review") Some(reference) else s.reviewReference))
     else if (work.kind == "DeliveryAcceptance") Consequence.success(s.copy(stage = "ReturnReady",
       conditionReport = result.conditions, evidenceReferences = (s.evidenceReferences :+ reference).distinct,
+      findings = Vector.empty,
       message = "All retained delivery conditions evaluated after actual validation, commit and publication; return remains distinct"))
     else if (reviewAction.contains(WorkflowDevelopmentController.Next.Accept)) Consequence.success(s.copy(stage = if (s.input.task.isEmpty) "Accepted" else if (s.candidate.exists(_.paths.isEmpty)) "NoChange" else "CommitReady",
       reviewReference = Some(reference), priorReview = Some(result), priorReviewCandidate = s.candidate, conditionReport = result.conditions, findings = Vector.empty, unresolvedQuestions = Vector.empty,

@@ -164,6 +164,14 @@ reference, and the return chat and permitted information. The destination uses
 these for its normal Start. `Dispatch` and `dispatch-observed` belong to the
 requester. Do not require the destination to obtain a separate dispatch receipt.
 
+Before sending, the requester compares the request with what the destination has
+declared: repository and Component identities, owned paths, check names, and the
+publication target when publication is required. The destination's
+`prepareDelegateTaskStart` checks its actual bindings on the standard host and
+names a missing path, check, publication target or grant. For a configured fixed
+host, compare the publication program and grant before sending. Correct that item and repeat preparation
+with the same request and selection. No Session exists at that point.
+
 If the handoff is incomplete, first continue any retained destination Session.
 Otherwise recover the exact missing Start material from the existing request,
 or have the owning requester supply it through the authorized chat route.
@@ -269,6 +277,19 @@ On the existing requester Session, call
 `rationale`. Then call `DelegateTaskService.advanceDelegateTask` and continue the
 work it returns. For an assigned-chat Session that already retained a
 `ResultReceived`, use ordinary Advance directly.
+
+When the destination cannot continue, it sends one blocker report with the cause,
+the next owner and the required action. It does not wait for the requester to
+ask. The requester records that reply with event `blocker-received`, as described
+in the [blocker contract](../../docs/spec/delegate-task.md#blocker-reported-while-the-requester-waits),
+and shows the result of ordinary Advance to the user. Keep waiting on the same
+request when the next owner is the destination. Ask the user only when the next
+owner is `Human` and the action needs a decision. A blocker report is not a
+completion. A same-purpose path addition or an allowed retry needs no report and
+no repeated consent.
+
+In notification-only mode, record a blocker or completion when its reply
+arrives, then Advance the same Session. The reply alone changes no Session.
 
 If continued work fails to resolve or use the dependency, diagnose publication
 and dependency resolution from that failure. Keep the same Goal and Session and

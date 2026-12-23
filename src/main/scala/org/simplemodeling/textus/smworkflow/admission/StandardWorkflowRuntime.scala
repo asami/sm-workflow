@@ -26,7 +26,7 @@ import org.simplemodeling.textus.smworkflow.value.{DelegateTaskInput, GoalPhaseD
   * @since   Oct. 27, 2026
   *  version Oct. 28, 2026
   *  version Nov. 29, 2026
-  * @version Dec. 13, 2026
+  * @version Dec. 23, 2026
   */
 private[smworkflow] object StandardWorkflowRuntime {
   private final case class Shared(persistence: GoalPhaseRuntimeParameters.Persistence,
@@ -823,6 +823,7 @@ private[smworkflow] object StandardWorkflowRuntime {
       }
     }
     _ <- WorkflowManagedProcessExecution.preflightDelegateCommitC(selected)
+    _ <- DelegateTask.publicationBindingC(adopted, host.publication, plan, host.root)
     omitted = adopted.checks.filter(_ == "fix-check")
     suppression = Option.when(!enabled && (omitted.nonEmpty || adopted.scalaLint == "required"))(omitted)
     effective = StandaloneFixExecution.effectiveValidationInput(adopted, suppression)
