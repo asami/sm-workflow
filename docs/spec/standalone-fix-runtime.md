@@ -58,6 +58,9 @@ The individual native operations remain available:
    idempotencyKey. The actual actor, managed store and canonical session routing
    remain owned by CNCF. Each requested path must be a fixed configured host path;
    each requested check must resolve exactly to the configured typed binding.
+   The optional `requirementAdoption` records the source of each condition and
+   the approved scope of an investigation proposal. Preparation and Start apply
+   the [shared rules](goal-task-runtime.md#requirement-sources-and-approved-proposals).
    Before creating a new native instance or running repository/check effects,
    Start requires both the actual execution profile mapping and origin. The
    adopted code/documentation kind derives CodingProgrammingStandard or

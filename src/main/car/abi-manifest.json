@@ -6443,6 +6443,96 @@
           ]
         },
         {
+          "name": "WorkflowRequirementSource",
+          "kind": "value",
+          "fields": [
+            {
+              "name": "kind",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "reference",
+              "type": "WorkflowArtifactReference",
+              "multiplicity": "1",
+              "required": true
+            }
+          ]
+        },
+        {
+          "name": "WorkflowAdoptedRequirement",
+          "kind": "value",
+          "fields": [
+            {
+              "name": "condition",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "sources",
+              "type": "WorkflowArtifactReference",
+              "multiplicity": "+",
+              "required": true
+            }
+          ]
+        },
+        {
+          "name": "WorkflowProposalApproval",
+          "kind": "value",
+          "fields": [
+            {
+              "name": "proposal",
+              "type": "WorkflowArtifactReference",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "approval",
+              "type": "WorkflowArtifactReference",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "approvedPaths",
+              "type": "string",
+              "multiplicity": "+",
+              "required": true
+            },
+            {
+              "name": "approvedConditions",
+              "type": "string",
+              "multiplicity": "+",
+              "required": true
+            }
+          ]
+        },
+        {
+          "name": "WorkflowRequirementAdoption",
+          "kind": "value",
+          "fields": [
+            {
+              "name": "sources",
+              "type": "WorkflowRequirementSource",
+              "multiplicity": "+",
+              "required": true
+            },
+            {
+              "name": "requirements",
+              "type": "WorkflowAdoptedRequirement",
+              "multiplicity": "+",
+              "required": true
+            },
+            {
+              "name": "proposalApprovals",
+              "type": "WorkflowProposalApproval",
+              "multiplicity": "*",
+              "required": false
+            }
+          ]
+        },
+        {
           "name": "StandaloneFixInput",
           "kind": "value",
           "fields": [
@@ -6511,6 +6601,12 @@
               "type": "int",
               "multiplicity": "1",
               "required": true
+            },
+            {
+              "name": "requirementAdoption",
+              "type": "WorkflowRequirementAdoption",
+              "multiplicity": "?",
+              "required": false
             }
           ]
         },
@@ -6941,6 +7037,12 @@
             {
               "name": "workClassification",
               "type": "WorkflowTaskWorkClassification",
+              "multiplicity": "?",
+              "required": false
+            },
+            {
+              "name": "requirementAdoption",
+              "type": "WorkflowRequirementAdoption",
               "multiplicity": "?",
               "required": false
             }

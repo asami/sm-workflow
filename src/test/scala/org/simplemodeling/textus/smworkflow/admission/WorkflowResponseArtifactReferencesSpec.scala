@@ -16,7 +16,8 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Public raw control and explicit native detail consumers, including a new
   * runtime over the same retained store. Fixture authorship is not execution.
   * @since   Nov.  8, 2026
-  * @version Nov. 23, 2026
+  *  version Nov. 23, 2026
+  * @version Dec. 23, 2026
   * The suite identity follows the frozen reference-continuation check selection.
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -29,7 +30,7 @@ final class WorkflowResponseArtifactReferencesSpec extends AnyWordSpec with Give
       val checks = Vector(GoalPhaseNativeValidation.Check("compile", 1, WorkflowSbtValidation.Kind.Compile))
       val input = V.StandaloneFixInput("sm-workflow", "terminal-projection", "Qualify the selected candidate",
         NonEmptyVector.one("src"), NonEmptyVector.one("compile"), NonEmptyVector.one("behavior"),
-        NonEmptyVector.one(V.WorkflowArtifactReference("fixture-request", "1")), false, "validation", "off", 10)
+        NonEmptyVector.one(V.WorkflowArtifactReference("fixture-request", "1")), false, "validation", "off", 10, None)
       val original = ThreeWorkflowNormalHostFixture.definition(root)
       val host = original.copy(goal = original.goal.copy(candidatePaths = input.ownedPaths.toVector,
         stepValidation = original.goal.stepValidation.copy(checks = checks)))
@@ -111,7 +112,7 @@ final class WorkflowResponseArtifactReferencesSpec extends AnyWordSpec with Give
       val input = V.GoalTaskInput("sm-workflow", "retained-human", "SPECIFICATION-OWNED unresolved adopted objective",
         NonEmptyVector.one("docs/phase.md"), NonEmptyVector.one("test"), NonEmptyVector.one("objective"),
         NonEmptyVector.one(V.WorkflowArtifactReference("specification-original-request", "1")), false,
-        "documentation", "off", 10, "direct-instruction", Vector.empty, None)
+        "documentation", "off", 10, "direct-instruction", Vector.empty, None, None)
       val prepared = take(NativeGoalTaskStartInput.prepareC(Map("input" -> "selected.json", "selection-id" -> "human-selection",
         "participant" -> "participant", "origin" -> "ExplicitHuman", "idempotency-key" -> "human-start",
         "selection-collection" -> "entity:smworkflow.cli.goal_selection"), _ => input.toRecord().toJsonStringC))

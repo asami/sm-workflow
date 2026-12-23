@@ -1,3 +1,7 @@
+/**
+ * @since   Dec. 21, 2026
+ * @version Dec. 23, 2026
+ */
 package org.simplemodeling.textus.smworkflow.admission
 
 import cats.data.NonEmptyVector
@@ -34,7 +38,7 @@ final class BoundedWorkDurableSbtOperationSpec extends AnyWordSpec with ThreeWor
         val authority = NonEmptyVector.one(V.WorkflowArtifactReference("fixture-authority", "1"))
         val standalone = V.StandaloneFixInput("sm-workflow", "durable-bounded-request", "Qualify the retained candidate",
           NonEmptyVector.one(ownedPath), NonEmptyVector.one("test"), NonEmptyVector.one("behavior"),
-          authority, false, "validation", "off", 10)
+          authority, false, "validation", "off", 10, None)
         val destination = V.DelegateTaskInput("sm-workflow", "durable-bounded-request", "Qualify the retained candidate",
           NonEmptyVector.one(ownedPath), NonEmptyVector.one("test"), NonEmptyVector.one("behavior"), authority, true, "documentation", "off", 10,
           "direct-instruction", Vector.empty, V.DelegateTaskContract("SPEC-requester", "SPEC-destination", "SPEC-requester",

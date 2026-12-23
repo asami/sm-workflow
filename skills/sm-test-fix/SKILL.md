@@ -162,6 +162,13 @@ checks, ordered conditions and original source references as `StandaloneFixInput
 management files are required. Freeze that input; later suggestions do not expand
 scope. Existing Phase repair stays in its current Session. Preserve other edits.
 
+When the request comes from a specification, an Issue, a review, an investigation
+proposal or several sources, fill `requirementAdoption` by the
+[requirement source rules](../../docs/spec/goal-task-runtime.md#requirement-sources-and-approved-proposals).
+Name the sources of each adopted condition. Do not turn other source text into
+conditions. An investigation proposal needs the user's recorded approval with its
+exact paths and conditions. Without it, keep the investigation read-only and ask.
+
 Pass the selected `StandaloneFixInput` to the installed sm-workflow caller
 `native-goal-command.py --action start-standalone-fix` through the
 [normal StandaloneFix start](../../docs/spec/standalone-fix-runtime.md#public-route).

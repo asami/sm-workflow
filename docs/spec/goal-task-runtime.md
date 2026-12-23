@@ -72,8 +72,9 @@ result supplies Human provenance or execution authority.
 
 A `GoalTaskInput` adopts repository/request identity, objective, owned paths,
 selected checks, ordered condition identities, source references, review policy,
-code/documentation kind, Scala lint policy, repair limit, `sourceKind` (`journal`
-or `direct-instruction`) and dependency references. The adopted values are frozen
+code/documentation kind, Scala lint policy, repair limit, `sourceKind`,
+dependency references and an optional
+[`requirementAdoption`](#requirement-sources-and-approved-proposals). The adopted values are frozen
 by complete-input selection admission. Later journal edits and suggestions do not
 silently change them. Source prose is a semantic requirement input; it is not
 executed as a command or used as private runtime storage. No Phase number, Plan
@@ -84,7 +85,8 @@ the authorized, bounded Resource reader. The first successful observation keeps
 the original reference, revision and text as managed evidence for that Session.
 Later provider preparation for the same source reuses the observation. An
 unreadable source or unavailable observation yields `source-reference-unavailable`
-before dispatch. Test and semantic result references still require matching
+before dispatch. A source without a `file:` reference, such as an Issue URL, is
+not read by the included provider, so that work goes to the caller. Test and semantic result references still require matching
 retained execution evidence.
 
 The Task has its own derived `GoalTaskWorkflow` definition and codecs. It uses
@@ -167,6 +169,46 @@ open until their actual phase-scoped observations exist. Existing Phase/standalo
 schemas and optional-field decoding retain old Sessions, counters and attribution;
 no migration, restart or accepted Submit replay is introduced.
 
+
+## Requirement sources and approved proposals
+
+`sourceKind` is `journal`, `direct-instruction`, `specification`, `issue`,
+`review` or `investigation-proposal`. It is `combined` when the listed sources
+have different kinds. `journal` and `direct-instruction` can omit
+`requirementAdoption`. Every other kind requires it.
+
+`requirementAdoption` records where each adopted condition comes from:
+
+| Field | Content |
+| --- | --- |
+| `sources` | Each source with its `kind` and `reference`. The references equal `sourceReferences` in the same order. |
+| `requirements` | One entry for each adopted condition, in the original order, with the listed `sources` that state it. |
+| `proposalApprovals` | One approval for each `investigation-proposal` source, in the order of the sources. |
+
+A source that supports no adopted condition is refused. The field adds no
+condition, path or authority. The selection of the complete input remains the
+only start authority, and it covers this field.
+
+An approval names the `proposal`, a separate `approval` reference, the
+`approvedPaths` and the `approvedConditions`. Every owned path must be inside
+the approved paths of the listed approvals. Every condition that names the
+proposal as a source must be in its approved conditions. When an approval is
+missing or narrower than the request, preparation and Start refuse it before a
+Session exists, and the repository stays unchanged. The product records the
+approval reference but does not authenticate it. The caller authenticates it
+together with the Human selection.
+
+The attribution stays unchanged through implementation, repair, review and
+completion. A later change of a source document changes neither the adopted
+conditions nor the paths. Provider requests and the work requests for a caller
+contain the attribution and state that other source text is not a requirement. A later
+[scope correction](#pending-goaltask-scope-correction) keeps its own Human
+direction and does not rewrite the recorded approval.
+
+`GoalTaskInput` and `StandaloneFixInput` share these rules. A FIX has no
+`sourceKind`, so the runtime cannot detect an investigation proposal when its
+`requirementAdoption` is omitted. The caller must supply it for a proposal. DelegateTask, review-origin FIX and commit requests do not accept
+the field. Live production of investigation proposals belongs to Phase 14.
 
 ## Same Task continuation after a repair-trend Human stop
 

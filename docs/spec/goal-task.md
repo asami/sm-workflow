@@ -23,6 +23,8 @@ runtime state. Do not execute every suggestion or superseded passage in a journa
 Resolve requirements against the user's actual request and decisions. Ask only
 for material ambiguity or scope/authority changes, not routine plan confirmation.
 Later source edits do not silently change an active Task's adopted requirements.
+The [requirement source rules](goal-task-runtime.md#requirement-sources-and-approved-proposals)
+define how the input attributes each condition to its sources.
 
 ## Shared execution and distinct completion
 

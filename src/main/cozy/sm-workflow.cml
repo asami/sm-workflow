@@ -14765,6 +14765,61 @@ WorkflowCallerInformationResult
 
 # VALUE
 
+## WorkflowRequirementSource
+
+### DESCRIPTION
+
+One source document of adopted requirements. kind is journal, direct-instruction, specification, issue, review or investigation-proposal.
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| kind | string | 1 |
+| reference | WorkflowArtifactReference | 1 |
+
+## WorkflowAdoptedRequirement
+
+### DESCRIPTION
+
+One adopted condition and the listed sources that state it.
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| condition | string | 1 |
+| sources | WorkflowArtifactReference | + |
+
+## WorkflowProposalApproval
+
+### DESCRIPTION
+
+The recorded approval of one investigation proposal with its exact approved paths and conditions. It is part of the selected input and authenticates nobody by itself.
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| proposal | WorkflowArtifactReference | 1 |
+| approval | WorkflowArtifactReference | 1 |
+| approvedPaths | string | + |
+| approvedConditions | string | + |
+
+## WorkflowRequirementAdoption
+
+### DESCRIPTION
+
+Attribution of every adopted condition to its sources. It adds no condition, path or authority.
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| sources | WorkflowRequirementSource | + |
+| requirements | WorkflowAdoptedRequirement | + |
+| proposalApprovals | WorkflowProposalApproval | * |
+
 ## StandaloneFixInput
 
 - input-kind :: COMMAND
@@ -14784,6 +14839,7 @@ WorkflowCallerInformationResult
 | kind | string | 1 |
 | scalaLint | string | 1 |
 | repairLimit | int | 1 |
+| requirementAdoption | WorkflowRequirementAdoption | ? |
 
 ## StandaloneFixAdvanceInput
 
@@ -15546,6 +15602,7 @@ StandaloneFixView
 | sourceKind | string | 1 |
 | dependencies | string | * |
 | workClassification | WorkflowTaskWorkClassification | ? |
+| requirementAdoption | WorkflowRequirementAdoption | ? |
 
 ## GoalTaskAdvanceInput
 

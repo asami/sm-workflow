@@ -1,6 +1,6 @@
 ---
 name: sm-goal-task
-description: Develop one authorized journal or direct-instruction Task through native validation, independent integrated review and selected local commit.
+description: Develop one authorized Task from a journal, direct instruction, specification, Issue, review or approved proposal through native validation, independent integrated review and selected local commit.
 ---
 
 Follow the [workflow message language contract](../../docs/spec/native-host-execution.md#workflow-message-language).
@@ -182,6 +182,13 @@ Adopt an explicitly authorized objective, repository, literal owned paths, selec
 checks, ordered conditions and original source references as `GoalTaskInput`. No Phase
 management files are required. Freeze that input; later suggestions do not expand
 scope. Existing Phase repair stays in its current Session. Preserve other edits.
+
+When the request comes from a specification, an Issue, a review, an investigation
+proposal or several sources, fill `requirementAdoption` by the
+[requirement source rules](../../docs/spec/goal-task-runtime.md#requirement-sources-and-approved-proposals).
+Name the sources of each adopted condition. Do not turn other source text into
+conditions. An investigation proposal needs the user's recorded approval with its
+exact paths and conditions. Without it, keep the investigation read-only and ask.
 
 For a fresh Task, use the intent already established during selection to author
 `workClassification` with separate `implementation`, `repair` and `review`

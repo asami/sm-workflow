@@ -478,7 +478,9 @@ private[admission] object BoundedWorkIncludedAi {
       "check" -> repair.facts, "candidateFiles" -> repair.files.map(_._1).asJson,
       "sourceReferences" -> state.input.sourceReferences.asJson,
       "compilerCause" -> CompilerCauseRepair.packet(repair.context, repair.deferred))
-    val prompt = instructions + value.noSpaces
+    val adoption = RequirementAdoption.packet(state.input)
+    val prompt = adoption.fold(instructions + value.noSpaces)((text, sources) =>
+      text + instructions + value.mapObject(_.add("requirementAdoption", sources)).noSpaces)
     val size = _bytes(prompt)
     if (size > repair.limit) Left(Skip(Reason.Oversize, Some(repair.limit), Some(size)))
     else Right(Prepared(prompt, repair.files.toMap, origin, Some(repair)))
@@ -789,16 +791,18 @@ private[admission] object BoundedWorkIncludedAi {
     else "Independently review the exact supplied candidate and validation facts. Keep earlier settled scope; " +
       "for a re-review compare the original and current diffs and assess the retained findings and affected meaning. " +
       "For a verdict return findings, conditions and unresolvedQuestions. Do not claim any unobserved checks."
-    val prefix = instructions + " Return every condition in its original order and keep deferred conditions false. " +
+    val adoption = RequirementAdoption.packet(state.input)
+    val prefix = adoption.fold("")(_._1) + instructions + " Return every condition in its original order and keep deferred conditions false. " +
       "When the supplied evidence is insufficient, return outcome insufficient-context and a summary. " +
       (if (repair) "Include all required fields; use empty arrays and empty path and replacement for insufficient-context.\n" else "\n")
-    val packagevalue = Json.obj("objective" -> state.input.objective.asJson,
+    val original = Json.obj("objective" -> state.input.objective.asJson,
       "conditions" -> state.input.conditions.asJson, "submissionConditions" -> state.input.submissionConditions.asJson,
       "candidate" -> candidate.asJson, "checks" -> checks.asJson, "findings" -> state.findings.asJson,
       "conditionReport" -> state.conditionReport.asJson, "unresolvedQuestions" -> state.unresolvedQuestions.asJson,
       "retainedObservations" -> observations.asJson,
       "priorReview" -> state.priorReview.asJson, "priorCandidate" -> state.priorReviewCandidate.asJson,
       "patchable" -> _files(patchable), "files" -> Json.arr())
+    val packagevalue = adoption.fold(original)((_, sources) => original.mapObject(_.add("requirementAdoption", sources)))
     val base = _bytes(prefix + packagevalue.noSpaces)
     if (base > limit) Consequence.success(Left(Skip(Reason.Oversize, Some(limit), Some(base))))
     else {

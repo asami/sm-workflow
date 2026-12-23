@@ -17,7 +17,8 @@ import NativeWorkflowCliFixture as F
   * Sessions only. No publication, semantic execution, genuine chat delivery or
   * historical user-Session recovery is simulated by these assertions.
   * @since   Oct. 27, 2026
-  * @version Nov. 23, 2026
+  *  version Nov. 23, 2026
+  * @version Dec. 23, 2026
   * @author  ASAMI, Tomoharu
   */
 @DoNotDiscover
@@ -109,7 +110,7 @@ final class NativePhase68DeliveryCliSpec extends AnyWordSpec with Matchers with 
     "Retain the actual issued documentation request through independent installed commands",
     NonEmptyVector.one("docs/phase.md"), NonEmptyVector.one("test"), NonEmptyVector.one("objective"),
     NonEmptyVector.one(V.WorkflowArtifactReference("specification-owned-request", "1")), false,
-    "documentation", "off", 10, "direct-instruction", Vector.empty, None)
+    "documentation", "off", 10, "direct-instruction", Vector.empty, None, None)
   private def _task_start(scenario: F.Scenario): F.Result = {
     _prepare(scenario, "prepareGoalTaskStart", V.WorkflowGoalTaskStartPreparationInput(
       _file(scenario, "task-input", _task), "task-selection", "participant", "ExplicitHuman", "task-start",

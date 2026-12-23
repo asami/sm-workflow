@@ -2,7 +2,7 @@
  * @since   Oct. 26, 2026
  *  version Oct. 27, 2026
  *  version Nov. 30, 2026
- * @version Dec. 15, 2026
+ * @version Dec. 23, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -304,7 +304,7 @@ final class BoundedWorkExecutionAdmissionSpec extends AnyWordSpec with GivenWhen
       val public = V.GoalTaskInput("sm-workflow", "typed-task-intent", "Admit only complete stage intent",
         NonEmptyVector.of("src"), NonEmptyVector.of("focused"), NonEmptyVector.of("behavior"),
         NonEmptyVector.of(V.WorkflowArtifactReference("spec-adopted-direction", "1")), true,
-        "code", "off", 10, "direct-instruction", Vector.empty, Some(assignment))
+        "code", "off", 10, "direct-instruction", Vector.empty, Some(assignment), None)
       val legacy = _take(V.GoalTaskInput.createC(public.toRecord().removeKeys(Set("workClassification"))))
       val invalid = Vector(
         assignment.copy(implementation = review),
@@ -347,7 +347,7 @@ final class BoundedWorkExecutionAdmissionSpec extends AnyWordSpec with GivenWhen
       val input = V.GoalTaskInput("sm-workflow", "logical-task", "Retain the adopted documentation meaning",
         NonEmptyVector.of("docs/phase.md"), NonEmptyVector.of("test"), NonEmptyVector.of("behavior"),
         NonEmptyVector.of(V.WorkflowArtifactReference("explicit-documentation-direction", "1")), false,
-        "documentation", "off", 10, "direct-instruction", Vector.empty, Some(classification))
+        "documentation", "off", 10, "direct-instruction", Vector.empty, Some(classification), None)
       val prepared = _take(NativeGoalTaskStartInput.prepareC(Map("input" -> "selected.json", "selection-id" -> "logical-selection",
         "participant" -> "participant", "origin" -> "ExplicitHuman", "idempotency-key" -> "logical-start",
         "selection-collection" -> "entity:smworkflow.cli.goal_selection"), _ => input.toRecord().toJsonStringC))
@@ -473,7 +473,7 @@ final class BoundedWorkExecutionAdmissionSpec extends AnyWordSpec with GivenWhen
         val input = V.GoalTaskInput("sm-workflow", "fresh-preflight-task", "Retain the adopted documentation meaning",
           NonEmptyVector.of("docs/phase.md"), NonEmptyVector.of("test"), NonEmptyVector.of("behavior"),
           NonEmptyVector.of(V.WorkflowArtifactReference("explicit-documentation-direction", "1")), false,
-          "documentation", "off", 10, "direct-instruction", Vector.empty, None)
+          "documentation", "off", 10, "direct-instruction", Vector.empty, None, None)
         val prepared = _take(NativeGoalTaskStartInput.prepareC(Map("input" -> "selected.json", "selection-id" -> "fresh-selection",
           "participant" -> "participant", "origin" -> "ExplicitHuman", "idempotency-key" -> "fresh-start",
           "selection-collection" -> "entity:smworkflow.cli.goal_selection"), _ => input.toRecord().toJsonStringC))
@@ -533,7 +533,7 @@ final class BoundedWorkExecutionAdmissionSpec extends AnyWordSpec with GivenWhen
       val input = V.GoalTaskInput("sm-workflow", "concrete-context-task", "Retain the adopted documentation meaning",
         NonEmptyVector.of("docs/phase.md"), NonEmptyVector.of("test"), NonEmptyVector.of("behavior"),
         NonEmptyVector.of(V.WorkflowArtifactReference("explicit-documentation-direction", "1")), false,
-        "documentation", "off", 10, "direct-instruction", Vector.empty, None)
+        "documentation", "off", 10, "direct-instruction", Vector.empty, None, None)
       val prepared = _take(NativeGoalTaskStartInput.prepareC(Map("input" -> "selected.json", "selection-id" -> "concrete-selection",
         "participant" -> "participant", "origin" -> "ExplicitHuman", "idempotency-key" -> "concrete-start",
         "selection-collection" -> "entity:smworkflow.cli.goal_selection"), _ => input.toRecord().toJsonStringC))

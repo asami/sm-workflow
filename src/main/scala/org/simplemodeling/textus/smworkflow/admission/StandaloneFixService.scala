@@ -159,9 +159,8 @@ private[smworkflow] object StandaloneFixService {
             selection <- NativeWorkflowOperationInput.textC(incoming, "selectionId")
             participant <- NativeWorkflowOperationInput.textC(incoming, "participant")
             key <- NativeWorkflowOperationInput.textC(incoming, "idempotencyKey")
-            result <- N.startC(S.Input(input.repositoryIdentity, input.requestIdentity, input.objective, input.ownedPaths.toVector,
-              input.checks.toVector, input.conditions.toVector, input.sourceReferences.toVector.map(r => ContextReference(r.identity, r.revision)),
-              input.reviewRequired, input.kind, input.scalaLint, input.repairLimit), participant, key, selection, selections, h, definition, selected)
+            adopted <- S.standaloneFixInputC(input)
+            result <- N.startC(adopted, participant, key, selection, selections, h, definition, selected)
           } yield result else N.advanceC(session, h, definition, selected)
         } yield NativeWorkflowOperationOutput.response(result)
       }

@@ -16,6 +16,7 @@ import org.goldenport.record.Record
 import org.scalatest.GivenWhenThen
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
+import org.simplemodeling.model.datatype.EntityCollectionId
 import org.simplemodeling.textus.smworkflow.preparation.{NativeDelegateTaskStartInput, NativeGoalTaskStartInput,
   NativeStandaloneFixStartInput, NativeStandaloneReviewFixStartInput}
 import org.simplemodeling.textus.smworkflow.value as V
@@ -212,14 +213,17 @@ final class BoundedWorkCompilerRepairOperationSpec extends AnyWordSpec with Give
         val receipt = Json.obj(observed.toVector.map((key, value) => key -> Json.fromString(value))*)
         val completed = if (local) _attempt_("local", "local-ollama", "completed", "receipt" -> receipt)
           else _attempt_("daily", "openai-daily", "completed", "receipt" -> receipt)
-        val value = answer(prompts.size, prompt)
-        val record = Record.dataAuto("outcome" -> value.outcome, "summary" -> "Specification-owned correction of the reported cause",
+        // A later independent review accepts the candidate that it receives.
+        val reviewing = prompt.contains("Independently review")
+        val value = if (reviewing) Answer("accept", Vector.empty) else answer(prompts.size, prompt)
+        val complete = Record.dataAuto("outcome" -> value.outcome, "summary" -> "Specification-owned correction of the reported cause",
           "findings" -> Vector.empty[String], "conditions" -> Vector(Record.dataAuto("identity" -> "behavior", "satisfied" -> true,
             "detail" -> "The reported uses follow the changed definition")), "unresolvedQuestions" -> Vector.empty[String],
           "edits" -> value.edits.map(edit => Record.dataAuto("path" -> edit.path, "firstLine" -> edit.firstLine,
             "lastLine" -> edit.lastLine, "expected" -> edit.expected, "replacement" -> edit.replacement)),
           "missingRanges" -> value.missing.map((path, first, last) =>
             Record.dataAuto("path" -> path, "firstLine" -> first, "lastLine" -> last)))
+        val record = if (reviewing) complete.removeKeys(Set("edits", "missingRanges")) else complete
         Consequence.success(AiRecordResponse(record, Some(model), base ++ observed ++ Map("ai.task.disposition" -> "api-completed",
           "ai.usage.input_tokens" -> "21", "ai.usage.output_tokens" -> "8",
           "ai.task.route_attempts" -> (if (local) _routes_(Some("local"), completed) else _routes_(Some("daily"), refused, completed)))))
@@ -227,7 +231,7 @@ final class BoundedWorkCompilerRepairOperationSpec extends AnyWordSpec with Give
     }
   }
 
-  private final case class View(kind: String, message: String, issued: Option[V.WorkflowIssuedWorkContext])
+  private final case class View(kind: String, message: String, issued: Option[V.WorkflowIssuedWorkContext], work: Option[Record])
 
   private final class Episode(val root: Path, entry: Entry, invoke: (String, List[Property]) => Consequence[org.goldenport.protocol.operation.OperationResponse],
     prepare: (Setup => Consequence[Unit]) => Unit) {
@@ -236,9 +240,9 @@ final class BoundedWorkCompilerRepairOperationSpec extends AnyWordSpec with Give
     def text(path: String): String = Files.readString(repository.resolve(path))
     def write(path: String, value: String): Unit = Files.writeString(repository.resolve(path), value)
     private def _view(response: org.goldenport.protocol.operation.OperationResponse): View = entry match {
-      case Entry.Fix | Entry.ReviewFix => val v = read_value[V.StandaloneFixView](response); View(v.kind, v.message, v.issuedWorkContext)
-      case Entry.GoalTask => val v = read_value[V.GoalTaskView](response); View(v.kind, v.message, v.issuedWorkContext)
-      case Entry.DelegateTask => val v = read_value[V.DelegateTaskView](response); View(v.kind, v.message, v.issuedWorkContext)
+      case Entry.Fix | Entry.ReviewFix => val v = read_value[V.StandaloneFixView](response); View(v.kind, v.message, v.issuedWorkContext, v.work)
+      case Entry.GoalTask => val v = read_value[V.GoalTaskView](response); View(v.kind, v.message, v.issuedWorkContext, v.work)
+      case Entry.DelegateTask => val v = read_value[V.DelegateTaskView](response); View(v.kind, v.message, v.issuedWorkContext, v.work)
     }
     def advance(): View = _view(take(invoke(entry.advance, List(Property("sessionId", session, None)))))
     def payload: BoundedWorkRuntime.Payload = {
@@ -301,13 +305,17 @@ final class BoundedWorkCompilerRepairOperationSpec extends AnyWordSpec with Give
     }
   }
 
-  private def _input(entry: Entry): (org.goldenport.record.RecordPresentable, Map[String, String] => Consequence[Record]) = {
+  private def _input(entry: Entry, adoption: Option[V.WorkflowRequirementAdoption] = None): (org.goldenport.record.RecordPresentable, Map[String, String] => Consequence[Record]) = {
     val objective = "Rename the library operation and keep every use compiling"
     val owned = NonEmptyVector.fromVectorUnsafe(_paths)
     val conditions = NonEmptyVector.one("behavior")
+    val sources = adoption.fold(_authority)(_.sources.map(_.reference))
+    val kind = adoption.map(_.sources.toVector.map(_.kind).distinct).fold("direct-instruction")(kinds =>
+      if (kinds.size == 1) kinds.head else "combined")
     entry match {
       case Entry.Fix =>
-        val value = V.StandaloneFixInput("sm-workflow", "compiler-repair", objective, owned, _checks, conditions, _authority, false, "code", "off", 10)
+        val value = V.StandaloneFixInput("sm-workflow", "compiler-repair", objective, owned, _checks, conditions, sources, false,
+          "code", "off", 10, adoption)
         value -> (NativeStandaloneFixStartInput.prepareC(_, _ => value.toRecord().toJsonStringC))
       case Entry.ReviewFix =>
         val value = V.StandaloneReviewFixInput("sm-workflow", "compiler-repair", objective, owned, _checks, conditions, _authority, false,
@@ -315,8 +323,8 @@ final class BoundedWorkCompilerRepairOperationSpec extends AnyWordSpec with Give
           NonEmptyVector.one(V.StandaloneReviewFixFinding("finding-1", "Rename Library.original", NonEmptyVector.one(_library), Vector.empty)))
         value -> (NativeStandaloneReviewFixStartInput.prepareC(_, _ => value.toRecord().toJsonStringC))
       case Entry.GoalTask =>
-        val value = V.GoalTaskInput("sm-workflow", "compiler-repair", objective, owned, _checks, conditions, _authority, false,
-          "code", "off", 10, "direct-instruction", Vector.empty, None)
+        val value = V.GoalTaskInput("sm-workflow", "compiler-repair", objective, owned, _checks, conditions, sources, false,
+          "code", "off", 10, kind, Vector.empty, None, adoption)
         value -> (NativeGoalTaskStartInput.prepareC(_, _ => value.toRecord().toJsonStringC))
       case Entry.DelegateTask =>
         val value = V.DelegateTaskInput("sm-workflow", "compiler-repair", objective, owned, _checks, conditions, _authority, true,
@@ -330,14 +338,16 @@ final class BoundedWorkCompilerRepairOperationSpec extends AnyWordSpec with Give
   /** Reach the first compilation of a source whose definition no longer matches
     * its uses, through the ordinary assignments of the selected entry. */
   private def _with_failure(entry: Entry, provider: Option[Provider], scenario: String = "Compiler",
-    change: Episode => Unit = _.write(_library, _library_renamed))(task: Episode => Unit): Unit = {
+    change: Episode => Unit = _.write(_library, _library_renamed),
+    adoption: Path => Option[V.WorkflowRequirementAdoption] = _ => None, retain: Boolean = false)(task: Episode => Unit): Unit = {
     val parent = Files.createDirectories(Path.of("target/sm-workflow/work/compiler-repair").toAbsolutePath)
     val root = Files.createTempDirectory(parent, entry.toString.toLowerCase + "-").toRealPath()
-    val (input, preparation) = _input(entry)
+    val (input, preparation) = _input(entry, adoption(root))
     val selection = take(preparation(Map("input" -> "selected.json", "selection-id" -> "compiler-selection",
       "participant" -> "participant", "origin" -> "ExplicitHuman", "idempotency-key" -> "compiler-start",
       "selection-collection" -> "entity:smworkflow.cli.goal_selection")))
-    _with_runtime_(root, scenario, hostParameters = BoundedWorkExecutionAdmissionFixture.parameters) { (owner, component, actor, prepare) =>
+    _with_runtime_(root, scenario, hostParameters = BoundedWorkExecutionAdmissionFixture.parameters ++
+        (if (retain) _evidence(root) else Map.empty[String, String])) { (owner, component, actor, prepare) =>
       provider.foreach(_install(component, _))
       prepare(call => call.setupC(_setup_commands_(root, scenario).size).flatMap { _ =>
         val row = selection.getVector("datastore").get.head.asInstanceOf[Record].getVector("records").get.head.asInstanceOf[Record]
@@ -362,6 +372,32 @@ final class BoundedWorkCompilerRepairOperationSpec extends AnyWordSpec with Give
       }
       task(episode)
     }
+  }
+
+  /** Managed evidence keeps the source documents that a provider receives. */
+  private def _evidence(root: Path): Map[String, String] = {
+    Files.createDirectories(root.resolve("repository"))
+    val path = Files.createDirectories(root.resolve("evidence")).toRealPath()
+    val collection = EntityCollectionId("smworkflow", "cli", "requirement_evidence").print
+    val component = Json.fromString(org.simplemodeling.textus.smworkflow.SmWorkflowComponent.componentId.name)
+    val workspace = Json.fromString("requirement-evidence")
+    def _added_(fields: io.circe.JsonObject, name: String, value: Json): io.circe.JsonObject =
+      fields.add(name, Json.fromValues(fields(name).get.asArray.get :+ value))
+    val storage = ThreeWorkflowNormalHostFixture.storagePlan.mapObject(fields => _added_(fields, "records", Json.obj(
+      "componentId" -> component, "storeName" -> Json.fromString("workflow"), "collection" -> Json.fromString(collection))))
+    // The candidate initialization names every ordinary workspace as its source.
+    val process = NativeCommonDelegateTaskFixture.processPlan(root).mapObject(fields => _added_(_added_(fields, "workspaces",
+      Json.obj("identity" -> workspace, "root" -> Json.fromString(path.toString))), "workspaceGrants",
+      Json.obj("componentId" -> component, "workspaceId" -> workspace, "access" -> Json.fromString("manage")))
+      .add("workspaceInitializations", fields("workspaceInitializations").get.mapArray(_.map(_.mapObject(policy =>
+        policy.add("sources", policy("sources").get.mapArray(_ :+ workspace)))))))
+    Map(CommonEvidence.declaration.name -> Json.obj("schemaVersion" -> Json.fromString(CommonEvidence.schemaVersion),
+      "storeName" -> Json.fromString("workflow"), "collection" -> Json.fromString(collection),
+      "hostIdentity" -> Json.fromString("spec-host"), "workspaceIdentity" -> workspace,
+      "directory" -> Json.fromString("entries")).noSpaces,
+      // The source documents are outside the repository, which is the only root by default.
+      "textus.resource.url.file.roots" -> root.toRealPath().toString,
+      "textus.subsystem.storage.plan" -> storage.noSpaces, "textus.subsystem.process-execution.plan" -> process.noSpaces)
   }
 
   private def _install(component: Component, provider: Provider): Unit = {
@@ -417,6 +453,48 @@ final class BoundedWorkCompilerRepairOperationSpec extends AnyWordSpec with Give
             value.state.reviewDispositions.get.map(_.identity) shouldBe Vector("finding-1")
             value.state.reviewDispositions.get.flatMap(_.changedPaths).toSet shouldBe _paths.toSet
           }
+        }
+      }
+    }
+
+    /** The renaming comes from an investigation proposal with a recorded approval. */
+    def _approved_proposal_ : V.WorkflowRequirementAdoption = {
+      val proposal = V.WorkflowArtifactReference("investigation-proposal-4", "1")
+      val approval = V.WorkflowProposalApproval(proposal, V.WorkflowArtifactReference("proposal-approval", "1"),
+        NonEmptyVector.one("src/main/scala"), NonEmptyVector.one("behavior"))
+      V.WorkflowRequirementAdoption(NonEmptyVector.one(V.WorkflowRequirementSource("investigation-proposal", proposal)),
+        NonEmptyVector.one(V.WorkflowAdoptedRequirement("behavior", NonEmptyVector.one(proposal))), Vector(approval))
+    }
+
+    Vector(Entry.Fix, Entry.GoalTask).foreach { entry =>
+      s"give the caller the approved proposal and the limit of the request of $entry" in {
+        Given("an approved proposal and a provider that declines the work")
+        val adoption = _approved_proposal_
+        _with_failure(entry, Some(new Provider(Route.Declined, _both)), adoption = _ => Some(adoption)) { episode =>
+          When("ordinary Advance returns the repair to the caller")
+          val (view, value) = episode.until(8)((current, _) => current.kind == "Request")
+          Then("the work request names the approval and excludes text that was not adopted")
+          value.state.stage shouldBe "Repair"
+          view.message should include ("Text of a source that no adopted condition states is not a requirement")
+          val work = take(view.work.get.toJsonStringC)
+          Vector("requirementAdoption", "investigation-proposal-4", "proposal-approval").foreach(text => work should include (text))
+        }
+      }
+
+      s"name the approved proposal and its scope in the repair request of $entry" in {
+        Given("an approved investigation proposal that states the renaming")
+        val adoption = _approved_proposal_
+        val provider = new Provider(Route.Local, _both)
+        _with_failure(entry, Some(provider), adoption = _ => Some(adoption)) { episode =>
+          When("the shared repair corrects the failed compilation")
+          val (_, value) = episode.until(8)((_, current) => _validated(current))
+          Then("the bounded request names the proposal and excludes text that was not adopted")
+          val repair = _repairs(provider).head
+          repair should include ("Text of a source that no adopted condition states is not a requirement")
+          Vector("requirementAdoption", "investigation-proposal-4", "proposal-approval").foreach(text => repair should include (text))
+          And("the result keeps the approval and stays inside the approved paths")
+          value.state.input.requirementAdoption.get.proposalApprovals.map(_.approval.identity) shouldBe Vector("proposal-approval")
+          value.state.candidate.get.paths.forall(_.startsWith("src/main/scala/")) shouldBe true
         }
       }
     }
@@ -572,6 +650,41 @@ final class BoundedWorkCompilerRepairOperationSpec extends AnyWordSpec with Give
         _repairs(provider) shouldBe empty
         value.state.automaticCount shouldBe 0
         value.state.ordinaryCount shouldBe 0
+      }
+    }
+  }
+
+  "A Task from combined sources" should {
+    "give its independent review the adopted requirements after a source document changed" in {
+      Given("a specification, an Issue and a review document outside the repository")
+      def _file_(root: Path, kind: String): Path = Files.createDirectories(root.resolve("sources")).resolve(kind + ".md")
+      val kinds = Vector("specification", "issue", "review")
+      def _adoption_(root: Path): Option[V.WorkflowRequirementAdoption] = {
+        val sources = NonEmptyVector.fromVectorUnsafe(kinds.map { kind =>
+          Files.writeString(_file_(root, kind), s"The $kind states the behavior.")
+          V.WorkflowRequirementSource(kind, V.WorkflowArtifactReference(_file_(root, kind).toUri.toString, "1"))
+        })
+        Some(V.WorkflowRequirementAdoption(sources,
+          NonEmptyVector.one(V.WorkflowAdoptedRequirement("behavior", sources.map(_.reference))), Vector.empty))
+      }
+      val provider = new Provider(Route.Local, _both)
+      _with_failure(Entry.GoalTask, Some(provider), change = { episode =>
+        episode.write(_library, _library_base + "// The operation keeps its name.\n")
+        // The source grows after the start and before its first reading.
+        Files.writeString(_file_(episode.root, "issue"), "The issue states the behavior. Remove the second use as well.")
+      }, adoption = _adoption_, retain = true) { episode =>
+        When("ordinary Advance checks the change and requests its review")
+        val (_, value) = episode.until(8)((_, _) => provider.prompts.nonEmpty)
+        Then("the reviewer receives the attribution and the limit of the request")
+        val review = provider.prompts.head
+        review should include ("Independently review")
+        review should include ("Text of a source that no adopted condition states is not a requirement")
+        kinds.foreach(kind => review should include (_file_(episode.root, kind).toUri.toString))
+        And("the later text added no condition and no path")
+        value.state.input.conditions shouldBe Vector("behavior")
+        value.state.input.ownedPaths shouldBe _paths
+        value.state.input.task.map(_.sourceKind) shouldBe Some("combined")
+        value.state.input.requirementAdoption.get.requirements.map(_.condition) shouldBe Vector("behavior")
       }
     }
   }

@@ -37,7 +37,7 @@ completion semantics remain unchanged.
 | `sm-test-fix` (planned) | Run or consume attributed selected validation, diagnose failures, repair and validate within the requested scope |
 | dirty selection | Select changed repositories/work within explicit user scope; dirty state is not permission to modify every uncommitted change |
 | focused/full selection | Select validation scope through existing test metadata/policy; it is not a separate repair engine or a review level |
-| `sm-diagnose` | Phase 14 remains investigation-only unless the user also authorizes repair; an authorized proposal can enter this same repair route |
+| `sm-diagnose` | Phase 14 remains investigation-only unless the user also authorizes repair; an authorized proposal can enter this same repair route with its [recorded approval](goal-task-runtime.md#requirement-sources-and-approved-proposals) |
 | `sm-review-fix` (planned) | Consume identified review findings and source context, repair within scope, verify their disposition |
 
 Dirty/focused variants do not require separate skills. A full-test request retains

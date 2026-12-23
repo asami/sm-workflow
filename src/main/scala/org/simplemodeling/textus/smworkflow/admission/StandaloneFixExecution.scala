@@ -25,7 +25,8 @@ private[smworkflow] object StandaloneFixExecution {
     kind: String = "code", scalaLint: String = "required", repairLimit: Int = R.ceiling, task: Option[Task] = None,
     reviewOrigin: Option[StandaloneReviewFix.Origin] = None, delegation: Option[DelegateTask.Contract] = None,
     submissionConditions: Option[Vector[String]] = None, workClassification: Option[GoalPhaseWorkClassification.Assignment] = None,
-    commitSelection: Option[CommitExisting.Selection] = None)
+    commitSelection: Option[CommitExisting.Selection] = None,
+    requirementAdoption: Option[RequirementAdoption.Adoption] = None)
   final case class Task(sourceKind: String, dependencies: Vector[String])
   final case class CommitExecution(outcome: String, selectedPaths: Vector[String], termination: String,
     exitCode: Option[Int], stdout: String, stderr: String)
@@ -106,7 +107,8 @@ private[smworkflow] object StandaloneFixExecution {
   given Encoder[DeliveryReevaluation] = deriveEncoder
   given Decoder[DeliveryReevaluation] = deriveDecoder
   given Encoder[Input] = deriveEncoder[Input].mapJson(_.mapObject(_.filter {
-    case ("task" | "reviewOrigin" | "delegation" | "submissionConditions" | "workClassification" | "commitSelection", value) => !value.isNull
+    case ("task" | "reviewOrigin" | "delegation" | "submissionConditions" | "workClassification" | "commitSelection" |
+      "requirementAdoption", value) => !value.isNull
     case _ => true
   }))
   given Decoder[Input] = deriveDecoder
@@ -254,9 +256,21 @@ private[smworkflow] object StandaloneFixExecution {
     input = Input(value.repositoryIdentity, value.requestIdentity, value.objective, value.ownedPaths.toVector,
       value.checks.toVector, value.conditions.toVector, value.sourceReferences.toVector.map(r => ContextReference(r.identity, r.revision)),
       value.reviewRequired, value.kind, value.scalaLint, value.repairLimit, Some(Task(value.sourceKind, value.dependencies.toVector)),
-      workClassification = classification)
+      workClassification = classification, requirementAdoption = value.requirementAdoption.map(RequirementAdoption.fromPublic))
     _ <- inputC(input)
+    _ <- RequirementAdoption.startC(input)
   } yield input
+
+  def standaloneFixInputC(value: V.StandaloneFixInput): Consequence[Input] = {
+    val input = Input(value.repositoryIdentity, value.requestIdentity, value.objective, value.ownedPaths.toVector,
+      value.checks.toVector, value.conditions.toVector, value.sourceReferences.toVector.map(r => ContextReference(r.identity, r.revision)),
+      value.reviewRequired, value.kind, value.scalaLint, value.repairLimit,
+      requirementAdoption = value.requirementAdoption.map(RequirementAdoption.fromPublic))
+    for {
+      _ <- inputC(input)
+      _ <- RequirementAdoption.startC(input)
+    } yield input
+  }
 
   def inputC(input: Input): Consequence[Unit] = {
     val valid = try input != null && Vector(input.repositoryIdentity, input.requestIdentity, input.objective).forall(text) &&
@@ -270,7 +284,8 @@ private[smworkflow] object StandaloneFixExecution {
       input.delegation != null && input.delegation.forall(c => DelegateTask.valid(c) && input.task.nonEmpty && input.reviewOrigin.isEmpty) &&
       input.submissionConditions != null && input.submissionConditions.forall(ids => input.delegation.nonEmpty && input.task.nonEmpty &&
         strings(ids) && ids.size <= input.conditions.size && ids == input.conditions.filter(ids.contains)) &&
-      input.reviewOrigin != null && input.task.forall(t => t != null && Set("journal", "direct-instruction")(t.sourceKind) && strings(t.dependencies)) &&
+      input.reviewOrigin != null && input.requirementAdoption != null && input.task.forall(t => t != null &&
+        (RequirementAdoption.sourceKinds(t.sourceKind) || t.sourceKind == RequirementAdoption.combinedKind) && strings(t.dependencies)) &&
       (input.kind != "validation" || (input.task.isEmpty && input.delegation.isEmpty && input.reviewOrigin.isEmpty && !input.reviewRequired))
       catch { case scala.util.control.NonFatal(_) => false }
     if (!valid) invalid("adopted objective, ownership, checks, conditions or repair policy is invalid")
@@ -281,6 +296,7 @@ private[smworkflow] object StandaloneFixExecution {
         case _ => invalid("Work classification requires an admitted semantic Task")
       }
       _ <- StandaloneReviewFix.inputC(input)
+      _ <- RequirementAdoption.inputC(input)
     } yield ()
   }
 
@@ -302,6 +318,7 @@ private[smworkflow] object StandaloneFixExecution {
   def startC(input: Input, participant: String, selected: Vector[Check],
     fixCheckSuppressedChecks: Option[Vector[String]] = None): Consequence[State] = for {
     _ <- inputC(input)
+    _ <- RequirementAdoption.startC(input)
     _ <- if (fixCheckSuppressedChecks != null && fixCheckSuppressedChecks.forall(ids =>
         ids != null && ids == input.checks.filter(ids.contains) && (ids.nonEmpty || input.scalaLint == "required")))
       Consequence.unit else invalid("FixCheck suppression differs from its adopted input checks")

@@ -354,6 +354,15 @@ target. A correction retires the pending issue through managed supersession;
 ordinary Advance issues the successor. It retains the original condition timing,
 source references, history and successful evidence and performs no work itself.
 
+## Start from a specification, an Issue, a review or an approved proposal
+
+`GoalTaskInput` and `StandaloneFixInput` accept `requirementAdoption`. It names the
+sources of each adopted condition. An investigation proposal also needs a separate
+approval with its approved paths and conditions. A request without that approval,
+or outside it, is refused before a Session exists. Later changes of a source
+document do not change the request. See
+[Requirement sources and approved proposals](../../../../docs/spec/goal-task-runtime.md#requirement-sources-and-approved-proposals).
+
 ## Continue a GoalTask repair-trend stop
 
 Call `GoalTaskService.describeGoalTaskRepairContinuation` with `sessionId`.
