@@ -27,7 +27,7 @@ import GoalPhaseStrategy.*
   * are specification-owned observations. Ordinary storage, configured receipt
   * reading and issued-work continuation run without contacting a provider.
   * @since   Dec. 11, 2026
-  * @version Dec. 15, 2026
+  * @version Dec. 23, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
@@ -276,7 +276,7 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with GivenWh
       }) ++ Option.when(mode == "caller-difficult")(WorkflowCodexLaunch.defaultEffort.name -> "xhigh") ++
       (mode match {
         case "caller-family-override" => Map("textus.ai.model-families.astra" -> "gpt-6.4-astra",
-          "textus.ai.model-families.sol" -> "gpt-6.3-sol")
+          "textus.ai.model-families.terra" -> "gpt-6.2-terra")
         case "caller-family-invalid" => Map("textus.ai.model-families.astra" -> "gpt-6-astra")
         case _ => Map.empty[String, String]
       })
@@ -532,8 +532,8 @@ final class GoalPhaseStrategySpec extends AnyWordSpec with Matchers with GivenWh
           val designInput = io.circe.parser.parse(ack.designInput).toOption.getOrElse(fail("Expected a populated Phase strategy fixture value")).hcursor
           val astra = round == "phase" || Set("caller-difficult", "caller-unclassified")(mode)
           val model = if (mode == "caller-family-override") {
-            if (astra) "gpt-6.4-astra" else "gpt-6.3-sol"
-          } else if (astra) "gpt-6.3-astra" else "gpt-6.2-sol"
+            if (astra) "gpt-6.4-astra" else "gpt-6.2-terra"
+          } else if (astra) "gpt-6.3-astra" else "gpt-6.1-terra"
           val effort = if (mode == "caller-difficult") "xhigh" else "medium"
           text("requestedDesigner") shouldBe model
           designInput.get[String]("model").toOption shouldBe Some(model)

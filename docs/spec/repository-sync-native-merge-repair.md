@@ -265,6 +265,22 @@ uses actual native issue/Submit/Advance/File/Git operations before fresh checks
 and separately supplied independent review. These isolated supplied answers
 are specification facts and make no claim about any real consumer worker.
 
+## Compiler failure context for included repair
+
+When the failed selected check is a compiler failure, the included provider
+receives the [shared compiler cause](runtime-owned-repair-control.md#shared-compiler-cause-repair)
+instead of every complete candidate file. The provider returns `decision`,
+`rationale` and line-bound `edits`. The runtime converts them to the complete
+ordered `replacements` of this contract, then applies the existing admission,
+materialization, fresh checks and independent review. A review finding, an
+executed test failure or an incomplete diagnosis keeps the ordinary request.
+A retained compiler cause makes the first repair eligible without a prior
+independent review. The corrected candidate still requires the original check
+and a fresh independent review.
+Retained attempts with complete replacements remain readable. A reply of
+`insufficient-context` does not extend the request. The existing ordinary repair
+work, which contains every complete candidate file, is issued instead.
+
 ## Finite repair budget continuation (ID10)
 
 The current selected assessment's `repairLimit` remains the original finite

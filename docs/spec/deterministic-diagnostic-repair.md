@@ -286,6 +286,15 @@ failure. A [later candidate](../../target/sm-workflow/runtime-phase-6.11-restart
 also included another repair and passed all 11 tests. These observations do not
 establish live execution of this recipe.
 
+### Bounded Task and FIX repair
+
+`sm-test-fix`, `sm-review-fix`, `sm-goal-task` and `sm-delegate-task` apply the
+same Circe recipe to their own failed compiler receipt. The candidate, ownership,
+echoed line and exact member position must match. The runtime records the write
+intent, installs the edit and returns to candidate inspection. It uses no
+provider, reports no condition as satisfied and changes no repair counter. The
+original checks then run on the new candidate.
+
 ### Ordered Phase Step repair
 
 After the normal repair reservation, the Phase attempts the initial compiler

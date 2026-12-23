@@ -191,6 +191,12 @@ A semantic return is not native acceptance.
 
 No implicit commit. Accepted repairs return accepted-uncommitted; missing checks, failed execution and UNKNOWN remain incomplete. Compilation failure keeps affected tests not executed.
 
+On a compiler failure, `Advance` can repair one shared cause itself and run the
+original checks again, as described in
+[shared compiler cause repair](../../docs/spec/runtime-owned-repair-control.md#shared-compiler-cause-repair).
+A `Progress` result needs only the next ordinary Advance. Do not repeat that
+repair by hand. When the runtime issues a `Request`, perform that work normally.
+
 For another existing chat, obtain genuine direction for the exact destination,
 objective/effects and result return unless already authorized. Retain distinct
 requester and destination identities. Send through the existing authorized chat

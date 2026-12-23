@@ -17,7 +17,7 @@ import GoalPhaseNativeRun as F
 /** One native, revision-bound Phase design. A requested model is never an
   * observation of who returned the design. No provider response grants scope.
   * @since   Dec. 11, 2026
-  * @version Dec. 15, 2026
+  * @version Dec. 23, 2026
   */
 private[smworkflow] object GoalPhaseStrategy {
   final case class Step(identity: String, outputs: Vector[String], ownedPaths: Vector[String],
@@ -412,6 +412,7 @@ private[smworkflow] object GoalPhaseStrategy {
   private def _designer_family(designer: String): Option[(String, String)] = designer match {
     case "gpt-6-astra" => Some("astra" -> "gpt-6.3-astra")
     case "gpt-6-sol" => Some("sol" -> "gpt-6.2-sol")
+    case "gpt-6-terra" => Some("terra" -> "gpt-6.1-terra")
     case _ => None
   }
 

@@ -32,7 +32,7 @@ import SplitPhaseExplicitPartitionFixture.take
   * compilation. Fixture setup creates inputs; SBT effects use CNCF's native UoW.
   * @since   Nov. 12, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 15, 2026
+  * @version Dec. 23, 2026
   * @author ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -2165,6 +2165,22 @@ allowedKinds = ["text"]
         val response = take(invoke("DelegateTaskService", "advanceDelegateTask", List(Property("sessionId", session, None))))
         read_control_value[V.DelegateTaskView](response) -> read_value[V.DelegateTaskView](response)
       }
+      // A review WorkOrder shows compact check evidence. Its receipts stay in
+      // the checkpoint that the issuing Advance saved one revision earlier.
+      def _reviewed_state_(view: V.DelegateTaskView): StandaloneFixExecution.State =
+        if (view.issuedWorkContext.isEmpty) DelegateTaskRequesterRoutingFixture.state(view)
+        else {
+          val source = _record_().revision.value - 1
+          var saved = Option.empty[StandaloneFixExecution.State]
+          prepare { call => for {
+            definition <- DelegateTaskRuntimeCatalog.loadC()
+            host = BoundedWorkRuntime.Host(_configuration_, _collection_("instances"), _collection_("continuations"),
+              "sm-workflow", checkout.toString, "main", Vector.empty, Vector.empty, None, None, None, None, None)
+            store <- DelegateTaskNativeRun.storageC(host, definition, call.core)
+            payload <- DelegateTaskNativeRun.loadPayloadC(store, session, source, call.core)
+          } yield { saved = Some(payload.state); () } }
+          saved.getOrElse(fail("The reviewed checkpoint is absent"))
+        }
       def _check_results_(state: StandaloneFixExecution.State): Unit =
         state.receipts.map(receipt => receipt.identity -> receipt.externalCapture.fold(receipt.exitCode)(_.exitCode)) shouldBe
           Vector("compile" -> Some(0), "test-only" -> Some(0))
@@ -2184,7 +2200,7 @@ allowedKinds = ["text"]
           Some(V.WorkflowExecutionObservation("INLINE", BoundedWorkExecutionAdmissionFixture.origin.current.contextIdentity,
             BoundedWorkExecutionAdmissionFixture.origin.current.contextIdentity, BoundedWorkExecutionAdmissionFixture.profile.identity))), None))))
       val (firstcontrol, first) = _advance_()
-      val initial = DelegateTaskRequesterRoutingFixture.state(first)
+      val initial = _reviewed_state_(first)
       val firstevents = _events_()
 
       Then("the runtime owns the first review opportunity on the actual candidate after both selected checks")

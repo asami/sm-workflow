@@ -1947,6 +1947,14 @@ while True:
       compilerLocator(compact) shouldBe compilerLocator(original)
       compilerLocator(compact.copy(receipts = Vector(managed.copy(
         managedSbt = Some(reference.copy(stdoutComplete = false)))))) shouldBe None
+      val root = Path.of("/work")
+      val text = "// unrelated\n" * 394 + source + "\n"
+      def _edit_(value: RepositorySyncNativeMergeValidation.Receipt, content: String) =
+        compilerEdit(value, check.kind, diagnosis, root, original.candidate.tree, Vector("src/A.scala" -> content))
+      Vector(receipt, managed).foreach(value => _edit_(value, text) shouldBe
+        Some("src/A.scala" -> text.replace("error.message", "error.getMessage")))
+      _edit_(receipt, text.replace("error.message", "other.message")) shouldBe None
+      compilerEdit(receipt, check.kind, diagnosis, root, original.candidate.tree, Vector("src/B.scala" -> text)) shouldBe None
       val changed = receipt.copy(stdout = output + "changed")
       deterministicCompilerFinding(original.copy(receipts = Vector(changed))) shouldBe None
     }

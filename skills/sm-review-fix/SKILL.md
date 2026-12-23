@@ -191,6 +191,13 @@ A semantic return is not native acceptance.
 
 Retain the original review, context and every original finding identity. Return exact ordered reviewDispositions linking actual changed paths and selected checks. Mechanical resolution needs no redundant review; unsettled meaning receives affected independent review. No implicit commit.
 
+On a compiler failure, `Advance` can repair one shared cause itself and run the
+original checks again, as described in
+[shared compiler cause repair](../../docs/spec/runtime-owned-repair-control.md#shared-compiler-cause-repair).
+A `Progress` result needs only the next ordinary Advance. Do not repeat that
+repair by hand. When the runtime issues a `Request`, perform that work normally. The original
+findings, conditions and references remain in force.
+
 For another existing chat, obtain genuine direction for the exact destination,
 objective/effects and result return unless already authorized. Retain distinct
 requester and destination identities. Send through the existing authorized chat

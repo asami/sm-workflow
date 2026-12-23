@@ -16,7 +16,8 @@ import RepositorySyncNativeConflictInput as I
   * they are not native issued work or independent reviewer/effect evidence.
   * @since   Oct. 15, 2026
   *  version Oct. 24, 2026
-  * @version Nov. 18, 2026
+  *  version Nov. 18, 2026
+  * @version Dec. 23, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
@@ -227,6 +228,74 @@ final class RepositorySyncNativeMergeRepairSpec extends AnyWordSpec with Matcher
         M.inputCodec.decode(M.inputCodec.encode(changed)).isLeft shouldBe true
       }
       M.admitRequestC(request.copy(findings = _findings), policy).isSuccess shouldBe false
+    }
+  }
+
+  "A failed compilation of the merged candidate" should {
+    val library = "src/main/scala/Library.scala"
+    val uses = Vector("src/main/scala/FirstUse.scala", "src/main/scala/SecondUse.scala")
+    val marker = "UNRELATED_SOURCE_OUTSIDE_THE_REPAIR_CONTEXT"
+    val padding = "// " + marker + "\n" + "// unrelated line\n" * 40
+    val files = (M.File(library, padding + "object Library {\n  def renamed(value: Int): Int = value\n}\n") +:
+      uses.map(path => M.File(path, padding + "object Use {\n  val result: Int = Library.original(1)\n}\n"))).sortBy(_.path)
+    val output = uses.map(path => Vector(s"[error] -- [E008] Not Found Error: /fixture/$path:43:28 ",
+      "[error] 43 |  val result: Int = Library.original(1)", "[error]    |                    ^^^^^^^^^^^^^^^^",
+      "[error]    |                    value original is not a member of object Library").mkString("\n")).mkString("\n") +
+      "\n[error] two errors found\n[error] (Compile / compileIncremental) Compilation failed\n"
+    val receipt = V.Receipt("compile", "exited", Some(1), output, "", Some(WorkflowSbtValidation.Facts(
+      WorkflowSbtValidation.Kind.Compile, WorkflowSbtValidation.Outcome.Failed, None, None)))
+    val request = M.Request(_review.copy(changedPaths = files.map(_.path), selectedChecks = Vector("compile"),
+      checks = Vector(receipt)), Vector.empty, files, Some("compile"))
+    val root = java.nio.file.Path.of("/fixture")
+    def _proposal_(edits: (String, Int, String, String)*): Json = Json.obj("decision" -> Json.fromString("repaired"),
+      "rationale" -> Json.fromString("Both uses follow the merged definition"), "edits" -> Json.fromValues(edits.map {
+        case (path, line, expected, replacement) => Json.obj("path" -> Json.fromString(path), "firstLine" -> Json.fromInt(line),
+          "lastLine" -> Json.fromInt(line), "expected" -> Json.fromString(expected), "replacement" -> Json.fromString(replacement)) }))
+
+    "use the shared cause context without complete candidate files" in {
+      Given("two merged uses of a definition that the other parent renamed")
+      When("the synchronization entry prepares its included repair")
+      val (context, deferred) = RepositorySyncNativeMergeRepairContinuation.compilerCause(request, root)
+        .getOrElse(fail("The retained compiler failure was not attributed"))
+      Then("the same definition and use selection is supplied and the merged tree remains its candidate")
+      context.candidate shouldBe request.review.indexTree
+      context.cause.definition.map(_.path) shouldBe Some(library)
+      context.cause.findings.map(_.path) shouldBe uses
+      deferred shouldBe empty
+      CompilerCauseRepair.packet(context, deferred).noSpaces should not include marker
+    }
+
+    "restore bounded edits to the complete ordered replacements of the existing owner" in {
+      Given("a proposal for both reported lines")
+      val proposal = _proposal_(uses.map(path => (path, 43, "Library.original", "Library.renamed"))*)
+      When("the entry converts it to its own result")
+      val restored = RepositorySyncNativeMergeRepairContinuation.compilerProposal(request, root, proposal)
+      Then("the result covers every issued file and only the reported uses change")
+      val rows = restored.toOption.get.hcursor.get[Vector[Json]]("replacements").toOption.get
+        .map(row => M.File(row.hcursor.get[String]("path").toOption.get, row.hcursor.get[String]("text").toOption.get))
+      rows shouldBe files.map(file => if (file.path == library) file else file.copy(text = file.text.replace("original", "renamed")))
+      M.admitC(request, M.Result("repaired", "Both uses follow the merged definition", rows),
+        I.Policy(files.map(_.path).toSet)).isSuccess shouldBe true
+    }
+
+    "refuse incomplete context, foreign lines and proposals in another shape" in {
+      Given("the same retained failure")
+      def _convert_(value: Json) = RepositorySyncNativeMergeRepairContinuation.compilerProposal(request, root, value)
+      When("unsuitable proposals are converted")
+      Then("each remains an explicit refusal")
+      _convert_(_proposal_().mapObject(_.add("decision", Json.fromString("insufficient-context")))) shouldBe Left("provider-context-incomplete")
+      _convert_(_proposal_((uses.head, 1, marker, "changed"))) shouldBe Left("proposal-outside-admitted-repair")
+      _convert_(_proposal_((uses.head, 43, "absent", "changed"))) shouldBe Left("proposal-outside-admitted-repair")
+      _convert_(_proposal_().mapObject(_.remove("rationale"))) shouldBe Left("invalid-program-repair-result")
+    }
+
+    "keep the ordinary request for a review finding or an executed test failure" in {
+      Given("a review request and a failed Test that reached its tests")
+      When("the entry looks for a compiler cause")
+      Then("neither is presented as a compiler repair")
+      RepositorySyncNativeMergeRepairContinuation.compilerCause(_request, root) shouldBe None
+      RepositorySyncNativeMergeRepairContinuation.compilerCause(request.copy(review = request.review.copy(checks = Vector(
+        receipt.copy(stdout = "[info] - behavior *** FAILED ***\n[error] (Test / test) sbt.TestsFailedException\n")))), root) shouldBe None
     }
   }
 

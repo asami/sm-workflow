@@ -21,7 +21,7 @@ import RepositorySyncManagedGitObservation as G
 /** Exact input and one managed File application for an ordinary Phase repair.
   * @since   Nov. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 12, 2026
+  * @version Dec. 23, 2026
   */
 private[admission] object GoalPhaseNativeProgramRepair {
   val kind = "phase-repair"
@@ -219,7 +219,8 @@ private[admission] object GoalPhaseNativeProgramRepair {
         val units = if (discovergroups || grouped.nonEmpty) independentUnits(input, material, d.target.root) else Vector.empty
         val groupVersion = if (discovergroups && units.forall(unitPrompt(_, material, assigned).nonEmpty))
           groupedVersion(units.size) else None
-        val scoped = if (grouped.isEmpty) _bounded_prompt(input, material, assigned, managedDiagnostics = managedDiagnostics)
+        val cause = if (grouped.isEmpty) _compiler_cause(input, material, d.target.root, diff) else None
+        val scoped = if (grouped.isEmpty) _bounded_prompt(input, material, assigned, managedDiagnostics = managedDiagnostics, cause = cause)
           else units.headOption.flatMap(unitPrompt(_, material, assigned))
         if (groupVersion.nonEmpty) Consequence.success(Right(Preflight.Grouped(groupVersion.get)))
         else if (grouped.exists(count => count != units.size || !units.forall(unitPrompt(_, material, assigned).nonEmpty)))
@@ -637,7 +638,7 @@ private[admission] object GoalPhaseNativeProgramRepair {
     diagnostic <- DeterministicRepair.compilerEligibility(failure.validation).toOption.collect { case Vector(one) => one }
     path <- DeterministicRepair.compilerOwnedPath(root, diagnostic, material.files.map(_.path).toSet).toOption
     ranges <- _initial_ranges(input, material)
-    _ <- Option.when(ranges.nonEmpty && ranges.forall(_.path == path) &&
+    _ <- Option.when(ranges.nonEmpty && (_shared_cause(material) || ranges.forall(_.path == path)) &&
       ranges.exists(r => r.firstLine <= diagnostic.line && diagnostic.line <= r.lastLine))(())
   } yield ()).nonEmpty
 
@@ -980,7 +981,8 @@ private[admission] object GoalPhaseNativeProgramRepair {
     val files = material.files.map(file => file.path -> file.text)
     if (input.checkFailure.nonEmpty) for {
       receipt <- input.checkFailure.flatMap(_.validation.receipts.lastOption)
-      ranges <- if (receipt.managedSbt.nonEmpty && managedDiagnostics.isEmpty && material.promptForm.contains("bounded")) for {
+      ranges <- if (managedDiagnostics.isEmpty && material.promptForm.contains("bounded") &&
+          (receipt.managedSbt.nonEmpty || _shared_cause(material))) for {
         line <- material.issuedPrompt.flatMap(_.linesIterator.toVector.lastOption)
         json <- io.circe.parser.parse(line).toOption
         if json.hcursor.get[String]("candidate").contains(material.tree) &&
@@ -996,9 +998,24 @@ private[admission] object GoalPhaseNativeProgramRepair {
     else None
   }
 
+  private def _compiler_cause(input: S.Request, material: Material, root: java.nio.file.Path,
+    diff: String): Option[(CompilerCauseRepair.Context, Vector[CompilerCauseRepair.Cause])] = for {
+    failure <- input.checkFailure
+    (receipt, check) <- failure.validation.receipts.zip(failure.validation.selected).lastOption
+    view = receipt.managedSbt.flatMap(_.diagnosis).map(_.copy(sourceRevision = failure.validation.sourceRevision)).getOrElse(
+      IncrementalSbtFailureDiagnosis.extract(receipt, check.kind, failure.validation.sourceRevision, failure.validation.candidate))
+    prepared <- CompilerCauseRepair.prepare(view, root, material.tree, material.files.map(f => f.path -> f.text), diff).toOption
+  } yield prepared
+
+  // Prompts issued before the shared cause context keep their original derivation.
+  private def _shared_cause(material: Material): Boolean = material.issuedPrompt
+    .flatMap(_.linesIterator.toVector.lastOption).flatMap(io.circe.parser.parse(_).toOption)
+    .exists(_.hcursor.downField("failedCheck").downField("compilerCause").succeeded)
+
   private def _bounded_prompt(input: S.Request, material: Material, continuation: String,
-    unit: Option[UnitInput] = None, managedDiagnostics: Option[(String, String)] = None): Option[String] = for {
-    ranges <- unit.map(_.ranges).orElse(_initial_ranges(input, material, managedDiagnostics))
+    unit: Option[UnitInput] = None, managedDiagnostics: Option[(String, String)] = None,
+    cause: Option[(CompilerCauseRepair.Context, Vector[CompilerCauseRepair.Cause])] = None): Option[String] = for {
+    ranges <- unit.map(_.ranges).orElse(cause.map(_._1.ranges)).orElse(_initial_ranges(input, material, managedDiagnostics))
     if ranges.nonEmpty
     blobs <- material.files.foldLeft(Option(Vector.empty[(String, String)])) { (acc, file) => for {
       prior <- acc
@@ -1009,6 +1026,8 @@ private[admission] object GoalPhaseNativeProgramRepair {
     failure = input.checkFailure.flatMap(_.validation.receipts.lastOption).flatMap { receipt =>
       unit.flatMap(_.diagnostic).map(diagnostic => Json.obj("identity" -> receipt.identity.asJson,
         "exitCode" -> receipt.exitCode.asJson, "diagnostic" -> diagnostic.message.asJson)).orElse(
+        cause.map((selected, deferred) => Json.obj("identity" -> receipt.identity.asJson, "exitCode" -> receipt.exitCode.asJson,
+          "compilerCause" -> CompilerCauseRepair.packet(selected, deferred).mapObject(_.remove("sourceRanges").remove("candidate"))))).orElse(
         _diagnostic_streams(receipt, managedDiagnostics).map { case (stdout, stderr) =>
           Json.obj("identity" -> receipt.identity.asJson, "exitCode" -> receipt.exitCode.asJson,
             "stdout" -> stdout.asJson, "stderr" -> stderr.asJson)

@@ -2523,10 +2523,11 @@ effective. Ordinary Advance can replace a conclusively unsent historical
 missing-origin attempt after the origin becomes available.
 
 New Phase and difficult or unclassified Step designs use the Astra family.
-New routine Step designs use Sol. Until the Textus AI caller interface exposes
+New routine Step designs use Terra. Until the Textus AI caller interface exposes
 the family directly for designs, the strategy resolver reads the existing
-effective `textus.ai.model-families.astra` and `.sol` settings, with packaged
-defaults `gpt-6.3-astra` and `gpt-6.2-sol`. New launch choices require a
+effective `textus.ai.model-families.astra` and `.terra` settings, with packaged
+defaults `gpt-6.3-astra` and `gpt-6.1-terra`. A retained Sol request keeps its
+`.sol` setting and packaged default `gpt-6.2-sol`. New launch choices require a
 versioned model from the requested family. An issued claim keeps the
 concrete model and reasoning effort captured at selection.
 

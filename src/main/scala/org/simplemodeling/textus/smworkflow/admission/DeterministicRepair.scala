@@ -18,7 +18,7 @@ import scala.util.Try
 /** Producer-neutral, revision-bound proposals. Admission does not apply edits.
   * @since   Nov. 22, 2026
   *  version Nov. 27, 2026
-  * @version Dec. 12, 2026
+  * @version Dec. 23, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object DeterministicRepair {
@@ -592,6 +592,22 @@ private[smworkflow] object DeterministicRepair {
     (record.identity: InstanceIdentity) == (source.identity: InstanceIdentity) &&
       (record.definition: DefinitionBinding) == (source.definition: DefinitionBinding) &&
       record.revision.value <= source.revision.value && source.history.startsWith(record.history)
+
+  /** The exact built-in correction for a failed check of a bounded Task. It
+    * needs no AI. The caller keeps the file intent, revalidation and closure. */
+  private[admission] def compilerEdit(receipt: RepositorySyncNativeMergeValidation.Receipt,
+    kind: WorkflowSbtValidation.Kind, view: IncrementalSbtFailureDiagnosis.View, root: Path, candidate: String,
+    files: Vector[(String, String)]): Option[(String, String)] = for {
+    finding <- if (receipt.managedSbt.nonEmpty) receipt.managedSbt.flatMap(_.compilerFinding)
+      else retainedCompilerFinding(receipt, kind, view)
+    if finding.checkIdentity == receipt.identity
+    path <- compilerOwnedPath(root, CompilerLocator(finding.checkIdentity, finding.reportedPath, finding.line,
+      finding.column, ""), files.map(_._1).toSet).toOption
+    text <- files.find(_._1 == path).map(_._2)
+    document = Document(root.resolve(path).toUri.toString, candidate, 0, text)
+    updated <- _compiler_patch(finding, document, candidate + ":" + finding.checkIdentity).toOption
+    if updated != text
+  } yield path -> updated
 
   private def _compiler_patch(finding: DeterministicCompilerFinding,
     document: Document, reference: String): Either[String, String] = {

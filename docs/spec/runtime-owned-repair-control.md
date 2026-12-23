@@ -146,6 +146,50 @@ consumer as business context; it grants no consumer access, state transition,
 count change or replay authority. Qualification and actual consumer adoption
 remain separate evidence.
 
+## Shared compiler cause repair
+
+`CompilerCauseRepair` owns one interpretation of a retained compiler failure for
+`sm-goal-phase`, `sm-test-fix`, `sm-review-fix`, `sm-goal-task`,
+`sm-delegate-task` and `sm-repository-sync`. It reads the diagnosis and the exact
+candidate text. Each entry point keeps its own storage, authority, provider
+attempt, counters, review and closure.
+
+| Rule | Behavior |
+| --- | --- |
+| Inventory | A truncated, unlocated or unowned diagnostic refuses the shared path. The entry point then uses its ordinary repair. |
+| Cause | Findings share a cause only when each names the same unique definition in the candidate, or a definition that the candidate removed. A definition counts only at top level or directly in a type. Its owner and package must match the diagnostic, or its scope must contain the use. A local value never counts. Equal text alone never joins findings, even in one file. |
+| Order | One cause is issued at a time. A definition with several uses goes first. Other causes are counted, but the request contains neither their diagnostics nor their locations. |
+| Context | The request contains the definition and one representative use with up to 12 lines on each side, and only the reported line of each other use. |
+| More evidence | One `insufficient-context` reply can add up to 10 ranges of 200 lines from the candidate files. A repeated, foreign or unbounded range is refused. `sm-repository-sync` does not use this step. Its ordinary work already contains every complete candidate file, so `insufficient-context` becomes that work. |
+| Edits | Each edit must match its exact text once within an issued range. Overlapping, ambiguous and stale edits are refused before any file changes. |
+| Revalidation | The changed candidate runs its original checks again. The next request comes only from the new diagnosis, so a cleared diagnostic creates no work. |
+
+For `sm-test-fix`, `sm-review-fix`, `sm-goal-task` and `sm-delegate-task`, the
+runtime first applies the built-in correction described in
+[Scala 3 Circe error member](deterministic-diagnostic-repair.md#scala-3-circe-error-member)
+when it matches exactly. This uses no provider and counts no repair attempt.
+Otherwise the configured typed provider selects a local or included OpenAI route.
+If no route is available, the retained failure becomes ordinary caller work. This
+path never selects paid usage on its own.
+
+This compiler repair does not need independent review before it is sent, because
+the original checks verify it. Review that the Task itself requires still runs
+afterwards. A review-origin FIX keeps its original finding identities, conditions
+and references. A file outside the recorded attribution joins a fixed finding
+only when that finding already changed the definition or representative use of
+the cause.
+
+One retained write intent covers all files of an edit. A partial or uncertain
+write stays unresolved and is not applied again, even after the cause of the
+failed write is gone. The existing trend rule and
+repair limits decide when repeated repairs stop.
+
+[CompilerCauseRepairSpec](../../src/test/scala/org/simplemodeling/textus/smworkflow/admission/CompilerCauseRepairSpec.scala)
+specifies the shared rules.
+[BoundedWorkCompilerRepairOperationSpec](../../src/test/scala/org/simplemodeling/textus/smworkflow/admission/BoundedWorkIncludedAiSpec.scala)
+runs the four bounded entry points against an actual compiler with an offline
+provider.
+
 ## Runtime restoration
 
 ### Transition before RRC delivery — 2026-10-25 correction
