@@ -38,7 +38,7 @@ final class WorkflowForceClosureSpec extends AnyWordSpec with GivenWhenThen with
       val input = V.GoalTaskInput("sm-workflow", "force-closure-spec", "Specification unfinished implementation",
         NonEmptyVector.one("docs/phase.md"), NonEmptyVector.one("test"), NonEmptyVector.one("objective"),
         NonEmptyVector.one(V.WorkflowArtifactReference("specification-direct-request", "1")), false,
-        "documentation", "off", 10, "direct-instruction", Vector.empty, None, None)
+        "documentation", "off", 10, "direct-instruction", Vector.empty, None, None, None)
       val selection = take(NativeGoalTaskStartInput.prepareC(Map("input" -> "input", "selection-id" -> "closure-selection",
         "participant" -> "participant", "origin" -> "ExplicitHuman", "idempotency-key" -> "closure-start",
         "selection-collection" -> "entity:smworkflow.cli.goal_selection"), _ => input.toRecord().toJsonStringC))

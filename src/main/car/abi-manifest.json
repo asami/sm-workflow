@@ -737,6 +737,13 @@
         },
         {
           "service": "GoalTaskService",
+          "name": "describeGoalTaskRelatedDelivery",
+          "kind": "COMMAND",
+          "input": "GoalTaskRelatedDeliveryInput",
+          "output": "GoalTaskRelatedDeliveryReport"
+        },
+        {
+          "service": "GoalTaskService",
           "name": "describeGoalTaskRepairContinuation",
           "kind": "COMMAND",
           "input": "GoalTaskRepairContinuationDescriptionInput",
@@ -6953,6 +6960,210 @@
           ]
         },
         {
+          "name": "GoalTaskWorkUnit",
+          "kind": "value",
+          "fields": [
+            {
+              "name": "identity",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "objective",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "ownedPaths",
+              "type": "string",
+              "multiplicity": "+",
+              "required": true
+            },
+            {
+              "name": "conditions",
+              "type": "string",
+              "multiplicity": "+",
+              "required": true
+            },
+            {
+              "name": "dependencies",
+              "type": "string",
+              "multiplicity": "*",
+              "required": false
+            }
+          ]
+        },
+        {
+          "name": "GoalTaskRelatedRepository",
+          "kind": "value",
+          "fields": [
+            {
+              "name": "repositoryIdentity",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "requestIdentity",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            }
+          ]
+        },
+        {
+          "name": "GoalTaskComposition",
+          "kind": "value",
+          "fields": [
+            {
+              "name": "units",
+              "type": "GoalTaskWorkUnit",
+              "multiplicity": "*",
+              "required": false
+            },
+            {
+              "name": "relatedRepositories",
+              "type": "GoalTaskRelatedRepository",
+              "multiplicity": "*",
+              "required": false
+            }
+          ]
+        },
+        {
+          "name": "GoalTaskRelatedDeliverySession",
+          "kind": "value",
+          "fields": [
+            {
+              "name": "requestIdentity",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "sessionId",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            }
+          ]
+        },
+        {
+          "name": "GoalTaskRelatedDeliveryInput",
+          "kind": "value",
+          "fields": [
+            {
+              "name": "sessionId",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "deliveries",
+              "type": "GoalTaskRelatedDeliverySession",
+              "multiplicity": "*",
+              "required": false
+            }
+          ]
+        },
+        {
+          "name": "GoalTaskRepositoryOutcome",
+          "kind": "value",
+          "fields": [
+            {
+              "name": "repositoryIdentity",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "requestIdentity",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "sessionId",
+              "type": "string",
+              "multiplicity": "?",
+              "required": false
+            },
+            {
+              "name": "checkpoint",
+              "type": "string",
+              "multiplicity": "?",
+              "required": false
+            },
+            {
+              "name": "status",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "detail",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "commit",
+              "type": "string",
+              "multiplicity": "?",
+              "required": false
+            },
+            {
+              "name": "publication",
+              "type": "string",
+              "multiplicity": "?",
+              "required": false
+            },
+            {
+              "name": "synchronization",
+              "type": "string",
+              "multiplicity": "?",
+              "required": false
+            }
+          ]
+        },
+        {
+          "name": "GoalTaskRelatedDeliveryReport",
+          "kind": "value",
+          "fields": [
+            {
+              "name": "sessionId",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "outcome",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "message",
+              "type": "string",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "task",
+              "type": "GoalTaskRepositoryOutcome",
+              "multiplicity": "1",
+              "required": true
+            },
+            {
+              "name": "relatedRepositories",
+              "type": "GoalTaskRepositoryOutcome",
+              "multiplicity": "*",
+              "required": false
+            }
+          ]
+        },
+        {
           "name": "GoalTaskInput",
           "kind": "value",
           "fields": [
@@ -7043,6 +7254,12 @@
             {
               "name": "requirementAdoption",
               "type": "WorkflowRequirementAdoption",
+              "multiplicity": "?",
+              "required": false
+            },
+            {
+              "name": "composition",
+              "type": "GoalTaskComposition",
               "multiplicity": "?",
               "required": false
             }

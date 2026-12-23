@@ -102,7 +102,7 @@ final class GoalTaskWorkflowSpec extends AnyWordSpec with GivenWhenThen with Thr
       val publicInput = V.GoalTaskInput("sm-workflow", "public-ad-hoc-task", "Develop the explicitly adopted direct request",
         NonEmptyVector.of("docs/phase.md"), NonEmptyVector.of("test"), NonEmptyVector.of("objective"),
         NonEmptyVector.of(V.WorkflowArtifactReference("direct-instruction", "1")), false, "documentation", "off", 10,
-        "direct-instruction", Vector.empty, None, None)
+        "direct-instruction", Vector.empty, None, None, None)
       val prepared = take(NativeGoalTaskStartInput.prepareC(Map("input" -> "adopted.json", "selection-id" -> "task-selection",
         "participant" -> "participant", "origin" -> "ExplicitHuman", "idempotency-key" -> "public-task-start",
         "selection-collection" -> "entity:smworkflow.cli.goal_selection"), name =>
@@ -219,6 +219,7 @@ final class GoalTaskWorkflowSpec extends AnyWordSpec with GivenWhenThen with Thr
       ThreeWorkflowLauncherAssembly.publishedMcpOperations should contain("GoalTaskService.startGoalTask")
       ThreeWorkflowLauncherAssembly.publishedMcpOperations should contain("GoalTaskService.describeGoalTaskRepairContinuation")
       ThreeWorkflowLauncherAssembly.publishedMcpOperations should contain("GoalTaskService.resumeGoalTaskRepair")
+      ThreeWorkflowLauncherAssembly.publishedMcpOperations should contain("GoalTaskService.describeGoalTaskRelatedDelivery")
       take(StandaloneFixRuntimeCatalog.loadC()).workflowIdentity.value shouldBe "StandaloneFixWorkflow"
       take(GoalPhaseRuntimeCatalog.loadC()).definition.workflowIdentity.value shouldBe "GoalPhaseWorkflow"
     }

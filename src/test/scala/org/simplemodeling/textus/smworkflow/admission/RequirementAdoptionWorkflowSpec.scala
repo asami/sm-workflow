@@ -64,7 +64,7 @@ final class RequirementAdoptionWorkflowSpec extends AnyWordSpec with GivenWhenTh
     entry match {
       case Entry.Task => V.GoalTaskInput("sm-workflow", name, "Explain the adopted term", NonEmptyVector.one(_path),
         NonEmptyVector.one("test"), NonEmptyVector.one(_condition), references, false, "documentation", "off", 10,
-        if (kinds.size == 1) kinds.head else "combined", Vector.empty, None, Some(adoption))
+        if (kinds.size == 1) kinds.head else "combined", Vector.empty, None, Some(adoption), None)
       case Entry.Fix => V.StandaloneFixInput("sm-workflow", name, "Explain the adopted term", NonEmptyVector.one(_path),
         NonEmptyVector.one("test"), NonEmptyVector.one(_condition), references, false, "documentation", "off", 10, Some(adoption))
     }

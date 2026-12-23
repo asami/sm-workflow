@@ -75,7 +75,7 @@ final class NativeGoalTaskValidationContinuationCliSpec extends AnyWordSpec with
         "SPECIFICATION-OWNED author the tiny LineWriter test", NonEmptyVector.one(NativeCommonDelegateTaskFixture.testPath),
         NonEmptyVector.of("fix-check", "test"), NonEmptyVector.one("behavior"),
         NonEmptyVector.one(V.WorkflowArtifactReference("SPECIFICATION-OWNED-request", "1")), false,
-        "code", "required", 10, "direct-instruction", Vector.empty, None, None)
+        "code", "required", 10, "direct-instruction", Vector.empty, None, None, None)
       val inputfile = root.resolve("legacy-task-input.json")
       Files.writeString(inputfile, json(input))
       val preparation = V.WorkflowGoalTaskStartPreparationInput(inputfile.toUri.toASCIIString, "legacy-selection", "participant",

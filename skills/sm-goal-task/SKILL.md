@@ -190,6 +190,15 @@ Name the sources of each adopted condition. Do not turn other source text into
 conditions. An investigation proposal needs the user's recorded approval with its
 exact paths and conditions. Without it, keep the investigation read-only and ask.
 
+When one Task needs dependent work units, or when its result needs deliveries in
+other repositories, fill `composition` by the
+[composition rules](../../docs/spec/goal-task-runtime.md#ordered-work-units-and-related-repositories).
+Work only on the unit that the issued request names, and report the conditions of
+later units as unsatisfied. Request each related delivery through
+[sm-delegate-task](../sm-delegate-task/SKILL.md). Use the related delivery report for
+the overall result, and name every unfinished repository. Do not report one common
+commit.
+
 For a fresh Task, use the intent already established during selection to author
 `workClassification` with separate `implementation`, `repair` and `review`
 members. Use the fields and values in the

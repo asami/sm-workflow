@@ -175,7 +175,8 @@ final class BoundedWorkCompilerRepairOperationSpec extends AnyWordSpec with Give
   override protected def _setup_commands_(root: Path, scenario: String): Vector[Vector[String]] =
     super._setup_commands_(root, scenario).patch(2, Vector(Vector("-C", root.resolve("repository").toString, "add", "--all")), 0)
 
-  private final class Provider(route: Route, answer: (Int, String) => Answer) extends AiRunner {
+  private final class Provider(route: Route, answer: (Int, String) => Answer,
+    conditions: String => Vector[(String, Boolean)] = _ => Vector("behavior" -> true)) extends AiRunner {
     val prompts = scala.collection.mutable.ArrayBuffer.empty[String]
     val schemas = scala.collection.mutable.ArrayBuffer.empty[String]
     def generate(request: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] =
@@ -217,7 +218,7 @@ final class BoundedWorkCompilerRepairOperationSpec extends AnyWordSpec with Give
         val reviewing = prompt.contains("Independently review")
         val value = if (reviewing) Answer("accept", Vector.empty) else answer(prompts.size, prompt)
         val complete = Record.dataAuto("outcome" -> value.outcome, "summary" -> "Specification-owned correction of the reported cause",
-          "findings" -> Vector.empty[String], "conditions" -> Vector(Record.dataAuto("identity" -> "behavior", "satisfied" -> true,
+          "findings" -> Vector.empty[String], "conditions" -> conditions(prompt).map((name, satisfied) => Record.dataAuto("identity" -> name, "satisfied" -> satisfied,
             "detail" -> "The reported uses follow the changed definition")), "unresolvedQuestions" -> Vector.empty[String],
           "edits" -> value.edits.map(edit => Record.dataAuto("path" -> edit.path, "firstLine" -> edit.firstLine,
             "lastLine" -> edit.lastLine, "expected" -> edit.expected, "replacement" -> edit.replacement)),
@@ -282,14 +283,16 @@ final class BoundedWorkCompilerRepairOperationSpec extends AnyWordSpec with Give
       withClue(s"Last view=$view; stage=${value.state.stage}; included=${value.includedAi}: ") { condition(view, value) shouldBe true }
       view -> value
     }
-    def submit(issued: V.WorkflowIssuedWorkContext, dispositions: Vector[V.StandaloneReviewFixDisposition] = Vector.empty): Unit = {
+    def submit(issued: V.WorkflowIssuedWorkContext, dispositions: Vector[V.StandaloneReviewFixDisposition] = Vector.empty,
+      conditions: Vector[(String, Boolean)] = Vector("behavior" -> true), identity: String = "compiler-repair-implementation"): Unit = {
       val summary = "SPECIFICATION-OWNED implementation renames the library operation"
-      val reference = V.WorkflowArtifactReference("compiler-repair-implementation", "1")
+      val reference = V.WorkflowArtifactReference(identity, "1")
       val result: Any = entry match {
         case Entry.Fix | Entry.ReviewFix => V.StandaloneFixWorkResult("completed", summary, Vector.empty,
           NonEmptyVector.one(V.StandaloneFixCondition("behavior", true, summary)), Vector.empty, None, None, dispositions)
         case Entry.GoalTask => V.GoalTaskWorkResult("completed", summary, Vector.empty,
-          NonEmptyVector.one(V.GoalTaskCondition("behavior", true, summary)), Vector.empty, None, None)
+          NonEmptyVector.fromVectorUnsafe(conditions.map((name, satisfied) => V.GoalTaskCondition(name, satisfied, summary))),
+          Vector.empty, None, None)
         case Entry.DelegateTask => V.DelegateTaskWorkResult("completed", summary, Vector.empty,
           NonEmptyVector.one(V.DelegateTaskCondition("behavior", true, summary)), Vector.empty, None, None)
       }
@@ -305,11 +308,14 @@ final class BoundedWorkCompilerRepairOperationSpec extends AnyWordSpec with Give
     }
   }
 
-  private def _input(entry: Entry, adoption: Option[V.WorkflowRequirementAdoption] = None): (org.goldenport.record.RecordPresentable, Map[String, String] => Consequence[Record]) = {
+  private def _input(entry: Entry, adoption: Option[V.WorkflowRequirementAdoption] = None,
+    composition: Option[V.GoalTaskComposition] = None,
+    authority: NonEmptyVector[V.WorkflowArtifactReference] = _authority): (org.goldenport.record.RecordPresentable, Map[String, String] => Consequence[Record]) = {
     val objective = "Rename the library operation and keep every use compiling"
     val owned = NonEmptyVector.fromVectorUnsafe(_paths)
-    val conditions = NonEmptyVector.one("behavior")
-    val sources = adoption.fold(_authority)(_.sources.map(_.reference))
+    val conditions = NonEmptyVector.fromVector(composition.toVector.flatMap(_.units.toVector.flatMap(_.conditions.toVector)).sorted)
+      .getOrElse(NonEmptyVector.one("behavior"))
+    val sources = adoption.fold(authority)(_.sources.map(_.reference))
     val kind = adoption.map(_.sources.toVector.map(_.kind).distinct).fold("direct-instruction")(kinds =>
       if (kinds.size == 1) kinds.head else "combined")
     entry match {
@@ -324,7 +330,7 @@ final class BoundedWorkCompilerRepairOperationSpec extends AnyWordSpec with Give
         value -> (NativeStandaloneReviewFixStartInput.prepareC(_, _ => value.toRecord().toJsonStringC))
       case Entry.GoalTask =>
         val value = V.GoalTaskInput("sm-workflow", "compiler-repair", objective, owned, _checks, conditions, sources, false,
-          "code", "off", 10, kind, Vector.empty, None, adoption)
+          "code", "off", 10, kind, Vector.empty, None, adoption, composition)
         value -> (NativeGoalTaskStartInput.prepareC(_, _ => value.toRecord().toJsonStringC))
       case Entry.DelegateTask =>
         val value = V.DelegateTaskInput("sm-workflow", "compiler-repair", objective, owned, _checks, conditions, _authority, true,
@@ -339,10 +345,12 @@ final class BoundedWorkCompilerRepairOperationSpec extends AnyWordSpec with Give
     * its uses, through the ordinary assignments of the selected entry. */
   private def _with_failure(entry: Entry, provider: Option[Provider], scenario: String = "Compiler",
     change: Episode => Unit = _.write(_library, _library_renamed),
-    adoption: Path => Option[V.WorkflowRequirementAdoption] = _ => None, retain: Boolean = false)(task: Episode => Unit): Unit = {
+    adoption: Path => Option[V.WorkflowRequirementAdoption] = _ => None, retain: Boolean = false,
+    composition: Option[V.GoalTaskComposition] = None, submitted: Vector[(String, Boolean)] = Vector("behavior" -> true))(
+    task: Episode => Unit): Unit = {
     val parent = Files.createDirectories(Path.of("target/sm-workflow/work/compiler-repair").toAbsolutePath)
     val root = Files.createTempDirectory(parent, entry.toString.toLowerCase + "-").toRealPath()
-    val (input, preparation) = _input(entry, adoption(root))
+    val (input, preparation) = _input(entry, adoption(root), composition, if (retain) _request_document(root) else _authority)
     val selection = take(preparation(Map("input" -> "selected.json", "selection-id" -> "compiler-selection",
       "participant" -> "participant", "origin" -> "ExplicitHuman", "idempotency-key" -> "compiler-start",
       "selection-collection" -> "entity:smworkflow.cli.goal_selection")))
@@ -368,10 +376,18 @@ final class BoundedWorkCompilerRepairOperationSpec extends AnyWordSpec with Give
         val issued = episode.until(3)((view, _) => view.kind == "Request")._1.issued.get
         change(episode)
         episode.submit(issued, if (entry != Entry.ReviewFix) Vector.empty else Vector(V.StandaloneReviewFixDisposition(
-          "finding-1", "fixed", "mechanical", "The operation uses the adopted term", Vector(_library), Vector("test-only"))))
+          "finding-1", "fixed", "mechanical", "The operation uses the adopted term", Vector(_library), Vector("test-only"))),
+          submitted)
       }
       task(episode)
     }
+  }
+
+  /** The request as a readable file. A provider review needs the content of every source. */
+  private def _request_document(root: Path): NonEmptyVector[V.WorkflowArtifactReference] = {
+    val document = Files.createDirectories(root.resolve("sources")).resolve("request.md")
+    Files.writeString(document, "Rename the library operation and keep every use compiling.\n")
+    NonEmptyVector.one(V.WorkflowArtifactReference(document.toUri.toString, "1"))
   }
 
   /** Managed evidence keeps the source documents that a provider receives. */
@@ -650,6 +666,48 @@ final class BoundedWorkCompilerRepairOperationSpec extends AnyWordSpec with Give
         _repairs(provider) shouldBe empty
         value.state.automaticCount shouldBe 0
         value.state.ordinaryCount shouldBe 0
+      }
+    }
+  }
+
+  "A Task with a dependent work unit" should {
+    "repair and check each unit, then create one reviewed commit" in {
+      Given("a second unit that needs the renamed operation of the first unit")
+      def _unit_(name: String, objective: String, condition: String, paths: NonEmptyVector[String], dependencies: String*) =
+        V.GoalTaskWorkUnit(name, objective, paths, NonEmptyVector.one(condition), dependencies.toVector)
+      val composition = V.GoalTaskComposition(Vector(
+        _unit_("description", "Describe the renamed operation at its use", "described", NonEmptyVector.one(_second), "rename"),
+        _unit_("rename", "Rename the library operation", "behavior", NonEmptyVector.fromVectorUnsafe(_paths))), Vector.empty)
+      val provider = new Provider(Route.Local, _both, prompt =>
+        Vector("behavior" -> true, "described" -> prompt.contains("Independently review")))
+      _with_failure(Entry.GoalTask, Some(provider), composition = Some(composition), retain = true,
+        submitted = Vector("behavior" -> true, "described" -> false)) { episode =>
+        val base = episode.head
+        When("the first unit fails its compilation and the shared repair corrects it")
+        val (next, first) = episode.until(8)((view, current) => view.kind == "Request" && current.state.finishedUnits.nonEmpty)
+        Then("only then the dependent unit is requested, with the repair count retained and no review or commit")
+        first.state.stage shouldBe "Implement"
+        next.message should include ("Work only on unit 2, description")
+        _repairs(provider).size shouldBe 1
+        _repairs(provider).head should include ("Work only on unit 1, rename")
+        provider.prompts.size shouldBe 1
+        first.state.automaticCount shouldBe 1
+        episode.head shouldBe base
+        When("the second unit is submitted and ordinary Advance finishes the Task")
+        episode.write(_second, episode.text(_second) + "// Library.renamed returns its argument.\n")
+        episode.submit(next.issued.get, conditions = Vector("behavior" -> true, "described" -> true), identity = "description-implementation")
+        val (_, done) = episode.until(12)((_, current) => current.state.commit.nonEmpty)
+        Then("one integrated review covers both units and one commit contains their changes")
+        val reviews = provider.prompts.toVector.filter(_.contains("Independently review"))
+        reviews.size shouldBe 1
+        reviews.head should include ("All 2 work units of this Task passed their checks")
+        done.state.finishedUnits.get.map(_.identity) shouldBe Vector("rename", "description")
+        done.state.finishedUnits.get.map(_.candidateTree).distinct.size shouldBe 2
+        done.state.finishedUnits.get.last.candidateTree shouldBe done.state.commit.get.tree
+        done.state.automaticCount shouldBe 1
+        done.state.commit.map(_.identity) shouldBe Some(episode.head)
+        done.state.commit.map(_.parent) shouldBe Some(base)
+        done.state.candidate.get.paths.sorted shouldBe _paths.sorted
       }
     }
   }

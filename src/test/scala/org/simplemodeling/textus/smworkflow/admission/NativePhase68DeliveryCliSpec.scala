@@ -110,7 +110,7 @@ final class NativePhase68DeliveryCliSpec extends AnyWordSpec with Matchers with 
     "Retain the actual issued documentation request through independent installed commands",
     NonEmptyVector.one("docs/phase.md"), NonEmptyVector.one("test"), NonEmptyVector.one("objective"),
     NonEmptyVector.one(V.WorkflowArtifactReference("specification-owned-request", "1")), false,
-    "documentation", "off", 10, "direct-instruction", Vector.empty, None, None)
+    "documentation", "off", 10, "direct-instruction", Vector.empty, None, None, None)
   private def _task_start(scenario: F.Scenario): F.Result = {
     _prepare(scenario, "prepareGoalTaskStart", V.WorkflowGoalTaskStartPreparationInput(
       _file(scenario, "task-input", _task), "task-selection", "participant", "ExplicitHuman", "task-start",

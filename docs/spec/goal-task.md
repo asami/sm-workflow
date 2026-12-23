@@ -26,6 +26,11 @@ Later source edits do not silently change an active Task's adopted requirements.
 The [requirement source rules](goal-task-runtime.md#requirement-sources-and-approved-proposals)
 define how the input attributes each condition to its sources.
 
+A Task can contain ordered work units and can name related repositories. The
+units share one Session, one review and one local commit. A related repository
+keeps its own DelegateTask. See
+[Ordered work units and related repositories](goal-task-runtime.md#ordered-work-units-and-related-repositories).
+
 ## Shared execution and distinct completion
 
 | Entry | Acceptance and completion |

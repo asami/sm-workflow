@@ -46,7 +46,7 @@ final class NativeGoalTaskScopeCorrectionCliSpec extends AnyWordSpec with Matche
       val request = V.GoalTaskInput(scenario.host.goal.input.repositoryIdentity, "specification-deferred-scope",
         "SPECIFICATION-OWNED additive same-purpose inventory", NonEmptyVector.one("docs/phase.md"), NonEmptyVector.one("test"),
         NonEmptyVector.one("behavior"), NonEmptyVector.one(V.WorkflowArtifactReference("specification-source", "1")),
-        false, "documentation", "off", 10, "direct-instruction", Vector.empty, None, None)
+        false, "documentation", "off", 10, "direct-instruction", Vector.empty, None, None, None)
       val repository = Path.of(scenario.host.target.root)
       val head = scenario.candidateHead
       val index = scenario.candidateIndexDiff

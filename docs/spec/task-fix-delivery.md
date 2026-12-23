@@ -134,6 +134,11 @@ termination alone does not prove a descendant test or Git effect. Information
 absence remains partial/unavailable. Reuse already available observations or an
 explicit finite information request; no status-only AI turns or timer monitoring.
 
+A Task can name several deliveries as related repositories. The
+[related delivery report](goal-task-runtime.md#ordered-work-units-and-related-repositories)
+lists each repository separately. It neither adopts a delivery nor changes a
+destination Session.
+
 ## Installation and preservation boundary
 
 The owning runtime publishes the new candidate through its existing authorized

@@ -93,7 +93,7 @@ private[smworkflow] trait SmWorkflowGeneratedHelpBehavior extends AnyWordSpec wi
     SmWorkflowComponent.StandaloneFixSemanticAdmissionServiceService -> Vector("admitStandaloneFixReview"),
     SmWorkflowComponent.GoalTaskServiceService -> Vector("startGoalTask", "advanceGoalTask", "submitGoalTaskWorkResult", "resolveGoalTaskDiagnosticInformation",
       "describeGoalTaskMalformedIssuedWorkRecovery", "recoverGoalTaskMalformedIssuedWork",
-      "describeGoalTaskScopeCorrection", "correctGoalTaskScope", "describeGoalTaskRepairContinuation", "resumeGoalTaskRepair",
+      "describeGoalTaskScopeCorrection", "correctGoalTaskScope", "describeGoalTaskRelatedDelivery", "describeGoalTaskRepairContinuation", "resumeGoalTaskRepair",
       "describeGoalTaskValidationContinuation", "adoptGoalTaskValidationContinuation",
       "describeGoalTaskUnverifiedValidationContinuation", "adoptGoalTaskUnverifiedValidationContinuation"),
     SmWorkflowComponent.DelegateTaskServiceService -> Vector("startDelegateTask", "advanceDelegateTask",

@@ -26,7 +26,8 @@ private[smworkflow] object StandaloneFixExecution {
     reviewOrigin: Option[StandaloneReviewFix.Origin] = None, delegation: Option[DelegateTask.Contract] = None,
     submissionConditions: Option[Vector[String]] = None, workClassification: Option[GoalPhaseWorkClassification.Assignment] = None,
     commitSelection: Option[CommitExisting.Selection] = None,
-    requirementAdoption: Option[RequirementAdoption.Adoption] = None)
+    requirementAdoption: Option[RequirementAdoption.Adoption] = None,
+    composition: Option[TaskComposition.Composition] = None)
   final case class Task(sourceKind: String, dependencies: Vector[String])
   final case class CommitExecution(outcome: String, selectedPaths: Vector[String], termination: String,
     exitCode: Option[Int], stdout: String, stderr: String)
@@ -65,7 +66,8 @@ private[smworkflow] object StandaloneFixExecution {
     fixCheckSuppressedChecks: Option[Vector[String]] = None,
     validationExecutionError: Option[RepositorySyncNativeProgressStore.ValidationExecutionError] = None,
     repairWindowStart: Option[Int] = None,
-    acceptanceRevisions: Option[Vector[DelegateTaskAcceptanceRevision.Amendment]] = None) {
+    acceptanceRevisions: Option[Vector[DelegateTaskAcceptanceRevision.Amendment]] = None,
+    finishedUnits: Option[Vector[TaskComposition.Finished]] = None) {
     def effectiveScalaLint: String = if (fixCheckSuppressedChecks.nonEmpty) "off" else input.scalaLint
     def effectiveRepairLimit: Int = repairWindowStart.fold(repairControl.effectiveLimit)(repairControl.limitFrom(_).getOrElse(0))
   }
@@ -108,7 +110,7 @@ private[smworkflow] object StandaloneFixExecution {
   given Decoder[DeliveryReevaluation] = deriveDecoder
   given Encoder[Input] = deriveEncoder[Input].mapJson(_.mapObject(_.filter {
     case ("task" | "reviewOrigin" | "delegation" | "submissionConditions" | "workClassification" | "commitSelection" |
-      "requirementAdoption", value) => !value.isNull
+      "requirementAdoption" | "composition", value) => !value.isNull
     case _ => true
   }))
   given Decoder[Input] = deriveDecoder
@@ -154,10 +156,11 @@ private[smworkflow] object StandaloneFixExecution {
       "fixCheckSuppressedChecks" -> value.fixCheckSuppressedChecks.asJson,
       "validationExecutionError" -> value.validationExecutionError.asJson,
       "repairWindowStart" -> value.repairWindowStart.asJson,
-      "acceptanceRevisions" -> value.acceptanceRevisions.asJson
+      "acceptanceRevisions" -> value.acceptanceRevisions.asJson,
+      "finishedUnits" -> value.finishedUnits.asJson
     )
     io.circe.Json.obj(fields.filterNot { case (name, json) =>
-      json.isNull && Set("commit", "commitExecution", "projectionWarning", "reviewDispositions", "delivery", "commitReconciliation", "recoveredValidation", "fixCheckSuppressedChecks", "validationExecutionError", "repairWindowStart", "acceptanceRevisions").contains(name)
+      json.isNull && Set("commit", "commitExecution", "projectionWarning", "reviewDispositions", "delivery", "commitReconciliation", "recoveredValidation", "fixCheckSuppressedChecks", "validationExecutionError", "repairWindowStart", "acceptanceRevisions", "finishedUnits").contains(name)
     }*)
   }
   given Decoder[State] = Decoder.instance { cursor =>
@@ -193,10 +196,11 @@ private[smworkflow] object StandaloneFixExecution {
       validationExecutionError <- cursor.get[Option[RepositorySyncNativeProgressStore.ValidationExecutionError]]("validationExecutionError")
       repairWindowStart <- cursor.get[Option[Int]]("repairWindowStart")
       acceptanceRevisions <- cursor.get[Option[Vector[DelegateTaskAcceptanceRevision.Amendment]]]("acceptanceRevisions")
+      finishedUnits <- cursor.get[Option[Vector[TaskComposition.Finished]]]("finishedUnits")
       _ <- Either.cond(repairWindowStart.forall(start => input.delegation.exists(_.role == "destination") &&
         start >= repairControl.effectiveLimit && repairControl.limitFrom(start).exists(automaticCount <= _) &&
         automaticCount >= start), (), io.circe.DecodingFailure("Invalid DelegateTask repair window", cursor.history))
-    } yield State(
+      state = State(
       input = input,
       participant = participant,
       stage = stage,
@@ -227,8 +231,11 @@ private[smworkflow] object StandaloneFixExecution {
       fixCheckSuppressedChecks = fixCheckSuppressedChecks,
       validationExecutionError = validationExecutionError,
       repairWindowStart = repairWindowStart,
-      acceptanceRevisions = acceptanceRevisions
-    )
+      acceptanceRevisions = acceptanceRevisions,
+      finishedUnits = finishedUnits
+      )
+      _ <- Either.cond(TaskComposition.valid(state), (), io.circe.DecodingFailure("Invalid finished work units", cursor.history))
+    } yield state
   }
   private given Encoder[V.WorkflowRetainedWorkReference] = deriveEncoder
   private given Decoder[V.WorkflowRetainedWorkReference] = deriveDecoder
@@ -256,7 +263,8 @@ private[smworkflow] object StandaloneFixExecution {
     input = Input(value.repositoryIdentity, value.requestIdentity, value.objective, value.ownedPaths.toVector,
       value.checks.toVector, value.conditions.toVector, value.sourceReferences.toVector.map(r => ContextReference(r.identity, r.revision)),
       value.reviewRequired, value.kind, value.scalaLint, value.repairLimit, Some(Task(value.sourceKind, value.dependencies.toVector)),
-      workClassification = classification, requirementAdoption = value.requirementAdoption.map(RequirementAdoption.fromPublic))
+      workClassification = classification, requirementAdoption = value.requirementAdoption.map(RequirementAdoption.fromPublic),
+      composition = value.composition.map(TaskComposition.fromPublic))
     _ <- inputC(input)
     _ <- RequirementAdoption.startC(input)
   } yield input
@@ -297,17 +305,18 @@ private[smworkflow] object StandaloneFixExecution {
       }
       _ <- StandaloneReviewFix.inputC(input)
       _ <- RequirementAdoption.inputC(input)
+      _ <- TaskComposition.inputC(input)
     } yield ()
   }
 
   /** Later obligations remain false until post-publication semantic acceptance.
     * Checks and review still execute normally; this only separates evaluation time.
     */
-  def submissionSatisfied(state: State, report: Vector[Condition]): Boolean =
-    report.map(_.identity) == state.input.conditions && report.forall { condition =>
-      if (state.input.submissionConditions.getOrElse(state.input.conditions).contains(condition.identity)) condition.satisfied
-      else !condition.satisfied
-    }
+  def submissionSatisfied(state: State, report: Vector[Condition]): Boolean = {
+    val due = TaskComposition.due(state).orElse(state.input.submissionConditions).getOrElse(state.input.conditions)
+    report.map(_.identity) == state.input.conditions && report.forall(condition =>
+      condition.satisfied == due.contains(condition.identity))
+  }
 
   def deliveryPending(state: State): Boolean = state.input.submissionConditions.nonEmpty &&
     !(state.conditionReport.map(_.identity) == state.input.conditions && state.conditionReport.forall(_.satisfied))
@@ -510,7 +519,11 @@ private[smworkflow] object StandaloneFixExecution {
     message = if (reviewed) "Independent review of the selected changes is required before commit"
       else "Direct commit was requested; no AI review was performed")
 
-  private def _assess_c(state: State): Consequence[State] = for {
+  private def _assess_c(state: State): Consequence[State] = _assess_checks_c(state).flatMap(assessed =>
+    if (assessed.stage != "Review") Consequence.success(assessed)
+    else TaskComposition.passedC(assessed))
+
+  private def _assess_checks_c(state: State): Consequence[State] = for {
     _ <- if (state != null && state.stage == "Assess" && state.candidate.nonEmpty) Consequence.unit
       else invalid("assessment has no current candidate")
     _ <- inputC(state.input)
@@ -636,7 +649,8 @@ private[smworkflow] object StandaloneFixExecution {
         unresolvedQuestions = result.unresolvedQuestions, message = control.stop.getOrElse(result.summary)))
     } else if (work.kind == "Implement") {
       Consequence.success(s.copy(stage = "Inspect", semanticReference = Some(reference),
-        conditionReport = result.conditions, unresolvedQuestions = result.unresolvedQuestions, message = result.summary))
+        conditionReport = result.conditions, unresolvedQuestions = TaskComposition.questions(s, result.unresolvedQuestions),
+        message = result.summary))
     } else {
       val exempt = result.fixAssessment.exists(GoalPhaseFixAssessment.ordinaryCountExempt)
       if (s.generation == Long.MaxValue) invalid("repair generation is exhausted")
@@ -644,7 +658,7 @@ private[smworkflow] object StandaloneFixExecution {
         s.copy(stage = "Inspect", generation = s.generation + 1,
           automaticCount = counts.automatic, ordinaryCount = counts.ordinary,
           semanticReference = Some(reference), conditionReport = result.conditions,
-          unresolvedQuestions = result.unresolvedQuestions, message = result.summary))
+          unresolvedQuestions = TaskComposition.questions(s, result.unresolvedQuestions), message = result.summary))
     }
   } yield next
 

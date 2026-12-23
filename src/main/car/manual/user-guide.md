@@ -217,6 +217,21 @@ or outside it, is refused before a Session exists. Later changes of a source
 document do not change the request. See
 [Requirement sources and approved proposals](../../../../docs/spec/goal-task-runtime.md#requirement-sources-and-approved-proposals).
 
+## Use ordered work units and related repositories in a GoalTask
+
+Set the optional `composition` of `GoalTaskInput` when one Task needs several
+dependent work units. Each unit has its own objective, paths, conditions and
+dependencies. The runtime issues one unit at a time and runs every selected check
+before the next unit. The Task keeps one Session, one repair count, one independent
+review and one local commit.
+
+`composition.relatedRepositories` names deliveries that DelegateTask Sessions own
+in other repositories. Call `GoalTaskService.describeGoalTaskRelatedDelivery` with
+the Task `sessionId` and the known delivery Sessions. The report lists every
+repository with its own outcome and commit. `partial` means that some repositories
+are not finished. The operation changes nothing. See
+[Ordered work units and related repositories](../../../../docs/spec/goal-task-runtime.md#ordered-work-units-and-related-repositories).
+
 ## Continue a GoalTask repair-trend stop
 
 Call `GoalTaskService.describeGoalTaskRepairContinuation` with `sessionId`.

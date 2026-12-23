@@ -165,6 +165,8 @@ final class ComponentPackagingDescriptorSpec extends AnyWordSpec with Matchers w
         Vector("StandaloneReviewFixInput", "StandaloneReviewFixFinding", "StandaloneReviewFixDisposition",
           "WorkflowStandaloneFixStartPreparationInput", "WorkflowStandaloneReviewFixStartPreparationInput",
           "WorkflowRequirementSource", "WorkflowAdoptedRequirement", "WorkflowProposalApproval", "WorkflowRequirementAdoption",
+          "GoalTaskWorkUnit", "GoalTaskRelatedRepository", "GoalTaskComposition", "GoalTaskRelatedDeliverySession",
+          "GoalTaskRelatedDeliveryInput", "GoalTaskRepositoryOutcome", "GoalTaskRelatedDeliveryReport",
           "CommitExistingInput", "WorkflowCommitExistingStartPreparationInput",
           "StartReviewedCommitInput", "StartDirectCommitInput",
           "PrepareReviewedCommitStartInput", "PrepareDirectCommitStartInput",

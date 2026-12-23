@@ -21,7 +21,7 @@ import StandaloneFixExecution.given
   * @since   Oct. 26, 2026
   *  version Oct. 27, 2026
   *  version Nov. 23, 2026
-  * @version Dec.  5, 2026
+  * @version Dec. 23, 2026
   */
 private[smworkflow] object GoalTaskService {
   def bindC(creation: ComponentCreate, declaration: GoalPhaseNativeRun.Declaration): Consequence[spec.ServiceDefinition] =
@@ -60,7 +60,7 @@ private[admission] final class BoundedTaskService(N: BoundedWorkNativeRun) {
       new ThreeWorkflowExternalEvidencePorts(reader).delegateTaskReviewContinuation) ++ DelegateTaskRepairContinuation.operations(h, definition,
       new ThreeWorkflowExternalEvidencePorts(reader).delegateTaskRepairContinuation) else GoalTaskRepairContinuation.operations(h, definition,
       new ThreeWorkflowExternalEvidencePorts(reader).goalTaskRepairContinuation) ++ GoalTaskValidationContinuation.operations(h, definition,
-      new ThreeWorkflowExternalEvidencePorts(reader).goalTaskValidationContinuation)) ++
+      new ThreeWorkflowExternalEvidencePorts(reader).goalTaskValidationContinuation) ++ GoalTaskRelatedDelivery.operations(h, definition)) ++
       BoundedSelectedValidationContinuation.operations(h, definition,
         new ThreeWorkflowExternalEvidencePorts(reader).goalTaskValidationContinuation, N)
     completion <- _completion_c(h, definition, storage, None, None)

@@ -32,7 +32,7 @@ final class GoalTaskScopeCorrectionSpec extends AnyWordSpec with GivenWhenThen w
   private val input = V.GoalTaskInput("sm-workflow", "scope-specification", "Preserve the same purpose",
     NonEmptyVector.one("src/test/scala"), NonEmptyVector.of("compile", "focused"), NonEmptyVector.of("behavior", "delivery"),
     NonEmptyVector.one(V.WorkflowArtifactReference("specification-source", "1")), false, "code", "off", 10,
-    "direct-instruction", Vector.empty, None, None)
+    "direct-instruction", Vector.empty, None, None, None)
   private val checks = Vector(GoalPhaseNativeValidation.Check("compile", 1, WorkflowSbtValidation.Kind.Compile),
     GoalPhaseNativeValidation.Check("focused", 2, WorkflowSbtValidation.Kind.TestOnly))
   override protected def process_plan(root: Path, scenario: String, goal: ThreeWorkflowRuntimeParameters.Goal): Json =

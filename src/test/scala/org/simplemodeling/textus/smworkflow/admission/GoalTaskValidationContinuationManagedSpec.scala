@@ -112,7 +112,7 @@ class GoalTaskValidationContinuationManagedSpec extends AnyWordSpec with GivenWh
         val input = V.GoalTaskInput("sm-workflow", "fixture-validation", "Qualify specification source",
           NonEmptyVector.one("docs/phase.md"), NonEmptyVector.one("test"), NonEmptyVector.one("objective"),
           NonEmptyVector.one(V.WorkflowArtifactReference("specification-source", "1")), true,
-          "code", "required", 10, "direct-instruction", Vector.empty, None, None)
+          "code", "required", 10, "direct-instruction", Vector.empty, None, None, None)
         val prepared = take(NativeGoalTaskStartInput.prepareC(Map("input" -> "input", "selection-id" -> "selection",
           "participant" -> "participant", "origin" -> "ExplicitHuman", "idempotency-key" -> "start",
           "selection-collection" -> "entity:smworkflow.cli.goal_selection"), _ => input.toRecord().toJsonStringC))

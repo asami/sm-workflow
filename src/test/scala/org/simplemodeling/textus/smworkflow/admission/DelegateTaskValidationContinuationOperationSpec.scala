@@ -116,7 +116,7 @@ final class DelegateTaskValidationContinuationOperationSpec extends AnyWordSpec 
         val record = if (family == "GoalTask") V.GoalTaskInput("sm-workflow", "selected-continuation-fixture", "Retain original behavior",
           NonEmptyVector.of("docs/phase.md", _suite_path), NonEmptyVector.of("compile", "focused", "test"), NonEmptyVector.one("behavior"),
           NonEmptyVector.one(V.WorkflowArtifactReference("specification-source", "1")), true, "code", "off", 10,
-          "direct-instruction", Vector.empty, None, None).toRecord() else input.toRecord()
+          "direct-instruction", Vector.empty, None, None, None).toRecord() else input.toRecord()
         val parameters = Map("input" -> "input", "selection-id" -> "selection",
           "participant" -> "participant", "origin" -> "ExplicitHuman", "idempotency-key" -> "start",
           "selection-collection" -> "entity:smworkflow.cli.goal_selection")

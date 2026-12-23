@@ -15580,6 +15580,108 @@ StandaloneFixView
 | repair | WorkflowSemanticWorkClassification | 1 |
 | review | WorkflowSemanticWorkClassification | 1 |
 
+## GoalTaskWorkUnit
+
+### DESCRIPTION
+
+One coherent unit of a Task with its own objective and conditions. Dependencies name other units of the same Task.
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| identity | string | 1 |
+| objective | string | 1 |
+| ownedPaths | string | + |
+| conditions | string | + |
+| dependencies | string | * |
+
+## GoalTaskRelatedRepository
+
+### DESCRIPTION
+
+Another repository whose delivery is owned by a DelegateTask request with this requestIdentity.
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| repositoryIdentity | string | 1 |
+| requestIdentity | string | 1 |
+
+## GoalTaskComposition
+
+### DESCRIPTION
+
+Ordered work units and related repositories of one Task. The Task keeps one Session, one integrated review and one local commit.
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| units | GoalTaskWorkUnit | * |
+| relatedRepositories | GoalTaskRelatedRepository | * |
+
+## GoalTaskRelatedDeliverySession
+
+### DESCRIPTION
+
+The DelegateTask destination Session that owns one named delivery request.
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| requestIdentity | string | 1 |
+| sessionId | string | 1 |
+
+## GoalTaskRelatedDeliveryInput
+
+- input-kind :: COMMAND
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| sessionId | string | 1 |
+| deliveries | GoalTaskRelatedDeliverySession | * |
+
+## GoalTaskRepositoryOutcome
+
+### DESCRIPTION
+
+The retained outcome of one repository. status is delivered, committed, no-change, in-progress, stopped, unconfirmed or not-observed.
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| repositoryIdentity | string | 1 |
+| requestIdentity | string | 1 |
+| sessionId | string | ? |
+| checkpoint | string | ? |
+| status | string | 1 |
+| detail | string | 1 |
+| commit | string | ? |
+| publication | string | ? |
+| synchronization | string | ? |
+
+## GoalTaskRelatedDeliveryReport
+
+### DESCRIPTION
+
+outcome is complete, partial or open. Every repository is listed with its own outcome and commit.
+
+### ATTRIBUTE
+
+| name | type | multiplicity |
+|------+------|--------------|
+| sessionId | string | 1 |
+| outcome | string | 1 |
+| message | string | 1 |
+| task | GoalTaskRepositoryOutcome | 1 |
+| relatedRepositories | GoalTaskRepositoryOutcome | * |
+
 ## GoalTaskInput
 
 - input-kind :: COMMAND
@@ -15603,6 +15705,7 @@ StandaloneFixView
 | dependencies | string | * |
 | workClassification | WorkflowTaskWorkClassification | ? |
 | requirementAdoption | WorkflowRequirementAdoption | ? |
+| composition | GoalTaskComposition | ? |
 
 ## GoalTaskAdvanceInput
 
@@ -15819,6 +15922,10 @@ operation = GoalTaskService.describeGoalTaskValidationContinuation
 #### adoptGoalTaskValidationContinuation
 
 operation = GoalTaskService.adoptGoalTaskValidationContinuation
+
+#### describeGoalTaskRelatedDelivery
+
+operation = GoalTaskService.describeGoalTaskRelatedDelivery
 
 #### describeGoalTaskMalformedIssuedWorkRecovery
 
@@ -16044,6 +16151,34 @@ GoalTaskValidationContinuationInput
 ###### TYPE
 
 GoalTaskValidationContinuationDescriptionResult
+
+#### describeGoalTaskRelatedDelivery
+
+##### DESCRIPTION
+
+Report the outcome of one GoalTask and of each related repository that it names. The report reads the retained DelegateTask destination Sessions of the same store. It runs, adopts, commits and publishes nothing, and it lists unfinished, stopped and unobserved repositories separately.
+
+##### TYPE
+
+COMMAND
+
+##### INPUT
+
+###### TYPE
+
+GoalTaskRelatedDeliveryInput
+
+##### PARAMETER
+
+| name | type | multiplicity |
+|------+------|--------------|
+| input | GoalTaskRelatedDeliveryInput | 1 |
+
+##### OUTPUT
+
+###### TYPE
+
+GoalTaskRelatedDeliveryReport
 
 #### describeGoalTaskMalformedIssuedWorkRecovery
 

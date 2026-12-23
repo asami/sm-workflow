@@ -45,7 +45,7 @@ final class RequirementAdoptionSpec extends AnyWordSpec with Matchers with Given
   private def _task(kind: String, sources: Vector[String], conditions: Vector[String], adoption: Option[V.WorkflowRequirementAdoption],
     paths: Vector[String] = Vector("docs/guide.md")) = V.GoalTaskInput("sm-workflow", "adopted-task", "Implement the adopted conditions",
     _vector(paths), NonEmptyVector.one("test"), _vector(conditions), _vector(sources.map(_reference)), false, "documentation", "off", 10,
-    kind, Vector.empty, None, adoption)
+    kind, Vector.empty, None, adoption, None)
   private def _fix(sources: Vector[String], conditions: Vector[String], adoption: Option[V.WorkflowRequirementAdoption],
     paths: Vector[String] = Vector("docs/guide.md")) = V.StandaloneFixInput("sm-workflow", "adopted-fix", "Repair the adopted conditions",
     _vector(paths), NonEmptyVector.one("test"), _vector(conditions), _vector(sources.map(_reference)), false, "documentation", "off", 10, adoption)

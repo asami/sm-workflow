@@ -112,7 +112,7 @@ final class WorkflowResponseArtifactReferencesSpec extends AnyWordSpec with Give
       val input = V.GoalTaskInput("sm-workflow", "retained-human", "SPECIFICATION-OWNED unresolved adopted objective",
         NonEmptyVector.one("docs/phase.md"), NonEmptyVector.one("test"), NonEmptyVector.one("objective"),
         NonEmptyVector.one(V.WorkflowArtifactReference("specification-original-request", "1")), false,
-        "documentation", "off", 10, "direct-instruction", Vector.empty, None, None)
+        "documentation", "off", 10, "direct-instruction", Vector.empty, None, None, None)
       val prepared = take(NativeGoalTaskStartInput.prepareC(Map("input" -> "selected.json", "selection-id" -> "human-selection",
         "participant" -> "participant", "origin" -> "ExplicitHuman", "idempotency-key" -> "human-start",
         "selection-collection" -> "entity:smworkflow.cli.goal_selection"), _ => input.toRecord().toJsonStringC))

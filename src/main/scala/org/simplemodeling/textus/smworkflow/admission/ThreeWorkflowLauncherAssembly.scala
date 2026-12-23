@@ -58,6 +58,7 @@ private[smworkflow] object ThreeWorkflowLauncherAssembly {
     "GoalTaskService.describeGoalTaskScopeCorrection", "GoalTaskService.correctGoalTaskScope",
     "GoalTaskService.describeGoalTaskValidationContinuation", "GoalTaskService.adoptGoalTaskValidationContinuation",
     "GoalTaskService.describeGoalTaskRepairContinuation", "GoalTaskService.resumeGoalTaskRepair",
+    "GoalTaskService.describeGoalTaskRelatedDelivery",
     "GoalTaskService.describeGoalTaskMalformedIssuedWorkRecovery", "GoalTaskService.recoverGoalTaskMalformedIssuedWork",
     "StandaloneFixService.startStandaloneReviewFix", "StandaloneFixService.startReviewedCommit",
     "StandaloneFixService.startDirectCommit",
