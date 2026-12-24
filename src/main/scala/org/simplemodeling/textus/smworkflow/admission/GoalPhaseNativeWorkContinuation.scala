@@ -43,6 +43,8 @@ import GoalPhaseCurrentSourceArtifactAdoption as Z
 import GoalPhaseDependencyPublicationSourceAlignment as Alignment
 import GoalPhaseCurrentInventoryContinuation as L
 import GoalPhaseDevelopmentReconstruction as X
+import GoalPhaseObligationReconstruction as OR
+import WorkflowObligationReconstruction as WR
 import GoalPhaseSourceHistoryAutomatic as T
 import GoalPhaseDependencyApprovalLineage as AL
 import GoalPhaseCanonicalDependencySourceSuccession as CanonicalSource
@@ -510,7 +512,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     strategyLegacySteps: Option[Set[String]] = None,
     nativeReview: Option[GoalPhaseNativeReviewAttempt.Retained] = None,
     nativeProgramRepair: Option[ProgramRepair.Progress] = None,
-    programRepairSource: Option[(GoalPhaseNativeCandidate.Saved, GoalPhaseNativeValidation.Saved)] = None)
+    programRepairSource: Option[(GoalPhaseNativeCandidate.Saved, GoalPhaseNativeValidation.Saved)] = None,
+    recoveries: Vector[OR.Recovery] = Vector.empty)
   private sealed trait WalkStep
   private final case class ResumeWalk(port: Port, cursor: Cursor) extends WalkStep
   private sealed trait Located extends WalkStep
@@ -1412,10 +1415,16 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       }
     } yield result
 
-    private def _advance_retained_c(identity: String, retained: F.Session, core: ActionCall.Core):
+    private def _advance_retained_c(identity: String, retained: F.Session, core: ActionCall.Core, recovered: Boolean = false):
+      Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] =
+      _initial_cursor_c(retained).flatMap(initial => _walk_traced(retained, initial, core) match {
+        case (_, Consequence.Success(located)) => _advance_located_c(identity, retained, located, core)
+        case (last, Consequence.Failure(refusal)) => last.port._recover_c(identity, retained, last.cursor, refusal, core, recovered)
+      })
+
+    private def _advance_located_c(identity: String, retained: F.Session, selected: Located, core: ActionCall.Core):
       Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = for {
-      initial <- _initial_cursor_c(retained)
-      located <- _walk_assessed_c(retained, initial, core)
+      located <- Consequence.success(selected)
       result <- located match {
         case Human(human, _, cursor) if human.sourceHistoryRecovery.nonEmpty && d.sourceHistoryObservation.nonEmpty => for {
           original <- GoalPhaseNativeHistory.prefixC(retained.current,
@@ -2954,35 +2963,144 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         }
       }
 
-    /** An unreadable later record keeps its original refusal. The refusal then
-      * carries a read-only assessment made from the last verifiable revision. */
-    private def _walk_assessed_c(source: F.Session, cursor: Cursor, core: ActionCall.Core): Consequence[Located] =
-      GoalPhaseNativeWorkContinuation.assessRefusal(GoalPhaseNativeWorkContinuation.walkFrontier[ResumeWalk, Located](
+    /** The ordinary replay, with the last state that it reached. */
+    private def _walk_traced(source: F.Session, cursor: Cursor, core: ActionCall.Core): (ResumeWalk, Consequence[Located]) =
+      GoalPhaseNativeWorkContinuation.walkFrontier[ResumeWalk, Located](
         ResumeWalk(this, cursor)) { step => step.port._walk_step_c(source, step.cursor, None, None, None, core, historyonly = true).map {
           case next: ResumeWalk => Left(next)
           case located: Located => Right(located)
         }
-      })(last =>
-        if (last.cursor.from.revision.value < source.current.revision.value) _obligations_c(source, last.cursor, core)
-        else F.invalid("the replay reached the current revision"))
+      }
 
-    private def _obligations_c(source: F.Session, cursor: Cursor, core: ActionCall.Core): Consequence[org.goldenport.Conclusion] = for {
+    /** An unreadable later record either gives one saved recovery that this Advance
+      * continues, or keeps its original refusal with the assessment and the reason. */
+    private def _recover_c(identity: String, source: F.Session, cursor: Cursor, refusal: org.goldenport.Conclusion,
+      core: ActionCall.Core, recovered: Boolean):
+      Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = {
+      def _refused_(assessment: Consequence[org.goldenport.Conclusion]) =
+        GoalPhaseNativeWorkContinuation.assessRefusal[Unit, org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult](
+          ((), Consequence.Failure(refusal)))(_ => assessment)
+      if (cursor.from.revision.value >= source.current.revision.value)
+        _refused_(F.invalid("the replay reached the current revision"))
+      else _obligations_c(source, cursor, core).flatMap((retained, assessment) =>
+        OR.damagedC(source, d, definition, core, cursor.from, cursor.controller.stage).map(damaged => (retained, assessment, damaged))) match {
+        case Consequence.Failure(conclusion) => _refused_(Consequence.Failure(conclusion))
+        case Consequence.Success((retained, assessment, damaged)) =>
+          val commit = if (OR.closureEntries(source.current, cursor.from).size == retained.followed.size)
+            _proven_commit_c(cursor, core).toOption else None
+          val conditions = OR.conditions(retained, damaged, cursor.recoveries, commit, _recovery_edits(cursor, core),
+            source.current.suspension.nonEmpty, recovered || OR.recoveryEntry(source.current, cursor.from).nonEmpty,
+            d.sourceHistoryObservation.isEmpty && _recovery_supported(cursor))
+          WR.decide(assessment, conditions) match {
+            case WR.Decision.Stop(reason) => _refused_(Consequence.success(Consequence.stateConflict[Unit](
+              "Session reconstruction assessment: " + WR.summary(assessment) + ". " +
+                WR.stopSummary(reason, conditions)).conclusion))
+            case WR.Decision.Resume(response) => for {
+              _ <- GoalPhaseParticipantAdmission.admitC(source.participantIdentity, core.executionContext)
+              recovery <- OR.recoveryC(retained, response, commit, conditions)
+              _ <- acknowledgement("goal-recovery-prepared")
+              saved = OR.saveRecoveryC(source, d, core, cursor.controller, recovery)
+              current <- F.sessionC(identity, d, definition, core)
+              // Another Advance may have saved the same recovery first.
+              _ <- if (OR.recoveryEntry(current.current, cursor.from).nonEmpty) Consequence.unit else saved.map(_ => ())
+              _ <- acknowledgement("goal-recovery-saved")
+              result <- _advance_retained_c(identity, current, core, recovered = true)
+            } yield result.copy(message = result.message + " Recovered from revision " + recovery.verified.revision +
+              " with " + recovery.response + " for " + recovery.scope + ". Damaged records are kept." + (if (response == WR.Response.ReviewOnly)
+                " The lost review led to " + retained.followed.last.progression + "." else ""))
+          }
+      }
+    }
+
+    /** Checks and reviews are repeated only while nothing but their receipt can be lost. */
+    private def _recovery_supported(cursor: Cursor): Boolean = cursor.candidate.exists { candidate =>
+      val controller = cursor.controller
+      def _ordinary_checks_ : Boolean = GoalPhaseNativeValidation.reconstructionScopeAvailable(d, candidate, controller, cursor.from) &&
+        GoalPhaseNativeValidation.selectedChecksC(d, controller.plan, controller.plan.steps.lift(controller.cursor).map(_.identity),
+          controller.phaseFixCheckDeferral.nonEmpty, controller.stepFixCheckSuppression, controller.phaseFixCheckOmitted)
+          .toOption.exists(_.forall(check => check.metadata.isEmpty && check.operation.isEmpty &&
+            check.hostIdentity.isEmpty && check.dependency.isEmpty))
+      controller.stage match {
+        case O.Stage.Review | O.Stage.PhaseReview => cursor.validation.exists(_.payload.outcome.contains("passed"))
+        case O.Stage.Validation => _ordinary_checks_
+        case O.Stage.PhaseValidation => d.localPublication.isEmpty && d.phaseDependencyValidation.isEmpty && _ordinary_checks_
+        case O.Stage.Closing => _ordinary_candidate(candidate)
+        case _ => false
+      }
+    }
+
+    private def _ordinary_candidate(candidate: GoalPhaseNativeCandidate.Saved): Boolean =
+      candidate.payload.committedWork.isEmpty && GoalPhaseQualification.noConsumption(candidate.payload)
+
+    /** Paths whose current content is no longer the checked candidate. */
+    private def _recovery_edits(cursor: Cursor, core: ActionCall.Core): Vector[String] = cursor.candidate.toVector.flatMap { candidate =>
+      (for {
+        actual <- G.observeC(core)
+        index <- G.indexTreeC(core)
+      } yield {
+        val changed = actual.dirty.filterNot(path => GoalPhaseNativeCandidateBoundary.scopedDirty(Vector(path),
+          candidate.payload.selectedPaths, true)).map(_.path)
+        if (changed.nonEmpty || candidate.payload.candidate.exists(_.tree == index)) changed
+        else Vector("a changed staged selection")
+      }).toOption.getOrElse(Vector("source that Git cannot observe"))
+    }
+
+    /** The commit of exactly the accepted candidate on its accepted parent. */
+    private def _proven_commit_c(cursor: Cursor, core: ActionCall.Core): Consequence[O.Commit] =
+      if (cursor.controller.stage != O.Stage.Closing || !cursor.candidate.exists(_ordinary_candidate))
+        F.invalid("only an ordinary accepted Step can be closed by its later commit")
+      else OR.nextCommitC(core, cursor.controller.candidateBase.head).flatMap(commit =>
+        if (cursor.controller.candidate.exists(_.tree == commit.tree)) Consequence.success(commit)
+        else F.invalid("the later commit differs from the accepted candidate"))
+
+    /** Later work was issued only after this closure. The work and its worker keep
+      * their identity, so the proven commit replaces the unreadable receipt on replay. */
+    private def _followed_closure_c(source: F.Session, cursor: Cursor, core: ActionCall.Core): Consequence[Cursor] = {
+      val closures = OR.closureEntries(source.current, cursor.from)
+      if (closures.isEmpty || closures.last.revision == source.current.revision)
+        F.invalid("no later work follows the Step closure")
+      else for {
+        damaged <- OR.damagedC(source, d, definition, core, cursor.from, cursor.controller.stage)
+        _ <- if (damaged.nonEmpty) Consequence.unit else F.invalid("the Step closure records are readable")
+        commit <- _proven_commit_c(cursor, core)
+        state <- OR.closedStateC(cursor.controller, commit, cursor.from.revision.value.toString)
+        last <- GoalPhaseNativeHistory.prefixC(source.current, closures.last.revision)
+        record <- _native_record_c(source, cursor.from, last, "ordered-step-closure:", state.stage)
+        closed <- _closed_cursor_c(cursor, record, state, Some(commit))
+      } yield closed
+    }
+
+    private def _obligations_c(source: F.Session, cursor: Cursor, core: ActionCall.Core): Consequence[(OR.Retained, WR.Assessment)] = for {
       frontier <- GoalPhaseNativeHistory.frontierC(source.current, cursor.from)
       phase = cursor.controller.plan.phase
       selected = cursor.documents.map(_.source).getOrElse(
         GoalPhaseDocumentSource.Source("docs/phase/" + phase + ".md", "docs/phase/" + phase + "-checklist.md"))
-      assessment <- GoalPhaseObligationReconstruction.retainedC(core, GoalPhaseObligationReconstruction.Retained(
-        source.current.identity.value, cursor.controller, frontier, cursor.issues.toVector.flatMap(_.issues),
+      retained = OR.Retained(source.current.identity.value, cursor.controller, frontier, cursor.issues.toVector.flatMap(_.issues),
         source.current.history.filter(_.revision.value > cursor.from.revision.value).map(entry =>
-          GoalPhaseObligationReconstruction.Later(entry.currentProgression.fold("")(_.value), entry.causation.value))),
-        selected.phasePath, selected.checklistPath)
-    } yield Consequence.stateConflict[Unit]("Session reconstruction assessment: " +
-      WorkflowObligationReconstruction.summary(assessment)).conclusion
+          OR.Later(entry.currentProgression.fold("")(_.value), entry.causation.value)))
+      assessment <- OR.retainedC(core, retained, selected.phasePath, selected.checklistPath)
+    } yield retained -> assessment
 
     private def _next_cursor_c(cursor: Cursor): Consequence[ResumeWalk] =
       Consequence.success(ResumeWalk(this, cursor))
 
     private def _walk_step_c(source: F.Session, cursor: Cursor, soughtwork: Option[ContinuationIdentity],
+      soughthuman: Option[ContinuationIdentity], soughtrecording: Option[ContinuationIdentity], core: ActionCall.Core,
+      historyonly: Boolean): Consequence[WalkStep] =
+      if (OR.recoveryEntry(source.current, cursor.from).nonEmpty) _recovered_step_c(source, cursor, core)
+      else _walk_ordinary_step_c(source, cursor, soughtwork, soughthuman, soughtrecording, core, historyonly)
+
+    /** A saved recovery replaces the unreadable interval after its verified revision. */
+    private def _recovered_step_c(source: F.Session, cursor: Cursor, core: ActionCall.Core): Consequence[WalkStep] = for {
+      saved <- OR.retainedRecoveryC(source, core, cursor.from, cursor.controller)
+      next <- if (saved.recovery.commit.nonEmpty) _closed_cursor_c(cursor, saved.record, saved.controller, saved.recovery.commit)
+        else Consequence.success(cursor.copy(from = saved.record,
+          validation = if (saved.recovery.response == WR.Response.RunChecks.toString) None else cursor.validation,
+          nativeReview = None, dailyReviewRetry = None, reissuedUnknownReview = None))
+      result <- _next_cursor_c(next.copy(recoveries = cursor.recoveries :+ saved.recovery))
+    } yield result
+
+    private def _walk_ordinary_step_c(source: F.Session, cursor: Cursor, soughtwork: Option[ContinuationIdentity],
       soughthuman: Option[ContinuationIdentity], soughtrecording: Option[ContinuationIdentity], core: ActionCall.Core,
       historyonly: Boolean): Consequence[WalkStep] =
       source.current.history.find(entry => entry.revision.value > cursor.from.revision.value &&
@@ -4550,37 +4668,24 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         closuredeclaration <- Consequence.success(if (_projection_mode && historyonly)
           d.copy(closureInstallation = StandardWorkflowRuntime.stepClosureForHistory(d.closureInstallation, cursor.controller.plan))
         else d)
-        retained <- if (soughtrecording.nonEmpty || historyonly)
+        retained = if (soughtrecording.nonEmpty || historyonly)
           GoalPhaseNativeClosure.retainedRecordingHistoryOptionC(source, closuredeclaration, core, cursor.from, cursor.controller, cursor.candidate)
         else GoalPhaseNativeClosure.retainedOptionC(source, closuredeclaration, core, cursor.from, cursor.controller, cursor.candidate)
         result <- retained match {
-          case None => for {
+          case Consequence.Failure(refusal) => _followed_closure_c(source, cursor, core) match {
+            case Consequence.Success(closed) => _next_cursor_c(closed)
+            case Consequence.Failure(_) => Consequence.Failure[WalkStep](refusal)
+          }
+          case Consequence.Success(None) => for {
             message <- GoalPhaseNativeClosure.waitMessageC(source, closuredeclaration, core, cursor.from, cursor.controller)
             stopped <- _paused_c(source, cursor.copy(closureSource = Some(cursor.from)), message)
           } yield stopped
-          case Some(value) if value.payload.commit.isEmpty =>
+          case Consequence.Success(Some(value)) if value.payload.commit.isEmpty =>
             Consequence.success[Located](Frontier(cursor.copy(closureSource = Some(cursor.from))))
-          case Some(value) => for {
+          case Consequence.Success(Some(value)) => for {
             record <- _native_record_c(source, cursor.from, value.record, "ordered-step-closure:", value.controller.stage)
-            chain <- _accepted_dependency_c(cursor, record, value.controller)
-            metric = cursor.metricRepairCandidate.filter { observation =>
-              cursor.candidate.flatMap(_.payload.candidate).contains(observation.snapshot) &&
-                value.controller.completed.lastOption.exists(step => step.step == observation.step &&
-                  value.payload.commit.contains(step.commit) && step.commit.tree == observation.snapshot.tree)
-            }.map(observation => observation.copy(commit = value.payload.commit.map(_.identity)))
-            result <- _next_cursor_c(cursor.copy(from = record, controller = value.controller,
-              candidate = None, validation = None,
-              metricRepairCandidate = None, metricRetainedRepairs = cursor.metricRetainedRepairs ++ metric,
-              sourceHistoryRecoveryConsumed = if (value.controller.cursor > cursor.controller.cursor) false
-                else cursor.sourceHistoryRecoveryConsumed,
-              sourceHistoryContinuation = if (value.controller.cursor > cursor.controller.cursor) None
-                else cursor.sourceHistoryContinuation,
-              sourcehistoryfailedrepair = if (value.controller.cursor > cursor.controller.cursor) None
-                else cursor.sourcehistoryfailedrepair,
-              completedCandidates = cursor.completedCandidates ++ cursor.candidate.map(_.payload),
-              completedDependencies = cursor.completedDependencies ++ cursor.validation.map(_.payload)
-                .filter(p => p.dependency.nonEmpty || p.dependencySource.nonEmpty),
-              dependencyChain = chain, stepReviewRequest = None))
+            closed <- _closed_cursor_c(cursor, record, value.controller, value.payload.commit)
+            result <- _next_cursor_c(closed)
           } yield result
         }
       } yield result
@@ -4677,6 +4782,26 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         } yield result
         }
       }
+    }
+
+    /** The next Step starts without the candidate, checks and review of the closed one. */
+    private def _closed_cursor_c(cursor: Cursor, record: InstanceRecord, controller: O.State,
+      commit: Option[O.Commit]): Consequence[Cursor] = _accepted_dependency_c(cursor, record, controller).map { chain =>
+      val metric = cursor.metricRepairCandidate.filter { observation =>
+        cursor.candidate.flatMap(_.payload.candidate).contains(observation.snapshot) &&
+          controller.completed.lastOption.exists(step => step.step == observation.step &&
+            commit.contains(step.commit) && step.commit.tree == observation.snapshot.tree)
+      }.map(observation => observation.copy(commit = commit.map(_.identity)))
+      val advanced = controller.cursor > cursor.controller.cursor
+      cursor.copy(from = record, controller = controller, candidate = None, validation = None,
+        metricRepairCandidate = None, metricRetainedRepairs = cursor.metricRetainedRepairs ++ metric,
+        sourceHistoryRecoveryConsumed = if (advanced) false else cursor.sourceHistoryRecoveryConsumed,
+        sourceHistoryContinuation = if (advanced) None else cursor.sourceHistoryContinuation,
+        sourcehistoryfailedrepair = if (advanced) None else cursor.sourcehistoryfailedrepair,
+        completedCandidates = cursor.completedCandidates ++ cursor.candidate.map(_.payload),
+        completedDependencies = cursor.completedDependencies ++ cursor.validation.map(_.payload)
+          .filter(p => p.dependency.nonEmpty || p.dependencySource.nonEmpty),
+        dependencyChain = chain, stepReviewRequest = None)
     }
 
     private def _native_record_c(source: F.Session, from: InstanceRecord, saved: InstanceRecord,
@@ -8865,6 +8990,13 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       } yield plan.copy(input = input, work = plan.work.copy(current = marked))
     }
 
+    /** Checks that a recovery ran again belong to its entry, not to the damaged one. */
+    private def _recovered_checks_c(source: F.Session, plan: Prepared): Consequence[Option[InstanceRecord]] =
+      plan.validation.flatMap(_.payload.sourceRevision.toLongOption).fold(Consequence.success(Option.empty[InstanceRecord])) {
+        revision => GoalPhaseNativeHistory.prefixC(source.current, InstanceRevision(revision))
+          .map(record => Option(record).filter(OR.isRecovery))
+      }
+
     private def _preissue_c(plan: Prepared, core: ActionCall.Core): Consequence[Unit] = for {
       _ <- _repair_planning_current_c(plan, core, beforeIssue = true)
       _ <- if (Set("ImplementStep", "RepairStep")(plan.input.kind))
@@ -8882,10 +9014,10 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           plan.candidate.toVector.flatMap(_.payload.dependency),
           plan.candidate.toVector.flatMap(_.payload.dependencySourceCapture))
       } yield ()
-        else plan.candidate.map(GoalPhaseNativeValidation.preconditionsC(plan.source, d, core, _, plan.controller,
-          documentPolicy = plan.documentpolicy, recordingPaths = N.managementPaths(plan.findings),
+        else plan.candidate.map(candidate => _recovered_checks_c(plan.source, plan).flatMap(GoalPhaseNativeValidation.preconditionsC(
+          plan.source, d, core, candidate, plan.controller, _, documentPolicy = plan.documentpolicy, recordingPaths = N.managementPaths(plan.findings),
           dependencyChain = Some(plan.dependencyChain),
-          retainedReview = plan.validation.filter(_ => plan.input.kind == "ReviewStep"))).getOrElse(Consequence.unit)
+          retainedReview = plan.validation.filter(_ => plan.input.kind == "ReviewStep")))).getOrElse(Consequence.unit)
       _ <- if (_is_review(plan.input)) GoalPhaseDependencySourceRevision.chainFreshnessC(core, Some(plan.dependencyChain),
         plan.input.review.toVector.flatMap(_.dependencyValidations).flatMap(_.dependency),
         plan.input.review.toVector.flatMap(_.dependencyValidations).flatMap(_.dependencySource))
@@ -9310,10 +9442,10 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             }
             _ <- if (_is_review(plan.input) && !nativeReview && negative) Consequence.unit
               else for {
-                _ <- plan.candidate.map(GoalPhaseNativeValidation.preconditionsC(source, d, call, _, plan.controller,
-                  documentPolicy = plan.documentpolicy, recordingPaths = N.managementPaths(plan.findings),
+                _ <- plan.candidate.map(candidate => _recovered_checks_c(source, plan).flatMap(GoalPhaseNativeValidation.preconditionsC(
+                  source, d, call, candidate, plan.controller, _, documentPolicy = plan.documentpolicy, recordingPaths = N.managementPaths(plan.findings),
                   dependencyChain = Some(plan.dependencyChain),
-                  retainedReview = plan.validation.filter(_ => plan.input.kind == "ReviewStep"))).getOrElse(Consequence.unit)
+                  retainedReview = plan.validation.filter(_ => plan.input.kind == "ReviewStep")))).getOrElse(Consequence.unit)
                 _ <- if (plan.input.kind == "ReviewStep") _admission_current_c(plan.controller, plan.candidate, plan.validation, call)
                   else Consequence.unit
               } yield ()

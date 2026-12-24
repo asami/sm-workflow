@@ -1,15 +1,27 @@
 package org.simplemodeling.textus.smworkflow.admission
 
-import org.goldenport.Consequence
+import io.circe.Json
+import io.circe.generic.auto.*
+import io.circe.syntax.*
+import org.goldenport.{Consequence, ConsequenceT}
 import org.goldenport.cncf.action.ActionCall
-import org.goldenport.cncf.workflow.ContextReference
+import org.goldenport.cncf.component.{ComponentCreate, ComponentOrigin}
+import org.goldenport.cncf.unitofwork.UnitOfWorkOp
+import org.goldenport.cncf.workflow.{ContextReference, ContinuationIdentity, WorkflowMechanicalReceiptLimits, WorkflowComponentStorage, WorkflowMechanicalTransition, WorkflowResultJsonV1}
+import org.goldenport.cncf.workflow.WorkflowInstancePersistence.*
+import org.goldenport.cncf.workflow.WorkflowProtocolV1.TypedValue
+import org.goldenport.observation.Taxonomy
 import org.goldenport.cncf.workspace.{FileTarget, WorkspaceFilePath, WorkspaceId}
+import org.simplemodeling.textus.smworkflow.SmWorkflowComponent
+import GoalPhaseNativeRun as F
+import GoalPhaseNativeWork as S
 import GoalPhaseOrderedProgression as O
 import RepositorySyncManagedGitObservation as G
 import WorkflowObligationReconstruction as R
 
-/** Collects GoalPhase facts for the shared obligation decision. It reads the
-  * selected Phase pair, Git and retained history, and changes none of them.
+/** Collects GoalPhase facts for the shared obligation decision. Collection reads
+  * the selected Phase pair, Git and retained history, and changes none of them.
+  * A selected recovery is saved as one history entry of the same Session.
   * @since   Dec. 24, 2026
   * @version Dec. 24, 2026
   */
@@ -21,12 +33,20 @@ private[smworkflow] object GoalPhaseObligationReconstruction {
     * depends on the one before it and no purpose is compared. */
   final case class Outline(phase: String, steps: Vector[(String, Vector[String])], items: Vector[DocumentItem],
     purposes: Map[String, String], claims: Vector[GoalPhaseDocumentProgress.Step])
-  final case class Repository(head: String, commits: Map[String, O.Commit], unreadable: Set[String], dirty: Vector[String])
+  /** outside names readable commits that are not in the history of HEAD. */
+  final case class Repository(head: String, commits: Map[String, O.Commit], unreadable: Set[String], dirty: Vector[String],
+    outside: Set[String] = Set.empty)
   /** Kind of a later history entry. The entry is known even when its saved record is damaged. */
   final case class Later(progression: String, causation: String)
   /** Replay up to the last verifiable revision, with the later entries kept as they are. */
   final case class Retained(identity: String, controller: O.State, frontier: GoalPhaseNativeHistory.Frontier,
     issues: Vector[GoalPhaseFixIssues.Issue] = Vector.empty, followed: Vector[Later] = Vector.empty)
+
+  /** One selected recovery. verified is the last readable revision, and kept names
+    * the later revisions that stay without verification. */
+  final case class Recovery(verified: ContextReference, kept: Vector[String], scope: String, generation: Long,
+    response: String, stage: String, commit: Option[O.Commit], effort: R.Effort)
+  final case class SavedRecovery(record: InstanceRecord, controller: O.State, recovery: Recovery)
 
   private final case class Scan(section: Option[String], items: Vector[DocumentItem], unnamed: Boolean)
 
@@ -36,6 +56,7 @@ private[smworkflow] object GoalPhaseObligationReconstruction {
   private val _named = "([A-Z][A-Z0-9]*(?:-[A-Za-z0-9]+)+)(?: \\(.*|:.*)".r
   private val _required = Vector(R.Proof.Check, R.Proof.Review, R.Proof.Commit)
   private val _phase_required = Vector(R.Proof.Check, R.Proof.Review, R.Proof.Closure)
+  private val _history_limit = 256
   private val _open_statuses = Set("OPEN", "REOPENED")
   private val _failed_checks = "Selected native checks failed: "
   private val _accepted_stages: Set[O.Stage] = Set(O.Stage.Closing, O.Stage.PhaseClosing, O.Stage.Closed)
@@ -71,9 +92,38 @@ private[smworkflow] object GoalPhaseObligationReconstruction {
     G.observeC(core).map { observed =>
       val read = (observed.head +: commits).distinct.map(id => id -> G.commitC(core, id).toOption
         .map(value => O.Commit(value.identity, value.parents.headOption.getOrElse(""), value.tree)))
-      Repository(observed.head, read.collect { case (id, Some(value)) => id -> value }.toMap,
-        read.collect { case (id, None) => id }.toSet, observed.dirty.map(_.path))
+      val known = read.collect { case (id, Some(value)) => id -> value }.toMap
+      Repository(observed.head, known, read.collect { case (id, None) => id }.toSet, observed.dirty.map(_.path),
+        _outside(core, observed.head, known.keySet - observed.head))
     }
+
+  /** Commits that a bounded walk from HEAD does not reach. They are not proven. */
+  private def _outside(core: ActionCall.Core, head: String, wanted: Set[String]): Set[String] = {
+    @scala.annotation.tailrec
+    def _walk_(pending: Vector[String], seen: Set[String], open: Set[String]): Set[String] =
+      if (open.isEmpty || pending.isEmpty || seen.size >= _history_limit) open
+      else {
+        val parents = G.commitC(core, pending.head).toOption.toVector.flatMap(_.parents).distinct.filterNot(seen)
+        _walk_(pending.tail ++ parents, seen ++ parents, open -- parents)
+      }
+    _walk_(Vector(head), Set(head), wanted)
+  }
+
+  /** The first commit after base on the first-parent line of HEAD. */
+  def nextCommitC(core: ActionCall.Core, base: String): Consequence[O.Commit] = {
+    @scala.annotation.tailrec
+    def _walk_(identity: String, count: Int): Consequence[O.Commit] =
+      if (identity == base || count >= _history_limit) _invalid("no commit follows the accepted base in the current history")
+      else G.commitC(core, identity) match {
+        case Consequence.Success(value) => value.parents.headOption match {
+          case Some(parent) if parent == base => Consequence.success(O.Commit(value.identity, parent, value.tree))
+          case Some(parent) => _walk_(parent, count + 1)
+          case None => _invalid("the current history does not contain the accepted base")
+        }
+        case Consequence.Failure(conclusion) => Consequence.Failure(conclusion)
+      }
+    G.observeC(core).flatMap(observed => _walk_(observed.head, 0))
+  }
 
   def documentsC(core: ActionCall.Core, phasePath: String, checklistPath: String): Consequence[Documents] = {
     def _read_(path: String): Consequence[String] = for {
@@ -164,6 +214,158 @@ private[smworkflow] object GoalPhaseObligationReconstruction {
         (entry.causation == "ordered-validation:validation" || entry.causation.startsWith("ordered-review-issued:"))))
   }
 
+  val recoveryCause = "ordered-obligation-recovery:"
+  private val _closure_cause = "ordered-step-closure:"
+  private val _checking_stages: Set[O.Stage] = Set(O.Stage.Validation, O.Stage.PhaseValidation)
+  private val _reviewing_stages: Set[O.Stage] = Set(O.Stage.Review, O.Stage.PhaseReview)
+
+  /** Only the entry that was saved for exactly this verified revision applies. */
+  def recoveryEntry(current: InstanceRecord, verified: InstanceRecord): Option[HistoryEntry] =
+    current.history.find(entry => entry.revision.value > verified.revision.value &&
+      entry.causation.value == recoveryCause + verified.revision.value)
+  def isRecovery(record: InstanceRecord): Boolean = record.causation.value.startsWith(recoveryCause)
+  /** The entries of one Step closure that directly follow the accepted work. */
+  def closureEntries(current: InstanceRecord, verified: InstanceRecord): Vector[HistoryEntry] =
+    current.history.filter(_.revision.value > verified.revision.value).takeWhile(_.causation.value.startsWith(_closure_cause))
+
+  /** The later saved check, review or commit records of this stage that storage
+    * returns but that cannot be decoded. Each one is read again with the largest
+    * receipt capacity and without the check settings, the candidate or the meaning
+    * of its content. A readable record that is refused for such a cause, and a read
+    * that fails, are therefore not damage. */
+  def damagedC(session: F.Session, d: F.Declaration, definition: DefinitionBinding, core: ActionCall.Core,
+    verified: InstanceRecord, stage: O.Stage): Consequence[Vector[String]] =
+    core.component.flatMap(_.subsystem).map(subsystem => WorkflowComponentStorage.bindC(
+      ComponentCreate(subsystem, ComponentOrigin.Builtin), SmWorkflowComponent.componentId,
+      d.configuration.copy(mechanicalReceiptMaxBytes = Some(WorkflowMechanicalReceiptLimits.maximumBytes)),
+      Vector(definition), d.instances, d.continuations))
+      .getOrElse(_invalid[WorkflowComponentStorage]("the damage check requires its owning call"))
+      .flatMap(_damaged_c(_, session, core, verified, stage))
+
+  private def _damaged_c(storage: WorkflowComponentStorage, session: F.Session, core: ActionCall.Core,
+    verified: InstanceRecord, stage: O.Stage): Consequence[Vector[String]] = {
+    val identity = session.current.identity.value
+    val later = session.current.history.filter(_.revision.value > verified.revision.value)
+    def _mechanical_(cause: String, material: String): Consequence[Vector[String]] = for {
+      adapter <- storage.bindMechanicalC(F.advanceOperation, _raw_codec(material))
+    } yield later.filter(entry => entry.causation.value.startsWith(cause) && undecodable(adapter.loadRetainedC(
+      WorkflowMechanicalTransition.Reference(identity + ":" + cause + verified.revision.value + ":" +
+        entry.causation.value.stripPrefix(cause), "1"))(using core.executionContext))).map(_name)
+    def _review_ : Consequence[Vector[String]] = for {
+      completion <- storage.bindCompletionC(F.completionOperation, _raw_codec(S.inputCodec.typeIdentity),
+        _raw_codec(S.resultCodec.typeIdentity), GoalPhaseNativeWorkContinuation.closingType, (_, _) => Consequence.success(Vector.empty))
+    } yield later.find(_.causation.value.startsWith("ordered-review-issued:")).filter(entry => undecodable(
+      completion.loadRetainedC(ContinuationIdentity(identity + ":ordered-review:" + (entry.revision.value - 1)))(
+        using core.executionContext))).map(_name).toVector
+    if (_checking_stages(stage)) _mechanical_("ordered-validation:", GoalPhaseNativeValidation.codec.typeIdentity)
+    else if (_reviewing_stages(stage)) _review_
+    else if (stage == O.Stage.Closing) _mechanical_(_closure_cause, GoalPhaseNativeClosure.codec.typeIdentity)
+    else Consequence.success(Vector.empty)
+  }
+  private def _name(entry: HistoryEntry): String = "record " + entry.revision.value + " (" + entry.causation.value.takeWhile(_ != ':') + ")"
+  /** Decoding refuses with a state conflict. A failed read has another category. */
+  private[admission] def undecodable(value: Consequence[?]): Boolean = value match {
+    case Consequence.Failure(conclusion) => conclusion.observation.taxonomy == Taxonomy.stateConflict
+    case _ => false
+  }
+  private def _raw_codec(material: String) = new WorkflowResultJsonV1.PayloadCodec[Json] {
+    val typeIdentity = material
+    def encode(value: Json): Json = value
+    def decode(value: Json): Either[String, Json] = Right(value)
+  }
+
+  /** Both efforts count only the work that differs. The later Steps remain in either case. */
+  def conditions(retained: Retained, damaged: Vector[String], earlier: Vector[Recovery], commit: Option[O.Commit], edits: Vector[String],
+    assigned: Boolean, repeated: Boolean, supported: Boolean): R.Conditions = {
+    val controller = retained.controller
+    val step = controller.plan.steps.lift(controller.cursor)
+    val scope = step.fold(controller.plan.phase)(_.identity)
+    val checks = step.fold(controller.plan.phaseChecks)(_.checks).size
+    R.Conditions(scope, if (commit.nonEmpty) R.Effort(0, 0, 0)
+      else R.Effort(0, if (_checking_stages(controller.stage)) checks else 0, 1),
+      R.Effort(step.size, checks, 1), damaged, earlier.filter(value => value.scope == scope &&
+        value.generation == controller.generation).map(_.effort), edits, assigned, repeated, commit.nonEmpty, supported)
+  }
+
+  def recoveryC(retained: Retained, response: R.Response, commit: Option[O.Commit],
+    conditions: R.Conditions): Consequence[Recovery] = {
+    val selected = Recovery(retained.frontier.verified, retained.frontier.later.map(_.revision), conditions.scope,
+      retained.controller.generation, response.toString, retained.controller.stage.toString, commit, conditions.recovery)
+    _recovered_state_c(retained.controller, selected).map(state => selected.copy(stage = state.stage.toString))
+  }
+
+  /** Close the accepted Step with a commit that Git already proves. */
+  def closedStateC(controller: O.State, commit: O.Commit, verified: String): Consequence[O.State] = for {
+    candidate <- controller.candidate.map(Consequence.success).getOrElse(_invalid[O.Snapshot]("the accepted Step has no candidate"))
+    entered <- controller.acceptC(O.ClosureIntentSaved(candidate, recoveryCause + verified))
+    closed <- entered.acceptC(O.StepCommitObserved(recoveryCause + verified, commit))
+  } yield closed
+
+  private def _recovered_state_c(controller: O.State, recovery: Recovery): Consequence[O.State] = for {
+    _ <- _check(recovery.scope == controller.plan.steps.lift(controller.cursor).fold(controller.plan.phase)(_.identity) &&
+      recovery.generation == controller.generation, "the recovery belongs to other work")
+    state <- recovery.commit match {
+      case Some(commit) if recovery.response == R.Response.Continue.toString && controller.stage == O.Stage.Closing =>
+        closedStateC(controller, commit, recovery.verified.revision)
+      case None if (recovery.response == R.Response.RunChecks.toString && _checking_stages(controller.stage)) ||
+          (recovery.response == R.Response.ReviewOnly.toString && _reviewing_stages(controller.stage)) =>
+        Consequence.success(controller)
+      case _ => _invalid[O.State]("the recovery does not match the retained stage")
+    }
+  } yield state
+
+  private def _event(controller: O.State, next: O.State): String =
+    if (next.cursor == controller.cursor) "development-reconstructed-" + next.stage
+    else if (next.cursor == next.plan.steps.size) "last-step-closed" else "step-next-closed"
+
+  private val _recovery_schema = "sm-workflow.goal-phase-obligation-recovery.v1"
+  private[admission] val recoveryCodec = new WorkflowResultJsonV1.PayloadCodec[Recovery] {
+    val typeIdentity = "GoalPhaseObligationRecoveryRecord"
+    def encode(value: Recovery): Json = Json.obj("schemaVersion" -> _recovery_schema.asJson, "payload" -> value.asJson)
+    def decode(value: Json): Either[String, Recovery] = for {
+      wire <- Option(value).toRight("obligation recovery is absent")
+      payload <- wire.hcursor.get[Recovery]("payload").left.map(_.message)
+      _ <- Either.cond(encode(payload) == wire, (), "obligation recovery is malformed or has unknown fields")
+    } yield payload
+  }
+  private def _recovery_reference(verified: ContextReference): WorkflowMechanicalTransition.Reference =
+    WorkflowMechanicalTransition.Reference(verified.identity + ":" + recoveryCause + verified.revision, "1")
+
+  /** Append the recovery and its next stage together. The observed revision and the
+    * reference admit one entry for a verified revision, whoever saves it. */
+  def saveRecoveryC(session: F.Session, d: F.Declaration, core: ActionCall.Core, controller: O.State,
+    recovery: Recovery): Consequence[SavedRecovery] = for {
+    state <- _recovered_state_c(controller, recovery)
+    _ <- _check(session.current.suspension.isEmpty && session.current.lifecycle == Lifecycle.Active &&
+      recovery.verified.identity == session.current.identity.value && recovery.stage == state.stage.toString &&
+      domain.statemachine.GoalPhaseRunLifecycle.permits(controller.stage.toString, _event(controller, state), state.stage.toString),
+      "the recovery has no permitted successor")
+    adapter <- session.storage.bindMechanicalC(F.advanceOperation, recoveryCodec)
+    saved <- adapter.executeC(WorkflowMechanicalTransition.Intent(d.configuration, _recovery_reference(recovery.verified),
+      session.current, session.current.revision, F.history(session.current, "phase." + state.stage,
+        recoveryCause + recovery.verified.revision), TypedValue(recoveryCodec.typeIdentity, recovery)),
+      ConsequenceT.pure[[X] =>> org.goldenport.cncf.Program[UnitOfWorkOp, X], Unit](()))(using core.executionContext)
+  } yield SavedRecovery(saved.receipt.next, state, saved.receipt.payload.value)
+
+  /** Replay the saved entry. Current files, Git and host settings do not change it. */
+  def retainedRecoveryC(session: F.Session, core: ActionCall.Core, verified: InstanceRecord,
+    controller: O.State): Consequence[SavedRecovery] = for {
+    entry <- recoveryEntry(session.current, verified).map(Consequence.success)
+      .getOrElse(_invalid[HistoryEntry]("no recovery follows the verified revision"))
+    selected = ContextReference(verified.identity.value, verified.revision.value.toString)
+    adapter <- session.storage.bindMechanicalC(F.advanceOperation, recoveryCodec)
+    receipt <- adapter.loadRetainedC(_recovery_reference(selected))(using core.executionContext)
+      .flatMap(_.map(value => Consequence.success(value.receipt)).getOrElse(_invalid("the saved recovery is missing")))
+    recovery = receipt.payload.value
+    state <- _recovered_state_c(controller, recovery)
+    actual <- GoalPhaseNativeHistory.prefixC(session.current, entry.revision)
+    _ <- _check(receipt.next == actual && recovery.verified == selected && recovery.stage == state.stage.toString &&
+      actual.currentProgression.contains(ProgressionReference("phase." + state.stage)) &&
+      recovery.kept == actual.history.filter(value => value.revision.value > verified.revision.value &&
+        value.revision.value < entry.revision.value).map(_.revision.value.toString),
+      "the saved recovery is not its actual successor")
+  } yield SavedRecovery(actual, state, recovery)
+
   /** A closed Step passed its checks and its review or admission before its commit. */
   private def _retained_facts(retained: Retained, repository: Option[Repository]): Vector[R.Fact] = {
     val controller = retained.controller
@@ -245,7 +447,8 @@ private[smworkflow] object GoalPhaseObligationReconstruction {
 
   private def _commit_fact(step: String, commit: O.Commit, repository: Option[Repository]): R.Fact = {
     val state = repository.flatMap(value => value.commits.get(commit.identity)
-      .map(actual => if (actual == commit) R.FactState.Verified else R.FactState.CrossedWork)
+      .map(actual => if (actual != commit) R.FactState.CrossedWork
+        else if (value.outside(commit.identity)) R.FactState.Uncertain else R.FactState.Verified)
       .orElse(Option.when(value.unreadable(commit.identity))(R.FactState.Unreadable))).getOrElse(R.FactState.Uncertain)
     R.Fact(step, R.Proof.Commit, state, R.commitReference(commit.identity))
   }

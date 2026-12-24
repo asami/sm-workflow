@@ -105,6 +105,11 @@ invent a smaller allowance such as 3. An explicit new continuation window retain
 its existing Human semantics and all cumulative history. Policy adoption itself
 does not open a new window or refund either count.
 
+A recovery of a damaged record is not a repair. It reserves no batch, opens no
+window and removes no stop decision, and it keeps the counts of the last
+verifiable revision. Its own number is bounded by the effort of a restart. See
+[Session reconstruction](session-reconstruction.md#automatic-continuation).
+
 ### Minimal runtime policy v1
 
 The corrective implementation selects the named policy

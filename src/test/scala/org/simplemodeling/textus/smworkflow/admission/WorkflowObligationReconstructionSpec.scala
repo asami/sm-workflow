@@ -134,5 +134,64 @@ final class WorkflowObligationReconstructionSpec extends AnyWordSpec with Matche
       summary should include ("Next response: Repair")
       summary should include ("Open findings to keep: issue-1 of step-1")
     }
+
+    "resume a cheap recovery and name one reason for every stop" in {
+      Given("P37-03-AC-03, AC-05 and AC-06: a Step whose review receipt is lost")
+      val check = _fact(1, R.Proof.Check)
+      val obligations = Vector(_obligation(1), _obligation(2))
+      def _assess_(facts: R.Fact*): R.Assessment = R.assess(obligations, facts.toVector)
+      val lost = _assess_(check, _fact(1, R.Proof.Review, R.FactState.Lost))
+      val cheap = R.Conditions("step-1", R.Effort(0, 0, 1, seconds = Some(5)), R.Effort(1, 1, 1), Vector("record 12 (ordered-review-issued)"))
+      When("the recovery is cheap and part of its cost is unknown")
+      val resumed = Vector(R.decide(lost, cheap), R.decide(lost, cheap.copy(earlier = Vector(R.Effort(0, 1, 1)))),
+        R.decide(_assess_(_complete(1)*), cheap.copy(proven = true, edits = Vector("next.scala"))))
+      Then("it continues without a question")
+      resumed shouldBe Vector(R.Response.ReviewOnly, R.Response.ReviewOnly, R.Response.Continue).map(R.Decision.Resume(_))
+      When("the purpose, an effect, a live worker, edits, old evidence, the cost or the owner prevents it")
+      val changed = _assess_(check, _fact(1, R.Proof.Check, R.FactState.ChangedPurpose))
+      val uncertain = _assess_(check, _fact(1, R.Proof.Review, R.FactState.Uncertain))
+      val stops = Vector(
+        R.decide(changed, cheap) -> R.StopReason.ChangedPurpose,
+        R.decide(uncertain, cheap) -> R.StopReason.UncertainEffect,
+        R.decide(lost, cheap.copy(assigned = true)) -> R.StopReason.UncertainEffect,
+        R.decide(lost, cheap.copy(damaged = Vector.empty)) -> R.StopReason.NotDamaged,
+        R.decide(lost, cheap.copy(edits = Vector("value.scala"))) -> R.StopReason.SourceEdits,
+        R.decide(lost, cheap.copy(repeated = true)) -> R.StopReason.NoNewEvidence,
+        R.decide(lost, cheap.copy(earlier = Vector.fill(3)(R.Effort(0, 0, 1)))) -> R.StopReason.Disproportionate,
+        R.decide(lost, cheap.copy(restart = R.Effort(1, 1, 1, seconds = Some(4)))) -> R.StopReason.Disproportionate,
+        R.decide(lost, cheap.copy(supported = false)) -> R.StopReason.Unsupported,
+        R.decide(_assess_(check), cheap.copy(scope = "step-2")) -> R.StopReason.Unsupported)
+      Then("each stop has its own reason, missing fact and owner")
+      stops.foreach((actual, expected) => actual shouldBe R.Decision.Stop(expected))
+      val reports = R.StopReason.values.toVector.map(R.stopSummary(_, cheap))
+      reports.distinct.size shouldBe reports.size
+      reports.foreach(report => Vector("Missing: ", "Owner: ", "Recovery effort: ", "Restart effort: ", "Explicit restart: ",
+        "are unchanged").foreach(report should include (_)))
+      And("a changed purpose offers its alternatives and an uncertain effect blocks a restart")
+      R.stopSummary(R.StopReason.ChangedPurpose, cheap) should include ("adopt the documents, keep the current requirements, or restart")
+      And("assigned work names the damaged record first, because a Submit replays the same history")
+      R.stopSummary(R.StopReason.UncertainEffect, cheap.copy(assigned = true)) should include (
+        "Owner: the storage owner, who restores record 12 (ordered-review-issued); the worker then submits its result")
+      R.stopSummary(R.StopReason.NotDamaged, cheap.copy(damaged = Vector.empty)) should include ("Owner: the owner of the original refusal")
+      R.stopSummary(R.StopReason.UncertainEffect, cheap) should include ("only after the unresolved effect is settled")
+    }
+
+    "end repeated recoveries of the same work" in {
+      Given("P37-03-AC-07: any Step whose receipt is lost again after every recovery")
+      val lost = R.assess(Vector(_obligation(1)), Vector(_fact(1, R.Proof.Check), _fact(1, R.Proof.Review, R.FactState.Lost)))
+      val property = Prop.forAll(Gen.choose(0, 8), Gen.choose(1, 3)) { (checks, reviews) =>
+        val restart = R.Effort(1, checks, 1)
+        val recovery = R.Effort(0, 0, reviews)
+        val decisions = Iterator.iterate(R.Conditions("step-1", recovery, restart, Vector("record 12")))(value =>
+          value.copy(earlier = value.earlier :+ recovery)).map(R.decide(lost, _)).take(checks + 4).toVector
+        val resumed = decisions.takeWhile(_ == R.Decision.Resume(R.Response.ReviewOnly)).size
+        resumed == restart.actions / reviews &&
+          decisions.drop(resumed).forall(_ == R.Decision.Stop(R.StopReason.Disproportionate)) && resumed < decisions.size
+      }
+      When("the recoveries are decided one after another")
+      val checked = Test.check(Test.Parameters.default, property)
+      Then("their number is bounded by the effort of a restart")
+      checked.passed shouldBe true
+    }
   }
 }

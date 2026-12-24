@@ -2,9 +2,9 @@
 
 This specification describes how sm-workflow rebuilds the obligations of retained
 work when stored management data is missing, damaged or inconsistent. Phase 37
-delivers it in Steps. This document covers the read-only assessment (P37-01) and
-the reuse of evidence and corrected results (P37-02). Automatic resumption and
-the other workflow families are not delivered yet.
+delivers it in Steps. This document covers the assessment (P37-01), the reuse of
+evidence and corrected results (P37-02) and the automatic continuation of a
+GoalPhase Session (P37-03). The other workflow families are not delivered yet.
 
 ## Shared decision
 
@@ -51,17 +51,18 @@ closes it. The first matching row applies.
 A damaged check or review record is only a lost receipt, so its check or review
 is requested again. This holds while every later record belongs to the checks,
 the review or the one result that ended them, and the last one shows that they
-settled: the review started, was assigned or ended. An intent without an answer,
+settled: the review started, was assigned or ended, or the result led to a
+repair, a triage or the closure. A confirmed failure before the checks, such as
+a failed local publication, also ends in a repair, so its checks run again. An
+intent without an answer,
 a last result that may be an unconfirmed termination, a decision, a started
-closure or a moved HEAD is still observed first. The damaged record is
-kept, and the request is advice: the Session stays stopped until the record can
-be read or automatic resumption is delivered.
+closure or a moved HEAD is still observed first. The damaged record is kept.
 
 A review finding stays open until a review resolves it. After a repair answers
 it, the next response is a check or a review, not another repair. The assessment
 names the next response and every open finding, and also any commit that Git
-cannot read. The response is advice: selecting and saving the action belongs to
-automatic resumption.
+cannot read. The response is advice from facts. The owner selects and saves the
+action as described in [Automatic continuation](#automatic-continuation).
 
 ## GoalPhase facts
 
@@ -76,7 +77,8 @@ commit is a completed effect, but only the recorded closure completes the Phase.
    depends on the one before it. A checklist item without an identity is named
    after its Step and position, such as `P37-01-AC-01`.
 2. **Git.** Recorded and retained commits are compared with the actual commit,
-   parent and tree. Local edits of the two documents are reported as unadopted.
+   parent and tree. A commit that is no longer in the history of HEAD is
+   uncertain, for example after a reset. Local edits of the two documents are reported as unadopted.
    Other local edits are reported as preserved work in progress. When Git facts
    are unavailable, the assessment says so and leaves every commit unproven.
 3. **Retained Session.** The retained Plan replaces the document order. A closed
@@ -104,7 +106,8 @@ the last replayed revision is the last verifiable revision. It is a reference
 for analysis only: the active revision, the unreadable record and every later
 entry stay as they are.
 
-The original refusal is unchanged. Its cause chain gains one entry that starts
+If the Session cannot continue automatically, the original refusal is unchanged.
+Its cause chain gains one entry that starts
 with `Session reconstruction assessment` and names the earliest unmet
 obligation, the state of each item, the completed commits and the later records.
 A commit made after the last verifiable revision is accepted only when the
@@ -116,8 +119,88 @@ If the documents cannot be read or do not match the Session, the refusal is
 returned without an assessment. A refusal at the current revision has no later
 record to assess and is returned as it is.
 
-The assessment runs no check, starts no work, asks no question and writes
+The assessment itself runs no check, starts no work, asks no question and writes
 nothing. A Session that replays completely never requests it.
+
+## Automatic continuation
+
+Ordinary Advance uses the assessment to continue the same Session. No separate
+operation or question is needed.
+
+| Unreadable record | Continuation |
+| --- | --- |
+| A review result, after its checks passed | Keep the candidate and the checks, and assign the review again. |
+| A check result | Keep the candidate and run the checks of that Step or Phase again. One run is one unit. |
+| The receipt of a Step commit, with no later work | Adopt the commit and continue with the next Step. |
+| The receipt of a Step commit, followed by later work | Keep the later work, its assignment and its worker. Save nothing. |
+
+A commit is adopted only when it is the first commit after the accepted parent in
+the history of HEAD and its tree is exactly the accepted candidate. No second
+commit is made.
+
+A record counts as unreadable only when storage returns it and it cannot be
+decoded. Before a recovery is saved, the record is read again without the current
+check settings and with the largest receipt capacity. Changed host settings, a
+failed read and a refused but readable record therefore keep the original
+refusal, and replay continues once their cause is corrected. The same holds for a
+missing record and for a record whose envelope is readable but whose content is
+incompatible, because another version of sm-workflow may have written it. An
+unreadable record of a review provider call is not repeated automatically either;
+the storage owner restores it.
+
+In the first three cases one recovery entry is appended to the history. It
+records the last verifiable revision, the revisions that stay unverified, the
+Step, the selected response, the adopted commit and the effort. The entry and the
+next stage are saved together against the observed revision. Replay continues
+from the entry, and it never reads the damaged records again. The damaged records
+are not changed or removed.
+
+- **Interruption.** Before the entry is saved, nothing has changed. Afterwards the
+  next Advance continues from it.
+- **Concurrent calls.** A verified revision admits one entry. The caller that
+  loses reloads the Session and returns the same work.
+- **Repairs.** The repair count, repair window, generation, findings and stop
+  decisions come from the verified revision and do not change. A lost result that
+  asked for a repair had not started it, so repeating the review counts it once.
+- **Checked marks.** A checklist mark without proof is reported and never replaces
+  a check.
+
+### When Advance stops
+
+Advance returns the refusal with the assessment and one reason. The Session, the
+records and the source stay unchanged. Repeating Advance gives the same answer
+and starts nothing.
+
+| Reason | Missing fact | Who settles it |
+| --- | --- | --- |
+| `ChangedPurpose` | Agreement between the documents and the Session | The user: adopt the documents, keep the requirements, or restart |
+| `UncertainEffect` | Proof that an effect ended or never started | The owner of the effect |
+| `UncertainEffect` with assigned work | Readable history before the assignment | The storage owner; the worker then submits its result |
+| `NotDamaged` | An unreadable check, review or commit record | The owner of the original refusal, such as the host settings or the storage |
+| `SourceEdits` | Source that equals the checked candidate | The author of the edits |
+| `NoNewEvidence` | Evidence newer than a former recovery that cannot be read | The storage owner |
+| `Disproportionate` | A recovery that costs no more than a restart | The user |
+| `Unsupported` | A readable record for the unmet obligation | The storage owner |
+
+The first applicable reason is reported in this order. A launch, provider call or
+assignment without proof of its end is always uncertain. While work is assigned,
+no entry can be added. A Submit replays the same history, so it is refused until
+the damaged record is restored; the worker keeps its result and submits it then.
+After a damaged commit receipt the assigned work continues and is submitted as
+usual, because the commit replaces the receipt. Checks that
+depend on a publication, another repository or a host selection are not repeated
+automatically.
+
+The effort counts the work items, checks and reviews that have to be done again.
+The recovery side includes earlier recoveries of the same Step and generation.
+The restart side counts the current Step or Phase once more; later Steps remain
+in either case and are not counted. Time and usage are compared only when both
+sides recorded them. GoalPhase records neither today, so they are reported as not
+recorded and never stop a recovery. This comparison also bounds repeated losses.
+
+The report says whether an explicit restart is possible. It is not possible while
+an effect is uncertain. Advance never cancels a Session and never starts another
+one.
 
 ## Reuse of checks
 
@@ -152,6 +235,8 @@ neither the assignment nor any retained result. The same issued review continues
 - `WorkflowObligationReconstructionSpec`: the shared decision.
 - `GoalPhaseObligationReconstructionSpec`: collection, wrong pairs, damaged
   records, consistent Sessions and next responses.
+- `GoalPhaseReconstructionAdvanceSpec`: continuation of real Sessions after a
+  damaged review, check or commit receipt, with interruptions and concurrent calls.
 - `GoalPhaseEvidenceReuseSpec`: carried checks and a removed workspace.
 - `GoalPhaseSubmissionCorrectionSpec`: corrected results and open findings. See
   [Semantic result projection](semantic-result-submission.md) for the format.

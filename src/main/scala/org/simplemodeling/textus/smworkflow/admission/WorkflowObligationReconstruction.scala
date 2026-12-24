@@ -74,6 +74,93 @@ private[smworkflow] object WorkflowObligationReconstruction {
     }
   }
 
+  /** Work that has to be done again. A missing time or usage is not zero, and it
+    * never stops a recovery by itself. */
+  final case class Effort(work: Int, checks: Int, reviews: Int, seconds: Option[Long] = None, usage: Option[Long] = None) {
+    def actions: Long = work.toLong + checks + reviews
+    def plus(other: Effort): Effort = {
+      def _sum_(left: Option[Long], right: Option[Long]): Option[Long] = left.zip(right).map(_ + _)
+      Effort(work + other.work, checks + other.checks, reviews + other.reviews,
+        _sum_(seconds, other.seconds), _sum_(usage, other.usage))
+    }
+    /** Every measure that both sides recorded counts. */
+    def exceeds(other: Effort): Boolean = actions > other.actions ||
+      seconds.zip(other.seconds).exists(_ > _) || usage.zip(other.usage).exists(_ > _)
+    def text: String = {
+      def _known_(value: Option[Long], unit: String): String = value.fold(unit + " not recorded")(_.toString + " " + unit)
+      s"$work work items, $checks checks, $reviews reviews, ${_known_(seconds, "seconds")}, ${_known_(usage, "usage")}"
+    }
+  }
+  enum StopReason {
+    case ChangedPurpose, UncertainEffect, NotDamaged, SourceEdits, NoNewEvidence, Disproportionate, Unsupported
+  }
+  /** What the owner observed about one recovery. damaged names the saved records
+    * that storage returns but nobody can decode. It is empty when the replay was
+    * refused for another cause, such as a changed host setting. proven means that a completed
+    * effect already covers the damaged part. earlier is the effort of former
+    * recoveries of the same work. */
+  final case class Conditions(scope: String, recovery: Effort, restart: Effort, damaged: Vector[String],
+    earlier: Vector[Effort] = Vector.empty,
+    edits: Vector[String] = Vector.empty, assigned: Boolean = false, repeated: Boolean = false,
+    proven: Boolean = false, supported: Boolean = true) {
+    def total: Effort = earlier.foldLeft(recovery)(_.plus(_))
+  }
+  enum Decision {
+    case Resume(response: Response)
+    case Stop(reason: StopReason)
+  }
+
+  /** Selects one recovery or one reason to stop. A possible effect always comes
+    * first, because neither a recovery nor a restart may repeat it. */
+  def decide(assessment: Assessment, conditions: Conditions): Decision = {
+    val earliest = assessment.earliest
+    val response = earliest.map(assessment.response)
+    val current = earliest.exists(_.obligation.scope == conditions.scope)
+    if (assessment.items.exists(_.status == Status.Contradicted)) Decision.Stop(StopReason.ChangedPurpose)
+    else if (conditions.assigned || assessment.items.exists(_.status == Status.Unresolved))
+      Decision.Stop(StopReason.UncertainEffect)
+    else if (conditions.damaged.isEmpty) Decision.Stop(StopReason.NotDamaged)
+    else if (conditions.repeated) Decision.Stop(StopReason.NoNewEvidence)
+    else if (conditions.proven && conditions.supported) Decision.Resume(Response.Continue)
+    else if (conditions.edits.nonEmpty) Decision.Stop(StopReason.SourceEdits)
+    else if (conditions.total.exceeds(conditions.restart)) Decision.Stop(StopReason.Disproportionate)
+    else if (conditions.supported && current && response.exists(Set(Response.RunChecks, Response.ReviewOnly)))
+      Decision.Resume(response.get)
+    else Decision.Stop(StopReason.Unsupported)
+  }
+
+  /** The report of a stopped recovery: the reason, who can settle it, both
+    * efforts and whether a restart is safe. It starts nothing. */
+  def stopSummary(reason: StopReason, conditions: Conditions): String = {
+    val restore = "the storage owner, who restores " + conditions.damaged.mkString(", ")
+    val refused = "the owner of the original refusal, who corrects its cause, such as a changed host setting, " +
+      "unavailable storage, or a missing or incompatible record"
+    val (missing, owner) = reason match {
+      case StopReason.ChangedPurpose => "the documents and the Session disagree about the purpose" ->
+        "the user, who can adopt the documents, keep the current requirements, or restart"
+      // A Submit replays the same history, so the worker alone cannot settle this.
+      case StopReason.UncertainEffect if conditions.assigned =>
+        "readable history before the assigned work; until then its result cannot be submitted" ->
+          ((if (conditions.damaged.isEmpty) refused else restore) + "; the worker then submits its result")
+      case StopReason.NotDamaged => "a damaged check, review or commit record; none was found" -> refused
+      case StopReason.UncertainEffect => "proof that the unverified effect ended or never started" ->
+        "the owner of that effect, which observes its destination before any repeat"
+      case StopReason.SourceEdits => "source that equals the checked candidate, without " + conditions.edits.mkString(", ") ->
+        "the author of these edits, who keeps or withdraws them"
+      case StopReason.NoNewEvidence => "evidence that is newer than the former recovery" ->
+        restore
+      case StopReason.Disproportionate => "a recovery that costs no more than a restart" ->
+        ("the user, who can restart explicitly, or " + restore)
+      case StopReason.Unsupported => "a readable record for the unmet obligation" ->
+        restore
+    }
+    Vector("Recovery stopped: " + reason, "Missing: " + missing, "Owner: " + owner,
+      "Recovery effort: " + conditions.total.text, "Restart effort: " + conditions.restart.text,
+      if (reason == StopReason.UncertainEffect) "Explicit restart: only after the unresolved effect is settled"
+      else "Explicit restart: possible, and never started automatically",
+      "The Session, its records and the source are unchanged").mkString(". ")
+  }
+
   val commitPrefix = "git-commit:"
   def commitReference(identity: String): ContextReference = ContextReference(commitPrefix + identity, "1")
 

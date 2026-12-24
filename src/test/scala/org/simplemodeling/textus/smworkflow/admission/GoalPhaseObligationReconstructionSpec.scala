@@ -2,7 +2,7 @@ package org.simplemodeling.textus.smworkflow.admission
 
 import io.circe.Json
 import io.circe.syntax.*
-import java.nio.file.{Files, Path}
+import java.nio.file.Files
 import org.goldenport.Consequence
 import org.goldenport.cncf.workflow.{ContextReference, WorkflowInstanceRecordJsonV1}
 import org.scalatest.GivenWhenThen
@@ -83,87 +83,70 @@ final class GoalPhaseObligationReconstructionSpec extends AnyWordSpec with Match
   private def _assess(documents: G.Documents, repository: Option[G.Repository] = None,
     retained: Option[G.Retained] = None): R.Assessment = G.assess(documents, take(G.outlineC(documents)), repository, retained)
 
-  private def _write_documents(root: Path, plan: O.Plan): Unit = {
-    val directory = Files.createDirectories(root.resolve("repository/docs/phase"))
-    val selected = _selected(plan).replace("Phase 7", "Phase 2")
-    Files.writeString(directory.resolve("phase-2.md"), selected)
-    Files.writeString(directory.resolve("phase-2-checklist.md"), _selected_checklist(plan).replace("Phase 7", "Phase 2"))
-    ()
-  }
-  /** Replaces one saved record and returns its previous content. */
-  private def _replace_record(root: Path, value: String, column: String = "mechanicalPayload",
-    selection: String = "id LIKE '%ordered-step-closure%committed@1'"): String = {
-    val connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + root.resolve("operation.sqlite"))
-    try {
-      val statement = connection.createStatement()
-      try {
-        val rows = statement.executeQuery("SELECT " + column + " FROM continuations WHERE " + selection)
-        val before = try { rows.next() shouldBe true; rows.getString(1) } finally rows.close()
-        val update = connection.prepareStatement("UPDATE continuations SET " + column + " = ? WHERE " + selection)
-        try { update.setString(1, value); update.executeUpdate() shouldBe 1 } finally update.close()
-        before
-      } finally statement.close()
-    } finally connection.close()
-  }
-
-  /** Every Step is reviewed, so the retained facts contain an actual review. */
-  private trait ReviewedSession extends GoalPhaseStepReviewRequestFixture {
-    override protected def recoveryStrategyFixture: Boolean = true
-    override protected def _recovery_plan: O.Plan = {
-      val selected = super._recovery_plan
-      selected.copy(steps = selected.steps.take(2).map(_.copy(actionPolicy = None)))
-    }
-  }
-
   "GoalPhase obligation reconstruction" should {
-    "assess from the last verifiable revision when a later saved record is damaged" in new ReviewedSession {
-      Given("P37-01-AC-01: a real Session whose first Step is committed and whose commit record is then damaged")
+    "assess from the last verifiable revision when a later saved record is damaged" in new GoalPhaseReconstructionFixture {
+      Given("P37-01-AC-01: a real Session whose first Step is committed and whose accepted review is then damaged")
       val root = new_review_root("damaged-record")
       var session = ""
       var issued = ""
+      var reviewed = Option.empty[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult]
       var before = ""
       review_episode(root, initialize = true) { episode =>
         session = episode.start()
         episode.complete(episode.advance(session), "First accepted boundary\n", "first-implementation")
         val review = episode.advance(session)
+        reviewed = Some(review)
         episode.authorizeReviewed(review, episode.review(review, "accept", "first-review"), "first-authority")
         val second = episode.advance(session)
         second.work.flatMap(_.stepIdentity) shouldBe Some("step-2")
         issued = second.issuedWorkContext.get.continuationId
         before = take(WorkflowInstanceRecordJsonV1.encodeC(episode.current(session)))
       }
-      _write_documents(root, _recovery_plan)
+      writeDocuments(root)
       val executions = review_executions(root)
-      val original = _replace_record(root, "damaged fixture record")
+      val original = damageReview(root, reviewed.get)
       review_episode(root) { episode =>
         val observed = episode.observation()
-        When("ordinary Advance cannot read the saved commit result")
-        val refused = episode.native.call("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(session))
-        Then("the original refusal carries what later Git facts prove and what remains")
-        val messages = refused match {
-          case Consequence.Failure(conclusion) => conclusion.causes.map(_.displayMessage)
-          case _ => fail("A damaged record must not advance")
-        }
+        When("ordinary Advance cannot read the saved review, although a later commit and assignment exist")
+        val messages = refusal(episode, session)
+        Then("the original refusal carries the unresolved effect and what remains")
         val assessment = messages.find(_.contains("Session reconstruction assessment")).getOrElse(fail(messages.mkString("; ")))
         messages.size should be > 1
-        assessment should include ("Earliest unmet obligation: step-2-item")
-        assessment should include ("step-1-item=Satisfied (ProvenButUnrecorded)")
-        assessment should include (R.commitPrefix + observed.head)
+        assessment should include ("Earliest unmet obligation: step-1-item")
+        assessment should include ("step-1-item=Unresolved without Review/Commit")
         assessment should include ("later records kept without verification")
         assessment should include ("Unadopted document edits: docs/phase/phase-2")
+        assessment should include ("Recovery stopped: UncertainEffect")
+        assessment should include ("Owner: the storage owner, who restores record")
+        assessment should include ("the worker then submits its result")
+        assessment should include ("Explicit restart: only after the unresolved effect is settled")
         And("neither the Session, the damaged record, Git nor a check changes")
         take(WorkflowInstanceRecordJsonV1.encodeC(episode.current(session))) shouldBe before
         episode.observation() shouldBe observed
         review_executions(root) shouldBe executions
       }
-      _replace_record(root, original) shouldBe "damaged fixture record"
+      replaceRecord(root, original, "completionPayload", reviewSelection(reviewed.get)) shouldBe "damaged fixture record"
       review_episode(root) { episode =>
         When("the record is readable again")
         val resumed = episode.advance(session)
         Then("the same issued work continues without a rollback or a new revision")
         resumed.issuedWorkContext.get.continuationId shouldBe issued
         take(WorkflowInstanceRecordJsonV1.encodeC(episode.current(session))) shouldBe before
+        And("the worker can submit its result")
+        Vector("phase-2.md", "phase-2-checklist.md").foreach(name => Files.delete(root.resolve("repository/docs/phase").resolve(name)))
+        episode.complete(resumed, "Second accepted boundary\n", "second-implementation")
+        episode.advance(session).work.flatMap(_.stepIdentity) shouldBe Some("step-2")
       }
+    }
+
+    "treat only an undecodable record as damaged" in {
+      Given("P37-03-AC-02: a refused decode, an unavailable store, a missing record and a readable one")
+      val results = Vector[Consequence[Option[String]]](Consequence.stateConflict("Persisted payload is unsupported"),
+        Consequence.dataStoreUnavailable("The store does not answer"), Consequence.success(None), Consequence.success(Some("record")))
+      When("each read result is classified")
+      val damaged = results.map(G.undecodable)
+      Then("a failed read never permits a recovery")
+      damaged shouldBe Vector(true, false, false, false)
     }
 
     "refuse a verified revision that belongs to another Session" in {
@@ -275,43 +258,6 @@ final class GoalPhaseObligationReconstructionSpec extends AnyWordSpec with Match
       staged.head.items.head.uncovered shouldBe Vector(R.Proof.Review, R.Proof.Commit)
       staged.head.items.head.evidence shouldBe Vector(ContextReference("check-0", "1"))
       Vector(reviewing, stopped).map(state => (state.stage, state.generation, state.completed)) shouldBe before
-    }
-
-    "request only the review again when its saved result is damaged" in new ReviewedSession {
-      Given("P37-02-AC-02: a real Session whose checks passed and whose accepted review result is then damaged")
-      val root = new_review_root("damaged-review")
-      val selection = "id LIKE '%:ordered-review:%'"
-      var session = ""
-      var before = ""
-      review_episode(root, initialize = true) { episode =>
-        session = episode.start()
-        episode.complete(episode.advance(session), "First accepted boundary\n", "first-implementation")
-        val review = episode.advance(session)
-        episode.authorizeReviewed(review, episode.review(review, "accept", "first-review"), "first-authority")
-        before = take(WorkflowInstanceRecordJsonV1.encodeC(episode.current(session)))
-      }
-      _write_documents(root, _recovery_plan)
-      val executions = review_executions(root)
-      val original = _replace_record(root, "damaged fixture record", "completionPayload", selection)
-      review_episode(root) { episode =>
-        val observed = episode.observation()
-        When("ordinary Advance cannot read the saved review result")
-        val refused = episode.native.call("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(session))
-        Then("the refusal keeps the passed checks and asks only for the review")
-        val messages = refused match {
-          case Consequence.Failure(conclusion) => conclusion.causes.map(_.displayMessage)
-          case _ => fail("A damaged review result must not advance")
-        }
-        val assessment = messages.find(_.contains("Session reconstruction assessment")).getOrElse(fail(messages.mkString("; ")))
-        assessment should include ("Earliest unmet obligation: step-1-item")
-        assessment should include ("Next response: ReviewOnly")
-        assessment should include ("step-1-item=Outstanding without Review/Commit (LostRecord")
-        And("nothing is committed, checked or changed")
-        take(WorkflowInstanceRecordJsonV1.encodeC(episode.current(session))) shouldBe before
-        episode.observation() shouldBe observed
-        review_executions(root) shouldBe executions
-      }
-      _replace_record(root, original, "completionPayload", selection) shouldBe "damaged fixture record"
     }
 
     "separate a lost check or review from an effect that may have happened" in {
@@ -429,6 +375,42 @@ final class GoalPhaseObligationReconstructionSpec extends AnyWordSpec with Match
       Then("the claim is crossed work and the retained commit remains the only completed effect")
       crossed.items.head.findings.map(_.reason) shouldBe Vector(R.Reason.CrossedWork)
       crossed.completedEffects shouldBe Vector(R.commitReference(_first.identity))
+    }
+
+    "not count a closed commit that left the current history" in {
+      Given("P37-03-AC-01: a closed Step whose commit is readable but no longer in the history of HEAD")
+      val documents = _documents(_checklist("x", " "))
+      val repository = _repository().copy(outside = Set(_first.identity))
+      When("the retained Session and the recorded progress are assessed")
+      val retained = _assess(documents, Some(repository), Some(_retained(_closed())))
+      val claimed = _assess(_documents(_checklist("x", " ") + _progress(_first)), Some(repository))
+      Then("the commit is observed before any later Step continues")
+      Vector(retained, claimed).map(value => value.earliest.map(item =>
+        (item.obligation.scope, value.completedEffects.isEmpty))) shouldBe Vector.fill(2)(Some("P7-01" -> true))
+      retained.response(retained.earliest.get) shouldBe R.Response.ObserveEffect
+    }
+
+    "save only a recovery that fits the retained stage" in {
+      Given("P37-03-AC-07: one Step in review and the same Step accepted for its commit")
+      val reviewing = _reviewing(_started(), _first.tree)
+      val closing = _closing(_started(), _first.tree)
+      def _recover_(state: O.State, response: R.Response, commit: Option[O.Commit]): Consequence[G.Recovery] = {
+        val retained = _retained(state, _later)
+        G.recoveryC(retained, response, commit, G.conditions(retained, Vector("record 10"), Vector.empty, commit, Vector.empty, false, false, true))
+      }
+      When("a matching and a crossed recovery are prepared")
+      val review = take(_recover_(reviewing, R.Response.ReviewOnly, None))
+      val closure = take(_recover_(closing, R.Response.Continue, Some(_first)))
+      val crossed = Vector(_recover_(reviewing, R.Response.RunChecks, None), _recover_(closing, R.Response.ReviewOnly, None),
+        _recover_(closing, R.Response.Continue, Some(_first.copy(tree = _oid('e')))),
+        _recover_(reviewing, R.Response.Continue, Some(_first)), _recover_(reviewing, R.Response.Repair, None))
+      Then("only the matching ones name the next stage, their evidence and the kept revisions")
+      (review.stage, review.kept, review.commit, review.effort) shouldBe (("Review", Vector("10"), None, R.Effort(0, 0, 1)))
+      (closure.stage, closure.commit, closure.effort) shouldBe (("Implementation", Some(_first), R.Effort(0, 0, 0)))
+      crossed.map(_.isSuccess).distinct shouldBe Vector(false)
+      Vector(review, closure).foreach(value =>
+        G.recoveryCodec.decode(G.recoveryCodec.encode(value)) shouldBe Right(value))
+      G.recoveryCodec.decode(G.recoveryCodec.encode(review).mapObject(_.add("other", Json.Null))).isLeft shouldBe true
     }
 
     "keep the whole Phase as an obligation after every Step is closed" in {
@@ -567,7 +549,7 @@ final class GoalPhaseObligationReconstructionSpec extends AnyWordSpec with Match
       _messages_(unexplained) shouldBe _messages_(refused)
     }
 
-    "add no revision check or question when a consistent Session advances again" in new ReviewedSession {
+    "add no revision check or question when a consistent Session advances again" in new GoalPhaseReconstructionFixture {
       Given("P37-01-AC-06: a real consistent Session with issued work and no Phase documents")
       val root = new_review_root("consistent-session")
       review_episode(root, initialize = true) { episode =>
