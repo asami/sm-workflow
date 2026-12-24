@@ -1,6 +1,8 @@
 # Phase 17 acceptance checklist
 
-Status: in progress; the whole-Phase test and review are open. The unconfirmed
+Status: closed on 2026-12-24 at `99772926`; the whole-Phase test and independent
+review passed. The unchecked items below are not confirmed. The user removed them
+from the required acceptance of this Phase, and Phase 22 owns them. The unconfirmed
 cases of P17-06, P17-12, P17-13, P17-16 and P17-18 moved to
 [P22-26](phase-22.md#p22-26--unconfirmed-phase-17-cases)
 on 2026-12-24, by decision of the user. These items stay unchecked, because

@@ -1,10 +1,15 @@
 # Phase 17: Task, Standalone Fix and RepositorySync Readiness
 
-Status: in progress, acceptance pending
+Status: closed on 2026-12-24 at `99772926`, with unconfirmed cases carried to Phase 22.
+The whole-Phase check passed (3,647 tests, 0 failures) and the independent review
+accepted the result. The user removed the carried conditions from the required
+acceptance of this Phase. [P22-24](phase-22.md#p22-24--heavy-specification-qualification)
+to [P22-27](phase-22.md#p22-27--p17-07-requirements-planned-separately) own them.
+They remain unconfirmed.
 Planned: 2026-10-26 (Asia/Tokyo)
 Owner: sm-workflow development
 Scheduled: immediately after [Phase 34](phase-34.md) in the [current roadmap](README.md#adopted-development-priority--2026-11-24).
-After formal Phase 17 completion, run [Phase 37](phase-37.md) → [Phase 38](phase-38.md) → [Phase 36](phase-36.md) → [Phase 35](phase-35.md).
+Next: [Phase 37](phase-37.md) → [Phase 38](phase-38.md) → [Phase 36](phase-36.md) → [Phase 35](phase-35.md).
 Predecessors: [Phase 6.7](phase-6.7.md) shared Task/FIX route and the delivered [Phase 6.8](phase-6.8.md) delegation contract
 Checklist: [P17 acceptance](phase-17-checklist.md)
 
