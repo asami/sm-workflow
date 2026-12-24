@@ -1,7 +1,8 @@
 /**
  * @since   Dec. 10, 2026
  *  version Dec. 14, 2026
- * @version Dec. 22, 2026
+ *  version Dec. 22, 2026
+ * @version Dec. 24, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -95,8 +96,21 @@ private[smworkflow] object GoalPhaseStepStrategy {
         request.completed.map(_.step) == request.selectedPlan.steps.map(_.identity) &&
         request.completed.forall(O.validStepAcceptance) &&
         phase.binding.session == request.instanceIdentity && phase.binding.base == request.originalBase &&
-        O.phaseRepairInventoryPathsC(phase.binding.plan, request.selectedPlan).isSuccess &&
+        _covers_phase_plan(phase.binding.plan, request.selectedPlan) &&
         GoalPhaseStrategy.adopted(phase, phase.binding))
+  }
+
+  /** The design stays applicable when the current Plan only appends repair paths
+    * or makes adopted Phase conditions optional. Every other change needs a new design.
+    */
+  private def _covers_phase_plan(designed: O.Plan, current: O.Plan): Boolean = {
+    val required = current.copy(acceptance = designed.acceptance, effectiveAcceptance = designed.effectiveAcceptance)
+    val inventory = O.phaseRepairInventoryPathsC(designed, required).isSuccess
+    if (required == current) inventory
+    else {
+      val previous = required.copy(revision = designed.revision)
+      O.phaseAcceptanceDeferralConditionsC(previous, current).isSuccess && (previous == designed || inventory)
+    }
   }
 
   def applicationC(request: GoalPhaseNativeWork.Request, phase: GoalPhaseStrategy.Attempt,

@@ -109,6 +109,11 @@ adoption. Prior review observations remain available to the fresh reviewer.
 An optional condition may remain unsatisfied, but Phase acceptance still
 requires new independent evidence and the existing normal closure gates.
 
+An adopted Phase strategy continues to apply to the fresh `ReviewPhase` and to
+a Phase repair it requests when the only Plan differences are the deferred
+conditions and paths already appended to the Phase repair inventory. The issued
+work names the current Plan. Any other Plan difference requires a new design.
+
 R6. Installed qualification requires an explicit absolute
 `smworkflow.spec.installedCommand`. Old-to-new compatibility additionally
 requires explicit `smworkflow.spec.deferralPreviousLauncherHome` and

@@ -1,6 +1,7 @@
 /**
  * @since   Dec. 10, 2026
- * @version Dec. 16, 2026
+ *  version Dec. 16, 2026
+ * @version Dec. 24, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -22,7 +23,7 @@ import org.simplemodeling.textus.smworkflow.value as V
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.AdmissionTestDeclaration])
-final class GoalPhaseStepStrategySpec extends AnyWordSpec with Matchers {
+final class GoalPhaseStepStrategySpec extends AnyWordSpec with Matchers with GivenWhenThen {
   private val routine = W.Classification(W.Kind.CODING, W.Complexity.SIMPLE, W.Domain.PROGRAMMING, W.Footprint.SMALL)
   private val assignment = W.Assignment(routine, routine,
     W.Classification(W.Kind.REVIEW, W.Complexity.STANDARD, W.Domain.ENGINEERING, W.Footprint.SMALL))
@@ -45,8 +46,8 @@ final class GoalPhaseStepStrategySpec extends AnyWordSpec with Matchers {
   private def phase(selected: O.Plan = plan): GoalPhaseStrategy.Attempt = {
     val binding = GoalPhaseStrategy.Binding("fixture-session", selected, base)
     val design = GoalPhaseStrategy.Design(selected.steps.map(s => GoalPhaseStrategy.Step(s.identity,
-      Vector("Output " + s.identity), s.ownedPaths, s.dependencies, Vector.empty,
-      Vector("Preserve the boundary"), s.checks, Vector("Check integration"))), Vector.empty,
+      Vector("Output " + s.identity), s.ownedPaths, s.dependencies, GoalPhaseStrategy.criteria(selected),
+      Vector("Preserve the boundary"), s.checks, Vector("Check integration"))), GoalPhaseStrategy.criteria(selected),
       Vector("Check accepted interactions"), selected.phaseChecks)
     val pending = GoalPhaseStrategy.intent(binding, "2")
     val facts = receipt(pending.request, pending.work, "gpt-6-astra")
@@ -73,6 +74,56 @@ final class GoalPhaseStepStrategySpec extends AnyWordSpec with Matchers {
     val pending = take(reviewed.acceptC(O.ClosureIntentSaved(snapshot, "commit-intent")))
     take(pending.acceptC(O.StepCommitObserved("commit-intent", O.Commit("d" * 40, base.head, snapshot.tree))))
   }
+  private val _conditions = Vector("first", "second", "third").map(id =>
+    GoalPhaseAcceptanceBoundary.Condition(id, "phase", true, "Condition " + id)) :+
+    GoalPhaseAcceptanceBoundary.Condition("step-rule", "step", true, "Step condition")
+  private val _designed_plan: O.Plan = take(GoalPhaseAcceptanceBoundary.captureC(None, plan.copy(steps = plan.steps.take(1),
+    acceptance = Some(GoalPhaseAcceptanceBoundary.Adoption("Usage", _conditions)))))
+  private def _defer_conditions(source: O.Plan, revision: String, identities: Set[String]): O.Plan = source.copy(
+    revision = revision, acceptance = source.acceptance.map(a => a.copy(conditions = a.conditions.map(c =>
+      if (identities(c.identity)) c.copy(required = false) else c))),
+    effectiveAcceptance = source.effectiveAcceptance.map(e => e.copy(conditions = e.conditions.map(c =>
+      if (identities(c.identity)) c.copy(required = false) else c))))
+  private def _phase_request(selected: O.Plan, kind: String): GoalPhaseNativeWork.Request =
+    GoalPhaseNativeWork.Request("fixture-session", "9", kind, None, 3, "Review the Phase", selected, base,
+      closeFirst(_designed_plan).completed, Some(O.Snapshot("d" * 40, "c" * 40)), Some("phase-checks"), None)
+  private def _application_c(selected: O.Plan, kind: String = "ReviewPhase") =
+    applicationC(_phase_request(selected, kind), phase(_designed_plan), Map.empty, Set("one"))
+
+  "An adopted Phase strategy" should {
+    "remain applicable after any Phase conditions become optional, with or without appended repair paths" in {
+      Given("a completed Phase whose adopted design covers the original Plan")
+      val inventories = Vector(_designed_plan, _designed_plan.copy(phaseRepairInventory = Vector("src/repair.scala")))
+      val selections = Set("first", "second", "third").subsets().filter(_.nonEmpty).toVector
+      for (inventory <- inventories; identities <- selections; kind <- Vector("ReviewPhase", "RepairStep")) {
+        When(s"$kind is issued with ${identities.mkString(", ")} optional and ${inventory.phaseRepairInventory.size} appended paths")
+        val application = take(_application_c(_defer_conditions(inventory, "deferred", identities), kind))
+        Then("the same design applies and the work names the current Plan")
+        application.phaseReference shouldBe phase(_designed_plan).request
+        application.planRevision shouldBe "deferred"
+        application.mandatoryChecks shouldBe _designed_plan.phaseChecks
+      }
+    }
+    "require a new design when anything beyond optional Phase conditions or appended paths changes" in {
+      Given("Plans that also change a purpose, check, description, Step condition, usage or saved selection")
+      val current = _defer_conditions(_designed_plan, "deferred", Set("first"))
+      val changed = Vector(
+        current.copy(steps = current.steps.map(_.copy(purpose = "Different work"))),
+        current.copy(phaseChecks = Vector("other-check")),
+        current.copy(repairLimit = current.repairLimit + 1),
+        current.copy(revision = _designed_plan.revision),
+        current.copy(effectiveAcceptance = _designed_plan.effectiveAcceptance),
+        current.copy(acceptance = current.acceptance.map(_.copy(usage = "Different usage"))),
+        current.copy(acceptance = current.acceptance.map(a => a.copy(conditions = a.conditions.map(_.copy(description = "Changed"))))),
+        _defer_conditions(_designed_plan, "deferred", Set("step-rule")))
+      _application_c(current).isSuccess shouldBe true
+      When("Phase work is issued under each of them")
+      val results = changed.map(_application_c(_))
+      Then("the previous design is refused every time")
+      results.foreach(_.isSuccess shouldBe false)
+    }
+  }
+
   "A typed Step strategy" should {
     "prefer routine Sol and difficult or unclassified Astra without claiming a selected model executed" in {
       val binding = take(bindingC(take(O.startC(plan, base)), phase()))
