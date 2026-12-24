@@ -306,6 +306,13 @@ private[smworkflow] object GoalPhaseOrderedProgression {
           newGeneration = if (evidenceGap) generation + 1 else generation, newstepreviewrequired = true)
       else invalid("Review follow-up crosses its exact checked Step candidate")
 
+    /** Returns the original successful checks to independent review without the unresolved supplemental tests. */
+    private[admission] def deferReviewTestsC(snapshot: Snapshot, original: String): Consequence[State] =
+      if (stage == Stage.Validation && !phaseWide && stepReviewRequired && candidate.contains(snapshot) && text(original) &&
+          checksReceipt.isEmpty && reviewEvidence.isEmpty && closureIntent.isEmpty && pendingRepair.isEmpty && stepAdmission.isEmpty)
+        success(Stage.Review, newChecks = Some(original))
+      else invalid("Review test deferral requires the unresolved follow-up of its exact checked Step candidate")
+
     private[admission] def resumeToolchainValidationC(snapshot: Snapshot, stepIdentity: String): Consequence[State] =
       if (!phaseWide && step.identity == stepIdentity && validSnapshot(snapshot) &&
           candidate.forall(_ == snapshot) && snapshot.head == candidateBase.head &&

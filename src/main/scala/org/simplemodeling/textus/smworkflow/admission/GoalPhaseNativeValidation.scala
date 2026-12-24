@@ -651,6 +651,14 @@ private[smworkflow] object GoalPhaseNativeValidation {
     _store_c(session, d, core, candidate, controller, _ => Consequence.unit, Some(from), documentPolicy, recordingPaths, dependencyChain)
       .flatMap(_.appendRecoveryC(expected, authorization))
 
+  private[admission] def deferrableReviewTestsC(session: F.Session, d: F.Declaration, core: ActionCall.Core,
+    candidate: GoalPhaseNativeCandidate.Saved, controller: O.State, from: InstanceRecord,
+    documentPolicy: Option[GoalPhaseDocumentProgress.Policy], recordingPaths: Vector[String],
+    dependencyChain: GoalPhaseNativeWorkContinuation.DependencyChain,
+    expected: GoalPhaseValidationRecovery.RecoveryTarget): Consequence[Saved] =
+    _store_c(session, d, core, candidate, controller, _ => Consequence.unit, Some(from), documentPolicy, recordingPaths,
+      Some(dependencyChain)).flatMap(_.deferrableReviewTestsC(expected))
+
   private[admission] def observeReviewFollowupFailureC(session: F.Session, d: F.Declaration, core: ActionCall.Core,
     candidate: GoalPhaseNativeCandidate.Saved, controller: O.State, from: InstanceRecord,
     documentPolicy: Option[GoalPhaseDocumentProgress.Policy], recordingPaths: Vector[String],
@@ -2318,7 +2326,8 @@ private[smworkflow] object GoalPhaseNativeValidation {
         (!completedPrelaunchRejectionPrefix(saved) || next.exists(_.causation.value == GoalPhaseDevelopmentReconstruction.causation)))
         .fold(Consequence.success(false))(record => GoalPhaseNativeHistory.prefixC(current, record.revision).map(_ == record))
       _ <- if (current == saved.record || next.exists(_.causation.value ==
-          "ordered-validation-repair-adoption:" + saved.record.revision.value) || bounded) Consequence.unit
+          "ordered-validation-repair-adoption:" + saved.record.revision.value) ||
+          GoalPhaseReviewTestDeferral.followed(current, saved.record) || bounded) Consequence.unit
         else F.invalid("Retained pending check has an unrelated later native record")
     } yield Option.when(saved.record.revision.value > frontier.revision.value)(saved)
     private def _unresolved_c(strict: Boolean = true): Consequence[(Saved, Saved, Int, Int)] = for {
@@ -2359,8 +2368,17 @@ private[smworkflow] object GoalPhaseNativeValidation {
         GoalPhaseValidationRecovery.RecoveryTarget(frontier.identity.value, plan.identity, plan.revision,
           session.started.receipt.payload.value.base, initial.candidate, initial.sourceRevision,
           saved.record.revision.value.toString, initial.step, check.identity, check.ordinal, ordinal,
-          intent.record.revision.value.toString, dependency = check.dependency.flatMap(_ => initial.dependency).map(GoalPhaseDependencyValidation.subject))
+          intent.record.revision.value.toString, dependency = check.dependency.flatMap(_ => initial.dependency).map(GoalPhaseDependencyValidation.subject),
+          reviewTests = if (strict && !whole) GoalPhaseReviewTestDeferral.suites(saved.payload) else None)
     }
+    /** Confirms the current unresolved selection; the deferral itself starts no check. */
+    def deferrableReviewTestsC(expected: GoalPhaseValidationRecovery.RecoveryTarget): Consequence[Saved] = for {
+      actual <- recoveryTargetC
+      _ <- if (actual == expected && actual.reviewTests.nonEmpty) Consequence.unit
+        else F.invalid("Review test deferral crosses its complete current recovery target")
+      _ <- preconditionsC
+      unresolved <- _unresolved_c()
+    } yield unresolved._1
     def appendRecoveryC(expected: GoalPhaseValidationRecovery.RecoveryTarget, authorization: NewAttempt): Consequence[Saved] = for {
       actual <- recoveryTargetC
       _ <- if (actual == expected && authorization != null && authorization.checkIdentity == actual.checkIdentity &&

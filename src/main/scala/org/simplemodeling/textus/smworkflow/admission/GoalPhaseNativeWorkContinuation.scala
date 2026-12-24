@@ -408,6 +408,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     stepEvidenceDeferrals: Vector[(ContextReference, String, Vector[GoalPhaseFixIssues.Disposition])] = Vector.empty,
     priorReviews: Vector[GoalPhaseNativeReview.Prior] = Vector.empty,
     reviewFollowupActions: Set[(String, O.Snapshot, String)] = Set.empty,
+    reviewTestOrigin: Option[GoalPhaseNativeValidation.Saved] = None,
+    deferredReviewTestGeneration: Option[Long] = None,
     interveningReview: Option[GoalPhaseNativeReview.InterveningEvidence] = None,
     completedCandidates: Vector[GoalPhaseNativeCandidate.Payload] = Vector.empty,
     adoptedDocumentRevisions: Vector[GoalPhaseRepairPlanningContinuation.AdoptedDocumentRevision] = Vector.empty,
@@ -1237,6 +1239,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     private def _review_followup_input(cursor: Cursor): Option[(S.Request, ContinuationResult[S.Result])] =
       cursor.lastresult.filter { case (work, submitted) =>
         cursor.controller.stage == O.Stage.Review && work.kind == "ReviewStep" &&
+          !cursor.deferredReviewTestGeneration.contains(cursor.controller.generation) &&
           work.generation < Long.MaxValue && cursor.controller.generation == work.generation + 1 &&
           work.selectedPlan == cursor.controller.plan && work.candidate == cursor.controller.candidate &&
           work.checksReceipt == cursor.controller.checksReceipt && submitted.result.value.outcome == "decision-needed"
@@ -1282,7 +1285,14 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     private def _review_followup_cursor(cursor: Cursor, saved: GoalPhaseNativeValidation.AdmissionResume): Cursor =
       cursor.copy(from = saved.validation.record, controller = saved.controller, validation = Some(saved.validation),
         reviewFollowupActions = cursor.reviewFollowupActions + ((saved.validation.payload.step,
-          saved.validation.payload.candidate, "test-only")), nativeReview = None, reissuedUnknownReview = None)
+          saved.validation.payload.candidate, "test-only")), nativeReview = None, reissuedUnknownReview = None,
+        reviewTestOrigin = cursor.validation)
+
+    private def _review_test_deferral_cursor(cursor: Cursor, saved: GoalPhaseReviewTestDeferral.Saved): Cursor =
+      cursor.copy(from = saved.record, controller = saved.controller, validation = Some(saved.validation),
+        issues = Some(saved.issues), nativeReview = None, reissuedUnknownReview = None, reviewTestOrigin = None,
+        // The answered test request stays in history and must not select its tests again.
+        deferredReviewTestGeneration = Some(saved.controller.generation))
 
     private def _missing_suite_frontier(cursor: Cursor): Boolean =
       cursor.controller.stage == O.Stage.Review && cursor.dailyReviewRetry.isEmpty &&
@@ -2357,6 +2367,13 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         else F.invalid("validation recovery choice is undeclared for the actual target")
       _ <- GoalPhaseValidationRecovery.admitC(d, core, actual, input, source.participantIdentity)
       _ <- if (input.choice == "Defer") Consequence.unit
+      else if (input.choice == GoalPhaseReviewTestDeferral.choice) for {
+        pending <- GoalPhaseNativeValidation.deferrableReviewTestsC(source, d, core, cursor.candidate.get, cursor.controller,
+          frontier, cursor.documentpolicy, N.managementPaths(cursor.findings), cursor.dependencyChain, actual)
+        _ <- GoalPhaseReviewTestDeferral.appendC(source, d, core, cursor.controller, cursor.reviewTestOrigin, pending, cursor.issues,
+          GoalPhaseReviewTestDeferral.Direction(actual, source.participantIdentity, input.rationale,
+            ContextReference(input.reference.identity, input.reference.revision)))
+      } yield ()
       else if (input.choice == "LimitedRepair" && actual.terminatedTimeoutPhase.nonEmpty) Consequence.unit
       else if (input.choice == "AuthorizeNewAttempt" && actual.terminatedTimeoutPhase.nonEmpty)
         GoalPhaseTerminatedTimeoutValidationRecovery.appendC(source, d, core, cursor.from, cursor.controller,
@@ -2374,8 +2391,11 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       } else F.invalid("validation recovery choice is undeclared")
     } yield org.simplemodeling.textus.smworkflow.value.GoalPhaseValidationRecoveryResult(input.sessionId, true,
       if (input.choice == "Defer") "deferred"
+      else if (input.choice == GoalPhaseReviewTestDeferral.choice) "review-tests-deferred"
       else if (input.choice == "LimitedRepair") "limited-repair-preparation-required" else "new-attempt-authorized",
       if (input.choice == "LimitedRepair") GoalPhaseValidationRecovery.limitedRepairMessage
+      else if (input.choice == GoalPhaseReviewTestDeferral.choice) GoalPhaseReviewTestDeferral.message +
+        " A separate ordinary advanceGoalPhase issues that review."
       else if (actual.terminatedTimeoutPhase.nonEmpty && input.choice == "Defer")
         "Independent Human deferred the confirmed terminated timeout, permitting deeper investigation without retry. The original incomplete receipt/output remains unchanged; no new attempt is granted."
       else if (actual.terminatedTimeoutPhase.nonEmpty)
@@ -4383,6 +4403,10 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             dependencyChain = Some(cursor.dependencyChain), historyOnly = historyonly)
           result <- retained match {
             case None => _paused_c(source, cursor, "Native checks have an actual partial or unknown result; no automatic replay.")
+            case Some(value) if value.payload.outcome.isEmpty &&
+                GoalPhaseReviewTestDeferral.followed(source.current, value.record) =>
+              GoalPhaseReviewTestDeferral.retainedC(source, core, cursor.controller, cursor.reviewTestOrigin, value, cursor.issues)
+                .flatMap(saved => _next_cursor_c(_review_test_deferral_cursor(cursor, saved)))
             case Some(value) if GoalPhaseNativeValidation.continuable(value) ||
                 (!historyonly && value.payload.sbtIntent.nonEmpty) =>
               Consequence.success[Located](Frontier(cursor.copy(validation = Some(value))))

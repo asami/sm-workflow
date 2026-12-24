@@ -705,7 +705,7 @@ final class GoalPhaseReviewFollowupSpec extends AnyWordSpec with GivenWhenThen w
             System.setErr(previous)
             stream.close()
           }
-          episode.describe(id).choices shouldBe Vector("AuthorizeNewAttempt", "Defer")
+          episode.describe(id).choices shouldBe Vector("AuthorizeNewAttempt", "DeferReviewTests", "Defer")
           _sbt_process_count(root) shouldBe 2
         }
         withRecoveryEpisode(root) { episode =>
@@ -758,6 +758,93 @@ final class GoalPhaseReviewFollowupSpec extends AnyWordSpec with GivenWhenThen w
           _sbt_process_count(root) shouldBe 2
         }
       } finally _fail_followup = false
+    }
+
+    "return the original checks to review when a Human defers its unresolved tests" in {
+      Given("a checked candidate whose requested TestOnly run lost its result")
+      val root = freshRecoveryRoot("defer-review-followup")
+      var id = ""
+      val interrupted: String => Consequence[Unit] = point =>
+        if (point == "goal-check-executed:review-test-only-3") Consequence.stateConflict("Fixture loses the result of the actual check")
+        else Consequence.unit
+      withRecoveryEpisode(root, initialize = true, acknowledgement = Some(interrupted)) { episode =>
+        id = episode.start().sessionId
+        episode.submitImplementation(episode.advance(id)).accepted shouldBe true
+        episode.advance(id).work.map(_.kind) shouldBe Some("ReviewStep")
+        _submit_(episode, id, W.Result("decision-needed", "Need the named test", Vector.empty,
+          reviewFollowup = Some(R.Request("test-only", Some(Vector(_suite))))), "review-awaits-deferred-test")
+        episode.call("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(id)).isSuccess shouldBe false
+      }
+      var refused = Option.empty[V.GoalPhaseValidationRecoveryInput]
+      withRecoveryEpisode(root) { episode =>
+        val description = episode.describe(id)
+        description.choices shouldBe Vector("AuthorizeNewAttempt", "DeferReviewTests", "Defer")
+        val target = take(GoalPhaseValidationRecovery.targetC(description.target))
+        target.reviewTests shouldBe Some(Vector(_suite))
+        val pending = episode.retained(id, target.sourceRevision, "check-intent-1").get
+        val reference = V.WorkflowArtifactReference("human-defers-review-tests", "1")
+        val direction = episode.proof(description, "DeferReviewTests", "Fixture Human moves this suite to stabilization", reference)
+
+        When("the Human answer is absent, crosses the target or addresses a changed candidate")
+        def refuse(input: V.GoalPhaseValidationRecoveryInput) =
+          episode.call("recoverGoalPhaseValidation", List(Property("input", input, None))).isSuccess shouldBe false
+        refuse(direction.copy(reference = V.WorkflowArtifactReference("unrecorded-answer", "1")))
+        refuse(direction.copy(target = GoalPhaseValidationRecovery.targetRecord(target.copy(reviewTests = Some(Vector("example.OtherSpec"))))))
+        refuse(direction.copy(target = GoalPhaseValidationRecovery.targetRecord(target.copy(reviewTests = None))))
+        Files.writeString(root.resolve("repository/value.txt"), "Drift after the interrupted test\n")
+        refuse(direction)
+        Files.writeString(root.resolve("repository/value.txt"), "selected semantic change\n")
+        Then("nothing is recorded")
+        episode.current(id).revision shouldBe pending.record.revision
+
+        When("the exact Human direction is recorded")
+        episode.recover(direction).outcome shouldBe "review-tests-deferred"
+        refused = Some(direction)
+      }
+      withRecoveryEpisode(root) { episode =>
+        episode.call("recoverGoalPhaseValidation", List(Property("input", refused.get, None))).isSuccess shouldBe false
+        val review = episode.advance(id)
+        Then("the same candidate returns to independent review without another execution or a successful test")
+        withClue(review.message) { review.work.map(_.kind) shouldBe Some("ReviewStep") }
+        _sbt_process_count(root) shouldBe 2
+        val record = episode.current(id)
+        val selected = record.history.find(_.causation.value.startsWith(R.causePrefix)).get.revision.value.toString
+        episode.retained(id, selected, "validation") shouldBe None
+        episode.retained(id, selected, "check-result-1") shouldBe None
+        val (request, _) = _submit_(episode, id, W.Result("decision-needed", "Ask for the same test again", Vector.empty,
+          reviewFollowup = Some(R.Request("test-only", Some(Vector(_suite))))), "review-repeats-deferred-test", accepted = false)
+        val issues = request.issues.get.issues.filter(_.source == "TEST")
+        issues.map(_.status) shouldBe Vector("DEFERRED")
+        issues.head.summary should include(_suite)
+        issues.head.summary should include("Fixture Human moves this suite to stabilization")
+        GoalPhaseFixIssues.assigned(request) shouldBe empty
+        request.candidate.map(_.tree) shouldBe Some(take(GoalPhaseValidationRecovery.targetC(refused.get.target)).candidate.tree)
+
+        When("the independent reviewer accepts the disclosed candidate")
+        episode.acceptReview(episode.advance(id), "review-accepts-disclosed-deferral")
+        Then("the Step proceeds to its ordinary closure without running the deferred test")
+        episode.current(id).currentProgression.map(_.value) shouldBe Some("phase.Closing")
+      }
+      withRecoveryEpisode(root) { episode =>
+        episode.advance(id).kind shouldBe "Wait"
+        _sbt_process_count(root) shouldBe 2
+      }
+    }
+
+    "bind deferred review tests to a complete Step target" in {
+      Given("a recovery target of an unresolved supplemental Step review test")
+      val base = O.Snapshot("1" * 40, "2" * 40)
+      val target = GoalPhaseValidationRecovery.RecoveryTarget("session", "plan", "1", base, base.copy(tree = "3" * 40),
+        "5", "6", "step-one", "review-test-only-3", 3, 0, "6", reviewTests = Some(Vector(_suite)))
+      When("the target is encoded, or its suites or scope are changed")
+      Then("only the complete Step form offers the deferral")
+      GoalPhaseValidationRecovery.decodeTarget(target.asJson) shouldBe Right(target)
+      GoalPhaseValidationRecovery.choicesFor(target) should contain("DeferReviewTests")
+      GoalPhaseValidationRecovery.choicesFor(target.copy(reviewTests = None)) shouldBe Vector("AuthorizeNewAttempt", "Defer")
+      target.copy(reviewTests = None).asJson.hcursor.downField("reviewTests").focus shouldBe None
+      GoalPhaseValidationRecovery.decodeTarget(target.asJson.mapObject(_.add("reviewTests", Json.Null))).isLeft shouldBe true
+      GoalPhaseValidationRecovery.decodeTarget(target.copy(reviewTests = Some(Vector.empty)).asJson).isLeft shouldBe true
+      GoalPhaseValidationRecovery.decodeTarget(target.copy(step = "phase:phase-2").asJson).isLeft shouldBe true
     }
 
     "refuse an unregistered, broad or incompatible program selection" in {

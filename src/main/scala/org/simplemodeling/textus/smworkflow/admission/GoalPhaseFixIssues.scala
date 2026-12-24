@@ -491,6 +491,31 @@ private[smworkflow] object GoalPhaseFixIssues {
     _ <- validateC(measured)
   } yield measured
 
+  /** A Human deferral is retained as an issue so that every later review receives it. */
+  private[admission] def deferReviewTestsC(previous: Option[State], repository: String, step: String,
+    checks: Vector[(GoalPhaseNativeValidation.Check, Vector[String])], rationale: String,
+    evidence: String): Consequence[State] = {
+    val state = previous.getOrElse(State(Vector.empty, Vector.empty, None))
+    val next = checks.foldLeft(state) { case (prior, (check, suites)) =>
+      val source = check.wireKind + ":" + check.identity
+      val existing = prior.issues.find(i => i.repository == repository && i.step == step &&
+        i.source == "TEST" && i.sourceIdentity.contains(source))
+      val summary = "Human direction deferred selected check " + check.identity + " (" + check.wireKind +
+        ") without an accepted result. Its tests are not run evidence and need no new request in this Step: " +
+        suites.mkString(", ") + ". Rationale: " + _bounded(rationale) +
+        existing.fold("")(issue => " Earlier record: " + _bounded(issue.summary))
+      val opened = if (existing.nonEmpty) prior
+        else _new(prior, repository, step, "TEST", Some(source), summary, evidence)
+      val issue = existing.getOrElse(opened.issues.last)
+      _update(opened, issue.copy(status = "DEFERRED", summary = summary, evidenceReference = evidence), evidence)
+    }
+    val measured = _movement_at(next, state.history.size, repository, Some(step), evidence,
+      _correspondence(next, repository, Some(step)))
+    validateC(measured).map(_ => measured)
+  }
+  private def _bounded(text: String): String =
+    text.codePoints().limit(2048).toArray.map(cp => new String(Character.toChars(cp))).mkString
+
   private def _new(state: State, repository: String, step: String, source: String,
     sourceIdentity: Option[String], summary: String, evidence: String): State = {
     val next = state.issues.foldLeft(0L)((n, i) => math.max(n, i.identity.stripPrefix("issue-").toLongOption.getOrElse(0L))) + 1
