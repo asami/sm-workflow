@@ -158,7 +158,7 @@ reconstructs the exact Human adoption and checks the same Session, successor
 Plan, candidate, checks and retained original review. The decision-needed
 review must have opened the issue or explicitly reported it as `RECURRING`
 at its unique finding ordinal. A recurring issue must have been open on
-issuance. Its retained identity and scope must still match, and its summary
+issuance. It may belong to the Phase or to an accepted Step that carried it. Its retained identity and scope must still match, and its summary
 and evidence must match the exact finding and decision review. The fresh
 review must preserve the actual unmet observations for the adopted conditions.
 

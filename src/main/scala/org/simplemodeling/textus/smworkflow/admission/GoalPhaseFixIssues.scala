@@ -14,7 +14,8 @@ import GoalPhaseOrderedProgression as O
   * @since   Oct. 18, 2026
   *  version Oct. 26, 2026
   *  version Nov. 29, 2026
-  * @version Dec.  2, 2026
+  *  version Dec.  2, 2026
+  * @version Dec. 24, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseFixIssues {
@@ -103,10 +104,13 @@ private[smworkflow] object GoalPhaseFixIssues {
       ordinal <- d.findingOrdinal if recurring.count(_.findingOrdinal.contains(ordinal)) == 1
       finding <- result.findings.lift(ordinal - 1)
     } yield _recurring_review_issue(prior, finding, reference.identity)).toSet
+    phasescope = "phase:" + review.selectedPlan.phase
+    // An accepted Step may carry an open finding. Only its explicit recurrence
+    // in this Phase review makes it eligible; the issue keeps its Step scope.
     selected = state.issues.filter(i => i.evidenceReference == reference.identity &&
-      i.repository == review.selectedPlan.repository && i.step == "phase:" + review.selectedPlan.phase &&
-      i.source == "REVIEW" && i.status == "OPEN" &&
-      (observed(i) || (opened(i.identity) && result.findings.contains(i.summary))))
+      i.repository == review.selectedPlan.repository && i.source == "REVIEW" && i.status == "OPEN" &&
+      ((observed(i) && (i.step == phasescope || review.completed.exists(_.step == i.step))) ||
+        (i.step == phasescope && opened(i.identity) && result.findings.contains(i.summary))))
   } yield new AdoptedDeferral(review, result, successor, reference, conditions.toSet, selected, state.history, earlier)
 
   private val _statuses = Set("OPEN", "DECLINED", "RESOLVED", "REOPENED", "DEFERRED")
