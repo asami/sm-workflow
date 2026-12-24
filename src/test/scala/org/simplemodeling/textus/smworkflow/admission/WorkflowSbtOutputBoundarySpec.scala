@@ -53,7 +53,7 @@ final class WorkflowSbtOutputBoundarySpec extends AnyWordSpec with GivenWhenThen
   /** The last retained state and its serialized size. */
   private final case class Retained(state: S.State, bytes: Int, intent: Option[WorkflowSbtCompletion.Intent])
 
-  private final class Episode(name: String, bytes: Int, exit: Int, limit: Int) {
+  private final class Episode(name: String, bytes: Int, exit: Int, limit: Int, last: String = "") {
     private val _parent = Files.createDirectories(Path.of("target/sm-workflow/work/output-boundary").toAbsolutePath)
     private val _root = Files.createTempDirectory(_parent, name + "-").toRealPath()
     private val _marker = _root.resolve("check-invocations")
@@ -72,6 +72,7 @@ final class WorkflowSbtOutputBoundarySpec extends AnyWordSpec with GivenWhenThen
         |set -eu
         |echo run >> ../check-invocations
         |yes 0123456789abcde | head -c $bytes
+        |printf '%s' '$last'
         |exit $exit
         |""".stripMargin)
       file.toFile.setExecutable(true) shouldBe true
@@ -163,6 +164,12 @@ final class WorkflowSbtOutputBoundarySpec extends AnyWordSpec with GivenWhenThen
         } yield { result = Some(bytes -> excerpt) })
         result.get
       }
+    /** The receipt as a repair worker's request for saved lines reads it. */
+    def output(receipt: RepositorySyncNativeMergeValidation.Receipt): RepositorySyncNativeMergeValidation.Receipt = _runtime { (_, prepare) =>
+      var result = Option.empty[RepositorySyncNativeMergeValidation.Receipt]
+      prepare(setup => WorkflowSbtCompletion.withOutputC(setup.core, receipt).map(value => { result = Some(value) }))
+      result.get
+    }
     /** The stored record of this case's own execution. */
     def record(intent: WorkflowSbtCompletion.Intent): Path = {
       val owners = Files.list(Path.of(System.getProperty("user.home"), ".cncf", "process-completions-v2"))
@@ -217,6 +224,34 @@ final class WorkflowSbtOutputBoundarySpec extends AnyWordSpec with GivenWhenThen
       And("a larger output does not make the retained state larger than a small one needs")
       sizes.map(_._2).max should be < 64 * 1024
       sizes.filter(_._1 == 0).map(_._2).max - sizes.filter(_._1 == 0).map(_._2).min should be < 256
+    }
+
+    "extract the error and return the saved lines when the output is larger than one read" in {
+      Given("a failing check whose error follows 3 MiB of other output")
+      val error = "[error] (Compile / compileIncremental) Compilation failed"
+      val bytes = 3 * _mebibyte
+      val episode = new Episode("diagnosis", bytes, 1, 16 * _mebibyte, error)
+      episode.use {
+        episode.start(launched = false)
+
+        When("an ordinary Advance runs the check")
+        val advanced = episode.advanceC()
+        val retained = episode.retained
+        val receipt = withClue(advanced.toString.take(2000)) { retained.state.receipts.head }
+
+        Then("the bounded state contains the error at its original line")
+        val group = receipt.managedSbt.get.diagnosis.get.groups.head
+        group.kind shouldBe "compilation-failure"
+        group.occurrences.head.firstLine shouldBe bytes / _line.length + 1
+        receipt.stdout shouldBe empty
+        retained.bytes should be < 64 * 1024
+
+        And("the complete saved lines are available on request without another launch")
+        val output = episode.output(receipt)
+        output.stdout.length shouldBe bytes + error.length
+        output.stdout should endWith(error)
+        episode.launches shouldBe 1
+      }
     }
 
     "accept output of exactly the configured limit and never pass with one byte more" in {

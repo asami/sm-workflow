@@ -50,9 +50,9 @@ destination's publication binding. The named target must be registered for the
 request's Component and the `sm-workflow-repository` workspace. That workspace
 needs one `publish-local` program, its Component capability and manage access.
 A missing item is named before an importer is retained, so on this host a grant
-gap does not appear only after the commit. A configured fixed host checks its
-repository and paths during preparation and its publication target at Start. It
-finds a missing publication program or grant only at publication. A managed dependency worktree uses its assignment's
+gap does not appear only after the commit. A configured fixed host makes
+the same publication check during preparation, after its repository and paths. A
+request without local publication does not read the host plan. A managed dependency worktree uses its assignment's
 publication interface. The program of a private plugin publisher is bound to
 the actual Session after Start, so preparation checks only its target.
 

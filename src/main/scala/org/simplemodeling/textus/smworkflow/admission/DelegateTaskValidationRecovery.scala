@@ -21,7 +21,7 @@ import DelegateTaskNativeRun as N
 /** Direction for an independently attested ended intent; never a process receipt.
   * @since   Nov. 12, 2026
   *  version Nov. 19, 2026
-  * @version Dec.  2, 2026
+  * @version Dec. 24, 2026
   */
 private[smworkflow] object DelegateTaskValidationRecovery {
   val purpose = "delegate-task-validation-recovery"
@@ -113,14 +113,19 @@ private[smworkflow] object DelegateTaskValidationRecovery {
     _ <- Either.cond(selected == value, (), "Recovery binding is not closed")
   } yield selected
 
-  private[admission] def policyC(h: Host, core: ActionCall.Core): Consequence[Json] = for {
-    plan <- core.executionContext.resolvedParameters.get("textus.subsystem.process-execution.plan") match {
-      case Some(parameter) => parameter.value match {
-        case ConfigurationValue.StringValue(text) => parseC(text)
-        case _ => N.invalid("Resolved process policy is not a host plan")
-      }
+  /** A managed check keeps its own execution record, so its recovery needs no
+    * host plan parameter. A captured artifact still requires that plan.
+    */
+  private[admission] def processPlanC(configured: Option[ConfigurationValue], managed: Boolean): Consequence[Json] =
+    configured match {
+      case Some(ConfigurationValue.StringValue(text)) => parseC(text)
+      case _ if managed => Consequence.success(Json.Null)
+      case Some(_) => N.invalid("Resolved process policy is not a host plan")
       case None => N.invalid("Resolved process policy is absent")
     }
+
+  private[admission] def policyC(h: Host, core: ActionCall.Core, managed: Boolean): Consequence[Json] = for {
+    plan <- processPlanC(core.executionContext.resolvedParameters.get("textus.subsystem.process-execution.plan").map(_.value), managed)
     receipt <- h.configuration.mechanicalReceiptLimitsC
     artifact <- WorkflowArtifactBudget.limitsC(core)
     selectedOutput <- org.goldenport.cncf.processexecution.SbtTestOutputParameters.resolveC(core.executionContext.resolvedParameters)
@@ -175,7 +180,8 @@ private[smworkflow] object DelegateTaskValidationRecovery {
       else N.invalid("Recovery requires the exact destination selected checks, candidate and successful applicable prefix")
     _ <- GoalPhaseParticipantAdmission.admitC(p.state.participant, core.executionContext)
     _ <- N.freshC(p, core)
-    policy <- policyC(h, core)
+    policy <- policyC(h, core, p.validationSbtIntent.nonEmpty ||
+      (p.state.stage == "Wait" && p.state.receipts.lastOption.exists(_.managedSbt.nonEmpty)))
     _ <- if (p.state.stage == "Wait") selectedFactsC(p, p.state.selected(index), p.state.receipts.last.sbt.get, core)
       else Consequence.unit
     availability <- if (p.state.stage == "Wait") Consequence.success("available") else availabilityC(p, current, core)

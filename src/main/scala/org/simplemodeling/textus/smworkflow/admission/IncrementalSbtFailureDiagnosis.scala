@@ -135,11 +135,10 @@ private[smworkflow] object IncrementalSbtFailureDiagnosis {
       // The diagnostic must fit before its bounded context can be used for edits.
       val before = if (kind == "compiler-error") start else math.max(0, start - 2)
       val context = raw.slice(before, end).mkString("\n")
-      val prefix = lines.take(start).reverse
       // Suite attribution is deliberately absent unless a rendered ScalaTest
       // suite header is available. Parallel/unscoped output remains ambiguous.
-      val suite = prefix.find(x => x.matches("[A-Za-z_][A-Za-z0-9_.$]*Spec:") ||
-        x.matches("[A-Za-z_][A-Za-z0-9_.$]*Suite:"))
+      val suite = lines.lift(lines.lastIndexWhere(x => (x.endsWith("Spec:") || x.endsWith("Suite:")) &&
+        x.matches("[A-Za-z_][A-Za-z0-9_.$]*(?:Spec|Suite):"), start - 1))
       val configuration = block.collectFirst { case _task(_, c) => c }
       val project = block.collectFirst { case _task(p, _) if p != null => p }
       val assertion = block.mkString("\n") match {

@@ -344,6 +344,30 @@ private[smworkflow] object WorkflowSbtCompletion {
       completion.elapsedMillis, completion.provenance.programIdentity)
   }
 
+  /** Largest combined output that is read again to extract or return diagnostics.
+    * It equals the packaged output limit of one check.
+    */
+  val maximumDiagnosisBytes: Long = 16L * 1024 * 1024
+
+  /** The same receipt with its stored output, for readers of the original lines.
+    * A receipt without a managed record, or with a larger output, is unchanged.
+    */
+  private[admission] def withOutputC(core: ActionCall.Core,
+    receipt: RepositorySyncNativeMergeValidation.Receipt): Consequence[RepositorySyncNativeMergeValidation.Receipt] =
+    receipt.managedSbt.filter(ref => receipt.processObservation.isEmpty &&
+      ref.stdoutBytes + ref.stderrBytes <= maximumDiagnosisBytes) match {
+      case None => Consequence.success(receipt)
+      case Some(ref) => WorkflowManagedProcessExecution.readSbtCompletionC(core, ref.intent).flatMap {
+        case None => Consequence.success(receipt)
+        case Some(observed) => processResultC(core, observed.completion).map(_with_process(receipt, _))
+      }
+    }
+
+  private def _with_process(receipt: RepositorySyncNativeMergeValidation.Receipt,
+    process: ProcessExecutionResult): RepositorySyncNativeMergeValidation.Receipt =
+    receipt.copy(stdout = WorkflowSbtCapture.text(process.stdout).value,
+      stderr = WorkflowSbtCapture.text(process.stderr).value, processObservation = Some(process))
+
   def receiptC(core: ActionCall.Core, kind: WorkflowSbtValidation.Kind, intent: Intent,
     observed: Observed, retainFailedSuites: Boolean = false,
     remainingTestsSelected: Boolean = false): Consequence[RepositorySyncNativeMergeValidation.Receipt] = for {
@@ -360,10 +384,9 @@ private[smworkflow] object WorkflowSbtCompletion {
       reassessedAdmission = reassessed)
     compact = RepositorySyncNativeMergeValidation.managedSbtReceipt(intent.ownerContext.check, facts, base)
     analyzed <- if (Set(WorkflowSbtValidation.Outcome.Failed, WorkflowSbtValidation.Outcome.Unverified)(facts.outcome) &&
-        base.stdoutBytes + base.stderrBytes <= ProcessOutputRange.maximumBytes.toLong) for {
+        base.stdoutBytes + base.stderrBytes <= maximumDiagnosisBytes) for {
       process <- admission.map(Consequence.success).getOrElse(processResultC(core, observed.completion))
-      detail = compact.copy(stdout = WorkflowSbtCapture.text(process.stdout).value,
-        stderr = WorkflowSbtCapture.text(process.stderr).value, processObservation = Some(process))
+      detail = _with_process(compact, process)
       context = intent.ownerContext
       diagnosis = IncrementalSbtFailureDiagnosis.extract(detail, kind, context.sourceRevision.value.toString,
         GoalPhaseOrderedProgression.Snapshot(context.candidateHead.value, context.candidateTree.value), remainingTestsSelected)

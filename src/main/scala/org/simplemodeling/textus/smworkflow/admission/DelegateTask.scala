@@ -1,7 +1,7 @@
 /**
  * @since   Oct. 27, 2026
  *  version Nov. 29, 2026
- * @version Dec. 23, 2026
+ * @version Dec. 24, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -184,6 +184,18 @@ private[smworkflow] object DelegateTask {
   /** Check the adopted publication while preparation can still refuse without
     * a Session or importer. A private plugin publisher is bound to its actual
     * Session after Start, so its scoped program is not required here. */
+  /** Check a destination's selected publication before its request is handed over.
+    * The host plan is read only when the request selects a publication target.
+    */
+  private[admission] def preparePublicationC(input: V.DelegateTaskInput, publication: Option[LocalPublicationRuntime.Policy],
+    root: String)(planC: => Consequence[Json]): Consequence[Unit] =
+    if (input.delegation.role != "destination" || input.delegation.publicationTarget.isEmpty) Consequence.unit
+    else for {
+      adopted <- inputC(input)
+      plan <- planC
+      _ <- publicationBindingC(adopted, publication, plan, root)
+    } yield ()
+
   def publicationBindingC(input: S.Input, publication: Option[LocalPublicationRuntime.Policy], plan: Json,
     root: String): Consequence[Unit] = input.delegation.filter(_.role == "destination")
     .flatMap(contract => contract.publicationTarget.map(contract -> _)) match {

@@ -15,7 +15,8 @@ import StandaloneFixNativeRun as N
 /** Common batched NeedInformation delivery for an actual standalone repair.
   * Delivery neither completes WorkOrder nor consumes a repair batch.
   * @since   Oct. 26, 2026
-  * @version Oct. 27, 2026
+  *  version Oct. 27, 2026
+  * @version Dec. 24, 2026
   */
 private[smworkflow] object StandaloneFixInformation {
   def resolveC(h: N.Host, definition: WorkflowInstancePersistence.DefinitionBinding, core: ActionCall.Core,
@@ -47,6 +48,8 @@ private[smworkflow] object StandaloneFixInformation {
         val failure = candidate.map(c => I.FailureContext(work.sourceRevision, c, work.state.selected, work.state.receipts))
         val selected = I.WorkContext(work.state.input.ownedPaths, failure, candidate)
         I.deliverC(CommonEvidence.storage(core, h.evidence.get), h.evidence.get, source, selected, input, new I.SourceReader {
+          override def receiptC(receipt: RepositorySyncNativeMergeValidation.Receipt) =
+            WorkflowSbtCompletion.withOutputC(core, receipt)
           def readC(path: String) = for {
             workspace <- WorkspaceId.parseC("sm-workflow-repository")
             file <- WorkspaceFilePath.parseC(path)

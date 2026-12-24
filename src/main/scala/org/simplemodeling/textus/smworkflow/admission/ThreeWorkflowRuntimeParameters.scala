@@ -22,7 +22,7 @@ import GoalPhaseDependencyValidation.given
   * @since   Oct.  7, 2026
   *  version Oct. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 23, 2026
+  * @version Dec. 24, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object ThreeWorkflowRuntimeParameters extends ThreeWorkflowLauncherAssembly.RuntimeCompositionDecoder {
@@ -183,7 +183,7 @@ private[smworkflow] object ThreeWorkflowRuntimeParameters extends ThreeWorkflowL
         configured.value match {
           case None => StandardWorkflowRuntime.prepareDelegateDestinationC(creation, parameters, input, core)
           case Some(settings) => decodeSettingsC(creation, parameters, core.executionContext, settings)
-            .flatMap(host => ThreeWorkflowLauncherAssembly.prepareDelegateDestinationC(host.goal, input))
+            .flatMap(host => ThreeWorkflowLauncherAssembly.prepareDelegateDestinationC(host.goal, input, core))
         }) :+
       AiRecordDiagnosticService.bind
 

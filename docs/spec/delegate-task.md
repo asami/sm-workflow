@@ -724,6 +724,11 @@ SBT test ceilings are conservative capture upper bounds: CNCF may admit stricter
 host limits, and the description does not assert the exact limits of a future run.
 The old native process result and raw captures remain unknown when unavailable.
 
+The description of a managed check does not need the resolved
+`textus.subsystem.process-execution.plan` parameter: the check keeps its own
+execution record, and an absent plan is shown as null. A captured artifact still
+needs that plan.
+
 `recoverDelegateTaskValidation` accepts an exact described target and a closed
 historical proof through the independently provisioned host evidence boundary.
 The proof references both a terminal event and completed caller invocation; its

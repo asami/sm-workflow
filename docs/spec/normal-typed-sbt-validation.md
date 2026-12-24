@@ -65,6 +65,12 @@ detail and an AI repair proposal through existing work continuation, not another
 SBT executor or an interpretation of missing output as success. Existing validation
 results below retain their original scope; they do not certify the new route.
 
+The receipt of a managed check keeps a reference to its stored output. When the
+check fails with up to 16 MiB of combined output, collection extracts the
+bounded diagnosis once. A repair worker's request for saved lines reads the
+stored output again without starting SBT. A larger, missing or damaged output
+returns no lines and is reported as unavailable.
+
 Status: current connection contract. Actual validation188B passed 206 checks in
 20 selected suites, including all seven normal SBT cases, the catalog,
 DirectPreview and the corrected preparation/null-presence matrix. Normal and

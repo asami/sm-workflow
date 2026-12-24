@@ -298,15 +298,58 @@ Two further specifications describe replaced behavior:
   execution evidence.
 - GoalPhaseValidationRecoveryOperationSpec: at least 3 of 7 cases expect
   output text inside the receipt, or a waiting result where the workflow now
-  returns a failure.
+  returns a failure. Its expectations were corrected in the Phase 17 repair of
+  2026-12-24; confirm them with the full selection.
 
-Correct these two first. Then run the unknown cases on their own before the
+Correct VectorMembershipRepairSpec first. Then run the unknown cases on their own before the
 full selection, so that test defects are corrected together. Record product
 defects separately from test defects.
 
 The `sm-workflow` repository uses the number P22-24 for a list with different
 content and its own open cases, and also uses P22-20 to P22-23. Keep both
 lists when the repositories are merged.
+
+## P22-25 — Carried P17-07 qualification
+
+On 2026-12-24 the user moved the missing evidence of P17-07 from Phase 17 to
+stabilization. P17-07 is committed at `2fdfb544`. The five review issues are
+not resolved, and no result is claimed here.
+
+- **Routing and settlement (issue-10, 22).** Supply evidence bound to one
+  candidate: reservation and settlement of the daily OpenAI allowance, the
+  admission of a Claude proposal through a normal workflow, and the route,
+  executor and usage contrasts for Review FIX and DelegateTask.
+- **Common controller across the five callers (issue-14, 23).** Compare
+  otherwise equal requests with and without compiler evidence, vary one
+  property at a time, and exercise validation and re-review cycles. Compare
+  renewal, restart, duplicate decisions and Defer.
+- **Issue-13** records only that this missing evidence prevented acceptance.
+  It closes with the two groups above.
+
+Reuse the observations that P17-07 retained and obtain only the missing ones.
+
+## P22-26 — Unconfirmed Phase 17 cases
+
+On 2026-12-24 the user moved five unconfirmed cases from Phase 17 to
+stabilization. Their implementation is committed. The cases have not been
+observed, and no result is claimed here. Confirm them in this order:
+
+1. **P17-06:** run the new routes through the installed skills, the installed
+   `sm-workflow` command and MCP. This is the closest case to ordinary use.
+2. **P17-13:** repair one compiler failure in the package through each of
+   `sm-review-fix`, `sm-delegate-task`, `sm-goal-phase` and
+   `sm-repository-sync`.
+3. **P17-16:** in one connected case, verify intact external files after
+   clean-up, range reads, failed-test selection and review. The size,
+   exact-limit and damaged-record cases need an accepted run; P22-24 lists
+   their suite.
+4. **P17-18:** observe one packaged trace of an externally completed
+   synchronization that a later Advance adopts.
+5. **P17-12:** refuse a compiler-cause packet that is too large, and record the
+   observed usage and timing of a common-cause repair.
+
+A failure is a defect to correct in the owning workflow. The move from Phase 17
+is not evidence.
 
 ## Delivery method
 

@@ -2,6 +2,7 @@ package org.simplemodeling.textus.smworkflow.admission
 
 import io.circe.Json
 import io.circe.syntax.*
+import org.goldenport.Consequence
 import org.goldenport.cncf.datastore.DataStore
 import org.goldenport.cncf.workflow.ContextReference
 import org.scalacheck.{Gen, Prop, Test}
@@ -9,7 +10,7 @@ import org.scalatest.GivenWhenThen
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
 import org.simplemodeling.model.datatype.EntityCollectionId
-import org.simplemodeling.textus.smworkflow.SmWorkflowComponent
+import org.simplemodeling.textus.smworkflow.{SmWorkflowComponent, value as V}
 import SplitPhaseExplicitPartitionFixture.take
 import StandaloneFixExecution as S
 import StandaloneFixExecution.given
@@ -17,7 +18,7 @@ import StandaloneFixExecution.given
 /** Pure handoff and waiting rules. Every report and binding here is
   * SPECIFICATION-OWNED; no chat delivery, publication or adoption is claimed.
   * @since   Dec. 22, 2026
-  * @version Dec. 23, 2026
+  * @version Dec. 24, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -187,6 +188,38 @@ final class DelegateTaskBlockerSpec extends AnyWordSpec with Matchers with Given
       Vector(unpublished, requester).foreach { value =>
         DelegateTask.publicationBindingC(value, None, Json.obj(), _root).isSuccess shouldBe true
       }
+    }
+
+    "refuse a missing publication setup before the request is handed over" in {
+      Given("a destination request, its publication target and a host plan without the publication program")
+      val requester = DelegateTaskRequesterRoutingFixture.input("publication-preparation")
+      val destination = requester.copy(delegation = requester.delegation.copy(role = "destination"))
+      val contract = destination.delegation
+      val policy = Some(LocalPublicationRuntime.Policy("workflow",
+        DataStore.CollectionId.EntityStore(EntityCollectionId("spec", "publication", "entries")),
+        Vector(LocalPublication.Target(contract.publicationTarget.get, contract.componentIdentity, _workspace))))
+      val owner = SmWorkflowComponent.componentId.name
+      val incomplete = Json.obj(
+        "workspaces" -> Json.arr(Json.obj("identity" -> _workspace.asJson, "root" -> _root.asJson)),
+        "sbtPrograms" -> Json.arr(),
+        "grants" -> Json.arr(Json.obj("componentId" -> owner.asJson, "capabilities" -> Vector("publish").asJson)),
+        "workspaceGrants" -> Json.arr(Json.obj("componentId" -> owner.asJson, "workspaceId" -> _workspace.asJson, "access" -> "manage".asJson)))
+      val complete = incomplete.mapObject(_.add("sbtPrograms", Json.arr(Json.obj("target" -> _workspace.asJson,
+        "operation" -> "publish-local".asJson, "capability" -> "publish".asJson))))
+      var reads = 0
+      def _prepare_(input: V.DelegateTaskInput, plan: Json) =
+        DelegateTask.preparePublicationC(input, policy, _root) { reads += 1; Consequence.success(plan) }
+      When("the request is prepared")
+      Then("a missing program or capability is refused and a complete setup is admitted")
+      _prepare_(destination, incomplete).isSuccess shouldBe false
+      _prepare_(destination, complete.mapObject(_.remove("grants"))).isSuccess shouldBe false
+      _prepare_(destination, complete).isSuccess shouldBe true
+      DelegateTask.preparePublicationC(destination, None, _root)(Consequence.success(complete)).isSuccess shouldBe false
+      reads shouldBe 3
+      And("a request without a publication, or for the requester, does not read the plan")
+      val unpublished = destination.copy(delegation = contract.copy(publicationTarget = None, artifactCoordinates = Vector.empty))
+      Vector(unpublished, requester).foreach(input => _prepare_(input, incomplete).isSuccess shouldBe true)
+      reads shouldBe 3
     }
   }
 }

@@ -15,7 +15,7 @@ import org.simplemodeling.textus.smworkflow.SmWorkflowComponent
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
   *  version Nov. 29, 2026
-  * @version Dec. 23, 2026
+  * @version Dec. 24, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object ThreeWorkflowLauncherAssembly {
@@ -213,8 +213,8 @@ private[smworkflow] object ThreeWorkflowLauncherAssembly {
         creation, host.split, host.splitCatalog.definition),
       NativeWorkflowSessionInput.repository(NativeWorkflowResultInput.repository(sync, creation, repository.declaration, repositoryDefinition),
         creation, repository.declaration, repositoryDefinition),
-      NativeWorkflowPreparationServiceAssembly.bindWithDelegatePreparation((input, _) =>
-        prepareDelegateDestinationC(host.goal, input)),
+      NativeWorkflowPreparationServiceAssembly.bindWithDelegatePreparation((input, core) =>
+        prepareDelegateDestinationC(host.goal, input, core)),
       DevelopmentJournalService.bind(host.goal.journalPolicy),
       CommonEvidenceService.bind(host.goal.evidencePolicy, host.goal.journalPolicy),
       DevelopmentObservationService.bind(host.goal, goalCatalog.definition),
@@ -224,7 +224,8 @@ private[smworkflow] object ThreeWorkflowLauncherAssembly {
           if (compactResponse) NativeWorkflowCompactResponse.bind(service) else service) :+ WorkflowRetainedWork.bind
 
   private[admission] def prepareDelegateDestinationC(goal: GoalPhaseNativeRun.Declaration,
-    input: org.simplemodeling.textus.smworkflow.value.DelegateTaskInput): Consequence[Unit] =
+    input: org.simplemodeling.textus.smworkflow.value.DelegateTaskInput,
+    core: org.goldenport.cncf.action.ActionCall.Core): Consequence[Unit] =
     if (input.delegation.role != "destination" || input.delegation.providerPhase.nonEmpty ||
         goal.managedDevelopment.exists(policy => policy.definition.edges.exists(edge =>
           policy.dependencyWorkEdge.contains(edge.identity) && edge.provider.repository == input.repositoryIdentity))) Consequence.unit
@@ -233,7 +234,8 @@ private[smworkflow] object ThreeWorkflowLauncherAssembly {
         " does not match the configured repository " + goal.input.repositoryIdentity)
     else {
       val missing = input.ownedPaths.toVector.filterNot(goal.candidatePaths.contains)
-      if (missing.isEmpty) Consequence.unit
+      if (missing.isEmpty) DelegateTask.preparePublicationC(input, goal.localPublication, goal.target.root.toString)(
+        RepositorySyncPurposeMaterializationContinuation.hostPlanC(core))
       else Consequence.configurationInvalid("DelegateTask destination setup is missing explicit candidate paths: " + missing.mkString(", "))
     }
 }

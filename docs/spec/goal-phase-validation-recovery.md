@@ -100,6 +100,8 @@ The thin Compile/Test/TestOnly attempt DSL runs in the actual owning UnitOfWork.
 Only `SbtExecutionAttempt.Observed` is converted to the existing real SBT receipt.
 `AdmissionRejected` records its diagnostic without inventing a process. A later
 ordinary Advance may create the next attempt after host preparation correction.
+For a managed SBT check, the Advance that observes a pre-launch rejection saves
+that diagnostic and then returns the original Conclusion as its command error.
 `Uncertain` from the owning process execution for a primary Step or Phase
 check, including CAR lint, records its diagnostic with `returnedError=true`
 and returns the original Conclusion chain as the command error. A later
@@ -116,7 +118,9 @@ dependency recovery contract. A real observed
 timeout, cancellation or unconfirmed termination retains its actual captured
 text and explicit `timed-out`, `cancelled` or `termination-unconfirmed` receipt
 with no exit code and Incomplete SBT facts. Historical `indeterminate` receipts
-remain readable. These outcomes stay at Decision without another check,
+remain readable. A managed interruption is saved before any new process,
+including Git observation, because a runtime stop also closes Git admission.
+These outcomes stay at Decision without another check,
 automatic replay or repair-count increment; only Exited nonzero remains a
 repairable product failure. No outcome silently becomes success or safe replay.
 

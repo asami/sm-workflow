@@ -3,7 +3,6 @@ package org.simplemodeling.textus.smworkflow.admission
 import io.circe.generic.auto.*
 import io.circe.syntax.*
 import org.goldenport.cncf.processexecution.*
-import org.goldenport.cncf.workspace.WorkspaceId
 import org.goldenport.cncf.workflow.ContextReference
 import org.scalatest.GivenWhenThen
 import org.scalatest.matchers.should.Matchers
@@ -18,8 +17,7 @@ import SplitPhaseExplicitPartitionFixture.take
 
 /** Executable specification of a revised candidate after an ended FixCheck.
   * @since   Dec. 14, 2026
-  *  version Dec. 14, 2026
-  * @version Dec. 16, 2026
+  * @version Dec. 24, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
@@ -31,7 +29,7 @@ final class RepositorySyncRevisedMergeCandidateSpec extends AnyWordSpec with Mat
       Given("an actual-shaped retained FixCheck timeout target and a separately staged amendment")
       val nooutput = ProcessExecutionCapture(Vector.empty, 0, false)
       val process = ProcessExecutionResult(ProcessExecutionTermination.Exited(0), nooutput, nooutput, Vector.empty, 1, "fixture-compile")
-      val compile = SbtExecutionAttempt.Observed(SbtExecutionResult(SbtTarget(take(WorkspaceId.parseC(refusal.workspaceId))),
+      val compile = SbtExecutionAttempt.Observed(SbtExecutionResult(take(C.productTargetC(checks.head)),
         SbtOperation.Compile, process))
       val compilecheck = checks(0)
       val compiled = take(C.productAttemptPayloadC(intent, compilecheck, compile))
@@ -106,7 +104,7 @@ final class RepositorySyncRevisedMergeCandidateSpec extends AnyWordSpec with Mat
       val selected = checks.updated(2, lint)
       val capture = ProcessExecutionCapture(Vector.empty, 0, false)
       val process = ProcessExecutionResult(ProcessExecutionTermination.Exited(0), capture, capture, Vector.empty, 1, "fixture-compile")
-      val observed = SbtExecutionAttempt.Observed(SbtExecutionResult(SbtTarget(take(WorkspaceId.parseC(refusal.workspaceId))),
+      val observed = SbtExecutionAttempt.Observed(SbtExecutionResult(take(C.productTargetC(checks.head)),
         SbtOperation.Compile, process))
       val compiled = take(C.productAttemptPayloadC(intent, selected(0), observed))
       val receipts = compiled.validation.toVector.flatMap(_.receipts) :+ C.Receipt("test", "exited", Some(0), "", "")

@@ -44,7 +44,7 @@ import SplitPhaseTypedStartFixture as StorageFixture
   * @since   Oct.  7, 2026
   *  version Oct. 28, 2026
   *  version Nov. 28, 2026
-  * @version Dec. 12, 2026
+  * @version Dec. 24, 2026
   * @author  ASAMI, Tomoharu
   */
 private[admission] trait ThreeWorkflowManagedRepositoryFixture extends Matchers {
@@ -468,6 +468,8 @@ private[admission] trait ThreeWorkflowManagedRepositoryFixture extends Matchers 
   protected def standard_runtime: Boolean = false
   /** Only an explicit fixture override enables the configured shared scheduler. */
   protected def realtime_scheduler: Boolean = false
+  /** Reopened runtimes otherwise replay the same deterministic invocation IDs. */
+  protected def distinct_reopen_ids: Boolean = false
   protected def fixture_global_fix_check: Option[Boolean] = None
 
   protected final case class InstalledBootstrapSelection(component: Path)
@@ -572,8 +574,12 @@ private[admission] trait ThreeWorkflowManagedRepositoryFixture extends Matchers 
         |""".stripMargin
     // Keep the controlled fixture reproducible on reopen while isolating IDs
     // from other fixture roots that use the same authenticated component.
+    val openings = directory.resolve("runtime-openings.txt")
+    val opening = if (distinct_reopen_ids && Files.exists(openings)) Files.readString(openings).trim.toInt + 1 else 0
+    if (distinct_reopen_ids) Files.writeString(openings, opening.toString)
+    val seed = root.getFileName.toString + (if (opening == 0) "" else "-reopened-" + opening)
     val isolatedDescriptor = testDescriptor.replace("seed: direct-repository-spec",
-      "seed: '" + root.getFileName.toString.replace("'", "''") + "'")
+      "seed: '" + seed.replace("'", "''") + "'")
     Files.writeString(directory.resolve("test.yaml"), if (!realtime_scheduler) isolatedDescriptor else
       isolatedDescriptor.replace("profile: controlled", "profile: seeded")
         .replace("mode: manual\n    start-at: '2026-10-07T00:00:00Z'", "mode: system")
@@ -1716,8 +1722,9 @@ final class ThreeWorkflowRepositoryOperationSpec extends AnyWordSpec with GivenW
           input.changedPaths shouldBe Vector("local.txt", "remote.txt")
           input.localDiff should include("remote addition")
           input.remoteDiff should include("local addition")
-          input.checks.map(_.identity) shouldBe Vector("index-local", "index-remote", "test")
-          input.checks.last.stdout shouldBe empty
+          input.checks shouldBe empty
+          input.validationProof.get.checks.flatMap(_.hcursor.get[String]("identity").toOption) shouldBe
+            Vector("index-local", "index-remote", "test")
           _assert_product_process_(root)
           order.completionOperation shouldBe RepositorySyncNativeMergeReviewContinuation.completionOperation
           issued = Some(request)

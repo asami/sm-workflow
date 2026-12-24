@@ -1,7 +1,13 @@
 # Phase 17 acceptance checklist
 
-Status: in progress; P17-06, P17-12, P17-13, P17-16 and P17-18 are open.
-P17-07 is a committed Step with [five open review issues](phase-17.md#carried-p17-07-evidence).
+Status: in progress; the whole-Phase test and review are open. The unconfirmed
+cases of P17-06, P17-12, P17-13, P17-16 and P17-18 moved to
+[P22-26](phase-22.md#p22-26--unconfirmed-phase-17-cases)
+on 2026-12-24, by decision of the user. These items stay unchecked, because
+the move is not passing evidence.
+P17-07 is a committed Step. Its [five open review issues](phase-17.md#carried-p17-07-evidence)
+moved to [P22-25](phase-22.md#p22-25--carried-p17-07-qualification)
+on 2026-12-24 without the missing evidence, by decision of the user.
 The heavy specification runs of P17-06 moved to
 [P22-24](phase-22.md#p22-24--heavy-specification-qualification) on 2026-12-24
 without a pass, by decision of the user.
@@ -18,7 +24,7 @@ then measures diagnostic enrichment before Phase 35 optimizes routing.
 
 Apply [verification reuse](phase-17.md#reusing-verification-across-workflows)
 from P17-16 onward. In later Steps reuse only the controller and routing
-observations that P17-07 recorded; its missing evidence is still open.
+observations that P17-07 recorded; its missing evidence moved to P22-25.
 Cite shared results once and link them from dependent IDs.
 Record the covered version, effective settings and outcome. For each caller
 retain one representative installed trace showing the input, shared path,
@@ -43,8 +49,10 @@ candidates. Leave uncovered conditions open.
   representative installed work. Reconcile X1–X12 evidence, resolve known
   blockers and check caller-specific closure without repeating Phase 6.7.
   The heavy specification runs moved to P22-24 and count as not passed. The
-  functional gaps, the "Not shown" conditions of open items and the carried
-  P17-07 evidence stay in this Phase.
+  carried P17-07 evidence moved to P22-25 and counts as not supplied. The run
+  through the installed skills, the installed `sm-workflow` command and MCP
+  moved to P22-26 and counts as unconfirmed. The functional gaps are
+  [corrected in this Phase](phase-17.md#corrected-functional-gaps).
 
 - [x] P17-07 (X6, completed at `2fdfb544`): After P17-15, prove from installed execution records that
   GoalPhase, GoalTask, DelegateTask, RepositorySync and Standalone Fix
@@ -145,6 +153,8 @@ candidates. Leave uncovered conditions open.
   serialized cap/refusal, and nonprogress or regression that stops ordinary
   repair with evidence and counters intact. Record all attempts, checks,
   observed usage and timing; full comparative measurement stays in P256-10–13.
+  Unconfirmed and moved to P22-26: the size refusal with a compiler-cause
+  packet, and the observed usage and timing.
 
 - [ ] P17-13 (X9, shared path): Exercise the ordinary compiler-failure entry
   points of `sm-test-fix`, `sm-review-fix`, `sm-goal-phase`, `sm-goal-task`,
@@ -172,6 +182,9 @@ candidates. Leave uncovered conditions open.
   diagnostic and available source references for the same cause. Verify
   ordinary repair continues with missing evidence and preserve a baseline
   case for [P36-04 and P36-05](phase-36-checklist.md).
+  Unconfirmed and moved to P22-26: a packaged compiler failure through
+  `sm-review-fix`, `sm-delegate-task`, `sm-goal-phase` and
+  `sm-repository-sync`.
 
 - [x] P17-14 (X10, completed at `a3aab891`): Verify the four packaged family IDs, absent and partial
   Home overrides, conf/JSON conflicts and invalid values across projects.
@@ -193,6 +206,7 @@ candidates. Leave uncovered conditions open.
     [P22-24](phase-22.md#p22-24--heavy-specification-qualification).
   - [ ] **Shared retrieval.** In one connected case verify intact external
     files after cleanup, range reads, failed-test selection and review.
+    This case is unconfirmed and moved to P22-26.
 
   The three caller items below passed on `4c5878b6`.
 
@@ -221,6 +235,7 @@ candidates. Leave uncovered conditions open.
   validation or approval. With matching tips but missing intended changes,
   divergent tips, wrong target, uncertain effects or incomplete proof,
   report the gap and keep the objective open. Use controlled repositories.
+  Unconfirmed and moved to P22-26: one packaged trace of this flow.
 
 Phase 6.7 completion does not require these items. No model comparison or new
 chat service is required here.

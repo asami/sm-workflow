@@ -109,7 +109,14 @@ changes neither that history nor any earlier successful or uncertain result.
       keys, original evidence and repair history, unchanged external IDs
       and zero duplicate assignments or effects.
 - [ ] P22-24: [Heavy specification qualification](phase-22.md#p22-24--heavy-specification-qualification).
-      Correct the two outdated specifications, then complete all fifteen
+      Correct the remaining outdated specification, then complete all fifteen
       suites on one candidate, including the packaged Scalafix cases.
       Attribute each failure to the product or to the test. Observations from
       the interrupted run do not count as passing results.
+- [ ] P22-25: [Carried P17-07 qualification](phase-22.md#p22-25--carried-p17-07-qualification).
+      Supply the missing routing, settlement and five-caller comparison
+      evidence for issue-10, 13, 14, 22 and 23 on one candidate. The move from
+      Phase 17 is not evidence.
+- [ ] P22-26: [Unconfirmed Phase 17 cases](phase-22.md#p22-26--unconfirmed-phase-17-cases).
+      Confirm the five moved cases, starting with the installed skills, the
+      installed command and MCP. They count as unconfirmed until then.
