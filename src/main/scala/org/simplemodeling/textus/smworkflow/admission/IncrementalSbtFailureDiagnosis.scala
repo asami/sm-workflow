@@ -9,7 +9,7 @@ import io.circe.syntax.*
   * @since   Oct. 25, 2026
   *  version Oct. 26, 2026
   *  version Nov. 21, 2026
-  * @version Dec.  4, 2026
+  * @version Dec. 24, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object IncrementalSbtFailureDiagnosis {
@@ -110,18 +110,24 @@ private[smworkflow] object IncrementalSbtFailureDiagnosis {
     case _scala2(file, line, column, _) => _number(line).map(Location(file, _, Option(column).flatMap(_number)))
     case _ => None
   }
-  private def _kind(value: String, original: String): Option[String] =
+  private def _kind(value: String, original: String, lintcheck: Boolean): Option[String] =
     if (original.startsWith("[warn]")) None
     else if (original.startsWith("[error]") && _location(value).nonEmpty) Some("compiler-error")
     else if (value.contains("*** FAILED ***")) Some("test-failure")
     else if (value.contains("*** ABORTED ***")) Some("suite-abort")
     else if (value.contains("*** CANCELED ***")) Some("test-cancellation")
     else if (_task.matches(value)) Some("compilation-failure")
+    // Test output can quote lint text, so only a lint check reports lint diagnostics.
+    else if (!lintcheck) None
+    else if (value.contains("disposition=AFFECTED_BLOCKER") && value.contains(" rule=")) Some("lint-violation")
+    // Scalafix prints the proposed change as a diff that starts with the absolute source path.
+    else if (value.startsWith("--- /") && value.endsWith(".scala")) Some("lint-rewrite")
     else None
 
-  private def _extract(stream: String, raw: Vector[String]): Vector[(String, String, Occurrence)] = {
+  private def _extract(stream: String, raw: Vector[String],
+    lintcheck: Boolean): Vector[(String, String, Occurrence)] = {
     val lines = raw.map(_plain)
-    val anchors = lines.indices.flatMap(i => _kind(lines(i), raw(i)).map(i -> _)).toVector
+    val anchors = lines.indices.flatMap(i => _kind(lines(i), raw(i), lintcheck).map(i -> _)).toVector
     anchors.zipWithIndex.map { case ((start, kind), ordinal) =>
       val end = anchors.lift(ordinal + 1).map(_._1).getOrElse(lines.size)
       val block = lines.slice(start, end)
@@ -171,7 +177,7 @@ private[smworkflow] object IncrementalSbtFailureDiagnosis {
         if (raw.exists(_.truncated)) "truncated" else if (status == "unavailable") "undecodable"
         else if (raw.nonEmpty) "none-observed" else "unknown")
     }
-    val observations = captures.flatMap { case (stream, text) => _extract(stream, _lines(text)) }
+    val observations = captures.flatMap { case (stream, text) => _extract(stream, _lines(text), kind == WorkflowSbtValidation.Kind.FixCheck) }
     // Group only byte-identical rendered blocks within the same stream. Never
     // infer common causation or merge an unattributed report with console text.
     val grouped = observations.groupBy { case (kind, text, occurrence) => (kind, text, occurrence.stream) }

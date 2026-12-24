@@ -108,3 +108,8 @@ changes neither that history nor any earlier successful or uncertain result.
       including restart, retry and delegated return. Confirm stable replay
       keys, original evidence and repair history, unchanged external IDs
       and zero duplicate assignments or effects.
+- [ ] P22-24: [Heavy specification qualification](phase-22.md#p22-24--heavy-specification-qualification).
+      Correct the two outdated specifications, then complete all fifteen
+      suites on one candidate, including the packaged Scalafix cases.
+      Attribute each failure to the product or to the test. Observations from
+      the interrupted run do not count as passing results.

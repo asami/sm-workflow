@@ -18,7 +18,7 @@ import GoalPhaseNativeWork as W
 /** Candidate-bound use of an already executed, read-only Scalafix check.
   * @since   Nov. 24, 2026
   *  version Nov. 27, 2026
-  * @version Dec. 12, 2026
+  * @version Dec. 24, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object ScalaLintRepair {
@@ -120,7 +120,22 @@ private[smworkflow] object ScalaLintRepair {
       after.lastOption.exists(value => valid(value) && value.checkIdentity == check) &&
       !before.exists(_.checkIdentity == check))
 
-  final case class Finding(checkIdentity: String, reportedPath: String, diff: Vector[String], recipe: String = _recipe)
+  final case class Finding(checkIdentity: String, reportedPath: String, diff: Vector[String], recipe: String = _recipe) {
+    def valid: Boolean = checkIdentity != null && checkIdentity.nonEmpty && reportedPath != null && reportedPath.nonEmpty &&
+      reportedPath.length <= 4096 && diff != null && diff.nonEmpty && diff.size <= 12 &&
+      diff.forall(row => row != null && row.length <= 4096) && Set(_recipe, _membership_recipe)(recipe)
+  }
+  object Finding {
+    given Encoder[Finding] = deriveEncoder
+    given Decoder[Finding] = deriveDecoder
+  }
+
+  /** Read once from the complete output, before only its durable reference is kept. */
+  private[admission] def retainedFinding(receipt: RepositorySyncNativeMergeValidation.Receipt,
+    kind: WorkflowSbtValidation.Kind): Option[Finding] =
+    if (kind != WorkflowSbtValidation.Kind.FixCheck) None
+    else receipt.lintAttestation.flatMap(proof =>
+      _finding(receipt.copy(managedSbt = None), receipt.identity, proof.diffBase, proof))
 
   /** Only complete, ordinary failed FixCheck captures can locate a source. */
   def finding(payload: GoalPhaseNativeValidation.Payload): Option[Finding] = {
@@ -152,6 +167,15 @@ private[smworkflow] object ScalaLintRepair {
   } yield selected
 
   private def _finding(receipt: RepositorySyncNativeMergeValidation.Receipt, identity: String,
+    base: String, proof: Attestation): Option[Finding] = receipt.managedSbt match {
+    case Some(reference) => reference.lintFinding.filter(finding =>
+      receipt.identity == identity && finding.checkIdentity == identity && finding.recipe == proof.recipe &&
+        valid(proof) && proof.checkIdentity == identity && proof.diffBase == base &&
+        RepositorySyncNativeMergeValidation.storedProductOutputValid(receipt))
+    case None => _output_finding(receipt, identity, base, proof)
+  }
+
+  private def _output_finding(receipt: RepositorySyncNativeMergeValidation.Receipt, identity: String,
     base: String, proof: Attestation): Option[Finding] = {
     val complete = receipt.processObservation.exists(p => !p.stdout.truncated && !p.stderr.truncated &&
       WorkflowSbtCapture.text(p.stdout).textStatus == "complete" && WorkflowSbtCapture.text(p.stderr).textStatus == "complete")

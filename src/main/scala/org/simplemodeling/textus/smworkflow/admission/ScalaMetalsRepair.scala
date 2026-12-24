@@ -6,7 +6,7 @@ import org.simplemodeling.textus.smworkflow.admission.DeterministicRepair.*
 /** Bounded LSP projection over a host-owned transport; never starts a process.
   * @since   Nov. 22, 2026
   *  version Nov. 24, 2026
-  * @version Dec. 12, 2026
+  * @version Dec. 24, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object ScalaMetalsRepair {
@@ -110,12 +110,14 @@ private[smworkflow] object ScalaMetalsRepair {
   private def _missing_import(material: CompilerMaterial): Option[(Diagnostic, String)] = for {
     selected <- compilerDiagnosticSelection(material)
     (range, name) = selected
+    // The caret can select punctuation, so the name is checked before it becomes part of a pattern.
+    if name.matches("[A-Z][A-Za-z0-9_]*")
     lines = material.diagnostic.message.linesIterator.toVector
     message <- lines.collectFirst {
       case line if line.matches("\\[error\\] +\\| *Not found: (?:(?:type|value) )?" + name + "(?: - did you mean .+)? *") =>
         line.replaceFirst("^\\[error\\] +\\| *", "").trim
     }
-    if name.matches("[A-Z][A-Za-z0-9_]*") && material.diagnostic.producer == "scala-compiler" &&
+    if material.diagnostic.producer == "scala-compiler" &&
       material.diagnostic.code == "compiler-error" && material.document.revision == material.candidate &&
       lines.headOption.exists(_.startsWith("[error] -- [E006] Not Found Error:")) &&
       material.document.text.split("\n", -1).lift(range.start.line).exists(!_.trim.startsWith("import "))

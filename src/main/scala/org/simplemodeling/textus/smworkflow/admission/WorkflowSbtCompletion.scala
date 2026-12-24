@@ -1,3 +1,7 @@
+/**
+ * @since   Dec. 23, 2026
+ * @version Dec. 24, 2026
+ */
 package org.simplemodeling.textus.smworkflow.admission
 
 import java.io.ByteArrayOutputStream
@@ -234,7 +238,8 @@ private[smworkflow] object WorkflowSbtCompletion {
     diagnosis: Option[IncrementalSbtFailureDiagnosis.View] = None, multipleReportsClean: Option[Boolean] = None,
     discoveryBuild: Option[DiscoveryBuild] = None,
     compilerFinding: Option[DeterministicRepair.DeterministicCompilerFinding] = None,
-    reassessedAdmission: Option[Vector[WorkflowSbtValidation.AdmissionCase]] = None) {
+    reassessedAdmission: Option[Vector[WorkflowSbtValidation.AdmissionCase]] = None,
+    lintFinding: Option[ScalaLintRepair.Finding] = None) {
     def valid: Boolean = intent != null && intent.valid && program != null && program.nonEmpty &&
       stdoutBytes >= 0 && stderrBytes >= 0 && elapsedMillis >= 0 && termination != null &&
       exitCode != null && (termination == "exited") == exitCode.nonEmpty &&
@@ -247,6 +252,9 @@ private[smworkflow] object WorkflowSbtCompletion {
       multipleReportsClean != null && multipleReportsClean.forall(_ => diagnosis.nonEmpty) &&
       compilerFinding != null && compilerFinding.forall(finding =>
         diagnosis.nonEmpty && finding.checkIdentity == intent.ownerContext.check) &&
+      lintFinding != null && lintFinding.forall(finding => finding.valid && diagnosis.nonEmpty &&
+        finding.checkIdentity == intent.ownerContext.check && intent.operation == SbtOperation.FixCheck &&
+        exitCode.exists(_ != 0) && stdoutComplete && stderrComplete) &&
       reassessedAdmission != null && reassessedAdmission.forall(cases =>
         intent.target.testScope == SbtTestScope.Admission && exitCode.contains(0) &&
           stdoutComplete && stderrComplete && cases.nonEmpty && cases.distinct == cases) &&
@@ -258,7 +266,7 @@ private[smworkflow] object WorkflowSbtCompletion {
     import IncrementalSbtFailureDiagnosis.given
     import WorkflowSbtValidation.given
     given Encoder[Reference] = deriveEncoder[Reference].mapJson(_.mapObject(_.filter {
-      case ("fullPassed" | "failedSuites" | "diagnosis" | "multipleReportsClean" | "discoveryBuild" | "compilerFinding" | "reassessedAdmission", value) => !value.isNull
+      case ("fullPassed" | "failedSuites" | "diagnosis" | "multipleReportsClean" | "discoveryBuild" | "compilerFinding" | "reassessedAdmission" | "lintFinding", value) => !value.isNull
       case _ => true
     }))
     given Decoder[Reference] = deriveDecoder[Reference].emap(r =>
@@ -363,7 +371,8 @@ private[smworkflow] object WorkflowSbtCompletion {
     } yield compact.copy(managedSbt = Some(base.copy(diagnosis = Some(diagnosis), failedSuites = suites,
       multipleReportsClean = Option.when(facts.reason.contains("InvalidReport"))(
         TerminatedValidationContinuation.multipleReportsWithoutFailures(detail)),
-      compilerFinding = DeterministicRepair.retainedCompilerFinding(detail, kind, diagnosis))))
+      compilerFinding = DeterministicRepair.retainedCompilerFinding(detail, kind, diagnosis),
+      lintFinding = ScalaLintRepair.retainedFinding(detail, kind))))
     else Consequence.success(compact)
     _ <- if (RepositorySyncNativeMergeValidation.storedProductOutputValid(analyzed)) Consequence.unit
       else _invalid_c[Unit]("result")

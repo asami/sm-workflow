@@ -1,6 +1,11 @@
 # Phase 17 acceptance checklist
 
-Status: in progress. Owner: [Phase 17](phase-17.md).
+Status: in progress; P17-06, P17-12, P17-13, P17-16 and P17-18 are open.
+P17-07 is a committed Step with [five open review issues](phase-17.md#carried-p17-07-evidence).
+The heavy specification runs of P17-06 moved to
+[P22-24](phase-22.md#p22-24--heavy-specification-qualification) on 2026-12-24
+without a pass, by decision of the user.
+Owner: [Phase 17](phase-17.md). See the [evidence and open conditions](phase-17.md#evidence-and-open-conditions).
 Use the existing GTASK/SFIX requirements and applicable Phase 6.7 evidence.
 
 All items are required. Run X10 (14–15), X6 (07), X11 (16), X12 (17–18),
@@ -12,8 +17,9 @@ centralizes delegated delivery and continuation. [Phase 36](phase-36.md)
 then measures diagnostic enrichment before Phase 35 optimizes routing.
 
 Apply [verification reuse](phase-17.md#reusing-verification-across-workflows)
-from P17-16 onward. Reuse completed P17-07 controller and routing evidence
-in later Steps. Cite shared results once and link them from dependent IDs.
+from P17-16 onward. In later Steps reuse only the controller and routing
+observations that P17-07 recorded; its missing evidence is still open.
+Cite shared results once and link them from dependent IDs.
 Record the covered version, effective settings and outcome. For each caller
 retain one representative installed trace showing the input, shared path,
 returned result and owner transition. Exercise caller-specific conditions
@@ -21,21 +27,24 @@ separately. After a merge or repair, identify which evidence still applies
 and run only the missing or affected cases. Keep successes on their original
 candidates. Leave uncovered conditions open.
 
-- [ ] P17-01 (GTASK-A02 remainder): Specification/Issue/review and combined
+- [x] P17-01 (GTASK-A02 remainder, completed at `a7840073`): Specification/Issue/review and combined
   inputs retain attributable adopted requirements without silent scope growth.
-- [ ] P17-02 (SFIX-A06 remainder): Dirty selection preserves unrelated changes;
+- [x] P17-02 (SFIX-A06 remainder, completed at `75731257`): Dirty selection preserves unrelated changes;
   focused/full requests keep their actual selected validation obligations.
-- [ ] P17-03 (GTASK-3): A multi-unit Task honors dependencies and shared
+- [x] P17-03 (GTASK-3, completed at `f6463d79`): A multi-unit Task honors dependencies and shared
   counters/history and reaches one integrated review/closure without nested resets.
-- [ ] P17-04 (X4): Use a recorded investigation proposal or controlled
+- [x] P17-04 (X4, completed at `a7840073`): Use a recorded investigation proposal or controlled
   equivalent. Preserve read-only scope until authorized, then verify Task/FIX
   consumes the approved scope. Leave live producer confirmation to Phase 14.
-- [ ] P17-05: Related-repository delivery reuses available Phase 7 operations,
+- [x] P17-05 (completed at `f6463d79`): Related-repository delivery reuses available Phase 7 operations,
   reports partial outcomes and does not claim atomic multi-repository commits.
 - [ ] P17-06 (GTASK-4 / SFIX-4 remainder): Extended installed contracts and skills
   agree, preserve active work and applicable evidence, and are proven through
   representative installed work. Reconcile X1–X12 evidence, resolve known
   blockers and check caller-specific closure without repeating Phase 6.7.
+  The heavy specification runs moved to P22-24 and count as not passed. The
+  functional gaps, the "Not shown" conditions of open items and the carried
+  P17-07 evidence stay in this Phase.
 
 - [x] P17-07 (X6, completed at `2fdfb544`): After P17-15, prove from installed execution records that
   GoalPhase, GoalTask, DelegateTask, RepositorySync and Standalone Fix
@@ -72,7 +81,7 @@ candidates. Leave uncovered conditions open.
   Verify the installed adapter delivers the complete generated instructions
   on first launch. Exercise a missing read-only line and preserve the actual
   mismatch without recording a successful dispatch.
-- [ ] P17-08 (X7): In a controlled installed environment, verify delegate
+- [x] P17-08 (X7, completed at `bbfa711c`): In a controlled installed environment, verify delegate
   dispatch through checks, local commit, required `publishLocal`, return and
   requester adoption/re-entry. Preserve evidence and fence out duplicate
   effects. Verify standalone FIX remains uncommitted and Task retains its
@@ -101,7 +110,7 @@ candidates. Leave uncovered conditions open.
   before retry in each ambiguous case. Verify consumer integration against
   the selected artifact without claiming an unrelated private JAR Return.
 
-- [ ] P17-09 (X8, `sm-review-commit`): Review the exact selected uncommitted
+- [x] P17-09 (X8, `sm-review-commit`, completed at `75731257`): Review the exact selected uncommitted
   diff through the shared route and commit it locally only with eligible
   review and required checks. Bind review to the committed candidate; repeat
   the controlled case with a blocking/inconclusive review, an unavailable
@@ -114,14 +123,14 @@ candidates. Leave uncovered conditions open.
   no eligible reviewer under that policy leaves the candidate uncommitted,
   without downgrading it to direct commit. Retain the actual route or no-call
   reason, available usage, reviewer independence and commit outcome.
-- [ ] P17-10 (X8, `sm-commit`): Explicitly commit the authorized existing
+- [x] P17-10 (X8, `sm-commit`, completed at `75731257`): Explicitly commit the authorized existing
   diff with no new review or implicit AI dispatch when the message is
   supplied. Exercise required-policy refusal and preserve unrelated
   staged/unstaged/untracked changes. Across both routes verify no empty or
   duplicate commit on re-entry, report actual checks and the commit ID, and
   perform no push, synchronization or publication.
 
-- [ ] P17-11 (X9, single file): Through `sm-test-fix`, verify a bounded
+- [x] P17-11 (X9, single file, completed at `91507f86`): Through `sm-test-fix`, verify a bounded
   independent compiler failure goes to eligible local inference with only
   necessary context, while a deterministic control requires no AI. Exercise
   an eligible configured OpenAI fallback when local is unavailable or
@@ -179,13 +188,19 @@ candidates. Leave uncovered conditions open.
     for small, >16 MiB and >64 MiB output. Measure bounded transition size
     under the default. Check the exact configured limit and one byte over,
     legacy inline data, capture loss, missing references, interruption and retry.
+    The size, exact-limit and damaged-record cases exist but have no accepted
+    run. Their rerun belongs to
+    [P22-24](phase-22.md#p22-24--heavy-specification-qualification).
   - [ ] **Shared retrieval.** In one connected case verify intact external
     files after cleanup, range reads, failed-test selection and review.
-  - [ ] **GoalPhase.** Verify recovery by execution ID and the Step's
+
+  The three caller items below passed on `4c5878b6`.
+
+  - [x] **GoalPhase.** Verify recovery by execution ID and the Step's
     validation outcome.
-  - [ ] **RepositorySync.** Verify recovery of the merge check and the
+  - [x] **RepositorySync.** Verify recovery of the merge check and the
     resulting integration decision.
-  - [ ] **DelegateTask.** Verify recovery of the managed test result and
+  - [x] **DelegateTask.** Verify recovery of the managed test result and
     diagnostics on the merged candidate with `BoundedWorkDurableSbtOperationSpec`
     if still missing. Preserve applicable Compile and ADMISSION results.
 
@@ -193,7 +208,7 @@ candidates. Leave uncovered conditions open.
   after acknowledgement loss, zero SBT relaunches and the expected next
   state. Expand only for a
   caller-specific difference or an observed failure.
-- [ ] P17-17 (X12): Reproduce development-workstation with pyproject.toml
+- [x] P17-17 (X12, completed at `a31075e1`): Reproduce development-workstation with pyproject.toml
   and distributed skill tests. Check docs-only, affected Python scripts,
   standard discovery, missing/duplicate/wrong bindings and zero collected
   tests. Resolve inputs in place. After successful SBT checks, register

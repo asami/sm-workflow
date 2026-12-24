@@ -260,6 +260,54 @@ ordinary Start, Advance, retry and delegated return. Verify that reopening
 an existing Session retains its original assignments, accepted results,
 evidence and repair history without reissuing work or repeating effects.
 
+## P22-24 — Heavy specification qualification
+
+On 2026-12-24 the user moved the heavy specification runs of P17-06 to
+stabilization. Their selected run on candidate tree
+`148d6163e3d54a8abbcda1bc8d0700256d6f4ff3` was interrupted. It has no
+accepted result and counts as not passed. Observations made before the
+interruption are listed for orientation only.
+
+| Suite | Observation | State |
+| --- | --- | --- |
+| WorkflowSbtOutputBoundarySpec | 3 cases reported as passing before the interruption | Rerun required |
+| GoalPhaseDurableSbtAdmissionRecoveryOperationSpec | 1 case reported as passing before the interruption | Rerun required |
+| WorkflowSbtCompletionSpec | 2 cases reported as passing before the interruption | Rerun required |
+| RepositorySyncNativeMergeRepairContinuationSpec | 14 cases reported as passing before the interruption | Rerun required |
+| IncrementalSbtFailureDiagnosisSpec | No report. It last passed on 13 December, before P17-06 changed the diagnosis code | Unknown |
+| RepositorySyncRequiredLintContinuationSpec | No report. It last passed on 23 December | Unknown |
+| NativePhase17EntryPointsCliSpec | No report. 4 of 4 cases passed on tree `b155e71f`, in a run that reached its time limit and was not accepted | Unknown |
+| DeterministicRepairSpec | No report. In that same run on `b155e71f`, 8 of 43 cases failed | Unknown |
+
+Six of the 8 failed DeterministicRepairSpec cases were changed and have no
+accepted rerun. The other two are the packaged Scalafix cases. They are
+ignored unless `SM_WORKFLOW_SPEC_FORMATTER_PROGRAMS` is set, so run them with
+that setting. One new packaged case for procedure syntax has no result.
+
+P17-06 also changed the code that reads durable check receipts. These suites
+use that code and have no accepted run on the candidate:
+WorkflowSbtCaptureSpec, BoundedWorkDurableSbtOperationSpec,
+RepositorySyncDurableSbtOperationSpec,
+GoalPhaseDurableSbtCompletionOperationSpec and
+GoalPhaseDurableSbtFailureOperationSpec.
+
+Two further specifications describe replaced behavior:
+
+- VectorMembershipRepairSpec: 7 of 8 cases do not adopt the Phase and Step
+  designs that the current workflow requires. Check whether they also need
+  execution evidence.
+- GoalPhaseValidationRecoveryOperationSpec: at least 3 of 7 cases expect
+  output text inside the receipt, or a waiting result where the workflow now
+  returns a failure.
+
+Correct these two first. Then run the unknown cases on their own before the
+full selection, so that test defects are corrected together. Record product
+defects separately from test defects.
+
+The `sm-workflow` repository uses the number P22-24 for a list with different
+content and its own open cases, and also uses P22-20 to P22-23. Keep both
+lists when the repositories are merged.
+
 ## Delivery method
 
 Select one coherent failing path. First establish its end-to-end isolated

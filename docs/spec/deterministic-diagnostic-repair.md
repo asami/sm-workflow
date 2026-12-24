@@ -356,10 +356,12 @@ stale bytes and absent or disabled rule configuration yield no proposal.
 This route launches no additional formatter or process and copies no checkout.
 The existing transaction records intent/result, performs the byte-checked update,
 and uses ordinary candidate admission, selected revalidation and exact rollback.
-Replay derives the same token deletion from the retained original output and
-attestation without rerunning FixCheck. An ineligible proposal retains ordinary
-repair and the normal AI fallback. A failed revalidation retains its actual
-failure before restoring the applied edit.
+When only a durable reference to the check output is kept, the parser reads the
+complete output once, at receipt, and stores its bounded proposal with that
+reference. Replay derives the same token deletion from the retained original
+output or stored proposal and the attestation, without rerunning FixCheck. An
+ineligible proposal retains ordinary repair and the normal AI fallback. A failed
+revalidation retains its actual failure before restoring the applied edit.
 
 `DeterministicRepairSpec` defines isolated normal runtime fixtures with pinned
 `sbt-scalafix` 0.12.1, actual typed FixCheck output, successful revalidation and
