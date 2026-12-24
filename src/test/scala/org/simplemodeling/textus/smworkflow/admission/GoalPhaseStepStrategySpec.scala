@@ -1,6 +1,5 @@
 /**
  * @since   Dec. 10, 2026
- *  version Dec. 16, 2026
  * @version Dec. 24, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
@@ -8,6 +7,7 @@ package org.simplemodeling.textus.smworkflow.admission
 import io.circe.Json
 import io.circe.syntax.*
 import java.nio.file.{Files, Path}
+import org.goldenport.Consequence
 import org.goldenport.cncf.processexecution.{GitObjectId, GitPath, GitTreeChange}
 import org.scalatest.GivenWhenThen
 import org.scalatest.matchers.should.Matchers
@@ -231,13 +231,17 @@ final class GoalPhaseStepPlanningContinuationSpec extends AnyWordSpec with Match
     "reuse the original successful Step checks after both reconstructed strategies are adopted" in {
       reconstructedValidation(previousChecks = true)
     }
+    "run only the check whose program changed after the original checks succeeded" in {
+      reconstructedValidation(previousChecks = true, changedProgram = true)
+    }
   }
 
-  private def reconstructedValidation(previousChecks: Boolean): Unit = {
+  private def reconstructedValidation(previousChecks: Boolean, changedProgram: Boolean = false): Unit = {
       new GoalPhaseStepReviewRequestFixture {
         private val admission = GoalPhaseNativeValidation.Check("test-admission", 2, testScope = Some("admission"))
         private val admissionSource = "src/test/scala/ReconstructedValidationAdmissionSpec.scala"
         private var replacedProgram = false
+        private var replacedCompile = false
 
         override protected def recoveryStrategyFixture: Boolean = true
         override protected def _recovery_plan: O.Plan = {
@@ -260,6 +264,8 @@ final class GoalPhaseStepPlanningContinuationSpec extends AnyWordSpec with Match
               if (row.hcursor.get[String]("target").contains(admission.workspaceIdentity))
                 row.mapObject(fields => fields.add("operation", "test".asJson).add("identity",
                   (if (replacedProgram) "substitute-admission-program" else "fixture-admission-program").asJson))
+              else if (replacedCompile && row.hcursor.get[String]("operation").contains("compile"))
+                row.mapObject(_.add("identity", "substitute-compile-program".asJson))
               else row
             })))
         }
@@ -299,7 +305,8 @@ final class GoalPhaseStepPlanningContinuationSpec extends AnyWordSpec with Match
           else if (Files.exists(log)) Files.readString(log).linesIterator.map(_.toLong).toVector
           else Vector.empty
         }
-        val root = new_review_root(if (previousChecks) "strategy-reconstructed-retained-checks" else "strategy-reconstructed-validation")
+        val root = new_review_root(if (changedProgram) "strategy-reconstructed-changed-program"
+          else if (previousChecks) "strategy-reconstructed-retained-checks" else "strategy-reconstructed-validation")
         val repository = root.resolve("repository")
         val phase = "docs/phase/phase.md"
         val checklist = "docs/phase/phase-checklist.md"
@@ -342,8 +349,9 @@ final class GoalPhaseStepPlanningContinuationSpec extends AnyWordSpec with Match
             val carried = take(GoalPhaseNativeValidation.reconstructionPrefixC(original, initial))
             carried.receipts shouldBe original.payload.receipts
             GoalPhaseNativeValidation.mayRunCheck(carried.receipts, carried.selected, 2) shouldBe true
-            GoalPhaseNativeValidation.reconstructionPrefixC(original, initial.copy(
-              selected = initial.selected.updated(1, admission.copy(testScope = Some("full"))))).isSuccess shouldBe false
+            take(GoalPhaseNativeValidation.reconstructionPrefixC(original, initial.copy(
+              selected = initial.selected.updated(1, admission.copy(testScope = Some("full")))))).receipts shouldBe
+              original.payload.receipts.take(1)
             episode.review(oldReview, "accept", "strategy-reconstruction-second-review")
           }
           earlierExecutions = review_executions(root)
@@ -395,19 +403,27 @@ final class GoalPhaseStepPlanningContinuationSpec extends AnyWordSpec with Match
           episode.observation() shouldBe candidate.get
           GoalPhaseStrategyCallerFixture.adopt(root, "step", stepReady)(episode.native.call)
         }
-        if (previousChecks) {
+        // A changed program invalidates only its own check, so the compile success is still carried.
+        if (changedProgram) {
           replacedProgram = true
+          // The carried compile result is saved, and the remaining check has not started.
+          review_episode(root, acknowledgement = Some(point =>
+            if (point == "goal-checks-carried") Consequence.stateConflict("Fixture interruption after the checks were carried")
+            else Consequence.unit)) { episode =>
+            episode.native.call("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(session)).isSuccess shouldBe false
+            episode.current(session).history.last.causation.value should startWith (GoalPhaseNativeValidation.reconstructionReuseCause)
+          }
+          replacedCompile = true
           review_episode(root) { episode =>
             val before = episode.current(session)
             val refused = episode.native.call("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(session))
             refused.isSuccess shouldBe false
-            refused.toString should include ("Reconstructed validation program changed or is unavailable for test-admission")
-            val after = episode.current(session)
-            after.revision shouldBe before.revision
-            after.history shouldBe before.history
+            refused.toString should include ("Reconstructed validation program changed or is unavailable for compile")
+            episode.current(session).history shouldBe before.history
             review_executions(root) shouldBe earlierExecutions
           }
-          replacedProgram = false
+          // Only the original program lets the remaining check start.
+          replacedCompile = false
         }
         review_episode(root) { episode =>
           def advance() = episode.native.invoke[V.GoalPhaseAdvanceResult]("advanceGoalPhase",
@@ -418,7 +434,7 @@ final class GoalPhaseStepPlanningContinuationSpec extends AnyWordSpec with Match
           review.work.flatMap(_.candidate).map(_.tree) shouldBe candidateTree
           review.work.get.completed.size shouldBe 1
           episode.current(session).history.take(previous.get.history.size) shouldBe previous.get.history
-          val expectedExecutions = earlierExecutions.size + (if (previousChecks) 0 else 1)
+          val expectedExecutions = earlierExecutions.size + (if (previousChecks && !changedProgram) 0 else 1)
           review_executions(root).size shouldBe expectedExecutions
           val associations = episode.current(session).history.count(
             _.causation.value.startsWith(GoalPhaseNativeValidation.reconstructionReuseCause))

@@ -91,15 +91,15 @@ final class GoalPhaseObligationReconstructionSpec extends AnyWordSpec with Match
     ()
   }
   /** Replaces one saved record and returns its previous content. */
-  private def _replace_record(root: Path, value: String): String = {
+  private def _replace_record(root: Path, value: String, column: String = "mechanicalPayload",
+    selection: String = "id LIKE '%ordered-step-closure%committed@1'"): String = {
     val connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + root.resolve("operation.sqlite"))
     try {
       val statement = connection.createStatement()
       try {
-        val selection = "id LIKE '%ordered-step-closure%committed@1'"
-        val rows = statement.executeQuery("SELECT mechanicalPayload FROM continuations WHERE " + selection)
+        val rows = statement.executeQuery("SELECT " + column + " FROM continuations WHERE " + selection)
         val before = try { rows.next() shouldBe true; rows.getString(1) } finally rows.close()
-        val update = connection.prepareStatement("UPDATE continuations SET mechanicalPayload = ? WHERE " + selection)
+        val update = connection.prepareStatement("UPDATE continuations SET " + column + " = ? WHERE " + selection)
         try { update.setString(1, value); update.executeUpdate() shouldBe 1 } finally update.close()
         before
       } finally statement.close()
@@ -275,6 +275,105 @@ final class GoalPhaseObligationReconstructionSpec extends AnyWordSpec with Match
       staged.head.items.head.uncovered shouldBe Vector(R.Proof.Review, R.Proof.Commit)
       staged.head.items.head.evidence shouldBe Vector(ContextReference("check-0", "1"))
       Vector(reviewing, stopped).map(state => (state.stage, state.generation, state.completed)) shouldBe before
+    }
+
+    "request only the review again when its saved result is damaged" in new ReviewedSession {
+      Given("P37-02-AC-02: a real Session whose checks passed and whose accepted review result is then damaged")
+      val root = new_review_root("damaged-review")
+      val selection = "id LIKE '%:ordered-review:%'"
+      var session = ""
+      var before = ""
+      review_episode(root, initialize = true) { episode =>
+        session = episode.start()
+        episode.complete(episode.advance(session), "First accepted boundary\n", "first-implementation")
+        val review = episode.advance(session)
+        episode.authorizeReviewed(review, episode.review(review, "accept", "first-review"), "first-authority")
+        before = take(WorkflowInstanceRecordJsonV1.encodeC(episode.current(session)))
+      }
+      _write_documents(root, _recovery_plan)
+      val executions = review_executions(root)
+      val original = _replace_record(root, "damaged fixture record", "completionPayload", selection)
+      review_episode(root) { episode =>
+        val observed = episode.observation()
+        When("ordinary Advance cannot read the saved review result")
+        val refused = episode.native.call("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(session))
+        Then("the refusal keeps the passed checks and asks only for the review")
+        val messages = refused match {
+          case Consequence.Failure(conclusion) => conclusion.causes.map(_.displayMessage)
+          case _ => fail("A damaged review result must not advance")
+        }
+        val assessment = messages.find(_.contains("Session reconstruction assessment")).getOrElse(fail(messages.mkString("; ")))
+        assessment should include ("Earliest unmet obligation: step-1-item")
+        assessment should include ("Next response: ReviewOnly")
+        assessment should include ("step-1-item=Outstanding without Review/Commit (LostRecord")
+        And("nothing is committed, checked or changed")
+        take(WorkflowInstanceRecordJsonV1.encodeC(episode.current(session))) shouldBe before
+        episode.observation() shouldBe observed
+        review_executions(root) shouldBe executions
+      }
+      _replace_record(root, original, "completionPayload", selection) shouldBe "damaged fixture record"
+    }
+
+    "separate a lost check or review from an effect that may have happened" in {
+      Given("P37-02-AC-02: a Step in review with one finding, and later records that cannot be read")
+      val documents = _documents(_checklist(" ", " "))
+      val checking = G.Later("phase.Validation", "ordered-validation:check-result-0")
+      val passed = G.Later("phase.Review", "ordered-validation:validation")
+      val issued = G.Later("phase.Review", "ordered-review-issued:example")
+      val accepted = G.Later("phase.Closing", "accepted-review")
+      val closing = G.Later("phase.Closing", "ordered-step-closure:intent")
+      val finding = GoalPhaseFixIssues.Issue("fixed", "repository", "P7-01", "REVIEW", None, "Finding", "review-0", "OPEN", Some("FIXED"))
+      def _respond_(state: O.State, head: String, followed: G.Later*): (R.Response, Vector[String]) = {
+        val result = _assess(documents, Some(_repository(head = head)),
+          Some(_retained(state, _later).copy(issues = Vector(finding), followed = followed.toVector)))
+        result.response(result.earliest.get) -> result.open.map(_.identity)
+      }
+      val reviewing = _reviewing(_started(), _first.tree)
+      val validating = _validating(_started(), _first.tree)
+      When("the later records hold only checks, a review and its result")
+      val lost = Vector(_respond_(reviewing, _base.head, issued, accepted), _respond_(reviewing, _base.head, issued),
+        _respond_(validating, _base.head, checking, passed, issued))
+      Then("only the lost part is requested and the finding stays open")
+      lost shouldBe Vector(R.Response.ReviewOnly, R.Response.ReviewOnly, R.Response.RunChecks).map(_ -> Vector("fixed"))
+      When("an intent has no answer, a result may be unconfirmed, a closure started, HEAD moved, or the records are unknown")
+      val uncertain = Vector(
+        _respond_(reviewing, _base.head, G.Later("phase.Review", "ordered-native-review-api:intent")),
+        _respond_(validating, _base.head, G.Later("phase.Validation", "ordered-validation:check-intent-0")),
+        _respond_(validating, _base.head, checking),
+        _respond_(validating, _base.head, checking, G.Later("phase.Decision", "ordered-validation:validation")),
+        _respond_(reviewing, _base.head, G.Later("phase.Review", "ordered-native-review-api:result")),
+        _respond_(reviewing, _base.head, G.Later("phase.Review", "ordered-native-review-api:followup-result:v2")),
+        _respond_(reviewing, _base.head, issued, accepted, closing),
+        _respond_(_closing(_started(), _first.tree), _base.head, closing),
+        _respond_(reviewing, _oid('f'), issued, accepted), _respond_(reviewing, _base.head))
+      Then("the effect is observed first and the finding still stays open")
+      uncertain.distinct shouldBe Vector(R.Response.ObserveEffect -> Vector("fixed"))
+    }
+
+    "keep findings open and advise the next response from the retained stage" in {
+      Given("P37-02-AC-06: a first Step at its work, checks and review, and findings of an earlier review")
+      val documents = _documents(_checklist(" ", " "))
+      def _issue_(identity: String, status: String, disposition: Option[String]): GoalPhaseFixIssues.Issue =
+        GoalPhaseFixIssues.Issue(identity, "repository", "P7-01", "REVIEW", None, "Finding", "review-0", status, disposition)
+      def _respond_(state: O.State, issues: Vector[GoalPhaseFixIssues.Issue] = Vector.empty): (R.Response, Vector[String]) = {
+        val result = _assess(documents, Some(_repository(head = _base.head)), Some(_retained(state).copy(issues = issues)))
+        result.response(result.earliest.get) -> result.open.map(_.identity)
+      }
+      val reviewing = _reviewing(_started(), _first.tree)
+      When("each retained stage is assessed")
+      val stages = Vector(_started(), _validating(_started(), _first.tree), reviewing,
+        _reviewed(reviewing, O.ReviewOutcome.Repair)).map(_respond_(_)._1)
+      Then("only the work that the stage lacks is advised")
+      stages shouldBe Vector(R.Response.AssignWork, R.Response.RunChecks, R.Response.ReviewOnly, R.Response.Repair)
+      When("one finding is unanswered, fixed or resolved")
+      val findings = Vector(_issue_("open", "OPEN", None), _issue_("fixed", "OPEN", Some("FIXED")),
+        _issue_("resolved", "RESOLVED", Some("RESOLVED"))).map(issue => _respond_(reviewing, Vector(issue)))
+      Then("an unresolved finding stays listed, and only an unanswered one returns to its Step")
+      findings shouldBe Vector(R.Response.Repair -> Vector("open"), R.Response.ReviewOnly -> Vector("fixed"),
+        R.Response.ReviewOnly -> Vector.empty)
+      And("a commit that Git cannot read is reported even when no Step depends on it")
+      _assess(documents, Some(_repository(unreadable = Set("unreadable-commit")))).notes shouldBe
+        Vector("Commits that Git cannot read: unreadable-commit")
     }
 
     "never count a failed check or a rejected review as proof" in {

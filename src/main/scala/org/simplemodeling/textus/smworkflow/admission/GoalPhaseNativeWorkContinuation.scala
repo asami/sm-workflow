@@ -2972,7 +2972,10 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       selected = cursor.documents.map(_.source).getOrElse(
         GoalPhaseDocumentSource.Source("docs/phase/" + phase + ".md", "docs/phase/" + phase + "-checklist.md"))
       assessment <- GoalPhaseObligationReconstruction.retainedC(core, GoalPhaseObligationReconstruction.Retained(
-        source.current.identity.value, cursor.controller, frontier), selected.phasePath, selected.checklistPath)
+        source.current.identity.value, cursor.controller, frontier, cursor.issues.toVector.flatMap(_.issues),
+        source.current.history.filter(_.revision.value > cursor.from.revision.value).map(entry =>
+          GoalPhaseObligationReconstruction.Later(entry.currentProgression.fold("")(_.value), entry.causation.value))),
+        selected.phasePath, selected.checklistPath)
     } yield Consequence.stateConflict[Unit]("Session reconstruction assessment: " +
       WorkflowObligationReconstruction.summary(assessment)).conclusion
 
@@ -5792,8 +5795,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             cursor.from, _reconstructed_validation_source(cursor).get, cursor.documentpolicy,
             N.managementPaths(cursor.findings), cursor.dependencyChain)
           result <- saved match {
-            case Some(value) => _run_validation_c(source.copy(current = value.record),
-              cursor.copy(from = value.record, validation = Some(value)), core, candidate)
+            case Some(value) => acknowledgement("goal-checks-carried").flatMap(_ =>
+              _run_validation_c(source.copy(current = value.record),
+                cursor.copy(from = value.record, validation = Some(value)), core, candidate))
             case None => _run_validation_c(source, cursor, core, candidate)
           }
         } yield result
@@ -9188,6 +9192,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           plan <- _admit_suspended_review_c(draft, nativeReview, call)
           _ <- _historical_freshness_c(plan, call)
           _ <- _caller_route_binding_c(plan, submitted)
+          _ <- _correction_c(plan, submitted, call)
           _ <- plan.nativeProgramRepair.filter(_grouped_caller_context(_).nonEmpty).fold(Consequence.unit) { progress =>
             if (submitted.result.value.outcome == "completed") ProgramRepair.workC(progress.material)
               .flatMap(NativeWorkflowOperationOutput.workInputC).flatMap(ProgramRepair.groupedCallerResultC(d, call, progress, _))
@@ -9386,6 +9391,18 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
 
   private def _owned_program_repair(plan: Prepared): Option[ProgramRepair.Progress] =
     plan.nativeProgramRepair.filter(_.complete)
+
+  /** A corrected submission replaces a refused one that never changed the Session. */
+  private def _correction_c(plan: Prepared, submitted: ContinuationResult[S.Result],
+    core: ActionCall.Core): Consequence[Unit] = {
+    val references = submitted.evidence.references.filter(_.identity.startsWith(NativeSemanticResultProjection.rejectedPrefix))
+    if (references.isEmpty) Consequence.unit
+    else for {
+      resource <- _native_review_resource_c(plan, core)
+      _ <- NativeSemanticResultProjection.correctionC(resource, references, submitted.result.value, value =>
+        NativeWorkflowResourceInput.referenceC(value).flatMap(WorkflowArtifactBudget.readTextC(core, _)))
+    } yield ()
+  }
 
   private def _native_review_resource_c(plan: Prepared, core: ActionCall.Core): Consequence[String] = for {
     mode <- NativeWorkflowIssuedWorkContext.goalModeC(plan.input.kind)

@@ -22,8 +22,11 @@ private[smworkflow] object GoalPhaseObligationReconstruction {
   final case class Outline(phase: String, steps: Vector[(String, Vector[String])], items: Vector[DocumentItem],
     purposes: Map[String, String], claims: Vector[GoalPhaseDocumentProgress.Step])
   final case class Repository(head: String, commits: Map[String, O.Commit], unreadable: Set[String], dirty: Vector[String])
+  /** Kind of a later history entry. The entry is known even when its saved record is damaged. */
+  final case class Later(progression: String, causation: String)
   /** Replay up to the last verifiable revision, with the later entries kept as they are. */
-  final case class Retained(identity: String, controller: O.State, frontier: GoalPhaseNativeHistory.Frontier)
+  final case class Retained(identity: String, controller: O.State, frontier: GoalPhaseNativeHistory.Frontier,
+    issues: Vector[GoalPhaseFixIssues.Issue] = Vector.empty, followed: Vector[Later] = Vector.empty)
 
   private final case class Scan(section: Option[String], items: Vector[DocumentItem], unnamed: Boolean)
 
@@ -33,8 +36,13 @@ private[smworkflow] object GoalPhaseObligationReconstruction {
   private val _named = "([A-Z][A-Z0-9]*(?:-[A-Za-z0-9]+)+)(?: \\(.*|:.*)".r
   private val _required = Vector(R.Proof.Check, R.Proof.Review, R.Proof.Commit)
   private val _phase_required = Vector(R.Proof.Check, R.Proof.Review, R.Proof.Closure)
+  private val _open_statuses = Set("OPEN", "REOPENED")
   private val _failed_checks = "Selected native checks failed: "
   private val _accepted_stages: Set[O.Stage] = Set(O.Stage.Closing, O.Stage.PhaseClosing, O.Stage.Closed)
+  private val _repeatable_stages: Set[O.Stage] = Set(O.Stage.Validation, O.Stage.PhaseValidation, O.Stage.Review, O.Stage.PhaseReview)
+  private val _review_progressions = Set(O.Stage.Review, O.Stage.PhaseReview).map("phase." + _)
+  private val _settled_progressions =
+    Set(O.Stage.Repair, O.Stage.Triage, O.Stage.Closing, O.Stage.PhaseClosing).map("phase." + _)
   private val _checked_stages: Set[O.Stage] = _accepted_stages ++ Set(O.Stage.Triage, O.Stage.Review, O.Stage.PhaseReview)
 
   def outlineC(documents: Documents): Consequence[Outline] = for {
@@ -107,8 +115,22 @@ private[smworkflow] object GoalPhaseObligationReconstruction {
       retained.map(_.frontier).filter(_.later.nonEmpty).map(frontier => "Last verifiable revision: " +
         frontier.verified.revision + "; later records kept without verification: " +
         frontier.later.map(_.revision).mkString(", "))).flatten
-    R.assess(items, facts, notes)
+    R.assess(items, facts, notes ++ repository.map(_.unreadable.toVector.sorted).filter(_.nonEmpty)
+      .map("Commits that Git cannot read: " + _.mkString(", ")),
+      retained.toVector.flatMap(value => _open_findings(value.issues)), retained.map(value => _work(value.controller)).toMap)
   }
+
+  /** A fixed finding stays open until a review resolves it. */
+  private def _open_findings(issues: Vector[GoalPhaseFixIssues.Issue]): Vector[R.OpenFinding] =
+    issues.filter(issue => _open_statuses(issue.status)).map(issue =>
+      R.OpenFinding(issue.identity, issue.step, !issue.latestDisposition.contains("FIXED")))
+
+  private def _work(controller: O.State): (String, R.Work) =
+    controller.plan.steps.lift(controller.cursor).fold(controller.plan.phase)(_.identity) -> (controller.stage match {
+      case O.Stage.Implementation => R.Work.NoResult
+      case O.Stage.Repair => R.Work.Repairing
+      case _ => R.Work.Candidate
+    })
 
   /** Owner entry for a Session whose retained history cannot be replayed further.
     * Items that cannot be identified leave the retained Steps as obligations,
@@ -128,6 +150,19 @@ private[smworkflow] object GoalPhaseObligationReconstruction {
   } yield assessment.copy(notes = assessment.notes ++ Option.when(outline.isEmpty)(
     "The document items cannot be identified, so each retained Step is one obligation") ++
     Option.when(claims.isEmpty)("The recorded progress block cannot be used"))
+
+  /** Whether the later records hold only checks, reviews and the one result that
+    * ended them. Then a damaged record loses a receipt, and no commit, publication or
+    * other external effect can follow it. The last entry must show that they settled:
+    * a saved check or provider result may also be an unconfirmed termination, and a
+    * decision may hold one. */
+  private[admission] def lostRecord(stage: O.Stage, followed: Vector[Later]): Boolean = {
+    val rest = followed.dropWhile(entry => _review_progressions(entry.progression) ||
+      entry.causation.startsWith("ordered-validation:"))
+    _repeatable_stages(stage) && rest.size <= 1 && followed.lastOption.exists(entry =>
+      _settled_progressions(entry.progression) || (_review_progressions(entry.progression) &&
+        (entry.causation == "ordered-validation:validation" || entry.causation.startsWith("ordered-review-issued:"))))
+  }
 
   /** A closed Step passed its checks and its review or admission before its commit. */
   private def _retained_facts(retained: Retained, repository: Option[Repository]): Vector[R.Fact] = {
@@ -149,7 +184,8 @@ private[smworkflow] object GoalPhaseObligationReconstruction {
       _later_commit(retained, scope, last, repository) ++
       Option.when(controller.stage == O.Stage.Closed)(
         R.Fact(scope, last, R.FactState.Verified, _reference(retained.identity + ":closed"))) ++
-      retained.frontier.later.headOption.map(R.Fact(scope, unread, R.FactState.Unreadable, _))
+      retained.frontier.later.headOption.map(R.Fact(scope, unread,
+        if (lostRecord(controller.stage, retained.followed)) R.FactState.Lost else R.FactState.Unreadable, _))
   }
 
   /** The stage tells whether the retained receipt is a passed or a failed check. */

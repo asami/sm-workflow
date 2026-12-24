@@ -1,8 +1,13 @@
+/**
+ * @since   Dec. 24, 2026
+ * @version Dec. 24, 2026
+ */
 package org.simplemodeling.textus.smworkflow.admission
 
 import io.circe.Json
 import io.circe.parser.parse
 import org.goldenport.Consequence
+import org.goldenport.cncf.workflow.ContextReference
 import org.goldenport.protocol.{Property, Request}
 import org.simplemodeling.textus.smworkflow.value as V
 
@@ -18,6 +23,34 @@ private[admission] object NativeSemanticResultProjection {
   }
   private def string(value: Json, camel: String, snake: String): Option[String] =
     field(value, camel, snake).flatMap(_.asString).filter(_.trim.nonEmpty)
+
+  /** An evidence reference with this prefix names the refused artifact that a
+    * submission corrects. The rest of its identity is the artifact's file Resource. */
+  val rejectedPrefix = "sm-workflow-rejected-result:"
+
+  /** Admit a correction only against a refused artifact of the same issued work.
+    * The refused result may be malformed, so it is compared but never admitted. */
+  def correctionC(workResource: String, references: Vector[ContextReference], submitted: GoalPhaseNativeWork.Result,
+    readResult: String => Consequence[String]): Consequence[Unit] =
+    references.filter(_.identity.startsWith(rejectedPrefix)).foldLeft(Consequence.unit) { (prior, reference) => for {
+      _ <- prior
+      resource = reference.identity.stripPrefix(rejectedPrefix)
+      _ <- if (resource.startsWith("file:")) Consequence.unit else invalid("the refused result requires a file Resource")
+      text <- readResult(resource)
+      detail <- jsonC(text)
+      _ <- if (detail.asObject.exists(_.keys.toSet == Set("schemaVersion", "resultType", "workResource", "result")) &&
+          detail.hcursor.get[String]("schemaVersion").toOption.contains(schema)) Consequence.unit
+        else invalid("the refused result is not a public worker return")
+      _ <- if (detail.hcursor.get[String]("workResource").toOption.contains(workResource)) Consequence.unit
+        else invalid("the refused result belongs to other issued work")
+      result <- detail.hcursor.downField("result").focus.filter(_.isObject).map(Consequence.success)
+        .getOrElse(invalid("the refused result has no business value"))
+      request = Request.ofOperation("semanticResultCorrection").copy(
+        properties = List(Property("result", result.noSpaces, None)))
+      _ <- if (NativeWorkflowResultInput.goalResultC(request).toOption
+          .contains(submitted.copy(callerRouteObservation = None))) invalid("the correction equals the refused result")
+        else Consequence.unit
+    } yield () }
 
   def projectC(workResource: String, resultResource: String, format: Option[String],
     readWork: String => Consequence[String], readResult: String => Consequence[String]): Consequence[Json] = for {

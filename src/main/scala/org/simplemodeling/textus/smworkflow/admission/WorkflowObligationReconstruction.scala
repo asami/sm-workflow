@@ -11,24 +11,53 @@ import org.goldenport.cncf.workflow.ContextReference
 private[smworkflow] object WorkflowObligationReconstruction {
   /** Closure completes a whole work unit. A commit alone does not prove it. */
   enum Proof { case Check, Review, Commit, Closure }
-  /** Missing evidence has no fact. A failed result is a fact of its own. */
-  enum FactState { case Verified, Failed, Unreadable, CrossedWork, ChangedPurpose, Uncertain }
+  /** Missing evidence has no fact. A failed result is a fact of its own. Lost is a
+    * damaged record whose work has no effect outside the Session, so it can be repeated. */
+  enum FactState { case Verified, Failed, Unreadable, CrossedWork, ChangedPurpose, Uncertain, Lost }
   enum Status { case Satisfied, Outstanding, Contradicted, Unresolved }
   enum Reason {
     case RecordedWithoutProof, ProvenButUnrecorded, MissingProof, FailedProof,
-      UnreadableEvidence, CrossedWork, ChangedPurpose, UncertainEffect
+      UnreadableEvidence, CrossedWork, ChangedPurpose, UncertainEffect, LostRecord
   }
+
+  /** The least work that closes an obligation. It is advice for the owner, which
+    * keeps selection, persistence and effects. */
+  enum Response {
+    case Continue, AssignWork, RunChecks, ReviewOnly, Repair, Close, ObserveEffect, StopForChangedPurpose
+  }
+  /** What the owner knows about the work result of a scope. */
+  enum Work { case NoResult, Candidate, Repairing }
 
   /** recorded is a progress claim. It never supplies a required proof. */
   final case class Obligation(identity: String, scope: String, prerequisites: Vector[String],
     required: Vector[Proof], recorded: Option[Boolean])
   final case class Fact(scope: String, proof: Proof, state: FactState, reference: ContextReference)
   final case class Finding(reason: Reason, references: Vector[ContextReference])
+  /** needsWork is false once a repair answered the finding and only a review can close it. */
+  final case class OpenFinding(identity: String, scope: String, needsWork: Boolean)
   final case class Item(obligation: Obligation, status: Status, evidence: Vector[ContextReference],
     uncovered: Vector[Proof], findings: Vector[Finding]) {
     def commits: Vector[ContextReference] = evidence.filter(_.identity.startsWith(commitPrefix))
   }
-  final case class Assessment(items: Vector[Item], unrelated: Vector[Fact], notes: Vector[String]) {
+  final case class Assessment(items: Vector[Item], unrelated: Vector[Fact], notes: Vector[String],
+    open: Vector[OpenFinding] = Vector.empty, works: Map[String, Work] = Map.empty) {
+    /** An uncertain effect is observed before anything repeats it. A failed proof
+      * or an unanswered finding needs a repair. Checks come before the review. */
+    def response(item: Item): Response = {
+      val scope = item.obligation.scope
+      val reasons = item.findings.map(_.reason).toSet
+      val work = works.getOrElse(scope, if (item.evidence.nonEmpty ||
+        item.obligation.required.contains(Proof.Closure)) Work.Candidate else Work.NoResult)
+      if (item.status == Status.Satisfied) Response.Continue
+      else if (item.status == Status.Contradicted) Response.StopForChangedPurpose
+      else if (item.status == Status.Unresolved) Response.ObserveEffect
+      else if (reasons(Reason.FailedProof) || work == Work.Repairing ||
+          open.exists(finding => finding.scope == scope && finding.needsWork)) Response.Repair
+      else if (item.uncovered.contains(Proof.Check))
+        if (work == Work.NoResult) Response.AssignWork else Response.RunChecks
+      else if (item.uncovered.contains(Proof.Review)) Response.ReviewOnly
+      else Response.Close
+    }
     /** The first unsatisfied obligation whose prerequisites are all satisfied. */
     def earliest: Option[Item] = items.find(item => item.status != Status.Satisfied &&
       items.filter(other => item.obligation.prerequisites.contains(other.obligation.scope))
@@ -49,11 +78,12 @@ private[smworkflow] object WorkflowObligationReconstruction {
   def commitReference(identity: String): ContextReference = ContextReference(commitPrefix + identity, "1")
 
   /** Fact order never changes the result. Facts of another scope prove nothing. */
-  def assess(obligations: Vector[Obligation], facts: Vector[Fact], notes: Vector[String] = Vector.empty): Assessment = {
+  def assess(obligations: Vector[Obligation], facts: Vector[Fact], notes: Vector[String] = Vector.empty,
+    open: Vector[OpenFinding] = Vector.empty, works: Map[String, Work] = Map.empty): Assessment = {
     val scopes = obligations.map(_.scope).toSet
     val ordered = facts.distinct.sortBy(f => (f.proof.ordinal, f.state.ordinal, f.reference.identity, f.reference.revision))
     val (related, unrelated) = ordered.partition(fact => scopes(fact.scope))
-    Assessment(obligations.map(o => _item(o, related.filter(_.scope == o.scope))), unrelated, notes)
+    Assessment(obligations.map(o => _item(o, related.filter(_.scope == o.scope))), unrelated, notes, open, works)
   }
 
   /** A compact report for an owner's refusal. It names no private content. */
@@ -64,8 +94,11 @@ private[smworkflow] object WorkflowObligationReconstruction {
       item.obligation.identity + "=" + item.status + gaps + reasons
     }
     (Vector("Earliest unmet obligation: " + assessment.earliest.map(_.obligation.identity).getOrElse("none"),
+      "Next response: " + assessment.earliest.map(assessment.response).getOrElse(Response.Continue),
       "Obligations: " + states.mkString("; "),
-      "Completed effects to keep: " + assessment.completedEffects.map(_.identity).mkString(", ")) ++ assessment.notes)
+      "Completed effects to keep: " + assessment.completedEffects.map(_.identity).mkString(", ")) ++
+      Option.when(assessment.open.nonEmpty)("Open findings to keep: " + assessment.open.map(finding =>
+        finding.identity + " of " + finding.scope).mkString(", ")) ++ assessment.notes)
       .mkString(". ")
   }
 
@@ -79,6 +112,7 @@ private[smworkflow] object WorkflowObligationReconstruction {
     val unreadable = _finding_(Reason.UnreadableEvidence, FactState.Unreadable, open = true)
     val uncertain = _finding_(Reason.UncertainEffect, FactState.Uncertain, open = true)
     val failed = _finding_(Reason.FailedProof, FactState.Failed, open = true)
+    val lost = _finding_(Reason.LostRecord, FactState.Lost, open = true)
     val crossed = _finding_(Reason.CrossedWork, FactState.CrossedWork, open = false)
     val explained = facts.filter(_.state != FactState.CrossedWork).map(_.proof).toSet
     val missing = Option.when(uncovered.exists(proof => !explained(proof)))(Finding(Reason.MissingProof, Vector.empty))
@@ -92,6 +126,6 @@ private[smworkflow] object WorkflowObligationReconstruction {
       case _ => None
     }
     Item(obligation, status, facts.filter(_.state == FactState.Verified).map(_.reference).distinct, uncovered,
-      Vector(changed, crossed, unreadable, uncertain, failed, missing, progress).flatten)
+      Vector(changed, crossed, unreadable, uncertain, failed, lost, missing, progress).flatten)
   }
 }

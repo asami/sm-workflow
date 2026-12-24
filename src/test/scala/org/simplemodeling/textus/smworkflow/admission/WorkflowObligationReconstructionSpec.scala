@@ -96,5 +96,43 @@ final class WorkflowObligationReconstructionSpec extends AnyWordSpec with Matche
       assessment.items.head.uncovered shouldBe _proofs
       assessment.completedEffects shouldBe empty
     }
+
+    "advise the least work that closes each gap" in {
+      Given("P37-02-AC-02 and AC-06: one Step with each kind of gap")
+      val obligations = Vector(_obligation(1))
+      def _response_(facts: Vector[R.Fact], open: Vector[R.OpenFinding] = Vector.empty,
+        works: Map[String, R.Work] = Map.empty): R.Response = {
+        val assessment = R.assess(obligations, facts, open = open, works = works)
+        assessment.response(assessment.items.head)
+      }
+      val check = _fact(1, R.Proof.Check)
+      When("the review receipt, the checks, the work or nothing is missing")
+      val missing = Vector(_response_(Vector(check)), _response_(Vector(_fact(1, R.Proof.Review))),
+        _response_(Vector.empty), _response_(Vector.empty, works = Map("step-1" -> R.Work.Candidate)),
+        _response_(_complete(1).dropRight(1)), _response_(_complete(1)))
+      Then("only the missing part is requested")
+      missing shouldBe Vector(R.Response.ReviewOnly, R.Response.RunChecks, R.Response.AssignWork, R.Response.RunChecks,
+        R.Response.Close, R.Response.Continue)
+      When("an effect is uncertain or unreadable, a proof failed, or the purpose changed")
+      val stopped = Vector(R.FactState.Uncertain, R.FactState.Unreadable, R.FactState.Failed, R.FactState.ChangedPurpose)
+        .map(state => _response_(_complete(1).dropRight(1) :+ _fact(1, R.Proof.Commit, state)))
+      Then("an effect is observed before it is repeated")
+      stopped shouldBe Vector(R.Response.ObserveEffect, R.Response.ObserveEffect, R.Response.Repair,
+        R.Response.StopForChangedPurpose)
+      When("a damaged record held only a check or a review")
+      val lost = Vector(_response_(Vector(_fact(1, R.Proof.Check, R.FactState.Lost)), works = Map("step-1" -> R.Work.Candidate)),
+        _response_(Vector(check, _fact(1, R.Proof.Review, R.FactState.Lost))))
+      Then("only that check or review is repeated")
+      lost shouldBe Vector(R.Response.RunChecks, R.Response.ReviewOnly)
+      When("a review finding is open, or already answered by a repair")
+      val findings = Vector(true, false).map(needswork =>
+        _response_(Vector(check), Vector(R.OpenFinding("issue-1", "step-1", needswork))))
+      Then("the Step is repaired first and reviewed again only after the answer")
+      findings shouldBe Vector(R.Response.Repair, R.Response.ReviewOnly)
+      And("the report names the response and keeps the finding")
+      val summary = R.summary(R.assess(obligations, Vector(check), open = Vector(R.OpenFinding("issue-1", "step-1", true))))
+      summary should include ("Next response: Repair")
+      summary should include ("Open findings to keep: issue-1 of step-1")
+    }
   }
 }

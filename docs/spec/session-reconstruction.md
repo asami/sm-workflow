@@ -2,9 +2,9 @@
 
 This specification describes how sm-workflow rebuilds the obligations of retained
 work when stored management data is missing, damaged or inconsistent. Phase 37
-delivers it in Steps. This document covers the read-only assessment (P37-01).
-Evidence reuse, corrected resubmission, automatic resumption and the other
-workflow families are not delivered yet.
+delivers it in Steps. This document covers the read-only assessment (P37-01) and
+the reuse of evidence and corrected results (P37-02). Automatic resumption and
+the other workflow families are not delivered yet.
 
 ## Shared decision
 
@@ -32,6 +32,36 @@ The decision gives each obligation one status:
 
 `WorkflowManagementReconstruction` still decides whether a contradiction or an
 uncertain effect permits resumption.
+
+### Next response
+
+Each unmet obligation has one advised response, which is the least work that
+closes it. The first matching row applies.
+
+| Condition | Response |
+| --- | --- |
+| The purpose changed | Stop and settle the purpose. |
+| An effect is uncertain, or a record that may hold one is unreadable | Observe it before anything repeats it. |
+| A proof failed, a repair is in progress, or a review finding is unanswered | Repair in the owning Step. |
+| No check and no work result exists | Assign the work. |
+| A check is missing | Run the checks that no evidence covers. |
+| Only the review is missing | Review only. |
+| Only the commit or closure is missing | Close. |
+
+A damaged check or review record is only a lost receipt, so its check or review
+is requested again. This holds while every later record belongs to the checks,
+the review or the one result that ended them, and the last one shows that they
+settled: the review started, was assigned or ended. An intent without an answer,
+a last result that may be an unconfirmed termination, a decision, a started
+closure or a moved HEAD is still observed first. The damaged record is
+kept, and the request is advice: the Session stays stopped until the record can
+be read or automatic resumption is delivered.
+
+A review finding stays open until a review resolves it. After a repair answers
+it, the next response is a check or a review, not another repair. The assessment
+names the next response and every open finding, and also any commit that Git
+cannot read. The response is advice: selecting and saving the action belongs to
+automatic resumption.
 
 ## GoalPhase facts
 
@@ -89,8 +119,41 @@ record to assess and is returned as it is.
 The assessment runs no check, starts no work, asks no question and writes
 nothing. A Session that replays completely never requests it.
 
+## Reuse of checks
+
+After a changed Plan is adopted for the same Step and the same candidate, the
+earlier check results are compared with the current selection in order. A result
+is carried while all of these hold:
+
+- the check succeeded, and every check before it in the original run succeeded;
+- it is an ordinary compile or test check, and its definition is unchanged;
+- its workspace, target and registered program are unchanged.
+
+The first difference ends the carried run, and that check and every later one
+run again. A removed check, such as a FixCheck that is no longer selected, does
+not affect the others, and neither does a later check that failed. If nothing
+can be carried, all checks run normally. Results of another candidate or Step
+are never carried, even when the check names are equal. Checks that discover
+their tests from metadata are not combined with carried results.
+
+The number of carried results is saved with them, so a later replay does not
+depend on the current programs. While a remaining check of that run has not
+finished, the programs of the carried checks must stay registered. If one changes
+in that time, Advance stops with the name of the check and starts nothing.
+Restore the original program and Advance again. Adopting the same Plan again does
+not run the carried check, so replace a program before the adoption or after the
+run has finished.
+
+Removing generated files, such as build output or intermediate notes, changes
+neither the assignment nor any retained result. The same issued review continues.
+
 ## Executable specifications
 
 - `WorkflowObligationReconstructionSpec`: the shared decision.
 - `GoalPhaseObligationReconstructionSpec`: collection, wrong pairs, damaged
-  records and consistent Sessions.
+  records, consistent Sessions and next responses.
+- `GoalPhaseEvidenceReuseSpec`: carried checks and a removed workspace.
+- `GoalPhaseSubmissionCorrectionSpec`: corrected results and open findings. See
+  [Semantic result projection](semantic-result-submission.md) for the format.
+- `GoalPhaseStepPlanningContinuationSpec`: carried checks after an actual Plan
+  revision, with unchanged and changed programs.

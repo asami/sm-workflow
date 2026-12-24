@@ -226,39 +226,71 @@ private[smworkflow] object GoalPhaseNativeValidation {
       check.metadata.isEmpty && check.operation.isEmpty && check.hostIdentity.isEmpty &&
       check.dependency.isEmpty && !check.carLint
 
-  private[admission] def reconstructionSource(saved: Saved): Boolean = {
-    val p = saved.payload
-    p.outcome.contains("passed") && p.selected.nonEmpty && p.selected.forall(_ordinary_reconstruction_check) &&
-      p.receipts.size == p.selected.size && successful(p.receipts, p.selected) &&
-      p.receipts.forall(r => r.processObservation.exists(_.termination == ProcessExecutionTermination.Exited(0)) ||
-        r.managedSbt.exists(_.exitCode.contains(0))) &&
-      p.qualification.isEmpty && p.dependency.isEmpty && p.dependencySource.isEmpty &&
-      p.sourceConsumption.isEmpty && p.admissionReuse.isEmpty && p.fixCheckResumption.isEmpty
+  private def _reusable_reconstruction_check(check: Check, receipt: V.Receipt): Boolean =
+    _ordinary_reconstruction_check(check) &&
+      (receipt.processObservation.exists(_.termination == ProcessExecutionTermination.Exited(0)) ||
+        receipt.managedSbt.exists(_.exitCode.contains(0)))
+
+  /** Successes that ended before the first failed or missing result. */
+  private def _reusable_reconstruction_checks(payload: Payload): Vector[(Check, V.Receipt)] = {
+    val count = payload.receipts.indices.takeWhile(index =>
+      successful(payload.receipts.take(index + 1), payload.selected.take(index + 1))).size
+    payload.selected.zip(payload.receipts).take(count).filter(_reusable_reconstruction_check(_, _))
   }
 
+  /** A later failed check does not invalidate the successes before it. */
+  private[admission] def reconstructionSource(saved: Saved): Boolean = {
+    val p = saved.payload
+    p.outcome.nonEmpty && p.qualification.isEmpty && p.dependency.isEmpty && p.dependencySource.isEmpty &&
+      p.sourceConsumption.isEmpty && p.admissionReuse.isEmpty && p.lintRepairs.isEmpty &&
+      _reusable_reconstruction_checks(p).nonEmpty
+  }
+
+  /** Carry the longest leading run of current checks that already succeeded with
+    * the same definition, in their original order. Every later check runs again.
+    * Test metadata discovery builds its own selection, so nothing is carried into it. */
   private[admission] def reconstructionPrefixC(original: Saved, current: Payload): Consequence[Payload] = {
     val old = original.payload
-    val currentById = current.selected.map(check => check.identity -> check).toMap
-    val shared = old.selected.zip(old.receipts).filter { case (check, _) => currentById.contains(check.identity) }
-    val checks = shared.map(_._1)
     if (!reconstructionSource(original) || old.step != current.step || old.candidate != current.candidate ||
         current.qualification.nonEmpty || current.dependency.nonEmpty || current.dependencySource.nonEmpty ||
         current.sourceConsumption.nonEmpty)
       F.invalid("Reconstructed validation crosses its original successful Step, candidate or binding")
-    else if (checks.exists(check => !currentById.get(check.identity).contains(check)))
-      F.invalid("A successful reconstructed Step check has a different current selection")
-    else if (checks.isEmpty) Consequence.success(current)
-    else if (current.selected.exists(_.metadata.nonEmpty))
-      F.invalid("Reconstructed validation cannot carry successful checks into test metadata discovery")
-    else if (!current.selected.startsWith(checks))
-      F.invalid("Successful reconstructed Step checks are not an ordered prefix of the current selection")
+    else if (current.selected.exists(_.metadata.nonEmpty)) Consequence.success(current)
     else {
-      val receipts = shared.map(_._2)
-      val evidence = old.compilerEvidence.filter(entry => checks.exists(_.identity == entry.check))
-      val result = current.copy(receipts = receipts, compilerEvidence = evidence)
-      if (_valid_payload(result) && successful(receipts, current.selected)) Consequence.success(result)
-      else F.invalid("Reconstructed validation cannot carry the original typed check receipts")
+      val reusable = _reusable_reconstruction_checks(old)
+      val positions = current.selected.map(check => reusable.indexWhere(_._1 == check))
+      val count = positions.indices.takeWhile(index => positions(index) >= 0 &&
+        (index == 0 || positions(index) > positions(index - 1))).size
+      val receipts = positions.take(count).map(reusable(_)._2)
+      val complete = current.copy(receipts = receipts, compilerEvidence = old.compilerEvidence)
+      Consequence.success((count to 1 by -1).map(carriedPrefix(complete, _))
+        .find(value => _valid_payload(value) && successful(value.receipts, value.selected)).getOrElse(current))
     }
+  }
+
+  /** The first carried receipts with only their own compiler evidence. */
+  private[admission] def carriedPrefix(prefix: Payload, count: Int): Payload = {
+    val receipts = prefix.receipts.take(count)
+    prefix.copy(receipts = receipts,
+      compilerEvidence = prefix.compilerEvidence.filter(entry => receipts.exists(_.identity == entry.check)))
+  }
+
+  /** Why the current host cannot confirm a carried check, or nothing when it can. */
+  private[admission] def reconstructionMismatch(check: Check, receipt: V.Receipt, target: SbtTarget,
+    programs: Vector[Json]): Option[String] = {
+    val workspace = target.workspaceId.value
+    val observed = WorkflowSbtValidation.observedTarget(check.kind, target)
+    val sametarget = target.scopedInput.isEmpty && receipt.executionWorkspace.forall(_ == workspace) &&
+      receipt.observedTarget.forall(old => old.workspace == observed.workspace &&
+        old.selectionInput == observed.selectionInput && old.validationMode.forall(observed.validationMode.contains))
+    val sameprogram = programs.filter(row => row.hcursor.get[String]("target").contains(workspace) &&
+      row.hcursor.get[String]("operation").contains(check.kind.wire)) match {
+      case Vector(row) => receipt.sbtProgram.exists(row.hcursor.get[String]("identity").contains(_))
+      case _ => false
+    }
+    if (!sametarget) Some("Reconstructed validation target changed for " + check.identity)
+    else Option.when(!sameprogram)(
+      "Reconstructed validation program changed or is unavailable for " + check.identity)
   }
 
   /** A corrected interpretation carries the same capture and successful prefix. */
@@ -1218,17 +1250,21 @@ private[smworkflow] object GoalPhaseNativeValidation {
           case _ => F.invalid("Retained reconstructed validation has no original check association")
         }
       case Some(_) => F.invalid("Reconstructed validation crosses its exact successor")
+      // The ordinary run already started because no success could be carried.
+      case None if session.current.history.exists(value => value.revision.value == from.revision.value + 1 &&
+          value.causation.value.startsWith("ordered-validation:")) => Consequence.success(Option.empty[Saved])
       case None => for {
         _ <- if (session.current == from) Consequence.unit
           else F.invalid("Reconstructed validation has an active successor")
         store <- _store_c(session, d, core, candidate, controller, _ => Consequence.unit, Some(from),
           documentPolicy, recordingPaths, Some(chain), StorePurpose.UnstartedPrimaryPublication)
-        prefix <- reconstructionPrefixC(original,
+        matching <- reconstructionPrefixC(original,
           store.initial.copy(sourceRevision = next.revision.value.toString, selected = store.requested))
+        mismatches <- _reconstruction_mismatches_c(d, core, matching)
+        prefix = carriedPrefix(matching, mismatches.takeWhile(_.isEmpty).size)
         result <- if (prefix.receipts.isEmpty) Consequence.success(Option.empty[Saved])
           else for {
             _ <- store.preconditionsC
-            _ <- _reconstruction_programs_c(d, core, prefix)
             saved <- adapter.executeC(WorkflowMechanicalTransition.Intent(d.configuration,
               _reference(next, _reconstruction_reuse_key), from, from.revision, entry, TypedValue(codec.typeIdentity, prefix)),
               ConsequenceT.pure[[X] =>> org.goldenport.cncf.Program[UnitOfWorkOp, X], Unit](()))(using core.executionContext)
@@ -1247,32 +1283,30 @@ private[smworkflow] object GoalPhaseNativeValidation {
       !isCarriedPrefix(from.causation.value) &&
       !d.localPublication.exists(_.targets.exists(t => t.beforeChecks && t.dependency.isEmpty))
 
-  private def _reconstruction_programs_c(d: F.Declaration, core: ActionCall.Core, prefix: Payload): Consequence[Unit] = for {
+  private def _reconstruction_programs_c(d: F.Declaration, core: ActionCall.Core, prefix: Payload): Consequence[Unit] =
+    _reconstruction_mismatches_c(d, core, prefix).flatMap(_.flatten.headOption
+      .fold(Consequence.unit)(reason => F.invalid(reason)))
+
+  private def _reconstruction_mismatches_c(d: F.Declaration, core: ActionCall.Core,
+    prefix: Payload): Consequence[Vector[Option[String]]] = for {
     host <- RepositorySyncPurposeMaterializationContinuation.hostPlanC(core)
     workspaces <- host.hcursor.get[Vector[Json]]("workspaces").fold(e => F.invalid(e.message), Consequence.success)
     programs <- host.hcursor.get[Vector[Json]]("sbtPrograms").fold(e => F.invalid(e.message), Consequence.success)
-    _ <- prefix.selected.zip(prefix.receipts).foldLeft(Consequence.unit) { case (prior, (check, receipt)) => for {
-      _ <- prior
-      workspace <- WorkspaceId.parseC(check.workspaceIdentity)
-      target <- RepositorySyncConsumedInputs.targetC(core, SbtTarget(workspace, testScope = check.effectiveTestScope))
-      observed = WorkflowSbtValidation.observedTarget(check.kind, target)
-      _ <- if (target.scopedInput.isEmpty && receipt.executionWorkspace.forall(_ == workspace.value) &&
-          receipt.observedTarget.forall(old => old.workspace == observed.workspace &&
-            old.selectionInput == observed.selectionInput && old.validationMode.forall(observed.validationMode.contains)))
-        Consequence.unit else F.invalid("Reconstructed validation target changed for " + check.identity)
-      root <- workspaces.filter(_.hcursor.get[String]("identity").contains(workspace.value)) match {
-        case Vector(row) => row.hcursor.get[String]("root").fold(e => F.invalid(e.message), Consequence.success)
-        case _ => F.invalid("Reconstructed validation has no unique workspace for " + check.identity)
-      }
-      _ <- E.validationWorkspaceRootC(d.target.root, root)
-      rows = programs.filter(row => row.hcursor.get[String]("target").contains(workspace.value) &&
-        row.hcursor.get[String]("operation").contains(check.kind.wire))
-      _ <- rows match {
-        case Vector(row) if receipt.sbtProgram.exists(row.hcursor.get[String]("identity").contains(_)) => Consequence.unit
-        case _ => F.invalid("Reconstructed validation program changed or is unavailable for " + check.identity)
-      }
-    } yield () }
-  } yield ()
+    mismatches <- prefix.selected.zip(prefix.receipts).foldLeft(Consequence.success(Vector.empty[Option[String]])) {
+      case (prior, (check, receipt)) => for {
+        found <- prior
+        workspace <- WorkspaceId.parseC(check.workspaceIdentity)
+        target <- RepositorySyncConsumedInputs.targetC(core, SbtTarget(workspace, testScope = check.effectiveTestScope))
+        mismatch <- workspaces.filter(_.hcursor.get[String]("identity").contains(workspace.value)) match {
+          case Vector(row) => for {
+            root <- row.hcursor.get[String]("root").fold(e => F.invalid(e.message), Consequence.success)
+            _ <- E.validationWorkspaceRootC(d.target.root, root)
+          } yield reconstructionMismatch(check, receipt, target, programs)
+          case _ => Consequence.success(Option("Reconstructed validation has no unique workspace for " + check.identity))
+        }
+      } yield found :+ mismatch
+    }
+  } yield mismatches
 
   private def _reconstructed_seed_c(adapter: WorkflowManagedMechanicalTransition[Payload], session: F.Session,
     core: ActionCall.Core, current: InstanceRecord, frontier: InstanceRecord, initial: Payload): Consequence[Payload] = for {
@@ -1288,9 +1322,12 @@ private[smworkflow] object GoalPhaseNativeValidation {
       case Some(saved) if saved.record.revision.value == revisions._2 => Consequence.success(saved)
       case _ => F.invalid("Reconstructed validation has no original successful check completion")
     }
-    expected <- reconstructionPrefixC(original, initial)
+    matching <- reconstructionPrefixC(original, initial)
     seed <- _load_c(adapter, session, core, frontier, _reconstruction_reuse_key).flatMap {
-      case Some(saved) if saved.record == frontier && expected.receipts.nonEmpty && saved.payload == expected =>
+      // The retained count records which programs still matched when the checks were carried.
+      case Some(saved) if saved.record == frontier && saved.payload.receipts.nonEmpty &&
+          saved.payload.receipts.size <= matching.receipts.size &&
+          saved.payload == carriedPrefix(matching, saved.payload.receipts.size) =>
         Consequence.success(saved.payload)
       case _ => F.invalid("Reconstructed validation differs from its original typed checks")
     }
