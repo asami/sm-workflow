@@ -16,6 +16,7 @@ import RepositorySyncNativeMergeValidation as V
 import RepositorySyncManagedGitObservation as G
 import RepositorySyncLegacyCommitFailure as K
 import WorkflowManagedProcessExecution as E
+import WorkflowObligationReconstruction as WR
 
 /** Managed effects after actual formal merge admission or paired review acceptance. Native intent is
   * recorded as normal progression. Re-entry collects retained effect intents and
@@ -23,7 +24,7 @@ import WorkflowManagedProcessExecution as E
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
   *  version Nov. 17, 2026
-  * @version Dec. 22, 2026
+  * @version Dec. 24, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object RepositorySyncNativeConvergence {
@@ -135,10 +136,48 @@ private[smworkflow] object RepositorySyncNativeConvergence {
     NativeWorkflowOperationOutput.repositoryComplete(result.instanceIdentity, result)
       .copy(message = externalMessage(result.tip, value), outcome = Some(externalOutcome))
 
-  private def _external_wait(store: N.Store, gaps: Vector[String]): org.simplemodeling.textus.smworkflow.value.RepositorySyncAdvanceResult =
+  /** The checks and the review recorded for the retained candidate. unread names
+    * the records that nobody can decode. They count as missing. */
+  private[admission] final case class RecordedHistory(complete: Boolean, checks: Vector[String],
+    requestedRepair: Option[Vector[String]], unread: Vector[String])
+  private[admission] val unreadChecks = "the recorded checks of the retained candidate cannot be read"
+  private[admission] val unreadReview = "the recorded review of the retained candidate cannot be read"
+  private val _synchronization = "synchronization"
+
+  /** The shared decision about a result made outside the Session. Git can prove the
+    * synchronization. It never proves a check or a review, so both stay unmet. */
+  private[admission] def externalDecision(head: String, basis: Option[String],
+    recorded: Option[RecordedHistory]): (WR.Assessment, WR.Conditions, WR.Decision) = {
+    val unread = recorded.toVector.flatMap(_.unread)
+    def _record_(proof: WR.Proof, state: Option[WR.FactState]): Option[WR.Fact] = state.map(value =>
+      WR.Fact(proof.toString, proof, value, org.goldenport.cncf.workflow.ContextReference("retained-candidate", "1")))
+    val obligations = WR.Obligation(_synchronization, _synchronization, Vector.empty, Vector(WR.Proof.Commit), None) +:
+      Vector(WR.Proof.Check, WR.Proof.Review).map(proof =>
+        WR.Obligation(proof.toString, proof.toString, Vector(_synchronization), Vector(proof), None))
+    val facts = WR.Fact(_synchronization, WR.Proof.Commit, if (basis.nonEmpty) WR.FactState.Verified else WR.FactState.CrossedWork,
+      WR.commitReference(head)) +: Vector(
+        _record_(WR.Proof.Check, if (unread.contains(unreadChecks)) Some(WR.FactState.Lost)
+          else recorded.filter(_.complete && basis.contains(candidateTreeBasis)).map(_ => WR.FactState.Verified)),
+        _record_(WR.Proof.Review, Option.when(unread.contains(unreadReview))(WR.FactState.Lost))).flatten
+    val assessment = WR.assess(obligations, facts)
+    val conditions = WR.Conditions(_synchronization, WR.Effort(0, 0, 0), WR.Effort(1, 1, 1), unread,
+      proven = basis.nonEmpty, outside = true)
+    (assessment, conditions, WR.decide(assessment, conditions))
+  }
+
+  private def _external_wait(store: N.Store, native: G.Native, gaps: Vector[String]): org.simplemodeling.textus.smworkflow.value.RepositorySyncAdvanceResult =
+    _external_stop(store, gaps, externalDecision(native.observed.head, None, None))
+  private def _external_stop(store: N.Store, gaps: Vector[String], decided: (WR.Assessment, WR.Conditions, WR.Decision)):
+    org.simplemodeling.textus.smworkflow.value.RepositorySyncAdvanceResult = {
+    val (assessment, conditions, decision) = decided
+    val report = decision match {
+      case WR.Decision.Stop(reason) => " " + WR.summary(assessment) + ". " + WR.stopSummary(reason, conditions) + "."
+      case WR.Decision.Resume(_) => ""
+    }
     NativeWorkflowOperationOutput.repositoryWait(store.identity,
       "The checkout no longer holds the retained merge candidate, and its external synchronization is not established: " +
-        gaps.mkString("; ") + ". The objective stays open and nothing was changed.", externalGapCondition)
+        gaps.mkString("; ") + ". The objective stays open and nothing was changed." + report, externalGapCondition)
+  }
 
   /** Reconcile a held merge candidate with an explicit synchronization made
     * outside this Session. This route only observes Git. None keeps the ordinary route. */
@@ -172,46 +211,89 @@ private[smworkflow] object RepositorySyncNativeConvergence {
     root <- G.rootC(store.core)
     remote <- G.remoteTipC(store.core, store.declaration.target.remoteBranch)
     gaps = _external_route_gaps(store, root) ++ externalStateGaps(native, remote, store.context.localBranch)
-    result <- if (gaps.nonEmpty) Consequence.success(_external_wait(store, gaps)) else for {
+    result <- if (gaps.nonEmpty) Consequence.success(_external_wait(store, native, gaps)) else for {
       content <- _external_content_c(store, candidate.pending.payload, native.observed)
       output <- content match {
-        case Left(missing) => Consequence.success(_external_wait(store, missing))
-        case Right((basis, parents)) => for {
-          scoped <- terminal()
-          pending = candidate.pending
-          uncertain = store.phaseHistory(current).exists(_.currentProgression.exists(_.value == "sync.NativePushUncertain"))
-          history <- _external_history_c(store, current, candidate)
-          evidence = ExternalReconciliation(stage, current.revision.value.toString, pending.record.causation.value,
-            pending.record.revision.value.toString, pending.payload.indexTree.get, native.observed.head,
-            native.observed.tree, parents, basis, unresolvedObligations(stage, basis, uncertain, history._1, history._2))
-          saved <- scoped.saveC("converged", externalEvent, current, pending.payload.copy(stage = "Converged",
-            indexTree = Some(native.observed.tree), after = Some(native.observed), validation = None, assessment = None,
-            finalTip = Some(native.observed.head), external = Some(evidence)))
-          _ <- scoped.acknowledgeC("external-reconciliation-observed")
-          closed <- _close_external_c(scoped, saved)
-        } yield closed
+        case Left(missing) => Consequence.success(_external_wait(store, native, missing))
+        case Right((basis, parents)) => _external_history_c(store, current, candidate).flatMap { history =>
+          val decided = externalDecision(native.observed.head, Some(basis), Some(history))
+          if (decided._3 == WR.Decision.Resume(WR.Response.Continue))
+            _save_external_c(store, current, stage, candidate, native, basis, parents, history, terminal)
+          else Consequence.success(_external_stop(store, unresolvedObligations(stage, basis, false, history.checks, history.requestedRepair), decided))
+        }
       }
     } yield output
   } yield result
 
+  private def _save_external_c(store: N.Store, current: InstanceRecord, stage: String, candidate: N.Candidate,
+    native: G.Native, basis: String, parents: Vector[String], history: RecordedHistory, terminal: () => Consequence[N.Store]):
+    Consequence[org.simplemodeling.textus.smworkflow.value.RepositorySyncAdvanceResult] = for {
+    scoped <- terminal()
+    pending = candidate.pending
+    uncertain = store.phaseHistory(current).exists(_.currentProgression.exists(_.value == "sync.NativePushUncertain"))
+    evidence = ExternalReconciliation(stage, current.revision.value.toString, pending.record.causation.value,
+      pending.record.revision.value.toString, pending.payload.indexTree.get, native.observed.head,
+      native.observed.tree, parents, basis, unresolvedObligations(stage, basis, uncertain, history.checks, history.requestedRepair) ++
+        history.unread.filterNot(history.checks.contains))
+    saved <- scoped.saveC("converged", externalEvent, current, pending.payload.copy(stage = "Converged",
+      indexTree = Some(native.observed.tree), after = Some(native.observed), validation = None, assessment = None,
+      finalTip = Some(native.observed.head), external = Some(evidence)))
+    _ <- scoped.acknowledgeC("external-reconciliation-observed")
+    closed <- _close_external_c(scoped, saved)
+  } yield closed
+
   /** Read the checks and the review recorded for exactly the retained candidate. */
-  private def _external_history_c(store: N.Store, current: InstanceRecord, candidate: N.Candidate):
-    Consequence[(Vector[String], Option[Vector[String]])] = {
-    val reached = store.phaseHistory(current).filter(_.revision.value > candidate.pending.record.revision.value)
-      .flatMap(_.currentProgression.map(_.value)).toSet
-    for {
+  private def _external_history_c(store: N.Store, current: InstanceRecord, candidate: N.Candidate): Consequence[RecordedHistory] = {
+    val later = store.phaseHistory(current).filter(_.revision.value > candidate.pending.record.revision.value)
+    val repairing = later.exists(_.currentProgression.exists(_.value == "sync.ReviewRepairRequired"))
+    val checked = for {
       revised <- RepositorySyncReviewInputContinuation.latestValidatedC(store, current, candidate)
       validated <- revised.fold(store.loadC(N.candidateKey(candidate.namespace, "merge-validated")))(value =>
         Consequence.success(Some(value)))
       failure <- if (validated.nonEmpty) Consequence.success(None)
         else store.loadC(N.candidateKey(candidate.namespace, "validation-repair-required"))
-      review <- validated.filter(_ => reached("sync.ReviewRepairRequired")) match {
-        case Some(value) => RepositorySyncNativeMergeReviewContinuation.savedOriginalC(store, current, value)
-        case None => Consequence.success(None)
+    } yield (validated, checkObligations(validated.nonEmpty, failure.flatMap(_.payload.validation)))
+    for {
+      checks <- _or_unread_c(checked, _damaged_stage_c(store, current, later))
+      validated = checks.flatMap(_._1)
+      review <- validated.filter(_ => repairing) match {
+        case Some(value) => _or_unread_c(RepositorySyncNativeMergeReviewContinuation.savedOriginalC(store, current, value),
+          _damaged_review_c(store, current, value))
+        case None => Consequence.success(Option(Option.empty[RepositorySyncNativeMergeReviewContinuation.SavedReview]))
       }
-    } yield checkObligations(validated.nonEmpty, failure.flatMap(_.payload.validation)) ->
-      Option.when(reached("sync.ReviewRepairRequired"))(
-        review.toVector.flatMap(_.result.result.value.findings.map(_.identity)))
+    } yield RecordedHistory(validated.nonEmpty, checks.fold(Vector(unreadChecks))(_._2),
+      Option.when(repairing)(review.flatten.toVector.flatMap(_.result.result.value.findings.map(_.identity))),
+      Option.when(checks.isEmpty)(unreadChecks).toVector ++ Option.when(review.isEmpty || repairing && checks.isEmpty)(unreadReview))
+  }
+
+  /** None only for a record that nobody can decode. Another refusal stays. */
+  private def _or_unread_c[A](actual: Consequence[A], damaged: => Consequence[Boolean]): Consequence[Option[A]] =
+    if (!GoalPhaseObligationReconstruction.undecodable(actual)) actual.map(Some(_))
+    else damaged.flatMap(lost => if (lost) Consequence.success(None) else actual.map(Some(_)))
+
+  /** The largest receipt capacity separates damage from a lower host limit. */
+  private def _wide_storage_c(store: N.Store, current: InstanceRecord): Consequence[WorkflowComponentStorage] =
+    RepositorySyncManagedFetch.bindC(store.declaration.copy(configuration = store.declaration.configuration.copy(
+      mechanicalReceiptMaxBytes = Some(WorkflowMechanicalReceiptLimits.maximumBytes))), current.definition, store.core)
+  private def _raw_codec(identity: String): WorkflowResultJsonV1.PayloadCodec[Json] = new WorkflowResultJsonV1.PayloadCodec[Json] {
+    val typeIdentity = identity
+    def encode(value: Json): Json = value
+    def decode(value: Json): Either[String, Json] = Right(value)
+  }
+  private def _damaged_stage_c(store: N.Store, current: InstanceRecord, later: Vector[WorkflowInstancePersistence.HistoryEntry]): Consequence[Boolean] = for {
+    storage <- _wide_storage_c(store, current)
+    records <- storage.bindMechanicalC(RepositorySyncManagedFetch.advanceOperation, _raw_codec(N.codec.typeIdentity))
+  } yield later.exists(entry => GoalPhaseObligationReconstruction.undecodable(records.loadRetainedC(
+    WorkflowMechanicalTransition.Reference(store.identity + ":native-" + entry.causation.value.stripPrefix(
+      "native-repository:" + store.identity + ":"), "1"))(using store.core.executionContext)))
+  private def _damaged_review_c(store: N.Store, current: InstanceRecord, validated: N.Stage): Consequence[Boolean] = {
+    import RepositorySyncNativeMergeReviewContinuation as M
+    for {
+      storage <- _wide_storage_c(store, current)
+      completions <- storage.bindCompletionC(M.completionOperation, _raw_codec(RepositorySyncNativeMergeReview.inputCodec.typeIdentity),
+        _raw_codec(RepositorySyncNativeMergeReview.resultCodec.typeIdentity), M.closingType, (_, _) => Consequence.success(Vector.empty))
+    } yield GoalPhaseObligationReconstruction.undecodable(completions.loadRetainedC(ContinuationIdentity(
+      validated.record.identity.value + ":native-review:" + validated.record.revision.value))(using store.core.executionContext))
   }
 
   private def _close_external_c(store: N.Store, saved: N.Stage):

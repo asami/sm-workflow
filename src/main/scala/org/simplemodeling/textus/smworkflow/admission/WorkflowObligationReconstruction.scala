@@ -92,17 +92,19 @@ private[smworkflow] object WorkflowObligationReconstruction {
     }
   }
   enum StopReason {
-    case ChangedPurpose, UncertainEffect, NotDamaged, SourceEdits, NoNewEvidence, Disproportionate, Unsupported
+    case ChangedPurpose, UncertainEffect, NotDamaged, SourceEdits, NoNewEvidence, Disproportionate, Unsupported,
+      UnrelatedEffect
   }
   /** What the owner observed about one recovery. damaged names the saved records
     * that storage returns but nobody can decode. It is empty when the replay was
     * refused for another cause, such as a changed host setting. proven means that a completed
-    * effect already covers the damaged part. earlier is the effort of former
+    * effect or a retained result already covers the damaged part, so nothing is repeated. outside means that the
+    * records are readable, but someone completed the effect outside the Session. earlier is the effort of former
     * recoveries of the same work. */
   final case class Conditions(scope: String, recovery: Effort, restart: Effort, damaged: Vector[String],
     earlier: Vector[Effort] = Vector.empty,
     edits: Vector[String] = Vector.empty, assigned: Boolean = false, repeated: Boolean = false,
-    proven: Boolean = false, supported: Boolean = true) {
+    proven: Boolean = false, supported: Boolean = true, outside: Boolean = false) {
     def total: Effort = earlier.foldLeft(recovery)(_.plus(_))
   }
   enum Decision {
@@ -119,7 +121,8 @@ private[smworkflow] object WorkflowObligationReconstruction {
     if (assessment.items.exists(_.status == Status.Contradicted)) Decision.Stop(StopReason.ChangedPurpose)
     else if (conditions.assigned || assessment.items.exists(_.status == Status.Unresolved))
       Decision.Stop(StopReason.UncertainEffect)
-    else if (conditions.damaged.isEmpty) Decision.Stop(StopReason.NotDamaged)
+    else if (conditions.outside && !conditions.proven) Decision.Stop(StopReason.UnrelatedEffect)
+    else if (conditions.damaged.isEmpty && !conditions.outside) Decision.Stop(StopReason.NotDamaged)
     else if (conditions.repeated) Decision.Stop(StopReason.NoNewEvidence)
     else if (conditions.proven && conditions.supported) Decision.Resume(Response.Continue)
     else if (conditions.edits.nonEmpty) Decision.Stop(StopReason.SourceEdits)
@@ -151,6 +154,8 @@ private[smworkflow] object WorkflowObligationReconstruction {
         restore
       case StopReason.Disproportionate => "a recovery that costs no more than a restart" ->
         ("the user, who can restart explicitly, or " + restore)
+      case StopReason.UnrelatedEffect => "an external result that contains the accepted candidate" ->
+        "the person who changed the repository outside this Session, who completes that work or restores the candidate"
       case StopReason.Unsupported => "a readable record for the unmet obligation" ->
         restore
     }

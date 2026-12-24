@@ -22,6 +22,7 @@ import org.simplemodeling.textus.smworkflow.value as V
 import StandaloneFixExecution as S
 import RepositorySyncManagedGitObservation as G
 import WorkflowManagedProcessExecution as E
+import WorkflowObligationReconstruction as WR
 
 /** Shared retained runtime data. Existing standalone identity and schema stay unchanged. */
 private[smworkflow] object BoundedWorkRuntime {
@@ -135,7 +136,8 @@ private[smworkflow] object BoundedWorkRuntime {
     phaseWorktreeStart: Option[String] = None,
     formatting: Option[FormattingProgress] = None,
     validationSbtIntent: Option[WorkflowSbtCompletion.Intent] = None,
-    commitCandidate: Option[RepositorySyncPurpose.Candidate] = None)
+    commitCandidate: Option[RepositorySyncPurpose.Candidate] = None,
+    recoveries: Option[Vector[BoundedWorkReconstruction.Recovery]] = None)
   private given Encoder[DelegateTaskCandidateContinuation.Checkpoint] = deriveEncoder
   private given Decoder[DelegateTaskCandidateContinuation.Checkpoint] = deriveDecoder
   private given Encoder[EstimatedValidationExecution.Compilation] = deriveEncoder[EstimatedValidationExecution.Compilation]
@@ -182,7 +184,8 @@ private[smworkflow] object BoundedWorkRuntime {
       "phaseWorktreeStart" -> payload.phaseWorktreeStart.asJson,
       "formatting" -> payload.formatting.asJson,
       "validationSbtIntent" -> payload.validationSbtIntent.asJson,
-      "commitCandidate" -> payload.commitCandidate.asJson)
+      "commitCandidate" -> payload.commitCandidate.asJson,
+      "recoveries" -> payload.recoveries.asJson)
     Json.fromFields(fields.filterNot { case (key, value) =>
       value.isNull && key != "implementationWorker"
     })
@@ -219,6 +222,7 @@ private[smworkflow] object BoundedWorkRuntime {
       formatting <- cursor.get[Option[FormattingProgress]]("formatting")
       validationSbtIntent <- cursor.get[Option[WorkflowSbtCompletion.Intent]]("validationSbtIntent")
       commitCandidate <- cursor.get[Option[RepositorySyncPurpose.Candidate]]("commitCandidate")
+      recoveries <- cursor.get[Option[Vector[BoundedWorkReconstruction.Recovery]]]("recoveries")
     } yield Payload(
       state, root, branch,
       baseHead, implementationWorker, unrelated,
@@ -229,7 +233,7 @@ private[smworkflow] object BoundedWorkRuntime {
       validationCaptureReservation, managedDependency, requestReconstruction,
       dependencyDelivery, queueActivated, supplementalOwnedPaths,
       deliveryContinuations, includedAi, phaseWorktreeStart,
-      formatting, validationSbtIntent, commitCandidate)
+      formatting, validationSbtIntent, commitCandidate, recoveries)
   }
 
 
@@ -258,12 +262,139 @@ private[smworkflow] object BoundedWorkRuntime {
     }
 }
 
+/** Decides whether a bounded Session can continue from its last readable
+  * checkpoint. GoalTask, DelegateTask and both Standalone Fix entries keep the
+  * same checkpoints, so one classification covers them.
+  */
+private[smworkflow] object BoundedWorkReconstruction {
+  private given Encoder[WR.Effort] = deriveEncoder
+  private given Decoder[WR.Effort] = deriveDecoder
+  /** One recovery. saved is the revision that continues from verified. */
+  final case class Recovery(verified: Long, damaged: Vector[Long], saved: Long, scope: String, response: String,
+    effort: WR.Effort)
+  object Recovery {
+    given Encoder[Recovery] = deriveEncoder
+    given Decoder[Recovery] = deriveDecoder
+  }
+  /** What the lost checkpoint can hold. Transition: a result that the owner computes, collects or observes
+    * again from the readable checkpoint. Capture: a candidate that is staged again. Completion: the
+    * application of a retained semantic result. Commit: a commit that Git may prove. */
+  enum Loss { case Transition, Capture, Completion, Commit, Uncertain, Unsupported }
+
+  val stateCause = "standalone-state:"
+  val issuedCause = "standalone-issued:"
+  val completedCause = "standalone-completed:"
+  /** An owner saves an intent before each effect. These stages therefore end in a
+    * checkpoint that starts nothing by itself. */
+  private val _transition_stages = Set("Assess", "Inspect", "AdmissionBlocked", "Wait", "Human", "AwaitResult",
+    "ResultReceived", "ReturnReady", "PublicationWait", "Completed", "DependencyChangeRequired")
+  private val _capture_stages = Set("FormattingComplete", "CandidateIntent", "SelectedValidationCandidateIntent",
+    "CandidateContinuationIntent")
+  private val _commit_stages = Set("CommitReady", "CommitIntent", "CommitUnknown", "CommitFailed")
+
+  /** The checkpoint that the current entry needs. Other causes have their own owners. */
+  def needed(current: InstanceRecord): Option[Long] = {
+    val cause = current.causation.value
+    if (cause.startsWith(stateCause)) Some(current.revision.value)
+    else if (cause.startsWith(completedCause)) cause.stripPrefix(completedCause).takeWhile(_ != ':').toLongOption
+    else None
+  }
+  /** The revision at which the owner first saved this unchanged checkpoint. */
+  def original(payload: BoundedWorkRuntime.Payload, revision: Long): Long =
+    payload.recoveries.toVector.flatten.reverseIterator.foldLeft(revision)((at, value) =>
+      if (value.saved == at) value.verified else at)
+
+  /** later holds every entry after the readable checkpoint, in order. */
+  def loss(payload: BoundedWorkRuntime.Payload, verified: Long, later: Vector[HistoryEntry]): Loss = {
+    val causes = later.map(_.causation.value)
+    causes match {
+      case Vector(state) if state.startsWith(stateCause) => _stage_loss(payload)
+      case Vector(issued, completed, state) if issued.startsWith(issuedCause) &&
+          completed.startsWith(completedCause + verified + ":") && state.startsWith(stateCause) => Loss.Completion
+      case _ if causes.count(_.startsWith(stateCause)) > 1 => Loss.Uncertain
+      case _ => Loss.Unsupported
+    }
+  }
+  private def _stage_loss(payload: BoundedWorkRuntime.Payload): Loss = {
+    val stage = payload.state.stage
+    if (_transition_stages(stage) || Set("ValidationIntent", "ValidationPreparationIntent")(stage) &&
+        payload.validationSbtIntent.nonEmpty) Loss.Transition
+    else if (_capture_stages(stage)) Loss.Capture
+    else if (_commit_stages(stage)) Loss.Commit
+    else Loss.Uncertain
+  }
+
+  /** The checkpoint to continue from. A candidate that was already formatted is
+    * captured from its completed formatting, and a proven commit is only observed. */
+  def resumed(payload: BoundedWorkRuntime.Payload, loss: Loss): BoundedWorkRuntime.Payload = {
+    def _staged_(stage: String): BoundedWorkRuntime.Payload = payload.copy(state = payload.state.copy(stage = stage))
+    loss match {
+      case Loss.Capture if payload.state.stage == "CandidateIntent" && payload.formatting.nonEmpty => _staged_("FormattingComplete")
+      case Loss.Commit if payload.state.stage == "CommitReady" => _staged_("CommitIntent")
+      case _ => payload
+    }
+  }
+
+  /** The current unit, or the whole request after the last unit. */
+  def scope(state: S.State): String =
+    TaskComposition.active(state).fold(_whole(state))(unit => _unit(unit.identity))
+  private def _unit(identity: String): String = "unit " + identity
+  private def _whole(state: S.State): String = "request " + state.input.requestIdentity
+
+  /** Every unit needs its checks. The whole request also keeps its integrated
+    * checks, review and commit, or the return of a requester. */
+  def assess(session: String, payload: BoundedWorkRuntime.Payload, lost: Long, loss: Loss): WR.Assessment = {
+    val state = payload.state
+    val units = TaskComposition.ordered(state.input)
+    val finished = state.finishedUnits.getOrElse(Vector.empty)
+    val requester = state.input.delegation.exists(_.role == "requester")
+    val whole = if (requester) Vector(WR.Proof.Closure) else Vector(WR.Proof.Check) ++
+      Option.when(_reviewed(state))(WR.Proof.Review) ++
+      Option.when(state.input.task.nonEmpty || state.input.commitSelection.nonEmpty)(WR.Proof.Commit)
+    val obligations = units.map(unit => WR.Obligation(_unit(unit.identity), _unit(unit.identity),
+      unit.dependencies.map(_unit), Vector(WR.Proof.Check), Some(finished.exists(_.identity == unit.identity)))) :+
+      WR.Obligation(_whole(state), _whole(state), units.map(unit => _unit(unit.identity)), whole, None)
+    val current = scope(state)
+    val reference = ContextReference(session + ":" + stateCause + lost, "1")
+    val proof = if (requester) WR.Proof.Closure
+      else if (current != _whole(state)) WR.Proof.Check
+      else if (_commit_stages(state.stage)) WR.Proof.Commit
+      else if (state.stage == "Review" && _reviewed(state)) WR.Proof.Review
+      else WR.Proof.Check
+    val fact = loss match {
+      case Loss.Uncertain => Some(WR.FactState.Uncertain)
+      case Loss.Transition | Loss.Completion => None
+      case _ => Some(WR.FactState.Lost)
+    }
+    WR.assess(obligations, finished.map(value => WR.Fact(_unit(value.identity), WR.Proof.Check, WR.FactState.Verified,
+      value.result)) ++ fact.map(WR.Fact(current, proof, _, reference)),
+      Option.when(state.findings.nonEmpty)("Findings to keep: " + state.findings.size).toVector,
+      works = Map(current -> WR.Work.Candidate))
+  }
+  private def _reviewed(state: S.State): Boolean = state.input.reviewRequired || state.input.task.nonEmpty
+
+  /** Only a new candidate runs checks again. A recovery whose saved checkpoint is
+    * still the last readable one made no progress. */
+  def conditions(payload: BoundedWorkRuntime.Payload, verified: Long, damaged: Vector[Long], loss: Loss,
+    committed: Boolean): WR.Conditions = {
+    val state = payload.state
+    val current = scope(state)
+    val former = payload.recoveries.getOrElse(Vector.empty)
+    WR.Conditions(current, WR.Effort(0, if (loss == Loss.Capture) state.selected.size else 0, 0),
+      WR.Effort(1, state.selected.size, if (_reviewed(state)) 1 else 0),
+      damaged.map(revision => "record " + revision + " (" + stateCause.stripSuffix(":") + ")"),
+      former.filter(_.scope == current).map(_.effort), repeated = former.lastOption.exists(_.saved == verified),
+      proven = Set(Loss.Transition, Loss.Completion)(loss) || loss == Loss.Commit && committed,
+      supported = loss != Loss.Unsupported)
+  }
+}
+
 /** Standalone business ownership over canonical CNCF persistence and execution.
   * No Phase Start, Plan, Step acceptance, commit or private command driver.
   * @since   Oct. 26, 2026
   *  version Oct. 28, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 23, 2026
+  * @version Dec. 24, 2026
   */
 private[smworkflow] object StandaloneFixNativeRun extends BoundedWorkNativeRun(false) {
   type Host = BoundedWorkRuntime.Host
@@ -389,10 +520,33 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
     else invalid("External capture crosses its native owner, Session, check or candidate")
   }
 
+  /** The last readable checkpoint of an active Session only selects its host.
+    * Advance then recovers the Session or returns the original refusal. */
+  private def _earlier_payload_c(storage: WorkflowComponentStorage, id: String,
+    core: ActionCall.Core): Consequence[Option[Payload]] = for {
+    context <- NativeWorkflowSessionInput.contextC(core.executionContext, Some(id))
+    selected = core.copy(executionContext = context)
+    instances <- storage.bindInstancesC()(using context)
+    current <- instances.loadC(InstanceIdentity(id))(using context)
+    payload = current.filter(value => value.lifecycle == Lifecycle.Active && value.suspension.isEmpty &&
+      BoundedWorkReconstruction.needed(value).nonEmpty).flatMap(_.history.reverseIterator
+      .filter(_.causation.value.startsWith(BoundedWorkReconstruction.stateCause))
+      .map(entry => loadPayloadC(storage, id, entry.revision.value, selected).toOption).collectFirst { case Some(value) => value })
+    _ <- payload.fold(Consequence.unit)(value => GoalPhaseParticipantAdmission.admitC(value.state.participant, context))
+  } yield payload
+  private def _or_earlier_c[A](actual: Consequence[A], storage: WorkflowComponentStorage, id: String,
+    core: ActionCall.Core)(select: Payload => A): Consequence[A] =
+    if (GoalPhaseObligationReconstruction.undecodable(actual))
+      _earlier_payload_c(storage, id, core).toOption.flatten.fold(actual)(value => Consequence.success(select(value)))
+    else actual
+
   /** Recompose a standard host from its actual native input, without selecting
     * a new Task/Phase or requiring a globally configured business request.
     */
   private[admission] def retainedInputC(storage: WorkflowComponentStorage, id: String,
+    core: ActionCall.Core): Consequence[S.Input] =
+    _or_earlier_c(_current_input_c(storage, id, core), storage, id, core)(_.state.input)
+  private def _current_input_c(storage: WorkflowComponentStorage, id: String,
     core: ActionCall.Core): Consequence[S.Input] = for {
     context <- NativeWorkflowSessionInput.contextC(core.executionContext, Some(id))
     selected = core.copy(executionContext = context)
@@ -425,6 +579,10 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
   /** Recover the actual retained source before composing a host. Reading pending
     * WorkOrder input avoids assuming an adjacent checkpoint after supersession. */
   private[admission] def retainedPayloadC(storage: WorkflowComponentStorage, id: String,
+    core: ActionCall.Core): Consequence[Payload] =
+    _or_earlier_c(currentPayloadC(storage, id, core), storage, id, core)(identity)
+  /** The current checkpoint without a substitute, for callers that act on it. */
+  private[admission] def currentPayloadC(storage: WorkflowComponentStorage, id: String,
     core: ActionCall.Core): Consequence[Payload] = for {
     context <- NativeWorkflowSessionInput.contextC(core.executionContext, Some(id))
     selected = core.copy(executionContext = context)
@@ -671,7 +829,7 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
       case Some(current) => for {
         _ <- if (current.definition == definition && current.correlation == CorrelationReference(key)) Consequence.unit
           else invalid("Delegation request identity belongs to a different native definition or original idempotency key")
-        payload <- retainedPayloadC(store, current.identity.value, core)
+        payload <- currentPayloadC(store, current.identity.value, core)
         _ <- if (payload.state.input == input && payload.state.participant == participant) Consequence.unit
           else invalid("Redelivery changes the existing delegation request or owners")
       } yield Some(payload)
@@ -835,59 +993,162 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
         response <- requestViewC(current, actual, core, payload)
       } yield response
       case None => for {
-        state <- if (current.causation.value.startsWith("standalone-completed:")) {
-          val parts = current.causation.value.stripPrefix("standalone-completed:").split(":", 2)
-          for {
-            revision <- scala.util.Try(parts(0).toLong).toOption.map(Consequence.success)
-              .getOrElse(invalid("Completion source revision is malformed"))
-            payload <- loadPayloadC(storage, id, revision, core)
-            _ <- GoalPhaseParticipantAdmission.admitC(payload.state.participant, core.executionContext)
-            completions <- storage.bindCompletionC(completionOperation, inputCodec, resultCodec, closingType,
-              (_, _) => Consequence.success(Vector.empty))
-            done <- completions.loadRetainedC(ContinuationIdentity(parts(1)))(using core.executionContext)
-              .flatMap(_.map(x => Consequence.success(x.completion.result)).getOrElse(invalid("Actual completion is missing")))
-            work = S.Work(id, revision.toString, payload.state.stage, payload.state)
-            scopedRepair = work.kind == "Repair" && (if (delegation)
-              DelegateTaskRepairContinuation.hasScopedDirection(payload) else task &&
-              GoalTaskRepairContinuation.hasScopedDirection(payload))
-            windowRepair = work.kind == "Repair" && (if (delegation)
-              payload.delegateRepairContinuation.exists(_.choice == DelegateTaskRepairContinuation.renewWindowChoice)
-              else payload.repairContinuation.exists(_.choice == GoalTaskRepairContinuation.renewWindowChoice))
-            allowance <- if (windowRepair)
-              BoundedWorkRepairAllowance.windowCompletionC(this, storage, current, core, work)
-              else if (scopedRepair)
-              BoundedWorkRepairAllowance.completionC(this, storage, current, core, work)
-              else Consequence.success(None)
-            windowLimit <- _goal_task_window_limit_c(storage, current, payload, core)
-            next <- S.completedC(work, done.result.value, done.resultReference, allowance, windowLimit)
-            references <- recordSemanticEvidenceC(h, core, id, current.revision.value,
-              payload.state.stage, done.result.value)
-            accepted = if (work.kind == "Repair") BoundedWorkRuntime.afterCompletedRepair(payload, next) else next
-            retained = accepted.copy(evidenceReferences = accepted.evidenceReferences ++ references)
-            saved <- saveC(h, storage, current, payload.copy(state = retained, supersededWork = None,
-              implementationWorker = if (Set("Repair", "Implement")(payload.state.stage)) done.evidence.workerIdentity else payload.implementationWorker,
-              implementationWorkers = if ((task || payload.state.input.reviewOrigin.nonEmpty) && Set("Repair", "Implement")(payload.state.stage))
-                Some((payload.implementationWorkers.getOrElse(Vector.empty) ++ done.evidence.workerIdentity.toVector).distinct)
-                else payload.implementationWorkers), core)
-          } yield saved
-        } else if (delegation && current.causation.value.startsWith(DelegateTaskScopeCorrection.resumeCause))
-          DelegateTaskScopeCorrection.resumeC(h, storage, current, core)
-        else if (task && !delegation && current.causation.value.startsWith(GoalTaskScopeCorrection.resumeCause))
-          GoalTaskScopeCorrection.resumeC(h, storage, current, core)
-        else if (task && current.causation.value.startsWith(GoalTaskMalformedIssuedWorkRecovery.resumeCause))
-          GoalTaskMalformedIssuedWorkRecovery.resumeC(h, storage, current, core)
-        else Consequence.success(current)
-        resumed <- loadPayloadC(storage, id, state.revision.value, core)
-        _ <- GoalPhaseParticipantAdmission.admitC(resumed.state.participant, core.executionContext)
-        source <- if (delegation) DelegateTaskImplementationContinuation.advanceC(this, h, storage, state, resumed, core)
-          else Consequence.success(state)
-        payload <- if (source == state) Consequence.success(resumed) else loadPayloadC(storage, id, source.revision.value, core)
-        _ <- if (task && !delegation) GoalTaskValidationContinuation.retainedC(storage, state, core, payload)
-          else if (task) GoalTaskValidationContinuation.retainedC(payload, core.component.get.core.instanceId.canonicalKey, id, source.revision.value)
-          else Consequence.unit
-        response <- _progress_c(h, definition, storage, source, payload, core, 0)
-      } yield response
+        recovered <- _recover_checkpoint_c(h, definition, storage, current, core)
+        response <- _advance_unsuspended_c(id, h, definition, core, storage, recovered.fold(current)(_._1))
+      } yield recovered.fold(response)((_, note) => response.copy(message = response.message + note))
     }
+    }
+  } yield result
+
+  private def _advance_unsuspended_c(id: String, h: Host, definition: DefinitionBinding, core: ActionCall.Core,
+    storage: WorkflowComponentStorage, current: InstanceRecord): Consequence[V.StandaloneFixView] = for {
+    state <- if (current.causation.value.startsWith(BoundedWorkReconstruction.completedCause))
+        _completed_payload_c(h, storage, current, core).flatMap(saveC(h, storage, current, _, core))
+      else if (delegation && current.causation.value.startsWith(DelegateTaskScopeCorrection.resumeCause))
+        DelegateTaskScopeCorrection.resumeC(h, storage, current, core)
+      else if (task && !delegation && current.causation.value.startsWith(GoalTaskScopeCorrection.resumeCause))
+        GoalTaskScopeCorrection.resumeC(h, storage, current, core)
+      else if (task && current.causation.value.startsWith(GoalTaskMalformedIssuedWorkRecovery.resumeCause))
+        GoalTaskMalformedIssuedWorkRecovery.resumeC(h, storage, current, core)
+      else Consequence.success(current)
+    resumed <- loadPayloadC(storage, id, state.revision.value, core)
+    _ <- GoalPhaseParticipantAdmission.admitC(resumed.state.participant, core.executionContext)
+    source <- if (delegation) DelegateTaskImplementationContinuation.advanceC(this, h, storage, state, resumed, core)
+      else Consequence.success(state)
+    payload <- if (source == state) Consequence.success(resumed) else loadPayloadC(storage, id, source.revision.value, core)
+    _ <- if (task && !delegation) GoalTaskValidationContinuation.retainedC(storage, state, core, payload)
+      else if (task) GoalTaskValidationContinuation.retainedC(payload, core.component.get.core.instanceId.canonicalKey, id, source.revision.value)
+      else Consequence.unit
+    response <- _progress_c(h, definition, storage, source, payload, core, 0)
+  } yield response
+
+  /** Apply the retained semantic result of the completed work to its source. */
+  private def _completed_payload_c(h: Host, storage: WorkflowComponentStorage, current: InstanceRecord,
+    core: ActionCall.Core): Consequence[Payload] = {
+    val id = current.identity.value
+    val parts = current.causation.value.stripPrefix(BoundedWorkReconstruction.completedCause).split(":", 2)
+    for {
+      revision <- parts(0).toLongOption.map(Consequence.success)
+        .getOrElse(invalid("Completion source revision is malformed"))
+      payload <- loadPayloadC(storage, id, revision, core)
+      _ <- GoalPhaseParticipantAdmission.admitC(payload.state.participant, core.executionContext)
+      completions <- storage.bindCompletionC(completionOperation, inputCodec, resultCodec, closingType,
+        (_, _) => Consequence.success(Vector.empty))
+      done <- completions.loadRetainedC(ContinuationIdentity(parts(1)))(using core.executionContext)
+        .flatMap(_.map(x => Consequence.success(x.completion.result)).getOrElse(invalid("Actual completion is missing")))
+      work = S.Work(id, revision.toString, payload.state.stage, payload.state)
+      scopedRepair = work.kind == "Repair" && (if (delegation)
+        DelegateTaskRepairContinuation.hasScopedDirection(payload) else task &&
+        GoalTaskRepairContinuation.hasScopedDirection(payload))
+      windowRepair = work.kind == "Repair" && (if (delegation)
+        payload.delegateRepairContinuation.exists(_.choice == DelegateTaskRepairContinuation.renewWindowChoice)
+        else payload.repairContinuation.exists(_.choice == GoalTaskRepairContinuation.renewWindowChoice))
+      allowance <- if (windowRepair)
+        BoundedWorkRepairAllowance.windowCompletionC(this, storage, current, core, work)
+        else if (scopedRepair)
+        BoundedWorkRepairAllowance.completionC(this, storage, current, core, work)
+        else Consequence.success(None)
+      windowLimit <- _goal_task_window_limit_c(storage, current, payload, core)
+      next <- S.completedC(work, done.result.value, done.resultReference, allowance, windowLimit)
+      references <- recordSemanticEvidenceC(h, core, id, current.revision.value,
+        payload.state.stage, done.result.value)
+      accepted = if (work.kind == "Repair") BoundedWorkRuntime.afterCompletedRepair(payload, next) else next
+      retained = accepted.copy(evidenceReferences = accepted.evidenceReferences ++ references)
+    } yield payload.copy(state = retained, supersededWork = None,
+      implementationWorker = if (Set("Repair", "Implement")(payload.state.stage)) done.evidence.workerIdentity else payload.implementationWorker,
+      implementationWorkers = if ((task || payload.state.input.reviewOrigin.nonEmpty) && Set("Repair", "Implement")(payload.state.stage))
+        Some((payload.implementationWorkers.getOrElse(Vector.empty) ++ done.evidence.workerIdentity.toVector).distinct)
+        else payload.implementationWorkers)
+  }
+
+  /** A checkpoint that cannot be decoded gives one saved recovery, or its original
+    * refusal with the shared reason. A readable checkpoint changes nothing here. */
+  private def _recover_checkpoint_c(h: Host, definition: DefinitionBinding, storage: WorkflowComponentStorage,
+    current: InstanceRecord, core: ActionCall.Core): Consequence[Option[(InstanceRecord, String)]] = {
+    val id = current.identity.value
+    BoundedWorkReconstruction.needed(current).map(revision =>
+      revision -> loadCheckpointC(storage, id, revision, core)) match {
+      case Some((revision, actual @ Consequence.Failure(refusal))) if GoalPhaseObligationReconstruction.undecodable(actual) =>
+        val checkpoints = current.history.filter(entry => entry.revision.value <= revision &&
+          entry.causation.value.startsWith(BoundedWorkReconstruction.stateCause)).map(_.revision.value).reverse
+        _damaged_checkpoints_c(h, definition, storage, id, checkpoints, core).flatMap {
+          case (Some((verified, payload)), damaged) if damaged.nonEmpty =>
+            _resume_checkpoint_c(h, storage, current, verified, payload, damaged, refusal, core).map(Some(_))
+          case _ => Consequence.success(None)
+        }
+      case _ => Consequence.success(None)
+    }
+  }
+
+  /** The newest readable checkpoint, and the damaged ones after it. A record that
+    * fails for another reason ends the search, so its own refusal stays. */
+  private def _damaged_checkpoints_c(h: Host, definition: DefinitionBinding, storage: WorkflowComponentStorage, id: String,
+    checkpoints: Vector[Long], core: ActionCall.Core): Consequence[(Option[(Long, Payload)], Vector[Long])] = for {
+    // The largest capacity shows whether only a lower host limit refused the record.
+    wide <- storageC(h.copy(configuration = h.configuration.copy(
+      mechanicalReceiptMaxBytes = Some(WorkflowMechanicalReceiptLimits.maximumBytes))), definition, core)
+    raw <- wide.bindMechanicalC(advanceOperation, new WorkflowResultJsonV1.PayloadCodec[Json] {
+      val typeIdentity = stateCodec.typeIdentity
+      def encode(value: Json): Json = value
+      def decode(value: Json): Either[String, Json] = Right(value)
+    })
+  } yield {
+    val damaged = checkpoints.takeWhile(revision => GoalPhaseObligationReconstruction.undecodable(
+      raw.loadRetainedC(reference(id, revision))(using core.executionContext)))
+    checkpoints.lift(damaged.size).flatMap(revision =>
+      loadPayloadC(storage, id, revision, core).toOption.map(revision -> _)) -> damaged.reverse
+  }
+
+  private def _resume_checkpoint_c(h: Host, storage: WorkflowComponentStorage, current: InstanceRecord, verified: Long,
+    payload: Payload, damaged: Vector[Long], refusal: org.goldenport.Conclusion,
+    core: ActionCall.Core): Consequence[(InstanceRecord, String)] = {
+    import BoundedWorkReconstruction.Loss
+    val later = current.history.filter(_.revision.value > verified)
+    val expected = if (current.lifecycle == Lifecycle.Active) BoundedWorkReconstruction.loss(payload, verified, later)
+      else Loss.Unsupported
+    for {
+      _ <- GoalPhaseParticipantAdmission.admitC(payload.state.participant, core.executionContext)
+      // The retained result is applied to the history that its first application saw.
+      applied = if (expected != Loss.Completion) None else RepositorySyncPurposeContentContinuation
+        .prefixC(current, later(1).revision.value.toString).flatMap(_completed_payload_c(h, storage, _, core)).toOption
+      loss = if (expected == Loss.Completion && applied.isEmpty) Loss.Unsupported else expected
+      committed <- if (loss == Loss.Commit) _committed_c(payload, core) else Consequence.success(false)
+      // A commit that Git does not show may still be running.
+      selected = if (loss == Loss.Commit && !committed) Loss.Uncertain else loss
+      assessment = BoundedWorkReconstruction.assess(current.identity.value, payload, damaged.head, selected)
+      conditions = BoundedWorkReconstruction.conditions(payload, verified, damaged, selected, committed)
+      result <- WR.decide(assessment, conditions) match {
+        case WR.Decision.Stop(reason) => GoalPhaseNativeWorkContinuation.assessRefusal[Unit, (InstanceRecord, String)](
+          ((), Consequence.Failure(refusal)))(_ => Consequence.success(Consequence.stateConflict[Unit](
+            "Session reconstruction assessment: " + WR.summary(assessment) + ". " + WR.stopSummary(reason, conditions)).conclusion))
+        case WR.Decision.Resume(response) =>
+          val recovery = BoundedWorkReconstruction.Recovery(verified, damaged, current.revision.next.value,
+            conditions.scope, response.toString, conditions.recovery)
+          val next = BoundedWorkReconstruction.resumed(applied.getOrElse(payload), selected)
+            .copy(recoveries = Some(payload.recoveries.getOrElse(Vector.empty) :+ recovery))
+          for {
+            // The lost capture may have staged the formatted candidate already.
+            resumed <- if (selected != Loss.Capture || next.state.stage != "FormattingComplete") Consequence.success(next)
+              else G.indexTreeC(core).map(index => next.copy(formatting = next.formatting.map(_.copy(index = index))))
+            saved <- saveC(h, storage, current, resumed, core)
+          } yield saved -> (" Recovered from revision " + verified + " with " + response + " for " + conditions.scope +
+            ". Damaged records are kept.")
+      }
+    } yield result
+  }
+
+  /** Git shows exactly the accepted commit. Nothing is committed here. */
+  private def _committed_c(payload: Payload, core: ActionCall.Core): Consequence[Boolean] = for {
+    root <- G.rootC(core)
+    observed <- G.observeC(core)
+    located = root == payload.root && observed.branch == payload.branch
+    result <- payload.commitCandidate.filter(_ => payload.state.input.commitSelection.nonEmpty) match {
+      case Some(prepared) => CommitExisting.installedC(core, prepared).map(value =>
+        located && value == CommitExisting.Installed.Committed)
+      case None if located && observed.head != payload.baseHead && payload.state.candidate.exists(_.tree == observed.tree) &&
+          observed.dirty == payload.unrelated.getOrElse(Vector.empty) =>
+        G.commitC(core, observed.head).map(_.parents == Vector(payload.baseHead))
+      case None => Consequence.success(false)
     }
   } yield result
 
@@ -992,7 +1253,7 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
 
     if (!launch) for {
       _ <- freshC(payload, core)
-      context <- contextC(record.revision.value - 1)
+      context <- contextC(BoundedWorkReconstruction.original(payload, record.revision.value) - 1)
       intent <- payload.validationSbtIntent.map(Consequence.success).getOrElse(invalid("Managed check intent is absent"))
       _ <- if (state.stage == stage && state.pendingCheck.contains(check.identity) &&
           intent.ownerContext == context && intent.target.workspace.value == check.workspaceIdentity &&

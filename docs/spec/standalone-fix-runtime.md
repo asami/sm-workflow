@@ -148,3 +148,12 @@ selection. They do not prove an installed SBT process ran or that P67-01/P67-08
 have been accepted. Real failing-test/compiler repair and installed CLI/skill
 adoption remain the separately owned Phase acceptance work. No checklist is
 checked by this source implementation.
+
+## Lost checkpoint
+
+When the latest saved checkpoint cannot be decoded, ordinary Advance continues
+from the last readable one. The original failed check or review findings, the
+selected checks and the repair counts are kept. A retained result is applied again
+without new work. If a check, formatter, repair or commit may have started without
+proof, Advance stops and names the owner. See
+[Session reconstruction](session-reconstruction.md#other-workflow-families).

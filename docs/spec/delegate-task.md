@@ -896,3 +896,13 @@ The Lake owner must perform its own current-target description, independent Huma
 A destination owner can describe a materialized independent Review `decision-needed` Human frontier with `describeDelegateTaskReviewContinuation`. The description carries a compact typed target identifying the component owner, Session, frontier revision and original issued Review and result reference. Candidate, validation receipts, original issued work and completion remain in native storage. The native operation resolves and verifies those records and their full context; the caller’s target is not authority. Description does not progress the Session. The owner prepares independent Human evidence with `review-continuation`, naming that exact description, either `ReevaluateReview` or `Defer`, and attributable clarification references. `resumeDelegateTaskReviewContinuation` admits only the independently observed matching direction. Defer leaves the frontier unchanged.
 
 Reevaluation retains the original Review and its result, the input, historical checks and repair counts. It appends a Review checkpoint with the original result, Human direction and clarification references. A separate ordinary Advance observes current source and reconstructs the candidate and checks when the retained candidate no longer applies, before issuing a fresh independent Review. The successor Review work contains the retained original completion and Human clarification plus an `originalWork` reference. The reviewer reads the exact original Review work and issued context through `WorkflowRetainedWorkService.readWorkflowRetainedWork`, using the public form of that reference. The new Review may accept or request same-purpose repair under the existing policy. This operation neither overrides the original verdict nor commits, publishes, or performs a consumer owner's Session work. Exact repeated admission collects the retained direction.
+
+## Lost checkpoint of a delegated request
+
+When the latest saved checkpoint of a requester or destination cannot be decoded,
+ordinary Advance continues from the last readable one. A destination adopts a
+commit that Git already shows and returns it once. A requester that lost a
+received result waits for it again, and its adoption stays a separate step. If a
+selected commit is not visible in Git, or a check or work may have started, Advance
+stops and names the owner. See
+[Session reconstruction](session-reconstruction.md#other-workflow-families).

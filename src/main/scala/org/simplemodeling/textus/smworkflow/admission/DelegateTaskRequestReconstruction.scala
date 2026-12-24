@@ -21,7 +21,8 @@ import WorkflowManagementReconstruction as M
 /** Thin native adapter for correcting an unstarted request's derived policy.
   * The native bounded owner retains all prior checkpoints and owns Advance.
   * @since   Nov. 19, 2026
-  * @version Nov. 27, 2026
+  *  version Nov. 27, 2026
+  * @version Dec. 24, 2026
   */
 private[smworkflow] object DelegateTaskRequestReconstruction {
   val purpose = "delegate-task-request-reconstruction"
@@ -225,7 +226,7 @@ private[smworkflow] object DelegateTaskRequestReconstruction {
           _ <- WorkflowForceClosure.requireOpenC(current)
           _ <- _check(current.definition == definition && current.lifecycle == Lifecycle.Active,
             "requires the active original DelegateTask definition")
-          payload <- N.retainedPayloadC(storage, session, selected)
+          payload <- N.currentPayloadC(storage, session, selected)
           _ <- GoalPhaseParticipantAdmission.admitC(payload.state.participant, context)
           owner = selected.component.get.core.instanceId.canonicalKey
           target = Target(owner, session, current.revision.value.toString, payload.state.participant,

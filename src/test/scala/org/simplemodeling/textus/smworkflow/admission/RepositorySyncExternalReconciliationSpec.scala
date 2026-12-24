@@ -23,7 +23,7 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Pure decisions of an external closure. Values are controlled facts, not
   * evidence of an actual repository or review.
   * @since   Dec. 22, 2026
-  * @version Dec. 22, 2026
+  * @version Dec. 24, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
@@ -161,9 +161,7 @@ final class RepositorySyncExternalReconciliationSpec extends AnyWordSpec with Ma
 /** Real owned repositories, SQLite and public Operations on the standard runtime.
   * The reviews are specification input, and no product SBT is bound.
   */
-@org.goldenport.cncf.validation.annotation.ValidationSpecification(
-  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
-final class RepositorySyncExternalReconciliationOperationSpec extends AnyWordSpec with Matchers with GivenWhenThen
+private[admission] abstract class RepositorySyncExternalReconciliationFixture extends AnyWordSpec with Matchers with GivenWhenThen
     with Phase69ConfiguredRepositoryFixture {
   private val _scenario = "ExternalReconciliation"
   override protected def _setup_commands_(root: Path, scenario: String): Vector[Vector[String]] = {
@@ -192,7 +190,7 @@ final class RepositorySyncExternalReconciliationOperationSpec extends AnyWordSpe
   private val _parameters = Map("sm-workflow.repository-sync.document-inputs" ->
     """{"documentPaths":["docs"],"consumedPaths":["src","build.sbt","project","scripts"],"reason":"Controlled documents only"}""")
 
-  private final class Episode(val root: Path) {
+  protected final class Episode(val root: Path) {
     var session = ""
     private var _calls: (String, List[Property]) => org.goldenport.Consequence[org.goldenport.protocol.operation.OperationResponse] = null
     private var _prepare: (Setup => org.goldenport.Consequence[Unit]) => Unit = null
@@ -273,13 +271,17 @@ final class RepositorySyncExternalReconciliationOperationSpec extends AnyWordSpe
       observed() shouldBe before
     }
   }
-  private def _episode: Episode = new Episode(Files.createTempDirectory(
+  protected def newEpisode(): Episode = new Episode(Files.createTempDirectory(
     Files.createDirectories(Path.of("target/external-reconciliation").toAbsolutePath), "case-"))
+}
 
+@org.goldenport.cncf.validation.annotation.ValidationSpecification(
+  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
+final class RepositorySyncExternalReconciliationOperationSpec extends RepositorySyncExternalReconciliationFixture {
   "A synchronization held for a review decision" should {
     "close once after an explicit manual merge at another commit, and repeat without any effect" in {
       Given("a review that needs a decision and a merge candidate that is still pending")
-      val episode = _episode
+      val episode = newEpisode()
       var held = Option.empty[InstanceRecord]
       var closed = Option.empty[InstanceRecord]
       var first = Option.empty[V.RepositorySyncAdvanceResult]
@@ -331,7 +333,7 @@ final class RepositorySyncExternalReconciliationOperationSpec extends AnyWordSpe
 
     "report each gap without writing, and close after the user corrects it" in {
       Given("a held merge candidate that the user abandons in the checkout")
-      val episode = _episode
+      val episode = newEpisode()
       episode.run {
         val held = episode.hold()
         episode.git("merge", "--abort")
@@ -365,6 +367,72 @@ final class RepositorySyncExternalReconciliationOperationSpec extends AnyWordSpe
         episode.current().history.take(held.history.size) shouldBe held.history
       }
     }
+  }
+}
+
+/** The shared reconstruction decision on a synchronization that somebody else completed. */
+@org.goldenport.cncf.validation.annotation.ValidationSpecification(
+  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.AdmissionTestDeclaration])
+final class RepositorySyncExternalReconstructionSpec extends RepositorySyncExternalReconciliationFixture {
+  "The shared decision about an external synchronization" should {
+    "close only with content proof and never supply a check or a review" in {
+      Given("P37-04-AC-03: an external tip, and complete, unread or absent records of the candidate")
+      val head = "a" * 40
+      val complete = C.RecordedHistory(true, Vector.empty, None, Vector.empty)
+      val unread = C.RecordedHistory(false, Vector(C.unreadChecks), None, Vector(C.unreadChecks))
+      When("each is decided")
+      val proven = Vector(complete, unread).map(history => C.externalDecision(head, Some(C.candidateTreeBasis), Some(history)))
+      val unrelated = C.externalDecision(head, None, None)
+      Then("only the proven content closes")
+      proven.map(_._3) shouldBe Vector.fill(2)(
+        WorkflowObligationReconstruction.Decision.Resume(WorkflowObligationReconstruction.Response.Continue))
+      unrelated._3 shouldBe WorkflowObligationReconstruction.Decision.Stop(WorkflowObligationReconstruction.StopReason.UnrelatedEffect)
+      And("the review stays unmet in every case, and an unread check stays unmet too")
+      proven.map(_._1.items.flatMap(_.uncovered)) shouldBe Vector(Vector(WorkflowObligationReconstruction.Proof.Review),
+        Vector(WorkflowObligationReconstruction.Proof.Check, WorkflowObligationReconstruction.Proof.Review))
+    }
+    "refuse an unrelated tip, then close once and name the record that cannot be read" in {
+      Given("a held review whose recorded checks were damaged after the hold")
+      val episode = newEpisode()
+      var held = Option.empty[InstanceRecord]
+      episode.run { held = Some(episode.hold()) }
+      _damage(episode.root)
+      episode.run {
+        When("the user pushes a merge that drops the remote change")
+        episode.git("merge", "--abort")
+        episode.git("merge", "-s", "ours", "-m", "manual merge without the remote change", "refs/remotes/origin/main")
+        episode.push()
+        Then("the path is missing, and the shared decision names the owner of that work")
+        episode.gap(held.get, "docs/remote.bin")
+        episode.gap(held.get, "Recovery stopped: UnrelatedEffect")
+        When("the change is restored and pushed")
+        episode.git("checkout", "refs/remotes/origin/main^2", "--", "docs/remote.bin")
+        episode.git("commit", "-m", "restore the remote change")
+        episode.push()
+        val git = episode.observed()
+        val result = episode.advance()
+        Then("the Session closes on the pushed commit without another Git effect")
+        result.outcome shouldBe Some("externally-reconciled")
+        episode.observed() shouldBe git
+        And("the unread checks and the missing review stay unresolved")
+        val unresolved = episode.closure().payload.external.get.unresolved
+        unresolved should contain (C.unreadChecks)
+        unresolved.exists(_.contains("review")) shouldBe true
+        val closed = episode.current()
+        closed.history.take(held.get.history.size) shouldBe held.get.history
+        episode.advance() shouldBe result
+        episode.current().history shouldBe closed.history
+      }
+    }
+  }
+  private def _damage(root: Path): Unit = {
+    val connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + root.resolve("operation.sqlite"))
+    try {
+      val statement = connection.createStatement()
+      try statement.executeUpdate("UPDATE continuations SET mechanicalPayload = 'damaged fixture record' " +
+        "WHERE id LIKE '%native-merge-validated@1'") shouldBe 1
+      finally statement.close()
+    } finally connection.close()
   }
 }
 

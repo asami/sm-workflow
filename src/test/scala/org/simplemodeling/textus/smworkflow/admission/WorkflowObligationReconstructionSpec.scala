@@ -176,6 +176,21 @@ final class WorkflowObligationReconstructionSpec extends AnyWordSpec with Matche
       R.stopSummary(R.StopReason.UncertainEffect, cheap) should include ("only after the unresolved effect is settled")
     }
 
+    "accept a result made outside the Session only with proof" in {
+      Given("P37-04-AC-03: readable records and a result that somebody else completed")
+      val assessment = R.assess(Vector(_obligation(1)), Vector(_fact(1, R.Proof.Commit)))
+      val outside = R.Conditions("step-1", R.Effort(0, 0, 0), R.Effort(1, 1, 1), Vector.empty, proven = true, outside = true)
+      When("the result contains the accepted candidate, or belongs to other work")
+      val decisions = Vector(R.decide(assessment, outside), R.decide(assessment, outside.copy(proven = false)))
+      Then("only the proven result continues, and its missing check and review stay named")
+      decisions shouldBe Vector(R.Decision.Resume(R.Response.Continue), R.Decision.Stop(R.StopReason.UnrelatedEffect))
+      assessment.items.head.uncovered shouldBe Vector(R.Proof.Check, R.Proof.Review)
+      R.stopSummary(R.StopReason.UnrelatedEffect, outside) should include ("Owner: the person who changed the repository outside this Session")
+      And("an uncertain effect still comes first")
+      R.decide(R.assess(Vector(_obligation(1)), Vector(_fact(1, R.Proof.Commit, R.FactState.Uncertain))), outside) shouldBe
+        R.Decision.Stop(R.StopReason.UncertainEffect)
+    }
+
     "end repeated recoveries of the same work" in {
       Given("P37-03-AC-07: any Step whose receipt is lost again after every recovery")
       val lost = R.assess(Vector(_obligation(1)), Vector(_fact(1, R.Proof.Check), _fact(1, R.Proof.Review, R.FactState.Lost)))

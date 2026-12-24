@@ -3,8 +3,9 @@
 This specification describes how sm-workflow rebuilds the obligations of retained
 work when stored management data is missing, damaged or inconsistent. Phase 37
 delivers it in Steps. This document covers the assessment (P37-01), the reuse of
-evidence and corrected results (P37-02) and the automatic continuation of a
-GoalPhase Session (P37-03). The other workflow families are not delivered yet.
+evidence and corrected results (P37-02), the automatic continuation of a
+GoalPhase Session (P37-03) and the use of the same decision by GoalTask,
+DelegateTask, RepositorySync and both Standalone Fix entries (P37-04).
 
 ## Shared decision
 
@@ -180,9 +181,12 @@ and starts nothing.
 | `SourceEdits` | Source that equals the checked candidate | The author of the edits |
 | `NoNewEvidence` | Evidence newer than a former recovery that cannot be read | The storage owner |
 | `Disproportionate` | A recovery that costs no more than a restart | The user |
+| `UnrelatedEffect` | An external result that contains the accepted candidate | The person who changed the repository outside the Session |
 | `Unsupported` | A readable record for the unmet obligation | The storage owner |
 
-The first applicable reason is reported in this order. A launch, provider call or
+The first applicable reason is reported in this order, except that
+`UnrelatedEffect` follows `UncertainEffect`. It applies only to RepositorySync.
+A launch, provider call or
 assignment without proof of its end is always uncertain. While work is assigned,
 no entry can be added. A Submit replays the same history, so it is refused until
 the damaged record is restored; the worker keeps its result and submits it then.
@@ -201,6 +205,66 @@ recorded and never stop a recovery. This comparison also bounds repeated losses.
 The report says whether an explicit restart is possible. It is not possible while
 an effect is uncertain. Advance never cancels a Session and never starts another
 one.
+
+## Other workflow families
+
+GoalTask, DelegateTask, Standalone Fix and Standalone Review Fix save the same
+checkpoints, so one classification, `BoundedWorkReconstruction`, serves them.
+Every work unit of a Task is an obligation of its own. The whole request keeps
+its integrated checks, review and commit. A requester keeps its adoption.
+
+Advance looks for a lost checkpoint only when the checkpoint that it needs cannot
+be decoded. It goes back to the last readable checkpoint and decides from the
+stage of that checkpoint:
+
+| Last readable checkpoint | Continuation |
+| --- | --- |
+| A stage that starts no effect by itself, such as an assessment, a decision, a wait or a returned result | Apply the same transition again. |
+| A recorded launch of a check whose original invocation can be collected | Collect that invocation. It is not started again. |
+| A candidate capture | Stage the candidate again and run its checks. A candidate whose formatting was complete is not formatted again. A capture that continues a stopped validation or a corrected candidate starts from the current source, so its owner formats that source first. |
+| Issued work whose result is retained | Apply the retained result again. The worker does nothing. |
+| A selected commit that Git shows with the accepted parent and tree | Adopt that commit. |
+| A stage that may have started a check, a formatter, work or a commit without proof | Stop with `UncertainEffect`. |
+
+More than one lost checkpoint in a row is uncertain. A retained result that
+cannot be applied to its source again, and a completed Session, are not supported.
+Both keep the original refusal.
+
+A recovery is saved as one new checkpoint. It records the readable revision, the
+damaged revisions, the affected unit or request, the response and the effort. The
+damaged records, earlier history, findings, receipts and repair counts stay as
+they are. If the recovered checkpoint is the last readable one again, the next
+loss stops with `NoNewEvidence`. A Session that was never recovered keeps its
+saved form.
+
+- **GoalTask.** Only the affected unit continues. Finished units keep their
+  results, and the integrated checks of the whole Task stay required.
+- **DelegateTask.** A destination that lost the acknowledgment of its commit
+  returns that commit once. A requester that lost a received result waits for the
+  same result again. Receipt never counts as adoption, which the requester still
+  verifies independently. A refused result changes nothing: the same work stays
+  assigned, and the corrected result uses the same Submit operation. Only
+  GoalPhase examines a reference that names the refused version, as described in
+  [Semantic result projection](semantic-result-submission.md). The other
+  workflows do not examine such a reference and give it no meaning.
+- **Standalone Fix and Standalone Review Fix.** The original failed check or the
+  original review findings stay in the Session, together with its selected checks.
+  Each entry closes under its own rule.
+
+### RepositorySync
+
+A synchronization that somebody else completed goes through the same decision. Its
+records can be readable, so the result itself is the evidence.
+
+- The branch, the clean checkout and the local, tracking and remote tips must
+  agree, and the pushed content must contain the accepted candidate. Then the
+  Session closes on the observed commit. No merge, commit or push is repeated.
+- Git never proves a check or a review. The closure names every check that failed,
+  did not run or did not examine the pushed tree, and the missing review.
+- If the recorded checks or the recorded review cannot be decoded, the closure
+  names them as unread. They are not repeated and not assumed to have passed.
+- An unrelated tip, or content that lacks a requested change, stops with
+  `UnrelatedEffect`. Advance writes nothing and reports the difference.
 
 ## Reuse of checks
 
@@ -240,5 +304,9 @@ neither the assignment nor any retained result. The same issued review continues
 - `GoalPhaseEvidenceReuseSpec`: carried checks and a removed workspace.
 - `GoalPhaseSubmissionCorrectionSpec`: corrected results and open findings. See
   [Semantic result projection](semantic-result-submission.md) for the format.
+- `WorkflowReconstructionOwnersSpec`: GoalTask, DelegateTask and both Standalone
+  Fix entries after a lost checkpoint, through their public operations.
+- `RepositorySyncExternalReconstructionSpec`: an external synchronization with
+  unread checks, and an unrelated tip.
 - `GoalPhaseStepPlanningContinuationSpec`: carried checks after an actual Plan
   revision, with unchanged and changed programs.
