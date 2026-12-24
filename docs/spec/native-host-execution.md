@@ -1837,7 +1837,7 @@ The workstation distribution provides five semantic roles: `sm_workflow_analysis
 `sm_workflow_design`, `sm_workflow_implementation`, `sm_workflow_repair` and
 `sm_workflow_review`. The workstation retains `sm_workflow_chat_waiter` for
 legacy installations and already assigned waits. The current skills wait in the
-requester using Codex chat tools. Initial semantic definitions select `gpt-6.1-sol` / `medium` and
+requester using Codex chat tools. Initial semantic definitions select `gpt-6.2-sol` / `medium` and
 omit inherited skill-discovery instructions. Analysis/design/review stay
 read-only by their semantic contract; implementation/repair own only the paths
 explicitly issued. Role instructions do not create filesystem permissions.
