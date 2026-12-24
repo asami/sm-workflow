@@ -22,7 +22,8 @@ import S.given
   * All Human selections, worker observations and semantic facts below are
   * SPECIFICATION-OWNED. They establish no actual consumer consent or delivery.
   * @since   Nov.  5, 2026
-  * @version Nov. 23, 2026
+  *  version Nov. 23, 2026
+  * @version Dec. 22, 2026
   */
 @DoNotDiscover
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -48,20 +49,26 @@ final class NativeDelegateTaskScopeCorrectionCliSpec extends AnyWordSpec with Ma
       .map(bundle => Vector("--runtime-bundle-dir", Path.of(bundle).toAbsolutePath.normalize.toString))
       .getOrElse(F.runtimeArguments(runtime))
     val companion = sys.props.get("smworkflow.spec.aiRuntimeComponentFile").orElse(sys.env.get("SM_WORKFLOW_SPEC_AI_RUNTIME_COMPONENT_FILE"))
-      .map(Path.of(_)).toVector
+      .map(Path.of(_)).orElse(Some(F.offlineAiRuntimeCar)).toVector
     F.PackagedInstalled(executable, car, runtime, companionCars = companion)
     val aiArguments = companion.flatMap { path =>
       val descriptor = scenario.root.resolve(".textus/assembly.yaml")
       val contents = Files.readString(descriptor)
       if (!contents.contains("id: AiRuntime")) Files.writeString(descriptor, contents.replace("security:",
-        "  - namespace: org.simplemodeling.textus\n    id: AiRuntime\n    version: 0.2.3-SNAPSHOT\nsecurity:"))
+        "  - namespace: org.simplemodeling.textus\n    id: AiRuntime\n    version: 0.2.3-SNAPSHOT\n" +
+        "    capabilities: [textus-ai.bounded-task.v1, textus-ai.bounded-included-task.v1, textus-ai.generic-dispatch.v1, " +
+        "textus-ai.provider-routing.v1, textus-ai.codex-caller-selection.v1, textus-ai.claude-structured.v1]\nsecurity:"))
       Vector("--component-file", path.toString, "--textus.ai.profile=codex-cli", "--textus.ai.bounded-task.openai=false",
         "--textus.ai.bounded-task.local-ollama=false")
     }
     def shell(value: String) = "'" + value.replace("'", "'\\''") + "'"
+    // Keep the user's own AI configuration and credentials out of this specification.
+    val home = Files.createDirectories(scenario.root.resolve("offline-home"))
+    val homeArguments = Vector(s"--textus.test.home.path=$home", "--textus.test.home.inherit.runtime=false",
+      "--textus.test.home.inherit.credentials=false", "--textus.test.home.inherit.repositories=true")
     val facade = scenario.root.resolve(if (previous.nonEmpty) "previous-cli" else "candidate-cli")
     val prefix = Vector(executable.toString) ++ runtimeArguments ++ Vector(car.toString, "command", "--force-exit",
-      "--no-default-components") ++ aiArguments
+      "--no-default-components") ++ aiArguments ++ homeArguments
     Files.writeString(facade, "#!/bin/sh\nexec " + prefix.map(shell).mkString(" ") + " \"$@\"\n", UTF_8)
     require(facade.toFile.setExecutable(true), "Cannot enable candidate CLI")
     facade

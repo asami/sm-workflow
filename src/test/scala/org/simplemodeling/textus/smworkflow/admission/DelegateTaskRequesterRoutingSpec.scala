@@ -2,7 +2,9 @@ package org.simplemodeling.textus.smworkflow.admission
 
 import cats.data.NonEmptyVector
 import io.circe.{Json, parser}
+import io.circe.syntax.*
 import java.nio.file.{Files, Path}
+import org.goldenport.cncf.workflow.ContextReference
 import org.goldenport.cncf.workflow.WorkflowInstancePersistence.InstanceIdentity
 import org.goldenport.protocol.{Property, Request}
 import org.goldenport.protocol.operation.OperationResponse
@@ -41,6 +43,104 @@ private[admission] object DelegateTaskRequesterRoutingFixture extends Matchers {
     GoalPhaseNativeMetadata.normalizePublicJson(json).toOption.get.as[S.State].toOption.get
   }
 
+  def assignedRequest(requestIdentity: String): V.DelegateTaskInput = {
+    val base = input(requestIdentity)
+    val requester = "00000000-0000-4000-8000-000000000001"
+    val destination = "00000000-0000-4000-8000-000000000002"
+    val authority = V.WorkflowArtifactReference("codex-message:" + requester + "/spec-authority", "1")
+    base.copy(sourceReferences = NonEmptyVector.one(authority), delegation = base.delegation.copy(
+      requesterIdentity = requester, destinationIdentity = destination, returnDestination = requester,
+      authorizationReferences = NonEmptyVector.one(authority)))
+  }
+
+  def selectCurrentAssembly(root: Path): Unit = {
+    val standard = Files.readString(Path.of(sys.props("user.dir"), "src/main/car/assembly-descriptor.yaml"))
+    val declarations = standard.substring(standard.indexOf("components:\n"), standard.indexOf("spi:\n"))
+    val descriptor = root.resolve(".textus/assembly.yaml")
+    val assembly = Files.readString(descriptor)
+    Files.writeString(descriptor, assembly.substring(0, assembly.indexOf("components:\n")) +
+      declarations + assembly.substring(assembly.indexOf("security:\n")))
+
+    val config = root.resolve(".textus/config.json")
+    val settings = parser.parse(Files.readString(config)).toOption.get
+    val plankey = "textus.subsystem.process-execution.plan"
+    val plan = parser.parse(settings.hcursor.get[String](plankey).toOption.get).toOption.get
+    val programs = plan.hcursor.get[Vector[Json]]("gitPrograms").toOption.get
+    val branch = programs.find(_.hcursor.get[String]("operation").contains("branch")).get
+    val repository = branch.mapObject(_.remove("operation").remove("selectionId").remove("selectedPath").remove("commitMessage")
+      .add("capability", "sm-workflow-git".asJson).add("identity", "sm-workflow-git".asJson)
+      .add("commitIdentity", Json.obj("name" -> "Spec Fixture".asJson, "email" -> "fixture@example.invalid".asJson)))
+    val oldcaps = programs.flatMap(_.hcursor.get[String]("capability").toOption).toSet
+    val grants = plan.hcursor.get[Vector[Json]]("grants").toOption.get.map { grant =>
+      val caps = grant.hcursor.get[Vector[String]]("capabilities").toOption.get
+      grant.mapObject(_.add("capabilities", (caps.filterNot(oldcaps) ++ Option.when(caps.exists(oldcaps))("sm-workflow-git")).asJson))
+    }
+    val selected = plan.mapObject(_.add("schema", "cncf.runtime-process-execution.v5".asJson)
+      .add("gitPrograms", Json.arr()).add("gitRepositories", Json.arr(repository)).add("grants", grants.asJson))
+    Files.writeString(config, settings.mapObject(_.add(plankey, selected.noSpaces.asJson)).noSpaces)
+  }
+
+  def isolatedReceiptHome(root: Path): Vector[String] = {
+    val home = Files.createDirectories(root.resolve("receipt-test-home"))
+    Vector(s"--textus.test.home.path=$home", "--textus.test.home.inherit.runtime=false",
+      "--textus.test.home.inherit.repositories=true", "--textus.test.home.inherit.local-data=false")
+  }
+
+  def installedView(output: NativeWorkflowCliFixture.Result,
+    read: (String, String, Vector[String]) => NativeWorkflowCliFixture.Result): V.DelegateTaskView = {
+    withClue(output.boundedDiagnostic) { output.exitCode shouldBe 0 }
+    val control = output.businessBounded[V.DelegateTaskView]
+    val work = control.retainedWork.map { reference =>
+      val selected = read(WorkflowRetainedWork.serviceName, WorkflowRetainedWork.readOperation,
+        Vector("--input", take(reference.toRecord().toJsonStringC)))
+      withClue(selected.boundedDiagnostic) { selected.exitCode shouldBe 0 }
+      val retained = selected.businessBounded[V.WorkflowRetainedWorkReadResult]
+      retained.availability shouldBe "available"
+      retained.reference shouldBe reference
+      retained.response
+    }.getOrElse(control.toRecord())
+    val complete = control.retainedMaterials.foldLeft(work) { (prior, field) =>
+      val selected = read(WorkflowRetainedWork.serviceName, WorkflowRetainedSnapshot.readOperation,
+        Vector("--input", take(field.reference.toRecord().toJsonStringC)))
+      withClue(selected.boundedDiagnostic) { selected.exitCode shouldBe 0 }
+      val retained = selected.businessBounded[V.WorkflowRetainedSnapshotReadResult]
+      retained.availability shouldBe "available"
+      retained.reference shouldBe field.reference
+      val overlay = control.controlSummary.flatMap(_.getRecord(field.fieldName))
+        .getOrElse(org.goldenport.record.Record.empty)
+      val material = org.goldenport.record.Record.createFull(retained.material.fields
+        .filterNot(value => overlay.getAny(value.key).nonEmpty).map(value => value.key -> value.value.single)) ++ overlay
+      org.goldenport.record.Record.createFull(prior.fields.filterNot(_.key == field.fieldName)
+        .map(value => value.key -> value.value.single)) ++ org.goldenport.record.Record.data(field.fieldName -> material)
+    }
+    val view = V.DelegateTaskView.createC(complete).toOption.getOrElse(
+      fail("Cannot decode retained delegate detail; " + output.boundedDiagnostic))
+    withClue("Missing retained delegate state; " + output.boundedDiagnostic) { view.state.nonEmpty shouldBe true }
+    view
+  }
+
+  def returnedCheckpoint(state: S.State, session: String): Record = {
+    val head = "a" * 40
+    val tree = "b" * 40
+    val check = state.input.checks.last
+    val association = WorkflowSbtCapture.Association("SPEC-destination-component", session, 42L, state.participant,
+      check, 2, "/spec/destination", "main", head, tree)
+    val capture = WorkflowSbtCapture.ExternalReference("spec-destination-artifacts", "validation/selected.json",
+      association, 99536L, "0" * 64, 73112L, 0L, false, false, "exited", Some(0))
+    val facts = WorkflowSbtValidation.Facts(WorkflowSbtValidation.Kind.TestOnly, WorkflowSbtValidation.Outcome.Succeeded,
+      Some(WorkflowSbtValidation.Selection(Vector("spec.ComponentSpec"), 1, 1L)), None)
+    val receipt = RepositorySyncNativeMergeValidation.Receipt(check, "external-unhydrated", None, "", "", Some(facts),
+      externalCapture = Some(capture))
+    val original = state.input.copy(delegation = state.input.delegation.map(_.copy(role = "destination")))
+    val revised = Vector("revised destination behavior")
+    val producer = state.copy(stage = "ReturnReady", input = original.copy(conditions = revised),
+      candidate = Some(S.Candidate(head, tree, Vector.empty, "")),
+      receipts = Vector(receipt), delivery = Some(DelegateTask.Delivery(destinationSessionId = Some(session))),
+      acceptanceRevisions = Some(Vector(DelegateTaskAcceptanceRevision.Amendment(session, 39L, state.participant,
+        ContextReference("SPEC-independent-amendment", "1"), original.conditions, revised))))
+    take(new RecordDecoder().json(producer.asJson.noSpaces))
+  }
+
   def assertNoExecution(state: S.State): Unit = {
     state.selected shouldBe Vector.empty
     state.candidate shouldBe None
@@ -67,7 +167,7 @@ private[admission] object DelegateTaskRequesterRoutingFixture extends Matchers {
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
 final class DelegateTaskRequesterRoutingSpec extends AnyWordSpec with GivenWhenThen with ThreeWorkflowManagedRepositoryFixture {
-  import DelegateTaskRequesterRoutingFixture.{input, state, assertNoExecution}
+  import DelegateTaskRequesterRoutingFixture.{assignedRequest, input, returnedCheckpoint, state, assertNoExecution}
 
   override protected def process_plan(root: Path, scenario: String, goal: ThreeWorkflowRuntimeParameters.Goal): Json =
     TypedGitHostPlanFixture.plan(Programs.Target(root.resolve("repository"), "main", "origin", "main",
@@ -159,7 +259,8 @@ final class DelegateTaskRequesterRoutingSpec extends AnyWordSpec with GivenWhenT
       val implementation = V.WorkflowSemanticWorkClassification("CODING", "SIMPLE", "ENGINEERING", "SMALL", None, None)
       val repair = implementation.copy(complexity = "COMPLEX", nature = Some("hardest"))
       val review = implementation.copy(kind = "REVIEW", complexity = "STANDARD")
-      val request = input("managed-requester").copy(workClassification = Some(V.WorkflowTaskWorkClassification(implementation, repair, review)))
+      val request = assignedRequest("managed-requester").copy(
+        workClassification = Some(V.WorkflowTaskWorkClassification(implementation, repair, review)))
       val adopted = take(DelegateTask.inputC(request))
       val inputfile = root.resolve("request.json")
       Files.writeString(inputfile, take(request.toRecord().toJsonStringC))
@@ -251,11 +352,18 @@ final class DelegateTaskRequesterRoutingSpec extends AnyWordSpec with GivenWhenT
         val waitcollection = _advance_(started.sessionId)
         Then("collection returns Wait without destination execution")
         waitcollection.kind shouldBe "Wait"
-        When("an unfinished requester state is offered as a producer result and adoption description is requested")
-        val prematureresult = _observe_(started.sessionId, "result-received", result = waiting.state)
+        val guidance = waitcollection.controlSummary.get.getRecord("deliveryReceipt").get
+        guidance.getString("event") shouldBe Some("completion-received")
+        guidance.getString("destinationSessionId") shouldBe Some("SPECIFICATION-OWNED-destination-session")
+        When("an amended external TestOnly checkpoint is sent through the wrong receipt path")
+        val checkpoint = returnedCheckpoint(state(waiting), "SPECIFICATION-OWNED-destination-session")
+        val prematureresult = _observe_(started.sessionId, "result-received", result = Some(checkpoint))
         val prematuredescription = _invoke_("DelegateTaskDeliveryService", "describeDelegateTaskAdoption", List(Property("sessionId", started.sessionId, None)))
-        Then("neither operation accepts that missing producer result")
-        prematureresult.isSuccess shouldBe false
+        Then("the wrong event reports the assigned chat route before condition admission or capture access")
+        prematureresult match {
+          case org.goldenport.Consequence.Failure(reason) => reason.displayMessage should include ("requires completion-received")
+          case _ => fail("Assigned chat accepted a returned checkpoint")
+        }
         prematuredescription.isSuccess shouldBe false
         When("Advance recollects the requester after those refusals")
         val retained = _advance_(started.sessionId)
@@ -294,17 +402,25 @@ final class DelegateTaskRequesterRoutingSpec extends AnyWordSpec with GivenWhenT
         }}
         When("the requester records the actual completion reply without a producer result or artifact selection")
         val reply = V.DelegateTaskObservationInput(started.sessionId, "completion-received",
-          V.WorkflowArtifactReference("SPECIFICATION-OWNED-completion-reply", "1"), None, None, None,
+          V.WorkflowArtifactReference("codex-message:" + request.delegation.destinationIdentity + "/spec-reply", "1"),
+          Some("SPECIFICATION-OWNED-destination-session"), None, None,
           "SPECIFICATION-OWNED reply that development and local publication completed", None)
-        def complete(value: V.DelegateTaskObservationInput) = _invoke_("DelegateTaskDeliveryService",
+        def _complete_(value: V.DelegateTaskObservationInput) = _invoke_("DelegateTaskDeliveryService",
           "observeDelegateTaskDelivery", List(Property("input", value, None)))
-        complete(reply.copy(destinationSessionId = Some("SPECIFICATION-OWNED-crossed-session"))).isSuccess shouldBe false
-        val completed = read_value[V.DelegateTaskView](take(complete(reply)))
+        _complete_(reply.copy(destinationSessionId = Some("SPECIFICATION-OWNED-crossed-session"))).isSuccess shouldBe false
+        _complete_(reply.copy(destinationSessionId = None)).isSuccess shouldBe false
+        _complete_(reply.copy(sessionId = "SPECIFICATION-OWNED-wrong-requester")).isSuccess shouldBe false
+        _complete_(reply.copy(sourceReference = request.delegation.authorizationReferences.head)).isSuccess shouldBe false
+        _complete_(reply.copy(result = Some(checkpoint))).isSuccess shouldBe false
+        state(_advance_(started.sessionId)) shouldBe state(waiting)
+        val completed = read_value[V.DelegateTaskView](take(_complete_(reply)))
         Then("ordinary continuation finishes the requester without opening a destination store or running a check")
         completed.kind shouldBe "Terminal"
         state(completed).delivery.get.observations.map(_.event) shouldBe Vector("dispatch-observed", "completion-received")
+        state(completed).delivery.get.returned shouldBe None
         state(_advance_(started.sessionId)) shouldBe state(completed)
-        state(read_value[V.DelegateTaskView](take(complete(reply)))) shouldBe state(completed)
+        state(read_value[V.DelegateTaskView](take(_complete_(reply)))) shouldBe state(completed)
+        _complete_(reply.copy(rationale = "SPEC changed observation")).isSuccess shouldBe false
         assertNoExecution(state(completed))
         Files.readString(stagedfile) shouldBe "SPECIFICATION-OWNED additional unstaged bytes\n"
         Files.readString(dirtyfile) shouldBe "SPECIFICATION-OWNED untracked bytes\n"

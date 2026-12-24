@@ -51,6 +51,9 @@ without automatic retry or invented success. Interruption after recorded checks
 can continue with only the remaining checks. Failed validation remains
 nonterminal, with actual results retained, and does not permit review/commit/push.
 Only all successful selected checks permit the native `MergeValidated` append.
+A managed SBT check that ends without an exit result, such as a cancellation by
+a runtime stop, is saved before any new process, including Git observation. The
+saved check stays unsuccessful and is not replayed.
 External commands and storage are not one atomic transaction.
 
 Executable scenarios extend the actual public Start/advance SQLite/real-Git

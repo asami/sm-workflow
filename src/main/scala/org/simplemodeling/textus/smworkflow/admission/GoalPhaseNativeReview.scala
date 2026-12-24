@@ -264,14 +264,14 @@ private[smworkflow] object GoalPhaseNativeReview {
     * It reconstructs from actual completions, never from a submitted stage.
     */
   def completedStateC(result: S.Result, evidence: String,
-    controller: O.State): Consequence[O.State] = _completed_state_c(result, evidence, controller, None, None)
+    controller: O.State): Consequence[O.State] = _completed_state_c(result, evidence, controller, None, None, Set.empty)
 
   def completedRequestC(request: S.Request, result: S.Result, evidence: String,
-    controller: O.State, reviewContext: Option[Context]): Consequence[O.State] =
-    _completed_state_c(result, evidence, controller, Some(request), reviewContext)
+    controller: O.State, reviewContext: Option[Context], usedFollowups: Set[String] = Set.empty): Consequence[O.State] =
+    _completed_state_c(result, evidence, controller, Some(request), reviewContext, usedFollowups)
 
   private def _completed_state_c(result: S.Result, evidence: String,
-    controller: O.State, request: Option[S.Request], reviewcontext: Option[Context]): Consequence[O.State] = for {
+    controller: O.State, request: Option[S.Request], reviewcontext: Option[Context], usedfollowups: Set[String]): Consequence[O.State] = for {
     _ <- if (result != null &&
         _bounded(result.summary) && result.summary.trim.nonEmpty &&
         result.findings != null && result.findings.size <= 128 && result.findings.forall(f => _bounded(f) && f.trim.nonEmpty) &&
@@ -286,7 +286,7 @@ private[smworkflow] object GoalPhaseNativeReview {
     }
     checked <- checkedCandidate(work.candidate, work.checksReceipt).fold(F.invalid, Consequence.success)
     _ <- GoalPhaseReviewFollowup.admitC(work.key.kind.toString, result)
-    _ <- GoalPhaseReviewFollowup.firstRequestC(request, result)
+    _ <- GoalPhaseReviewFollowup.firstRequestC(request, result, usedfollowups)
     _ <- admitPlanRevisionC(work.key.kind.toString, result)
     _ <- GoalPhaseNativeReviewCompletion.admitResultC(work.key.kind.toString, result,
       work.key.step.flatMap(identity => controller.plan.steps.find(_.identity == identity)).map(_.ownedPaths))

@@ -1,6 +1,7 @@
 package org.simplemodeling.textus.smworkflow.admission
 
 import io.circe.{Json, JsonObject}
+import io.circe.syntax.*
 import org.goldenport.Consequence
 import GoalPhaseOrderedProgression as O
 
@@ -14,6 +15,8 @@ private[smworkflow] object GoalPhaseDocumentPlan {
   final case class Item(identity: String, acceptance: String, checked: Boolean)
   final case class Imported(plan: O.Plan, bindings: Vector[Binding], items: Vector[Item])
 
+  private final case class SelectedBlock(text: String, opening: Int, closing: Int)
+
   private val _schema = "sm-workflow.phase-plan.v1"
   private val _selected_open = "```sm-workflow-plan"
   private val _fence_open = " {0,3}(`{3,}|~{3,})(.*)".r
@@ -23,8 +26,7 @@ private[smworkflow] object GoalPhaseDocumentPlan {
     val decoded = for {
       _ <- _require(phaseDocument != null && checklistDocument != null, "Phase or checklist document is null")
       block <- _selected_block(phaseDocument)
-      json <- io.circe.parser.parse(block).left.map(_ => "selected plan block contains malformed JSON")
-      envelope <- _closed_object(json, Set("schemaVersion", "plan", "bindings"), "plan envelope")
+      envelope <- _envelope(block)
       schema <- envelope("schemaVersion").get.as[String].left.map(_ => "schemaVersion must be a string")
       _ <- _require(schema == _schema, "unsupported schemaVersion")
       plan <- envelope("plan").get.as[O.Plan].left.map(_ => "plan does not decode as an ordered Phase Plan")
@@ -49,34 +51,69 @@ private[smworkflow] object GoalPhaseDocumentPlan {
       _require(blocks.size <= 1, "duplicate top-level sm-workflow-plan blocks").map(_ => blocks.nonEmpty))
       .fold(Consequence.configurationInvalid(_), Consequence.success)
 
-  private def _selected_block(document: String): Either[String, String] =
+  /** Match a persisted document transition without granting authority over surrounding prose. */
+  private[admission] def matchesRevisionC(before: String, after: String, previous: O.Plan, revised: O.Plan,
+    bindings: Vector[Binding]): Consequence[Boolean] = {
+    val matched = for {
+      oldblock <- _selected_block(before)
+      newblock <- _selected_block(after)
+      oldfields <- _envelope(oldblock)
+      newfields <- _envelope(newblock)
+      oldbindings <- _bindings(oldfields("bindings").get)
+      newbindings <- _bindings(newfields("bindings").get)
+    } yield {
+      val oldlines = before.split("\\n", -1).toVector
+      val newlines = after.split("\\n", -1).toVector
+      oldlines.take(oldblock.opening + 1) == newlines.take(newblock.opening + 1) &&
+        oldlines.drop(oldblock.closing) == newlines.drop(newblock.closing) &&
+        oldfields("schemaVersion") == Some(Json.fromString(_schema)) &&
+        newfields("schemaVersion") == Some(Json.fromString(_schema)) &&
+        oldbindings == bindings && newbindings == bindings &&
+        _matches_plan(oldfields("plan").get, previous) && _matches_plan(newfields("plan").get, revised)
+    }
+    matched.fold(reason => Consequence.configurationInvalid("GoalPhase document plan: " + reason), Consequence.success)
+  }
+
+  private def _matches_plan(json: Json, plan: O.Plan): Boolean = {
+    val normalized = json.mapObject(fields =>
+      if (fields("phaseRepairInventory").contains(Json.arr())) fields.remove("phaseRepairInventory") else fields)
+    normalized == plan.asJson
+  }
+
+  private def _envelope(block: SelectedBlock): Either[String, JsonObject] =
+    io.circe.parser.parse(block.text).left.map(_ => "selected plan block contains malformed JSON")
+      .flatMap(_closed_object(_, Set("schemaVersion", "plan", "bindings"), "plan envelope"))
+
+  private def _selected_block(document: String): Either[String, SelectedBlock] =
     _selected_blocks(document).flatMap { blocks =>
       if (blocks.isEmpty) Left("exactly one top-level sm-workflow-plan block is required; none found")
       else if (blocks.size != 1) Left("duplicate top-level sm-workflow-plan blocks")
       else Right(blocks.head)
     }
 
-  private def _selected_blocks(document: String): Either[String, Vector[String]] = {
+  private def _selected_blocks(document: String): Either[String, Vector[SelectedBlock]] = {
     var fence = Option.empty[(Char, Int)]
-    var selected = false
-    var blocks = Vector.empty[String]
+    var selected = Option.empty[Int]
+    val blocks = Vector.newBuilder[SelectedBlock]
     val body = Vector.newBuilder[String]
-    for (line <- document.split("\\r?\\n", -1)) {
-      if (selected) {
-        if (line == "```") {
-          blocks = blocks :+ body.result().mkString("\n")
-          body.clear()
-          selected = false
-        } else body += line
-      } else fence match {
-        case Some(value) => if (_fence_close(line, value)) fence = None
-        case None =>
-          if (line == _selected_open) selected = true
-          else fence = _opening(line)
+    for ((line, index) <- document.split("\\r?\\n", -1).iterator.zipWithIndex) {
+      selected match {
+        case Some(opening) =>
+          if (line == "```") {
+            blocks += SelectedBlock(body.result().mkString("\n"), opening, index)
+            body.clear()
+            selected = None
+          } else body += line
+        case None => fence match {
+          case Some(value) => if (_fence_close(line, value)) fence = None
+          case None =>
+            if (line == _selected_open) selected = Some(index)
+            else fence = _opening(line)
+        }
       }
     }
-    if (selected) Left("selected sm-workflow-plan block is unclosed")
-    else Right(blocks)
+    if (selected.nonEmpty) Left("selected sm-workflow-plan block is unclosed")
+    else Right(blocks.result())
   }
 
   private def _opening(line: String): Option[(Char, Int)] = line match {

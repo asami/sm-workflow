@@ -18,7 +18,7 @@ import GoalPhaseApiReview.{BoundedRecordResult, BoundedRecordTask}
 /** Retains the provider attempt at the owning native workflow frontier.
   * @since   Nov. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 16, 2026
+  * @version Dec. 22, 2026
   */
 private[admission] object NativeIncludedWorkAttempt {
   final case class Binding(session: String, sourceRevision: Long, kind: String, continuation: String,
@@ -180,6 +180,13 @@ private[admission] object NativeIncludedWorkAttempt {
         Set("provider-declined", "provider-budget-blocked", "no-verified-candidate", "known-exhausted")(outcome.reason) ||
       timeout(prior, terminalOnly = true).nonEmpty ||
       outcome.status == "returned-unusable" && outcome.reason == "provider-terminal-failure" && workerIdentity(outcome).nonEmpty))
+
+  /** The provider ended with a known outcome that cannot start the Claude slot.
+    * An uncertain or timed-out outcome is not finished in this sense. */
+  def repairFinishedWithoutClaude(prior: Retained): Boolean = prior != null &&
+    _valid_binding(prior.binding) && prior.binding.kind == "phase-repair" && !claudeRepairEligible(prior) &&
+    prior.outcome.exists(outcome => _valid_outcome(prior.binding, outcome) &&
+      Set("returned", "returned-unusable", "not-dispatched")(outcome.status))
 
   /** A distinct process-backed slot; its result is proposal data only. */
   final case class ClaudeAttempt(binding: Binding, program: String, requestDigest: String, outcome: Option[ClaudeCode.RepairObservation])

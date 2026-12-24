@@ -19,7 +19,7 @@ import GoalPhaseDevelopmentReconstruction as R
 /** Pure reconstruction examples describe controller and business-data contracts;
   * only the native CLI specification supplies actual effects and Human evidence.
   * @since   Nov.  5, 2026
-  * @version Nov. 19, 2026
+  * @version Dec. 24, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.AdmissionTestDeclaration])
@@ -848,6 +848,58 @@ final class GoalPhaseDevelopmentReconstructionSpec extends AnyWordSpec with Matc
       uncertain.closureIntent shouldBe Some("unknown-commit")
       uncertain.checksReceipt shouldBe closing.checksReceipt
       uncertain.reviewEvidence shouldBe closing.reviewEvidence
+    }
+
+    "prepare a new candidate from changed source after a timed-out Step check while old records keep their Decision" in {
+      Given("a second Step with one consumed repair whose selected check timed out")
+      val failed = _take(_ready(_first_closed).acceptC(O.CandidateObserved(O.Snapshot(_oid('d'), _oid('e')))))
+      val repaired = _ready(_take(failed.acceptC(O.RepairableChecksObserved(failed.candidate.get, Vector("second-test"),
+        "retained-second-failure", O.RepairDirective("Repair current source", Vector("Original finding"))))))
+      val inspected = _take(repaired.acceptC(O.CandidateObserved(O.Snapshot(_oid('d'), _oid('f')))))
+      val stopped = _take(inspected.acceptC(O.ChecksObserved(inspected.candidate.get, inspected.plan.steps(1).checks,
+        "timed-out-validation", passed = false)))
+      stopped.stage shouldBe O.Stage.Decision
+      stopped.decisionSource shouldBe Some(O.Stage.Validation)
+      val assessment = R.Assessment(Vector.empty, Vector.empty, Vector.empty, true, false)
+      val old = _payload(stopped, stopped.plan, assessment).copy(
+        candidateReference = Some(ContextReference("same-session", "18")),
+        validationReference = Some(ContextReference("same-session", "20")))
+      val current = old.copy(terminatedCheck = Some(R.terminatedTimeout))
+      When("a record without the termination and a record with it are applied")
+      val unchanged = _take(R.selectedStateC(stopped, old))
+      val selected = _take(R.selectedStateC(stopped, current))
+      Then("the earlier record replays to the same Decision")
+      unchanged.stage shouldBe O.Stage.Decision
+      unchanged.generation shouldBe stopped.generation
+      R.codec.encode(old).hcursor.get[String]("schemaVersion") shouldBe Right(R.schema)
+      R.codec.decode(R.codec.encode(old)) shouldBe Right(old)
+      And("the new record inspects the changed source with every accepted fact and repair count retained")
+      R.codec.encode(current).hcursor.get[String]("schemaVersion") shouldBe Right(R.terminatedSchema)
+      R.codec.decode(R.codec.encode(current)) shouldBe Right(current)
+      selected.stage shouldBe O.Stage.InspectCandidate
+      selected.generation shouldBe stopped.generation + 1
+      selected.candidate shouldBe None
+      selected.checksReceipt shouldBe None
+      selected.decision shouldBe None
+      selected.decisionSource shouldBe None
+      selected.plan shouldBe stopped.plan
+      selected.base shouldBe stopped.base
+      selected.completed shouldBe stopped.completed
+      selected.repairs shouldBe stopped.repairs
+      selected.ordinaryRepairs shouldBe stopped.ordinaryRepairs
+      selected.repairControl shouldBe stopped.repairControl
+      selected.repairObservations shouldBe stopped.repairObservations
+
+      When("the termination is claimed for unchanged source, another termination, uncertainty or another boundary")
+      val invalid = Vector(current.copy(terminatedCheck = Some("cancelled")), current.copy(validationReference = None),
+        current.copy(assessment = assessment.copy(freshCapture = false, retainEvidence = true)),
+        current.copy(assessment = assessment.copy(uncertainEffects = Vector("unresolved effect"))))
+      val refused = Vector(_initial, repaired, inspected).map(state =>
+        state.reconstructDevelopmentC(state.plan, true, None, terminatedCheck = true))
+      Then("no check result, replay or repair allowance is inferred")
+      invalid.foreach(value => R.valid(value) shouldBe false)
+      refused.foreach(_.isSuccess shouldBe false)
+      stopped.reconstructDevelopmentC(stopped.plan, false, None, terminatedCheck = true).isSuccess shouldBe false
     }
 
     "retain the owning checklist grammar and require no new fence for prose documents" in {

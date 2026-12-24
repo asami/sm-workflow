@@ -14,15 +14,21 @@ private[smworkflow] object GoalPhaseNativeCandidateBoundary {
   def covers(owner: String, path: String): Boolean = path == owner || path.startsWith(owner + "/")
   def touches(value: G.DirtyPath, owned: Vector[String]): Boolean =
     owned.exists(owner => covers(owner, value.path) || value.renamedFrom.exists(covers(owner, _)))
+  def stepChangesWithinSelection(dirty: Vector[G.DirtyPath], owned: Vector[String], selected: Vector[String]): Boolean =
+    dirty.filter(touches(_, owned)).forall(_owns_change(_, selected))
+
   def scopedDirty(values: Vector[G.DirtyPath], owned: Vector[String], staged: Boolean): Boolean =
     values != null && values.forall { value =>
       value != null && !value.unmerged && _supported(value) &&
         (if (touches(value, owned))
-          owned.exists(covers(_, value.path)) && value.renamedFrom.forall(path => owned.exists(covers(_, path))) &&
+          _owns_change(value, owned) &&
             (!staged || (value.worktree == ' ' && "MADRCT".contains(value.index)))
         else (value.index == ' ' && " MADRCT".contains(value.worktree)) ||
           (value.index == '?' && value.worktree == '?') || (value.index == '!' && value.worktree == '!'))
     }
+  private def _owns_change(value: G.DirtyPath, owners: Vector[String]): Boolean =
+    owners.exists(covers(_, value.path)) && value.renamedFrom.forall(path => owners.exists(covers(_, path)))
+
   private def _supported(value: G.DirtyPath): Boolean =
     (value.index == '?' && value.worktree == '?') || (value.index == '!' && value.worktree == '!') ||
       (" MADRCT".contains(value.index) && " MADRCT".contains(value.worktree))

@@ -137,6 +137,9 @@ TestOnly selection uses the host's CNCF grants, managed workspace at the exact
 repository root, the `sm-workflow-repository-validation-N` workspace convention,
 and fixed suite classes. Use an unoccupied ordinal and declare the exact suite
 set. The ordinary current candidate and check selection must still match.
+The current staged Step changes must stay within the selected staging paths.
+A selected path covers itself and descendants separated by a path separator.
+Both endpoints of an affected rename must be covered by the selected paths.
 The native validation owner appends its separate selection, preserves the
 authoritative successful prefix, and executes only the supplemental check(s).
 Missing registration is a setup error. A missing native response remains
@@ -161,6 +164,26 @@ whose conventional Scala test source is in the checked Step candidate. A
 passed TestOnly check for another suite does not cover this request. The runtime
 retains the original receipts and selects only the missing suite. The
 supplemental TestOnly must demonstrate actual execution of the selected suite.
+
+Each Step candidate may use one scope correction and one TestOnly follow-up.
+After a successful opt-in TestOnly reselection, the participant may still select
+one new suite as described above. That suite ends the exception, and a later
+TestOnly selection for the same candidate is refused.
+A scope correction prompts a fresh independent review of the same candidate.
+That review can request the separate validation action using typed TestOnly.
+An already covered suite or repeated action cannot dispatch another check.
+
+For a legacy report that resolves its recorded findings and has no decision
+fields, the authenticated participant can select the missing test if the
+immediately preceding review requested a scope correction for the same
+candidate and checks. Use `advanceGoalPhase --sessionId ID --reviewFollowupSuite
+fully.qualified.Suite`. This also continues an already issued, unanswered
+legacy question for that exact report. The runtime retains the old question
+and supersedes it without recording a Human answer. A genuine explicit
+question, repair finding or business proposal retains its original route.
+The native host must grant the exact fixed TestOnly program. The review prose
+does not select a program. Successful checks remain in the validation prefix,
+and independent re-review still owns all acceptance conditions.
 
 The owner can also select that missing suite after the bounded provider call
 has returned an explicitly retained unknown result without an issued review
@@ -188,7 +211,12 @@ can render the retained projection directly. Legacy body or excerpt requests
 read the owning source checkpoint, with no latest-check substitution. Existing
 inline WorkOrders are readable without migration. Source checkpoints belong to
 the same retained Session history as their issued work. A missing checkpoint
-or crossed capture cannot establish validation success.
+or crossed capture cannot establish validation success. Claiming a pending review
+for a registered Claude process or an explicit release compares the saved work
+in this retained form, or inline when it was issued before receipt references.
+A release keeps the API assignment of its unstarted attempt when a caller
+fallback has since reissued the review for Codex. The provider result, its
+retained outcome and completion use that assignment.
 
 Use the exact issued `retained_work` reference with
 `WorkflowRetainedWorkService.readWorkflowRetainedWork`, view

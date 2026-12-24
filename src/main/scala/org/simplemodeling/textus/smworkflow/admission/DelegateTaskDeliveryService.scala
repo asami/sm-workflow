@@ -28,6 +28,40 @@ import org.simplemodeling.textus.smworkflow.{SmWorkflowComponent, value as V}
 private[smworkflow] object DelegateTaskDeliveryService {
   private val N = DelegateTaskNativeRun
   private val declared = SmWorkflowComponent.DelegateTaskDeliveryServiceService
+  private val _observe_operation = "DelegateTaskDeliveryService.observeDelegateTaskDelivery"
+  private val _advance_operation = "DelegateTaskService.advanceDelegateTask"
+
+  def receiptGuidance(host: BoundedWorkRuntime.Host, payload: BoundedWorkRuntime.Payload): Option[Json] = {
+    val state = payload.state
+    state.input.delegation.filter(c => c.role == "requester" && c.providerPhase.isEmpty &&
+      Set("DispatchReady", "AwaitResult")(state.stage) &&
+      !state.delivery.exists(_.observations.exists(_.event == "defer"))).map { contract =>
+      val assigned = ManagedDevelopmentBoundedWork.assignedChatReceipt(payload)
+      val direct = ManagedDevelopmentBoundedWork.directChatReceipt(payload)
+      val local = ManagedDevelopmentBoundedWork.localReceiptRoute(host, payload)
+      val (operation, event) =
+        if (assigned || direct) (_observe_operation, Some("completion-received"))
+        else if (local) (_advance_operation, None)
+        else (_observe_operation, Some("result-received"))
+      Json.obj("deliveryReceipt" -> Json.obj(
+        "operation" -> Json.fromString(operation), "event" -> event.asJson,
+        "preferred" -> Json.fromBoolean(direct),
+        "destinationIdentity" -> Json.fromString(contract.destinationIdentity),
+        "destinationSessionId" -> state.delivery.flatMap(_.destinationSessionId).asJson,
+        "advanceOperation" -> Json.fromString(_advance_operation)))
+    }
+  }
+
+  private def _admit_receipt_route_c(payload: BoundedWorkRuntime.Payload, value: V.DelegateTaskObservationInput): Consequence[Unit] =
+    if (value.event == "result-received" && ManagedDevelopmentBoundedWork.assignedChatReceipt(payload) &&
+        Set("DispatchReady", "AwaitResult")(payload.state.stage) &&
+        !payload.state.delivery.exists(_.observations.exists(_.event == "result-received")))
+      _require_chat_reply_c("Assigned chat delivery requires completion-received on this requester Session.")
+    else Consequence.unit
+
+  private def _require_chat_reply_c[A](reason: String): Consequence[A] =
+    N.invalid(reason + " Supply the assigned chat's actual successful reply as sourceReference and the observed " +
+      "destinationSessionId, when known. Then call " + _advance_operation + " on the same Session.")
   /** Standard composition and the final operation use the same ordinary
     * authorized Resource frontdoor; session discovery is not an inline-only
     * parser and supplies no observation acceptance or execution authority.
@@ -62,12 +96,17 @@ private[smworkflow] object DelegateTaskDeliveryService {
     case ConfigurationValue.ObjectValue(v) => Json.obj(v.toVector.map((k, x) => k -> configJson(x))*)
     case ConfigurationValue.NullValue => Json.Null
   }
-  private def bindingsC(core: ActionCall.Core): Consequence[Vector[CaptureBinding]] = for {
-    host <- core.component.flatMap(_.subsystem).map(x => Consequence.success(x.configuration))
-      .getOrElse(N.invalid("Returned capture read host is absent"))
-    configured <- GoalPhaseInputRecordReadPolicy.storedValue(host.configuration.values,
-      "sm-workflow.delegate-task.returned-capture-read-bindings").map(Consequence.success)
-      .getOrElse(N.invalid("Returned capture read binding is absent"))
+  private def _capture_binding(core: ActionCall.Core): Option[ConfigurationValue] =
+    core.component.flatMap(_.subsystem).flatMap(host => GoalPhaseInputRecordReadPolicy.storedValue(
+      host.configuration.configuration.values, "sm-workflow.delegate-task.returned-capture-read-bindings"))
+
+  private def _capture_binding_failure_c[A](reason: String, directchat: Boolean): Consequence[A] =
+    if (directchat) _require_chat_reply_c(reason + ". Assigned chat delivery requires completion-received.")
+    else N.invalid(reason)
+
+  private def bindingsC(core: ActionCall.Core, directChat: Boolean): Consequence[Vector[CaptureBinding]] = for {
+    configured <- _capture_binding(core).map(Consequence.success).getOrElse(
+      _capture_binding_failure_c("Returned capture read binding is absent", directChat))
     json <- configured match {
       case ConfigurationValue.StringValue(raw) => io.circe.parser.parse(raw).fold(e => N.invalid(e.message), Consequence.success)
       case value => Consequence.success(configJson(value))
@@ -90,12 +129,12 @@ private[smworkflow] object DelegateTaskDeliveryService {
     } yield prior :+ value }
   } yield values
   private[smworkflow] def hydrateReturnedC(core: ActionCall.Core, expectedSession: String,
-    state: StandaloneFixExecution.State): Consequence[StandaloneFixExecution.State] = {
+    state: StandaloneFixExecution.State, directChat: Boolean = false): Consequence[StandaloneFixExecution.State] = {
     if (!state.delivery.flatMap(_.destinationSessionId).contains(expectedSession))
       N.invalid("Returned producer Session differs from the observed dispatch")
     else if (!state.receipts.exists(_.externalCapture.nonEmpty)) Consequence.success(state)
     else for {
-      bindings <- bindingsC(core)
+      bindings <- bindingsC(core, directChat)
       receipts <- state.receipts.foldLeft(Consequence.success(Vector.empty[RepositorySyncNativeMergeValidation.Receipt])) { (acc, receipt) => for {
         prior <- acc
         value <- receipt.externalCapture match {
@@ -113,7 +152,9 @@ private[smworkflow] object DelegateTaskDeliveryService {
               state.commit.exists(_.identity == b.sourceCommit) && a.check == check.identity && a.ordinal == check.ordinal &&
               WorkflowSbtCapture.selectedKind(check.kind) && receipt.sbt.exists(_.kind == check.kind) &&
               ref.encodedBytes <= b.maximumBytes)
-            _ <- if (matching.size == 1) Consequence.unit else N.invalid("Returned capture binding is missing, ambiguous or crossed")
+            _ <- if (matching.size == 1) Consequence.unit
+              else if (matching.isEmpty) _capture_binding_failure_c("Returned capture binding is missing or crossed", directChat)
+              else N.invalid("Returned capture binding is ambiguous")
             binding = matching.head
             hydrated <- RepositorySyncNativeMergeValidation.hydrateExternalC(core, receipt, a,
               org.goldenport.cncf.resource.ResourceReadLimits(binding.maximumBytes.toInt), Some(binding.readWorkspace))
@@ -195,10 +236,12 @@ private[smworkflow] object DelegateTaskDeliveryService {
           payload <- N.loadPayloadC(storage, session, current.revision.value, selected)
           _ <- GoalPhaseParticipantAdmission.admitC(payload.state.participant, context)
           chatCompletion = ManagedDevelopmentBoundedWork.chatCompletionRoute(h, payload)
+          directchat = ManagedDevelopmentBoundedWork.directChatReceipt(payload)
           hydrate = (producer: StandaloneFixExecution.State) =>
             if (h.managedDevelopment.exists(_.dependencyWorkEdge.nonEmpty) && payload.state.delivery.exists(_.returned.nonEmpty))
               ManagedDevelopmentBoundedWork.receivedC(storage, definition, payload.state, selected).map(_.state)
-            else payload.state.delivery.flatMap(_.destinationSessionId).map(id => hydrateReturnedC(selected, id, producer))
+            else payload.state.delivery.flatMap(_.destinationSessionId).map(id =>
+              hydrateReturnedC(selected, id, producer, directChat = directchat && payload.state.stage == "AwaitResult"))
               .getOrElse(N.invalid("Returned capture has no observed destination Session"))
           acceptanceEvidence = (producer: StandaloneFixExecution.State) =>
             if (h.managedDevelopment.exists(_.dependencyWorkEdge.nonEmpty) && payload.state.delivery.exists(_.returned.nonEmpty))
@@ -210,6 +253,7 @@ private[smworkflow] object DelegateTaskDeliveryService {
           } yield NativeWorkflowOperationOutput.response(V.DelegateTaskAdoptionContext(target.componentInstance, target.sessionId, target.sourceRevision, raw))
           else for {
             value <- value.map(Consequence.success).getOrElse(N.invalid("No delivery observation was supplied"))
+            _ <- _admit_receipt_route_c(payload, value)
             result <- value.result.fold(Consequence.success(Option.empty[Json]))(record => jsonC(record).map(Some(_)))
             selection <- value.artifactSelection.fold(Consequence.success(Option.empty[Json]))(record => jsonC(record).map(Some(_)))
             observation = DelegateTask.Observation(value.event, ContextReference(value.sourceReference.identity, value.sourceReference.revision),
@@ -224,7 +268,8 @@ private[smworkflow] object DelegateTaskDeliveryService {
                 ManagedDevelopmentBoundedWork.scopedLocalRequester(h, payload.state) &&
                 !payload.state.delivery.exists(_.observations.exists(_.event == "result-received")))
                 N.invalid("Collect a managed local destination through ordinary Advance; bind-local-result is for an already retained receipt")
-              else DelegateTask.observeC(payload.state, observation, hydrate, chatCompletion, acceptanceEvidence)
+              else DelegateTask.observeC(payload.state, observation, hydrate, chatCompletion, acceptanceEvidence,
+                assignedChat = directchat || ManagedDevelopmentBoundedWork.assignedChatReceipt(payload))
             _ <- if (observation.event != "adopt" || next == payload.state) Consequence.unit else for {
               target <- targetC(selected, h, current, payload.state, hydrate, acceptanceEvidence)
               admitted <- evidence.loadC(selected, NativeExternalEvidence.Purpose.DelegateAdoption,
@@ -240,6 +285,7 @@ private[smworkflow] object DelegateTaskDeliveryService {
             retained <- N.loadPayloadC(storage, session, saved.revision.value, selected)
             base = N.view(saved, retained.state,
               if (DelegateTask.terminal(retained.state.stage) && saved.lifecycle == Lifecycle.Completed) "Terminal" else "Wait", retained.state.message)
+              .copy(controlSummary = receiptGuidance(h, retained).map(GoalPhaseNativeMetadata.record))
             projected = if (Set("result-received", "adopt", "completion-received")(observation.event) &&
               retained.state.input.delegation.exists(_.role == "requester")) base.copy(controlSummary = Some(
               GoalPhaseNativeMetadata.record(Json.obj("metricsCheckpoint" -> Json.obj(

@@ -67,6 +67,9 @@ already available to the workflow stays on the ordinary proposal path. An
 unconfirmed local write, missing attempt evidence or a changed candidate cannot
 authorize the continuation. The original failure, provider evidence and repair
 count remain in history. See `GoalPhaseToolchainValidationRecoverySpec`.
+A managed SBT result classifies the complete output when it is received and
+keeps the recognized toolchain failure with its reference. A managed result
+saved without that classification keeps its ordinary failure handling.
 
 When the fix changes source or extends this Step's ownership, use
 `reconstructGoalPhaseDevelopment` on the selected, unstarted Validation frontier
@@ -810,6 +813,30 @@ missing. The next ordinary Advance uses the preserved successful prefix and
 the observed failure to enter the normal repair policy without executing the
 test again. A stale target, a changed candidate, conflicting or missing evidence
 or a report with extra suites cannot be collected through this operation.
+
+### Defer unresolved supplemental Step review tests
+
+A Human can leave the supplemental tests of a Step review to later work. When
+the whole supplemental TestOnly selection of a review follow-up is unresolved,
+`describeGoalPhaseValidationRecovery` adds `reviewTests`, the exact suite names,
+to the target and offers `AuthorizeNewAttempt`, `DeferReviewTests` and `Defer`.
+A selection made by a reselection, a selection with a completed supplemental
+result, an ordinary check and a whole-Phase check do not offer this choice.
+
+`DeferReviewTests` uses the same `validation-recovery` evidence and independent
+Human admission. `recoverGoalPhaseValidation` checks the complete current
+target and the unchanged candidate, and appends one direction with the outcome
+`review-tests-deferred`. It starts no process. Confirm that the earlier
+execution has ended before choosing it.
+
+The unresolved check keeps its unknown outcome and has no receipt. The Step
+returns to independent review with the original successful required checks and
+the same candidate, Plan and repair counts. The deferred check is a TEST issue
+with status `DEFERRED` that names the suites and the Human rationale. It is not
+passing evidence. It does not block acceptance, and each later review of the
+Step or Phase receives it. The candidate has used its TestOnly follow-up, so a
+second request for tests of the same candidate is refused. A later selected
+run of the same check resolves or reopens the issue through its actual result.
 
 ### Test-source correction after zero-test Phase qualification
 

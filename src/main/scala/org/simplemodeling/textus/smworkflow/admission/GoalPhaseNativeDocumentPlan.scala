@@ -23,6 +23,22 @@ private[smworkflow] object GoalPhaseNativeDocumentPlan {
   final case class Payload(sourceRevision: String, plan: O.Plan, documents: D.Bound, conflicts: Vector[String])
   final case class Selected(record: InstanceRecord, controller: O.State, documents: D.Bound, conflicts: Vector[String])
 
+  /** Derived from accepted inventory receipts when walking native history. A
+    * live reread of the exact preceding document Plan retains those additions.
+    * A different document Plan still goes through normal refresh evaluation.
+    */
+  final case class InventoryRevision(documentPlan: O.Plan, adoptedPlan: O.Plan) {
+    def select(current: O.Plan, imported: O.Plan): O.Plan =
+      if (current == adoptedPlan && imported == documentPlan) current else imported
+  }
+
+  def inventoryRevision(prior: Option[InventoryRevision], receipt: GoalPhaseCurrentInventoryContinuation.Saved):
+      InventoryRevision = {
+    val before = receipt.payload.target.plan
+    val document = prior.filter(_.adoptedPlan == before).map(_.documentPlan).getOrElse(before)
+    InventoryRevision(document, receipt.controller.plan)
+  }
+
   private given Encoder[D.Source] = deriveEncoder
   private given Decoder[D.Source] = deriveDecoder
   private given Encoder[GoalPhaseDocumentPlan.Binding] = deriveEncoder
@@ -79,12 +95,14 @@ private[smworkflow] object GoalPhaseNativeDocumentPlan {
   } yield selected
 
   def advanceC(session: F.Session, d: F.Declaration, core: ActionCall.Core, from: InstanceRecord,
-    controller: O.State, previous: D.Bound, lastResultPresent: Boolean): Consequence[Option[Selected]] = for {
+    controller: O.State, previous: D.Bound, lastResultPresent: Boolean,
+    inventoryRevision: Option[InventoryRevision]): Consequence[Option[Selected]] = for {
     _ <- if (from.revision == session.current.revision && from.suspension.isEmpty &&
         controller.stage != O.Stage.Decision && controller.stage != O.Stage.Closed) Consequence.unit
       else F.invalid("live document selection requires the current unissued frontier")
     imported <- D.loadForCallC(previous.source, core)
-    plan <- B.captureC(d.projectAcceptance, imported.plan)
+    captured <- B.captureC(d.projectAcceptance, imported.plan)
+    plan = inventoryRevision.fold(captured)(_.select(controller.plan, captured))
     documents = D.Bound(previous.source, imported.bindings, imported.items)
     evaluated <- GoalPhaseDocumentRefresh.evaluateC(controller, previous, plan, documents, false)
     selected <- if (plan == controller.plan && _semantics(documents) == _semantics(previous))

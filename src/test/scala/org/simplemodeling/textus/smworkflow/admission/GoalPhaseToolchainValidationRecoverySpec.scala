@@ -408,7 +408,8 @@ final class GoalPhaseToolchainValidationRecoverySpec extends AnyWordSpec with Gi
         history.exists(_.causation.value.startsWith("ordered-document-progress-")) shouldBe false
         Files.readString(checklist) shouldBe text
         history.count(_.causation.value == "ordered-validation:validation") shouldBe 2
-        val source = history.filter(_.causation.value == "ordered-candidate:candidate").last.revision.value.toString
+        // The changed Plan adopts its current design after capture, so that result is the validation source.
+        val source = history.filter(_.causation.value == "ordered-phase-strategy:result").last.revision.value.toString
         val validation = episode.retained(session, source, "validation").get.payload
         validation.receipts.map(_.identity) shouldBe Vector("compile", "compile-second")
         Validation.successful(validation.receipts, validation.selected) shouldBe true

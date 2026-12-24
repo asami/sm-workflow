@@ -21,7 +21,8 @@ import SplitPhaseExplicitPartitionFixture.take
   * Failed/unknown observations and original review references remain distinct.
   * @since   Oct. 28, 2026
   *  version Nov. 26, 2026
-  * @version Dec.  4, 2026
+  *  version Dec.  4, 2026
+  * @version Dec. 22, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
@@ -163,7 +164,7 @@ final class Phase69ProgramImpactSpec extends AnyWordSpec with GivenWhenThen with
       RepositorySyncProgramImpact.defaultDiscoveryReuseAllowed(Some(request), sameTree = false) shouldBe false
       RepositorySyncProgramImpact.defaultDiscoveryReuseAllowed(None, sameTree = false) shouldBe true
     }
-    "retain a known submodule pointer update for detailed review after actual product checks" in {
+    "retain a known submodule pointer update for detailed review without inventing a product check" in {
       Given("a versioned submodule pointer outside all configured input scopes and an independent documentation change")
       val scenario = "Gitlink"
       val directory = root("gitlink")
@@ -194,7 +195,11 @@ final class Phase69ProgramImpactSpec extends AnyWordSpec with GivenWhenThen with
           state.inputs.get.gitlinkPaths shouldBe Vector(_submodule_path)
           state.inputs.get.consumedPaths shouldBe Vector(_submodule_path)
           state.inputs.get.unknownPaths shouldBe Vector("docs/remote.md")
-          state.selected.map(_.kind) shouldBe Vector(WorkflowSbtValidation.Kind.Compile, WorkflowSbtValidation.Kind.Test)
+          // Neither path belongs to a registered validation scope: the skip is
+          // recorded and the independent review above remains required.
+          state.selected shouldBe empty
+          state.impact.exists(_.skippedAll) shouldBe true
+          state.impact.flatMap(_.skippedInputs).getOrElse(Vector.empty) should contain(_submodule_path)
           C.successful(state.receipts, selected = state.selected) shouldBe true
           ()
         })
@@ -305,7 +310,7 @@ final class Phase69ProgramImpactSpec extends AnyWordSpec with GivenWhenThen with
       }
     }
 
-    for (scenario <- Vector("Build", "Dependency", "Generator", "Runtime", "Uncovered")) {
+    for (scenario <- Vector("Build", "Dependency", "Generator", "Runtime")) {
       s"select reasoned FULL for actual $scenario input coverage without HEAVY or unconditional review" in {
         val directory = root(scenario)
         _with_runtime_(directory, scenario, hostParameters = parameters()) { (owner, component, actor, prepare) =>
@@ -314,20 +319,42 @@ final class Phase69ProgramImpactSpec extends AnyWordSpec with GivenWhenThen with
           val result = read_value[V.RepositorySyncAdvanceResult](take(owner.executeOperationResponseInContext(Request.of(
             component = component.name, service = "RepositorySyncService", operation = "advanceRepositorySync",
             properties = List(Property("sessionId", session, None))), actor)))
-          // Uncovered inputs still need their semantic meaning examined, even
-          // when the actual FULL product check passes.
-          result.kind shouldBe (if (scenario == "Uncovered") "Request" else "Terminal")
+          result.kind shouldBe "Terminal"
           prepare(call => call.validationC(ThreeWorkflowNormalHostFixture.definition(directory).repository.input,
             InstanceIdentity(session), directory, "merge-validated").map { state =>
             state.selected shouldBe Vector(full)
             state.impact.get.depth shouldBe "FULL"
-            state.impact.get.reason should include(if (scenario == "Uncovered") "uncovered/behavior.conf" else "changed broad inputs=")
+            state.impact.get.reason should include("changed broad inputs=")
             state.selected.exists(_.identity.toUpperCase.contains("HEAVY")) shouldBe false
             C.productSuccessful(state.receipts.last) shouldBe true
             ()
           })
-          if (scenario == "Uncovered") result.review.get.uncertainties should contain("Unexamined unknown input: uncovered/behavior.conf")
         }
+      }
+    }
+
+    "record an input outside every registered scope as skipped without a product check or PASS" in {
+      val directory = root("Uncovered")
+      _with_runtime_(directory, "Uncovered", hostParameters = parameters()) { (owner, component, actor, prepare) =>
+        Given("a new input which no registered check, broad input or document scope covers")
+        prepare(call => call.setupC(_setup_commands_(directory, "Uncovered").size, scenario = "Uncovered"))
+        val session = start(owner, component, actor)
+        When("ordinary Advance validates the actual merge")
+        val result = read_value[V.RepositorySyncAdvanceResult](take(owner.executeOperationResponseInContext(Request.of(
+          component = component.name, service = "RepositorySyncService", operation = "advanceRepositorySync",
+          properties = List(Property("sessionId", session, None))), actor)))
+        Then("the merge closes with the skipped path recorded and no product check selected or executed")
+        result.kind shouldBe "Terminal"
+        prepare(call => call.validationC(ThreeWorkflowNormalHostFixture.definition(directory).repository.input,
+          InstanceIdentity(session), directory, "merge-validated").map { state =>
+          state.selected shouldBe empty
+          state.impact.exists(_.skippedAll) shouldBe true
+          state.impact.flatMap(_.skippedInputs) shouldBe Some(Vector("uncovered/behavior.conf"))
+          state.impact.get.reason should include("no product PASS is claimed")
+          state.receipts.map(_.identity) shouldBe Vector("index-local", "index-remote")
+          ()
+        })
+        Files.exists(directory.resolve("sbt-executions.txt")) shouldBe false
       }
     }
 
@@ -412,6 +439,8 @@ final class Phase69ProgramImpactSpec extends AnyWordSpec with GivenWhenThen with
       try episode(directory, initialize = true) { e =>
         Given("a normal fixture-owned GoalPhase Step with real Compile and paired independent Step acceptance")
         val identity = e.native.start().sessionId
+        GoalPhaseStrategyCallerFixture.adopt(directory, "phase", e.advance(identity))(e.native.call)
+        GoalPhaseStrategyCallerFixture.adopt(directory, "step", e.advance(identity))(e.native.call)
         e.native.submitImplementation(e.advance(identity)).accepted shouldBe true
         val step = e.advance(identity)
         step.work.get.kind shouldBe "ReviewStep"

@@ -114,7 +114,7 @@ private[smworkflow] object ScalaMetalsRepair {
     if name.matches("[A-Z][A-Za-z0-9_]*")
     lines = material.diagnostic.message.linesIterator.toVector
     message <- lines.collectFirst {
-      case line if line.matches("\\[error\\] +\\| *Not found: (?:(?:type|value) )?" + name + "(?: - did you mean .+)? *") =>
+      case line if line.matches("\\[error\\] +\\| *Not found: (?:(?:type|value) )?" + java.util.regex.Pattern.quote(name) + "(?: - did you mean .+)? *") =>
         line.replaceFirst("^\\[error\\] +\\| *", "").trim
     }
     if material.diagnostic.producer == "scala-compiler" &&

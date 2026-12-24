@@ -109,6 +109,11 @@ adoption. Prior review observations remain available to the fresh reviewer.
 An optional condition may remain unsatisfied, but Phase acceptance still
 requires new independent evidence and the existing normal closure gates.
 
+An adopted Phase strategy continues to apply to the fresh `ReviewPhase` and to
+a Phase repair it requests when the only Plan differences are the deferred
+conditions and paths already appended to the Phase repair inventory. The issued
+work names the current Plan. Any other Plan difference requires a new design.
+
 R6. Installed qualification requires an explicit absolute
 `smworkflow.spec.installedCommand`. Old-to-new compatibility additionally
 requires explicit `smworkflow.spec.deferralPreviousLauncherHome` and
@@ -153,7 +158,7 @@ reconstructs the exact Human adoption and checks the same Session, successor
 Plan, candidate, checks and retained original review. The decision-needed
 review must have opened the issue or explicitly reported it as `RECURRING`
 at its unique finding ordinal. A recurring issue must have been open on
-issuance. Its retained identity and scope must still match, and its summary
+issuance. It may belong to the Phase or to an accepted Step that carried it. Its retained identity and scope must still match, and its summary
 and evidence must match the exact finding and decision review. The fresh
 review must preserve the actual unmet observations for the adopted conditions.
 

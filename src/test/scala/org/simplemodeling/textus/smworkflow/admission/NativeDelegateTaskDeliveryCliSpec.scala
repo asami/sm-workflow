@@ -22,7 +22,7 @@ import scala.jdk.CollectionConverters.*
 /** Public packaged-host transport with specification-owned return data.
   * @since   Nov.  7, 2026
   *  version Nov. 18, 2026
-  * @version Dec. 23, 2026
+  * @version Dec. 24, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.PackagedRuntimeTestDeclaration])
@@ -96,6 +96,9 @@ final class NativeDelegateTaskDeliveryCliSpec extends AnyWordSpec with Matchers 
       Files.writeString(dispatchFile, json(dispatch))
       val dispatched = call("DelegateTaskDeliveryService", "observeDelegateTaskDelivery",
         Vector("--inputResource", dispatchFile.toUri.toASCIIString)).delegateView
+      val guidance = dispatched.controlSummary.get.getRecord("delivery_receipt").get
+      guidance.getString("event") shouldBe Some("completion-received")
+      guidance.getBoolean("preferred") shouldBe Some(true)
       // Transport ambiguity and a crossed destination refuse before observation
       // effects. Exact recollection keeps the original Session and counters.
       call("DelegateTaskDeliveryService", "observeDelegateTaskDelivery",

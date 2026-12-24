@@ -12,7 +12,8 @@ import GoalPhaseNativeWork as S
 
 /** Read the provider outcome attached to an authenticated historical WorkOrder.
   * @since   Nov. 30, 2026
-  * @version Dec.  2, 2026
+  *  version Dec.  2, 2026
+  * @version Dec. 23, 2026
   */
 private[admission] object GoalPhaseRetainedReviewOutcome {
   val view = "native-review-outcome"
@@ -48,7 +49,7 @@ private[admission] object GoalPhaseRetainedReviewOutcome {
     outcome <- retained.value.outcome.map(Consequence.success).getOrElse(_invalid("has no retained attempt outcome"))
     resource = WorkflowRetainedWork.resource(reference)
     body <- if (A.packageNonstart(outcome))
-      _suspended_c(persistence, GoalPhaseSuspendedReviewRoute.Scope(resource, binding.copy(profile = input.operatingProfile)),
+      _suspended_c(persistence, GoalPhaseSuspendedReviewRoute.scope(resource, binding, input),
         input, outcome, core)
     else if (binding.profile != input.operatingProfile) Consequence.success(_unavailable("native-review-profile-unavailable"))
     else _observed_c(resource, retained.outcomeFollowup(outcome).fold(binding.attempt)(_.value.requestId), outcome)

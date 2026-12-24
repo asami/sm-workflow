@@ -433,11 +433,27 @@ private[smworkflow] object ManagedDevelopmentBoundedWork {
   /** The completion reply belongs to the selected chat route. Local worktree
     * and provider Phase delivery keep their own continuation contracts. */
   def chatCompletionRoute(h: Host, payload: BoundedWorkRuntime.Payload): Boolean =
+    assignedChatReceipt(payload) || directChatReceipt(payload) || payload.state.input.delegation.exists(contract =>
+      contract.role == "requester" && contract.providerPhase.isEmpty &&
+        payload.dependencyDelivery.isEmpty && payload.managedDependency.isEmpty &&
+        !h.managedDevelopment.exists(_.dependencyWorkEdge.nonEmpty))
+
+  /** A retained assigned-chat route is authoritative. An older direct request
+    * may recommend a chat receipt while preserving explicit artifact delivery. */
+  def assignedChatReceipt(payload: BoundedWorkRuntime.Payload): Boolean =
     payload.state.input.delegation.exists(contract =>
       contract.role == "requester" && contract.providerPhase.isEmpty &&
-        payload.dependencyDelivery.fold(payload.managedDependency.isEmpty &&
-          !h.managedDevelopment.exists(_.dependencyWorkEdge.nonEmpty))(selected =>
-          selected.mode == D.assignedChat && selected.chat.contains(contract.destinationIdentity)))
+        payload.dependencyDelivery.exists(
+          selected => selected.mode == D.assignedChat && selected.chat.contains(contract.destinationIdentity)))
+
+  def directChatReceipt(payload: BoundedWorkRuntime.Payload): Boolean =
+    payload.dependencyDelivery.isEmpty && payload.managedDependency.isEmpty &&
+      payload.state.input.delegation.exists(contract => DelegateTask.retainedCodexChat(contract) &&
+        contract.authorizationReferences.exists(payload.state.input.sourceReferences.contains))
+
+  def localReceiptRoute(host: Host, payload: BoundedWorkRuntime.Payload): Boolean =
+    !chatCompletionRoute(host, payload) && (payload.managedDependency.exists(_.edge.machineLocalJar.nonEmpty) ||
+      host.managedDevelopment.exists(_.dependencyWorkEdge.nonEmpty))
 
   def chatContinuationC(h: Host, payload: BoundedWorkRuntime.Payload, core: ActionCall.Core):
       Consequence[Option[(ManagedCapture, WorkflowInteraction[A.Request, Nothing])]] = for {

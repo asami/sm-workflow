@@ -26,7 +26,7 @@ import GoalPhaseAcceptanceBoundary as A
   * @since   Oct. 13, 2026
   *  version Oct. 28, 2026
   *  version Nov. 27, 2026
-  * @version Dec. 23, 2026
+  * @version Dec. 24, 2026
   * @author  ASAMI, Tomoharu
   */
 private[admission] object NativeWorkflowCliFixture {
@@ -124,6 +124,14 @@ private[admission] object NativeWorkflowCliFixture {
     require(car.isAbsolute && Files.isRegularFile(car), "Select the actual packaged candidate CAR")
     require(runtime.forall(_.matches("[A-Za-z0-9._-]+")), "Select a valid ordinary runtime version")
     require((testDescriptor.toVector ++ companionCars).forall(path => path.isAbsolute && Files.isRegularFile(path)))
+  }
+
+  /** The AI SPI companion CAR: an explicit selection, or the ordinary local publication. */
+  def offlineAiRuntimeCar: Path = {
+    val car = sys.props.get("smworkflow.spec.aiRuntimeCar").orElse(sys.env.get("SM_WORKFLOW_SPEC_AI_RUNTIME_CAR"))
+      .map(Path.of(_)).getOrElse(Path.of(System.getProperty("user.home"), ".cncf/local/repository/car/org/simplemodeling/textus/textus-ai-runtime/0.2.3-SNAPSHOT/textus-ai-runtime-0.2.3-SNAPSHOT.car"))
+    require(car.isAbsolute && Files.isRegularFile(car), "Select an existing AiRuntime companion CAR")
+    car
   }
 
   def runtimeArguments(runtime: Option[String]): Vector[String] =
@@ -232,9 +240,7 @@ private[admission] object NativeWorkflowCliFixture {
     /** Bind the ordinary AI SPI companion only for scenarios which require it. */
     def selectOfflineAiRuntime(isolateHome: Boolean = false): Unit = {
       require(_sequence.isEmpty && _additional_components.isEmpty, "Select the companion before invoking the scenario")
-      val car = sys.props.get("smworkflow.spec.aiRuntimeCar").orElse(sys.env.get("SM_WORKFLOW_SPEC_AI_RUNTIME_CAR"))
-        .map(Path.of(_)).getOrElse(Path.of(System.getProperty("user.home"), ".cncf/local/repository/car/org/simplemodeling/textus/textus-ai-runtime/0.2.3-SNAPSHOT/textus-ai-runtime-0.2.3-SNAPSHOT.car"))
-      require(car.isAbsolute && Files.isRegularFile(car), "Select an existing AiRuntime companion CAR")
+      val car = offlineAiRuntimeCar
       val descriptor = Files.readString(_assembly)
       val marker = "security:"
       require(descriptor.contains(marker) && !descriptor.contains("id: AiRuntime"), "Expected scenario assembly")
@@ -580,6 +586,22 @@ private[admission] object NativeWorkflowCliFixture {
       _candidate_git(Vector("commit", "--no-verify", "--no-gpg-sign", "-m", "Independent imported contribution"))
       _candidate_git(Vector("checkout", "main"))
       _candidate_git(Vector("merge", "--no-ff", "--no-edit", "--no-verify", "--no-gpg-sign", "candidate-import"))
+      candidateHead
+    }
+    /** Upstream implementation of the selected Step joined by one real merge commit. */
+    def mergeCandidateStepWork(anchor: String, stepText: String): String = {
+      require(anchor.matches("[0-9a-f]{40}"), "Select the fixture's actual original base")
+      val repository = Path.of(host.target.root)
+      _candidate_git(Vector("checkout", "-b", "candidate-upstream", anchor))
+      Files.writeString(repository.resolve("docs/phase.md"), stepText)
+      Files.writeString(repository.resolve("docs/imported.md"), "Imported main contribution\n")
+      _candidate_git(Vector("add", "--", "docs/phase.md", "docs/imported.md"))
+      _candidate_git(Vector("commit", "--no-verify", "--no-gpg-sign", "-m", "Upstream Step implementation"))
+      _candidate_git(Vector("checkout", "main"))
+      _candidate_git(Vector("merge", "--no-ff", "--no-commit", "candidate-upstream"))
+      Files.writeString(repository.resolve("docs/resolved.md"), "Merge-owned resolution\n")
+      _candidate_git(Vector("add", "--", "docs/resolved.md"))
+      _candidate_git(Vector("commit", "--no-verify", "--no-gpg-sign", "-m", "Join upstream Step implementation"))
       candidateHead
     }
     def replaceCandidateHistory(): String = {
@@ -1386,7 +1408,7 @@ private[admission] object NativeWorkflowCliFixture {
       host.goal.candidatePaths, Vector.empty, Vector("test"), classification)) ++
       Option.when(repairContinuation)(GoalPhaseOrderedProgression.Step("step-2",
         "Append the next guide entry to docs/phase.md", Vector("docs/phase.md") ++
-          Option.when(documentRevision)("docs/checklist.md"), Vector.empty, Vector("test"), None)) ++
+          Option.when(documentRevision)("docs/checklist.md"), Vector("step-1"), Vector("test"), None)) ++
       laterPlanPurpose.toVector.map(purpose => GoalPhaseOrderedProgression.Step("later-retained-step", purpose,
         host.goal.candidatePaths, Vector("step-1"), Vector("test")))
     val plan = GoalPhaseOrderedProgression.Plan("native-selected-plan", "1", host.goal.input.phaseIdentity,

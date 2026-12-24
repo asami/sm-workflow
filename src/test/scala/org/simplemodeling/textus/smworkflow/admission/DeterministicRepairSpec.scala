@@ -325,6 +325,21 @@ final class DeterministicRepairSpec extends AnyWordSpec with Matchers with Given
       }
       Then("the diagnostic stays available to the other repair rules")
     }
+
+    "decline a compiler diagnostic whose selected text is punctuation" in {
+      Given("a procedure-syntax error which the compiler reports at the opening brace")
+      val (_, material, _) = _direct_metals_fixture()
+      val source = "object A {\n  def run { println(1) }\n}\n"
+      val column = "  def run ".length
+      val message = s"[error] -- Error: /work/src/main/scala/A.scala:2:$column\n[error] 2 |  def run { println(1) }\n" +
+        "[error]   |" + (" " * column) + "^\n[error]   |" + (" " * column) + "Procedure syntax no longer supported"
+      val selected = material.copy(document = material.document.copy(text = source),
+        diagnostic = material.diagnostic.copy(range = Range(Position(1, column), Position(1, column)), message = message))
+      When("the missing-import rule inspects the diagnostic")
+      val result = ScalaMetalsRepair.productionDiagnostic(selected)
+      Then("it returns no Metals diagnostic instead of failing")
+      result shouldBe None
+    }
   }
   private val _compiler_path = "src/main/scala/RepairExample.scala"
   private val _bounded_compiler_readback_case =
@@ -465,6 +480,14 @@ final class DeterministicRepairSpec extends AnyWordSpec with Matchers with Given
 
   private def _install_empty_http_plan(scenario: F.Scenario): Unit = {
     scenario.selectOfflineAiRuntime()
+    // The same companion capabilities and profile as the packaged assembly descriptor.
+    val assembly = scenario.root.resolve(".textus/assembly.yaml")
+    val companion = "    id: AiRuntime\n    version: 0.2.3-SNAPSHOT\n"
+    val original = Files.readString(assembly)
+    original should include(companion)
+    Files.writeString(assembly, original.replace(companion, companion + "    capabilities: [textus-ai.bounded-task.v1, " +
+      "textus-ai.bounded-included-task.v1, textus-ai.generic-dispatch.v1, textus-ai.provider-routing.v1, " +
+      "textus-ai.codex-caller-selection.v1, textus-ai.claude-structured.v1]\n"))
     val path = scenario.root.resolve(".textus/config.json")
     val config = parse(Files.readString(path)).fold(error => fail(error.message), identity)
     val plan = Json.obj(
@@ -474,6 +497,7 @@ final class DeterministicRepairSpec extends AnyWordSpec with Matchers with Given
         "readTimeoutMillis" -> Json.fromInt(10000), "responseBytes" -> Json.fromLong(1048576L)),
       "grants" -> Json.arr())
     Files.writeString(path, config.mapObject(_.add("textus.subsystem.http-execution.plan", Json.fromString(plan.noSpaces))
+      .add("textus.ai.profile", Json.fromString("codex-cli"))
       .add("textus.ai.bounded-task.openai", Json.fromString("false"))
       .add("textus.ai.bounded-task.gemma", Json.fromString("false"))
       .add("textus.ai.bounded-task.local-ollama", Json.fromString("false"))
@@ -547,6 +571,25 @@ final class DeterministicRepairSpec extends AnyWordSpec with Matchers with Given
 
   private def _fixture_execution(issued: V.GoalPhaseAdvanceResult, reference: V.WorkflowArtifactReference): String =
     NativeCallerExecutionFixture.json(_fixture_evidence(issued, reference, "specification-implementer").toRecord()).noSpaces
+
+  /** Retained stdout of one check, read through the public review excerpt view. */
+  private def _review_check_output(scenario: F.Scenario, control: F.Result, check: String): String = {
+    val reference = control.business[V.GoalPhaseAdvanceResult].retainedWork.getOrElse(fail("Missing retained review work"))
+    Iterator.from(1).map { line =>
+      val range = Json.obj("check" -> Json.fromString(check), "stream" -> Json.fromString("stdout"),
+        "firstLine" -> Json.fromInt(line), "lastLine" -> Json.fromInt(line)).noSpaces
+      scenario.callService("WorkflowRetainedWorkService", "readWorkflowRetainedWork", Vector("--input",
+        NativeCallerExecutionFixture.json(reference.toRecord()).noSpaces, "--view", ReviewCheckEvidence.view, "--range", range))
+        .business[V.WorkflowRetainedWorkReadResult].response
+    }.takeWhile(_.getString("status").contains("available")).flatMap(_.getString("text")).mkString
+  }
+
+  /** Diagnostic messages which the failed check gives to its repair worker. */
+  private def _failure_messages(failure: V.GoalPhaseNativeValidationView, check: String): Vector[String] =
+    failure.diagnostics.map(value => NativeCallerExecutionFixture.json(value).hcursor)
+      .filter(_.get[String]("check").toOption.contains(check))
+      .flatMap(_.downField("groups").values.toVector.flatten)
+      .flatMap(_.hcursor.get[String]("message").toOption)
 
   private def _formatter_adopt_strategies(scenario: F.Scenario, task: Path): Unit = {
     def normalizeSummary(value: Json): Json =
@@ -663,7 +706,10 @@ final class DeterministicRepairSpec extends AnyWordSpec with Matchers with Given
     val plan = GoalPhaseOrderedProgression.Plan("fixture-format", "1", input.phaseIdentity, input.repositoryIdentity,
       Vector(GoalPhaseOrderedProgression.Step("step-1", "Apply one bounded Scala source correction", paths, Vector.empty,
         checks.map(_.identity))), checks.map(_.identity), repairLimit = 4)
-    _with_runtime_(root, "Goal", Some(host), GoalPhaseStrategyCallerFixture.parameters(root)) { (owner, component, actor, prepare) =>
+    // FixCheck is an explicit opt-in; the lint fixture selects it.
+    val parameters = GoalPhaseStrategyCallerFixture.parameters(root) ++
+      Option.when(lint)(WorkflowFixCheckPolicy.global.name -> "true")
+    _with_runtime_(root, "Goal", Some(host), parameters) { (owner, component, actor, prepare) =>
       prepare(call => for {
         _ <- call.setupC(_setup_commands_(root, "Goal").size)
         selection = _goal_selection_(input, "format-selection", "format-start")
@@ -1759,9 +1805,6 @@ while True:
             component.withPort(Component.Port.input(created).orElse(component.port))
             created
           }
-          socket.installSpiMembers(Vector(ResolvedSpiMember[AiRunner](runner,
-            SpiMemberMetadata("ai-runner", providerid.name, ComponentInstanceId.default(providerid),
-              capabilities = Set("textus-ai.generic-dispatch.v1"), isDefault = true))))
           prepare(call => for {
             _ <- call.setupC(_setup_commands_(root, "Goal").size)
             selection = _goal_selection_(input, "fixture-bounded-compiler-selection", "fixture-bounded-compiler-start")
@@ -1784,6 +1827,10 @@ while True:
           GoalPhaseStrategyCallerFixture.adopt(root, "step", _advance_())(_call_)
           val implementation = _advance_()
           implementation.work.map(_.kind) shouldBe Some("ImplementStep")
+          // The provider serves only the compiler repair; the caller owns the design requests above.
+          socket.installSpiMembers(Vector(ResolvedSpiMember[AiRunner](runner,
+            SpiMemberMetadata("ai-runner", providerid.name, ComponentInstanceId.default(providerid),
+              capabilities = Set("textus-ai.generic-dispatch.v1"), isDefault = true))))
           Files.createDirectories(source.getParent)
           Files.writeString(source, original)
           val result = V.GoalPhaseWorkResult("completed", "Fixture failing Scala source", Vector.empty,
@@ -2383,8 +2430,10 @@ while True:
         "--resultReference", NativeCallerExecutionFixture.json(V.WorkflowArtifactReference("metals-formatting-implementation", "1").toRecord()).noSpaces,
         "--executionEvidence", _fixture_execution(issued, V.WorkflowArtifactReference("metals-formatting-implementation", "1"))))
       submitted.business[V.GoalPhaseWorkSubmissionResult].accepted shouldBe true
-      val next = Iterator.continually(scenario.readGoalPhaseResult(scenario.advance(task))).take(8)
-        .find(_.work.exists(result => Set("ReviewStep", "RepairStep")(result.kind))).getOrElse(fail("No successor was issued"))
+      val (control, next) = Iterator.continually(scenario.advance(task)).take(8)
+        .map(result => result -> scenario.readGoalPhaseResult(result))
+        .find((_, result) => result.work.exists(value => Set("ReviewStep", "RepairStep")(value.kind)))
+        .getOrElse(fail("No successor was issued"))
       val work = next.work.getOrElse(fail("Missing successor work"))
       withClue(next.message) { work.kind shouldBe "ReviewStep" }
       val formatted = Files.readString(source)
@@ -2395,6 +2444,7 @@ while True:
       checks.map(check => check.identity -> check.exitCode) shouldBe Vector(
         "compile" -> Some(0), "repaired-source-test" -> Some(0))
       checks.last.sbt.map(value => value.kind -> value.outcome) shouldBe Some("test" -> "succeeded")
+      _review_check_output(scenario, control, checks.last.identity) should include ("PRODUCT_CHECK_PASSED")
       val formattedHash = GoalPhaseNativeScalaCleanup.hashText(formatted)
       val previews = _retained_formatter_previews(scenario)
       previews.size should be >= 2
@@ -2919,7 +2969,7 @@ while True:
       val firstFailure = repair.work.flatMap(_.checkFailure).getOrElse(fail("Missing first compiler failure")).validation
       val firstCompile = firstFailure.checks.find(_.identity == "compile").getOrElse(fail("Missing first Compile"))
       firstCompile.exitCode shouldBe Some(1)
-      firstFailure.diagnostics.map(NativeCallerExecutionFixture.json(_).noSpaces).mkString should include ("Syntax Error")
+      _failure_messages(firstFailure, "compile").exists(_.contains("Syntax Error")) shouldBe true
       val firstCandidate = firstFailure.candidate
       scenario.candidateSource(firstCandidate.tree, _compiler_path) shouldBe invalid
       // This is a controlled caller edit submitted through the public work contract, not a live AI invocation.
@@ -2932,7 +2982,7 @@ while True:
       val secondFailure = remaining.work.flatMap(_.checkFailure).getOrElse(fail("Missing residual compiler failure")).validation
       val secondCompile = secondFailure.checks.find(_.identity == "compile").getOrElse(fail("Missing residual Compile"))
       secondCompile.exitCode shouldBe Some(1)
-      secondFailure.diagnostics.map(NativeCallerExecutionFixture.json(_).noSpaces).mkString should include ("Type Mismatch Error")
+      _failure_messages(secondFailure, "compile").exists(_.contains("Type Mismatch Error")) shouldBe true
       secondFailure.candidate should not be firstFailure.candidate
       val secondCandidate = secondFailure.candidate
       secondCandidate.tree should not be firstCandidate.tree

@@ -14,7 +14,7 @@ import GoalPhaseRuntimeRepairControl as R
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
   *  version Nov. 29, 2026
-  * @version Dec. 15, 2026
+  * @version Dec. 24, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseOrderedProgression {
@@ -102,8 +102,15 @@ private[smworkflow] object GoalPhaseOrderedProgression {
   def qualifiedCheckpointValid(anchor: Snapshot, proof: CandidateContinuation, commit: Commit): Boolean =
     continuationValid(anchor, proof) && validCommit(commit) &&
       proof.parent == Snapshot(commit.identity, commit.tree) &&
-      proof.lineage.head.parents == Vector(commit.parent) &&
-      proof.lineage.sliding(2).forall(pair => pair.head.parents == Vector(pair.last.identity))
+      proof.lineage.head.parents.headOption.contains(commit.parent) && checkpointAncestryValid(proof)
+
+  /** Only the checkpoint may be a two-parent merge. Its first parent continues
+    * the linear ancestry; the second is the imported upstream, not Step history.
+    */
+  private[admission] def checkpointAncestryValid(proof: CandidateContinuation): Boolean =
+    proof.lineage.head.parents.size <= 2 &&
+      proof.lineage.head.parents.headOption.contains(proof.lineage(1).identity) &&
+      proof.lineage.drop(1).zip(proof.lineage.drop(2)).forall((next, previous) => next.parents == Vector(previous.identity))
 
   def acceptedPredecessorValid(value: ClosedStep, anchor: Snapshot): Boolean =
     validStepAcceptance(value) && (value.qualifiedCheckpoint match {
@@ -276,11 +283,34 @@ private[smworkflow] object GoalPhaseOrderedProgression {
           checksReceipt.isEmpty && reviewEvidence.isEmpty && closureIntent.isEmpty && stepAdmission.isEmpty)
         success(stage, newstepreviewrequired = true)
       else invalid("committed work qualification requires the unchecked selected Step Validation frontier")
-    private[admission] def reviewFollowupValidationC(snapshot: Snapshot, original: String): Consequence[State] =
-      if (stage == Stage.Review && !phaseWide && candidate.contains(snapshot) && checksReceipt.contains(original) &&
+    /** The empty accepted candidate supplied no Step change to its checks or
+      * review. Both stay in history; the committed work needs current ones.
+      * The new generation keeps the later ReviewStep distinct without a repair charge.
+      */
+    private[admission] def requalifyCommittedWorkC: Consequence[State] =
+      if (stage == Stage.Closing && !phaseWide && candidate.contains(candidateBase) && candidateBase != tipSnapshot &&
+          checksReceipt.exists(text) && (reviewEvidence.exists(text) || stepAdmission.nonEmpty) &&
+          closureIntent.isEmpty && decision.isEmpty && pendingRepair.isEmpty && generation < Long.MaxValue)
+        success(Stage.Validation, newChecks = None, newReview = None, newadmission = None,
+          newGeneration = generation + 1, newstepreviewrequired = true)
+      else invalid("committed work requalification requires an unattempted Closing without a Step delta")
+    private[admission] def reviewFollowupValidationC(snapshot: Snapshot, original: String,
+      evidenceGap: Boolean = false): Consequence[State] =
+      if ((stage == Stage.Review && !evidenceGap ||
+          evidenceGap && stage == Stage.Decision && decisionSource.contains(Stage.Review) &&
+            !documentDecision && !policyRepairPending && repairControl.flatMap(_.stop).isEmpty && generation < Long.MaxValue) &&
+          !phaseWide && candidate.contains(snapshot) && checksReceipt.contains(original) &&
           reviewEvidence.isEmpty && closureIntent.isEmpty && pendingRepair.isEmpty && stepAdmission.isEmpty)
-        success(Stage.Validation, newChecks = None, newstepreviewrequired = true)
+        success(Stage.Validation, newChecks = None, reason = if (evidenceGap) None else decision,
+          newGeneration = if (evidenceGap) generation + 1 else generation, newstepreviewrequired = true)
       else invalid("Review follow-up crosses its exact checked Step candidate")
+
+    /** Returns the original successful checks to independent review without the unresolved supplemental tests. */
+    private[admission] def deferReviewTestsC(snapshot: Snapshot, original: String): Consequence[State] =
+      if (stage == Stage.Validation && !phaseWide && stepReviewRequired && candidate.contains(snapshot) && text(original) &&
+          checksReceipt.isEmpty && reviewEvidence.isEmpty && closureIntent.isEmpty && pendingRepair.isEmpty && stepAdmission.isEmpty)
+        success(Stage.Review, newChecks = Some(original))
+      else invalid("Review test deferral requires the unresolved follow-up of its exact checked Step candidate")
 
     private[admission] def resumeToolchainValidationC(snapshot: Snapshot, stepIdentity: String): Consequence[State] =
       if (!phaseWide && step.identity == stepIdentity && validSnapshot(snapshot) &&
@@ -314,7 +344,8 @@ private[smworkflow] object GoalPhaseOrderedProgression {
       */
     private[admission] def reconstructDevelopmentC(proposed: Plan, changed: Boolean,
       sourceTargetGeneration: Option[Long], concerns: Vector[String] = Vector.empty,
-      adoptDecision: Boolean = false, technicalReassessment: Boolean = false): Consequence[State] = for {
+      adoptDecision: Boolean = false, technicalReassessment: Boolean = false,
+      terminatedCheck: Boolean = false): Consequence[State] = for {
       _ <- validatePlanC(proposed)
       _ <- GoalPhaseAcceptanceBoundary.savedPlanC(proposed)
       _ <- if (!awaitingHeldPhaseDeferral) Consequence.unit
@@ -335,10 +366,16 @@ private[smworkflow] object GoalPhaseOrderedProgression {
           cursor < plan.steps.size && (stage == Stage.InspectCandidate ||
             (stage == Stage.Decision && decisionSource.contains(Stage.InspectCandidate))))) Consequence.unit
         else invalid("technical reassessment requires the exact unresolved inspection without another obligation")
+      _ <- if (!terminatedCheck || (changed && concerns.isEmpty && !adoptDecision && !technicalReassessment && !stopped &&
+          !documentDecision && candidate.exists(validSnapshot) && reviewEvidence.isEmpty && closureIntent.isEmpty &&
+          stepAdmission.isEmpty && cursor < plan.steps.size && stage == Stage.Decision &&
+          decisionSource.contains(Stage.Validation))) Consequence.unit
+        else invalid("a new candidate after a terminated check requires its exact stopped Step validation")
       _ <- if (!stopped || proposed == plan) Consequence.unit
         else invalid("development reconstruction cannot amend a stopped repair reservation")
       uncertain = concerns.nonEmpty
-      origin = if ((adoptDecision || technicalReassessment) && stage == Stage.Decision) decisionSource.getOrElse(stage) else stage
+      resolved = adoptDecision || technicalReassessment || terminatedCheck
+      origin = if (resolved && stage == Stage.Decision) decisionSource.getOrElse(stage) else stage
       reserved = origin == Stage.Repair || stopped || origin == Stage.Decision
       clear = changed && !reserved && origin != Stage.Implementation && closureIntent.isEmpty
       nextstage = if (uncertain) Stage.Decision else if (clear)
@@ -358,8 +395,8 @@ private[smworkflow] object GoalPhaseOrderedProgression {
     } yield new State(proposed, nextstage, cursor, nextgeneration, repairs, base, completed,
       if (clear) None else candidate, if (clear) None else checksReceipt,
       if (clear) None else reviewEvidence, closureIntent,
-      if (uncertain) Some(concerns.mkString("; ")) else if (adoptDecision || technicalReassessment) None else decision, repositoryReceipt, repairDirective,
-      if (uncertain) Some(origin) else if (adoptDecision || technicalReassessment) None else decisionSource, documentDecision, ordinaryRepairs, pendingRepair,
+      if (uncertain) Some(concerns.mkString("; ")) else if (resolved) None else decision, repositoryReceipt, repairDirective,
+      if (uncertain) Some(origin) else if (resolved) None else decisionSource, documentDecision, ordinaryRepairs, pendingRepair,
       if (clear) None else phaseReviewedCandidate, if (clear) Vector.empty else phaseRecordingPaths,
       if (clear) None else candidateParent, if (clear) None else stepAdmission, releaseCommit,
       repairControl, policyRepairPending, repairObservations, stepReviewRequired, repairscope,

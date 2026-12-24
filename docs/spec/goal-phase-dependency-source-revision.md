@@ -8,8 +8,8 @@ alone accepts no work. This route requires an unchecked nonwhole Step, an empty
 literal pending delta, nonempty owned committed work, and actual clean
 HEAD/tree/index equal to the retained candidate. Every observed parent edge from
 that checkpoint to the immutable previously accepted tip must be linear and
-match native commit metadata. Binary, unowned, crossed, drifted or uncertain
-subjects refuse.
+match native commit metadata, except for the merge checkpoint defined below.
+Binary, unowned, crossed, drifted or uncertain subjects refuse.
 
 The original candidate remains unchanged. One adjacent managed
 `ordered-candidate:committed-work` transition stays in Validation and retains a
@@ -51,6 +51,51 @@ top-level committedWork or StepEvidence qualification is present; v2-v5 cannot
 carry either new meaning. Absent extensions remain omitted, and old candidate
 and v3/v4 closure semantics remain literal. Explicit null, crossed proof and
 coexistence with partialCompletion refuse.
+
+### Merge checkpoint
+
+The checkpoint itself may be a two-parent merge. Its first parent continues the
+linear ancestry to the previously accepted tip. Its second parent is the imported
+upstream. The proof retains both actual parents in their original order, and the
+accepted Commit keeps the first parent as its literal parent. A merge at any
+older position, a first parent outside the retained ancestry, or a checkpoint
+with more than two parents refuses.
+
+Every path changed since the accepted tip is attributed by Step ownership and by
+comparison with the second parent:
+
+| Path | Same content as the second parent | Different content |
+| --- | --- | --- |
+| Owned by the Step | Step work, listed as `adopted` | Step work |
+| Outside Step ownership | `imported` | `resolved` |
+
+An implementation that reached an owned path through the upstream therefore
+remains part of the reviewed Step work, with its origin visible. Paths outside
+ownership are never reported as Step work. `resolved` names merged content that
+matches neither parent and that Step review does not cover. The supplement's
+diff contains exactly the owned paths. A merge without a changed owned path has
+no committed Step work and refuses.
+
+The supplement carries this `upstream` value exactly when its checkpoint has two
+parents. Linear supplements omit it and keep their existing wire format.
+
+### Requalification at Closing
+
+An earlier runtime could accept checks and review for a candidate whose literal
+delta was empty because the work was already committed. Such a Step cannot
+commit, and its review received no Step paths or diff. When Closing holds an
+empty candidate equal to its base, a qualifying checkpoint and no configured
+Step completion records, ordinary Advance appends one adjacent
+`ordered-candidate:committed-work-closing` supplement and returns to Validation
+through `committed-work-requalified`.
+
+Any closure attempt, intent, execution result or later native history refuses.
+The previous checks and review stay in history and are not relabeled. Validation
+then runs the selected checks and an independent ReviewStep receives the complete
+owned paths and diff. The generation advances once so that this review is a
+distinct assignment. Plan, accepted prefix and repair counts do not change. The
+append makes no Git change and grants no closure authority; the v5
+accepted-existing closure keeps its existing requirements.
 
 ## Committed non-input artifact applicability
 

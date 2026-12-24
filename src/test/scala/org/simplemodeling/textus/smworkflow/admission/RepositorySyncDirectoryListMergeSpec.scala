@@ -3,7 +3,7 @@ package org.simplemodeling.textus.smworkflow.admission
 import io.circe.Json
 import io.circe.syntax.*
 import java.nio.file.{Files, Path}
-import org.goldenport.cncf.processexecution.SbtOperation
+import org.goldenport.cncf.processexecution.{LocalProcessExecutionDriver, SbtOperation}
 import org.goldenport.cncf.workflow.WorkflowInstancePersistence.InstanceIdentity
 import org.goldenport.protocol.{Property, Request}
 import org.goldenport.protocol.operation.OperationResponse
@@ -19,7 +19,8 @@ import SplitPhaseExplicitPartitionFixture.take
   * coverage is explicit; no bare Test program supplies FULL classification or
   * child mode/provider evidence. Authorship is not installed qualification.
   * @since   Nov.  6, 2026
-  * @version Nov.  8, 2026
+  *  version Nov.  8, 2026
+  * @version Dec. 22, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
@@ -226,7 +227,10 @@ final class RepositorySyncDirectoryListMergeSpec extends AnyWordSpec with GivenW
         |""".stripMargin.replace("__LIVE_CASE__", if (scenario == "ManagedLiveMissing")
           "test(\"required live production\") { fail(\"missing prerequisites must prevent execution\") }\n" +
             "@ValidationScenario(name = \"required live production\", declaration = classOf[LiveMode])\ndef liveAnchor(): Unit = ()"
-          else ""))
+          else "").replace("    println(observed.line)", if (scenario == "ManagedStopped")
+          "    java.nio.file.Files.write(java.nio.file.Paths.get(" + Json.fromString(root.resolve("cancel-ready.txt").toString).noSpaces +
+            "), \"ready\".getBytes(\"UTF-8\"))\n    Thread.sleep(60000L)\n    println(observed.line)"
+          else "    println(observed.line)"))
     }
   }
 
@@ -348,6 +352,41 @@ final class RepositorySyncDirectoryListMergeSpec extends AnyWordSpec with GivenW
           collected shouldBe result
           Files.readString(directory.resolve("sbt-executions.txt")) shouldBe executions
           Files.exists(directory.resolve("repository/.git/MERGE_HEAD")) shouldBe (scenario == "ManagedFailure")
+        }
+      }
+    }
+
+    "save an ordinary batch interrupted by a runtime stop before any new process" in {
+      Given("docs/spec/repository-sync-native-merge-validation.md: an ordinary compiled project whose first selected case waits")
+      val directory = root("ManagedStopped")
+      _with_runtime_(directory, "ManagedStopped", hostParameters = parameters(directory, includeCoverage = false)) { (owner, component, actor, prepare) =>
+        prepare(_.setupC(_setup_commands_(directory, "ManagedStopped").size, scenario = "ManagedStopped"))
+        val driver = actor.scope.processExecutionDriverOption.get match {
+          case local: LocalProcessExecutionDriver => local
+          case other => fail("Normal fixture requires its actual local process driver: " + other.safeIdentity)
+        }
+        val finished = new java.util.concurrent.atomic.AtomicBoolean(false)
+        val stopper = new Thread(() => {
+          while (!finished.get && !Files.exists(directory.resolve("cancel-ready.txt"))) Thread.sleep(25L)
+          if (!finished.get) driver.requestStopC()
+        }, "test-owned-ordinary-batch-stop")
+        stopper.setDaemon(true)
+        stopper.start()
+        When("the runtime stops while that real batch is running")
+        val response = try owner.executeOperationResponseInContext(request(component.name), actor)
+          finally { finished.set(true); stopper.join(5000L) }
+        Then("the same call has saved the cancelled batch as an unsuccessful check")
+        Files.exists(directory.resolve("cancel-ready.txt")) shouldBe true
+        driver.terminationConfirmed shouldBe true
+        withClue(response.toString) {
+          val child = json(take(response)).hcursor.get[Vector[Json]]("repositories").toOption.get.head
+          prepare(call => call.nativeStageC(ThreeWorkflowNormalHostFixture.definition(directory).repository.input,
+            InstanceIdentity(child.hcursor.get[String]("sessionId").toOption.get), directory, "validation-result-2").map { stage =>
+            val group = stage.get.payload.validation.get.receipts.last.group.get
+            group.batches.last.managed.get.termination shouldBe "cancelled"
+            group.successful shouldBe false
+            ()
+          })
         }
       }
     }

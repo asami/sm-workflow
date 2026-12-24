@@ -51,11 +51,19 @@ private[admission] object CommittedStepWorkSpecificationFixture {
       "spec-current-checks", "spec-independent-review", O.ReviewOutcome.Accept)))
   }
   val closed = take(reviewed.acceptC(O.ExistingStepWorkAccepted(commit, proof, paths)))
+  val upstream = O.Snapshot("1" * 40, "2" * 40)
+  val mergeProof = proof.copy(lineage = proof.lineage.updated(0,
+    proof.lineage.head.copy(parents = Vector(intermediate.head, upstream.head))))
+  val mergeOriginal = original.copy(continuation = Some(mergeProof))
+  val mergeWork = work.copy(continuation = mergeProof,
+    upstream = Some(W.Upstream(upstream, paths, Vector("docs/imported.md"), Vector("lib/resolved.scala"))))
+  val mergeQualified = mergeOriginal.copy(committedWork = Some(mergeWork))
 }
 
 /** Pure candidate qualification and wire compatibility; no live effect proof.
   * @since   Nov.  9, 2026
-  * @version Nov.  9, 2026
+  *  version Nov.  9, 2026
+  * @version Dec. 22, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
@@ -86,8 +94,8 @@ final class GoalPhaseCommittedStepWorkSpec extends AnyWordSpec with Matchers wit
 
     "refuse pending changes, wrong Step, non-linear ancestry and already checked subjects" in {
       Given("the original pure qualification subject and independent crossed variants")
-      val merge = F.proof.copy(lineage = F.proof.lineage.updated(0,
-        F.proof.lineage.head.copy(parents = Vector(F.intermediate.head, F.base.head))))
+      val merge = F.proof.copy(lineage = F.proof.lineage.updated(1,
+        F.proof.lineage(1).copy(parents = Vector(F.base.head, F.upstream.head))))
       val crossed = Vector(F.original.copy(changedPaths = F.paths), F.original.copy(diff = Some(F.diff)),
         F.original.copy(step = "S2"), F.original.copy(candidate = Some(F.checkpoint.copy(tree = F.base.tree))),
         F.original.copy(continuation = Some(merge)), F.qualified)
@@ -128,7 +136,153 @@ final class GoalPhaseCommittedStepWorkSpec extends AnyWordSpec with Matchers wit
     }
   }
 
+  "A two-parent merge checkpoint" should {
+    "qualify with its first-parent ancestry and retain both parents in order" in {
+      Given("a clean checkpoint that merges an upstream into the linear Step history")
+      val saved = C.Saved(F.originalRecord, F.mergeOriginal)
+      When("eligibility, the supplement and the literal Commit interpret the merge")
+      val eligible = W.eligible(F.validation, saved)
+      Then("the first parent remains the Commit parent and the second remains a distinct import")
+      eligible shouldBe true
+      W.bound(F.mergeQualified, F.mergeWork) shouldBe true
+      F.mergeWork.continuation.lineage.head.parents shouldBe Vector(F.intermediate.head, F.upstream.head)
+      O.qualifiedCheckpointValid(F.base, F.mergeProof, F.commit) shouldBe true
+      O.qualifiedCheckpointValid(F.base, F.mergeProof, F.commit.copy(parent = F.upstream.head)) shouldBe false
+      C.workPaths(F.mergeQualified) shouldBe F.paths
+      C.workDiff(F.mergeQualified) shouldBe Some(F.diff)
+    }
+
+    "refuse reversed, additional or missing upstream facts" in {
+      Given("independent corruptions of the parent order and import")
+      def _parents_(values: String*) = F.mergeProof.copy(lineage = F.mergeProof.lineage.updated(0,
+        F.mergeProof.lineage.head.copy(parents = values.toVector)))
+      val imported = F.mergeWork.upstream.get
+      val invalid = Vector(
+        F.mergeWork.copy(continuation = _parents_(F.upstream.head, F.intermediate.head)),
+        F.mergeWork.copy(continuation = _parents_(F.intermediate.head, F.upstream.head, "3" * 40)),
+        F.mergeWork.copy(upstream = None), F.work.copy(upstream = Some(imported)),
+        F.mergeWork.copy(upstream = Some(imported.copy(parent = F.base))),
+        F.mergeWork.copy(upstream = Some(imported.copy(imported = F.paths))),
+        F.mergeWork.copy(upstream = Some(imported.copy(adopted = Vector("src/absent.scala")))),
+        F.mergeWork.copy(upstream = Some(imported.copy(resolved = imported.imported))),
+        F.mergeWork.copy(upstream = Some(imported.copy(imported = Vector("../outside")))))
+      When("each purported work is validated")
+      val values = invalid.map(W.valid)
+      Then("no crossed parent or import is accepted")
+      values shouldBe Vector.fill(invalid.size)(false)
+    }
+
+    "attribute every changed path by ownership and upstream content" in {
+      Given("owned and foreign paths, each with upstream or merged content")
+      val changed = Vector("docs/imported.md", "docs/resolved.md", "src/adopted.scala", "src/merged.scala")
+      val distinct = Vector("docs/resolved.md", "src/earlier-step.scala", "src/merged.scala")
+      When("the changes since the accepted tip are attributed")
+      val value = W.attribute(changed, distinct, Vector("src/adopted.scala", "src/merged.scala"), F.upstream)
+      Then("upstream implementation in owned paths stays Step work and foreign paths stay separate")
+      value shouldBe W.Upstream(F.upstream, Vector("src/adopted.scala"), Vector("docs/imported.md"), Vector("docs/resolved.md"))
+    }
+
+    "select exact owned diff sections and refuse an absent path" in {
+      Given("a complete diff whose content mentions another diff header")
+      val foreign = "diff --git a/docs/imported.md b/docs/imported.md\n@@ -1 +1 @@\n-a\n+diff --git a/src/one.scala b/src/one.scala\n"
+      val complete = foreign + F.diff
+      When("the Step paths are selected")
+      val selected = W.ownedDiffC(complete, F.paths)
+      Then("only the exact Step section remains")
+      take(selected) shouldBe F.diff
+      W.ownedDiffC(complete, Vector("src/missing.scala")).isSuccess shouldBe false
+      W.ownedDiffC(complete, Vector.empty).isSuccess shouldBe false
+    }
+
+    "close the Step and remain a readable predecessor for later Steps" in {
+      Given("an independently reviewed merge checkpoint")
+      val seen = take(F.inspecting.acceptC(O.CandidateContinuationObserved(F.checkpoint, F.mergeProof)))
+      val checked = take(take(seen.requireCommittedWorkReviewC).acceptC(
+        O.ChecksObserved(F.checkpoint, Vector("focused"), "merge-checks", true)))
+      val reviewed = take(checked.acceptC(O.ReviewAdmitted(checked.next.asInstanceOf[O.Semantic].key, F.checkpoint,
+        "merge-checks", "merge-review", O.ReviewOutcome.Accept)))
+      When("the existing merge is accepted and its closed Step is reread")
+      val closed = take(reviewed.acceptC(O.ExistingStepWorkAccepted(F.commit, F.mergeProof, F.paths)))
+      val restored = closed.completed.head.asJson.as[O.ClosedStep]
+      Then("the next Step starts after the merge with the exact first-parent proof")
+      restored shouldBe Right(closed.completed.head)
+      closed.stage shouldBe O.Stage.Implementation
+      closed.tipSnapshot shouldBe F.checkpoint
+      O.acceptedPredecessorValid(closed.completed.head, F.base) shouldBe true
+      O.acceptedPredecessorValid(closed.completed.head, F.upstream) shouldBe false
+    }
+  }
+  "Requalification of an accepted empty candidate at Closing" should {
+    "return to Validation with a new review assignment and unchanged accounting" in {
+      Given("checks and review accepted for the literal empty delta of a merge checkpoint")
+      val seen = take(F.inspecting.acceptC(O.CandidateContinuationObserved(F.checkpoint, F.mergeProof)))
+      val checked = take(take(seen.requireCommittedWorkReviewC).acceptC(
+        O.ChecksObserved(F.checkpoint, Vector("focused"), "empty-checks", true)))
+      val closing = take(checked.acceptC(O.ReviewAdmitted(checked.next.asInstanceOf[O.Semantic].key, F.checkpoint,
+        "empty-checks", "empty-review", O.ReviewOutcome.Accept)))
+      When("the committed work is requalified")
+      val current = take(closing.requalifyCommittedWorkC)
+      Then("the old acceptance cannot close the Step and no repair is charged")
+      W.closingEligible(closing, C.Saved(F.originalRecord, F.mergeOriginal)) shouldBe true
+      W.eligible(closing, C.Saved(F.originalRecord, F.mergeOriginal)) shouldBe false
+      current.stage shouldBe O.Stage.Validation
+      current.checksReceipt shouldBe None
+      current.reviewEvidence shouldBe None
+      current.stepReviewRequired shouldBe true
+      current.generation shouldBe closing.generation + 1
+      current.repairs shouldBe closing.repairs
+      current.ordinaryRepairs shouldBe closing.ordinaryRepairs
+      current.completed shouldBe closing.completed
+      current.candidate shouldBe closing.candidate
+      current.plan shouldBe closing.plan
+    }
+
+    "bind the supplement to the exact Closing record that follows the original candidate" in {
+      Given("retained checks and review between the original candidate and Closing")
+      def _append_(from: InstanceRecord, stage: String, cause: String): InstanceRecord =
+        take(from.appendC(from.revision, GoalPhaseNativeRun.history(from, "phase." + stage, cause)))
+      val review = _append_(F.originalRecord, "Review", "ordered-validation:validation")
+      val closing = _append_(review, "Closing", "ordered-review:accepted")
+      val original = C.Saved(F.originalRecord, F.original)
+      val supplement = C.Saved(_append_(closing, "Validation", W.closingCause), F.qualified)
+      val attempted = _append_(closing, "Closing", "ordered-step-closure:intent")
+      When("the exact and crossed supplements are related")
+      val valid = W.closingRelationC(original, closing, supplement, F.reviewed)
+      val invalid = Vector(W.closingRelationC(original, attempted, supplement, F.reviewed),
+        W.closingRelationC(original, review, supplement, F.reviewed),
+        W.closingRelationC(original, closing, supplement.copy(payload = F.original), F.reviewed),
+        W.relationC(original, supplement, F.reviewed))
+      Then("only the adjacent Closing successor is admitted")
+      valid.isSuccess shouldBe true
+      invalid.foreach(_.isSuccess shouldBe false)
+    }
+
+    "refuse unchecked, attempted and nonempty candidates" in {
+      Given("states and candidates without an accepted empty Closing")
+      val original = C.Saved(F.originalRecord, F.original)
+      val pending = take(F.reviewed.acceptC(O.ClosureIntentSaved(F.checkpoint, "pending-intent")))
+      When("requalification is requested")
+      val states = Vector(F.validation, pending, F.closed).map(W.closingEligible(_, original))
+      val changed = Vector(F.original.copy(changedPaths = F.paths), F.original.copy(diff = Some(F.diff)), F.qualified)
+        .map(value => W.closingEligible(F.reviewed, C.Saved(F.originalRecord, value)))
+      Then("every subject refuses")
+      states shouldBe Vector(false, false, false)
+      changed shouldBe Vector(false, false, false)
+    }
+  }
   "Committed work candidate v6" should {
+    "round trip a merge supplement and omit upstream from linear work" in {
+      Given("one linear and one merge supplement")
+      val values = Vector(F.qualified, F.mergeQualified)
+      When("the existing v6 codec retains them")
+      val restored = values.map(value => C.codec.decode(C.codec.encode(value)))
+      Then("both survive exactly and only the merge carries an import")
+      restored shouldBe values.map(Right(_))
+      F.work.asJson.asObject.get.contains("upstream") shouldBe false
+      F.mergeWork.asJson.asObject.get.contains("upstream") shouldBe true
+      F.work.asJson.mapObject(_.add("upstream", Json.Null)).as[W.Work].isLeft shouldBe true
+    }
+
     "round trip the supplement and retain literal old v2 omission" in {
       Given("one old raw candidate and its separate qualified view")
       val old = C.codec.encode(F.original)

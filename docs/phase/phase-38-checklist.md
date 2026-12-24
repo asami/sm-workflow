@@ -4,11 +4,20 @@
 
 ## P38-01 — Generate the request from intent
 
+- [ ] Trace each control field to its owner. Generate a complete request from
+  semantic input and authoritative context without AI-supplied IDs, paths,
+  revisions, launch arguments or next-operation selection.
+
 - [ ] Exercise new work, an in-scope correction and a distinct grant. Preserve exclusions, allowed operations, return destination and sharing limits.
 - [ ] Generate identities, ordered conditions, destination input and publication selection from attributable inputs. Missing facts produce a specific question or setup action.
 - [ ] Keep local managed work local. A repeated invocation retrieves the existing request.
 
 ## P38-02 — Dispatch and start on the destination host
+
+- [ ] Deliver prepared arguments or an owner-resolved reference without manual
+  transcription. Exercise different host roots, a substituted handoff path,
+  a crossed WorkOrder and a stale revision. Preserve pending work on refusal.
+  Observe delivery, launch and acknowledged work start separately.
 
 - [ ] Use two host registrations and an actual chat handoff. Check sender, destination, request version and the original authority.
 - [ ] Deliver twice and restart after receipt. Observe one destination Session and one initial work issuance.
@@ -16,11 +25,19 @@
 
 ## P38-03 — Receive the outcome and continue the requester
 
+- [ ] Return a typed result after chat context loss without copying request
+  fields from prose. Reject a wrong attempt. With transport unavailable,
+  preserve the request and resume once through the restored adapter.
+
 - [ ] Distinguish acknowledgement, progress, failure, ReturnReady, sent reply and completion. Only a matching successful completion resumes assigned work.
 - [ ] Resume the original managed WorkOrder and exercise standalone completion. Verify explicit adoption rejects mismatched artifacts.
 - [ ] Interleave two requests to one chat, an unrelated reply and a delayed old result. Advance only the matching owner once.
 
 ## P38-04 — Share wait and recovery decisions across callers
+
+- [ ] Across the seven entry points inspect actual request, reply and resume
+  calls. Verify zero AI transcription of runtime-owned fields and no new
+  cross-chat delivery for local work. Retain the field map for P22-20.
 
 - [ ] Exercise default wait, timeout, notification-only return, progress toggles, stop and reopen. Keep pending requests discoverable after context loss.
 - [ ] Recover an interrupted send, a lost receipt, a legacy ResultReceived and a crash after result admission. Preserve existing results, history and repair counts.

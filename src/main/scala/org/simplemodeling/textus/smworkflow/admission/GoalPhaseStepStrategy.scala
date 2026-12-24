@@ -1,6 +1,8 @@
 /**
  * @since   Dec. 10, 2026
- * @version Dec. 14, 2026
+ *  version Dec. 14, 2026
+ *  version Dec. 22, 2026
+ * @version Dec. 24, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -94,8 +96,21 @@ private[smworkflow] object GoalPhaseStepStrategy {
         request.completed.map(_.step) == request.selectedPlan.steps.map(_.identity) &&
         request.completed.forall(O.validStepAcceptance) &&
         phase.binding.session == request.instanceIdentity && phase.binding.base == request.originalBase &&
-        O.phaseRepairInventoryPathsC(phase.binding.plan, request.selectedPlan).isSuccess &&
+        _covers_phase_plan(phase.binding.plan, request.selectedPlan) &&
         GoalPhaseStrategy.adopted(phase, phase.binding))
+  }
+
+  /** The design stays applicable when the current Plan only appends repair paths
+    * or makes adopted Phase conditions optional. Every other change needs a new design.
+    */
+  private def _covers_phase_plan(designed: O.Plan, current: O.Plan): Boolean = {
+    val required = current.copy(acceptance = designed.acceptance, effectiveAcceptance = designed.effectiveAcceptance)
+    val inventory = O.phaseRepairInventoryPathsC(designed, required).isSuccess
+    if (required == current) inventory
+    else {
+      val previous = required.copy(revision = designed.revision)
+      O.phaseAcceptanceDeferralConditionsC(previous, current).isSuccess && (previous == designed || inventory)
+    }
   }
 
   def applicationC(request: GoalPhaseNativeWork.Request, phase: GoalPhaseStrategy.Attempt,
@@ -158,15 +173,17 @@ private[smworkflow] object GoalPhaseStepStrategy {
       else F.invalid("Step strategy requires legitimately accepted ordered predecessors"))
 
   def bindingWithPlanningC(state: O.State, phase: GoalPhaseStrategy.Attempt,
-    candidates: Vector[GoalPhaseNativeCandidate.Payload], reconstructedValidation: Boolean = false):
+    candidates: Vector[GoalPhaseNativeCandidate.Payload], reconstructedValidation: Boolean = false,
+    adoptedRepair: Boolean = false):
     Consequence[(Binding, Vector[GoalPhaseRepairPlanningContinuation.AcceptedPredecessor])] = for {
     predecessors <- GoalPhaseRepairPlanningContinuation.acceptedPredecessorsC(state, candidates)
-    binding <- _binding_c(state, phase, reconstructedValidation, Consequence.unit)
+    binding <- _binding_c(state, phase, reconstructedValidation, Consequence.unit, adoptedRepair)
   } yield binding -> predecessors
 
   private def _binding_c(state: O.State, phase: GoalPhaseStrategy.Attempt, reconstructedValidation: Boolean,
-    predecessors: => Consequence[Unit]): Consequence[Binding] = for {
-    _ <- if ((state.stage == O.Stage.Implementation || reconstructedValidation && state.stage == O.Stage.Validation) &&
+    predecessors: => Consequence[Unit], adoptedRepair: Boolean = false): Consequence[Binding] = for {
+    _ <- if ((state.stage == O.Stage.Implementation || reconstructedValidation && state.stage == O.Stage.Validation ||
+      adoptedRepair && state.stage == O.Stage.Repair) &&
       state.cursor < state.plan.steps.size &&
       state.completed.map(_.step) == state.plan.steps.take(state.cursor).map(_.identity) &&
       GoalPhaseStrategy.adopted(phase,

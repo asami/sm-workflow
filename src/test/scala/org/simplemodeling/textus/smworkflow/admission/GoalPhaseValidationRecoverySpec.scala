@@ -84,7 +84,8 @@ final class GoalPhaseValidationRecoverySpec extends AnyWordSpec with Matchers wi
     */
   private final class CheckEpisode(initial: V.Saved, outcomes: Vector[SbtExecutionAttempt],
     retained: Vector[V.Attempt] = Vector.empty,
-    precondition: Int => Consequence[Unit] = _ => Consequence.unit) {
+    precondition: Int => Consequence[Unit] = _ => Consequence.unit,
+    verifySuccessBeforeRecording: Boolean = false) {
     private var _attempts = retained
     private var _dispatches = Vector.empty[V.Check]
     private var _events = Vector.empty[String]
@@ -92,7 +93,7 @@ final class GoalPhaseValidationRecoverySpec extends AnyWordSpec with Matchers wi
     def attempts: Vector[V.Attempt] = _attempts
     def dispatches: Vector[V.Check] = _dispatches
     def events: Vector[String] = _events
-    def runC(): Consequence[V.Saved] = V.runCheckC(check, 0)(
+    def runC(): Consequence[V.Saved] = V.runCheckC(check, 0, verifySuccessBeforeRecording = verifySuccessBeforeRecording)(
       () => {
         _events :+= "reconcile"
         V.reconcileAttemptsC(initial, initial.payload, 0, _attempts)
@@ -131,6 +132,27 @@ final class GoalPhaseValidationRecoverySpec extends AnyWordSpec with Matchers wi
     SbtExecutionAttempt.Observed(SbtExecutionResult(
       SbtTarget(take(WorkspaceId.parseC("sm-workflow-repository-validation-1"))), SbtOperation.Compile,
       ProcessExecutionResult(termination, _capture_(stdout), _capture_(stderr), Vector.empty, 1L, "controlled-check-attempt")))
+  }
+
+  "Carrying a verified check prefix" should {
+    "refuse to replay a success after the candidate check saw drift" in {
+      val initial = source
+      val episode = new CheckEpisode(initial, Vector(_observed(ProcessExecutionTermination.Exited(0))),
+        precondition = count => if (count == 2) Consequence.stateConflict("Candidate changed during validation")
+          else Consequence.unit, verifySuccessBeforeRecording = true)
+
+      episode.runC().isSuccess shouldBe false
+      episode.dispatches shouldBe Vector(check)
+      val attempt = episode.attempts.head
+      attempt.intent.nonEmpty shouldBe true
+      attempt.result shouldBe None
+
+      val resumed = new CheckEpisode(initial, Vector.empty, episode.attempts, verifySuccessBeforeRecording = true)
+      val saved = take(resumed.runC())
+      saved shouldBe attempt.intent.get
+      saved.payload.receipts shouldBe empty
+      resumed.dispatches shouldBe empty
+    }
   }
 
   "E7 Bounded runtime NotStarted recovery" should afterWord(

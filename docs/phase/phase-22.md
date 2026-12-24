@@ -239,7 +239,155 @@ Verify that the decision cannot carry over to another candidate, an unconfirmed
 check execution or another type of check. Follow the
 [RepositorySync deferral rationale](../journal/2026/12/2026-12-16-fixcheck-and-structured-failures.md#defer-one-failed-fixcheck-in-repositorysync).
 
-## P22-19 — Migrate remaining internal IDs to UniversalId
+## P22-19 — Automatic cleanup and retention after completion
+
+Prevent completed work from accumulating disposable files across GoalPhase,
+delegated Tasks and RepositorySync. Record the owning Session or Task, the
+exact output location and its purpose when creating a scratch directory,
+validation copy, intermediate build output or temporary runtime. Identify
+which outputs a later Step, consumer or recovery operation still needs.
+
+After recording completion and securing required evidence, automatically
+release disposable outputs with no remaining consumers. Apply configurable
+retention periods by output class and outcome to the rest. Measure age from
+recorded completion. Define and document defaults during implementation.
+Revisit due items in bounded batches on subsequent runs, including after a
+restart. Missing ownership, completion or policy information means retain.
+
+Recheck ownership, leases, references and path containment before removal.
+Protect active, paused, resumable and uncertain work, unresolved failures,
+operator holds, user changes and delivery inputs. Do not follow symlinks or
+sweep entire `target`, `.codex-workflow` or temporary directories. Report
+unattributed legacy files for inspection. Use [Phase 7.2](phase-7.2.md) for
+Git worktree retirement, [Phase 6.4](phase-6.4.md) for evidence retention
+and the owning cache manager for shared CAR caches.
+
+Provide a dry run with candidate paths, owners, reasons, retention deadlines
+and estimated bytes. Record removals, skips, failures and observed free-space
+change separately. A partial cleanup must be retryable without replaying work,
+changing the recorded result or reopening a completed Phase.
+
+## P22-20 — Workflow State Integrity
+
+Make invalid input correctable without damaging the last valid workflow
+state. Apply one contract to GoalPhase, GoalTask, DelegateTask, RepositorySync
+and Standalone Fix, including launch, claim, acknowledgement, result submission,
+Advance and recovery where supported. Qualify the installed paths as well as
+the underlying storage operations.
+
+### Control parameter inventory
+
+Inventory every control field at each public operation, caller adapter and
+durable transition. Record its owner, authoritative source, type, validation
+point, persistence lifetime, current consumer and disposition. Account for
+Session and WorkOrder IDs, revisions, workspace roots, paths, evidence
+references, launch arguments and the next operation. Classify each as
+runtime-derived, an external observation, or an explicit semantic or authority
+decision. Remove redundant caller inputs. Resolve derivable data once from
+the admitted context and pass it mechanically. Validate external observations
+against the issued work. Reject conflicting legacy values before mutation.
+Extend P22-12 beyond response paths and retain P22-15 configuration isolation.
+
+### Admission and persistence
+
+1. Parse and decode at the owning boundary. Construct validated value objects
+   for identifiers, revisions, paths and references. Report the offending
+   field, expected constraint and correction without exposing sensitive data.
+2. Resolve references against the intended owner, repository, workspace,
+   candidate and authority. Validate business relationships and the proposed
+   transition, including work start, prior results and expected revision.
+   A syntactically valid path in the wrong workspace must fail here.
+3. Validate the complete successor and its ability to encode, reload and
+   determine a next action, explicit wait, recoverable error or terminal
+   outcome. Publish it atomically against the expected revision. Ensure
+   required referenced data is durable before making the state current.
+   Use existing storage and concurrency controls.
+4. On invalid input, leave the accepted revision, pending assignment,
+   evidence, counters and authority intact. Record diagnostics separately.
+   Allow corrected input under the same current assignment without a new
+   Session or repair charge. Reconcile a stale revision against current facts.
+
+For external effects, retain intent before execution and the observed result
+before acceptance. A crash or missing receipt must leave an identifiable
+unresolved effect. Never rewind Git, reissue a publication or discard a
+valid result because a subsequent save failed. If a stored successor is
+unreadable, preserve the record and expose the last verifiable state and
+later observations to [Phase 37](phase-37.md). Use its reconstruction policy
+and the [Phase 40](phase-40.md) explicit restart boundary.
+
+### Work-specific result validation and correction
+
+Use Cozy P98-03-views to qualify the admission side of
+[P17-07 reviewer result delivery](phase-17.md#reviewer-result-delivery-p17-07).
+The attempted independent re-review submission carried `completed` despite
+a passing summary. The generic conflict about the review report or target
+did not identify which input to correct.
+
+Derive the expected result type from the issued assignment. Construct
+distinct validated values for implementation outcomes and review verdicts.
+Validate before adapter submission and again at the receiving operation
+before any workflow state change. For a review or re-review, reject
+`outcome=completed` with the field, actual value, permitted verdicts for the
+issued kind and correction route. Distinguish a malformed verdict from a
+wrong reviewer, stale candidate or inconsistent findings. Keep the original
+rejected input as diagnostic evidence. Never convert it to approval.
+
+Allow the original reviewer to correct the format for the same pending
+assignment, attempt and candidate in the same Session. Recheck attribution,
+independence, evidence and current revision before admission. Preserve
+applicable validation, pending work and repair counts. Accept the valid
+result once, reconcile duplicates against the recorded decision and reject
+conflicting or superseded results. A changed review target requires normal
+reassessment.
+
+## P22-21 — Automatic Plan Scope Adjustment
+
+Let GoalPhase extend the current Step's `ownedPaths` in the same Session
+when implementation or validation reveals a file needed to meet an
+already approved requirement. The runtime owns the adoption decision.
+Reuse the existing Plan revision mechanism without requesting a Human
+`AdoptPlanRevision` decision for a qualifying adjustment.
+
+1. Identify the exact additional paths, intended edits and the existing
+   acceptance criterion they serve. Use a diagnostic, dependency or other
+   concrete evidence to establish why the current paths are insufficient.
+   Check the cumulative additions against the original authority, including
+   explicit exclusions, workspace boundaries and competing work.
+2. Automatically adopt necessary source, test and fixture paths and limited
+   build wiring within that authority. Assess the effect of the proposed
+   edit. A build file name alone never authorizes unrelated changes.
+   Preserve the objective, acceptance conditions, required checks and
+   review obligations. Check the actual diff against the recorded purpose.
+3. Request a Human decision for a changed objective or acceptance condition,
+   a repository outside existing authorization, or expanded publication,
+   deployment or execution permissions. If necessity or authority remains
+   unclear, explain the unresolved difference before editing the added path.
+   Preserve the current candidate and Plan if the change is declined.
+4. Under P22-20, persist one successor Plan revision before the additional
+   edit. Record the prior revision, path delta, rationale, supporting evidence,
+   decision and affected checks. Keep staged and unstaged work, accepted
+   Steps and repair history. Reuse applicable evidence, repeat affected
+   checks and independently review the resulting candidate before commit.
+   Resume without reissuing completed work or charging a repair for the
+   scope adjustment itself.
+
+### Regression reference — Cozy P98-02
+
+Use an isolated fixture based on Cozy `1d340300` and Phase 98 Plan revision 1.
+Retain the in-progress SalesOrder command and typed adapter edits. Reproduce
+the case where compilation succeeds but CNCF startup fails because the
+`salesOrderCqrsFixture` generator omits the existing canonical component ID.
+The Step covers the fixture and modeler sources, while the generator call
+lives in the repository root `build.sbt`.
+
+Expect automatic adoption of revision 2 adding only `build.sbt` to P98-02
+for passing that ID to the generator. Exercise regeneration, compilation,
+the CNCF command runtime test, the required test suite, independent review
+and local commit in the same Session. Verify that a request to disable
+validation or add a publication effect in the same file cannot follow the
+automatic route. Keep the rule independent of Cozy, Step IDs and filenames.
+
+## P22-22 — Migrate remaining internal IDs to UniversalId
 
 Phase 22 owns the remaining identifier migration. The common process
 execution and recovery work can proceed using the existing CNCF
@@ -259,6 +407,37 @@ and external references. Exercise new issuance and legacy lookup through
 ordinary Start, Advance, retry and delegated return. Verify that reopening
 an existing Session retains its original assignments, accepted results,
 evidence and repair history without reissuing work or repeating effects.
+
+## P22-23 — Native candidate CLI qualification
+
+On 2026-12-22 the Human deferred the five failing cases of
+`GoalPhaseNativeCandidateCliSpec` to stabilization. They were observed on
+`5ae70e72` with CNCF `aa95eecd`, in an explicitly selected run that the
+Human then chose to stop. The ordinary `test` selection excludes this suite
+and passed on the same source.
+
+- close an owned Step against actual integrated HEAD while retaining
+  unrelated edits and scoped whole-Phase evidence
+- close a Step with its already committed merge after checks and independent
+  review of the owned change
+- reject a foreign staged document before any selected staging or checks
+- reject unrelated replacement history before staging or checks without
+  rewriting accepted Steps
+- refuse review completion after actual HEAD or the global index drifts from
+  the retained candidate
+
+Original result: every case stopped when the fixture started the runtime with
+`--component-dev-dir`. CNCF returned `configuration.invalid`: "Packaged Scala
+tools require the actual selected CAR archive".
+
+The cause was in the specification. The fixture still used the retired
+development launch and sent no execution observation with its submissions. It
+now launches the packaged CAR, sends the observation for the issued role, and
+expects a repeated whole-Phase request to equal the first one, including its
+provider notice. On 2026-12-23 all five cases passed in one selected run on
+`5afee029` plus the corrections later committed with this record. The CNCF
+change that began refusing the old launch was not identified. Close this item
+after the five cases pass again on the committed source.
 
 ## P22-24 — Heavy specification qualification
 
@@ -305,9 +484,56 @@ Correct VectorMembershipRepairSpec first. Then run the unknown cases on their ow
 full selection, so that test defects are corrected together. Record product
 defects separately from test defects.
 
-The `sm-workflow` repository uses the number P22-24 for a list with different
-content and its own open cases, and also uses P22-20 to P22-23. Keep both
-lists when the repositories are merged.
+### Run of 2026-12-23 in the sm-workflow repository
+
+The `sm-workflow` repository recorded this run under the same number before the
+two histories were merged on 2026-12-24. Its results belong to `5ae70e72` and
+the corrections named below, not to the merged source.
+
+On 2026-12-23 the Human put the remaining corrections of specifications outside
+the ordinary `test` selection on hold and assigned them to stabilization.
+The run covered 17 previously unrun suites on `5ae70e72` with CNCF `aa95eecd`:
+232 cases passed and 27 failed. Corrections were then made in the
+specifications, with one product correction. Later runs used the local CNCF
+`0.5.8-SNAPSHOT` published on 2026-12-22 at 21:33 JST.
+
+These suites passed in full after correction: `Phase69ProgramImpactSpec`,
+`NativeDelegateTaskDeliveryCliSpec` and
+`NativeDelegateTaskScopeCorrectionCliSpec`.
+
+#### DeterministicRepairSpec
+
+The last completed run had 36 passes and 7 failures. Corrections followed for
+the cases marked "corrected". They compile, but two attempts to rerun this
+suite were stopped before any of its cases reported, so their results are
+unknown.
+
+| Case | Observed cause | State |
+| --- | --- | --- |
+| format the early Metals repair before compiling, testing and reviewing | Review checks no longer carry inline output | corrected: reads the public review excerpt |
+| retain one accepted revalidated edit and an unchanged pass | The fixture review had no execution observation | corrected |
+| retry formatting after a syntax repair | Failed checks no longer carry inline output | corrected: reads the structured diagnostics |
+| run default Scalafix after Metals returns no edit | Product defect: compiler text `{` was placed unquoted in a regular expression, and Advance failed with `PatternSyntaxException` | corrected in `ScalaMetalsRepair`, with a new regression case that has not run |
+| restore the original file after diagnostic repair and formatting fail revalidation | Scalafix was selected but reported no program definition for the admitted workspace, profile and operation, so no formatted candidate was compiled | open: decide whether fixture configuration or product owns it |
+| derive an exact token deletion from real pinned Scalafix | After the fixture enabled FixCheck, automatic repair skipped the failed check as `unsupported-check-kind` and issued a semantic repair | open: establish the intended owner of this repair |
+| preserve legal Scala 3 leaves while repairing an indented structural body | A failed `scala-lint` check gives its repair worker neither output text nor a recognized diagnostic | open: likely needs a product decision on exposing lint violations |
+
+#### Other open cases
+
+- `NativeCommonDelegateTaskCliSpec` (3) and `NativeDelegateTaskRequesterCliSpec`
+  (1) fail at startup with an installed command. The messages reject the
+  `AiRuntime` component identity or require an OpenAI routing profile.
+  `NativeDelegateTaskScopeCorrectionCliSpec` had similar failures and passed
+  once its fixture declared the companion capabilities and isolated the user's
+  home configuration. Whether that also corrects these four is unconfirmed.
+- `NativeSemanticResultProjectionCliSpec`, "read a selected real issued work and
+  file artifact using the packaged public Operation", stops at "fixture must
+  retain its exact issued work". It was not in the original run and its cause
+  is not established. Design adoption missing from the fixture is one candidate.
+
+Rerun `DeterministicRepairSpec` first, then attribute the open cases to a
+specification or product owner. Do not weaken or skip a check to obtain a
+pass. Preserve the original failed results.
 
 ## P22-25 — Carried P17-07 qualification
 
@@ -350,6 +576,38 @@ observed, and no result is claimed here. Confirm them in this order:
 
 A failure is a defect to correct in the owning workflow. The move from Phase 17
 is not evidence.
+
+## P22-27 — P17-07 requirements planned separately
+
+The `sm-workflow` repository added three requirements to P17-07 while that Step
+was completed in `sm-workflow-dev` at `2fdfb544`. The accepted Step did not
+examine them. They were kept here when the histories were merged on 2026-12-24.
+No result is claimed. The design remains in
+[Shared routing](phase-17.md#work-start-acknowledgement) of Phase 17.
+
+**GoalPhase launch fidelity.** Exercise implementation, repair, review and
+re-review through the installed adapter. Pass generated launch arguments
+without AI transcription. Substitute a nonexistent path and remove the
+read-only directive in separate cases. Reject both before worker launch
+and retain the discrepancy. Verify normal delivery uses the issued path.
+
+**Work start acknowledgement.** Exercise Prepared → Launched → WorkStarted
+→ Completed → Accepted for implementation, repair, review and re-review.
+Verify that launch alone grants no work start and completion alone grants
+no acceptance. Drop the acknowledgement response, read back the recorded
+decision and redeliver it once. Verify one start, rejection of a crossed
+worker, attempt or candidate, and no work on a superseded attempt.
+
+**Reviewer result delivery (Cozy P98-03-views).** Exercise review and
+re-review through the installed adapter. Confirm that each worker receives
+the correct result contract and that its verdict, findings, summary and
+evidence references reach the owner without parent AI transcription.
+Exercise both acceptance and a request for repair. Replay a passing summary
+with `outcome=completed` and verify no automatic conversion to `accept`,
+parent rewrite or duplicate review. Route correction to the same reviewer
+and verify the original and corrected submissions remain attributable.
+Confirm exactly one acceptance under
+[P22-20](#work-specific-result-validation-and-correction).
 
 ## Delivery method
 

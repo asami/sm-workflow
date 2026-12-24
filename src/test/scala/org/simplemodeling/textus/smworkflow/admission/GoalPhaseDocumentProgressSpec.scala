@@ -151,6 +151,22 @@ final class GoalPhaseDocumentProgressSpec extends AnyWordSpec with GivenWhenThen
       take(P.selectedPolicyC(_plan, _documents, _paths, _block(_empty), false)) shouldBe Some(P.Policy(_source))
     }
 
+    "retain the existing progress selection when a remaining Plan is adopted" in {
+      Given("an adopted Plan whose Steps and host candidate paths omit the selected documents")
+      val readonly = _plan.copy(steps = _plan.steps.map(step => step.copy(ownedPaths = step.ownedPaths.filterNot(_paths.contains))))
+      val selected = Some(P.Policy(_source))
+      When("adoption carries forward an absent or an existing progress policy")
+      val absent = take(P.retainedPolicyC(None, readonly, Vector.empty))
+      val covered = take(P.retainedPolicyC(None, _plan, _paths))
+      val retained = take(P.retainedPolicyC(selected, _plan, _paths))
+      Then("adoption never enables progress, and existing progress still requires its exact write scope")
+      absent shouldBe None
+      covered shouldBe None
+      retained shouldBe selected
+      _reject(P.retainedPolicyC(selected, readonly, _paths))
+      _reject(P.retainedPolicyC(selected, _plan, Vector.empty))
+    }
+
     "require both exact source filenames in every Step and the fixed host staging policy" in {
       Given("valid source bindings with two explicitly owned filenames")
       val implicitcoverage = _plan.copy(steps = _plan.steps.map(_.copy(ownedPaths = Vector("docs"))))

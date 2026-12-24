@@ -2,6 +2,7 @@ package org.simplemodeling.textus.smworkflow.admission
 
 import io.circe.Json
 import io.circe.parser.parse
+import io.circe.syntax.*
 import java.nio.file.{Files, Path}
 import org.goldenport.Consequence
 import org.goldenport.cncf.component.{Component, ComponentId, ComponentInstanceId}
@@ -26,7 +27,8 @@ import SplitPhaseExplicitPartitionFixture.take
 
 /** Reopens the actual pending GoalPhase review and exercises the ordinary public owner path.
   * @since   Nov. 30, 2026
-  * @version Nov. 30, 2026
+  *  version Nov. 30, 2026
+  * @version Dec. 23, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.PackagedRuntimeTestDeclaration])
@@ -76,7 +78,7 @@ final class GoalPhaseSuspendedReviewRouteSpec extends AnyWordSpec with Matchers 
     }
     socket.installSpiMembers(Vector(ResolvedSpiMember[AiRunner](runner,
       SpiMemberMetadata("ai-runner", _provider.name, ComponentInstanceId.default(_provider),
-        capabilities = Set("textus-ai.bounded-included-task.v1"), isDefault = true))))
+        capabilities = Set("textus-ai.bounded-included-task.v1", "textus-ai.generic-dispatch.v1"), isDefault = true))))
   }
 
   private def _call_c(owner: Subsystem, component: Component, actor: ExecutionContext, operation: String,
@@ -130,9 +132,9 @@ final class GoalPhaseSuspendedReviewRouteSpec extends AnyWordSpec with Matchers 
     plan: GoalPhaseOrderedProgression.Plan, runner: AiRunner): Issued = {
     var issued = Option.empty[Issued]
     val input = host.goal.input
-    val parameters = _parameters + (GoalPhaseApiReview.maxBytes.name -> "1")
+    val parameters = _parameters ++ Map(GoalPhaseApiReview.maxBytes.name -> "1",
+      "textus.resource.url.file.roots" -> root.resolve("repository").toString)
     _with_runtime_(root, "Goal", Some(host), parameters) { (owner, component, actor, prepare) =>
-      _install_runner(component, runner)
       prepare(call => for {
         _ <- call.setupC(_setup_commands_(root, "Goal").size)
         selection = _goal_selection_(input, "suspended-review-selection", "suspended-review-start")
@@ -146,6 +148,16 @@ final class GoalPhaseSuspendedReviewRouteSpec extends AnyWordSpec with Matchers 
       val started = read_value[V.GoalPhaseStartResult](take(_call_c(owner, component, actor, "startGoalPhase",
         NativeWorkflowOperationInputFixture.goal(input))))
       val session = InstanceIdentity(started.sessionId)
+      val (phasedesign, stepdesign) = GoalPhaseStrategyDesignFixture.designs(plan)
+      Vector("phase" -> phasedesign.asJson, "step" -> stepdesign.asJson).foreach { case (kind, design) =>
+        GoalPhaseStrategyDesignFixture.admit(root, session.value, _origin, kind, design,
+          read_value[V.GoalPhaseAdvanceResult](take(_advance_c(owner, component, actor, session))),
+          input => read_value[V.GoalPhaseStrategicClaimResult](take(_call_c(owner, component, actor,
+            "claimGoalPhaseStrategicAttempt", List(Property("input", input, None))))),
+          report => read_value[V.GoalPhaseAdvanceResult](take(_call_c(owner, component, actor,
+            "reportGoalPhaseStrategicObservation", List(Property("input", report, None))))))
+      }
+      _install_runner(component, runner)
       val implementation = read_value[V.GoalPhaseAdvanceResult](take(_advance_c(owner, component, actor, session)))
       implementation.work.map(_.kind) shouldBe Some("ImplementStep")
       val file = root.resolve("repository").resolve(_source_path)
@@ -157,7 +169,7 @@ final class GoalPhaseSuspendedReviewRouteSpec extends AnyWordSpec with Matchers 
       val submitted = take(_submit_implementation_c(owner, component, actor, work))
       read_value[V.GoalPhaseWorkSubmissionResult](submitted).accepted shouldBe true
       val response = take(_advance_c(owner, component, actor, session))
-      read_control_value[V.GoalPhaseAdvanceResult](response).message should include("complete-review-package-unavailable")
+      read_control_value[V.GoalPhaseAdvanceResult](response).message should include("complete-review-package-too-large")
       read_value[V.GoalPhaseAdvanceResult](response).work.map(_.kind) shouldBe Some("ReviewStep")
       val target = _target(response, component)
       prepare(call => call.goalCurrentC(session).map(before => issued = Some(Issued(session, target, before))))
@@ -235,7 +247,7 @@ final class GoalPhaseSuspendedReviewRouteSpec extends AnyWordSpec with Matchers 
           }
           val original = read_outcome()
           original.getString("status") shouldBe Some("not-dispatched")
-          original.getString("reason") shouldBe Some("complete-review-package-unavailable")
+          original.getString("reason") shouldBe Some("complete-review-package-too-large")
           original.getString("resultJson") shouldBe None
           calls shouldBe empty
           val continued = _advance_c(owner, component, actor, session, Some(resource))

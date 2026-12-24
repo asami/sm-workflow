@@ -15,12 +15,27 @@ import GoalPhaseNativeWork as W
 
 /** Immutable ownership and outcome retained alongside the unchanged WorkOrder suspension.
   * @since   Nov. 30, 2026
-  * @version Nov. 30, 2026
+  *  version Nov. 30, 2026
+  * @version Dec. 23, 2026
   */
 private[admission] object GoalPhaseSuspendedReviewRoute {
-  final case class Scope(resource: String, binding: A.Binding)
+  /** The earlier binding identifies records saved before a release kept the
+    * API assignment of its unstarted attempt.
+    */
+  final case class Scope(resource: String, binding: A.Binding, earlier: Option[A.Binding] = None)
   final case class Saved(native: Boolean, outcome: Option[A.Outcome])
   final case class Storage(storeName: String, collection: DataStore.CollectionId)
+
+  /** A caller fallback reissues the same review for Codex. A release still
+    * follows the API assignment of the attempt that never started.
+    */
+  def scope(resource: String, original: A.Binding, input: W.Request): Scope = {
+    def _uses_api_(profile: Option[GoalPhaseOperatingProfiles.Capture]) =
+      profile.flatMap(_.dispatchDecision).exists(_.transport == "api")
+    val current = original.copy(profile = input.operatingProfile)
+    if (_uses_api_(original.profile) && !_uses_api_(input.operatingProfile)) Scope(resource, original, Some(current))
+    else Scope(resource, current)
+  }
 
   def storage(storeName: String, continuations: DataStore.CollectionId): Option[Storage] = continuations match {
     case DataStore.CollectionId.EntityStore(collection) =>
@@ -38,7 +53,17 @@ private[admission] object GoalPhaseSuspendedReviewRoute {
   def ownsReference(reference: ContextReference): Boolean =
     reference.identity.startsWith(_prefix)
 
-  def loadC(core: ActionCall.Core, policy: Storage, scope: Scope): Consequence[Option[Saved]] = for {
+  def loadC(core: ActionCall.Core, policy: Storage, scope: Scope): Consequence[Option[Saved]] =
+    scope.earlier.map(binding => Scope(scope.resource, binding)).fold(_load_saved_c(core, policy, scope)) { earlier =>
+      for {
+        selection <- _scope_c(earlier)
+        owner <- _load_c(core, policy, _key(scope, "owner"))
+        saved <- _load_saved_c(core, policy, if (owner.exists(row => row == _ownership(selection,
+          row.hcursor.get[String]("invocation").toOption))) earlier else scope)
+      } yield saved
+    }
+
+  private def _load_saved_c(core: ActionCall.Core, policy: Storage, scope: Scope): Consequence[Option[Saved]] = for {
     selection <- _scope_c(scope)
     owner <- _load_c(core, policy, _key(scope, "owner"))
     result <- _load_c(core, policy, resultReference(scope).identity)

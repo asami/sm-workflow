@@ -1686,6 +1686,13 @@ Unknown or possibly active effects require observation and the applicable
 admission route, not a blind retry; confirmed nonstart remains distinct.
 
 
+For an exact claimed `ImplementStep` that received a task-name collision
+before starting, use `retry_launch_name_collision` with the saved claimed
+`PREPARED` state and a fresh read of the same issued Request. Provide the exact
+tool refusal and the observed terminal status of the unrelated occupant in
+the [caller recovery contract](../../docs/spec/native-host-execution.md#forward-goalphase-and-bounded-task-logical-dispatch).
+Use the returned launch once with the normal `launched` and `complete` route.
+
 For `sm-workflow.phase-design-state.v1` with `disposition=caller-ready`,
 follow the [Phase and Step design caller](../../docs/spec/native-host-execution.md#phase-and-step-design-caller)
 using the runtime's captured caller identity, versioned model and reasoning

@@ -65,13 +65,26 @@ private[smworkflow] object GoalPhaseReviewFollowup {
         (kind == "ReviewStep" || kind == "ReviewPhase") && (!request.actionable || kind == "ReviewStep"))) Consequence.unit
     else F.invalid("Review follow-up requires one exact Step validation or review scope, or a concrete Human question")
 
-  def firstRequestC(work: Option[W.Request], result: W.Result): Consequence[Unit] =
+  def firstRequestC(work: Option[W.Request], result: W.Result, used: Set[String] = Set.empty): Consequence[Unit] =
     if (result.reviewFollowup.forall(request => !request.actionable || work.exists(actual =>
-        actual.review.exists(context => !context.qualification.exists(q => applies(q.target)) &&
+        actual.review.exists(context => !used(request.kind) &&
+          (request.kind != "test-only" || !context.qualification.exists(q =>
+            applies(q.target) && GoalPhaseReviewTestReselection.captured(q.target).isEmpty)) &&
           !context.priorReviews.exists(previous => previous.kind == "ReviewStep" && previous.step == actual.stepIdentity &&
-            actual.candidate.contains(previous.candidate) && previous.result.reviewFollowup.exists(_.actionable))))))
+            actual.candidate.contains(previous.candidate) && previous.result.reviewFollowup.exists(_.kind == request.kind))))))
       Consequence.unit
-    else F.invalid("This candidate already used its bounded independent review follow-up")
+    else F.invalid("This Step candidate already used the requested independent review follow-up action")
+
+  /** An issued legacy report after scope correction can request evidence
+    * without supplying a business question. The owner selects the suite
+    * explicitly; prose is never an execution input. */
+  def scopeEvidenceGap(result: W.Result, used: Set[String]): Boolean =
+    used("review-scope") && !used("test-only") && result.outcome == "decision-needed" &&
+      result.reviewFollowup.isEmpty && result.findings.isEmpty &&
+      result.planRevision.isEmpty && result.dependencyProposal.isEmpty && result.completionConditions.isEmpty &&
+      result.reviewObservations.isEmpty && result.fixAssessment.isEmpty &&
+      result.issueReport.exists(report => report.deferredIssues.isEmpty &&
+        report.dispositions.nonEmpty && report.dispositions.forall(_.disposition == "RESOLVED"))
 
   // Read the exact public record before the generated base DTO drops adjuncts.
   def fromResultC(record: Record): Consequence[Option[Request]] = for {
@@ -91,6 +104,9 @@ private[smworkflow] object GoalPhaseReviewFollowup {
   private[admission] def missingCandidateSuite(suite: String, candidate: Vector[String],
     receipts: Vector[RepositorySyncNativeMergeValidation.Receipt]): Boolean =
     suitesValid(Vector(suite)) && candidate.contains("src/test/scala/" + suite.replace('.', '/') + ".scala") &&
+      missingSuite(suite, receipts)
+
+  def missingSuite(suite: String, receipts: Vector[RepositorySyncNativeMergeValidation.Receipt]): Boolean =
       !receipts.exists(_.sbt.filter(_.outcome == WorkflowSbtValidation.Outcome.Succeeded)
         .flatMap(_.selection).exists(selection => selection.testsRun > 0 && selection.testClasses.contains(suite)))
 

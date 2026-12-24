@@ -14,7 +14,8 @@ import GoalPhaseOrderedProgression as O
   * @since   Oct. 18, 2026
   *  version Oct. 26, 2026
   *  version Nov. 29, 2026
-  * @version Dec.  2, 2026
+  *  version Dec.  2, 2026
+  * @version Dec. 24, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseFixIssues {
@@ -103,10 +104,13 @@ private[smworkflow] object GoalPhaseFixIssues {
       ordinal <- d.findingOrdinal if recurring.count(_.findingOrdinal.contains(ordinal)) == 1
       finding <- result.findings.lift(ordinal - 1)
     } yield _recurring_review_issue(prior, finding, reference.identity)).toSet
+    phasescope = "phase:" + review.selectedPlan.phase
+    // An accepted Step may carry an open finding. Only its explicit recurrence
+    // in this Phase review makes it eligible; the issue keeps its Step scope.
     selected = state.issues.filter(i => i.evidenceReference == reference.identity &&
-      i.repository == review.selectedPlan.repository && i.step == "phase:" + review.selectedPlan.phase &&
-      i.source == "REVIEW" && i.status == "OPEN" &&
-      (observed(i) || (opened(i.identity) && result.findings.contains(i.summary))))
+      i.repository == review.selectedPlan.repository && i.source == "REVIEW" && i.status == "OPEN" &&
+      ((observed(i) && (i.step == phasescope || review.completed.exists(_.step == i.step))) ||
+        (i.step == phasescope && opened(i.identity) && result.findings.contains(i.summary))))
   } yield new AdoptedDeferral(review, result, successor, reference, conditions.toSet, selected, state.history, earlier)
 
   private val _statuses = Set("OPEN", "DECLINED", "RESOLVED", "REOPENED", "DEFERRED")
@@ -490,6 +494,31 @@ private[smworkflow] object GoalPhaseFixIssues {
       _correspondence(updated, repository, Some(step)))
     _ <- validateC(measured)
   } yield measured
+
+  /** A Human deferral is retained as an issue so that every later review receives it. */
+  private[admission] def deferReviewTestsC(previous: Option[State], repository: String, step: String,
+    checks: Vector[(GoalPhaseNativeValidation.Check, Vector[String])], rationale: String,
+    evidence: String): Consequence[State] = {
+    val state = previous.getOrElse(State(Vector.empty, Vector.empty, None))
+    val next = checks.foldLeft(state) { case (prior, (check, suites)) =>
+      val source = check.wireKind + ":" + check.identity
+      val existing = prior.issues.find(i => i.repository == repository && i.step == step &&
+        i.source == "TEST" && i.sourceIdentity.contains(source))
+      val summary = "Human direction deferred selected check " + check.identity + " (" + check.wireKind +
+        ") without an accepted result. Its tests are not run evidence and need no new request in this Step: " +
+        suites.mkString(", ") + ". Rationale: " + _bounded(rationale) +
+        existing.fold("")(issue => " Earlier record: " + _bounded(issue.summary))
+      val opened = if (existing.nonEmpty) prior
+        else _new(prior, repository, step, "TEST", Some(source), summary, evidence)
+      val issue = existing.getOrElse(opened.issues.last)
+      _update(opened, issue.copy(status = "DEFERRED", summary = summary, evidenceReference = evidence), evidence)
+    }
+    val measured = _movement_at(next, state.history.size, repository, Some(step), evidence,
+      _correspondence(next, repository, Some(step)))
+    validateC(measured).map(_ => measured)
+  }
+  private def _bounded(text: String): String =
+    text.codePoints().limit(2048).toArray.map(cp => new String(Character.toChars(cp))).mkString
 
   private def _new(state: State, repository: String, step: String, source: String,
     sourceIdentity: Option[String], summary: String, evidence: String): State = {

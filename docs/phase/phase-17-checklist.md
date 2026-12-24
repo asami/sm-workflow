@@ -89,6 +89,11 @@ candidates. Leave uncovered conditions open.
   Verify the installed adapter delivers the complete generated instructions
   on first launch. Exercise a missing read-only line and preserve the actual
   mismatch without recording a successful dispatch.
+  The launch fidelity, work start acknowledgement and reviewer result delivery
+  requirements were planned in the `sm-workflow` repository without evidence from
+  this Step. They are tracked in
+  [P22-27](phase-22.md#p22-27--p17-07-requirements-planned-separately) and count as
+  not verified.
 - [x] P17-08 (X7, completed at `bbfa711c`): In a controlled installed environment, verify delegate
   dispatch through checks, local commit, required `publishLocal`, return and
   requester adoption/re-entry. Preserve evidence and fence out duplicate
@@ -117,6 +122,20 @@ candidates. Leave uncovered conditions open.
   worker status, changed files and a late result. Require reconciliation
   before retry in each ambiguous case. Verify consumer integration against
   the selected artifact without claiming an unrelated private JAR Return.
+  **Cozy Phase 98 re-review recovery.** Replay the retained P98-01-model
+  sequence with a worker that failed its only handoff read, exited without
+  review or submission, and left its name occupied. Verify one fresh name
+  and attempt for the same Session, WorkOrder and candidate, exact generated
+  instructions, independent read-only review and one accepted result.
+  Retain both failures and the successful compile and test evidence with
+  zero repeat validations or repair charges. Race two retries and resume
+  again after acceptance. Verify no duplicate dispatch. For a live or
+  uncertain worker, changed candidate, partial work or late result, require
+  reconciliation before another launch.
+  **General reassignment.** Vary the missing input, read count and diagnostic.
+  Reassign only a confirmed terminated pre-work attempt without outstanding
+  effects or results. A lost acknowledgement, a legacy worker with unknown
+  activity or a started worker requires reconciliation before reassignment.
 
 - [x] P17-09 (X8, `sm-review-commit`, completed at `75731257`): Review the exact selected uncommitted
   diff through the shared route and commit it locally only with eligible

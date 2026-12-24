@@ -220,7 +220,7 @@ final class GoalPhaseNativeExecutionSpec extends AnyWordSpec with Matchers with 
       configured.executionOrigin.get.current shouldBe _origin.current
       configured.executionOrigin.get.current.profile shouldBe profile
     }
-    "reject partial configuration when an operation of the canonical normal host executes" in {
+    "reject partial configuration when the canonical normal host is created" in {
       Given("normal host values and persistence settings with exactly one operational half configured")
       val prefix = "sm-workflow.goal-phase.persistence."
       val base = ThreeWorkflowNormalHostFixture.values(Path.of("/spec/repository")) ++ Map(
@@ -230,8 +230,8 @@ final class GoalPhaseNativeExecutionSpec extends AnyWordSpec with Matchers with 
         prefix + "continuation-collection" -> ThreeWorkflowNormalHostFixture.collection("continuations"))
       val partial = Vector(Map(WorkflowExecutionProfileParameters.declaration.name -> _mapping_json.noSpaces),
         Map(GoalPhaseNativeExecution.declaration.name -> _origin_json.noSpaces))
-      def _advance_(extra: Map[String, String]): String = {
-        val owner = _subsystem((base ++ extra).view.mapValues(ConfigurationValue.StringValue.apply).toMap)
+      def _advance_(): String = {
+        val owner = _subsystem(base.view.mapValues(ConfigurationValue.StringValue.apply).toMap)
         val component = take(ThreeWorkflowRuntimeParameters.factory.primaryFactory.createPrimaryC(_create(owner)))
         owner.add(component)
         val response = owner.executeOperationResponseInContext(Request.of(component = component.name,
@@ -240,11 +240,15 @@ final class GoalPhaseNativeExecutionSpec extends AnyWordSpec with Matchers with 
         response.isSuccess shouldBe false
         response.toString
       }
-      When("the actual normal factory admits each parameter snapshot and an ordinary operation executes")
-      val rejected = partial.map(_advance_)
-      val unmapped = _advance_(Map.empty)
-      Then("both operations reject the missing operational half before storage or execution can be bound")
-      rejected.foreach(_ should include("requires both profiles and origin"))
+      When("the actual normal factory consumes each snapshot and a host without either half executes an operation")
+      val rejected = partial.map(extra => ThreeWorkflowRuntimeParameters.factory.primaryFactory.createPrimaryC(
+        create((base ++ extra).view.mapValues(ConfigurationValue.StringValue.apply).toMap)))
+      val unmapped = _advance_()
+      Then("both partial hosts are refused before storage or execution can be bound")
+      rejected.foreach { result =>
+        result.isSuccess shouldBe false
+        result.toString should include("requires both profiles and origin")
+      }
       unmapped should not include "requires both profiles and origin"
       GoalPhaseNativeExecution.validatePairC(null, None).isSuccess shouldBe false
       GoalPhaseNativeExecution.validatePairC(None, None).isSuccess shouldBe true

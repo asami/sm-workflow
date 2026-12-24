@@ -7,7 +7,7 @@ import org.goldenport.protocol.Property
 import org.simplemodeling.textus.smworkflow.preparation.NativeHumanDecisionPreparation
 import org.goldenport.cncf.processexecution.SbtOperation
 import org.goldenport.Consequence
-import org.goldenport.cncf.component.{Component, ComponentId, ComponentInstanceId}
+import org.goldenport.cncf.component.{Component, ComponentCreate, ComponentId, ComponentInstanceId, ComponentOrigin}
 import org.goldenport.cncf.context.ExecutionContext
 import org.goldenport.cncf.spi.{ResolvedSpiMember, SpiMemberMetadata}
 import org.goldenport.cncf.spi.ai.runner.{AiChatRequest, AiChatResponse, AiGenerateRequest, AiGenerateResponse,
@@ -17,11 +17,15 @@ import org.goldenport.cncf.workflow.WorkflowInstancePersistence.InstanceIdentity
 import org.goldenport.cncf.workflow.WorkflowProtocolV1.*
 import org.scalatest.GivenWhenThen
 import org.scalatest.wordspec.AnyWordSpec
+import org.simplemodeling.textus.smworkflow.SmWorkflowComponent
 import org.simplemodeling.textus.smworkflow.value as V
 import scala.jdk.CollectionConverters.*
 import GoalPhaseNativeWork as W
 import GoalPhaseReviewFollowup as R
 import GoalPhaseReviewFollowupFailure.given
+import GoalPhaseOrderedHumanDecision as H
+import GoalPhaseOrderedProgression as O
+import GoalPhaseNativeRun as F
 import SplitPhaseExplicitPartitionFixture.take
 
 /**
@@ -34,23 +38,31 @@ final class GoalPhaseReviewFollowupSpec extends AnyWordSpec with GivenWhenThen w
   override protected def recoveryStrategyFixture: Boolean = true
 
   private var _fail_followup = false
-  private var _candidate_suite = false
+  private var _candidate_suite_scope = Option.empty[String]
   private val _suite = classOf[qualificationfixture.QualificationProductSpec].getName
   private val _suite_path = "src/test/scala/" + _suite.replace('.', '/') + ".scala"
+  private val _suite_directory = _suite_path.substring(0, _suite_path.lastIndexOf('/'))
 
   private def _sbt_process_count(root: Path): Int =
     Files.readAllLines(root.resolve("sbt-executions.txt")).asScala.distinct.size
 
   override protected def _recovery_plan: GoalPhaseOrderedProgression.Plan = {
     val plan = super._recovery_plan
-    if (!_candidate_suite) plan
-    else plan.copy(steps = plan.steps.map(step => step.copy(ownedPaths = step.ownedPaths :+ _suite_path)))
+    _candidate_suite_scope.fold(plan)(scope =>
+      plan.copy(steps = plan.steps.map(step => step.copy(ownedPaths = step.ownedPaths :+ scope))))
   }
 
   override protected def recoveryHost(root: Path): ThreeWorkflowRuntimeParameters.Definition = {
     val host = super.recoveryHost(root)
-    if (!_candidate_suite) host
-    else host.copy(goal = host.goal.copy(candidatePaths = host.goal.candidatePaths :+ _suite_path))
+    _candidate_suite_scope.fold(host)(scope =>
+      host.copy(goal = host.goal.copy(candidatePaths = host.goal.candidatePaths :+ scope)))
+  }
+
+  private def _write_candidate_suite(root: Path): Unit = {
+    val file = root.resolve("repository").resolve(_suite_path)
+    Files.createDirectories(file.getParent)
+    Files.copy(Path.of(_suite_path), file)
+    ()
   }
 
   override protected def _prepare_sbt_build_(root: Path, scenario: String): Unit = {
@@ -83,7 +95,8 @@ final class GoalPhaseReviewFollowupSpec extends AnyWordSpec with GivenWhenThen w
       .add("workspaceGrants", Json.fromValues(_rows_(original, "workspaceGrants") ++ _rows_(additional, "workspaceGrants"))))
   }
 
-  private def _submit_(episode: RecoveryEpisode, id: String, result: W.Result, identity: String): Unit = {
+  private def _submit_(episode: RecoveryEpisode, id: String, result: W.Result, identity: String,
+    accepted: Boolean = true): (W.Request, ContinuationResult[W.Result]) = {
     var retained = Option.empty[WorkflowInteraction[W.Request, Nothing]]
     episode.prepare(call => call.goalWorkC(InstanceIdentity(id)).map(value => { retained = Some(value); () }))
     val work = retained.get
@@ -98,12 +111,63 @@ final class GoalPhaseReviewFollowupSpec extends AnyWordSpec with GivenWhenThen w
         ThreeWorkflowExternalEvidencePorts.key(identity, "1"), reference, reviewer, binding)))
     val wire = io.circe.parser.parse(take(NativeWorkflowOperationInputFixture.goalWorkResult(result).toRecord().toJsonStringC)).toOption.get
     val raw = result.reviewFollowup.fold(wire)(value => wire.mapObject(_.add("reviewFollowup", value.asJson)))
-    episode.invoke[V.GoalPhaseWorkSubmissionResult]("submitGoalPhaseWorkResult", List(
+    val properties = List(
       Property("sessionId", id, None), Property("result", GoalPhaseNativeMetadata.record(raw), None),
       Property("resultReference", V.WorkflowArtifactReference(identity, "1"), None),
       Property("executionEvidence", V.WorkflowExecutionEvidence(Vector(V.WorkflowArtifactReference(identity, "1")),
-        Some(reviewer), None, None), None))).accepted shouldBe true
+        Some(reviewer), None, None), None))
+    if (accepted) episode.invoke[V.GoalPhaseWorkSubmissionResult]("submitGoalPhaseWorkResult", properties).accepted shouldBe true
+    else episode.call("submitGoalPhaseWorkResult", properties).isSuccess shouldBe false
+    order.input.get.value -> completion
   }
+
+  private def _issue_legacy_scope_question_(episode: RecoveryEpisode, id: String,
+    earlier: (W.Request, ContinuationResult[W.Result]), resumed: String,
+    scope: (W.Request, ContinuationResult[W.Result]), incomplete: (W.Request, ContinuationResult[W.Result])): Unit =
+    episode.prepare { call => for {
+      catalog <- GoalPhaseRuntimeCatalog.loadC()
+      host = recoveryHost(episode.root)
+      target = host.target
+      installation = H.Installation(new H.EvidencePort {
+        def admitC(core: org.goldenport.cncf.action.ActionCall.Core,
+          question: WorkflowInteraction[H.Input, Nothing], result: ContinuationResult[H.Answer],
+          participant: String): Consequence[Unit] =
+          Consequence.securityPermissionDenied("This fixture registers no Human answer")
+      })
+      declaration = F.Declaration(_configuration_, _collection_("instances"), _collection_("continuations"),
+        host.goal.input, org.simplemodeling.textus.smworkflow.runtime.RepositoryGitRuntimePrograms.Target(
+          Path.of(target.root), target.localBranch, target.remote, target.remoteBranch, target.endpoint),
+        host.goal.candidatePaths, humanDecision = Some(installation))
+      storage <- WorkflowComponentStorage.bindC(
+        ComponentCreate(call.core.component.get.subsystem.get, ComponentOrigin.Builtin),
+        SmWorkflowComponent.componentId, _configuration_, Vector(catalog.definition),
+        _collection_("instances"), _collection_("continuations"))
+      starts <- storage.bindMechanicalC(F.startOperation, F.codec)
+      started <- starts.loadRetainedC(F.reference(id))(using call.executionContext).flatMap(
+        _.fold(Consequence.stateConflict[WorkflowManagedMechanicalTransition.Retained[F.Payload]](
+          "The fixture has no saved Start"))(Consequence.success))
+      session = F.Session(storage, started, started.receipt.payload.value.participantIdentity, started.current)
+      original = earlier._1
+      snapshot = original.candidate.get
+      initial <- O.startC(original.selectedPlan, original.originalBase, session.started.receipt.payload.value.repairPolicy)
+      inspect <- initial.acceptC(O.SemanticCompleted(initial.next.asInstanceOf[O.Semantic].key, "Fixture implementation"))
+      validation <- inspect.acceptC(O.CandidateObserved(snapshot))
+      reviewed <- validation.acceptC(O.ChecksObserved(snapshot, original.selectedPlan.steps.head.checks,
+        original.checksReceipt.get, true))
+      stopped <- reviewed.acceptC(O.ReviewAdmitted(reviewed.next.asInstanceOf[O.Semantic].key,
+        snapshot, original.checksReceipt.get, earlier._2.resultReference.identity, O.ReviewOutcome.Human))
+      reassigned <- stopped.acceptC(O.DecisionResumptionAdmitted(resumed))
+      corrected <- reassigned.acceptC(O.ReviewAdmitted(reassigned.next.asInstanceOf[O.Semantic].key,
+        snapshot, original.checksReceipt.get, scope._2.resultReference.identity, O.ReviewOutcome.Followup))
+      legacy <- corrected.acceptC(O.ReviewAdmitted(corrected.next.asInstanceOf[O.Semantic].key,
+        snapshot, original.checksReceipt.get, incomplete._2.resultReference.identity, O.ReviewOutcome.Human))
+      port = new H.Port(declaration, catalog.definition, installation,
+        (_, _, _) => Consequence.stateConflict("This fixture only issues the old question"),
+        (_, _, _, _, _) => Consequence.stateConflict("This fixture only issues the old question"), _ => Consequence.unit)
+      issues <- GoalPhaseFixIssues.completedAccumulatedC(incomplete._1, incomplete._2.result.value,
+        incomplete._2.resultReference.identity, Vector.empty)
+      answer <- port.advanceC(H.Source(session, incomplete._1.copy(issues = issues), legacy, session.current, incomplete._2, None), call.core)
+    } yield { answer.kind shouldBe "Human"; () } }
 
   private def _submit_profiled_(episode: RecoveryEpisode, id: String, outcome: String, identity: String): Unit = {
     var properties = List.empty[Property]
@@ -268,7 +332,7 @@ final class GoalPhaseReviewFollowupSpec extends AnyWordSpec with GivenWhenThen w
     s"qualify the missing candidate suite $frontier" in {
       Given("a checked Step whose staged source includes one registered suite and whose successful prefix has no suite result")
       val root = freshRecoveryRoot("missing-candidate-suite")
-      _candidate_suite = true
+      _candidate_suite_scope = Some(_suite_path)
       var id = ""
       var source = ""
       var attempts = Vector.empty[String]
@@ -312,9 +376,7 @@ final class GoalPhaseReviewFollowupSpec extends AnyWordSpec with GivenWhenThen w
           id = episode.start().sessionId
           val work = episode.advance(id)
           withClue(work.message) { work.work.map(_.kind) shouldBe Some("ImplementStep") }
-          val suitefile = root.resolve("repository").resolve(_suite_path)
-          Files.createDirectories(suitefile.getParent)
-          Files.copy(Path.of("src/test/scala").resolve(_suite.replace('.', '/') + ".scala"), suitefile)
+          _write_candidate_suite(root)
           if (returned) {
             Files.writeString(root.resolve("repository/value.txt"), "selected semantic change\n")
             _submit_profiled_(episode, id, "completed", "profiled-fixture-implementation")
@@ -359,7 +421,7 @@ final class GoalPhaseReviewFollowupSpec extends AnyWordSpec with GivenWhenThen w
             episode.current(id).identity.value shouldBe id
           }
         }
-      } finally _candidate_suite = false
+      } finally _candidate_suite_scope = None
     }
     }
 
@@ -376,12 +438,18 @@ final class GoalPhaseReviewFollowupSpec extends AnyWordSpec with GivenWhenThen w
         val review = episode.advance(id)
         review.work.map(_.kind) shouldBe Some("ReviewStep")
         take(review.issuedWorkContext.get.context.toJsonStringC) should include("reviewFollowup")
-        issued = review.issuedWorkContext.get.continuationId
+        val first = review.issuedWorkContext.get.continuationId
         source = episode.current(id).history.find(_.currentProgression.exists(_.value == "phase.Validation")).get.revision.value.toString
         original = episode.retained(id, source, "validation")
         original.get.payload.receipts.map(_.identity) shouldBe Vector("compile", "compile-second")
         compileExecutions(root).size shouldBe 2
-        When("the actual independent result requests the exact additional registered suite")
+        When("the independent reviewer first requests a scope correction, then requests a specific registered suite")
+        _submit_(episode, id, W.Result("decision-needed", "Review the complete issued scope",
+          Vector.empty, reviewFollowup = Some(R.Request("review-scope"))), "initial-review-scope")
+        val corrected = episode.advance(id)
+        issued = corrected.issuedWorkContext.get.continuationId
+        issued should not be first
+        _sbt_process_count(root) shouldBe 2
         _submit_(episode, id, W.Result("decision-needed", "Need the named test execution before reviewing the complete diff",
           Vector.empty, reviewFollowup = Some(R.Request("test-only", Some(Vector(_suite))))), "initial-incomplete-review")
       }
@@ -404,7 +472,138 @@ final class GoalPhaseReviewFollowupSpec extends AnyWordSpec with GivenWhenThen w
         episode.advance(id).issuedWorkContext shouldBe review.issuedWorkContext
         episode.current(id).revision shouldBe record.revision
         _sbt_process_count(root) shouldBe 3
+        _submit_(episode, id, W.Result("decision-needed", "Repeat review scope",
+          Vector.empty, reviewFollowup = Some(R.Request("review-scope"))), "duplicate-scope", accepted = false)
+        _submit_(episode, id, W.Result("decision-needed", "Repeat test",
+          Vector.empty, reviewFollowup = Some(R.Request("test-only", Some(Vector(_suite))))), "duplicate-suite", accepted = false)
+        episode.current(id).revision shouldBe record.revision
       }
+    }
+
+    "select an explicit suite after scope correction with or without the legacy pending question" in {
+      import GoalPhaseFixIssues as I
+      for (pending <- Vector(false, true)) {
+        Given("the same checked Step after review scope correction, with a second evidence-only review")
+        val root = freshRecoveryRoot(if (pending) "legacy-scope-question" else "review-evidence-wait")
+        var id = ""
+        var original = Option.empty[GoalPhaseNativeValidation.Saved]
+        withRecoveryEpisode(root, initialize = true) { episode =>
+          id = episode.start().sessionId
+          episode.submitImplementation(episode.advance(id)).accepted shouldBe true
+          episode.advance(id).work.map(_.kind) shouldBe Some("ReviewStep")
+          val validation = episode.current(id).history.find(_.currentProgression.exists(_.value == "phase.Validation")).get
+          original = episode.retained(id, validation.revision.value.toString, "validation")
+          val earlier = _submit_(episode, id, W.Result("decision-needed", "The earlier review requires a decision",
+            Vector("An earlier concern needs independent reassessment")), "fixture-earlier-independent-review")
+          val question = episode.advance(id)
+          question.kind shouldBe "Human"
+          val resumed = V.WorkflowArtifactReference("fixture-resume-before-scope", "1")
+          val answer = V.GoalPhaseOrderedDecisionAnswer("ResumeAssignedWork", "Fixture authorizes ordinary re-review")
+          val evidence = V.WorkflowExecutionEvidence(Vector(resumed), Some("participant"), None, None)
+          episode.prepare { call => for {
+            prepared <- NativeHumanDecisionPreparation.goalC(question.human.get.humanDecisionContext.get,
+              answer, resumed, evidence, "participant", "normal-development-host", call.executionContext.clock.instant().minusSeconds(60))
+            _ <- call.createC("host_evidence", prepared.recordIdentity, prepared.record)
+          } yield () }
+          episode.invoke[V.GoalPhaseOrderedDecisionSubmissionResult]("submitGoalPhaseOrderedDecision",
+            List(Property("sessionId", id, None), Property("answer", answer, None),
+              Property("resultReference", resumed, None), Property("executionEvidence", evidence, None))).accepted shouldBe true
+          episode.advance(id).work.map(_.kind) shouldBe Some("ReviewStep")
+          val scope = _submit_(episode, id, W.Result("decision-needed", "Review the complete issued scope",
+            Vector.empty, issueReport = Some(I.Report(Vector(I.Disposition("issue-1", "NOT_REVIEWED",
+              "The issued scope was only partly reviewed", None)))),
+            reviewFollowup = Some(R.Request("review-scope"))), "fixture-scope-correction")
+          episode.advance(id).work.map(_.kind) shouldBe Some("ReviewStep")
+          val stopped = _submit_(episode, id, W.Result("decision-needed", "Validation evidence remains missing", Vector.empty,
+            issueReport = Some(I.Report(Vector(I.Disposition("issue-1", "RESOLVED",
+              "Retained evidence resolves the earlier independent finding", None))))),
+            "fixture-evidence-only-review")
+          if (pending) _issue_legacy_scope_question_(episode, id, earlier, resumed.identity, scope, stopped)
+          else {
+            val before = episode.current(id)
+            val waiting = episode.advance(id)
+            waiting.kind shouldBe "Wait"
+            waiting.message should include("reviewFollowupSuite")
+            episode.current(id).history shouldBe before.history
+          }
+        }
+        withRecoveryEpisode(root) { episode =>
+          When("the authenticated participant explicitly selects one missing fixed suite")
+          val before = episode.current(id)
+          def _select_(suite: String) = NativeWorkflowOperationInputFixture.advance(id) :+ Property("reviewFollowupSuite", suite, None)
+          episode.call("advanceGoalPhase", _select_("example.UnregisteredSpec")).isSuccess shouldBe false
+          episode.current(id).history shouldBe before.history
+          episode.invoke[V.GoalPhaseAdvanceResult]("advanceGoalPhase", _select_(_suite)).kind shouldBe "Wait"
+          val selected = episode.current(id)
+          selected.history.dropRight(1) shouldBe before.history
+          selected.suspension shouldBe None
+          _sbt_process_count(root) shouldBe 1
+        }
+        withRecoveryEpisode(root) { episode =>
+          Then("ordinary Advance runs only the supplemental suite and issues independent review on the same candidate")
+          val review = episode.advance(id)
+          withClue(review.message) { review.work.map(_.kind) shouldBe Some("ReviewStep") }
+          val current = episode.current(id)
+          val selection = current.history.find(_.causation.value.startsWith(R.causePrefix)).get
+          val checked = episode.retained(id, selection.revision.value.toString, "validation").get.payload
+          checked.candidate shouldBe original.get.payload.candidate
+          checked.receipts.dropRight(1) shouldBe original.get.payload.receipts
+          checked.receipts.last.sbt.flatMap(_.selection).get.testClasses shouldBe Vector(_suite)
+          review.repairProgress.get.ordinaryCount shouldBe 0
+          review.repairProgress.get.automaticCount shouldBe 0
+          episode.advance(id).issuedWorkContext shouldBe review.issuedWorkContext
+          episode.current(id).history shouldBe current.history
+          _sbt_process_count(root) shouldBe 2
+          _submit_(episode, id, W.Result("decision-needed", "There is a real interface decision",
+            Vector.empty, issueReport = Some(I.Report(Vector(I.Disposition("issue-1", "RESOLVED",
+              "The prior concern remains resolved", None)))), reviewFollowup = Some(R.Request("human-decision",
+              question = Some("Should the existing public interface be extended?")))), "fixture-real-human-question")
+          val question = episode.advance(id)
+          question.kind shouldBe "Human"
+          question.human.get.rationale should include("Should the existing public interface be extended?")
+        }
+      }
+    }
+
+    "carry the successful Step check into TestOnly when staging selected a directory" in {
+      Given("a Step selecting the suite's directory and a successful initial compile")
+      val root = freshRecoveryRoot("review-followup-directory")
+      _candidate_suite_scope = Some(_suite_directory)
+      var id = ""
+      var original = Option.empty[GoalPhaseNativeValidation.Payload]
+      try {
+        withRecoveryEpisode(root, initialize = true) { episode =>
+          id = episode.start().sessionId
+          val work = episode.advance(id)
+          _write_candidate_suite(root)
+          episode.submitImplementation(work).accepted shouldBe true
+          val review = episode.advance(id)
+          review.work.map(_.kind) shouldBe Some("ReviewStep")
+          val validation = episode.current(id).history
+            .find(_.currentProgression.exists(_.value == "phase.Validation")).get
+          original = episode.retained(id, validation.revision.value.toString, "validation").map(_.payload)
+          original.get.outcome shouldBe Some("passed")
+          original.get.receipts.map(_.identity) shouldBe Vector("compile")
+          _submit_(episode, id, W.Result("decision-needed", "Need execution evidence for the selected suite",
+            Vector.empty, reviewFollowup = Some(R.Request("test-only", Some(Vector(_suite))))),
+            "directory-incomplete-review")
+        }
+        withRecoveryEpisode(root) { episode =>
+          When("ordinary Advance executes the reviewer-requested suite on the retained candidate")
+          val review = episode.advance(id)
+          Then("the same candidate and compile receipt survive and the fixed TestOnly result is appended")
+          withClue(review.message) { review.work.map(_.kind) shouldBe Some("ReviewStep") }
+          val followup = episode.current(id).history.find(_.causation.value.startsWith(R.causePrefix)).get
+          val tested = episode.retained(id, followup.revision.value.toString, "validation").get.payload
+          tested.candidate shouldBe original.get.candidate
+          tested.receipts.init shouldBe original.get.receipts
+          val selection = tested.receipts.last.sbt.flatMap(_.selection).get
+          selection.testClasses shouldBe Vector(_suite)
+          selection.testsRun should be > 0L
+          tested.outcome shouldBe Some("passed")
+          _sbt_process_count(root) shouldBe 2
+        }
+      } finally _candidate_suite_scope = None
     }
 
     "continue an already answered legacy question without another Human or replay" in {
@@ -506,7 +705,7 @@ final class GoalPhaseReviewFollowupSpec extends AnyWordSpec with GivenWhenThen w
             System.setErr(previous)
             stream.close()
           }
-          episode.describe(id).choices shouldBe Vector("AuthorizeNewAttempt", "Defer")
+          episode.describe(id).choices shouldBe Vector("AuthorizeNewAttempt", "DeferReviewTests", "Defer")
           _sbt_process_count(root) shouldBe 2
         }
         withRecoveryEpisode(root) { episode =>
@@ -561,6 +760,93 @@ final class GoalPhaseReviewFollowupSpec extends AnyWordSpec with GivenWhenThen w
       } finally _fail_followup = false
     }
 
+    "return the original checks to review when a Human defers its unresolved tests" in {
+      Given("a checked candidate whose requested TestOnly run lost its result")
+      val root = freshRecoveryRoot("defer-review-followup")
+      var id = ""
+      val interrupted: String => Consequence[Unit] = point =>
+        if (point == "goal-check-executed:review-test-only-3") Consequence.stateConflict("Fixture loses the result of the actual check")
+        else Consequence.unit
+      withRecoveryEpisode(root, initialize = true, acknowledgement = Some(interrupted)) { episode =>
+        id = episode.start().sessionId
+        episode.submitImplementation(episode.advance(id)).accepted shouldBe true
+        episode.advance(id).work.map(_.kind) shouldBe Some("ReviewStep")
+        _submit_(episode, id, W.Result("decision-needed", "Need the named test", Vector.empty,
+          reviewFollowup = Some(R.Request("test-only", Some(Vector(_suite))))), "review-awaits-deferred-test")
+        episode.call("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(id)).isSuccess shouldBe false
+      }
+      var refused = Option.empty[V.GoalPhaseValidationRecoveryInput]
+      withRecoveryEpisode(root) { episode =>
+        val description = episode.describe(id)
+        description.choices shouldBe Vector("AuthorizeNewAttempt", "DeferReviewTests", "Defer")
+        val target = take(GoalPhaseValidationRecovery.targetC(description.target))
+        target.reviewTests shouldBe Some(Vector(_suite))
+        val pending = episode.retained(id, target.sourceRevision, "check-intent-1").get
+        val reference = V.WorkflowArtifactReference("human-defers-review-tests", "1")
+        val direction = episode.proof(description, "DeferReviewTests", "Fixture Human moves this suite to stabilization", reference)
+
+        When("the Human answer is absent, crosses the target or addresses a changed candidate")
+        def refuse(input: V.GoalPhaseValidationRecoveryInput) =
+          episode.call("recoverGoalPhaseValidation", List(Property("input", input, None))).isSuccess shouldBe false
+        refuse(direction.copy(reference = V.WorkflowArtifactReference("unrecorded-answer", "1")))
+        refuse(direction.copy(target = GoalPhaseValidationRecovery.targetRecord(target.copy(reviewTests = Some(Vector("example.OtherSpec"))))))
+        refuse(direction.copy(target = GoalPhaseValidationRecovery.targetRecord(target.copy(reviewTests = None))))
+        Files.writeString(root.resolve("repository/value.txt"), "Drift after the interrupted test\n")
+        refuse(direction)
+        Files.writeString(root.resolve("repository/value.txt"), "selected semantic change\n")
+        Then("nothing is recorded")
+        episode.current(id).revision shouldBe pending.record.revision
+
+        When("the exact Human direction is recorded")
+        episode.recover(direction).outcome shouldBe "review-tests-deferred"
+        refused = Some(direction)
+      }
+      withRecoveryEpisode(root) { episode =>
+        episode.call("recoverGoalPhaseValidation", List(Property("input", refused.get, None))).isSuccess shouldBe false
+        val review = episode.advance(id)
+        Then("the same candidate returns to independent review without another execution or a successful test")
+        withClue(review.message) { review.work.map(_.kind) shouldBe Some("ReviewStep") }
+        _sbt_process_count(root) shouldBe 2
+        val record = episode.current(id)
+        val selected = record.history.find(_.causation.value.startsWith(R.causePrefix)).get.revision.value.toString
+        episode.retained(id, selected, "validation") shouldBe None
+        episode.retained(id, selected, "check-result-1") shouldBe None
+        val (request, _) = _submit_(episode, id, W.Result("decision-needed", "Ask for the same test again", Vector.empty,
+          reviewFollowup = Some(R.Request("test-only", Some(Vector(_suite))))), "review-repeats-deferred-test", accepted = false)
+        val issues = request.issues.get.issues.filter(_.source == "TEST")
+        issues.map(_.status) shouldBe Vector("DEFERRED")
+        issues.head.summary should include(_suite)
+        issues.head.summary should include("Fixture Human moves this suite to stabilization")
+        GoalPhaseFixIssues.assigned(request) shouldBe empty
+        request.candidate.map(_.tree) shouldBe Some(take(GoalPhaseValidationRecovery.targetC(refused.get.target)).candidate.tree)
+
+        When("the independent reviewer accepts the disclosed candidate")
+        episode.acceptReview(episode.advance(id), "review-accepts-disclosed-deferral")
+        Then("the Step proceeds to its ordinary closure without running the deferred test")
+        episode.current(id).currentProgression.map(_.value) shouldBe Some("phase.Closing")
+      }
+      withRecoveryEpisode(root) { episode =>
+        episode.advance(id).kind shouldBe "Wait"
+        _sbt_process_count(root) shouldBe 2
+      }
+    }
+
+    "bind deferred review tests to a complete Step target" in {
+      Given("a recovery target of an unresolved supplemental Step review test")
+      val base = O.Snapshot("1" * 40, "2" * 40)
+      val target = GoalPhaseValidationRecovery.RecoveryTarget("session", "plan", "1", base, base.copy(tree = "3" * 40),
+        "5", "6", "step-one", "review-test-only-3", 3, 0, "6", reviewTests = Some(Vector(_suite)))
+      When("the target is encoded, or its suites or scope are changed")
+      Then("only the complete Step form offers the deferral")
+      GoalPhaseValidationRecovery.decodeTarget(target.asJson) shouldBe Right(target)
+      GoalPhaseValidationRecovery.choicesFor(target) should contain("DeferReviewTests")
+      GoalPhaseValidationRecovery.choicesFor(target.copy(reviewTests = None)) shouldBe Vector("AuthorizeNewAttempt", "Defer")
+      target.copy(reviewTests = None).asJson.hcursor.downField("reviewTests").focus shouldBe None
+      GoalPhaseValidationRecovery.decodeTarget(target.asJson.mapObject(_.add("reviewTests", Json.Null))).isLeft shouldBe true
+      GoalPhaseValidationRecovery.decodeTarget(target.copy(reviewTests = Some(Vector.empty)).asJson).isLeft shouldBe true
+      GoalPhaseValidationRecovery.decodeTarget(target.copy(step = "phase:phase-2").asJson).isLeft shouldBe true
+    }
+
     "refuse an unregistered, broad or incompatible program selection" in {
       Given("a named suite, one granted fixed program and a completed check occupying a distinct ordinal")
       val selected = Vector(GoalPhaseNativeValidation.Check("compile", 1, WorkflowSbtValidation.Kind.Compile))
@@ -589,6 +875,7 @@ final class GoalPhaseReviewFollowupSpec extends AnyWordSpec with GivenWhenThen w
       W.resultCodec.decode(W.resultCodec.encode(plain)) shouldBe Right(plain)
       val typed = plain.copy(reviewFollowup = Some(scope))
       W.resultCodec.decode(W.resultCodec.encode(typed)) shouldBe Right(typed)
+      R.scopeEvidenceGap(plain, Set("review-scope")) shouldBe false
     }
   }
 }
