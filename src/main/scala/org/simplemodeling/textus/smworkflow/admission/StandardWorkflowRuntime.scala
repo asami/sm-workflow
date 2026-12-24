@@ -26,7 +26,7 @@ import org.simplemodeling.textus.smworkflow.value.{DelegateTaskInput, GoalPhaseD
   * @since   Oct. 27, 2026
   *  version Oct. 28, 2026
   *  version Nov. 29, 2026
-  * @version Dec. 23, 2026
+  * @version Dec. 24, 2026
   */
 private[smworkflow] object StandardWorkflowRuntime {
   private final case class Shared(persistence: GoalPhaseRuntimeParameters.Persistence,
@@ -79,11 +79,15 @@ private[smworkflow] object StandardWorkflowRuntime {
       case Some("GoalPhaseService") => for {
         catalog <- GoalPhaseRuntimeCatalog.loadC()
         session <- _goal_session_c(request, core, None)
-        retained <- retainedGoalC(creation, shared.persistence, catalog.definition, session.get, core)
-      } yield retained.root == settings.target.root && retained.branch == settings.target.localBranch &&
-        retained.plan.phase == settings.goal.input.phaseIdentity && retained.plan.repository == settings.goal.input.repositoryIdentity &&
-        retained.plan.phaseOwnedPaths.forall(settings.goal.candidatePaths.contains) &&
-        retained.plannedStepCommitPolicy.forall(_ == settings.goal.closure)
+        absent <- if (request.operation != GoalPhaseNativeRun.advanceOperation.operation) Consequence.success(false)
+          else _goal_record_absent_c(creation, shared.persistence, catalog.definition, session.get, core)
+        selected <- if (absent) Consequence.success(true)
+          else retainedGoalC(creation, shared.persistence, catalog.definition, session.get, core).map(retained =>
+            retained.root == settings.target.root && retained.branch == settings.target.localBranch &&
+              retained.plan.phase == settings.goal.input.phaseIdentity && retained.plan.repository == settings.goal.input.repositoryIdentity &&
+              retained.plan.phaseOwnedPaths.forall(settings.goal.candidatePaths.contains) &&
+              retained.plannedStepCommitPolicy.forall(_ == settings.goal.closure))
+      } yield selected
       case Some("StandaloneFixService" | "GoalTaskService" | "DelegateTaskService" | "DelegateTaskDeliveryService")
           if request.operation.startsWith("start") =>
         NativeWorkflowOperationInput.recordC(request, "input").map(_.getString("repositoryIdentity")
@@ -283,6 +287,17 @@ private[smworkflow] object StandardWorkflowRuntime {
       NativeWorkflowOperationInput.valueC[org.simplemodeling.textus.smworkflow.value.GoalPhaseRemainingPlanAdoptionInput](request, "input")
         .flatMap(value => GoalPhasePlanRevision.fromPublicProposalC(Some(value.proposal)))
     else Consequence.success(None)
+
+  /** Without a Session record nothing shows which host owned it. Advance then belongs
+    * to the configured host, whose handler refuses it and reports what remains. */
+  private def _goal_record_absent_c(creation: ComponentCreate, p: GoalPhaseRuntimeParameters.Persistence,
+    definition: DefinitionBinding, session: String, core: ActionCall.Core): Consequence[Boolean] = for {
+    context <- NativeWorkflowSessionInput.contextC(core.executionContext, Some(session))
+    storage <- WorkflowComponentStorage.bindC(creation, SmWorkflowComponent.componentId, p.configuration,
+      Vector(definition), p.instances, p.continuations)
+    instances <- storage.bindInstancesC()(using context)
+    current <- instances.loadC(InstanceIdentity(session))(using context)
+  } yield current.isEmpty
 
   private def retainedGoalC(creation: ComponentCreate, p: GoalPhaseRuntimeParameters.Persistence,
     definition: DefinitionBinding, session: String, core: ActionCall.Core): Consequence[GoalPhaseNativeRun.Payload] = for {

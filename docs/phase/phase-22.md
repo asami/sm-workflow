@@ -609,6 +609,28 @@ and verify the original and corrected submissions remain attributable.
 Confirm exactly one acceptance under
 [P22-20](#work-specific-result-validation-and-correction).
 
+## P22-28 — Synchronization completed by a person after its accepted review
+
+Moved from [Phase 37](phase-37.md#qualification-record) on 2026-12-25. The user
+accepted this case as an exception to P37-04-AC-03 and P37-05-AC-03.
+
+A RepositorySync Session holds an accepted review of the merged result and has no
+commit intent. A person then commits and pushes exactly that result, or an older
+copy of the store is restored after the Session did so. Every selected ref shows
+the accepted result, but Advance refuses because no merge is pending. It changes
+nothing, and its message names neither an owner nor a next action.
+
+Complete the same Session when the local ref and every selected remote ref show a
+commit whose tree is the accepted candidate and whose parents are the reviewed
+ones. Keep the accepted checks and review. Do not merge, commit, push or check
+again. For any other tip, change nothing and report the difference and who
+settles it. The change adds a completion without a commit intent to the
+synchronization lifecycle, so include its storage, replay and closure.
+
+The case "close on a result that all refs already show" in
+`NativeSessionReconstructionCliSpec` keeps its expectation of completion and is
+reported as not met until then.
+
 ## Delivery method
 
 Select one coherent failing path. First establish its end-to-end isolated

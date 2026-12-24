@@ -4,7 +4,10 @@ import io.circe.Json
 import io.circe.syntax.*
 import java.nio.file.{Files, Path}
 import org.goldenport.Consequence
-import org.goldenport.cncf.workflow.WorkflowInstanceRecordJsonV1
+import org.goldenport.cncf.action.CommandAction
+import org.goldenport.cncf.component.{ComponentCreate, ComponentOrigin}
+import org.goldenport.cncf.workflow.{ContextReference, WorkflowInstanceRecordJsonV1}
+import org.goldenport.protocol.Request
 import org.scalatest.GivenWhenThen
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.wordspec.AnyWordSpec
@@ -77,10 +80,71 @@ private[admission] trait GoalPhaseReconstructionFixture extends GoalPhaseStepRev
       case Consequence.Failure(conclusion) => conclusion.causes.map(_.displayMessage).toVector
       case _ => fail("Advance must be refused")
     }
+  /** The text that a command prints for a refused ordinary Advance: its first cause only. */
+  protected def printed(episode: ReviewEpisode, session: String): String =
+    episode.native.call("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(session)) match {
+      case Consequence.Failure(conclusion) => conclusion.observation.cause.descriptor.print
+      case _ => fail("Advance must be refused")
+    }
+  /** The same refusal through the runtime of the installed command. It selects the
+    * handler of the configured host in the call itself, before the handler runs. */
+  protected def installed(episode: ReviewEpisode, session: String): String = {
+    var output = Option.empty[String]
+    episode.native.prepare { call =>
+      val component = episode.native.component
+      val request = Request.of(component = component.name, service = "GoalPhaseService", operation = "advanceGoalPhase",
+        properties = NativeWorkflowOperationInputFixture.advance(session))
+      val services = take(ThreeWorkflowRuntimeParameters.bindServicesC(ComponentCreate(call.core.component.get.subsystem.get,
+        ComponentOrigin.Builtin), component.initializationParameters, call.core.executionContext))
+      val operation = services.find(_.name == "GoalPhaseService").get.operations.operations.toVector
+        .find(_.name == "advanceGoalPhase").get
+      val command = take(operation.createOperationRequest(request)).asInstanceOf[CommandAction]
+      command.createCall(call.core.copy(action = command)).execute() match {
+        case Consequence.Failure(conclusion) => output = Some(conclusion.observation.cause.descriptor.print)
+        case _ => fail("Advance must be refused")
+      }
+      Consequence.unit
+    }
+    output.get
+  }
+  /** Removes the Session record and keeps every other record. */
+  protected def removeSession(root: Path, session: String): Unit = {
+    val connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + root.resolve("operation.sqlite"))
+    try {
+      val removal = connection.prepareStatement("DELETE FROM instances WHERE id = ?")
+      try { removal.setString(1, session); removal.executeUpdate() shouldBe 1 } finally removal.close()
+    } finally connection.close()
+    ()
+  }
+  /** A command that a person runs in the repository. */
+  protected def git(root: Path, arguments: String*): String = scala.sys.process.Process(
+    Vector("/usr/bin/git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false",
+      "-c", "user.name=Specification", "-c", "user.email=specification@example.invalid") ++ arguments,
+    root.resolve("repository").toFile).!!.trim
+  /** A consistent copy of the store, also while an episode has it open. */
+  protected def copyStore(root: Path, target: Path): Unit = {
+    val connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + root.resolve("operation.sqlite"))
+    try connection.createStatement().execute("VACUUM INTO '" + target + "'") finally connection.close()
+    ()
+  }
+  protected def rows(root: Path): Vector[Int] = {
+    val connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + root.resolve("operation.sqlite"))
+    try {
+      val statement = connection.createStatement()
+      try Vector("instances", "continuations").map { table =>
+        val result = statement.executeQuery("SELECT COUNT(*) FROM " + table)
+        try { result.next() shouldBe true; result.getInt(1) } finally result.close()
+      } finally statement.close()
+    } finally connection.close()
+  }
   /** Reopens the Session with a lower limit for the size of one saved receipt. */
   protected def limitedEpisode(root: Path, bytes: Int)(task: ReviewEpisode => Unit): Unit =
     withRecoveryEpisode(root, additionalParameters = Map("workflow.mechanical-receipt.max-bytes" -> bytes.toString))(native =>
       task(new ReviewEpisode(native)))
+  /** Start grants the ordinary commits of planned Steps, which is the default of a host. */
+  protected def plannedEpisode(root: Path)(task: ReviewEpisode => Unit): Unit =
+    withRecoveryEpisode(root, initialize = true, additionalParameters = Map(
+      ThreeWorkflowRuntimeParameters.plannedStepCommits.name -> "true"))(native => task(new ReviewEpisode(native)))
   protected def interrupted(point: String): Option[String => Consequence[Unit]] = Some(actual =>
     if (actual == point) Consequence.stateConflict("Specification-owned interruption at " + point) else Consequence.unit)
 }
@@ -166,6 +230,117 @@ final class GoalPhaseReconstructionAdvanceSpec extends AnyWordSpec with Matchers
         val before = saved(episode, session)
         episode.advance(session).issuedWorkContext.get.continuationId shouldBe next.issuedWorkContext.get.continuationId
         saved(episode, session) shouldBe before
+      }
+    }
+
+    "adopt a verified commit that an older store copy does not know" in new DamagedSession {
+      Given("P37-05-AC-03: a committed Step, and a readable store copy from before its commit")
+      val root = new_review_root("recovery-older-copy")
+      val store = root.resolve("operation.sqlite")
+      val source = root.resolve("repository/value.txt")
+      val older = root.resolve("older.sqlite")
+      review_episode(root, initialize = true, acknowledgement = interrupted("goal-step-commit-recorded:step-1")) { episode =>
+        acceptFirst(episode)
+        copyStore(root, older)
+        refusal(episode, session) should not be empty
+      }
+      writeDocuments(root)
+      Files.copy(older, store, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+      val executions = review_executions(root)
+      val accepted = Files.readString(source)
+      review_episode(root) { episode =>
+        val before = saved(episode, session)
+        When("a local edit is mixed with the committed result")
+        Files.writeString(source, "Unfinished local edit\n")
+        refusal(episode, session) should not be empty
+        Then("the commit is not adopted and nothing is saved")
+        saved(episode, session) shouldBe before
+        recoveries(episode, session) shouldBe 0
+        Files.readString(source) shouldBe "Unfinished local edit\n"
+        Files.writeString(source, accepted)
+      }
+      review_episode(root) { episode =>
+        val observed = episode.observation()
+        When("ordinary Advance continues with the committed result alone")
+        val next = episode.advance(session)
+        Then("the next Step is assigned without another commit, check, review or question")
+        next.kind shouldBe "Request"
+        next.work.flatMap(_.stepIdentity) shouldBe Some("step-2")
+        next.human shouldBe None
+        episode.observation().head shouldBe observed.head
+        review_executions(root) shouldBe executions
+        recoveries(episode, session) shouldBe 1
+        And("the Step is closed with exactly the commit that Git shows")
+        next.work.get.completed.map(value => value.step -> value.commit.identity) shouldBe Vector("step-1" -> observed.head)
+        And("another Advance adds nothing")
+        val before = saved(episode, session)
+        episode.advance(session).issuedWorkContext.get.continuationId shouldBe next.issuedWorkContext.get.continuationId
+        saved(episode, session) shouldBe before
+      }
+    }
+
+    "adopt a commit that a person made only after its closure is granted" in new DamagedSession {
+      Given("P37-05-AC-03: an accepted Step without a closure grant, and a complete history")
+      val root = new_review_root("recovery-person-commit")
+      review_episode(root, initialize = true) { episode =>
+        session = episode.start()
+        episode.complete(episode.advance(session), "First accepted boundary\n", "first-implementation")
+        val review = episode.advance(session)
+        val reference = episode.review(review, "accept", "first-review")
+        val accepted = review.work.get.candidate.get.tree
+        writeDocuments(root)
+        val parent = git(root, "rev-parse", "HEAD")
+        val before = saved(episode, session)
+        val executions = review_executions(root)
+        val commit = git(root, "commit-tree", accepted, "-p", parent, "-m", "Commit made by a person")
+        val other = git(root, "commit-tree", parent + "^{tree}", "-p", parent, "-m", "Work that nobody accepted")
+        val merge = git(root, "commit-tree", accepted, "-p", parent, "-p", other, "-m", "Merge with the accepted tree")
+
+        When("the person commits exactly the accepted candidate and Advance is called without a grant")
+        git(root, "update-ref", "refs/heads/main", commit)
+        val waiting = episode.advance(session)
+        Then("Advance asks for the grant and adopts nothing")
+        waiting.kind shouldBe "Wait"
+        waiting.authorityContext should not be empty
+        saved(episode, session) shouldBe before
+
+        When("the closure is granted, but the commit is a merge with the same tree and first parent")
+        episode.authorizeReviewed(review, reference, "first-authority")
+        git(root, "update-ref", "refs/heads/main", merge)
+        refusal(episode, session) should not be empty
+        Then("the merge is not adopted")
+        saved(episode, session) shouldBe before
+
+        When("the ordinary commit is the head again")
+        git(root, "update-ref", "refs/heads/main", commit)
+        val next = episode.advance(session)
+        Then("the Step is closed with this commit and the next Step is assigned")
+        next.work.flatMap(_.stepIdentity) shouldBe Some("step-2")
+        next.work.get.completed.map(value => value.step -> value.commit.identity) shouldBe Vector("step-1" -> commit)
+        episode.observation().head shouldBe commit
+        recoveries(episode, session) shouldBe 1
+        review_executions(root) shouldBe executions
+      }
+    }
+
+    "adopt a commit that a person made when Start granted the planned Step commits" in new DamagedSession {
+      Given("P37-05-AC-03: an accepted Step of a host with its default setting, and no separate grant")
+      val root = new_review_root("recovery-planned-commit")
+      plannedEpisode(root) { episode =>
+        val review = acceptFirst(episode, authorize = false)
+        writeDocuments(root)
+        val executions = review_executions(root)
+        When("the person commits exactly the accepted candidate and Advance continues")
+        val commit = git(root, "commit-tree", review.work.get.candidate.get.tree, "-p", git(root, "rev-parse", "HEAD"),
+          "-m", "Commit made by a person")
+        git(root, "update-ref", "refs/heads/main", commit)
+        val next = episode.advance(session)
+        Then("the Step is closed with this commit, without a question or another check")
+        next.work.flatMap(_.stepIdentity) shouldBe Some("step-2")
+        next.work.get.completed.map(value => value.step -> value.commit.identity) shouldBe Vector("step-1" -> commit)
+        next.authorityContext shouldBe None
+        recoveries(episode, session) shouldBe 1
+        review_executions(root) shouldBe executions
       }
     }
 
@@ -355,6 +530,165 @@ final class GoalPhaseReconstructionAdvanceSpec extends AnyWordSpec with Matchers
         refusals.head should include ("Explicit restart: possible")
         saved(episode, session) shouldBe before
         review_executions(root).size shouldBe 2
+      }
+    }
+
+    "run the lost check of the whole Phase again on a host that declares a publication target" in new DamagedSession {
+      Given("P37-05-AC-03: two closed Steps and a damaged Phase check that ended the Session, on a host with the shipped publication target")
+      val root = new_review_root("recovery-phase-check")
+      val publication = Map("sm-workflow.local-publication" -> Json.obj("storeName" -> Json.fromString("workflow"),
+        "collection" -> Json.fromString("smworkflow-local-entity_collection-ec1_10_smworkflow_5_local_17_local_publication-0-stable"),
+        "targets" -> Json.arr(Json.obj("identity" -> Json.fromString("repository"), "component" -> Json.fromString("repository"),
+          "workspace" -> Json.fromString("sm-workflow-repository")))).noSpaces)
+      var admitted = 0
+      withRecoveryEpisode(root, initialize = true, acknowledgement = Some { point =>
+        if (point == "goal-checks-admitted") admitted += 1
+        if (admitted == 3) Consequence.stateConflict("Specification-owned interruption after the Phase check") else Consequence.unit
+      }, additionalParameters = publication ++ Map(ThreeWorkflowRuntimeParameters.plannedStepCommits.name -> "true")) { native =>
+        val episode = new ReviewEpisode(native)
+        acceptFirst(episode, authorize = false)
+        episode.complete(episode.advance(session), "Second accepted boundary\n", "second-implementation")
+        val review = episode.advance(session)
+        review.work.flatMap(_.stepIdentity) shouldBe Some("step-2")
+        episode.review(review, "accept", "second-review")
+        refusal(episode, session) should not be empty
+        episode.current(session).currentProgression.map(_.value) shouldBe Some("phase.PhaseReview")
+      }
+      val commits = git(root, "rev-list", "--reverse", "HEAD").linesIterator.toVector.takeRight(2)
+      writeDocuments(root)
+      val executions = review_executions(root).size
+      val checked = "id LIKE '%ordered-validation%3Avalidation@1' AND rowid = (SELECT MAX(rowid) FROM continuations " +
+        "WHERE id LIKE '%ordered-validation%3Avalidation@1')"
+      replaceRecord(root, "damaged fixture record", "mechanicalPayload", checked) should include ("phase:phase-2")
+      withRecoveryEpisode(root, additionalParameters = publication) { native =>
+        val episode = new ReviewEpisode(native)
+        When("ordinary Advance continues")
+        val again = episode.advance(session)
+        Then("only the check of the whole Phase runs once more, and its review is assigned again")
+        again.work.map(_.kind) shouldBe Some("ReviewPhase")
+        again.message should include ("RunChecks for phase-2")
+        review_executions(root).size shouldBe executions + 1
+        And("both Step commits stay, and one recovery is saved")
+        again.work.get.completed.map(_.commit.identity) shouldBe commits
+        git(root, "rev-parse", "HEAD") shouldBe commits.last
+        recoveries(episode, session) shouldBe 1
+      }
+    }
+
+    "derive the same next obligation with an intact, a trailing and no Session record" in new DamagedSession {
+      Given("P37-05-AC-01: a committed first Step, recorded in the checklist, and a Session that ended right after its commit")
+      val root = new_review_root("recovery-equal-evidence")
+      review_episode(root, initialize = true, acknowledgement = interrupted("goal-step-commit-recorded:step-1")) { episode =>
+        acceptFirst(episode)
+        refusal(episode, session) should not be empty
+      }
+      val store = root.resolve("operation.sqlite")
+      val intact = Files.readAllBytes(store)
+      val executions = review_executions(root)
+      writeDocuments(root, checked = true)
+      val evidence = Vector(R.Proof.Check -> "retained-check", R.Proof.Review -> "first-review").map((proof, reference) =>
+        R.Fact("step-1", proof, R.FactState.Verified, ContextReference(reference, "1")))
+      val next = scala.collection.mutable.ArrayBuffer.empty[String]
+      def _absent_(episode: ReviewEpisode, facts: Vector[R.Fact]): R.Assessment = {
+        var assessed = Option.empty[R.Assessment]
+        episode.native.prepare(call => G.absentC(call.core, "phase-2", "docs/phase/phase-2.md",
+          "docs/phase/phase-2-checklist.md", facts).map { value => assessed = Some(value); () })
+        assessed.get
+      }
+
+      When("the intact Session advances")
+      review_episode(root) { episode => next += episode.advance(session).work.flatMap(_.stepIdentity).get }
+      When("the readable record of the same Session ends before the commit that Git shows")
+      Files.write(store, intact)
+      damageClosure(root)
+      review_episode(root) { episode => next += episode.advance(session).work.flatMap(_.stepIdentity).get }
+      When("no Session record exists and the owner supplies the same check and review")
+      Files.write(store, intact)
+      removeSession(root, session)
+      val retainedrows = rows(root)
+      review_episode(root) { episode =>
+        val observed = episode.observation()
+        val commit = observed.head
+        episode.native.prepare(call => RepositorySyncManagedGitObservation.commitC(call.core, commit).map { value =>
+          val checklist = root.resolve("repository/docs/phase/phase-2-checklist.md")
+          Files.writeString(checklist, Files.readString(checklist) + "\n```sm-workflow-progress\n" +
+            GoalPhaseDocumentProgress.Projection("phase-2", Vector(GoalPhaseDocumentProgress.Step("step-1", Vector("step-1-item"),
+              O.Commit(value.identity, value.parents.head, value.tree), "first-review"))).asJson.noSpaces + "\n```\n")
+          ()
+        })
+        val complete = _absent_(episode, evidence)
+        next += complete.earliest.get.obligation.scope
+        Then("all three select the second Step")
+        next.toVector shouldBe Vector("step-2", "step-2", "step-2")
+        complete.completedEffects shouldBe Vector(R.commitReference(commit))
+
+        When("the evidence of one check is missing")
+        val unchecked = _absent_(episode, evidence.filterNot(_.proof == R.Proof.Check))
+        Then("only that check is selected, and its review and commit stay")
+        unchecked.earliest.map(_.obligation.scope) shouldBe Some("step-1")
+        unchecked.earliest.map(_.uncovered) shouldBe Some(Vector(R.Proof.Check))
+        unchecked.response(unchecked.earliest.get) shouldBe R.Response.RunChecks
+
+        When("evidence claims a commit that Git does not prove")
+        val claimed = _absent_(episode, Vector(R.Fact("step-2", R.Proof.Commit, R.FactState.Verified, ContextReference("claimed", "1"))))
+        Then("the claim is not counted")
+        claimed.items.find(_.obligation.scope == "step-2").get.uncovered should contain (R.Proof.Commit)
+
+        When("P37-05-AC-01: ordinary Advance is called for the absent Session, twice")
+        val messages = refusal(episode, session)
+        val output = Vector(printed(episode, session), printed(episode, session))
+        Then("the refusal names the gap, and the first printed cause already contains the assessment")
+        messages.last should include ("Retained mechanical instance is absent")
+        output.distinct.size shouldBe 1
+        output.head should include ("Retained mechanical instance is absent")
+        output.head should include ("no record of Session " + session + " exists in this store")
+        output.head should include ("Earliest unmet obligation: step-1-item")
+        output.head should include ("step-1-item=Outstanding without Check/Review")
+        output.head should include ("Completed effects to keep: " + R.commitReference(commit).identity)
+        output.head should include ("Recovery stopped: AbsentSession")
+        output.head should include ("Explicit restart: only after")
+        When("ordinary Advance is called with a Session id that this store never held")
+        val unknown = printed(episode, "foreign-instance")
+        Then("its own refusal stays, with the assessment of the same documents and Git")
+        unknown should include ("no actual native ordered Start")
+        unknown should include ("no record of Session foreign-instance exists in this store")
+        unknown should include ("Recovery stopped: AbsentSession")
+        When("the runtime of the installed command receives the same calls")
+        val selected = installed(episode, session)
+        Then("it reaches the same handler and prints the same assessment")
+        selected should include ("Retained mechanical instance is absent")
+        selected should include ("no record of Session " + session + " exists in this store")
+        selected should include ("The host selects phase-2")
+        selected should include ("Recovery stopped: AbsentSession")
+        installed(episode, "foreign-instance") should include ("Recovery stopped: AbsentSession")
+        And("no Session, record, check, commit or source changes")
+        rows(root) shouldBe retainedrows
+        episode.observation().head shouldBe commit
+        review_executions(root) shouldBe executions
+      }
+    }
+
+    "print the reason of a stopped recovery with the first cause" in new DamagedSession {
+      Given("P37-05-AC-04: a damaged review and an unfinished edit of the checked source")
+      val root = new_review_root("recovery-printed-reason")
+      var reviewed = Option.empty[V.GoalPhaseAdvanceResult]
+      review_episode(root, initialize = true) { episode => reviewed = Some(acceptFirst(episode, authorize = false)) }
+      writeDocuments(root)
+      damageReview(root, reviewed.get)
+      val source = root.resolve("repository/value.txt")
+      val checked = Files.readString(source)
+      review_episode(root) { episode =>
+        Files.writeString(source, "Unfinished local edit\n")
+        When("a command prints the refusal of ordinary Advance")
+        val output = printed(episode, session)
+        Then("the text names the stop reason, its owner and the restart condition")
+        output should include ("Recovery stopped: SourceEdits")
+        output should include ("Owner: the author of these edits")
+        output should include ("Explicit restart: possible")
+        When("the edit is finished elsewhere and the checked source is back")
+        Files.writeString(source, checked)
+        Then("the same Session assigns the lost review again")
+        episode.advance(session).work.map(_.kind) shouldBe Some("ReviewStep")
       }
     }
   }

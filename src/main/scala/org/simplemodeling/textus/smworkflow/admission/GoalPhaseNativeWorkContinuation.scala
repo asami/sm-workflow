@@ -13,6 +13,7 @@ import org.goldenport.cncf.unitofwork.{ExecUowM, UnitOfWorkOp}
 import org.goldenport.cncf.workflow.*
 import org.goldenport.cncf.workflow.WorkflowInstancePersistence.{ContinuationIdentity as NativeIdentity, *}
 import org.goldenport.cncf.workflow.WorkflowProtocolV1.*
+import org.goldenport.observation.Descriptor
 import org.goldenport.protocol.{Argument, Request as ProtocolRequest}
 import GoalPhaseNativeReviewAttempt as NativeReviewAttempt
 import GoalPhaseNativeProgramRepair as ProgramRepair
@@ -100,11 +101,17 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     }
     _loop_(start)
   }
-  /** Only a refused replay asks for an assessment, and its refusal stays first. */
+  /** Only a refused replay asks for an assessment, and its refusal stays first.
+    * A command prints one cause only, so the refusal also carries the text of the
+    * assessment as a property. Its message and classification are unchanged. */
   private[admission] def assessRefusal[S, A](outcome: (S, Consequence[A]))(
     assess: S => Consequence[org.goldenport.Conclusion]): Consequence[A] = outcome match {
-    case (last, Consequence.Failure(refusal)) => Consequence.Failure(assess(last).toOption
-      .fold(refusal)(value => refusal.copy(previous = Some(value.copy(previous = refusal.previous)))))
+    case (last, Consequence.Failure(refusal)) => Consequence.Failure(assess(last).toOption.fold(refusal) { value =>
+      val observation = refusal.observation
+      refusal.copy(observation = observation.copy(cause = observation.cause.addFacet(
+        Descriptor.Facet.Properties(Map("sessionReconstruction" -> value.displayMessage)))),
+        previous = Some(value.copy(previous = refusal.previous)))
+    })
     case (_, result) => result
   }
   val closingType = StateMachineResultTypeReference("GoalPhaseWorkSubmissionResult")
@@ -1174,7 +1181,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       reissuedReview: Option[String] = None, legacySuite: Option[String] = None,
       reviewFailure: Option[String] = None, reviewReselection: Option[String] = None):
       Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = for {
-      retained <- F.retainedSessionC(identity, d, definition, core)
+      retained <- _selected_session_c(identity, core)
       _ <- WorkflowForceClosure.requireOpenC(retained.current)
       _ <- if (retained.current.lifecycle == Lifecycle.Completed) Consequence.unit
         else ManagedDevelopmentRuntime.claimRegisteredWorktreeC(core, d.managedDevelopment,
@@ -1188,6 +1195,24 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         _advance_dispatch_c(identity, retained, bound, releasedReview, reissuedReview, legacySuite, reviewFailure, reviewReselection, permitted)
       }(_worktree_invocation_settled)
     } yield result.copy(invocationMetrics = result.invocationMetrics.orElse(Some(Metrics.unknownInvocation(identity, "advance"))))
+
+    /** A Session whose record does not exist keeps its refusal and adds what the
+      * documents and Git still show. Every other refusal is returned as it is. */
+    private def _selected_session_c(identity: String, core: ActionCall.Core): Consequence[F.Session] =
+      GoalPhaseNativeWorkContinuation.assessRefusal[Unit, F.Session](
+        ((), F.retainedSessionC(identity, d, definition, core)))(_ => for {
+        storage <- F.bindC(d, definition, core)
+        instances <- storage.bindInstancesC()(using core.executionContext)
+        current <- instances.loadC(InstanceIdentity(identity))(using core.executionContext)
+        _ <- if (current.isEmpty) Consequence.unit else F.invalid("the Session record exists")
+        root <- G.rootC(core)
+        branch <- G.branchC(core)
+        _ <- if (root == d.target.root.toString && branch == d.target.localBranch) Consequence.unit
+          else F.invalid("the checkout differs from the host's target")
+        phase = d.input.phaseIdentity
+        documents = GoalPhaseDocumentSource.Source("docs/phase/" + phase + ".md", "docs/phase/" + phase + "-checklist.md")
+        assessment <- OR.absentC(core, phase, documents.phasePath, documents.checklistPath)
+      } yield Consequence.stateConflict[Unit](OR.absentSummary(identity, phase, assessment)).conclusion)
 
     private def _advance_dispatch_c(identity: String, retained: F.Session, core: ActionCall.Core,
       releasedReview: Option[String], reissuedReview: Option[String], legacySuite: Option[String],
@@ -3023,7 +3048,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       controller.stage match {
         case O.Stage.Review | O.Stage.PhaseReview => cursor.validation.exists(_.payload.outcome.contains("passed"))
         case O.Stage.Validation => _ordinary_checks_
-        case O.Stage.PhaseValidation => d.localPublication.isEmpty && d.phaseDependencyValidation.isEmpty && _ordinary_checks_
+        case O.Stage.PhaseValidation => d.phaseDependencyValidation.isEmpty && _ordinary_checks_
         case O.Stage.Closing => _ordinary_candidate(candidate)
         case _ => false
       }
@@ -3052,6 +3077,50 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       else OR.nextCommitC(core, cursor.controller.candidateBase.head).flatMap(commit =>
         if (cursor.controller.candidate.exists(_.tree == commit.tree)) Consequence.success(commit)
         else F.invalid("the later commit differs from the accepted candidate"))
+
+    /** Whether Start or the host granted the closure of exactly this accepted Step, by
+      * the same rules as ordinary closure. */
+    private def _closure_granted_c(source: F.Session, cursor: Cursor, core: ActionCall.Core): Consequence[Boolean] =
+      d.closureInstallation.fold(Consequence.success(false))(installation => for {
+        _ <- installation.validateC
+        input <- GoalPhaseNativeClosure.inputC(cursor.from, cursor.controller, cursor.candidate)
+        granted <- if (source.started.receipt.next.identity == cursor.from.identity && GoalPhaseNativeClosure.plannedAuthority(
+            source.started.receipt.payload.value, cursor.controller, installation.policy, d.plannedStepCommits, input)) Consequence.success(true)
+          else installation.authority.isGrantedC(core, input)
+      } yield granted)
+
+    /** The proven commit is HEAD of the selected branch without edits of the Step, and
+      * its closure is granted. Otherwise ordinary closure decides and reports. */
+    private def _unrecorded_commit_c(source: F.Session, cursor: Cursor, core: ActionCall.Core): Consequence[O.Commit] = for {
+      commit <- _proven_commit_c(cursor, core)
+      actual <- G.observeC(core)
+      _ <- if (actual.head == commit.identity && actual.branch == d.target.localBranch && _recovery_edits(cursor, core).isEmpty)
+        Consequence.unit else F.invalid("the later commit is not the clean head of the selected branch")
+      _ <- if (CompletionRecords.selected(d.completionRecords, "step",
+        cursor.controller.plan.steps(cursor.controller.cursor).identity).isEmpty) Consequence.unit
+        else F.invalid("the Step still requires its completion records")
+      granted <- _closure_granted_c(source, cursor, core)
+      _ <- if (granted) Consequence.unit else F.invalid("the Step closure is not granted")
+    } yield commit
+
+    /** Readable history that ends at the accepted review, as in an older store copy,
+      * does not know its commit. Git proves it, so no commit, check or review is repeated. */
+    private def _adopt_unrecorded_commit_c(source: F.Session, cursor: Cursor, core: ActionCall.Core):
+      Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = for {
+      _ <- GoalPhaseParticipantAdmission.admitC(source.participantIdentity, core.executionContext)
+      _ <- _dependency_freshness_c(cursor, core)
+      commit <- _unrecorded_commit_c(source, cursor, core)
+      obligations <- _obligations_c(source, cursor, core)
+      retained = obligations._1
+      conditions = OR.conditions(retained, Vector.empty, cursor.recoveries, Some(commit), Vector.empty,
+        assigned = false, repeated = false, supported = true)
+      recovery <- OR.recoveryC(retained, WR.Response.Continue, Some(commit), conditions)
+      _ <- acknowledgement("goal-recovery-prepared")
+      _ <- OR.saveRecoveryC(source, d, core, cursor.controller, recovery)
+      _ <- acknowledgement("goal-recovery-saved")
+      fallback <- _wait_cursor_c(cursor, "The commit of the accepted Step is retained.")
+      result <- _after_native_c(source, cursor, fallback, core)
+    } yield result
 
     /** Later work was issued only after this closure. The work and its worker keep
       * their identity, so the proven commit replaces the unreadable receipt on replay. */
@@ -5635,6 +5704,8 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
             " paths outside Step ownership relative to both parents; Step review does not cover them."))
         result <- _after_native_c(source, cursor, waiting, core)
       } yield result
+      case O.Stage.Closing if source.current.revision == cursor.from.revision && _unrecorded_commit_c(source, cursor, core).isSuccess =>
+        _adopt_unrecorded_commit_c(source, cursor, core)
       case O.Stage.Closing => if (d.closureInstallation.isEmpty)
         _wait_cursor_c(cursor, "Selected checks and review are retained; Step closure remains unavailable.")
         else for {

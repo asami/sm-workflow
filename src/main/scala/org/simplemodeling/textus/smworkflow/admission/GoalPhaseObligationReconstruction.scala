@@ -109,13 +109,15 @@ private[smworkflow] object GoalPhaseObligationReconstruction {
     _walk_(Vector(head), Set(head), wanted)
   }
 
-  /** The first commit after base on the first-parent line of HEAD. */
+  /** The first commit after base on the first-parent line of HEAD. A merge is refused,
+    * because its other parent would add history that nobody accepted. */
   def nextCommitC(core: ActionCall.Core, base: String): Consequence[O.Commit] = {
     @scala.annotation.tailrec
     def _walk_(identity: String, count: Int): Consequence[O.Commit] =
       if (identity == base || count >= _history_limit) _invalid("no commit follows the accepted base in the current history")
       else G.commitC(core, identity) match {
         case Consequence.Success(value) => value.parents.headOption match {
+          case Some(parent) if parent == base && value.parents.size > 1 => _invalid("the commit after the accepted base is a merge")
           case Some(parent) if parent == base => Consequence.success(O.Commit(value.identity, parent, value.tree))
           case Some(parent) => _walk_(parent, count + 1)
           case None => _invalid("the current history does not contain the accepted base")
@@ -137,9 +139,11 @@ private[smworkflow] object GoalPhaseObligationReconstruction {
   }
 
   /** The whole Phase is the last obligation: its own checks, review and closure
-    * remain after every Step. */
+    * remain after every Step. evidence holds checks and reviews that their owner
+    * authenticated outside a Session. It counts only while no Session is retained,
+    * and a commit is always compared with Git instead. */
   def assess(documents: Documents, outline: Outline, repository: Option[Repository],
-    retained: Option[Retained]): R.Assessment = {
+    retained: Option[Retained], evidence: Vector[R.Fact] = Vector.empty): R.Assessment = {
     val plan = retained.map(_.controller.plan)
     val steps = plan.fold(outline.steps)(_.steps.map(step => step.identity -> step.dependencies))
     val listed = outline.items.map(_.step).toSet
@@ -152,10 +156,11 @@ private[smworkflow] object GoalPhaseObligationReconstruction {
     val changed = plan.toVector.flatMap(_.steps).filter(step => outline.purposes.get(step.identity).exists(_ != step.purpose))
       .map(step => R.Fact(step.identity, R.Proof.Check, R.FactState.ChangedPurpose, ContextReference(documents.phasePath, "1")))
     val facts = changed ++ _claim_facts(outline.claims, retained, repository) ++
-      retained.toVector.flatMap(value => _retained_facts(value, repository))
+      retained.fold(evidence.filter(fact => fact.proof == R.Proof.Check || fact.proof == R.Proof.Review))(
+        value => _retained_facts(value, repository))
     val planned = steps.map(_._1).toSet
     val notes = Vector(
-      Option.when(retained.nonEmpty && repository.isEmpty)("Git facts are unavailable"),
+      Option.when((retained.nonEmpty || evidence.nonEmpty) && repository.isEmpty)("Git facts are unavailable"),
       Option.when(listed.exists(!planned(_)))("Checklist items outside the retained Plan: " +
         listed.filterNot(planned).toVector.sorted.mkString(", ")),
       repository.map(_.dirty.filter(path => path == documents.phasePath || path == documents.checklistPath))
@@ -200,6 +205,27 @@ private[smworkflow] object GoalPhaseObligationReconstruction {
   } yield assessment.copy(notes = assessment.notes ++ Option.when(outline.isEmpty)(
     "The document items cannot be identified, so each retained Step is one obligation") ++
     Option.when(claims.isEmpty)("The recorded progress block cannot be used"))
+
+  /** Owner entry when no Session record exists. The documents and Git remain, and
+    * evidence is empty unless its owner supplies authenticated checks or reviews. */
+  def absentC(core: ActionCall.Core, phase: String, phasePath: String, checklistPath: String,
+    evidence: Vector[R.Fact] = Vector.empty): Consequence[R.Assessment] = for {
+    documents <- documentsC(core, phasePath, checklistPath)
+    outline <- outlineC(documents)
+    _ <- _check(_phase_number(phase).contains(outline.phase), "the selected Phase differs from the host's Phase")
+    repository <- repositoryC(core, outline.claims.map(_.commit.identity))
+  } yield assess(documents, outline, Some(repository), None, evidence)
+
+  /** The recovery error for an absent Session. The lost record cannot name its
+    * Phase, so the report names the Phase that the host selects. */
+  def absentSummary(session: String, phase: String, assessment: R.Assessment): String =
+    Vector("Session reconstruction assessment: no record of Session " + session + " exists in this store",
+      "The host selects " + phase + ", and only its documents and Git were assessed", R.summary(assessment),
+      "Recovery stopped: AbsentSession",
+      "Missing: the Session record and every check or review that only this Session held",
+      "Owner: the storage owner, who restores the record or corrects the Session id, or the user, who can restart explicitly",
+      "Explicit restart: only after the owners confirm that no work or effect of this Session is still active",
+      "No Session was created, and the records and the source are unchanged").mkString(". ")
 
   /** Whether the later records hold only checks, reviews and the one result that
     * ended them. Then a damaged record loses a receipt, and no commit, publication or

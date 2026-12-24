@@ -201,3 +201,8 @@ changes neither that history nor any earlier successful or uncertain result.
 - [ ] P22-27: [P17-07 requirements planned separately](phase-22.md#p22-27--p17-07-requirements-planned-separately).
       Verify launch fidelity, work start acknowledgement and reviewer result
       delivery. No implementation or result is claimed until then.
+- [ ] P22-28: [Synchronization completed by a person after its accepted review](phase-22.md#p22-28--synchronization-completed-by-a-person-after-its-accepted-review).
+      Close the same RepositorySync Session on the result that every ref already
+      shows, without another merge, commit, push or check. Refuse any other tip
+      with the difference and its owner. The held-out case of Phase 37 passes
+      with its original expectation.
