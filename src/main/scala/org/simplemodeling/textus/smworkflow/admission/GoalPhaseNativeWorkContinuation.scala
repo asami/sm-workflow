@@ -59,8 +59,6 @@ import RepositorySyncManagedGitObservation as G
   *  version Oct. 31, 2026
   *  version Oct. 29, 2026
   *  version Nov. 30, 2026
-  *  version Dec. 16, 2026
-  *  version Dec. 22, 2026
   * @version Dec. 24, 2026
   * @author  ASAMI, Tomoharu
   */
@@ -89,6 +87,23 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       case Consequence.Failure(conclusion) => Consequence.Failure(conclusion)
     }
     _loop_(start)
+  }
+  /** As walkC, and keeps the last state that was reached before a failure. */
+  private[admission] def walkFrontier[S, A](start: S)(visit: S => Consequence[Either[S, A]]): (S, Consequence[A]) = {
+    @scala.annotation.tailrec
+    def _loop_(state: S): (S, Consequence[A]) = visit(state) match {
+      case Consequence.Success(Left(next)) => _loop_(next)
+      case Consequence.Success(Right(result)) => state -> Consequence.success(result)
+      case Consequence.Failure(conclusion) => state -> Consequence.Failure(conclusion)
+    }
+    _loop_(start)
+  }
+  /** Only a refused replay asks for an assessment, and its refusal stays first. */
+  private[admission] def assessRefusal[S, A](outcome: (S, Consequence[A]))(
+    assess: S => Consequence[org.goldenport.Conclusion]): Consequence[A] = outcome match {
+    case (last, Consequence.Failure(refusal)) => Consequence.Failure(assess(last).toOption
+      .fold(refusal)(value => refusal.copy(previous = Some(value.copy(previous = refusal.previous)))))
+    case (_, result) => result
   }
   val closingType = StateMachineResultTypeReference("GoalPhaseWorkSubmissionResult")
   /** Project selected checks from the typed retained capture, preserving nonstarts. */
@@ -1400,7 +1415,7 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
     private def _advance_retained_c(identity: String, retained: F.Session, core: ActionCall.Core):
       Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = for {
       initial <- _initial_cursor_c(retained)
-      located <- _walk_c(retained, initial, None, None, None, core, historyonly = true)
+      located <- _walk_assessed_c(retained, initial, core)
       result <- located match {
         case Human(human, _, cursor) if human.sourceHistoryRecovery.nonEmpty && d.sourceHistoryObservation.nonEmpty => for {
           original <- GoalPhaseNativeHistory.prefixC(retained.current,
@@ -2938,6 +2953,28 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           case located: Located => Right(located)
         }
       }
+
+    /** An unreadable later record keeps its original refusal. The refusal then
+      * carries a read-only assessment made from the last verifiable revision. */
+    private def _walk_assessed_c(source: F.Session, cursor: Cursor, core: ActionCall.Core): Consequence[Located] =
+      GoalPhaseNativeWorkContinuation.assessRefusal(GoalPhaseNativeWorkContinuation.walkFrontier[ResumeWalk, Located](
+        ResumeWalk(this, cursor)) { step => step.port._walk_step_c(source, step.cursor, None, None, None, core, historyonly = true).map {
+          case next: ResumeWalk => Left(next)
+          case located: Located => Right(located)
+        }
+      })(last =>
+        if (last.cursor.from.revision.value < source.current.revision.value) _obligations_c(source, last.cursor, core)
+        else F.invalid("the replay reached the current revision"))
+
+    private def _obligations_c(source: F.Session, cursor: Cursor, core: ActionCall.Core): Consequence[org.goldenport.Conclusion] = for {
+      frontier <- GoalPhaseNativeHistory.frontierC(source.current, cursor.from)
+      phase = cursor.controller.plan.phase
+      selected = cursor.documents.map(_.source).getOrElse(
+        GoalPhaseDocumentSource.Source("docs/phase/" + phase + ".md", "docs/phase/" + phase + "-checklist.md"))
+      assessment <- GoalPhaseObligationReconstruction.retainedC(core, GoalPhaseObligationReconstruction.Retained(
+        source.current.identity.value, cursor.controller, frontier), selected.phasePath, selected.checklistPath)
+    } yield Consequence.stateConflict[Unit]("Session reconstruction assessment: " +
+      WorkflowObligationReconstruction.summary(assessment)).conclusion
 
     private def _next_cursor_c(cursor: Cursor): Consequence[ResumeWalk] =
       Consequence.success(ResumeWalk(this, cursor))

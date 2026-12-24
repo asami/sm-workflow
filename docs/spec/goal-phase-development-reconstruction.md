@@ -32,6 +32,12 @@ Pending review findings retain their existing exactly-once recording frontier
 after the actual committed Step. `GoalPhaseCurrentInventoryContinuationSpec`
 and `NativeGoalHumanInventoryCliSpec` specify this boundary.
 
+## Assessment of unreadable history
+
+When Advance cannot replay a later retained record, its refusal also carries a
+read-only assessment of the remaining obligations. See
+[Session reconstruction](session-reconstruction.md).
+
 ## Shared management reconstruction policy
 
 GoalPhase and unstarted DelegateTask requester correction use the same
