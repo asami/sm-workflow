@@ -53,6 +53,37 @@ reading relevant evidence and code. The existing standalone SBT summarizer is a
 reference for useful fields and parsing examples, not a complete diagnostic ABI.
 Its first-200-entry/2000-character truncation must not be inherited silently.
 
+### Place of a failed test
+
+`IncrementalSbtFailureDiagnosis` finds the suite, test name, assertion and
+place of a failed test. No repair input uses this yet. P36-04 connects it.
+
+On December 25, 2026 the retained output of 26 failed test checks showed why
+their repairs carried complete files:
+
+- 17 focused checks print a file name without its folder, such as
+  `(OrderSpec.scala:21)`. The repair preparation accepts full paths only.
+- 9 admission checks print the failed suite and a count. The test name and
+  the assertion are only in the report under `target/test-reports`.
+
+A structured report is preferred. sbt overwrites reports in each run, so a
+report counts only when this run names its full suite as failed and it holds the
+failures that the console shows for the suite. When the output ends before sbt
+names the suites, the printed simple name must fit one report only. The caller
+also checks that the suite started after the check did.
+
+The place is the assertion that the console names, or the first call in the
+suite. Without either, it is the nearest call whose class fits a file of the
+candidate. A library call that only shares a file name is the last choice. An
+unclear assertion place is reported and not replaced by a call.
+
+| Result | Meaning |
+| --- | --- |
+| Found | One file of the candidate fits. |
+| Unconfirmed | One file has the name, but the class belongs to another package. |
+| Ambiguous | Several files fit. All are listed. |
+| Absent | No file of the candidate has the name. |
+
 Compilation failure during SBT test execution is a first-class diagnosis input,
 including both production and test-source compilation. Retain available compiler
 messages, file/line/column, project/configuration, source context and type details.

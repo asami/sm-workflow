@@ -2,8 +2,9 @@
 
 This specification describes the evidence that reviews and repairs give to an
 AI. [Phase 36](../phase/phase-36.md) delivers it in Steps. This version covers
-the shared form (P36-06). Collection, size limits and the connection to the
-workflows follow in later Steps. No workflow uses the form yet.
+the shared form (P36-06) and the baselines (P36-01). Collection, size limits
+and the connection to the workflows follow in later Steps. No workflow uses
+the form yet.
 
 ## Shared form
 
@@ -59,6 +60,79 @@ another role, an item for a requirement that does not name its role, an invalid
 item, two different items with one identity and two answers for one role.
 Repeated identical items count once. The encoded text does not depend on the
 order of arrival, so its size can be measured before a route is chosen.
+
+## Baselines
+
+The baselines were frozen on December 25, 2026, before any input was reduced.
+The issued inputs, output and Git trees are in ignored local storage with a
+dated local backup. This page holds counts only.
+
+### Inputs stopped by their size
+
+78 reviews and 27 repairs stopped between December 18 and 25. All of them were
+available, and no case is missing. The table gives the median bytes of each
+part. `WorkflowEvidenceBaseline.measure` defines the parts.
+
+| Part | 76 Step reviews | 2 Phase reviews | 27 repairs |
+| --- | ---: | ---: | ---: |
+| Input when stopped | 1,369,392 | 2,702,105 | 1,481,268 |
+| Diff | 120,497 | 2,129,445 | 120,431 |
+| Changed files | 984,908 | 10,329,340 | 1,213,320 |
+| Unchanged owned files | 298,540 | 1,263,222 | 276,164 |
+| Contract | 132,701 | 312,937 | 133,684 |
+| Check facts sent | 37,292 | 1,566 | |
+| Check output sent | | | 136,370 |
+| Check output kept outside | 129,129 | 2,293,518 | |
+
+A review sends the facts of its checks: identity, termination, exit code and
+the completed suites. The reviewer reads the output on request, so it does not
+count toward the input.
+
+- Without complete files, all 76 Step reviews and 19 repairs are below the
+  524,288 bytes of the free allowance. No Phase review is.
+- None is below the 100,000 bytes of the local model. In 59 of the 76 Step
+  reviews the contract part alone is larger. It carries the issues of the whole
+  Phase, with a median of 71,821 bytes in these reviews. The issues of the
+  reviewed Step have a median of 5,216 bytes.
+
+### Compiler failures
+
+Twelve ordinary checks failed to compile between December 13 and 24. One of them
+is a repair of the first table. It failed in generated source and has no
+diagnostic in an owned file, so it is no candidate for a pair. Four of the other
+eleven form the paired cases. Later comparisons use the same identities.
+
+| Case | Check | Candidate tree | Diagnostics |
+| --- | --- | --- | --- |
+| compile-local | Compile | `3d8c781e` | One unsupported call in one method. |
+| compile-shared | Compile | `2b1ac563` | Three uses of one function with the wrong type. Four diagnostics have other causes. |
+| test-compile-local | TestCompile | `2f742387` | One missing type. |
+| test-compile-shared | TestCompile | `3e4eeeda` | Two uses of one changed constructor. Two diagnostics have another cause. |
+
+BSP discovery bound none of these eleven. One was refused before the start, four
+found a changed workspace and six had no registered connection.
+
+## sbt and BSP diagnostics
+
+The sbt check decides the verdict. BSP diagnostics are extra evidence, and
+`WorkflowEvidenceBaseline.CompilerParity` compares them with the retained
+sbt diagnostics.
+
+- One run has one connection, request, candidate and list of targets.
+  Notifications of another run are ignored and counted.
+- A notification with a reset replaces the diagnostics of its source.
+- A notification after the result is ignored and counted as late.
+- A timeout, a missing result, changed targets or a changed candidate leave
+  the BSP evidence unavailable.
+- sbt 1.9.7 answers a failed BSP compilation with an error that ends with
+  `Compilation failed`. Another error response is no verdict on the source.
+- The comparison lists equal, moved, sbt-only and BSP-only diagnostics. It
+  returns the sbt verdict and every sbt diagnostic in each case.
+
+The current CNCF bridge asks for targets, sources and options. It starts no
+BSP compilation and forwards no diagnostics. `CompilerDiagnosticParityLiveSpec`
+therefore reads them through its own connection. Ordinary repair starts no
+second compilation to obtain them.
 
 ## Languages
 
