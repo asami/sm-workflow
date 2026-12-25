@@ -1,5 +1,9 @@
 # Phase 37 acceptance checklist
 
+Status: closed on 2026-12-25 at `aca6d58b`; the whole-Phase test and independent
+review passed. The accepted exceptions below are not met here. Phases 22 and 40
+own them.
+
 [Phase 37 plan](phase-37.md) · [Phase 17 handoff](phase-17-checklist.md) · [Phase 38 handoff](phase-38.md) · [Phase 36 handoff](phase-36.md)
 
 ## P37-01 — Reconstruct obligations from retained facts
@@ -99,6 +103,9 @@
   assessment in a recovery error without executing effects. Remove one
   validation receipt and select only that validation. Pass these fixtures to
   [Phase 40](phase-40.md) without making its delivery a prerequisite.
+  Accepted exception (user, 2026-12-25): when the whole Session record is lost on a
+  host without a runtime definition, only the original refusal is returned; see
+  [P40-02](phase-40.md#p40-02--restart-from-current-state).
 
 - [x] Freeze the build and expected actions before revealing held-out cases.
   Include at least one new combination per workflow, a legacy record with a

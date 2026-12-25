@@ -74,6 +74,16 @@ allowance or infer unknown weekly balances. No implicit paid fallback.
 
 SDK is **not** assumed to be an independent inference API or separate quota. Distinguish provider, model, execution surface, authenticated account, quota pool and actual payer. Multiple routes sharing one allowance must be counted against the same pool. Verify current plan terms, supported automation and billing before enabling a route; do not infer free API quotas from subscription access.
 
+## Future consideration — Claude API free allowance (2026-12-25)
+
+The user wants to use a free API allowance associated with Claude Code if
+one is available. Its existence, amount, eligible models, reset, permitted
+automation and data conditions are unverified. Confirm them from official
+terms and the actual account in R1 before planning a route. If confirmed, add
+it as a separate route with its own billing identity and reuse the
+[Phase 36](phase-36.md) evidence, limits and follow-up. This is a candidate
+and no acceptance condition of Phase 27 or Phase 36.
+
 ## Delivery slices
 
 ### R1 — Route identity and actual allowances

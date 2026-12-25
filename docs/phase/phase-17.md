@@ -9,7 +9,7 @@ They remain unconfirmed.
 Planned: 2026-10-26 (Asia/Tokyo)
 Owner: sm-workflow development
 Scheduled: immediately after [Phase 34](phase-34.md) in the [current roadmap](README.md#adopted-development-priority--2026-11-24).
-Next: [Phase 37](phase-37.md) → [Phase 38](phase-38.md) → [Phase 36](phase-36.md) → [Phase 35](phase-35.md).
+Next: [Phase 37](phase-37.md) → [Phase 36](phase-36.md) → [Phase 23](phase-23.md).
 Predecessors: [Phase 6.7](phase-6.7.md) shared Task/FIX route and the delivered [Phase 6.8](phase-6.8.md) delegation contract
 Checklist: [P17 acceptance](phase-17-checklist.md)
 

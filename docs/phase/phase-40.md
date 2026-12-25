@@ -2,7 +2,7 @@
 
 Status: planned; execution not started
 Planned: 2026-12-19 (Asia/Tokyo)
-Schedule: after [Phase 14](phase-14.md), before [Phase 25.6](phase-25.6.md).
+Schedule: after [Phase 14](phase-14.md), before [Phase 38](phase-38.md).
 Checklist: [Phase 40 acceptance](phase-40-checklist.md)
 
 ## Goal
@@ -102,7 +102,10 @@ When the predecessor record is unavailable, accept an explicit request
 against the selected work even if its former Session ID is unknown. Verify
 ownership and outstanding effects through the responsible systems. Preserve
 any known predecessor reference and mark missing history explicitly. Never
-invent cancellation or an ID. Deduplicate by the restart request and work
+invent cancellation or an ID. This includes a host without a runtime definition,
+which is the standard configuration: there an ordinary Advance cannot name the Phase of a lost
+Session, and the explicit restart supplies it. The user assigned this case here
+on 2026-12-25 as an accepted exception of Phase 37. Deduplicate by the restart request and work
 identity. If exclusive ownership or effect settlement remains uncertain,
 return the reconstructed progress and the precise unresolved condition
 before allowing conflicting work.

@@ -22,6 +22,7 @@
 - [ ] Use two host registrations and an actual chat handoff. Check sender, destination, request version and the original authority.
 - [ ] Deliver twice and restart after receipt. Observe one destination Session and one initial work issuance.
 - [ ] Exercise busy, unavailable and wrong destinations plus an unreadable reference. Preserve pending work and expose the missing fact.
+- [ ] With one active and two waiting requests for one chat, show the active request and the waiting order. After completion and after a restart, the display matches the retained queue.
 
 ## P38-03 — Receive the outcome and continue the requester
 
@@ -48,3 +49,15 @@
 - [ ] Compare baseline and new transcripts from intent through destination validation, required publication, reply and requester integration. Check actual artifact selection.
 - [ ] Count zero caller-authored control files, generated IDs, lifecycle event choices, manual next-operation decisions, redundant approvals and duplicate effects on the normal route.
 - [ ] Verify truthful failure reporting and recovery with old Sessions. Record per-caller results and independent review references outside the journal.
+
+## P38-06 — Qualify free and local routes for delegated work
+
+- [ ] Replay the 57 reference gaps classified by P36-08 and the 32 observed
+  from December 18 to 25 (CNCF 22, SimpleModeler 10), counting any overlap
+  once. Resolve available references for both review and repair. Report a
+  precise reason for each reference that remains unavailable.
+- [ ] Run one real destination repair and one independent review through the
+  shared dispatcher on a local or verified daily route. Verify candidate,
+  scope, reviewer independence and admission.
+- [ ] Compare the separate CNCF reference cohort before and after. Report
+  accepted results, Codex fallback and total tokens per accepted task.

@@ -484,6 +484,13 @@ Correct VectorMembershipRepairSpec first. Then run the unknown cases on their ow
 full selection, so that test defects are corrected together. Record product
 defects separately from test defects.
 
+### Phase 37 recovery on the standard configuration
+
+`NativeStandardSessionReconstructionCliSpec` was added on 2026-12-25 and has never
+run, so its fixture is unproven. It repeats the GoalPhase recovery cases with the
+installed command on a host without a runtime definition. The estimate is about 20
+minutes. [Phase 37](phase-37.md) lists what was confirmed by hand and in-process.
+
 ### Run of 2026-12-23 in the sm-workflow repository
 
 The `sm-workflow` repository recorded this run under the same number before the

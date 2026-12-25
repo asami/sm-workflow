@@ -1,8 +1,11 @@
 # Phase 37: Automatic Session Reconstruction and Recovery
 
-Status: in progress. P37-01 to P37-04 are accepted and committed; P37-05 is in qualification
+Status: closed on 2026-12-25 at `aca6d58b`, with two exceptions that the user accepted.
+The whole-Phase check passed (3,665 tests, 0 failures) and the independent review
+accepted the result. [Phase 22](phase-22.md) and [Phase 40](phase-40.md) own the
+exceptions; the results are under P37-05 below.
 Planned: 2026-12-15 (Asia/Tokyo)
-Schedule: [Phase 17](phase-17.md) → Phase 37 → [Phase 38](phase-38.md) → [Phase 36](phase-36.md) → [Phase 35](phase-35.md).
+Schedule: Phase 37 → [Phase 36](phase-36.md) → [Phase 23](phase-23.md) in the [current roadmap](README.md#adopted-development-priority--2026-11-24).
 Checklist: [Phase 37 acceptance](phase-37-checklist.md)
 Design rationale: [Reconstructing the next action](../journal/2026/12/2026-12-15-session-reconstruction.md)
 
@@ -19,7 +22,7 @@ Build on [P17-07](phase-17.md#x6--shared-routing) and
 [runtime-owned repair control](../spec/runtime-owned-repair-control.md).
 Phase 17 supplies normal execution and its existing recovery paths. Phase 37
 reconciles contradictory or incomplete progress across those paths. Keep
-the March 10 demo priority and the Phase 17 compiler baseline for Phase 36.
+the Phase 17 compiler baseline for Phase 36.
 
 ## Delivery order
 
@@ -217,6 +220,9 @@ required actions. Reject false success as well as unnecessary replay.
   stopped recovery there. By hand with a package that holds the corrected classes,
   a lost check of each Step and of the whole Phase ran once, and a damaged commit
   receipt adopted its commit. Each Session then completed with the ordinary reviews.
+  `NativeStandardSessionReconstructionCliSpec` itself has not been run, and a lost
+  review on that host is covered only in-process. [P22-24](phase-22.md#p22-24--heavy-specification-qualification)
+  owns the run.
 - **Accepted exception:** on 2026-12-25 the user accepted that a synchronization
   which a person completes after the accepted review is outside P37-04-AC-03 and
   P37-05-AC-03. [P22-28](phase-22.md#p22-28--synchronization-completed-by-a-person-after-its-accepted-review)
@@ -268,7 +274,7 @@ same assessment and lost-Session fixtures. Phase 37 determines what remains.
 Phase 40 owns explicit cancellation, new identity and admission.
 
 Pass the reconstruction contract and interruption cases to
-[Phase 38](phase-38.md) for delegated delivery and then to
-[Phase 36](phase-36.md) for semantic evidence reuse. Keep provider selection
+[Phase 36](phase-36.md) for semantic evidence reuse. [Phase 38](phase-38.md)
+later uses the same contract for delegated delivery. Keep provider selection
 and diagnostic enrichment in their owning Phases. Close only against the
 [acceptance checklist](phase-37-checklist.md).
