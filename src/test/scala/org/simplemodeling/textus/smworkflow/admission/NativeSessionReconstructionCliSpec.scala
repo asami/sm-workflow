@@ -197,11 +197,8 @@ private[admission] object NativeSessionReconstructionSyncPlan extends Phase69Con
   * @version Dec. 24, 2026
   * @author  ASAMI, Tomoharu
   */
-@org.scalatest.tags.Slow
-@org.goldenport.cncf.validation.annotation.ValidationSpecification(
-  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.PackagedRuntimeTestDeclaration])
-final class NativeSessionReconstructionCliSpec extends AnyWordSpec with Matchers with GivenWhenThen with BeforeAndAfterAll
-    with PackagedDelegateChatFixture {
+private[admission] abstract class NativeSessionReconstructionEpisodes(report: String) extends AnyWordSpec with Matchers
+    with GivenWhenThen with BeforeAndAfterAll with PackagedDelegateChatFixture {
   import NativeSessionReconstructionStore as Store
   private val _repository = "specification-provider"
   private val _spec_path = NativeCommonDelegateTaskFixture.testPath
@@ -527,7 +524,7 @@ final class NativeSessionReconstructionCliSpec extends AnyWordSpec with Matchers
 
   private object GoalHost {
     /** Two Steps under one Phase whose documents name the same Phase as the host. */
-    def fresh(): F.Scenario = {
+    def fresh(standard: Boolean): F.Scenario = {
       val scenario = F.fresh("acceptance-deferral-recovery", sbtRepair = Some(TypedSbtHostPlanFixture.normalExecutable), repairContinuation = true,
         acceptance = Some(A.Adoption("Retain the accepted input contract", Vector(
           A.Condition("usage-contract", "phase", true, "The guide describes the accepted input")))))
@@ -548,6 +545,7 @@ final class NativeSessionReconstructionCliSpec extends AnyWordSpec with Matchers
         .add(GoalPhaseNativeExecution.logicalOrigin.name, "strategy-fixture-caller".asJson)).noSpaces)
       scenario.selectCompletionPolicy(GoalPhasePostCompletionSync.localPolicy)
       F.allowAcceptanceDeferralPendingIndex(scenario)
+      if (standard) _standard(scenario, config)
       val documents = Files.createDirectories(scenario.root.resolve("repository/docs/phase"))
       Files.writeString(documents.resolve("phase-1.md"), "# Phase 1: Example\n\n```sm-workflow-plan\n" + Json.obj(
         "schemaVersion" -> "sm-workflow.phase-plan.v1".asJson, "plan" -> plan.asJson, "bindings" -> plan.steps.map(step =>
@@ -556,11 +554,19 @@ final class NativeSessionReconstructionCliSpec extends AnyWordSpec with Matchers
         plan.steps.map(step => "- [ ] " + step.identity + "-item: Keep the result.\n").mkString)
       scenario
     }
+    /** The standard configuration: no runtime definition names a Phase, and the
+      * shipped process plan declares the Git repository. */
+    private def _standard(scenario: F.Scenario, config: Path): Unit = {
+      Files.writeString(config, _parsed(Files.readString(config)).mapObject(_
+        .remove(ThreeWorkflowRuntimeParameters.definition.name)
+        .add("textus.subsystem.process-execution.plan", NativeSessionReconstructionSyncPlan.plan(scenario).noSpaces.asJson)).noSpaces)
+      scenario.enablePreparedImportRetention()
+    }
   }
 
   /** legacy starts from the saved form of an earlier version, and its first worker
     * result is refused once and then corrected. */
-  private final class GoalEpisode(legacy: Boolean) extends Episode(GoalHost.fresh()) {
+  private final class GoalEpisode(legacy: Boolean, standard: Boolean = false) extends Episode(GoalHost.fresh(standard)) {
     private def _view(result: F.Result): V.GoalPhaseAdvanceResult = {
       val view = scenario.readGoalPhaseResult(result,
         reference => accepted(call(WorkflowRetainedWork.serviceName, WorkflowRetainedWork.readOperation, "--input", _json(reference))),
@@ -723,6 +729,7 @@ final class NativeSessionReconstructionCliSpec extends AnyWordSpec with Matchers
   private def _episode(name: String): Episode = _episodes.getOrElseUpdate(name, name match {
     case "GoalPhase" => new GoalEpisode(legacy = false)
     case "GoalPhase legacy" => new GoalEpisode(legacy = true)
+    case "GoalPhase standard" => new GoalEpisode(legacy = false, standard = true)
     case "GoalTask" => new TaskEpisode
     case "DelegateTask" => new DelegateEpisode
     case "Standalone Fix" => new FixEpisode(review = false)
@@ -789,7 +796,7 @@ final class NativeSessionReconstructionCliSpec extends AnyWordSpec with Matchers
   private val _second_step = Vector("ImplementStep step-2", "ReviewStep step-2")
   private val _after_first = _second_step :+ "ReviewPhase"
   /** The cases that the implementation knew. */
-  private val _known = Vector(
+  protected def knownCases: Vector[Case] = Vector(
     Case("repeat every check after a lost candidate", "GoalTask", "answered Review", _at("CandidateIntent/0"), Damaged,
       Finishes(Vector("Review"), 2)),
     Case("run every check when none was started", "GoalTask", "answered Review", _at("Validate/0"), Interrupted,
@@ -862,7 +869,7 @@ final class NativeSessionReconstructionCliSpec extends AnyWordSpec with Matchers
       Finishes("ReviewStep step-1" +: _after_first, 2)))
 
   /** The cases that the independent reviewer adds after the build is frozen. */
-  private val _held_out = Vector(
+  protected def heldOutCases: Vector[Case] = Vector(
     // Automatic continuation, row "A check result": only the checks of the affected Step run again.
     Case("repeat only the lost check of the second Step", "GoalPhase", "issued ReviewStep step-2", _at("ordered-validation:validation"), Damaged,
       Finishes(Vector("ReviewStep step-2", "ReviewPhase"), 2)),
@@ -923,19 +930,16 @@ final class NativeSessionReconstructionCliSpec extends AnyWordSpec with Matchers
     Case("apply a retained repair result again", "Standalone Review Fix", "ended", _at("Inspect/0"), Damaged,
       Finishes(Vector.empty, 2)))
 
-  private def _register(set: String, cases: Vector[Case]): Unit = cases.groupBy(_.episode).toVector.sortBy(_._1).foreach {
+  protected def register(set: String, cases: Vector[Case]): Unit = cases.groupBy(_.episode).toVector.sortBy(_._1).foreach {
     (episode, selected) =>
       s"A $set recovery of $episode" should {
         selected.zipWithIndex.foreach((value, index) =>
           s"${value.name} (${index + 1})${value.observed.fold("")(_ => ", where the prepared expectation is not met")}" in _verify(value, set))
       }
   }
-  _register("known", _known)
-  _register("held-out", _held_out)
-
   /** The counts for the qualification record, also when a case fails. */
   override protected def afterAll(): Unit = {
-    val report = Json.obj("cases" -> _observations.map { value =>
+    val counts = Json.obj("cases" -> _observations.map { value =>
       val expected = value.selected.expected
       Json.obj("set" -> value.set.asJson, "episode" -> value.selected.episode.asJson, "name" -> value.selected.name.asJson,
         "loss" -> value.selected.loss.toString.asJson, "point" -> value.selected.point.texts.asJson,
@@ -953,8 +957,36 @@ final class NativeSessionReconstructionCliSpec extends AnyWordSpec with Matchers
         "falseAcceptance" -> value.run.zip(value.intact).map((run, intact) =>
           run.outcome.kind == intact.kind && run.outcome != intact).asJson)
     }.asJson)
-    val path = Files.createDirectories(Path.of("target/sm-workflow/work/native-cli")).resolve("session-reconstruction-qualification.json")
-    Files.writeString(path, report.spaces2)
+    val path = Files.createDirectories(Path.of("target/sm-workflow/work/native-cli")).resolve(report)
+    Files.writeString(path, counts.spaces2)
     super.afterAll()
   }
+}
+
+/** Every workflow on its usual isolated host. The GoalPhase host names its Phase. */
+@org.scalatest.tags.Slow
+@org.goldenport.cncf.validation.annotation.ValidationSpecification(
+  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.PackagedRuntimeTestDeclaration])
+final class NativeSessionReconstructionCliSpec
+    extends NativeSessionReconstructionEpisodes("session-reconstruction-qualification.json") {
+  register("known", knownCases)
+  register("held-out", heldOutCases)
+}
+
+/** The GoalPhase cases again on a host without a runtime definition, which is the
+  * standard configuration. The required actions are the same. Only an absent
+  * Session differs, because nothing names its Phase. */
+@org.scalatest.tags.Slow
+@org.goldenport.cncf.validation.annotation.ValidationSpecification(
+  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.PackagedRuntimeTestDeclaration])
+final class NativeStandardSessionReconstructionCliSpec
+    extends NativeSessionReconstructionEpisodes("standard-session-reconstruction-qualification.json") {
+  register("standard host", (knownCases ++ heldOutCases).filter(_.episode == "GoalPhase").map { value =>
+    val expected = value.expected match {
+      case Expected.Stops(_, works, checks) if value.loss == Loss.Removed =>
+        Expected.Stops("Retained mechanical instance is absent", works, checks)
+      case other => other
+    }
+    value.copy(episode = "GoalPhase standard", expected = expected)
+  })
 }

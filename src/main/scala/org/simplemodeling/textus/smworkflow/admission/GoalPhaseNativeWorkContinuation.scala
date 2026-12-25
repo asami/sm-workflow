@@ -912,26 +912,36 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
 
     /** Invocation-local standard composition reads history, never advances it.
       * Fixed host declarations do not use this projection or gain new paths.
+      * With earlierState, a refused replay gives the last state that it reached, so
+      * that the selected handler decides about the unreadable later record.
       */
     private[admission] def runtimeBindingC(identity: String, core: ActionCall.Core,
-      proposal: Option[GoalPhasePlanRevision.Proposal], reviewInventory: Boolean): Consequence[(O.Plan, Vector[String])] = for {
+      proposal: Option[GoalPhasePlanRevision.Proposal], reviewInventory: Boolean,
+      earlierState: Boolean = false): Consequence[(O.Plan, Vector[String])] = for {
       source <- F.retainedSessionC(identity, d, definition, core)
       paths <- K.runtimeCandidatePathsC(source, d.candidatePaths, core)
       selected <- new Port(d.copy(candidatePaths = paths), definition, acknowledgement, _projection_mode = true)
-        ._runtime_binding_c(source, core, proposal, reviewInventory)
+        ._runtime_binding_c(source, core, proposal, reviewInventory, earlierState)
     } yield selected
 
     private def _runtime_binding_c(source: F.Session, core: ActionCall.Core,
+      proposal: Option[GoalPhasePlanRevision.Proposal], reviewinventory: Boolean,
+      earlierstate: Boolean): Consequence[(O.Plan, Vector[String])] =
+      _initial_cursor_c(source).flatMap(initial => _walk_traced(source, initial, core) match {
+        case (last, Consequence.Failure(_)) if earlierstate => Consequence.success((last.cursor.controller.plan,
+          (last.cursor.projectedpaths.getOrElse(d.candidatePaths) ++ last.cursor.controller.plan.phaseOwnedPaths).distinct))
+        case (_, replayed) => replayed.flatMap(_located_binding_c(source, _, core, proposal, reviewinventory))
+      })
+
+    private def _located_binding_c(source: F.Session, located: Located, core: ActionCall.Core,
       proposal: Option[GoalPhasePlanRevision.Proposal], reviewinventory: Boolean): Consequence[(O.Plan, Vector[String])] = for {
-      initial <- _initial_cursor_c(source)
-      located <- _walk_c(source, initial, None, None, None, core, historyonly = true)
-      controller = located match {
+      controller <- Consequence.success(located match {
         case Frontier(value) => value.controller
         case Work(value) => value.controller
         case Human(value, _, _) => value.controller
         case LocatedRecording(value, _) => value.controller
         case Paused(value, _, _) => value.controller
-      }
+      })
       restoredpaths = located match {
         case Frontier(value) => value.projectedpaths
         case Work(value) => value.projectedpaths

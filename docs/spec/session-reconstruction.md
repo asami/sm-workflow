@@ -127,6 +127,10 @@ record to assess and is returned as it is.
 The assessment itself runs no check, starts no work, asks no question and writes
 nothing. A Session that replays completely never requests it.
 
+This applies to a host with and without a runtime definition. Without one, the
+host takes the Plan and candidate paths of the Session from its last readable
+state. Every other operation still needs a complete history.
+
 ## Absent Session
 
 If the store holds no record of the requested GoalPhase Session, Advance keeps
@@ -226,8 +230,8 @@ and starts nothing.
 | `UncertainEffect` | Proof that an effect ended or never started | The owner of the effect |
 | `UncertainEffect` with assigned work | Readable history before the assignment | The storage owner; the worker then submits its result |
 | `NotDamaged` | An unreadable check, review or commit record | The owner of the original refusal, such as the host settings or the storage |
-| `SourceEdits` | Source that equals the checked candidate | The author of the edits |
 | `NoNewEvidence` | Evidence newer than a former recovery that cannot be read | The storage owner |
+| `SourceEdits` | Source that equals the checked candidate | The author of the edits |
 | `Disproportionate` | A recovery that costs no more than a restart | The user |
 | `UnrelatedEffect` | An external result that contains the accepted candidate | The person who changed the repository outside the Session |
 | `Unsupported` | A readable record for the unmet obligation | The storage owner |
@@ -378,5 +382,7 @@ neither the assignment nor any retained result. The same issued review continues
   command and the packaged candidate, one process for each operation. Each case
   loses a part of a real Session's record and then uses only public operations.
   Cases prepared by the independent reviewer are kept apart from the known ones.
+- `NativeStandardSessionReconstructionCliSpec`: the GoalPhase cases again on a
+  host without a runtime definition.
 - `GoalPhaseStepPlanningContinuationSpec`: carried checks after an actual Plan
   revision, with unchanged and changed programs.

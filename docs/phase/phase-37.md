@@ -203,12 +203,29 @@ required actions. Reject false success as well as unnecessary replay.
   selection and the same target. The cases and their required actions were not
   changed. Repeated by hand with a package that holds the corrected classes, the
   two absent cases report `AbsentSession` and change nothing, and the lost check
-  runs once and leads to the review and the completion. They count as misses of the second run, and they are not held-out
-  evidence for the corrected build.
+  runs once and leads to the review and the completion. They count as misses of
+  the second run, and they are not held-out evidence for the corrected build. The
+  complete suite was not repeated on the final build.
+- **Standard configuration:** the review of the whole Phase found that GoalPhase
+  recovery was never reached on a host without a runtime definition. That host
+  reads its candidate paths from the Session history before it selects the Advance
+  handler, and a damaged record refused this reading. Every packaged GoalPhase case
+  had used a host with a definition. Advance now takes the paths from the last
+  readable state, and its handler decides. `NativeStandardSessionReconstructionCliSpec`
+  runs the GoalPhase cases on the standard configuration with the same required
+  actions, and `GoalPhaseReconstructionAdvanceSpec` covers a lost review and a
+  stopped recovery there. By hand with a package that holds the corrected classes,
+  a lost check of each Step and of the whole Phase ran once, and a damaged commit
+  receipt adopted its commit. Each Session then completed with the ordinary reviews.
 - **Accepted exception:** on 2026-12-25 the user accepted that a synchronization
   which a person completes after the accepted review is outside P37-04-AC-03 and
   P37-05-AC-03. [P22-28](phase-22.md#p22-28--synchronization-completed-by-a-person-after-its-accepted-review)
   owns the correction. The held-out miss above is this case and stays not met.
+- **Accepted exception:** on 2026-12-25 the user accepted that the assessment is
+  not returned when the whole Session record is lost on a host without a runtime
+  definition. Nothing names the Phase there, so only the original refusal is
+  returned and nothing changes. The explicit restart of
+  [P40-02](phase-40.md#p40-02--restart-from-current-state) handles this case.
 - **Only in-process:** the adoption of a person's commit under the default grant
   of planned Step commits was not run through the packaged command.
 - **Counts:** the run writes the required and actual work, the checks, Human

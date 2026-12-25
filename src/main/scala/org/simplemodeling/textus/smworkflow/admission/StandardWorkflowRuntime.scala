@@ -233,7 +233,8 @@ private[smworkflow] object StandardWorkflowRuntime {
         port <- GoalPhaseNativeWorkContinuation.bindC(initialGoal, catalog.definition)
         reviewinventory = Set(GoalPhaseRemainingPlanAdoption.describeOperation,
           GoalPhaseRemainingPlanAdoption.adoptionOperation)(request.operation)
-        selected <- port.runtimeBindingC(identity, core.copy(executionContext = context), proposal, reviewinventory)
+        selected <- port.runtimeBindingC(identity, core.copy(executionContext = context), proposal, reviewinventory,
+          earlierState = request.operation == GoalPhaseNativeRun.advanceOperation.operation)
       } yield selected
     }
     current <- if (binding._1 == loaded._1) Consequence.success(settings)

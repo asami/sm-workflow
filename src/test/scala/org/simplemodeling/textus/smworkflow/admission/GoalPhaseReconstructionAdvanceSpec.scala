@@ -6,6 +6,7 @@ import java.nio.file.{Files, Path}
 import org.goldenport.Consequence
 import org.goldenport.cncf.action.CommandAction
 import org.goldenport.cncf.component.{ComponentCreate, ComponentOrigin}
+import org.goldenport.cncf.subsystem.GenericSubsystemDescriptor
 import org.goldenport.cncf.workflow.{ContextReference, WorkflowInstanceRecordJsonV1}
 import org.goldenport.protocol.Request
 import org.scalatest.GivenWhenThen
@@ -170,7 +171,80 @@ final class GoalPhaseReconstructionAdvanceSpec extends AnyWordSpec with Matchers
     }
   }
 
+  /** A host without a runtime definition, which is the standard configuration. The
+    * shipped process plan declares its programs, and Start grants the Step commits. */
+  private trait StandardHost extends DamagedSession {
+    override protected def standard_runtime: Boolean = true
+    override protected def process_plan(root: Path, scenario: String, goal: ThreeWorkflowRuntimeParameters.Goal): Json = {
+      val repository = root.resolve("repository").toString
+      val values = Map("runtime.root" -> repository, "runtime.parent" -> root.toString, "repository.root" -> repository,
+        "git.branch" -> "main", "git.remote" -> "origin", "git.remote-branch" -> "main",
+        "git.endpoint" -> root.resolve("upstream.git").toString, "git.user-name" -> "Fixture",
+        "git.user-email" -> "fixture@example.invalid", "executable.sbt" -> TypedSbtHostPlanFixture.normalExecutable.toString,
+        "environment.path" -> sys.env.getOrElse("PATH", ""), "environment.java-home" -> sys.env.getOrElse("JAVA_HOME", ""),
+        "environment.ssh-auth-sock" -> "")
+      def _expand_(value: Json): Json = value.mapString(text => values.foldLeft(text) { case (prior, (key, selected)) =>
+        prior.replace("${" + key + "}", selected) }).mapArray(_.map(_expand_)).mapObject(_.mapValues(_expand_))
+      val descriptor = take(GenericSubsystemDescriptor.loadComponentArchive(Path.of("src/main/car").toAbsolutePath))
+      _expand_(io.circe.parser.parse(descriptor.config("textus.subsystem.process-execution.plan")).fold(throw _, identity))
+    }
+    protected def standardEpisode(root: Path, initialize: Boolean = false)(task: ReviewEpisode => Unit): Unit =
+      withRecoveryEpisode(root, initialize = initialize, additionalParameters = Map(
+        ThreeWorkflowRuntimeParameters.plannedStepCommits.name -> "true"))(native => task(new ReviewEpisode(native)))
+  }
+
   "Ordinary Advance over damaged history" should {
+    "repeat only a lost review on a host without a runtime definition" in new StandardHost {
+      Given("P37-05-AC-03: the standard configuration and a Step whose accepted review is damaged")
+      val root = new_review_root("recovery-standard-review")
+      var reviewed = Option.empty[V.GoalPhaseAdvanceResult]
+      standardEpisode(root, initialize = true)(episode => reviewed = Some(acceptFirst(episode, authorize = false)))
+      writeDocuments(root)
+      val executions = review_executions(root)
+      damageReview(root, reviewed.get)
+      standardEpisode(root) { episode =>
+        val head = episode.observation().head
+        When("ordinary Advance continues")
+        val again = episode.advance(session)
+        Then("only the review is assigned again, without a check or commit")
+        again.work.map(_.kind) shouldBe Some("ReviewStep")
+        review_executions(root) shouldBe executions
+        episode.observation().head shouldBe head
+        recoveries(episode, session) shouldBe 1
+        When("the new review accepts the Step")
+        episode.review(again, "accept", "second-review")
+        val next = episode.advance(session)
+        Then("the Step is committed and the next one is assigned")
+        next.work.flatMap(_.stepIdentity) shouldBe Some("step-2")
+        next.work.get.completed.map(_.step) shouldBe Vector("step-1")
+      }
+    }
+
+    "report a stopped recovery on a host without a runtime definition" in new StandardHost {
+      Given("P37-05-AC-01: the standard configuration and a damaged check whose review is already assigned")
+      val root = new_review_root("recovery-standard-stop")
+      standardEpisode(root, initialize = true) { episode =>
+        session = episode.start()
+        episode.complete(episode.advance(session), "First accepted boundary\n", "first-implementation")
+        episode.advance(session).work.map(_.kind) shouldBe Some("ReviewStep")
+      }
+      writeDocuments(root)
+      val executions = review_executions(root)
+      replaceRecord(root, "damaged fixture record", "mechanicalPayload", "id LIKE '%ordered-validation%3Avalidation@1'")
+      standardEpisode(root) { episode =>
+        val before = saved(episode, session)
+        When("ordinary Advance is called twice")
+        val output = Vector(printed(episode, session), printed(episode, session))
+        Then("the printed refusal names the next obligation, the reason and its owner, and nothing changes")
+        output.distinct.size shouldBe 1
+        output.head should include ("Earliest unmet obligation: step-1")
+        output.head should include ("Recovery stopped: UncertainEffect")
+        output.head should include ("the storage owner")
+        saved(episode, session) shouldBe before
+        review_executions(root) shouldBe executions
+      }
+    }
+
     "keep issued work and its worker when an earlier commit receipt is damaged" in new DamagedSession {
       Given("P37-03-AC-01 and AC-05: a committed Step with a damaged receipt, while the next work is assigned")
       val root = new_review_root("recovery-followed-closure")
