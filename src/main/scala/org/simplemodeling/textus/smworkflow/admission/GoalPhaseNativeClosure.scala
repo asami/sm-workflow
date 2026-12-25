@@ -23,7 +23,7 @@ import GoalPhasePartialCommitClosure as P
   * storage and an intent without a recorded result is never automatically rerun.
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 29, 2026
+  * @version Dec. 25, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeClosure {
@@ -250,9 +250,10 @@ private[smworkflow] object GoalPhaseNativeClosure {
               else F.invalid("nonclean selected check cannot retain a changed reviewed candidate")
             hygiene <- CommitHygiene.planC(core, d.commitHygieneMode, actual,
               controller.plan.steps(controller.cursor).ownedPaths, d.candidatePaths, store.input.parent.tree,
-              progress.failed.exists(_.payload.hygiene.exists(_.corrections.nonEmpty)))
+              progress.failed.exists(_.payload.hygiene.exists(_.corrections.nonEmpty)), trailing = true,
+              excluded = prepared.flatMap(_.payload.records).toVector.flatMap(_.files.map(_.path)))
             effective = if (check.findings.isEmpty) progress.failed.lastOption.flatMap(_.payload.hygiene)
-              .filter(_.corrections.nonEmpty).map(_.copy(outcome = "corrected", findings = Vector.empty, diagnostic = "Supported CML or docs Markdown correction rechecked cleanly")).getOrElse(hygiene)
+              .filter(_.corrections.nonEmpty).map(_.copy(outcome = "corrected", findings = Vector.empty, diagnostic = "Supported whitespace correction rechecked cleanly")).getOrElse(hygiene)
               else hygiene
             attempt = progress.nextAttempt.get
             payload = Payload(store.input, store.ordinal, None, attempt, Some(check),
@@ -595,7 +596,7 @@ private[smworkflow] object GoalPhaseNativeClosure {
       actual <- _tree_changes_c(native.tree)
       admitted <- admitChangesC(failed, actual)
       _ <- if (admitted == payload.changes && (payload.changes.nonEmpty || native.tree == input.candidate.tree))
-        Consequence.unit else F.invalid("actual Step commit differs from its exact reviewed tree or bounded EOF correction")
+        Consequence.unit else F.invalid("actual Step commit differs from its exact reviewed tree or bounded whitespace correction")
     } yield ()
     private def _closed_state_c(payload: Payload): Consequence[O.State] = for {
       entered <- controller.acceptC(O.ClosureIntentSaved(input.candidate, _intent_identity(payload.attempt)))
@@ -985,7 +986,8 @@ private[smworkflow] object GoalPhaseNativeClosure {
     }
   } yield continued
 
-  /** Only actual typed blob bytes and an earlier selected EOF failure admit this correction. */
+  /** Only actual typed blob bytes and an earlier selected finding admit this correction:
+    * blank lines at the end of a file, or trailing whitespace on the reported lines. */
   private[admission] def admitEofCorrectionC(input: Input, ownedPaths: Vector[String], failed: Vector[Precheck],
     changes: Vector[GitTreeChange], blobs: Map[String, GitBlobContent]): Consequence[Vector[Change]] = {
     if (!_valid_input(input) || ownedPaths == null || ownedPaths.isEmpty || ownedPaths.size > 256 ||
@@ -993,10 +995,25 @@ private[smworkflow] object GoalPhaseNativeClosure {
         !failed.forall(_valid_precheck) || changes == null || blobs == null)
       return F.invalid("EOF correction has no exact original input or actual typed facts")
     if (changes.isEmpty) return Consequence.success(Vector.empty)
-    if (!changes.forall(change => change != null && change.path != null &&
-        failed.exists(check => check.eofOnly && check.eofPaths.contains(change.path.value))))
-      return F.invalid("EOF correction is not covered by an actual earlier EOF-only check")
-    admitTerminalLfChangesC(ownedPaths, changes, blobs)
+    // A check without an EOF-only verdict names blank last lines only beside trailing whitespace.
+    val flagged = failed.filterNot(_.eofOnly).flatMap(check => CommitHygiene.flagged(check.findings))
+      .filter(_.exists(_.trailingLines.nonEmpty)).flatten
+    val reported = flagged.filter(_.trailingLines.nonEmpty)
+    def _trailing_(change: GitTreeChange): Boolean = _correction(ownedPaths, change, blobs, (before, after) =>
+      before.text.zip(after.text).exists((old, next) => reported.exists(value => value.path == change.path.value &&
+        CommitHygiene.reportedCorrection(old, next, value)))).nonEmpty
+    val (trailing, terminal) = changes.partition(_trailing_)
+    if (!terminal.forall(change => change != null && change.path != null &&
+        (failed.exists(check => check.eofOnly && check.eofPaths.contains(change.path.value)) ||
+          flagged.exists(value => value.eof && value.path == change.path.value))))
+      return F.invalid("selected changes differ from the reviewed candidate by more than whitespace reported by an earlier check")
+    for {
+      eof <- admitTerminalLfChangesC(ownedPaths, terminal, blobs)
+      stripped = trailing.flatMap(change => _correction(ownedPaths, change, blobs, (_, _) => true))
+      admitted = (eof ++ stripped).sortBy(_.path)
+      _ <- if (admitted.size <= 256 && admitted.map(_.path).distinct.size == changes.size) Consequence.unit
+        else F.invalid("selected whitespace corrections are duplicated or exceed their bound")
+    } yield admitted
   }
 
   /** Actual byte rule only. Finding authority remains with each caller. */
@@ -1005,7 +1022,19 @@ private[smworkflow] object GoalPhaseNativeClosure {
     if (ownedpaths == null || ownedpaths.isEmpty || ownedpaths.size > 256 ||
         ownedpaths.distinct != ownedpaths || !ownedpaths.forall(_valid_path) || changes == null || blobs == null)
       return F.invalid("terminal LF correction has no bounded ownership or complete actual facts")
-    val admitted = changes.map { change =>
+    val admitted = changes.map(change => _correction(ownedpaths, change, blobs, (before, after) => {
+      val content = before.bytes.reverse.dropWhile(_ == 10.toByte).reverse
+      before.bytes.takeRight(2) == Vector(10.toByte, 10.toByte) && content.nonEmpty && after.bytes == content :+ 10.toByte
+    }))
+    if (changes.size <= 256 && admitted.forall(_.nonEmpty) &&
+        admitted.flatten.map(_.path).distinct.size == changes.size)
+      Consequence.success(admitted.flatten.sortBy(_.path))
+    else F.invalid("selected changes require affected validation/review; only proven terminal LF removal can reuse original targets")
+  }
+
+  /** One modified owned regular text file whose complete blobs satisfy the given byte rule. */
+  private def _correction(ownedpaths: Vector[String], change: GitTreeChange, blobs: Map[String, GitBlobContent],
+    rule: (GitBlobContent, GitBlobContent) => Boolean): Option[Change] =
       if (change == null || change.path == null || change.oldBlob == null || change.newBlob == null ||
           change.oldBlob.isEmpty || change.newBlob.isEmpty || change.oldBlob.exists(_ == null) ||
           change.newBlob.exists(_ == null)) None
@@ -1019,17 +1048,9 @@ private[smworkflow] object GoalPhaseNativeClosure {
         else for {
           before <- blobs.get(oldblob).filter(_complete_text)
           after <- blobs.get(newblob).filter(_complete_text)
-          content = before.bytes.reverse.dropWhile(_ == 10.toByte).reverse
-          if before.bytes.takeRight(2) == Vector(10.toByte, 10.toByte) && content.nonEmpty &&
-            after.bytes == content :+ 10.toByte
+          if rule(before, after)
         } yield Change(path, change.oldMode, oldblob, newblob)
       }
-    }
-    if (changes.size <= 256 && admitted.forall(_.nonEmpty) &&
-        admitted.flatten.map(_.path).distinct.size == changes.size)
-      Consequence.success(admitted.flatten.sortBy(_.path))
-    else F.invalid("selected changes require affected validation/review; only proven terminal LF removal can reuse original targets")
-  }
 
   private def _complete_text(value: GitBlobContent): Boolean = value != null && value.bytes != null &&
     value.text != null && value.text.exists { text =>

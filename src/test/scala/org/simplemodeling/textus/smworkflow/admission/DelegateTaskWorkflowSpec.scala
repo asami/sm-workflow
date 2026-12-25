@@ -1,7 +1,7 @@
 /**
  * @since   Oct. 27, 2026
  *  version Nov. 23, 2026
- * @version Dec. 23, 2026
+ * @version Dec. 25, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -563,7 +563,7 @@ final class DelegateTaskWorkflowSpec extends AnyWordSpec with GivenWhenThen with
               |    LineWriter.render("") shouldBe "\\n"
               |  }}
               |}
-              |""".stripMargin.replace("\\\\n", "\\n"))
+              |""".stripMargin.replace("\\\\n", "\\n") + "// Reported whitespace is removed at commit.  \n")
           }
           val result = V.DelegateTaskWorkResult("completed", "SPECIFICATION-OWNED focused behavior authored or applicable existing source retained",
             Vector.empty, NonEmptyVector.of(V.DelegateTaskCondition("behavior", true, "Explicit assigned condition")), Vector.empty, None, None)
@@ -606,6 +606,7 @@ final class DelegateTaskWorkflowSpec extends AnyWordSpec with GivenWhenThen with
         state.delivery.flatMap(_.publication).map(_.status) shouldBe Some("published")
         val commit = state.commit.get
         implementationCommit = commit.identity
+        Files.readString(root.resolve("repository").resolve(_test)) should endWith ("}\n// Reported whitespace is removed at commit.\n")
         Then("the same local commit contains the exact completion record without another validation batch")
         val recordText = Files.readString(root.resolve("repository/docs/delegate.md"))
         recordText should include ("<!-- sm-workflow completion " + destination.sessionId + " delegate-task single-selected-request -->")

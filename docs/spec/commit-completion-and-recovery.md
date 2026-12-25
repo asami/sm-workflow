@@ -131,8 +131,9 @@ Use ordinary sm-workspace configuration resolution and existing precedence.
 Start with removal of extra terminal LF blank lines, preserving the terminal
 newline, other bytes and mode. Reuse the narrow existing EOF rule; Git whitespace
 diagnostics alone do not authorize changing intentional data/test expectations.
-Broader trailing-space, indentation, CRLF and formatter changes are outside
-initial scope.
+Reported trailing whitespace is covered for Phase Step closing and DelegateTask
+commits as described below. Other trailing-space, indentation, CRLF and formatter
+changes are outside this scope.
 
 In ordinary Advance: inspect selected candidate -> correct once if applicable
 -> update selected staging -> recheck -> commit. If findings remain, return
@@ -141,11 +142,25 @@ operations, not a shell/Python repair subprocess. Preserve unrelated changes and
 partial staging; never stage an entire file just to include a hygiene correction
 when that would include unrelated edits.
 
-Supported automatic correction covers fully staged, selected `.cml` regular
+Phase Step closing and DelegateTask commits also remove reported trailing
+whitespace from any fully staged, selected regular text file with UTF-8 LF text.
+Only the lines named by the check change. Files beneath directories named
+fixtures, expected, golden or snapshots stay unchanged, and a check that reports
+another kind of finding keeps its diagnostic. A blank last line in the same file
+is removed too. When a reported file has CRLF line ends, is not complete UTF-8
+text or belongs to a prepared completion record, nothing changes and the
+findings remain diagnostic. At Step closing a prepared completion record also
+refuses a hand correction, so keep such files free of trailing whitespace before
+submission. The accepted checks and review are
+not repeated. A trailing space inside a multi-line string literal is removed too;
+the whole-Phase checks cover that content before the Phase closes. RepositorySync
+merges and release preparation keep the EOF-only rule below.
+
+Supported automatic EOF correction covers fully staged, selected `.cml` regular
 files and Markdown `.md` documentation beneath `docs/`, with complete UTF-8 LF
 text and an EOF-only typed finding. Test, fixture, expected-output, golden and snapshot directories are
 excluded. Empty/all-newline files, CRLF, NUL content and other whitespace findings
-remain diagnostic. Mode `100644` or `100755` and every nonterminal byte survive.
+remain diagnostic under this EOF rule. Mode `100644` or `100755` and every nonterminal byte survive.
 
 The candidate registration may be an exact file or a segment-covering directory.
 Prefer the exact registration, otherwise the first covering directory ordinal.
@@ -157,8 +172,8 @@ owner. Current host policy must independently admit this narrowing; no grant or
 directory-wide staging is added. Persisted correction ordinals retain their
 existing meaning as the covering registered selection, including older CML records.
 
-When an affected CML or docs Markdown file has a worktree version different from its index, the
-current typed Git selection cannot repair only the index suffix. Return the
+When an affected file has a worktree version different from its index, the
+current typed Git selection cannot repair only the index. Return the
 specific partial-staging diagnostic without writing or staging anything; retain
 both versions and unrelated paths. This is a supported no-write limitation,
 not partial-index correction.

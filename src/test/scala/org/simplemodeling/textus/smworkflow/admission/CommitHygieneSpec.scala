@@ -1,6 +1,6 @@
 /**
  * @since   Oct. 27, 2026
- * @version Nov. 27, 2026
+ * @version Dec. 25, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -101,6 +101,12 @@ final class CommitHygieneSpec extends AnyWordSpec with GivenWhenThen with ThreeW
   "Runtime commit hygiene" should {
     "complete the actual ordinary Step closure in omitted and explicit auto-fix without another semantic assignment" in {
       new GoalPhaseNativeFindingRecordingSpec().qualifyCommitHygiene()
+    }
+    "remove reported trailing whitespace at Closing and commit the Step without repeating checks or review" in {
+      new GoalPhaseNativeFindingRecordingSpec().qualifyTrailingWhitespace()
+    }
+    "commit a hand-corrected index after a retained trailing whitespace finding" in {
+      new GoalPhaseNativeFindingRecordingSpec().qualifyCorrectedTrailingWhitespace()
     }
     "complete an actual directory-registered document Step without repeating accepted checks or review" in {
       new GoalPhaseNativeFindingRecordingSpec().qualifyDocumentCommitHygiene()
@@ -418,6 +424,86 @@ final class CommitHygieneSpec extends AnyWordSpec with GivenWhenThen with ThreeW
           }
         } yield () }
       }
+    }
+    "remove trailing whitespace only from the lines that the selected check reports" in {
+      _episode { (repository, prepare) =>
+        Given("a staged file with reported trailing whitespace, a blank line at its end and a caller without this capability")
+        val file = repository.resolve(_path)
+        Files.writeString(file, "component Example {  \n  purpose = \"x\"\t\n}\n\n")
+        prepare { call => for {
+          parent <- call.observeC()
+          _ <- _stage(call, 1)
+          _ = {
+            val check = take(E.checkGoalIndexC(call.core, 1, parent.head))
+            When("the plan is made with and without trailing whitespace support")
+            val refused = _plan(call, "auto-fix", parent)
+            val plan = take(CommitHygiene.planC(call.core, "auto-fix", check, Vector(_path), _paths, parent.tree, trailing = true))
+            Then("only the supporting caller plans, applies and reapplies the exact correction")
+            refused.outcome shouldBe "diagnostic"
+            CommitHygiene.flagged(plan.findings) shouldBe Some(Vector(CommitHygiene.Flagged(_path, Vector(1, 2), eof = true)))
+            plan.outcome shouldBe "planned"
+            take(CommitHygiene.applyC(call.core, plan))
+            take(CommitHygiene.applyC(call.core, plan))
+            Files.readString(file) shouldBe "component Example {\n  purpose = \"x\"\n}\n"
+            take(E.checkGoalIndexC(call.core, 1, parent.head)).findingKeys shouldBe empty
+            take(call.observeC()).head shouldBe parent.head
+          }
+        } yield () }
+      }
+    }
+    "keep the diagnostic without edits when a reported file has no exact correction" in {
+      _episode { (repository, prepare) =>
+        Given("a CRLF file and an ordinary file that a completion record owns")
+        val file = repository.resolve(_path)
+        prepare { call => for {
+          parent <- call.observeC()
+          _ = {
+            def _planned_(text: String, excluded: Vector[String]): CommitHygiene.Record = {
+              Files.writeString(file, text)
+              take(_stage(call, 1))
+              val check = take(E.checkGoalIndexC(call.core, 1, parent.head))
+              check.findingKeys should not be empty
+              take(CommitHygiene.planC(call.core, "auto-fix", check, Vector(_path), _paths, parent.tree,
+                trailing = true, excluded = excluded))
+            }
+            When("the plan is made for each")
+            val crlf = _planned_("component Example {}\r\n", Vector.empty)
+            val unchanged = Files.readString(file)
+            val blank = _planned_("component Example {}\n  \n", Vector.empty)
+            val record = _planned_("component Example {} \n", Vector(_path))
+            Then("the finding is retained as a diagnostic and only the ordinary blank last line is planned")
+            crlf.outcome shouldBe "diagnostic"
+            crlf.findings.mkString should include (_path + ":1: trailing whitespace")
+            crlf.diagnostic should include (_path)
+            unchanged shouldBe "component Example {}\r\n"
+            record.outcome shouldBe "diagnostic"
+            Files.readString(file) shouldBe "component Example {} \n"
+            blank.outcome shouldBe "planned"
+          }
+        } yield () }
+      }
+    }
+    "classify findings, lines and paths of trailing whitespace" in {
+      Given("Git findings, text with an older unreported trailing space and paths that hold expected data")
+      val text = "old \nnew\t \nlast\n"
+      val reported = CommitHygiene.Flagged("src/A.scala", Vector(2), eof = false)
+      When("the bounded rules classify them")
+      val findings = CommitHygiene.flagged(Vector("src/A.scala:2: trailing whitespace.", "docs/a.md:9: new blank line at EOF."))
+      Then("only reported lines change and every other finding, line or path stays with the author")
+      findings shouldBe Some(Vector(CommitHygiene.Flagged("docs/a.md", Vector.empty, eof = true), reported))
+      CommitHygiene.flagged(Vector("src/A.scala:2: trailing whitespace.", "src/A.scala:3: space before tab in indent.")) shouldBe None
+      CommitHygiene.flagged(Vector.empty) shouldBe None
+      CommitHygiene.correctedLines(text, reported) shouldBe Some("old \nnew\nlast\n")
+      CommitHygiene.correctedLines("body\n  \n", CommitHygiene.Flagged("a.txt", Vector(2), eof = false)) shouldBe Some("body\n")
+      Vector(CommitHygiene.Flagged("a", Vector(3), eof = false), CommitHygiene.Flagged("a", Vector(9), eof = false))
+        .foreach(value => CommitHygiene.correctedLines(text, value) shouldBe None)
+      CommitHygiene.correctedLines("a \r\n", CommitHygiene.Flagged("a", Vector(1), eof = false)) shouldBe None
+      CommitHygiene.reportedCorrection(text, "old \nnew\nlast\n", reported) shouldBe true
+      CommitHygiene.reportedCorrection(text, "old\nnew\nlast\n", reported) shouldBe false
+      CommitHygiene.reportedCorrection(text, "old \nother\nlast\n", reported) shouldBe false
+      Vector("src/main/A.scala", "src/test/scala/ASpec.scala", "docs/a.md").foreach(CommitHygiene.trailingSupported(_) shouldBe true)
+      Vector("src/test/fixtures/a.txt", "golden/a.txt", "expected/a.txt", "a/snapshots/b.txt", "../a.scala")
+        .foreach(CommitHygiene.trailingSupported(_) shouldBe false)
     }
     "exclude CRLF empty data unsupported suffixes and other whitespace corrections" in {
       Given("text outside the complete LF-only nonempty suffix contract and unsupported paths")

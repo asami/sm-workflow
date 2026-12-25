@@ -18,7 +18,7 @@ import SplitPhaseExplicitPartitionFixture.take
   * @since   Oct. 19, 2026
   *  version Oct. 27, 2026
   *  version Nov.  9, 2026
-  * @version Nov. 25, 2026
+  * @version Dec. 25, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.LocalTestDeclaration])
@@ -393,6 +393,39 @@ final class GoalPhaseNativeClosureSpec extends AnyWordSpec with Matchers with Gi
       retained.nextAttempt shouldBe None
       R.continuationAction(target) shouldBe None
       refused.isSuccess shouldBe false
+    }
+  }
+
+  "Bounded trailing whitespace correction" should {
+    "admit only the removal that an earlier check reported by path and line" in {
+      Given("an earlier check of the reviewed candidate that reported lines 1 and 3")
+      val failure = K.Precheck(Vector("src/one.scala:1: trailing whitespace.", "src/one.scala:3: trailing whitespace."), Vector.empty, false)
+      val before = "first  \nkept \nthird\t\n"
+      def _result_(after: String, failed: Vector[K.Precheck] = Vector(failure), path: String = "src/one.scala") =
+        _admit(Vector(_change(path)), Map("d" * 40 -> _blob(before), "e" * 40 -> _blob(after)), failed)
+      When("complete and partial removals and other differences are classified")
+      val complete = _result_("first\nkept \nthird\n")
+      val partial = _result_("first\nkept \nthird\t\n")
+      val refused = Vector(_result_("first\nkept\nthird\n"), _result_("first\nkept \nother\n"),
+        _result_(" first\nkept \nthird\n"), _result_("first\nkept \nthird\n", Vector(_clean)),
+        _result_("first\nkept \nthird\n", Vector(_failed)), _result_("first\nkept \nthird\n", path = "docs/check.md"))
+      Then("the original review stays applicable only for reported whitespace")
+      take(complete) shouldBe Vector(K.Change("src/one.scala", "100644", "d" * 40, "e" * 40))
+      take(partial) shouldBe take(complete)
+      refused.foreach(_.isSuccess shouldBe false)
+    }
+    "admit both corrections of one check that reports trailing whitespace and a blank last line in different files" in {
+      Given("one mixed check, for which Git facts carry no EOF-only paths")
+      val failure = K.Precheck(Vector("docs/check.md:2: new blank line at EOF.", "src/one.scala:1: trailing whitespace."), Vector.empty, false)
+      val changes = Vector(_change(), _change("docs/check.md", "1" * 40, "2" * 40))
+      val blobs = Map("d" * 40 -> _blob("source \n"), "e" * 40 -> _blob("source\n"),
+        "1" * 40 -> _blob("document\n\n"), "2" * 40 -> _blob("document\n"))
+      When("both files, one of them, and an unreported path are classified")
+      val both = take(_admit(changes, blobs, Vector(failure)))
+      val foreign = _admit(changes, blobs, Vector(failure.copy(findings = failure.findings.drop(1))))
+      Then("each reported file is admitted and an unreported blank line is not")
+      both.map(_.path) shouldBe Vector("docs/check.md", "src/one.scala")
+      foreign.isSuccess shouldBe false
     }
   }
 
