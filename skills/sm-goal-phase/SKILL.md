@@ -711,6 +711,13 @@ skill's authority to Advance. It uses only the existing fixed Goal pair, three
 Split pairs or three Repository review/repair/conflict pairs compatible with the
 outer family; other issued routes retain their existing explicit caller procedure.
 
+For an issued GoalPhase `ReviewStep` or `ReviewPhase`, give `complete` an
+existing `--review-provenance` JSON file containing the host's actual `issuer`,
+`occurredAt` and admitted `collection`. Keep the independent reviewer's
+`executionEvidence` and `resultReference` in the submission. The caller
+prepares the native evidence for the same issued work and projected result,
+then attaches the importer to Submit.
+
 The caller's `complete` prepares its exclusive `advance` output child before
 Submit, retains the raw Submit response/stderr, validates and displays actual
 `message`, Boolean `accepted` and `outcome` as one flushed JSON line. Only a

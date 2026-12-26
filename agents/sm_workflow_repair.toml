@@ -29,6 +29,15 @@ decision returns to the parent before expanding the repair.
 Do not run validation, review your own repair, commit, close findings on behalf
 of the reviewer or claim successful workflow admission. Return the actual
 finding-to-change mapping and remaining gaps through the issued result type.
+
+For an issued GoalPhase RepairStep returning GoalPhaseWorkResult, describe
+changes and limitations in summary. A completed repair returns findings: [].
+When the request assigns unresolved issues, include issueReport.dispositions.
+Use each assigned issueIdentity exactly once, with its actual disposition and
+a rationale, omitting findingOrdinal. Use FIXED, UNRESOLVED or DECLINED as
+supported by the work, and use BLOCKED only with outcome decision-needed.
+A repair report records what the worker did and leaves review and validation
+to their assigned owners.
 """
 
 [features]

@@ -77,7 +77,7 @@ ACTION_OPTIONS = {
     "claim-phase-design": {"input"},
     "report-phase-design": {"input"},
     "submit": {"request", "submission"},
-    "complete": {"request", "submission", "human-provenance"},
+    "complete": {"request", "submission", "human-provenance", "review-provenance"},
     "submit-repository-review": {"request", "submission"},
     "submit-repository-repair": {"request", "submission"},
     "submit-repository-conflict": {"request", "submission"},
@@ -233,7 +233,7 @@ def parse_options(argv):
     if action in {"start", "advance"}:
         optional.add("profile")
     if action == "complete":
-        optional = {"human-provenance"}
+        optional = {"human-provenance", "review-provenance"}
     optional.add("presentation")
     require(options.get("presentation", "detail") in {"summary", "detail"}, "unsupported presentation")
     required = permitted - optional
@@ -1482,9 +1482,8 @@ def completion_commands(options, executable, runtime_root, task_fd):
         pairs = ["--sessionId", submit_id]
         for name in ("answer", "resultReference", "executionEvidence"):
             pairs.extend(["--" + name, json.dumps(submission[name], ensure_ascii=False, allow_nan=False)])
-        prepared_path = explicit_path(options["output"]) / "preparation" / "response.json"
         command = command_prefix(executable, runtime_root)
-        command.extend([FQN + pair[0], "--textus.import.data.file=" + str(prepared_path), *pairs, "--json"])
+        command.extend([FQN + pair[0], *pairs, "--json"])
         preparation = (submission, provenance)
     elif family == "GoalPhase" and pair == ("submitGoalPhaseWorkResult", "GoalPhaseWorkResult"):
         action = "submit"
@@ -2212,16 +2211,88 @@ def project_before_submit(command, options, executable, runtime_root, task_fd, o
 
 
 
+def prepare_completion_evidence(options, executable, runtime_root, task_fd, output_fd, output,
+                                outer_id, request, kind, provenance, materials, interval_position):
+    """Prepare and reopen the typed host importer for the exact issued result."""
+    directory = output / "preparation"
+    os.mkdir("preparation", mode=0o700, dir_fd=output_fd)
+    with selected_output_directory(output_fd, output, directory) as preparation_fd:
+        value = dict(provenance, family="GoalPhase", kind=kind,
+                     request=issued_request_resource(explicit_path(options["request"])))
+        for field, filename, material in materials:
+            if filename is None:
+                value[field] = material
+                continue
+            with new_file(preparation_fd, filename) as stream:
+                stream.write(json.dumps(material, ensure_ascii=False, allow_nan=False).encode("utf-8"))
+            value[field] = (directory / filename).as_uri()
+        prepare_command = command_prefix(executable, runtime_root) + [
+            PREPARATION_FQN + "prepareEvidence",
+            "--input", json.dumps(value, ensure_ascii=False, allow_nan=False), "--json"]
+        prepare_context = exchange_context(prepare_command, runtime_root, directory, outer_id, request)
+        prepare_context["intervalPosition"] = interval_position
+        _text, prepared = native_call(prepare_command, runtime_root, preparation_fd, prepare_context)
+        retained_import = native_field(prepared, "retainedImport")
+        importer_path = directory / "response.json"
+        if retained_import is not None:
+            require(prepared.get("status") == "prepared" and isinstance(retained_import, dict),
+                    "preparation requires a confirmed retained importer reference")
+            detail = directory / "detail"
+            os.mkdir("detail", mode=0o700, dir_fd=preparation_fd)
+            with selected_output_directory(preparation_fd, directory, detail) as detail_fd:
+                detail_command = command_prefix(executable, runtime_root) + [
+                    PREPARATION_FQN + "readPreparedImport",
+                    "--input", json.dumps(retained_import, ensure_ascii=False, allow_nan=False), "--json"]
+                detail_context = exchange_context(detail_command, runtime_root, detail, outer_id, request)
+                detail_context["intervalPosition"] = "middle"
+                _detail_text, importer = native_call(detail_command, runtime_root, detail_fd, detail_context)
+                require(isinstance(importer.get("datastore"), list) and importer["datastore"],
+                        "selected retained importer detail is unavailable")
+            importer_path = detail / "response.json"
+        else:
+            require("status" not in prepared and isinstance(prepared.get("datastore"), list)
+                    and (kind == "human" or prepared["datastore"]),
+                    "preparation requires confirmed detail or historical complete importer output")
+        display_response(prepared, prepare_context, options.get("presentation", "detail"))
+        response_progress(prepared, prepare_context)
+        require(route_record(task_fd) == {"family": "GoalPhase", "sessionId": outer_id},
+                "task routing changed after preparation; retain output and stop")
+        return "--textus.import.data.file=" + str(importer_path)
+
+
+def review_completion_provenance(options, family, request):
+    work = request.get("work")
+    review = (family == "GoalPhase" and request.get("kind") == "Request"
+              and native_field(request, "submitOperation") == "submitGoalPhaseWorkResult"
+              and native_field(request, "resultType") == "GoalPhaseWorkResult"
+              and isinstance(work, dict) and work.get("kind") in {"ReviewStep", "ReviewPhase"})
+    if not review:
+        require("review-provenance" not in options, "review-provenance requires issued GoalPhase review work")
+        return None
+    require("review-provenance" in options, "GoalPhase review completion requires review-provenance")
+    _text, provenance = read_object(explicit_path(options["review-provenance"]))
+    require(set(provenance) == {"issuer", "occurredAt", "collection"}
+            and all(nonblank(value) for value in provenance.values())
+            and re.fullmatch(r"entity:[A-Za-z][A-Za-z0-9_]*\.[A-Za-z][A-Za-z0-9_]*\.[A-Za-z][A-Za-z0-9_]*",
+                            provenance["collection"]) is not None,
+            "review-provenance requires issuer, occurredAt and a dotted entity collection")
+    return provenance
+
+
 def complete(options, executable, runtime_root, task_fd, output_fd):
     """Submit once, then explicitly Advance once only after actual acceptance."""
     command, submit_id, following, outer_id, advance_action, preparation, family = completion_commands(
         options, executable, runtime_root, task_fd)
+    _request_text, request = read_issued_request(explicit_path(options["request"]))
+    review_provenance = review_completion_provenance(options, family, request)
+    if review_provenance is not None:
+        require("--executionEvidence" in command[2::2],
+                "GoalPhase review completion requires actual executionEvidence")
     # Keep the validated original family across Submit; its actual response must
     # remain visible even if routing is removed or corrupted during the call.
     task_completion = family == "GoalTask"
     os.mkdir("advance", mode=0o700, dir_fd=output_fd)
     advance_fd = os.open("advance", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=output_fd)
-    _request_text, request = read_issued_request(explicit_path(options["request"]))
     output = explicit_path(options["output"])
     submit_context = exchange_context(command, runtime_root, output, outer_id, request)
     advance_context = exchange_context(following, runtime_root, output / "advance", outer_id)
@@ -2232,52 +2303,12 @@ def complete(options, executable, runtime_root, task_fd, output_fd):
     try:
         if preparation is not None:
             submission, provenance = preparation
-            os.mkdir("preparation", mode=0o700, dir_fd=output_fd)
-            preparation_fd = os.open("preparation", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=output_fd)
-            try:
-                value = dict(provenance, family="GoalPhase", kind="human",
-                             request=issued_request_resource(explicit_path(options["request"])))
-                for field, source in (("result", "answer"), ("reference", "resultReference"),
-                                      ("executionEvidence", "executionEvidence")):
-                    name = source + ".json"
-                    with new_file(preparation_fd, name) as stream:
-                        stream.write(json.dumps(submission[source], ensure_ascii=False, allow_nan=False).encode("utf-8"))
-                    value[field] = (output / "preparation" / name).as_uri()
-                prepare_command = command_prefix(executable, runtime_root) + [
-                    "org.simplemodeling.textus.SmWorkflow.NativeWorkflowPreparationService.prepareEvidence",
-                    "--input", json.dumps(value, ensure_ascii=False, allow_nan=False), "--json"]
-                prepare_context = exchange_context(prepare_command, runtime_root, output / "preparation", outer_id, request)
-                prepare_context["intervalPosition"] = "opening"
-                _text, prepared = native_call(prepare_command, runtime_root, preparation_fd, prepare_context)
-                retained_import = native_field(prepared, "retainedImport")
-                if retained_import is not None:
-                    require(prepared.get("status") == "prepared" and isinstance(retained_import, dict),
-                            "preparation requires a confirmed retained importer reference")
-                    os.mkdir("detail", mode=0o700, dir_fd=preparation_fd)
-                    detail_fd = os.open("detail", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=preparation_fd)
-                    try:
-                        detail_command = command_prefix(executable, runtime_root) + [
-                            "org.simplemodeling.textus.SmWorkflow.NativeWorkflowPreparationService.readPreparedImport",
-                            "--input", json.dumps(retained_import, ensure_ascii=False, allow_nan=False), "--json"]
-                        detail_context = exchange_context(detail_command, runtime_root, output / "preparation" / "detail", outer_id, request)
-                        detail_context["intervalPosition"] = "middle"
-                        _detail_text, importer = native_call(detail_command, runtime_root, detail_fd, detail_context)
-                        require(isinstance(importer.get("datastore"), list) and importer["datastore"],
-                                "selected retained importer detail is unavailable")
-                        old_import = "--textus.import.data.file=" + str(output / "preparation" / "response.json")
-                        require(command.count(old_import) == 1, "selected Submit importer route differs")
-                        command[command.index(old_import)] = "--textus.import.data.file=" + str(output / "preparation" / "detail" / "response.json")
-                    finally:
-                        os.close(detail_fd)
-                else:
-                    require("status" not in prepared and isinstance(prepared.get("datastore"), list),
-                            "preparation requires confirmed detail or historical complete importer output")
-                display_response(prepared, prepare_context, options.get("presentation", "detail"))
-                response_progress(prepared, prepare_context)
-                require(route_record(task_fd) == {"family": "GoalPhase", "sessionId": outer_id},
-                        "task routing changed after preparation; retain output and stop")
-            finally:
-                os.close(preparation_fd)
+            importer = prepare_completion_evidence(
+                options, executable, runtime_root, task_fd, output_fd, output, outer_id, request, "human", provenance,
+                (("result", "answer.json", submission["answer"]),
+                 ("reference", "resultReference.json", submission["resultReference"]),
+                 ("executionEvidence", "executionEvidence.json", submission["executionEvidence"])), "opening")
+            command.insert(2, importer)
         goal_pair = {"GoalPhase": ("submitGoalPhaseWorkResult", "GoalPhaseWorkResult"),
                      "GoalTask": ("submitGoalTaskWorkResult", "GoalTaskWorkResult")}.get(family)
         if request.get("kind") == "Request" and goal_pair == (
@@ -2286,6 +2317,17 @@ def complete(options, executable, runtime_root, task_fd, output_fd):
                                               family, outer_id, request, submit_context["intervalPosition"])
             if projected:
                 submit_context["intervalPosition"] = "middle"
+        if review_provenance is not None:
+            pairs = dict(zip(command[2:-1:2], command[3:-1:2]))
+            result = (("result", None, pairs["--resultResource"]) if "--resultResource" in pairs
+                      else ("result", "result.json", json_object(pairs["--result"])))
+            importer = prepare_completion_evidence(
+                options, executable, runtime_root, task_fd, output_fd, output, outer_id, request, "review", review_provenance,
+                (result, ("reference", "resultReference.json", json_object(pairs["--resultReference"])),
+                 ("executionEvidence", "executionEvidence.json", json_object(pairs["--executionEvidence"]))),
+                submit_context["intervalPosition"])
+            command.insert(2, importer)
+            submit_context["intervalPosition"] = "middle"
         _text, response = native_call(command, runtime_root, output_fd, submit_context)
         require(native_field(response, "sessionId") == submit_id and nonblank(response.get("message")),
                 "Submit response ID or message mismatches the selected route")

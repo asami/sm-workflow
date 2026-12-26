@@ -743,6 +743,17 @@ one explicit outer Advance. Changed routing, rejection or uncertainty stops with
 raw outputs preserved and no replay. See the
 [installed finite caller contract](native-goal-command-task.md).
 
+An issued GoalPhase `ReviewStep` or `ReviewPhase` uses `complete` with
+`--review-provenance`, a JSON file containing the actual host `issuer`,
+`occurredAt` and admitted dotted `collection`. The submission supplies the
+independent reviewer's `resultReference` and `executionEvidence`. The caller
+projects the retained result, passes that same result and issued work to
+`prepareEvidence`, and attaches the importer to Submit. When preparation
+returns a retained reference, `readPreparedImport` supplies the importer.
+Only the review Submit receives the importer configuration. Missing provenance
+or failed preparation stops before Submit. The runtime admits the evidence
+against the actual candidate and review target.
+
 The same finite `complete` action accepts the ordinary Goal Human pair
 `submitGoalPhaseOrderedDecision` / `GoalPhaseOrderedDecisionAnswer` only under
 the retained `GoalPhase` Session. This branch requires an explicit existing
