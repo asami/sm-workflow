@@ -219,7 +219,8 @@ private[smworkflow] object StandardWorkflowRuntime {
     initial <- ThreeWorkflowRuntimeParameters.decodeSettingsC(creation, parameters, core.executionContext, settings)
     _ <- selection.fold(Consequence.unit)(s => ManagedDevelopmentBoundedWork.validationBindingsC(s.executionPlan, s.member,
       (initial.goal.validationPolicy.toVector.flatMap(_.checks) ++ initial.goal.phaseValidationPolicy.toVector.flatMap(_.checks)).distinct))
-    initialGoal = initial.goal.copy(managedValidationWorkspace = managed.map(_.workspace))
+    initialGoal = initial.goal.copy(managedValidationWorkspace = managed.map(_.workspace),
+      closureInstallation = initial.goal.closureInstallation.map(_.copy(planOrdered = true)))
     binding <- session match {
       case None => Consequence.success(loaded._1 -> initialGoal.candidatePaths)
       case Some(identity) => for {
@@ -240,6 +241,7 @@ private[smworkflow] object StandardWorkflowRuntime {
       def loadForCallC(identity: String, call: ActionCall.Core) = Consequence.success(loaded._2)
     }
     declaration = composition.goal.copy(managedValidationWorkspace = managed.map(_.workspace),
+      closureInstallation = composition.goal.closureInstallation.map(_.copy(planOrdered = true)),
       managedDevelopment = composition.goal.managedDevelopment.map(p =>
       loaded._4.filter(retained => retained.dependencyDelivery.nonEmpty || p.definition.edges.exists(edge =>
         p.dependencyWorkEdge.contains(edge.identity) && edge.provider.repository == retained.plan.repository))
@@ -1054,7 +1056,7 @@ private[smworkflow] object StandardWorkflowRuntime {
     installation: Option[GoalPhaseNativeClosure.Installation],
     plan: GoalPhaseOrderedProgression.Plan
   ): Option[GoalPhaseNativeClosure.Installation] =
-    installation.map(value => value.copy(policy = stepClosurePolicy(plan)))
+    installation.map(value => if (value.planOrdered) value.copy(policy = stepClosurePolicy(plan)) else value)
 
   private[admission] def normalRepositoryValidation(programInputs: Option[RepositorySyncProgramImpact.Policy],
     declarationReadFailure: Option[WorkflowProjectDeclaration.ReadFailure] = None,

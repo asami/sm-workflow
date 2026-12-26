@@ -62,7 +62,7 @@ private[smworkflow] object GoalPhaseNativeClosure {
       */
     def isGrantedC(core: ActionCall.Core, input: Input): Consequence[Boolean]
   }
-  final case class Installation(policy: Policy, authority: AuthorityPort) {
+  final case class Installation(policy: Policy, authority: AuthorityPort, planOrdered: Boolean = false) {
     def validateC = if (policy == null || authority == null) F.invalid("native Step closure authority is missing")
       else policy.validateC
   }

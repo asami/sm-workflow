@@ -67,6 +67,13 @@ unsupported Git change cannot be adopted through this route.
 The existing Session, original base and repair accounting remain available
 through native history.
 
+When Advance replays a Step closure, the standard runtime resolves its commit
+program ordinal from the Plan active at that historical Closing transition.
+Inserting a Step can change the ordinals in the revised Plan without changing
+the ordinals of saved checks, attempts or commits. The saved receipts still
+have to match their original closure input, ordinal and attempt. New closure
+effects select their program from the current Plan.
+
 Adoption appends the selection without staging, discarding, or committing
 indexed or working-tree changes. Ordinary Advance issues the first Step that
 still needs work. Later candidate capture uses that Step's admitted paths.

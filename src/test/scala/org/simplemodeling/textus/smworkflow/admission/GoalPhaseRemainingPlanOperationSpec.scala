@@ -34,7 +34,7 @@ import SplitPhaseExplicitPartitionFixture.take
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.RuntimeTestDeclaration])
 final class GoalPhaseRemainingPlanOperationSpec extends AnyWordSpec with GivenWhenThen
-    with ThreeWorkflowManagedRepositoryFixture {
+    with StandardGoalPhaseHostFixture {
   "Remaining Plan adoption through normal Operations" should {
     "carry retained original-purpose inventory authority through ABI selection and one ordinary commit" in {
       new GoalPhaseNativeFindingRecordingSpec().qualifyRetainedInventoryAuthority(this)
@@ -48,8 +48,8 @@ final class GoalPhaseRemainingPlanOperationSpec extends AnyWordSpec with GivenWh
     "retain the actual blocker review and unanswered Human while adopting one new condition and reopening at RepairStep" in {
       new GoalPhaseNativeFindingRecordingSpec().qualifyReviewRepairAdoption(this)
     }
-    "replan across accepted work on a descendant without touching the interrupted editor's files or index" in {
-      Given("a native Session that accepted two Steps and issued its third Implementation")
+    "replay historical closure ordinals after the standard runtime inserts a Step" in {
+      Given("a standard native Session that accepted two Steps and issued its third Implementation")
       val root = Files.createTempDirectory(Files.createDirectories(Path.of("target/sm-workflow/work/structural-replan")
         .toAbsolutePath), "episode-").toRealPath()
       val repository = root.resolve("repository")
@@ -106,7 +106,7 @@ final class GoalPhaseRemainingPlanOperationSpec extends AnyWordSpec with GivenWh
         episode.invoke[V.GoalPhaseRemainingPlanAdoptionResult](GoalPhaseRemainingPlanAdoption.adoptionOperation, properties).outcome shouldBe "adopted"
         episode.invoke[V.GoalPhaseRemainingPlanAdoptionResult](GoalPhaseRemainingPlanAdoption.adoptionOperation, properties).outcome shouldBe "already-adopted"
 
-        Then("the old acceptance and index remain intact and ordinary Advance issues the first inserted Step")
+        Then("the old acceptance and index remain intact")
         target.completed shouldBe original.completed
         target.selection.firstStep shouldBe "model"
         target.selection.reused shouldBe original.completed.take(1)
@@ -115,8 +115,10 @@ final class GoalPhaseRemainingPlanOperationSpec extends AnyWordSpec with GivenWh
         episode.current(session).history.take(before.history.size) shouldBe before.history
         Files.readAllBytes(repository.resolve(".git/index")).toVector shouldBe index
         Files.readString(repository.resolve(_paths.last)) shouldBe "Retained editor version\n"
+        When("ordinary Advance replays the second Step's closure under its original ordinal")
         val next = episode.advance(session)
         val selected = _business(episode.work(session))
+        Then("the same Session issues its first inserted Step without executing historical checks again")
         next.sessionId shouldBe session
         selected.stepIdentity shouldBe Some("model")
         selected.originalBase shouldBe original.originalBase

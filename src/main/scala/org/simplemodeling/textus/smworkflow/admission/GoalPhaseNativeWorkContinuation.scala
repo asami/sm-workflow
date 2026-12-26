@@ -4544,44 +4544,45 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         result <- _next_cursor_c(cursor.copy(from = retained.record, controller = retained.controller,
           stepReviewRequest = Some(retained.request)))
       } yield result
-      case O.Stage.Closing => for {
-        closuredeclaration <- Consequence.success(if (_projection_mode && historyonly)
-          d.copy(closureInstallation = StandardWorkflowRuntime.stepClosureForHistory(d.closureInstallation, cursor.controller.plan))
-        else d)
-        retained <- if (soughtrecording.nonEmpty || historyonly)
-          GoalPhaseNativeClosure.retainedRecordingHistoryOptionC(source, closuredeclaration, core, cursor.from, cursor.controller, cursor.candidate)
-        else GoalPhaseNativeClosure.retainedOptionC(source, closuredeclaration, core, cursor.from, cursor.controller, cursor.candidate)
-        result <- retained match {
-          case None => for {
-            message <- GoalPhaseNativeClosure.waitMessageC(source, closuredeclaration, core, cursor.from, cursor.controller)
-            stopped <- _paused_c(source, cursor.copy(closureSource = Some(cursor.from)), message)
-          } yield stopped
-          case Some(value) if value.payload.commit.isEmpty =>
-            Consequence.success[Located](Frontier(cursor.copy(closureSource = Some(cursor.from))))
-          case Some(value) => for {
-            record <- _native_record_c(source, cursor.from, value.record, "ordered-step-closure:", value.controller.stage)
-            chain <- _accepted_dependency_c(cursor, record, value.controller)
-            metric = cursor.metricRepairCandidate.filter { observation =>
-              cursor.candidate.flatMap(_.payload.candidate).contains(observation.snapshot) &&
-                value.controller.completed.lastOption.exists(step => step.step == observation.step &&
-                  value.payload.commit.contains(step.commit) && step.commit.tree == observation.snapshot.tree)
-            }.map(observation => observation.copy(commit = value.payload.commit.map(_.identity)))
-            result <- _next_cursor_c(cursor.copy(from = record, controller = value.controller,
-              candidate = None, validation = None,
-              metricRepairCandidate = None, metricRetainedRepairs = cursor.metricRetainedRepairs ++ metric,
-              sourceHistoryRecoveryConsumed = if (value.controller.cursor > cursor.controller.cursor) false
-                else cursor.sourceHistoryRecoveryConsumed,
-              sourceHistoryContinuation = if (value.controller.cursor > cursor.controller.cursor) None
-                else cursor.sourceHistoryContinuation,
-              sourcehistoryfailedrepair = if (value.controller.cursor > cursor.controller.cursor) None
-                else cursor.sourcehistoryfailedrepair,
-              completedCandidates = cursor.completedCandidates ++ cursor.candidate.map(_.payload),
-              completedDependencies = cursor.completedDependencies ++ cursor.validation.map(_.payload)
-                .filter(p => p.dependency.nonEmpty || p.dependencySource.nonEmpty),
-              dependencyChain = chain, stepReviewRequest = None))
-          } yield result
-        }
-      } yield result
+      case O.Stage.Closing =>
+        // The cursor still owns the Plan of this Closing transition, including its original ordinals.
+        val closuredeclaration = d.copy(closureInstallation = StandardWorkflowRuntime.stepClosureForHistory(
+          d.closureInstallation, cursor.controller.plan))
+        for {
+          retained <- if (soughtrecording.nonEmpty || historyonly)
+            GoalPhaseNativeClosure.retainedRecordingHistoryOptionC(source, closuredeclaration, core, cursor.from, cursor.controller, cursor.candidate)
+          else GoalPhaseNativeClosure.retainedOptionC(source, closuredeclaration, core, cursor.from, cursor.controller, cursor.candidate)
+          result <- retained match {
+            case None => for {
+              message <- GoalPhaseNativeClosure.waitMessageC(source, closuredeclaration, core, cursor.from, cursor.controller)
+              stopped <- _paused_c(source, cursor.copy(closureSource = Some(cursor.from)), message)
+            } yield stopped
+            case Some(value) if value.payload.commit.isEmpty =>
+              Consequence.success[Located](Frontier(cursor.copy(closureSource = Some(cursor.from))))
+            case Some(value) => for {
+              record <- _native_record_c(source, cursor.from, value.record, "ordered-step-closure:", value.controller.stage)
+              chain <- _accepted_dependency_c(cursor, record, value.controller)
+              metric = cursor.metricRepairCandidate.filter { observation =>
+                cursor.candidate.flatMap(_.payload.candidate).contains(observation.snapshot) &&
+                  value.controller.completed.lastOption.exists(step => step.step == observation.step &&
+                    value.payload.commit.contains(step.commit) && step.commit.tree == observation.snapshot.tree)
+              }.map(observation => observation.copy(commit = value.payload.commit.map(_.identity)))
+              result <- _next_cursor_c(cursor.copy(from = record, controller = value.controller,
+                candidate = None, validation = None,
+                metricRepairCandidate = None, metricRetainedRepairs = cursor.metricRetainedRepairs ++ metric,
+                sourceHistoryRecoveryConsumed = if (value.controller.cursor > cursor.controller.cursor) false
+                  else cursor.sourceHistoryRecoveryConsumed,
+                sourceHistoryContinuation = if (value.controller.cursor > cursor.controller.cursor) None
+                  else cursor.sourceHistoryContinuation,
+                sourcehistoryfailedrepair = if (value.controller.cursor > cursor.controller.cursor) None
+                  else cursor.sourcehistoryfailedrepair,
+                completedCandidates = cursor.completedCandidates ++ cursor.candidate.map(_.payload),
+                completedDependencies = cursor.completedDependencies ++ cursor.validation.map(_.payload)
+                  .filter(p => p.dependency.nonEmpty || p.dependencySource.nonEmpty),
+                dependencyChain = chain, stepReviewRequest = None))
+            } yield result
+          }
+        } yield result
       case O.Stage.PhaseClosing if entry.causation.value.startsWith("ordered-release-closure:") => for {
         retained <- GoalPhaseNativeReleaseClosure.retainedC(source, d, core, cursor.from, cursor.controller)
         located <- retained match {
