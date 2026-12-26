@@ -46,6 +46,10 @@ to proceed or when continuing recovery would cost disproportionately more
 than restarting. A missing temporary file or receipt alone does not require
 a restart. The user decides whether to cancel or start again.
 
+Users may also explicitly request a full redesign of a healthy GoalPhase
+through sm-goal-phase at any point. No Phase 37 failure, cost threshold or
+prior plan revision in the old Session is required.
+
 ### P40-01 — Cancel the selected Session
 
 Resolve the target, expected revision, caller authority, reason and affected
@@ -90,13 +94,43 @@ progress. A rejected Start leaves the predecessor closed with an actionable
 diagnostic. Repeating the request after interruption must find or finish
 the same transition and create at most one successor.
 
-Use the [Phase 37 assessment](phase-37.md#p37-01--reconstruct-obligations-from-retained-facts)
+For ordinary recovery, use the [Phase 37 assessment](phase-37.md#p37-01--reconstruct-obligations-from-retained-facts)
 before issuing the successor's first work. For GoalPhase, reconstruct from
 the selected plan, its checklist and execution options when supplied, Git and current work, available
 checks, reviews and effect records. Revalidate the selection and repository
 snapshot at admission. Carry forward verified work and open findings, then
 start at the earliest unmet dependency. If only proof is missing, issue the
 missing validation or review. Record why each item was reused or reopened.
+
+### P40-02 — Full redesign with selective reuse
+
+Give restartSession an explicit GoalPhase redesign mode. Record the user's
+revised goals, constraints and rejected design choices. Apply the same
+settlement, authority, accounting and single-successor rules above. Start
+from the current checkout by default. An explicitly selected earlier base
+requires a separate working copy that preserves all original edits and
+commits. Restart alone never authorizes destructive rollback.
+
+Begin with fresh Phase strategy and plan selection, then design the first
+Step of the new plan even when old Step IDs and checklist marks match.
+Use Phase 37 to inventory available work and effects. Do not import the
+old strategy, prompts, Step completion or overall approval as decisions.
+
+During redesign, map useful committed and unfinished work to new acceptance
+criteria. For each relevant component, test, fixture or document, record
+whether to reuse it directly, adapt it or leave it behind and why. Include
+selected references, applicable findings and remaining checks in Step
+implementation and review instructions. Keep rejected design assumptions
+out of the replacement, including assumptions embedded in existing tests.
+Preserve excluded work in history or the original checkout and check the
+new candidate for dependencies on discarded parts.
+
+Credit prior checks and scoped review findings only where their inputs,
+dependencies and obligations still apply. Validate changed behavior and
+new connections, and independently review the replacement design as a
+whole. Decide reuse as part of planning without per-item user prompts.
+An interruption must resume the successor's recorded redesign and reuse
+decisions without creating another Session.
 
 When the predecessor record is unavailable, accept an explicit request
 against the selected work even if its former Session ID is unknown. Verify

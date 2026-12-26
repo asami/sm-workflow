@@ -27,11 +27,15 @@ Plan: [Phase 40](phase-40.md).
 - [ ] P40-02.i: Exercise separate Phase 37 handoffs for an ambiguous decision and excessive recovery cost. Show the reason, available evidence, losses and expected rework. Verify that declining restart leaves the Session unchanged and an explicit restart creates only one successor after settlement.
 - [ ] P40-02.j: Verify that missing intermediate reasoning, regenerable files or a repeatable check alone do not force a restart. Keep the original Session when Phase 37 can safely continue at reasonable cost.
 
+- [ ] P40-02.k: Through sm-goal-phase, explicitly redesign a healthy Phase with accepted Steps and unfinished edits. Verify fresh Phase strategy and first Step design despite matching Step IDs and checked boxes. Require no recovery error or forced failure. Retry the request and observe one successor.
+- [ ] P40-02.l: Reuse a completed library and its applicable tests, adapt an uncommitted parser, and discard the old orchestration and a test that assumes it. Verify the new criteria, implementation and review handoffs reflect those decisions. Recheck the parser and integration, avoid repeating applicable library checks, and review the new design independently.
+- [ ] P40-02.m: Exercise current checkout and explicit earlier base selection. Preserve original staged, unstaged and untracked work, commits and history. Verify excluded code is absent from active execution, prior effects are reconciled and no commit or publication is replayed.
+
 ## P40-03 — Ordinary use
 
 - [ ] P40-03.a: Reproduce the [Cozy scenario](phase-40.md#p40-03--qualify-the-ordinary-entry-points) through sm-repository-sync. Confirm fresh four-file classification, preserved unpushed commit, settled parent and child, and one successful test-remote update without manual data repair.
 - [ ] P40-03.b: Exercise cancelSession and restartSession through sm-goal-phase and sm-goal-task, including interrupted and unresolved cases. Verify current inputs, independent validation and closure for each owner.
-- [ ] P40-03.c: Verify ordinary Advance retains a usable Session and uses the same reconstruction decisions as explicit restart. Document how to inspect known links and recover with missing predecessor records.
+- [ ] P40-03.c: Verify ordinary Advance retains a usable Session and uses the same reconstruction decisions as recovery restart. Only explicit redesign reopens the entire design. Document how to inspect known links and recover with missing predecessor records.
 
 ## P40-04 — `LocalCommitService`
 
