@@ -48,6 +48,7 @@ import GoalPhaseDependencyApprovalLineage as AL
 import GoalPhaseCanonicalDependencySourceSuccession as CanonicalSource
 import GoalPhasePhaseMetrics as Metrics
 import GoalPhaseWorkComparison as Comparison
+import GoalPhaseStructuralReplan as Replan
 import GoalPhaseProtectedHistoryReview as HistoryReview
 import GoalPhaseNativeScalaCleanup.ByteChange
 import RepositorySyncManagedGitObservation as G
@@ -60,9 +61,7 @@ import RepositorySyncManagedGitObservation as G
   *  version Oct. 31, 2026
   *  version Oct. 29, 2026
   *  version Nov. 30, 2026
-  *  version Dec. 16, 2026
-  *  version Dec. 22, 2026
-  * @version Dec. 23, 2026
+  * @version Dec. 27, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeWorkContinuation {
@@ -1609,13 +1608,35 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
 
     def describeRemainingPlanC(input: org.simplemodeling.textus.smworkflow.value.GoalPhaseRemainingPlanDescriptionInput,
       core: ActionCall.Core): Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseRemainingPlanDescriptionResult] =
-      K.selectsProposalC(input.proposal).flatMap(inventory => _remaining_plan_direction_c(input.sessionId, core, inventory)(
+      if (Replan.selects(input.proposal)) for {
+        source <- F.retainedSessionC(input.sessionId, d, definition, core)
+        pending <- _structural_replan_source_c(source, core)
+        description <- Replan.describeC(pending, d, core, input.proposal)
+      } yield description
+      else K.selectsProposalC(input.proposal).flatMap(inventory => _remaining_plan_direction_c(input.sessionId, core, inventory)(
         GoalPhaseRemainingPlanAdoption.describeC(_, d, core, input.proposal), K.describeC(_, d, core, input.proposal)))
 
     def adoptRemainingPlanC(input: org.simplemodeling.textus.smworkflow.value.GoalPhaseRemainingPlanAdoptionInput,
       core: ActionCall.Core): Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseRemainingPlanAdoptionResult] =
-      _remaining_plan_direction_c(input.sessionId, core, K.selectsTarget(input.target))(
+      if (Replan.selects(input.target)) for {
+        target <- Replan.inputTargetC(input.target)
+        source <- F.retainedSessionC(input.sessionId, d, definition, core)
+        retained <- Replan.alreadyAdoptedC(source, d, core, target, input)
+        adopted <- retained.fold(_structural_replan_source_c(source, core).flatMap(
+          Replan.adoptC(_, d, core, target, input)))(Consequence.success)
+      } yield adopted
+      else _remaining_plan_direction_c(input.sessionId, core, K.selectsTarget(input.target))(
         GoalPhaseRemainingPlanAdoption.adoptC(_, d, core, input), K.adoptC(_, d, core, input))
+
+    private def _structural_replan_source_c(source: F.Session, core: ActionCall.Core): Consequence[Replan.Source] = for {
+      initial <- _initial_cursor_c(source)
+      located <- _walk_c(source, initial, None, None, None, core, historyonly = true)
+      selected <- located match {
+        case Work(prepared) if prepared.pending == source.current && prepared.input.kind == "ImplementStep" =>
+          Consequence.success(Replan.Source(source, prepared.pending, prepared.controller, prepared.work, prepared.input))
+        case _ => F.invalid("Structural replan requires the original current Implementation assignment")
+      }
+    } yield selected
 
     def describeReviewPurposeRepairC(identity: String, core: ActionCall.Core):
       Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseReviewPurposeRepairDescriptionResult] =
@@ -3735,9 +3756,25 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
               .map(state => cursor.copy(controller = state)) else Consequence.success(cursor)
             prepared <- _retained_work_c(source, issuecursor, pending, core)
             identity = ContinuationIdentity(boundary.continuationIdentity.value)
-            canonicaladapter <- source.storage.bindWorkOrderSupersessionC(F.completionOperation, S.inputCodec, CanonicalSource.codec)
-            canonical <- canonicaladapter.loadRetainedC(identity, source.current.identity)(using core.executionContext)
-            result <- if (canonical.nonEmpty) for {
+            following <- GoalPhaseNativeHistory.nextC(source.current, pending)
+            structural = following.exists(_.causation.value == Replan.cause + identity.value)
+            canonical <- if (structural) Consequence.success(None) else for {
+              adapter <- source.storage.bindWorkOrderSupersessionC(F.completionOperation, S.inputCodec, CanonicalSource.codec)
+              selected <- adapter.loadRetainedC(identity, source.current.identity)(using core.executionContext)
+            } yield selected
+            result <- if (structural) for {
+              selected <- Replan.retainedC(Replan.Source(source, pending, prepared.controller, prepared.work, prepared.input), core)
+              documents = selected.payload.target.captured.documents
+              policy <- P.retainedPolicyC(cursor.documentpolicy.filter(_ => documents.nonEmpty),
+                selected.controller.plan, d.candidatePaths)
+              result <- _next_cursor_c(cursor.copy(from = selected.record, controller = selected.controller,
+                documents = documents, documentpolicy = policy,
+                progress = cursor.progress.filter(_ => documents.nonEmpty),
+                completedCandidates = cursor.completedCandidates.take(selected.controller.cursor),
+                phaseStrategy = None, stepStrategy = None, candidate = None, validation = None,
+                lastresult = None, decisioncontext = None))
+            } yield result
+            else if (canonical.nonEmpty) for {
               selectedCanonical <- canonical.map(Consequence.success)
                 .getOrElse(F.invalid("canonical pending receipt is absent"))
               old <- selectedCanonical.receipt.payload.direction.target.canonicalOrigin.flatMap(_.pending)

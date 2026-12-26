@@ -30,7 +30,7 @@ import RepositorySyncManagedGitObservation as G
   * @since   Oct. 20, 2026
   *  version Oct. 28, 2026
   *  version Nov. 19, 2026
-  * @version Dec.  2, 2026
+  * @version Dec. 27, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseRemainingPlanAdoption {
@@ -125,7 +125,9 @@ private[smworkflow] object GoalPhaseRemainingPlanAdoption {
         "identity" -> Json.fromString(reference.identity), "revision" -> Json.fromString(reference.revision)))))
 
   def selectBinding(value: Json): Either[String, Json] =
-    if (Option(value).exists(_.hcursor.downField("remainingPlanAdoption").downField("target").downField("schemaVersion").succeeded))
+    if (Option(value).exists(GoalPhaseStructuralReplan.matchesBinding))
+      GoalPhaseStructuralReplan.selectBinding(value)
+    else if (Option(value).exists(_.hcursor.downField("remainingPlanAdoption").downField("target").downField("schemaVersion").succeeded))
       GoalPhaseRepairInventoryContinuation.selectBinding(value)
     else for {
     supplied <- Option(value).toRight("remaining Plan directive binding is absent")

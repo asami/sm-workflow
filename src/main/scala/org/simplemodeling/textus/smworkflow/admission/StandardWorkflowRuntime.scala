@@ -26,7 +26,7 @@ import org.simplemodeling.textus.smworkflow.value.{DelegateTaskInput, GoalPhaseD
   * @since   Oct. 27, 2026
   *  version Oct. 28, 2026
   *  version Nov. 29, 2026
-  * @version Dec. 13, 2026
+  * @version Dec. 27, 2026
   */
 private[smworkflow] object StandardWorkflowRuntime {
   private final case class Shared(persistence: GoalPhaseRuntimeParameters.Persistence,
@@ -278,11 +278,16 @@ private[smworkflow] object StandardWorkflowRuntime {
   private def goalProposalC(request: Request): Consequence[Option[GoalPhasePlanRevision.Proposal]] =
     if (request.operation == GoalPhaseRemainingPlanAdoption.describeOperation)
       NativeWorkflowOperationInput.valueC[org.simplemodeling.textus.smworkflow.value.GoalPhaseRemainingPlanDescriptionInput](request, "input")
-        .flatMap(value => GoalPhasePlanRevision.fromPublicProposalC(Some(value.proposal)))
+        .flatMap(value => _goal_remaining_proposal_c(value.proposal))
     else if (request.operation == GoalPhaseRemainingPlanAdoption.adoptionOperation)
       NativeWorkflowOperationInput.valueC[org.simplemodeling.textus.smworkflow.value.GoalPhaseRemainingPlanAdoptionInput](request, "input")
-        .flatMap(value => GoalPhasePlanRevision.fromPublicProposalC(Some(value.proposal)))
+        .flatMap(value => _goal_remaining_proposal_c(value.proposal))
     else Consequence.success(None)
+
+  private def _goal_remaining_proposal_c(value: org.goldenport.record.Record):
+    Consequence[Option[GoalPhasePlanRevision.Proposal]] =
+    if (GoalPhaseStructuralReplan.selects(value)) Consequence.success(None)
+    else GoalPhasePlanRevision.fromPublicProposalC(Some(value))
 
   private def retainedGoalC(creation: ComponentCreate, p: GoalPhaseRuntimeParameters.Persistence,
     definition: DefinitionBinding, session: String, core: ActionCall.Core): Consequence[GoalPhaseNativeRun.Payload] = for {

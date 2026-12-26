@@ -4,13 +4,13 @@ import java.time.Instant
 import org.goldenport.Consequence
 import org.goldenport.cncf.workflow.ContextReference
 import org.goldenport.record.Record
-import org.simplemodeling.textus.smworkflow.admission.{GoalPhaseRemainingPlanAdoption, GoalPhaseRepairInventoryContinuation, NativeExternalEvidence, ThreeWorkflowExternalEvidencePorts}
+import org.simplemodeling.textus.smworkflow.admission.{GoalPhaseRemainingPlanAdoption, GoalPhaseRepairInventoryContinuation, GoalPhaseStructuralReplan, NativeExternalEvidence, ThreeWorkflowExternalEvidencePorts}
 import org.simplemodeling.textus.smworkflow.value as V
 
 /** Passive preparation of independently observed new Human direction, never an
   * answer to the original question or an authority issuer.
   * @since   Oct. 20, 2026
-  * @version Oct. 23, 2026
+  * @version Dec. 27, 2026
   * @author  ASAMI, Tomoharu
   */
 object NativeRemainingPlanPreparation {
@@ -25,7 +25,10 @@ object NativeRemainingPlanPreparation {
         execution.workerIdentity.contains(participant) &&
         _exact(participant) && _exact(issuer) && occurredAt != null) Consequence.unit
       else Consequence.stateConflict("Remaining Plan preparation requires the actual description, new directive input, matching worker, reference, issuer and time")
-    binding <- if (GoalPhaseRepairInventoryContinuation.selectsTarget(description.target) ||
+    binding <- if (GoalPhaseStructuralReplan.selects(description.target) || GoalPhaseStructuralReplan.selects(input.target))
+      GoalPhaseStructuralReplan.preparationBindingC(description, input, participant,
+        ContextReference(reference.identity, reference.revision), execution)
+    else if (GoalPhaseRepairInventoryContinuation.selectsTarget(description.target) ||
         GoalPhaseRepairInventoryContinuation.selectsTarget(input.target))
       GoalPhaseRepairInventoryContinuation.preparationBindingC(description, input, participant,
         ContextReference(reference.identity, reference.revision))
