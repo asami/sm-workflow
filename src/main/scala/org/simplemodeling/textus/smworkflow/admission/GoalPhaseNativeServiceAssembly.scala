@@ -50,6 +50,7 @@ private[smworkflow] object GoalPhaseNativeServiceAssembly {
       GoalPhaseValidationRepairAdoption.operations(port) ++
       GoalPhaseFailedPhaseRepairAdoption.operations(port) ++ GoalPhaseCompletionPolicyAdoption.operations(port) ++
       GoalPhaseStepReviewRequest.operations(port) ++ GoalPhaseQualification.operations(port) ++
+      GoalPhaseProtectedHistoryReview.operations(port) ++
       GoalPhaseDevelopmentReconstruction.operations(port) ++
       GoalPhaseRepairPolicyAdoption.operations(port))))
 

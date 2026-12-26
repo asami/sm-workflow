@@ -110,6 +110,8 @@ private[smworkflow] object ThreeWorkflowLauncherAssembly {
     "GoalPhaseService." + GoalPhaseCandidateRecovery.recoveryOperation,
     "GoalPhaseService." + GoalPhaseSourceHistoryNormalization.describeOperation,
     "GoalPhaseService." + GoalPhaseSourceHistoryNormalization.adoptionOperation,
+    "GoalPhaseService." + GoalPhaseProtectedHistoryReview.describeOperation,
+    "GoalPhaseService." + GoalPhaseProtectedHistoryReview.adoptionOperation,
     "GoalPhaseService." + IncrementalSbtDiagnosisInformation.operation,
     "GoalPhaseService." + GoalPhaseSourceHistoryRecovery.describeOperation,
     "GoalPhaseService." + GoalPhaseSourceHistoryRecovery.recoveryOperation,
