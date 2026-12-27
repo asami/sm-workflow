@@ -102,6 +102,15 @@ applies to a TestOnly selected through a retained supplemental qualification.
 The failed report, successful prefix, and original check selection remain
 recorded. Opening the question reserves no batch.
 
+The same Step report repair applies to `ZeroTests` for a retained fixed review
+follow-up. Its required checks and preceding selected checks must have passed
+on the same candidate. The exact registered TestOnly program must have exited
+zero and retained a complete typed report of zero tests and zero suites.
+An empty report remains unsuccessful. Ordinary Advance issues one scoped
+RepairStep within the existing budget. Completion requires fresh validation
+with actual execution of the intended suite and the applicable independent
+review. Re-reading the pending work spends no additional repair or process.
+
 Other historical `failed` outcomes remain noncontinuable Decisions. A new outcome
 string alone cannot upgrade them. Ordinary `NativeFailure`, indeterminate,
 malformed, missing or contradictory check facts, Phase-wide check/review,

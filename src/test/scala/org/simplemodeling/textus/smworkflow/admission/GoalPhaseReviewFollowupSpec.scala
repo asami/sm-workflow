@@ -38,6 +38,7 @@ final class GoalPhaseReviewFollowupSpec extends AnyWordSpec with GivenWhenThen w
   override protected def recoveryStrategyFixture: Boolean = true
 
   private var _fail_followup = false
+  private var _empty_followup = false
   private var _candidate_suite_scope = Option.empty[String]
   private val _suite = classOf[qualificationfixture.QualificationProductSpec].getName
   private val _suite_path = "src/test/scala/" + _suite.replace('.', '/') + ".scala"
@@ -78,7 +79,17 @@ final class GoalPhaseReviewFollowupSpec extends AnyWordSpec with GivenWhenThen w
 
   override protected def process_plan(root: Path, scenario: String, goal: ThreeWorkflowRuntimeParameters.Goal): Json = {
     val original = super.process_plan(root, scenario, goal)
-    val additional = TypedSbtHostPlanFixture.plan(root, TypedSbtHostPlanFixture.normalExecutable, Vector(3),
+    val executable = if (!_empty_followup) TypedSbtHostPlanFixture.normalExecutable else {
+      val script = root.resolve("empty-test-only-fixture.sh")
+      val marker = "'" + root.resolve("sbt-executions.txt").toString.replace("'", "'\\''") + "'"
+      Files.writeString(script, "#!/bin/sh\nprintf '%s\\n' \"$$\" >> " + marker + "\ncat <<'REPORT'\n" +
+        "[info] Run completed in 3 milliseconds.\n[info] Total number of tests run: 0\n" +
+        "[info] Suites: completed 0, aborted 0\n[info] Tests: succeeded 0, failed 0, canceled 0, ignored 0, pending 0\n" +
+        "[info] No tests were executed.\nREPORT\n")
+      Files.setPosixFilePermissions(script, java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"))
+      script
+    }
+    val additional = TypedSbtHostPlanFixture.plan(root, executable, Vector(3),
       operation = SbtOperation.TestOnly, testClasses = Vector(_suite)).mapObject { plan =>
       if (!_fail_followup) plan
       else plan.add("sbtPrograms", Json.fromValues(plan("sbtPrograms").get.asArray.get.map(_.mapObject { program =>
@@ -654,6 +665,45 @@ final class GoalPhaseReviewFollowupSpec extends AnyWordSpec with GivenWhenThen w
         tested.receipts.last.sbt.flatMap(_.selection).get.testClasses shouldBe Vector(_suite)
         _sbt_process_count(root) shouldBe 2
       }
+    }
+
+    "resume the saved ZeroTests Decision with one same-Step repair and no repeated execution" in {
+      Given("a fixed review follow-up with successful Compile and an exited-zero process that reports zero executed suites")
+      val root = freshRecoveryRoot("empty-review-followup")
+      var session = ""
+      var decision = Option.empty[org.goldenport.cncf.workflow.WorkflowInstancePersistence.InstanceRecord]
+      _empty_followup = true
+      try {
+        withRecoveryEpisode(root, initialize = true, acknowledgement = Some(point =>
+          if (point == "goal-checks-admitted" && _sbt_process_count(root) == 2)
+            Consequence.stateConflict("Fixture stops after the complete ZeroTests receipt")
+          else Consequence.unit)) { episode =>
+          session = episode.start().sessionId
+          episode.submitImplementation(episode.advance(session)).accepted shouldBe true
+          episode.advance(session).work.map(_.kind) shouldBe Some("ReviewStep")
+          _submit_(episode, session, W.Result("decision-needed", "Need the named test", Vector.empty,
+            reviewFollowup = Some(R.Request("test-only", Some(Vector(_suite))))), "review-awaits-empty-test")
+          episode.call("advanceGoalPhase", NativeWorkflowOperationInputFixture.advance(session)).isSuccess shouldBe false
+          decision = Some(episode.current(session))
+          decision.get.currentProgression.map(_.value) shouldBe Some("phase.Decision")
+          _sbt_process_count(root) shouldBe 2
+        }
+        withRecoveryEpisode(root) { episode =>
+          When("ordinary Advance reopens the same Decision")
+          val repair = episode.advance(session)
+          Then("it issues one counted RepairStep and repeated Advance reads that work without running tests")
+          repair.sessionId shouldBe session
+          withClue(repair.message) { repair.work.map(_.kind) shouldBe Some("RepairStep") }
+          val failure = repair.work.get.checkFailure.get.validation
+          failure.outcome shouldBe Some("failed")
+          failure.checks.last.sbt.get.reason shouldBe Some("ZeroTests")
+          repair.repairProgress.get.automaticCount shouldBe 1
+          episode.current(session).history.take(decision.get.history.size) shouldBe decision.get.history
+          episode.advance(session).issuedWorkContext shouldBe repair.issuedWorkContext
+          episode.current(session).history.count(_.causation.value == GoalPhaseStepTestReportRepair.causation) shouldBe 1
+          _sbt_process_count(root) shouldBe 2
+        }
+      } finally _empty_followup = false
     }
 
     "retain a naturally failed fixed TestOnly result and issue an ordinary RepairStep" in {
