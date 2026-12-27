@@ -1467,10 +1467,13 @@ private[smworkflow] object GoalPhaseDependencySourceRevision {
       approval.proposal.dependency == value.predecessor.binding.dependency &&
       inherited.map(_.proposal.usageContract).distinct == Vector(approval.proposal.usageContract))
   }
-  private def coverageMatches(value: Target): Boolean = {
-    val approvals = (value.predecessor.approvals ++ value.ancestors.flatMap(_.capture.admission.approvals) ++
+  private[admission] def legacyCoverageApprovals(value: Target): Vector[D.Approval] =
+    value.predecessor.approvals ++ value.ancestors.flatMap(_.capture.admission.approvals) ++
       value.runtime.toVector.flatMap(_.approvals) ++ value.sourceSuccession.toVector.flatMap(_.approvals) ++
-      (if (value.schemaVersion == waitSchema) _wait_approvals(value) else if (value.schemaVersion == primarySchema) _primary_approvals(value) else Vector.empty))
+      (if (value.schemaVersion == waitSchema) _wait_approvals(value) else if (value.schemaVersion == primarySchema) _primary_approvals(value) else Vector.empty)
+
+  private def coverageMatches(value: Target): Boolean = {
+    val approvals = legacyCoverageApprovals(value)
       .groupBy(_.decision).values.map(_.head).toVector
     value.proposal.coverage.map(_.approval).toSet == approvals.map(_.decision).toSet &&
       value.proposal.coverage.forall(c => approvals.find(_.decision == c.approval).exists(a =>

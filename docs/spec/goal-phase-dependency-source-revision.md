@@ -333,8 +333,9 @@ latest prior source Direction, selected as the previous consumption Direction
 when present or the original source Direction otherwise. The existing private
 native source/capture/closure walk authenticates that Direction. Each of its
 coverage decisions must resolve to one literal typed approval from its standing
-predecessor, ancestor admissions or canonical origin, after identical records
-are deduplicated. Its complete acceptance and prior dependency check names must
+predecessor, ancestor admissions, applicable legacy source or runtime
+succession, or canonical origin, after identical records are deduplicated.
+Its complete acceptance and prior dependency check names must
 match, and that same approval must still occur literally in the current native
 approval set. Missing or conflicting records refuse. The requester, dependency
 Component and repository, Usage identity and retained Step boundary still apply.

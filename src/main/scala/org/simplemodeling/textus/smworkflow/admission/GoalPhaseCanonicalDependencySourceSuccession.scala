@@ -407,9 +407,8 @@ private[smworkflow] object GoalPhaseCanonicalDependencySourceSuccession {
     }
   private def _previous(v: R.Target, origin: Origin): D.Binding =
     origin.previousDirection.orElse(origin.originalDirection).map(_.target.binding).getOrElse(v.predecessor.binding)
-  private def _prior_covered_approvals(v: R.Target, prior: R.Target): Option[Vector[D.Approval]] = {
-    val records = (prior.predecessor.approvals ++ prior.ancestors.flatMap(_.capture.admission.approvals) ++
-      prior.canonicalOrigin.toVector.flatMap(_.approvals)).distinct
+  private[admission] def priorCoveredApprovals(v: R.Target, prior: R.Target): Option[Vector[D.Approval]] = {
+    val records = (R.legacyCoverageApprovals(prior) ++ prior.canonicalOrigin.toVector.flatMap(_.approvals)).distinct
     val selected = prior.proposal.coverage.map { coverage =>
       val matches = records.filter(_.decision == coverage.approval)
       matches match {
@@ -433,7 +432,7 @@ private[smworkflow] object GoalPhaseCanonicalDependencySourceSuccession {
     val oldpaths = (if (o.originalDirection.isEmpty)
       v.predecessor.acceptedPrefix.toVector.flatMap(_.paths) ++ old.paths else old.paths).distinct
     val prior = o.previousDirection.orElse(o.originalDirection)
-    val priorcovered = prior.map(d => _prior_covered_approvals(v, d.target)).getOrElse(Some(Vector.empty))
+    val priorcovered = prior.map(d => priorCoveredApprovals(v, d.target)).getOrElse(Some(Vector.empty))
     val inherited = (v.predecessor.approvals ++ v.ancestors.flatMap(_.capture.admission.approvals) ++
       priorcovered.toVector.flatten).distinct
     val added = o.approvals.filter(a => a.step == v.step && !inherited.exists(_.decision == a.decision) &&
