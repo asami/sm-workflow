@@ -396,14 +396,14 @@ private[smworkflow] object GoalPhaseDependencyPublicationSourceAlignment {
       } yield GoalPhaseCanonicalDependencySourceSuccession.isAuthorityContinuation(after.direction) &&
         prior == before.direction && after.sessionId == before.sessionId && after.plan == before.plan &&
         after.primaryBase == before.primaryBase && after.generation > before.generation &&
-        current.publication.contains(origin.selection.publication) &&
+        origin.selection.localPublication.exists(current.publication.contains) &&
         observationIssues(after, current.publication).isEmpty).contains(true)
 
   private[admission] def candidateRebinding(previous: Target, candidate: C.Saved,
     controller: GoalPhaseOrderedProgression.State, frontierRevision: String): Option[Target] =
     canonicalCapture(candidate.payload).map { capture =>
       val publication = if (GoalPhaseCanonicalDependencySourceSuccession.isAuthorityContinuation(capture.direction))
-        capture.direction.target.canonicalOrigin.map(_.selection.publication) else previous.publication
+        capture.direction.target.canonicalOrigin.flatMap(_.selection.localPublication) else previous.publication
       previous.copy(frontierRevision = frontierRevision,
         schemaVersion = if (publication.exists(_.result.applicability.nonEmpty)) applicabilityTargetSchema else targetSchema,
         controller = _sorted(B.controller(controller)), candidateRecordRevision = candidate.record.revision.value.toString,

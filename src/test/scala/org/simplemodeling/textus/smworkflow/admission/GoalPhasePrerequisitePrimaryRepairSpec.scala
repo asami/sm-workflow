@@ -445,7 +445,7 @@ final class GoalPhasePrerequisitePrimaryRepairSpec extends AnyWordSpec with Matc
         source = LocalPublication.Source(binding.base.head, binding.base.tree, Vector.empty)))))
     val proposal = L.proposal.copy(schemaVersion = if (applicability) Source.applicabilityProposalSchema else Source.proposalSchema,
       source = L.proposal.source.copy(binding = ContextReference(binding.identity, binding.revision.toString)),
-      publication = publication)
+      evidence = GoalPhaseCanonicalDependencySourceSuccession.SourceEvidence.Local(publication))
     val guard = L.guard.copy(head = binding.base.head, committedTree = binding.base.tree, indexTree = binding.base.tree)
     val previouspolicy = io.circe.parser.parse(prior.target.canonicalOrigin.get.processPolicy).toOption.get
     val processplan = previouspolicy.hcursor.get[Json]("processPlan").toOption.get
@@ -881,8 +881,8 @@ final class GoalPhasePrerequisitePrimaryRepairSpec extends AnyWordSpec with Matc
       direction.target.schemaVersion shouldBe R.canonicalApplicabilitySchema
       direction.target.canonicalOrigin.get.selection.schemaVersion shouldBe
         GoalPhaseCanonicalDependencySourceSuccession.applicabilityProposalSchema
-      direction.target.canonicalOrigin.get.selection.publication.result.publication shouldBe L.publication.result.publication
-      direction.target.canonicalOrigin.get.selection.publication.result.applicability.map(_.current) shouldBe
+      direction.target.canonicalOrigin.get.selection.localPublication.get.result.publication shouldBe L.publication.result.publication
+      direction.target.canonicalOrigin.get.selection.localPublication.get.result.applicability.map(_.current) shouldBe
         Some(LocalPublication.Source(direction.target.binding.base.head, direction.target.binding.base.tree, Vector.empty))
       historical shouldBe Some(L.historical)
       A.canonicalSelectionValid(L.saved, Some(direction), None, controller) shouldBe true
@@ -967,7 +967,7 @@ final class GoalPhasePrerequisitePrimaryRepairSpec extends AnyWordSpec with Matc
         L.publication.destination, L.publication.artifact)
       val observation = L.publication.copy(result = L.publication.result.copy(publication = previous, applicability = Some(fact)))
       val selection = L.proposal.copy(schemaVersion = GoalPhaseCanonicalDependencySourceSuccession.applicabilityProposalSchema,
-        publication = observation)
+        evidence = GoalPhaseCanonicalDependencySourceSuccession.SourceEvidence.Local(observation))
       val target = L.target.copy(schemaVersion = GoalPhaseDependencySourceRevision.canonicalApplicabilitySuccessorSchema,
         canonicalOrigin = Some(L.origin.copy(selection = selection)))
       val direction = L.direction.copy(target = target)

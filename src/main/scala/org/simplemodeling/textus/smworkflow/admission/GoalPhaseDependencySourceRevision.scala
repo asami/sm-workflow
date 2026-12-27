@@ -786,6 +786,8 @@ private[smworkflow] object GoalPhaseDependencySourceRevision {
     })
 
   trait EvidencePort {
+    def formalReleaseC(core: ActionCall.Core, reference: ContextReference): Consequence[GoalPhaseFormalReleaseEvidence.Observation] =
+      Consequence.securityPermissionDenied("The host has no trusted formal release evidence reader")
     def admitC(core: ActionCall.Core, reference: ContextReference, binding: Json): Consequence[Unit]
   }
   final case class Installation(evidence: EvidencePort) {
@@ -1787,8 +1789,8 @@ private[smworkflow] object GoalPhaseDependencySourceRevision {
   private def _qualified_observation_c(core: ActionCall.Core, direction: Direction,
     scope: Option[ScopeSuccessor]): Consequence[Guard] = {
     val target = qualificationOf(direction, scope).target
-    if (target.canonicalOrigin.nonEmpty) LocalPublicationSourceApplicability.currentC(core,
-      target.canonicalOrigin.get.selection.publication, bindingOf(direction, scope), None).flatMap(_ =>
+    if (target.canonicalOrigin.nonEmpty) GoalPhaseCanonicalDependencySourceSuccession.currentPublicationC(core,
+      target.canonicalOrigin.get, bindingOf(direction, scope), None).flatMap(_ =>
         GoalPhaseCanonicalDependencySourceSuccession.observeC(core, bindingOf(direction, scope), exclusionsOf(direction, scope)))
     else target.committedBaseSuccession match {
       case None => observeC(core, bindingOf(direction, scope), exclusionsOf(direction, scope))

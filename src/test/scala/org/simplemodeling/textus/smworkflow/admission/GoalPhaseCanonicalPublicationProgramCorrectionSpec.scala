@@ -160,7 +160,7 @@ final class GoalPhaseCanonicalPublicationProgramCorrectionSpec extends AnyWordSp
       }
       val process = P.sorted(policy.mapObject(_.add("processPlan", plan.mapObject(
         _.add("sbtPrograms", programs.asJson).add("workspaces", workspaces.asJson)))))
-      val proposal = L.proposal.copy(source = L.proposal.source.copy(consumption = consumption), publication = publication)
+      val proposal = L.proposal.copy(source = L.proposal.source.copy(consumption = consumption), evidence = GoalPhaseCanonicalDependencySourceSuccession.SourceEvidence.Local(publication))
       val origin = L.origin.copy(selection = proposal, processPolicy = process)
       val target = L.target.copy(binding = binding, proposal = proposal.source, preStageGuard = L.guard.copy(root = root),
         canonicalOrigin = Some(origin))

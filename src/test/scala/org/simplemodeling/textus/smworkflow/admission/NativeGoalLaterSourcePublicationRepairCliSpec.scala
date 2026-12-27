@@ -723,7 +723,7 @@ final class NativeGoalLaterSourcePublicationRepairCliSpec extends AnyWordSpec wi
     val input = V.GoalPhaseDependencySourceRevisionAdoptionInput(description.sessionId, description.target, choice,
       if (choice == C.pendingChoice) "SPECIFICATION-ONLY independent exact source choice: the prior specification worker has ended and unknown external effects are accepted"
       else "SPECIFICATION-ONLY independent exact source choice", reference)
-    val observation = target.canonicalOrigin.get.selection.publication
+    val observation = target.canonicalOrigin.get.selection.localPublication.get
     val delivery = target.canonicalOrigin.get.selection.adoptedDelivery
     _evidence(scenario, described, label, "dependency-source-revision", _json(input), reference,
       Vector(V.WorkflowArtifactReference(observation.recollectionReference.identity, observation.recollectionReference.revision),
@@ -1273,11 +1273,11 @@ final class NativeGoalLaterSourcePublicationRepairCliSpec extends AnyWordSpec wi
     withClue("source.completed: ") { (target.completed == oldtarget.completed) shouldBe true }
     target.repairProgress shouldBe oldtarget.repairProgress
     withClue("source.binding: ") { (target.binding == nextbinding) shouldBe true }
-    withClue("source.publication: ") { (origin.selection.publication == publication) shouldBe true }
+    withClue("source.publication: ") { (origin.selection.localPublication.get == publication) shouldBe true }
     withClue("source.proposal: ") { (origin.selection.source == proposal.source) shouldBe true }
     withClue("source.coverage: ") { (origin.selection.source.coverage == oldtarget.proposal.coverage) shouldBe true }
     withClue("historicalSource.binding: ") { (oldtarget.binding == oldbinding) shouldBe true }
-    withClue("historicalSource.publication: ") { (oldtarget.canonicalOrigin.get.selection.publication == publication) shouldBe true }
+    withClue("historicalSource.publication: ") { (oldtarget.canonicalOrigin.get.selection.localPublication.get == publication) shouldBe true }
     val adoptionpath = _completed_output_("new-source-human-adopt")
     val adopted = _business[V.GoalPhaseDependencySourceRevisionAdoptionResult](adoptionpath)
     adopted.accepted shouldBe true
@@ -1365,7 +1365,7 @@ final class NativeGoalLaterSourcePublicationRepairCliSpec extends AnyWordSpec wi
     val publication = old.hcursor.get[P.PublicationObservation]("publication").toOption.get
     val oldbinding = old.hcursor.get[D.Binding]("binding").toOption.get
     val selection = oldtarget.canonicalOrigin.get.selection
-    selection.publication shouldBe publication
+    selection.localPublication.get shouldBe publication
     oldtarget.binding shouldBe oldbinding
     When("the accepted fresh Repair is retained as a nonacceptance checkpoint of only the tiny Consumer source")
     val primarycheckpoint = _post_value(root, "new-primary-checkpoint") {
@@ -1414,7 +1414,7 @@ final class NativeGoalLaterSourcePublicationRepairCliSpec extends AnyWordSpec wi
     target.completed shouldBe oldtarget.completed
     target.repairProgress shouldBe oldtarget.repairProgress
     target.binding shouldBe nextbinding
-    origin.selection.publication shouldBe publication
+    origin.selection.localPublication.get shouldBe publication
     origin.selection.source shouldBe proposal.source
     origin.selection.source.coverage shouldBe oldtarget.proposal.coverage
     _adopt(scenario, sourcedescribed, "post-validation-new-source-human") shouldBe target
@@ -1966,7 +1966,7 @@ final class NativeGoalLaterSourcePublicationRepairCliSpec extends AnyWordSpec wi
     When(if (_repeated_primary_failure) "a type-incorrect Consumer receives the ordinary artifact and primary choices before a real second Compile failure"
       else "a compiling but semantically incorrect Consumer receives ordinary artifact and primary choices and real selected tests")
     val observed = _advance(scenario, task, "noninput-first-candidate")
-    val originalpublication = saved.hcursor.get[C.Proposal]("proposal").toOption.get.publication
+    val originalpublication = saved.hcursor.get[C.Proposal]("proposal").toOption.get.localPublication.get
     val aligned = _align_current(scenario, task, saved, observed, Some(originalpublication))
     val failedoutput = _noninput_primary_authority(scenario, task, aligned)
     val repair = failedoutput._goalAdvance(scenario)
@@ -2096,7 +2096,7 @@ final class NativeGoalLaterSourcePublicationRepairCliSpec extends AnyWordSpec wi
       publication.result.publication
     take(GoalPhasePrerequisitePublicationUnknownRecovery.jsonC(actual.applicability.get))
       .as[LocalPublicationSourceApplicability.Fact].toOption.get shouldBe publication.result.applicability.get
-    val original = prepared.hcursor.get[C.Proposal]("proposal").toOption.get.publication
+    val original = prepared.hcursor.get[C.Proposal]("proposal").toOption.get.localPublication.get
     publication.result.publication shouldBe original.result.publication
     publication.result.applicability.get.current.head shouldBe descendant.head
     publication.result.applicability.get.current.tree shouldBe descendant.tree
@@ -2275,7 +2275,7 @@ final class NativeGoalLaterSourcePublicationRepairCliSpec extends AnyWordSpec wi
     val dependency = Path.of(oldbinding.root)
     val apibytes = _saved_value(root, "checkpoint-unchanged-api")(Files.readString(dependency.resolve(_api)).asJson).as[String].toOption.get
     if (_noninput_lineage) {
-      val actual = oldproposal.publication
+      val actual = oldproposal.localPublication.get
       val declaration = LocalPublicationSourceApplicability.Declaration(LocalPublicationSourceApplicability.declarationSchema,
         "specification-noninput-lineage-artifact-inputs", "1", _canonical_producer.identity,
         actual.destination, actual.artifact, Vector(_later_doc))
@@ -2302,7 +2302,7 @@ final class NativeGoalLaterSourcePublicationRepairCliSpec extends AnyWordSpec wi
     val binding = oldbinding.copy(revision = oldbinding.revision + 1, base = nextbase)
     _register(root, binding)
     val publication = _saved_value(root, "checkpoint-dependency-publication") {
-      if (_noninput_lineage) _recollect_noninput(scenario, oldproposal.publication, binding).asJson
+      if (_noninput_lineage) _recollect_noninput(scenario, oldproposal.localPublication.get, binding).asJson
       else _publish(scenario, "checkpoint-dependency", _canonical_producer).asJson
     }.as[P.PublicationObservation].toOption.get
     val proposal = _proposal(binding, publication, checkpointfile.toUri.toASCIIString, oldproposal.source.coverage.drop(1))
@@ -3309,11 +3309,11 @@ final class NativeGoalLaterSourcePublicationRepairCliSpec extends AnyWordSpec wi
     val runtimePrimaryBaseline = _lines(root.resolve("primary-publications.txt"))
     val runtimeTestsBaseline = _lines(root.resolve("selected-tests.txt"))
     val crossedRuntime = _describe(scenario, session, "phase8-current-runtime-crossed-publication",
-      runtimeProposal.copy(publication = observation))
+      runtimeProposal.copy(evidence = C.SourceEvidence.Local(observation)))
     withClue(crossedRuntime.boundedDiagnostic) { crossedRuntime.exitCode should not be 0 }
     val crossedOrigin = runtimeTarget.canonicalOrigin.get
     val crossedTarget = runtimeTarget.copy(canonicalOrigin = Some(crossedOrigin.copy(
-      selection = crossedOrigin.selection.copy(publication = observation))))
+      selection = crossedOrigin.selection.copy(evidence = C.SourceEvidence.Local(observation)))))
     val crossedAdoption = _input(scenario, "phase8-current-runtime-crossed-adoption", "GoalPhaseService", R.adoptionOperation,
       runtimeInput.copy(target = GoalPhaseNativeMetadata.record(crossedTarget.asJson)))
     withClue(crossedAdoption.boundedDiagnostic) { crossedAdoption.exitCode should not be 0 }
@@ -3365,8 +3365,8 @@ final class NativeGoalLaterSourcePublicationRepairCliSpec extends AnyWordSpec wi
     rebuilt.generation should be > current.generation
     rebuilt.direction.directive should not be current.direction.directive
     rebuilt.direction.target.canonicalOrigin.get.originalDirection shouldBe Some(current.direction)
-    rebuilt.direction.target.canonicalOrigin.get.selection.publication shouldBe runtimePublication
-    rebuilt.direction.target.canonicalOrigin.get.selection.publication should not be observation
+    rebuilt.direction.target.canonicalOrigin.get.selection.localPublication.get shouldBe runtimePublication
+    rebuilt.direction.target.canonicalOrigin.get.selection.localPublication.get should not be observation
     _input(scenario, "phase8-current-runtime-adopt-recollection", "GoalPhaseService", R.adoptionOperation, runtimeInput)
       .business[V.GoalPhaseDependencySourceRevisionAdoptionResult].accepted shouldBe true
     rebuilt.postStageGuard should not be current.postStageGuard

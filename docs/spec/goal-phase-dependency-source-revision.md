@@ -1139,3 +1139,46 @@ The episode retains old success/failure and logs, tests no publication before
 artifact authority, then follows actual checks, independent fixture review and
 Step2 closure to ReviewPhase. Fixture Human/review evidence is not live consent
 or a real provider success; authored examples are not execution results.
+
+### Formal Maven release evidence for a reconstructed candidate
+
+A reconstructed `InspectCandidate` frontier with no outstanding assigned
+work can select the committed dependency through the ordinary
+`describeGoalPhaseDependencySourceRevision` and
+`adoptGoalPhaseDependencySourceRevision` operations. The canonical proposal
+schema `sm-workflow.goal-phase-canonical-dependency-source-proposal.v3`
+takes the existing committed v5 `source`, `adoptedDelivery` and
+`formalReleaseEvidence` (an exact identity and revision).
+
+The authorized host evidence owner verifies the producer's committed
+source provenance, completed formal distribution and versioned public
+readback before provisioning the
+`dependency-formal-release-publication` row through ordinary CNCF
+StartupImport. The typed row includes the consumer component instance,
+Session, participant and selected binding revision. It identifies the
+producer, real release route and original evidence references, the exact
+repository, component, commit and tree, and the Maven coordinate and
+official HTTPS destination. The JAR and POM entries each carry the exact
+versioned location and matching published/readback SHA-256. The
+configured native evidence issuer authenticates the official destination.
+The producer build workspace is retained when observed. The importer
+does not publish or generate evidence that an upload happened.
+
+Describe requires this trusted row and independently observes the
+registered clean checkout and complete ordered committed inventory.
+Producer and consumer working directories may differ. The repository
+and component identities and the commit and tree must agree. Configured
+dependency checks may use separate declared workspaces for separate
+program selections. The ordinary program gate binds each check to
+the same verified consumer source root and requires its exact program
+and grants. The existing local proposal versions retain their behavior.
+
+Adopt verifies the same target and evidence revision again, and admits
+an actual Human direction with the direction, adopted delivery and
+formal release evidence references. The accepted Direction retains
+the original release provenance. Exact replay of the retained adoption
+does not append another Direction. The normal next Advance captures
+the new subject and runs outstanding checks. The formal release receipt
+cannot authorize local publication, stand in for artifact adoption,
+reuse local publication authority, or establish a successful validation
+of the newly selected subject.
