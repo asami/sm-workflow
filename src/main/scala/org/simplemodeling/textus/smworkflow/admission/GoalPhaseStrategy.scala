@@ -376,7 +376,39 @@ private[smworkflow] object GoalPhaseStrategy {
     if _terminal_design_bytes(raw).exists(_text)
   } yield (raw, pointer)
 
-  def correctionEligible(value: Attempt): Boolean = _correction_origin(value).nonEmpty
+  private def _entitlement_correction_origin(value: Attempt): Option[(Json, CallerResource)] = for {
+    origin <- Option.when(value.stepBinding.nonEmpty && value.disposition == "attribution-mismatch" &&
+      value.reason.contains("phase-design-attribution-mismatch: entitlement") &&
+      value.design.isEmpty && value.stepDesign.isEmpty && value.observedDesigner.isEmpty)(value)
+    capture <- _retained_caller_capture(origin)
+    (raw, pointer, replay) = capture
+    if replay.disposition == value.disposition && replay.reason == value.reason
+    if raw.hcursor.downField("rawObservation").downField("observed").get[String]("entitlement").contains("unknown")
+  } yield (raw, pointer)
+
+  def correctionEligible(value: Attempt): Boolean =
+    _correction_origin(value).nonEmpty || _entitlement_correction_origin(value).nonEmpty
+
+  private def _without_observed_entitlement(raw: Json): Option[Json] = for {
+    execution <- raw.hcursor.downField("rawObservation").focus
+    observed <- execution.hcursor.downField("observed").focus
+  } yield raw.mapObject(_.add("rawObservation",
+    execution.mapObject(_.add("observed", observed.mapObject(_.remove("entitlement"))))))
+
+  private def _corrected_entitlement(prior: Attempt, next: Attempt): Boolean =
+    next.callerChoice == prior.callerChoice && next.callerClaim == prior.callerClaim && (for {
+      origin <- _entitlement_correction_origin(prior)
+      (original, oldPointer) = origin
+      capture <- _retained_caller_capture(next)
+      (corrected, newPointer, replay) = capture
+      observed <- corrected.hcursor.downField("rawObservation").downField("observed").focus
+      if observed.hcursor.downField("entitlement").focus.forall(_.isNull)
+      if newPointer.resource != oldPointer.resource && newPointer.sha256 != oldPointer.sha256
+      if replay.disposition == "adopted" && admitted(next)
+      claimRevision <- next.evidence.get("claim_revision")
+      if next == _with_resource(replay, newPointer.resource, newPointer.sha256, "project-caller-observed", claimRevision)
+      expected <- _without_observed_entitlement(original)
+    } yield _without_observed_entitlement(corrected).contains(expected)).contains(true)
 
   private def _execution_without_design(raw: Json): Option[Json] = for {
     execution <- raw.hcursor.downField("rawObservation").focus
@@ -411,6 +443,7 @@ private[smworkflow] object GoalPhaseStrategy {
         Set("adopted", "design-invalid", "attribution-mismatch", "unavailable", "uncertain")(next.disposition)
       case "uncertain" => _recover_legacy(prior).contains(next) || _corrected_design(prior, next)
       case "design-invalid" => _corrected_design(prior, next)
+      case "attribution-mismatch" => _corrected_entitlement(prior, next)
       case _ => false
     })
   }
@@ -664,7 +697,7 @@ private[smworkflow] object GoalPhaseStrategy {
       input: org.simplemodeling.textus.smworkflow.value.GoalPhaseStrategicObservationInput):
       Consequence[org.simplemodeling.textus.smworkflow.value.GoalPhaseAdvanceResult] = for {
     _ <- GoalPhaseParticipantAdmission.admitC(session.participantIdentity, core.executionContext)
-    correction = Set("uncertain", "design-invalid")(pending.value.disposition)
+    correction = correctionEligible(pending.value)
     _ <- if (session.current == pending.record && pending.value.binding.session == input.sessionId &&
       pending.value.request == input.strategyReference && pending.value.work == input.attemptIdentity &&
       pending.value.sourceRevision == input.sourceRevision && pending.record.revision.value.toString == input.pendingRevision &&
@@ -674,8 +707,8 @@ private[smworkflow] object GoalPhaseStrategy {
           _caller_authorized(pending.value, declaration, core, claim.caller)))) Consequence.unit
       else F.invalid("Phase design report crosses its claimed native frontier")
     _ <- if (pending.value.disposition == "caller-claimed" ||
-      correction && pending.record.suspension.isEmpty && correctionEligible(pending.value)) Consequence.unit
-      else F.invalid("Phase design report requires an active claim or a completed structurally rejected Phase design")
+      correction && pending.record.suspension.isEmpty) Consequence.unit
+      else F.invalid("Phase design report requires an active claim or an eligible completed design correction")
     raw <- io.circe.jawn.JawnParser(allowDuplicateKeys = false).parse(input.observation).fold(e => F.invalid(e.message), Consequence.success)
     sources = core.component.toVector.flatMap(_.port.entries.collect { case value: CallerReceiptSource => value })
     _ <- if (sources.size <= 1) Consequence.unit else F.invalid("Phase design receipt sources are ambiguous")
