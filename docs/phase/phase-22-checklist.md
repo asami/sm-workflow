@@ -187,3 +187,21 @@ changes neither that history nor any earlier successful or uncertain result.
       including the `ScalaMetalsRepair` regression case. Attribute and resolve
       its three open cases, the four installed delegate cases and the one
       semantic result projection case without weakening any check.
+- [ ] P22-25: [Continue repair diagnosis without a Human decision](phase-22.md#p22-25--continue-repair-diagnosis-without-a-human-decision).
+  - [ ] P22-25.a: Reproduce a two-document repair with an out-of-inventory
+        failing test and a 403 diagnostic read. Preserve the refusal, candidate
+        and failed check. No Human frontier, write or test replay occurs.
+  - [ ] P22-25.b: Round-trip the typed diagnosis continuation through native
+        and delegated repair prompts, schemas and submission. Reject stale or
+        mismatched evidence before transition. Preserve legacy valid results.
+  - [ ] P22-25.c: Resolve the cause from permitted retained evidence and
+        resume the same repair. Verify unchanged issue IDs, repair count,
+        required validation and independent review. Reading a source alone
+        never grants edits.
+  - [ ] P22-25.d: With no usable evidence, surface a bounded diagnostic
+        blocker. Repeat and restart without duplicate requests, repeated
+        denial or repair charges. Resume once when relevant evidence arrives.
+  - [ ] P22-25.e: Prove necessary edits use P22-21. Verify genuine changes
+        to authority or acceptance and exhausted limits still follow the
+        existing decision paths. Preserve an already pending Human choice
+        and confirm ResumeAssignedWork neither expands scope nor skips checks.

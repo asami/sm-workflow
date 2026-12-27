@@ -486,6 +486,44 @@ Rerun `DeterministicRepairSpec` first, then attribute the open cases to a
 specification or product owner. Do not weaken or skip a check to obtain a
 pass. Preserve the original failed results.
 
+## P22-25 — Continue repair diagnosis without a Human decision
+
+The reference case is a RepairStep owning two documentation files. A test
+outside that inventory failed and a diagnostic selection returned 403.
+Neither observation identified a necessary edit or a choice for the Human.
+A plain `decision-needed` submission nevertheless opened an ordinary Human
+frontier. Preserve that historical result and any outstanding decision.
+
+1. Add a typed internal `diagnosis-needed` continuation to the existing
+   GoalPhase repair path. Bind it to the issued assignment, candidate,
+   failed check, issue identities, available evidence and specific missing
+   observation. Align native program repair prompts, result schemas, decoders,
+   delegated handoffs and submission routing. Replace the binary instruction
+   in `GoalPhaseNativeProgramRepair` that treats insufficient granted files
+   alone as a reason to request a decision. Keep the current contract for
+   older callers. Never reinterpret a genuine Human request as diagnosis.
+2. Classify the missing evidence before persisting a Human frontier. Reuse
+   retained validation diagnostics, `resolveGoalPhaseDiagnosticInformation`
+   and authorized Evidence reads for the exact attempt. Preserve denials,
+   missing coverage and uncertainty. A 403 is not evidence of its own cause.
+   Enforce read permissions independently of edit scope. Never retry a
+   forbidden selection through another route.
+3. Return new evidence to the same repair. No new repair attempt, charge
+   against the repair limit, validation replay, issue closure or Human
+   question follows from diagnosis alone. Deduplicate repeated observations
+   across restart. If no permitted evidence can advance the hypothesis,
+   surface a typed diagnostic or configuration blocker with the missing
+   evidence and a resume condition. Wait for a relevant change without
+   spinning or requesting a generic approval.
+4. Keep the original candidate, required checks, independent review and
+   convergence controls. Route proven missing edit paths through
+   [P22-21](#p22-21--automatic-plan-scope-adjustment). Preserve its structured
+   proposal semantics, including automatic adoption where eligible. Keep
+   actual changes of authority or acceptance and exhausted repair limits
+   on their existing decision routes. Apply [P22-20](#p22-20--workflow-state-integrity)
+   before committing transitions. An unanswered Human choice still requires
+   genuine direction. Resumption alone grants no extra rights.
+
 ## Delivery method
 
 Select one coherent failing path. First establish its end-to-end isolated
