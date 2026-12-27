@@ -2,9 +2,9 @@
 
 This specification describes the evidence that reviews and repairs give to an
 AI. [Phase 36](../phase/phase-36.md) delivers it in Steps. This version covers
-the shared form (P36-06) and the baselines (P36-01). Collection, size limits
-and the connection to the workflows follow in later Steps. No workflow uses
-the form yet.
+the shared form (P36-06), the baselines (P36-01) and the selection of evidence
+(P36-02). Sufficiency, size limits and the connection to the workflows follow
+in later Steps. No workflow uses the form yet.
 
 ## Shared form
 
@@ -60,6 +60,134 @@ another role, an item for a requirement that does not name its role, an invalid
 item, two different items with one identity and two answers for one role.
 Repeated identical items count once. The encoded text does not depend on the
 order of arrival, so its size can be measured before a route is chosen.
+
+## Selection
+
+Selection reads the text of one candidate and retained tool output. It writes
+nothing, starts no compiler and keeps every verdict and diagnostic unchanged.
+Each item names its path, blob, lines, origin and what it serves.
+
+### Declarations
+
+`WorkflowEvidenceSelection.scan` finds the declarations of a Scala source with
+their signature and complete range. It follows braces and indentation, and it
+skips comments and literals. A source that it cannot balance has no
+declarations and leaves an `Unreadable` gap. Its changed lines are still
+included.
+
+A name in the text is matched with definitions by its complete path. The path
+follows from the enclosing packages, the imports with their wildcards and
+renames, the owners, the inherited types and the visibility. Such a match is an
+inference with `confirmed: false`.
+
+- Several remaining definitions, and a path that agrees only in part, are a gap
+  or a possible match.
+- A name that the candidate defines, but that the text does not connect with
+  the definition, is a gap.
+- A member that is reached through a value is a possible match, also after an
+  import from the value. The stated type of the value limits the match.
+- An inherited member is found through every path of its object: a longer or
+  renamed path, an import from the object, and a self type. A type alias and an
+  anonymous class are followed in the same way.
+- Infix calls and names in backquotes are not matched.
+- Code in another module is a possible match, because the text does not show the
+  dependency between modules.
+- A parameter, local value or pattern hides a name only inside the brackets that
+  hold it. Code inside an interpolated string is read.
+
+### Reviews
+
+| Relation | Content |
+| --- | --- |
+| change | Each changed block as its complete enclosing declaration, with added line numbers and removed lines. |
+| definition | The signature of each definition that a changed line names. |
+| use | Lines that name a changed member, a type with a changed header, or a removed or renamed declaration. At most six for each member, production code first. Others are counted. |
+| outline | An unchanged owned file as path, blob and signatures. |
+| contract | The document sections that a condition names. |
+| check | Check verdicts and the reference of their output. |
+
+The trace lists the items and gaps of every condition. No fact assigns a change
+to one condition, so each condition keeps every change. A condition without
+contract sections has an `Unknown` gap. A changed file without an excerpt is a
+gap in reviews and in failed tests: a deleted, binary, renamed, copied or new
+empty file, or another file mode.
+
+### Failed tests
+
+| Relation | Content |
+| --- | --- |
+| failure | The message, the expected and actual values, the place, the log reference and earlier repairs. |
+| test | The complete body of the failed test. |
+| fixture | Test members that the body names, over two steps. |
+| subject | Production members that changed, that are in the call stack, or that the test names and that have fewer than 120 lines. |
+| signature | Other production declarations that the test or a fixture names. |
+
+If several tests have the reported name, the failing line selects one.
+Otherwise all of them are unconfirmed and a gap names them.
+
+Changed declarations that no failed test names are listed in a gap. A test
+that is reported twice is one requirement, and tests share equal excerpts.
+
+### Compiler errors
+
+The message of the compiler comes first, then the candidate text, then
+SemanticDB files, and then a tool. Each step is used only for what is still
+missing. Diagnostics with one cause share their evidence.
+
+| Family | From the message | From the candidate or a tool |
+| --- | --- | --- |
+| Type mismatch | Expected and actual type | Nothing |
+| Missing member | Name and receiver type | The receiver and its members with their signatures, closest name first |
+| Unresolved symbol | Name | Imports in scope and definitions of the name |
+| Overload | Argument types or expected type, and alternatives | Nothing |
+| Implicit or given | Required type and reported candidates | Imports in scope and matching givens |
+
+The families cover the messages of Scala 2.12 and Scala 3. A message of another
+kind stays complete and leaves an `Unknown` gap. Every error has its enclosing
+declaration. Proposed actions of an earlier tool run are suggestions.
+
+SemanticDB files are sought in the output directory that the compilation
+reported and in the `meta` directory beside it. A document is used only when
+its digest is that of the candidate text. It then gives the symbol of a
+definition. An older, absent or damaged document is a gap.
+
+The receiver is compared by its complete path, and an object differs from a
+class. Only a member of exactly this type, with its symbol, is confirmed. Every
+other definition rests on its name. Inherited members are a gap.
+
+### Lookups
+
+- One fact is searched once for each candidate and provider, also when it was
+  missing.
+- The caller sets the number of lookups and the elapsed time. A refused lookup
+  is a `Withheld` gap.
+- The search itself runs inside the lookup, so a refused lookup costs nothing. A
+  search without a result is also recorded.
+- Reviews and failed tests share the results of a search for a name.
+- At most 40 definitions and 40 facts of a tool are listed for one error. Others
+  are counted.
+- The events record each call with its time, each reuse and each skip with its
+  reason.
+
+A compiler message of up to 16,384 characters is retained complete. Warnings
+between or after its lines are not a part of it. They stay as empty lines, so
+the line numbers still fit.
+
+### Replay
+
+The frozen cases were replayed on December 25, 2026 without sending them. The
+sizes are encoded bytes of the selected evidence. Contract text is not
+included, because these inputs name no sections for their conditions.
+
+| Cases | Median | Largest | Below 524,288 | Below 100,000 |
+| --- | ---: | ---: | ---: | ---: |
+| 76 Step reviews | 402,831 | 1,511,123 | 55 | 0 |
+| 17 repairs with failed tests | 149,807 | 1,467,420 | 14 | 6 |
+| 11 failed compilations | 9,259 | 46,714 | 11 | 11 |
+
+The other ten repairs of the baseline name no failed test in the retained
+output. Nine of them ran `test-admission`, which prints only the suites, and
+one failed to compile. The later Steps reduce the reviews further.
 
 ## Baselines
 
@@ -141,7 +269,7 @@ The form is exercised with a synthetic adapter in
 
 | Language | State |
 | --- | --- |
-| Scala | Adapters follow from P36-01. The existing repair and review paths are unchanged. |
+| Scala | Selection for reviews, failed tests and compiler errors. The existing repair and review paths do not use it yet. |
 | TypeScript, Python, Java | Deferred. See [deferred language support](../phase/phase-36.md#deferred-language-support). |
 
 No non-Scala route is operational. No AI route is qualified with this form yet.

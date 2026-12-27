@@ -53,6 +53,8 @@ private[smworkflow] object IncrementalSbtFailureDiagnosis {
   private val _groups = 24
   private val _occurrences = 8
   private val _context = 4096
+  /** One compiler message can quote a long expression. A cut message would stop the repair. */
+  private val _compiler_context = 16384
   private val _ansi = "\u001b\\[[0-9;]*[A-Za-z]".r
   private val _scala3 = "^--.*?: (.+\\.scala):(\\d+):(\\d+).*$".r
   private val _scala2 = "^(.+\\.scala):(\\d+):(?:(\\d+):)?\\s*(.*)$".r
@@ -129,12 +131,16 @@ private[smworkflow] object IncrementalSbtFailureDiagnosis {
     val lines = raw.map(_plain)
     val anchors = lines.indices.flatMap(i => _kind(lines(i), raw(i), lintcheck).map(i -> _)).toVector
     anchors.zipWithIndex.map { case ((start, kind), ordinal) =>
-      val end = anchors.lift(ordinal + 1).map(_._1).getOrElse(lines.size)
+      val next = anchors.lift(ordinal + 1).map(_._1).getOrElse(lines.size)
+      // Warnings that stand between or after the lines of an error are not a part of it.
+      val end = if (kind != "compiler-error") next
+        else (next - 1 to start by -1).find(raw(_).startsWith("[error]")).fold(next)(_ + 1)
       val block = lines.slice(start, end)
       // Compiler evidence sidecars can occupy a preceding physical line.
       // The diagnostic must fit before its bounded context can be used for edits.
       val before = if (kind == "compiler-error") start else math.max(0, start - 2)
-      val context = raw.slice(before, end).mkString("\n")
+      // Other lines between them stay as empty lines, so the line numbers still fit the context.
+      val context = raw.slice(before, end).map(line => if (kind != "compiler-error" || line.startsWith("[error]")) line else "").mkString("\n")
       // Suite attribution is deliberately absent unless a rendered ScalaTest
       // suite header is available. Parallel/unscoped output remains ambiguous.
       val suite = lines.lift(lines.lastIndexWhere(x => (x.endsWith("Spec:") || x.endsWith("Suite:")) &&
@@ -145,8 +151,9 @@ private[smworkflow] object IncrementalSbtFailureDiagnosis {
         case _expected(expected, actual) => Some(Assertion(expected.trim.take(_context), actual.trim.take(_context)))
         case _ => None
       }
+      val limit = if (kind == "compiler-error") _compiler_context else _context
       val occurrence = Occurrence(stream, start + 1, end, before + 1, end,
-        context.take(_context), math.max(0, context.length - _context), suite.map(_.dropRight(1)),
+        context.take(limit), math.max(0, context.length - limit), suite.map(_.dropRight(1)),
         Option.when(kind.startsWith("test-"))(lines(start).replaceAll("\\*\\*\\*.*", "").stripPrefix("- ").trim),
         project, configuration, _location(lines(start)), assertion,
         block.filter(x => x.startsWith("Caused by:") || x.startsWith("Cause:")).take(8).map(_.take(512)),

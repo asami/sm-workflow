@@ -1,0 +1,262 @@
+package org.simplemodeling.textus.smworkflow.admission
+
+import io.circe.Json
+import IncrementalSbtFailureDiagnosis as D
+import WorkflowEvidenceForm.*
+import WorkflowEvidenceSelection.*
+
+/** Collects what a repair needs for each failed test: the assertion, the test body, the fixtures it
+  * names, the declarations under test and the related changes. Complete logs stay outside.
+  * @since   Dec. 25, 2026
+  * @version Dec. 25, 2026
+  * @author  ASAMI, Tomoharu
+  */
+private[smworkflow] object FailedTestEvidence {
+  /** An earlier repair of this check that did not succeed. */
+  final case class EarlierFix(identity: String, summary: String, paths: Vector[String])
+  /** `log` refers to the complete output. `earlier` starts with the oldest repair. */
+  final case class Input(candidate: Candidate, check: String, log: String, failures: Vector[D.FailedTest],
+    diff: String, earlier: Vector[EarlierFix])
+  final case class Selection(collection: Collection, events: Vector[LookupEvent])
+  enum Failure {
+    case NoFailedTest
+    case InvalidDiff(reason: String)
+    case Refused(refusal: Refusal)
+  }
+
+  private val _fixture_depth = 2
+  private val _definitions_per_name = 2
+  /** A longer declaration under test that did not change is given by its signature. */
+  private val _long_member = 120
+
+  def select(input: Input, lookups: Names, index: Index): Either[Failure, Selection] =
+    if (input.failures.isEmpty) Left(Failure.NoFailedTest)
+    else changes(input.diff).left.map(Failure.InvalidDiff(_)).flatMap { changed =>
+      val changedblocks = changed.filter(c => c.kind != ChangeKind.Deleted && c.kind != ChangeKind.Opaque)
+        .flatMap(c => index.source(c.path).toVector.flatMap(blocks(c, _)))
+      // A test that is reported twice is one requirement.
+      val failures = input.failures.groupBy(f => (f.suite, f.test)).toVector.sortBy(_._1).zipWithIndex
+        .map { case ((_, values), i) => ("failed-test-" + (i + 1)) -> values }
+      val results = failures.map((identity, values) => _one(input, identity, values.distinct, changedblocks, lookups, index))
+      val request = Request(TaskKind.FailedTest, input.candidate, failures.map((identity, values) =>
+        Requirement(identity, "Correct the failed test " + values.head.test + " of " + values.head.suite, Vector(Role.Build, Role.Semantic))))
+      val items = _join(results.flatMap(_.items))
+      val symbols = items.filter(_.fact.role.contains(Role.Semantic))
+      collect(request, Vector(Role.Build -> Answer.Complete(items.filter(_.fact.role.contains(Role.Build))),
+        Role.Semantic -> Answer.Complete(symbols)), items.filter(_.fact.role.isEmpty)).left.map(Failure.Refused(_)).map { collection =>
+          // Excerpts already show the declarations, so a missing signature is no gap by itself.
+          val gaps = collection.gaps.filterNot(g => g.role.contains(Role.Semantic) && g.reason == GapReason.Absent)
+          Selection(collection.copy(gaps = gaps ++ results.flatMap(_.gaps) ++ _unnamed(changedblocks, results.flatMap(_.pieces), failures.map(_._1)) ++ _deleted(changed, failures.map(_._1))), lookups.events)
+        }
+    }
+
+  private final case class Part(items: Vector[Item], gaps: Vector[Gap], pieces: Vector[Piece])
+  private final case class Piece(source: Source, declaration: Declaration) {
+    def key: (String, Int) = (source.file.path, declaration.firstLine)
+    def names: Vector[Reference] = source.free((declaration.line to declaration.lastLine).toVector, declaration.line, declaration.lastLine)
+  }
+
+  private def _deleted(changed: Vector[FileChange], requirements: Vector[String]): Vector[Gap] = {
+    val values = omissions(changed).map(_._2)
+    if (values.isEmpty) Vector.empty
+    else requirements.map(Gap(_, None, GapReason.Partial, "changes without an excerpt: " + listed(values)))
+  }
+
+  private def _overlaps(piece: Piece, block: Block): Boolean = piece.source.file.path == block.path &&
+    piece.declaration.firstLine <= block.lastLine && block.firstLine <= piece.declaration.lastLine
+
+  /** A failed test can still depend on changes that no text connects with it. The first gap lists them. */
+  private def _unnamed(changed: Vector[Block], pieces: Vector[Piece], requirements: Vector[String]): Vector[Gap] = {
+    // A type is given by its signature only, so it shows no changed line of its members.
+    val shown = pieces.filter(_.declaration.kind != DeclarationKind.Type)
+    val names = changed.flatMap { b =>
+      val file = b.path.substring(b.path.lastIndexOf('/') + 1)
+      val lines = (b.added ++ b.removed.map(_._1)).distinct.sorted.filterNot(n =>
+        shown.exists(p => p.source.file.path == b.path && p.declaration.contains(n)))
+      lines.map(n => b.declarations.find(_.contains(n)).fold(file + ":" + b.firstLine)(d => file + ":" + d.line + " " + d.name))
+    }.distinct
+    if (names.isEmpty) Vector.empty
+    else requirements.zipWithIndex.map((r, i) => Gap(r, None, GapReason.Partial, names.size.toString +
+      " changed declarations that no failed test names" + (if (i == 0) ": " + listed(names) else ", named for " + requirements.head)))
+  }
+
+  /** The same excerpt can serve several failed tests. */
+  private def _join(items: Vector[Item]): Vector[Item] = items.groupBy(_.identity).toVector.sortBy(_._1)
+    .map((_, same) => same.head.copy(serves = same.flatMap(_.serves).distinct))
+
+  private def _one(input: Input, identity: String, failures: Vector[D.FailedTest], changed: Vector[Block],
+    lookups: Names, index: Index): Part = {
+    val paths = index.sources.map(_.file.path)
+    val located = failures.map(f => f -> D.locate(f, paths))
+    def _gap_(reason: GapReason, detail: String): Gap = Gap(identity, None, reason, detail)
+    val facts = located.zipWithIndex.map { case ((failure, place), i) =>
+      Item("failure:" + identity + ":" + (i + 1), Vector(identity), Origin.ToolFact, input.candidate,
+        Fact.TestFailure(input.check, failure.suite, failure.test, place.collect {
+          case (site, D.SourceResolution.Found(path)) => Location(path, Some(Range(site.line, site.line))) },
+          if (failure.message.trim.isEmpty) "no message was reported" else failure.message,
+          failure.assertion.map(_.expected), failure.assertion.map(_.actual)),
+        Some(Extension("sm-workflow.selection", Json.obj("log" -> Json.fromString(input.log),
+          "calls" -> Json.fromValues(failure.calls.filter(c => D.resolveSource(c.file, c.owner, paths) != D.SourceResolution.Absent)
+            .map(c => Json.fromString(c.file + ":" + c.line)).distinct.take(12)),
+          "earlierRepairs" -> Json.fromValues(input.earlier.map(e => Json.obj("identity" -> Json.fromString(e.identity),
+            "summary" -> Json.fromString(e.summary), "paths" -> Json.fromValues(e.paths.map(Json.fromString)))))))))
+    }
+    val sites = located.flatMap {
+      case (_, Some((site, D.SourceResolution.Found(path)))) => index.source(path).map(_ -> site.line)
+      case _ => None
+    }
+    val unclear = located.flatMap {
+      case (_, Some((site, D.SourceResolution.Ambiguous(values)))) =>
+        Some(_gap_(GapReason.Ambiguous, site.file + ":" + site.line + " can be " + values.mkString(" or ")))
+      case (_, Some((site, D.SourceResolution.Unconfirmed(path)))) =>
+        Some(_gap_(GapReason.Unknown, site.file + ":" + site.line + " may not be " + path))
+      case (_, None | Some((_, D.SourceResolution.Absent))) => Some(_gap_(GapReason.Unknown, "the output names no line of the candidate"))
+      case _ => None
+    }
+    val found = _bodies(failures.head, sites, index)
+    val bodies = found.pieces
+    val several = Option.when(!found.sure)(_gap_(GapReason.Ambiguous, "the name of the test fits several places: " +
+      listed(bodies.map(p => p.source.file.path + ":" + p.declaration.line)))).toVector
+    val unparsable = (sites.map(_._1) ++ _suite(failures.head, index).map(_.source)).distinct.flatMap(s => s.scan match {
+      case Scan.Unparsable(reason) => Some(_gap_(GapReason.Unreadable, s.file.path + " cannot be divided into declarations: " + reason))
+      case _ => None
+    })
+    val nobody = Option.when(bodies.isEmpty && unparsable.isEmpty)(_gap_(GapReason.Absent, "the body of the test was not found")).toVector
+    val called = failures.flatMap(_.calls).flatMap(c => D.resolveSource(c.file, c.owner, paths) match {
+      case D.SourceResolution.Found(path) => index.source(path).flatMap(s => _holder(s, c.line).map(Piece(s, _)))
+      case _ => None
+    }).filterNot(p => bodies.exists(_.key == p.key)).distinctBy(_.key)
+    val reached = _reach(bodies ++ called.filter(p => isTest(p.source.file.path)), changed, index, lookups)
+    val fixtures = (called.filter(p => isTest(p.source.file.path)) ++ reached.fixtures).distinctBy(_.key)
+      .filterNot(p => bodies.exists(b => _covers(b, p)))
+    val subjects = (called.filterNot(p => isTest(p.source.file.path)) ++ reached.subjects).distinctBy(_.key)
+    val related = changed.filter(b => (bodies ++ fixtures ++ subjects).exists(_overlaps(_, b)))
+    def _excerpt_(relation: String, piece: Piece, sure: Boolean): Item = {
+      val d = piece.declaration
+      val here = related.filter(b => b.path == piece.source.file.path)
+      val added = here.flatMap(_.added).filter(d.contains)
+      val removed = here.flatMap(_.removed).filter((n, _) => d.contains(n))
+      val more = Vector("declaration" -> Json.fromString(d.qualified)) ++
+        Option.when(added.nonEmpty)("added" -> Json.fromString(compact(added))) ++
+        Option.when(removed.nonEmpty)("removed" -> Json.fromValues(removed.map((n, text) => Json.arr(Json.fromInt(n), Json.fromString(text)))))
+      Item(relation + ":" + piece.source.file.path + ":" + d.firstLine, Vector(identity),
+        if (sure) Origin.ToolFact else Origin.Inference, input.candidate, piece.source.excerpt(d.firstLine, d.lastLine),
+        Some(if (sure) confirmed(relation, piece.source.file.blob, more*) else unconfirmed(relation, piece.source.file.blob, more*)))
+    }
+    val confirmedkeys = called.map(_.key).toSet
+    val under = subjects.map { piece =>
+      val d = piece.declaration
+      val touched = related.exists(b => b.path == piece.source.file.path && (b.added ++ b.removed.map(_._1)).exists(d.contains))
+      if (d.kind == DeclarationKind.Member && (touched || confirmedkeys(piece.key) ||
+        reached.direct(piece.key) && d.lastLine - d.firstLine < _long_member))
+        _excerpt_("subject", piece, confirmedkeys(piece.key))
+      else Item("signature:" + piece.source.file.path + ":" + d.line, Vector(identity), Origin.Inference, input.candidate,
+        Fact.Symbol(if (d.name.trim.isEmpty) d.keyword else d.name.trim, LanguageText("scala", d.signature),
+          Some(Location(piece.source.file.path, Some(Range(d.line, d.lastLine))))),
+        Some(unconfirmed("signature", piece.source.file.blob)))
+    }
+    Part(facts ++ bodies.map(_excerpt_("test", _, found.sure)) ++ fixtures.map(p => _excerpt_("fixture", p, confirmedkeys(p.key))) ++ under,
+      unclear ++ unparsable ++ nobody ++ several ++ _grouped(reached.gaps).map(_gap_(GapReason.Partial, _)),
+      bodies ++ fixtures ++ subjects)
+  }
+
+  /** Details with the same reason become one text. */
+  private def _grouped(details: Vector[String]): Vector[String] = details.map { detail =>
+    val at = detail.indexOf(": ")
+    (detail.take(at), detail.drop(at + 2))
+  }.groupBy(_._1).toVector.sortBy(_._1).map((reason, values) => reason + ": " + listed(values.map(_._2)))
+
+  private def _covers(outer: Piece, inner: Piece): Boolean = outer.source.file.path == inner.source.file.path &&
+    outer.declaration.firstLine <= inner.declaration.firstLine && inner.declaration.lastLine <= outer.declaration.lastLine
+
+  /** The outermost member or the innermost test that holds a line. */
+  private def _holder(source: Source, line: Int): Option[Declaration] = {
+    val chain = around(source.scan.all, line)
+    chain.filter(_.kind == DeclarationKind.Test).lastOption.orElse(chain.find(_.kind == DeclarationKind.Member))
+  }
+
+  private def _suite(failure: D.FailedTest, index: Index): Vector[Piece] = for {
+    source <- index.sources
+    if source.scala && isTest(source.file.path) && source.words(failure.suite.split('.').last)
+    d <- source.scan.all
+    if d.kind == DeclarationKind.Type && (d.qualified == failure.suite || !failure.suite.contains(".") && d.name == failure.suite)
+  } yield Piece(source, d)
+
+  /** The test by its name in the suite, or by the failing line when the name is computed or shared. */
+  private def _bodies(failure: D.FailedTest, sites: Vector[(Source, Int)], index: Index): Bodies = {
+    def _words_(text: String): String = text.replaceAll("\\s+", " ").trim
+    val named = _suite(failure, index).flatMap { suite =>
+      suite.source.scan.all.filter(d => d.kind == DeclarationKind.Test && suite.declaration.contains(d.line)).filter { d =>
+        val path = d.owners.drop(suite.declaration.owners.size + 1) :+ d.name
+        // ScalaTest joins the titles. A console entry can lack the outer ones.
+        val full = _words_(path.mkString(" "))
+        full == _words_(failure.test) || _words_(failure.test).nonEmpty && full.endsWith(" " + _words_(failure.test))
+      }.map(Piece(suite.source, _))
+    }
+    val leaves = named.filterNot(p => named.exists(q => q != p && _covers(p, q)))
+    val exact = leaves.filter(p => sites.exists((source, line) => source.file.path == p.source.file.path && p.declaration.contains(line)))
+    if (exact.nonEmpty) Bodies(exact, exact.size == 1)
+    else if (leaves.nonEmpty) Bodies(leaves, leaves.size == 1)
+    else Bodies(sites.flatMap((source, line) => _holder(source, line).map(Piece(source, _))).distinctBy(_.key), true)
+  }
+  /** `sure` is false when the output does not decide between several tests of one name. */
+  private final case class Bodies(pieces: Vector[Piece], sure: Boolean)
+
+  /** `direct` holds the declarations that the test itself names. */
+  private final case class Reached(fixtures: Vector[Piece], subjects: Vector[Piece], gaps: Vector[String],
+    direct: Set[(String, Int)])
+
+  /** Follows names from the test through its fixtures to the production declarations. */
+  private def _reach(bodies: Vector[Piece], changed: Vector[Block], index: Index, lookups: Names): Reached = {
+    // Another step would find a declaration that is not collected yet, or cannot be searched.
+    def _leads_on_(piece: Piece, saved: Reached): Boolean = {
+      val pieces = bodies ++ saved.fixtures ++ saved.subjects
+      piece.names.iterator.map(search(piece.source, _, lookups, index)).exists {
+        case Left(_) => true
+        case Right(Matched.Named(values)) => values.flatMap(d => index.source(d.path).map(Piece(_, d.declaration)))
+          .exists(p => !pieces.exists(q => q.key == p.key || _covers(q, p)))
+        case Right(Matched.Possible(_)) => true
+        case _ => false
+      }
+    }
+    @annotation.tailrec
+    def _go_(front: Vector[Piece], depth: Int, saved: Reached): Reached =
+      if (front.isEmpty) saved
+      else if (depth == 0)
+        saved.copy(gaps = saved.gaps ++ front.filter(_leads_on_(_, saved)).map("fixture not followed further: " + _.declaration.name).distinct)
+      else {
+        val found = front.map(p => _named(p, changed, index, lookups))
+        val seen = (bodies ++ saved.fixtures ++ saved.subjects).map(_.key).toSet
+        val fresh = found.flatMap(_._1).distinctBy(_.key).filterNot(p => seen(p.key) || bodies.exists(_covers(_, p)))
+        val (tests, subjects) = fresh.partition(p => isTest(p.source.file.path))
+        // A type is given by the members that are named, so only members are followed.
+        _go_(tests.filter(_.declaration.kind == DeclarationKind.Member), depth - 1,
+          Reached(saved.fixtures ++ tests.filter(_.declaration.kind == DeclarationKind.Member),
+            saved.subjects ++ subjects, (saved.gaps ++ found.flatMap(_._2)).distinct,
+            if (depth == _fixture_depth) subjects.map(_.key).toSet else saved.direct))
+      }
+    _go_(bodies, _fixture_depth, Reached(Vector.empty, Vector.empty, Vector.empty, Set.empty))
+  }
+
+  private def _named(piece: Piece, changed: Vector[Block], index: Index, lookups: Names): (Vector[Piece], Vector[String]) = {
+    val names = piece.names
+    val results = names.map { reference =>
+      // Of several definitions with one name, a changed one is the likely cause.
+      def _touched_(d: Definition): Boolean = changed.exists(b => b.path == d.path && (b.added ++ b.removed.map(_._1)).exists(d.declaration.contains))
+      search(piece.source, reference, lookups, index) match {
+        case Left(missing) => Left("definitions not searched: " + missing.detail)
+        case Right(Matched.Unconnected) => Left("name that the candidate defines, without a visible connection: " + reference.text)
+        case Right(Matched.Nothing) => Right(Vector.empty)
+        case Right(Matched.Named(values)) => Either.cond(values.size <= _definitions_per_name, values, "name with several definitions: " + reference.name)
+        case Right(Matched.Possible(values)) =>
+          val known = if (values.size > 1 && values.exists(_touched_)) values.filter(_touched_) else values
+          Either.cond(known.size == 1, known, "name with several definitions: " + reference.name)
+      }
+    }
+    val pieces = results.collect { case Right(values) => values }.flatten.distinct
+      .flatMap(d => index.source(d.path).map(Piece(_, d.declaration)))
+    val refused = results.exists { case Left(reason) => reason.startsWith("definitions not searched"); case _ => false }
+    val hidden = if (refused) Vector.empty else names.flatMap(n => index.unscanned(n.name)).distinct
+    (pieces, results.collect { case Left(reason) => reason }.distinct ++ hidden.map("file that cannot be scanned and uses such a name: " + _))
+  }
+}
