@@ -335,6 +335,11 @@ final class GoalPhaseProviderPreflightSpec extends GoalPhaseNativeReviewRoutingF
 @org.scalatest.tags.Slow
 final class GoalPhaseRepairProviderFormattingSpec extends GoalPhaseNativeReviewRoutingFixture(false, formattingOnly = true)
 
+@org.goldenport.cncf.validation.annotation.ValidationSpecification(
+  declaration = classOf[org.simplemodeling.textus.smworkflow.testing.PackagedRuntimeTestDeclaration])
+final class GoalPhaseRetainedCompileExcerptSpec
+    extends GoalPhaseNativeReviewRoutingFixture(false, preflightOnly = true, retainedCompileExcerptOnly = true)
+
 private[admission] abstract class GoalPhaseNativeReviewRoutingFixture(continuationOnly: Boolean, partitionOnly: Boolean = false,
     checkpointOnly: Boolean = false, canonicalFallbackOnly: Boolean = false, retainedEmptyAcceptanceOnly: Boolean = false,
     claudeOnly: Boolean = false, assignedOnly: Boolean = false, prelaunchOnly: Boolean = false,
@@ -342,7 +347,8 @@ private[admission] abstract class GoalPhaseNativeReviewRoutingFixture(continuati
     singleFreeOnly: Boolean = false, preflightOnly: Boolean = false, profileDefaultsOnly: Boolean = false,
     codexReviewOnly: Boolean = false,
     reviewOversizeOnly: Boolean = false, codexObservationOnly: Boolean = false, formattingOnly: Boolean = false,
-    repairPreparationOnly: Boolean = false, prepaidOnly: Boolean = false, explicitFreeOnly: Boolean = false)
+    repairPreparationOnly: Boolean = false, prepaidOnly: Boolean = false, explicitFreeOnly: Boolean = false,
+    retainedCompileExcerptOnly: Boolean = false)
     extends AnyWordSpec with Matchers with GivenWhenThen with ThreeWorkflowManagedRepositoryFixture {
   private val _source_path = "src/main/scala/RepairExample.scala"
   private val _support_path = "src/main/scala/RepairSupport.scala"
@@ -646,6 +652,14 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
       val build = root.resolve("repository/build.sbt")
       Files.writeString(build, Files.readString(build).replace("2.12.18", "3.3.8") +
         "Compile / scalacOptions += \"-color:never\"\n")
+      if (retainedCompileExcerptOnly) Files.writeString(build, Files.readString(build) + """
+        |Compile / sourceGenerators += Def.task {
+        |  IO.append(baseDirectory.value.getParentFile / "compile-launches.txt",
+        |    java.lang.ProcessHandle.current().pid().toString + "\n")
+        |  System.err.println("FIXTURE_FAILED_COMPILE_STDERR")
+        |  Seq.empty[java.io.File]
+        |}.taskValue
+        |""".stripMargin)
       if (formattingOnly) Files.writeString(build, Files.readString(build) + """
         |Compile / sourceGenerators += Def.task {
         |  val source = IO.read(baseDirectory.value / "src/main/scala/RepairExample.scala")
@@ -850,6 +864,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
         "claude-compiler", "claude-compiler-refused").flatMap(mode =>
           Vector(mode + "-evidence-empty", mode + "-evidence-rejected"))
       else if (auditCaller) Vector("review-package-oversize", "compiler-preflight-log-join")
+      else if (retainedCompileExcerptOnly) Vector("compiler-preflight-no-policy")
       else if (preflightOnly) Vector("default-policy-review", "compiler-preflight-no-policy", "required-missing-policy",
         "compiler-preflight-local", "compiler-preflight-daily", "compiler-preflight-excluded",
         "compiler-preflight-provider-config", "configuration-no-send")
@@ -982,7 +997,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
           Map("textus.resource.url.file.roots" -> root.resolve("repository").toString) ++
           (if (disabledproviders) Map("textus.ai.bounded-task.openai" -> "false",
             "textus.ai.bounded-task.local-ollama" -> "false") else Map.empty[String, String]) ++
-          Option.when(explicitOrigin)(GoalPhaseNativeExecution.logicalOrigin.name -> caller) ++
+          Option.when(explicitOrigin || retainedCompileExcerptOnly)(GoalPhaseNativeExecution.logicalOrigin.name -> caller) ++
           (if (Set("required-generic-only", "required-missing-policy")(mode)) Map(ThreeWorkflowRuntimeParameters.aiRoutingPolicy.name -> "local-complimentary-priority") else Map.empty[String, String]) ++
           Option.when(auditCaller && !auditRepair)(GoalPhaseApiReview.maxBytes.name -> "256") ++
           (if (auditCaller && !auditRepair) {
@@ -1579,7 +1594,11 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
           def admitDesign(kind: String, design: Json): Unit = {
             val ready = read_value[V.GoalPhaseAdvanceResult](_advance_())
             val designer = ready.controlSummary.flatMap(_.getString("requestedDesigner"))
-            if (repairpreparation || codexReviewOnly)
+            if (retainedCompileExcerptOnly) {
+              withClue(ready.message) { ready.controlSummary.flatMap(_.getString("disposition")) shouldBe Some("caller-ready") }
+              designer.exists(_.nonEmpty) shouldBe true
+            }
+            else if (repairpreparation || codexReviewOnly)
               designer.exists(_.matches("gpt-6(?:\\.[0-9]+)?-astra")) shouldBe true
             else designer shouldBe Some("gpt-6.3-astra")
             GoalPhaseStrategyDesignFixture.admit(root, session.value, designcaller, kind, design, ready,
@@ -1643,12 +1662,14 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
             }
           val capturedProfile = order.request.input.flatMap(_.value.operatingProfile)
           GoalPhaseOperatingProfiles.admitExecutionC(capturedProfile, execution).isSuccess shouldBe true
-          val observed = execution.copy(modelIdentity = Some("foreign-model"))
-          val expectedModel = capturedProfile.flatMap(_.dispatchDecision).flatMap(_.requestedModel)
-          GoalPhaseOperatingProfiles.admitExecutionC(capturedProfile, observed).isSuccess shouldBe expectedModel.isEmpty
-          val boundProfile = capturedProfile.map(p => p.copy(dispatchDecision = p.dispatchDecision.map(d =>
-            d.copy(codexLaunch = Some(WorkflowCodexLaunch.resolve(Some("gpt-6.2-sol"), None, None, None))))))
-          GoalPhaseOperatingProfiles.admitExecutionC(boundProfile, observed).isSuccess shouldBe false
+          if (!retainedCompileExcerptOnly) {
+            val observed = execution.copy(modelIdentity = Some("foreign-model"))
+            val expectedModel = capturedProfile.flatMap(_.dispatchDecision).flatMap(_.requestedModel)
+            GoalPhaseOperatingProfiles.admitExecutionC(capturedProfile, observed).isSuccess shouldBe expectedModel.isEmpty
+            val boundProfile = capturedProfile.map(p => p.copy(dispatchDecision = p.dispatchDecision.map(d =>
+              d.copy(codexLaunch = Some(WorkflowCodexLaunch.resolve(Some("gpt-6.2-sol"), None, None, None))))))
+            GoalPhaseOperatingProfiles.admitExecutionC(boundProfile, observed).isSuccess shouldBe false
+          }
           val implemented = ContinuationResult(work.handle, order.request.runId, order.request.continuationId,
             order.request.expectedRevision, order.request.context.snapshot, TypedValue(GoalPhaseNativeWork.resultCodec.typeIdentity,
               GoalPhaseNativeWork.Result("completed", "Fixture implementation", Vector.empty,
@@ -1901,9 +1922,59 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
               else {
                 val offered = read_value[V.GoalPhaseAdvanceResult](take(result))
                 offered.work.map(_.kind) shouldBe Some(kind)
-                offered.message should include (code)
-                offered.message should include (GoalPhaseDispatchPolicy.declaration.name)
+                if (!retainedCompileExcerptOnly) {
+                  offered.message should include (code)
+                  offered.message should include (GoalPhaseDispatchPolicy.declaration.name)
+                }
                 read_value[V.GoalPhaseAdvanceResult](_advance_()).issuedWorkContext shouldBe offered.issuedWorkContext
+                if (retainedCompileExcerptOnly) {
+                  val failed = offered.work.get.checkFailure.get.validation
+                  val validation = s"${session.value}:ordered-validation:${failed.sourceRevision}:validation"
+                  var retained = Option.empty[V.WorkflowRetainedWorkReference]
+                  prepare(call => WorkflowRetainedWork.confirmedC(offered.issuedWorkContext.get, call.core)
+                    .map(value => { retained = Some(value); () }))
+                  val reference = retained.get
+                  def excerpt(input: V.WorkflowRetainedWorkReference, check: String, stream: String, firstLine: Int = 1,
+                    source: String = validation) = owner.executeOperationResponseInContext(
+                    Request.of(component = component.name, service = WorkflowRetainedWork.serviceName,
+                      operation = WorkflowRetainedWork.readOperation, properties = List(
+                        Property("input", input.toRecord(), None),
+                        Property("view", ReviewCheckEvidence.view, None),
+                        Property("range", Json.obj("check" -> check.asJson, "stream" -> stream.asJson,
+                          "firstLine" -> firstLine.asJson, "lastLine" -> firstLine.asJson,
+                          "validationReceipt" -> source.asJson).noSpaces, None))), effectiveActor)
+                  def content(check: String, stream: String, firstLine: Int = 1, source: String = validation): Record =
+                    read_value[V.WorkflowRetainedWorkReadResult](take(excerpt(reference, check, stream, firstLine, source))).response
+
+                  val history = _strategy_history_()
+                  val launches = root.resolve("compile-launches.txt")
+                  val snapshot = Files.readAllLines(launches)
+                  snapshot.size shouldBe 1
+                  val stdout = content("compile", "stdout")
+                  stdout.getString("status") shouldBe Some("available")
+                  stdout.getString("candidateTree") shouldBe Some(failed.candidate.tree)
+                  stdout.getString("validationReceipt") shouldBe Some(validation)
+                  stdout.getString("text").exists(_.nonEmpty) shouldBe true
+                  content("compile", "stdout") shouldBe stdout
+                  val stderr = (1 to 8).iterator.map(line => content("compile", "stderr", line))
+                    .find(_.getString("text").exists(_.contains("FIXTURE_FAILED_COMPILE_STDERR"))).get
+                  stderr.getString("stream") shouldBe Some("stderr")
+                  stderr.getString("status") shouldBe Some("available")
+                  content("compile", "stdout", 10000).getString("status") shouldBe Some("unavailable")
+                  content("another-check", "stdout").getString("status") shouldBe Some("unavailable")
+                  content("compile", "stdout", source = validation + "-foreign").getString("status") shouldBe Some("unavailable")
+                  val actual = take(WorkflowRetainedWork.fromPublicC(reference))
+                  val crossed = Vector(actual.copy(revision = (actual.revision.toLong + 1).toString),
+                    actual.copy(sessionId = "different-fixture-session"))
+                  crossed.foreach(value => excerpt(WorkflowRetainedWork.publicReference(value), "compile", "stdout").isSuccess shouldBe false)
+                  excerpt(reference, "compile", "different-stream").isSuccess shouldBe false
+                  _strategy_history_() shouldBe history
+                  Files.readAllLines(launches) shouldBe snapshot
+                  Files.writeString(root.resolve("retained-compile-reference.json"),
+                    take(reference.toRecord().toJsonStringC))
+                  calls shouldBe empty
+                  scala.util.boundary.break(())
+                }
               }
               val blocked = _events_.filter(e => e.get[String]("reason").contains(code) &&
                 e.get[String]("event").contains("not-evaluated") && e.get[String]("workKind").contains(kind))

@@ -228,6 +228,15 @@ truncated and oversized ranges are unavailable. For a legacy client requiring
 the original public fields, the explicit `legacy-review-body` view retains the
 old representation. These views neither validate nor decide the work.
 
+Before review, the same excerpt view accepts the exact issued GoalPhase
+Step `RepairStep` reference for a terminal failed Compile. Select the failed
+check identity in the repair's `check_failure.validation`, then request
+`stdout` or `stderr`. The read uses the failed candidate and validation
+source retained with that repair. An optional `validationReceipt` must
+match that source. Requests for another check or missing output are
+unavailable. Reading a historical repair neither changes the Session nor
+launches Compile.
+
 ### Reselect an ended supplemental TestOnly
 
 For a completed failed Step Decision where one fixed supplemental TestOnly

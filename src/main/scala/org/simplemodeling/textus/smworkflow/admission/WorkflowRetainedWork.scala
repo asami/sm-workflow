@@ -236,12 +236,40 @@ private[smworkflow] object WorkflowRetainedWork {
       selected <- ReviewCheckEvidence.excerptC(core, target._1, target._2, range)
     } yield selected
 
+    def _repair_excerpt_c(input: GoalPhaseNativeWork.Request, range: ReviewCheckEvidence.Range): Consequence[Record] = for {
+      failure <- input.checkFailure.filter(context => context.initialPhaseRepair.isEmpty &&
+        context.stepTestReportRepair.isEmpty).map(Consequence.success)
+        .getOrElse(invalid("excerpt requires an issued GoalPhase Step compile failure"))
+      validation = failure.validation
+      source <- validation.sourceRevision.toLongOption.filter(revision => revision > 0 &&
+        input.sourceRevision.toLongOption.exists(_ >= revision) && revision < r.revision.toLong)
+        .map(Consequence.success).getOrElse(invalid("issued repair has no preceding validation source"))
+      _ <- GoalPhaseNativeHistory.prefixC(current, InstanceRevision(source))
+      _ <- if (input.instanceIdentity == r.sessionId && input.stepIdentity.contains(validation.step) &&
+        input.candidate.forall(_ == validation.candidate) && GoalPhaseNativeValidation.repairable(validation))
+        Consequence.unit else invalid("issued repair crosses its Step, failed candidate or validation")
+      checks = validation.receipts.lastOption.toVector.filter(receipt =>
+        validation.selected.exists(check => check.identity == receipt.identity && check.dependency.isEmpty &&
+          check.kind == WorkflowSbtValidation.Kind.Compile) &&
+          receipt.sbt.exists(_.kind == WorkflowSbtValidation.Kind.Compile) &&
+          receipt.managedSbt.forall { ref =>
+            val binding = ref.intent.ownerContext
+            binding.step.contains(validation.step) && binding.sourceRevision.value == source &&
+              binding.candidateHead.value == validation.candidate.head
+          })
+      owner = ReviewCheckEvidence.Owner(r.sessionId, validation.candidate.tree,
+        s"${r.sessionId}:ordered-validation:$source:validation", "1")
+      selected <- ReviewCheckEvidence.excerptC(core, owner, checks, range)
+    } yield selected
+
     def _excerpt_c(range: ReviewCheckEvidence.Range): Consequence[Record] = r.owner match {
       case "GoalPhaseWorkflow" if r.completionOperation == GoalPhaseNativeRun.completionOperation.operation => for {
         actual <- issued(GoalPhaseNativeRun.completionOperation, GoalPhaseNativeWork.inputCodec)
         _ <- GoalPhaseNativeReviewAttempt.publiclyReadableC(storage, current, actual, core)
         input <- NativeWorkflowOperationOutput.workInputC(actual)
-        selected <- _goal_excerpt_c(input, range)
+        selected <- if (input.kind == "RepairStep" && !GoalPhaseNativeWorkContinuation.programRepairSelected(actual))
+          _repair_excerpt_c(input, range)
+        else _goal_excerpt_c(input, range)
       } yield selected
       case "GoalPhaseWorkflow" if r.completionOperation == GoalPhaseOrderedHumanDecision.completionOperation.operation => for {
         actual <- issuedDecision(GoalPhaseOrderedHumanDecision.completionOperation, GoalPhaseOrderedHumanDecision.inputCodec)
