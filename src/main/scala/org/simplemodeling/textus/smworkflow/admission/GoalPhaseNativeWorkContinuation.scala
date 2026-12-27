@@ -600,6 +600,9 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       _ <- if (cursor.from == source.current && cursor.from.suspension.isEmpty) Consequence.unit
         else F.invalid("Collect the actual pending work or Human decision before development reconstruction")
       documents <- X.documentsC(input, d, core, Some(cursor.controller.plan))
+      returnedPrefix = _returned_validation_prefix(cursor)
+      _ <- if (!returnedPrefix || documents.captured.plan == cursor.controller.plan) Consequence.unit
+        else F.invalid("Reconstruction from a returned validation prefix requires the same admitted Plan")
       unchanged = cursor.developmentReconstruction.exists(saved =>
         saved.payload.documents.captured.plan == documents.captured.plan &&
           saved.payload.documents.phasePath == documents.phasePath &&
@@ -623,7 +626,10 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
       else for {
         observed <- X.observeC(d, core)
         staged <- if (completedStaging) _staged_reconstruction_c(source, cursor, observed, core,
-          observeInputs = true).map(Some(_)) else Consequence.success(Option.empty[X.StagedPrimary])
+          observeInputs = true).map(Some(_))
+        else if (_legacy_validation_prefix(cursor) && observed.dirty.nonEmpty)
+          _validated_staging_c(cursor, observed).map(Some(_))
+        else Consequence.success(Option.empty[X.StagedPrimary])
         _ <- if (staged.isEmpty || documents.captured.plan == cursor.controller.plan) Consequence.unit
           else F.invalid("completed staging reconstruction requires the same admitted Plan")
         target = cursor.dependencySourceDirection.filter(_.target.initialOrigin.nonEmpty).map(_.target.generation)
@@ -633,14 +639,14 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           cursor.controller.candidate, unstarted, target, uncertainty ++
             cursor.controller.closureIntent.toVector.map(identity => "Unresolved native closure intent " + identity +
               "; a requirements choice cannot authorize commit, publication or push replay."))
-        assessment = if (staged.nonEmpty) originalassessment.copy(freshCapture = true) else originalassessment
+        assessment = if (staged.nonEmpty) originalassessment.copy(freshCapture = true, retainEvidence = false) else originalassessment
         _ <- X.requireReconstructibleC(assessment)
         prelaunch = cursor.validation.filter(saved => saved.record == cursor.from &&
           GoalPhaseNativeValidation.completedPrelaunchRejectionPrefix(saved))
         _ <- prelaunch.fold(Consequence.unit)(saved =>
           _prelaunch_reconstruction_c(core, cursor, saved.payload.candidate, documents.captured.plan, observed, assessment))
-        reuse = unchanged && assessment.retainEvidence && uncertainty.isEmpty &&
-          cursor.developmentReconstruction.nonEmpty
+        reuse = assessment.retainEvidence && uncertainty.isEmpty &&
+          (returnedPrefix || unchanged && cursor.developmentReconstruction.nonEmpty)
         result <- if (reuse) _wait_cursor_c(cursor,
           "The current HEAD/index and clean selected worktree retain the applicable native candidate/check/review evidence. No new generation or effects.")
         else for {
@@ -669,6 +675,30 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
         } yield output
       } yield result
     } yield result
+
+    private def _returned_validation_prefix(cursor: Cursor): Boolean =
+      cursor.validation.exists(saved => saved.record == cursor.from &&
+        GoalPhaseNativeValidation.completedSuccessfulStepPrefix(saved))
+
+    private def _legacy_validation_prefix(cursor: Cursor): Boolean =
+      cursor.controller.stage == O.Stage.Validation && cursor.controller.checksReceipt.isEmpty &&
+        _returned_validation_prefix(cursor) && cursor.validation.exists(saved =>
+          cursor.controller.plan.steps.lift(cursor.controller.cursor).exists(_.identity == saved.payload.step) &&
+          cursor.controller.candidate.contains(saved.payload.candidate) &&
+          saved.payload.dependencySource.exists(capture =>
+            GoalPhaseDependencySourceRevision.consumptionOf(capture).isInstanceOf[GoalPhaseDependencySourceRevision.LegacyConsumption] &&
+            cursor.candidate.exists(candidate => candidate.payload.candidate.contains(saved.payload.candidate) &&
+              candidate.payload.dependencySourceCapture.contains(capture))))
+
+    private def _validated_staging_c(cursor: Cursor, observed: X.Observation): Consequence[X.StagedPrimary] = {
+      val paths = cursor.controller.plan.steps.lift(cursor.controller.cursor).toVector.flatMap(_.ownedPaths).filter(path =>
+        observed.dirty.exists(dirty => GoalPhaseNativeCandidateBoundary.covers(path, dirty.path) ||
+          dirty.renamedFrom.exists(GoalPhaseNativeCandidateBoundary.covers(path, _))))
+      val staged = X.StagedPrimary(paths)
+      if (_legacy_validation_prefix(cursor) && X.validStagedPrimary(staged, observed, d.candidatePaths))
+        Consequence.success(staged)
+      else F.invalid("A returned validation prefix requires the current staged index within the exact Step ownership")
+    }
 
     private def _staged_reconstruction_c(source: F.Session, cursor: Cursor, observed: X.Observation,
       core: ActionCall.Core, observeInputs: Boolean = false): Consequence[X.StagedPrimary] = for {
@@ -3210,9 +3240,16 @@ private[smworkflow] object GoalPhaseNativeWorkContinuation {
           actualanswer = prior.developmentReconstructionAnswer.filter(answer =>
             Set("AdoptDevelopmentReconstruction", "KeepCurrentRequirements")(answer._1))
           saved <- X.retainedC(source, predecessor, prior.controller, core, actualanswer, superseded)
-          _ <- saved.payload.stagedPrimary.fold(Consequence.unit)(primary =>
-            nextport._staged_reconstruction_c(source, prior, saved.payload.observation, core).flatMap(actual =>
-              if (actual == primary) Consequence.unit else F.invalid("completed staging reconstruction changed the retained paths")))
+          _ <- if (!_returned_validation_prefix(prior) || saved.payload.documents.captured.plan == prior.controller.plan &&
+              saved.payload.assessment.freshCapture && !saved.payload.assessment.retainEvidence) Consequence.unit
+            else F.invalid("Retained reconstruction crosses the admitted Plan or unchanged validation source")
+          _ <- saved.payload.stagedPrimary.fold(Consequence.unit) { primary =>
+            val staged = if (saved.payload.validationReference.nonEmpty)
+              nextport._validated_staging_c(prior, saved.payload.observation)
+            else nextport._staged_reconstruction_c(source, prior, saved.payload.observation, core)
+            staged.flatMap(actual =>
+              if (actual == primary) Consequence.unit else F.invalid("completed staging reconstruction changed the retained paths"))
+          }
           _ <- if (saved.payload.terminatedCheck.isEmpty ||
               saved.payload.terminatedCheck == _terminated_step_check(prior)) Consequence.unit
             else F.invalid("development reconstruction changed its terminated Step check")

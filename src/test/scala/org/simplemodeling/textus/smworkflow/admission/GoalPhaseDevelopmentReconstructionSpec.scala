@@ -78,6 +78,32 @@ final class GoalPhaseDevelopmentReconstructionSpec extends AnyWordSpec with Matc
   }
 
   "Common development reconstruction" should {
+    "retain the current staged source and the exact earlier Validation references for a canonical migration" in {
+      Given("a selected Step at Validation with the participant's current staged index")
+      val inspecting = _ready(_first_closed)
+      val original = _take(inspecting.acceptC(O.CandidateObserved(O.Snapshot(inspecting.tipSnapshot.head, _oid('e')))))
+      val path = original.plan.steps(original.cursor).ownedPaths.head
+      val observed = _observation(original, _oid('f'), Vector(GoalPhaseCandidateObservationContinuation.Dirty("M", " ", path, None)))
+      val selection = _payload(original, original.plan, _assessment(original, original.plan, observed)).copy(
+        observation = observed, stagedPrimary = Some(R.StagedPrimary(Vector(path))),
+        candidateReference = Some(ContextReference("same-session", "16")),
+        validationReference = Some(ContextReference("same-session", "20")))
+      When("the closed reconstruction receipt is encoded and selected at the original Validation controller")
+      R.codec.decode(R.codec.encode(selection)) shouldBe Right(selection)
+      val state = _take(R.selectedStateC(original, selection))
+      Then("the same Plan and repair accounting lead to fresh inspection for canonical source adoption")
+      state.stage shouldBe O.Stage.InspectCandidate
+      state.generation shouldBe original.generation + 1
+      state.completed shouldBe original.completed
+      state.base shouldBe original.base
+      state.repairs shouldBe original.repairs
+      state.ordinaryRepairs shouldBe original.ordinaryRepairs
+      state.candidate shouldBe None
+      R.valid(selection.copy(validationReference = Some(ContextReference("other-session", "20")))) shouldBe false
+      R.valid(selection.copy(validationReference = Some(ContextReference("same-session", "19")))) shouldBe false
+      R.valid(selection.copy(stagedPrimary = Some(R.StagedPrimary(Vector("outside.scala"))))) shouldBe false
+    }
+
     "authenticated retained requirements" which {
       "capture the exact effective Plan with acceptance conditions retained across actual documents" in {
         Given("a saved Plan whose accepted conditions reside in the actual Phase and checklist rather than one aggregate checklist")

@@ -257,6 +257,25 @@ unknown fields, stale/crossed native references, different primary observation,
 active candidate/closure or unresolved lifecycle refuse. Old runtimes reject
 the unsupported inspection stage/proof rather than inventing compatibility.
 
+After a returned successful prefix of ordinary Step validation,
+`reconstructGoalPhaseDevelopment` can select from the exact latest check
+result. The remaining selected checks have no execution intent. The history
+walker keeps the original check source and authenticates its results before
+using the latest result as the reconstruction frontier. A late record,
+unresolved intent or uncertain attempt cannot establish this frontier.
+
+When the validated dependency still uses legacy consumption, the unchanged
+Plan can select a current index staged entirely within the Step's authorized
+paths. The reconstruction retains separate references to the old candidate
+and the successful check prefix. It opens the existing unstarted inspection
+for canonical source description; its selection grants no source, check,
+publication or commit effect. Confirm the independently declared successor,
+the exact committed source workspace and the existing Human direction using
+the ordinary canonical describe/adopt Operations. Ordinary Advance then
+binds the current staged index, observes the new candidate and qualifies the
+selected checks and independent review. The old successes remain attached
+to their original inputs and do not supply a verdict for the changed source.
+
 Publication and adopted delivery are provenance only. Passive
 `dependency-source-revision` preparation requires actual direction, recollection,
 artifact and adopted-delivery execution references at a valid evidence time.
