@@ -15,13 +15,9 @@ import org.goldenport.convert.ValueReader
 import org.goldenport.cncf.action.{ActionCall, CommandAction, CommandExecutionMode, ProcedureActionCall}
 import org.goldenport.cncf.config.{ComponentInitializationParameters, ComponentParameterDecoder, ComponentParameterKey}
 import org.goldenport.cncf.context.ExecutionContext
-import org.goldenport.cncf.component.Component
 import org.goldenport.cncf.resource.{ResourceReadLimits, ResourceReference}
-import org.goldenport.cncf.provider.{ProviderCall, ProviderEngine, ProviderRequest}
-import org.goldenport.cncf.spi.ComponentSelector
-import org.goldenport.cncf.spi.ai.runner.{AiExecutionClass, AiRecordRequest, AiRecordResponse, AiRunner, AiRunnerRequirement, AiRunnerSocketSet}
-import org.goldenport.cncf.unitofwork.ExecUowM
-import org.goldenport.protocol.{Property, Request}
+import org.goldenport.cncf.spi.ai.runner.AiRecordResponse
+import org.goldenport.protocol.Request
 import org.goldenport.protocol.operation.{OperationRequest, OperationResponse}
 import org.goldenport.protocol.spec as spec
 import org.goldenport.record.Record
@@ -200,7 +196,6 @@ private[smworkflow] object GoalPhaseApiReview {
     Record.dataAuto((fields ++ Option.when(strict || !reports)("additionalProperties" -> false))*)
   }
   private[admission] val schema = reviewSchema(requireAcceptance = false)
-  private val acceptanceSchema = reviewSchema(requireAcceptance = true)
   private[admission] val includedReviewSchema = reviewSchema(requireAcceptance = false, includedOnly = true)
 
   /** Use the supported object schema for both verdicts and context requests.
@@ -1412,15 +1407,6 @@ private[smworkflow] object GoalPhaseApiReview {
         field(value, "summary").asString.exists(text => text.trim.nonEmpty && text.length <= 4096) &&
         field(value, "findings").asArray.exists(_.isEmpty)
     }
-  private[admission] def runC(core: ActionCall.Core, input: V.GoalPhaseApiReviewInput, continuation: String,
-    packageJson: String, includedOnly: Boolean = false, selectedModel: Option[String] = None,
-    selectedExecutionClass: Option[String] = None, verifiedDaily: Boolean = false,
-    observeReturned: Record => Unit = _ => (), priorCorrection: Option[String] = None): Consequence[V.GoalPhaseApiReviewResult] = {
-    val provider = ProviderCall.Core(ProviderRequest("goal-phase-api-review", "review",
-      Map("attempt" -> input.attemptIdentity)), core.executionContext, core.component, core.correlationId)
-    packageLimitC(core).flatMap(limit => ProviderEngine.execute(ReviewCall(provider, input, continuation, packageJson, includedOnly,
-      selectedModel, selectedExecutionClass, verifiedDaily, observeReturned, priorCorrection, limit)))
-  }
 
   /** An exact native work binding and one closed structured-output task. */
   final case class BoundedRecordTask(kind: String, attempt: String, continuation: String,
@@ -1496,7 +1482,7 @@ private[smworkflow] object GoalPhaseApiReview {
       "validationConditions" -> _strategy_strings, "requiredCapabilities" -> _strategy_strings))
 
   /** Construct a bounded Astra request only from the actual issued work and owner assessment.
-    * The caller must retain its one-attempt intent before using boundedRecord.
+    * The caller must retain its one-attempt intent before the send.
     */
   def strategicTask(request: GoalPhaseNativeWork.Request, assessment: GoalPhaseStrategicTaskDesign.IssuedAssessment,
       attempt: String, continuation: String, inputReference: String, limit: Int): Option[BoundedRecordTask] = {
@@ -1585,63 +1571,6 @@ private[smworkflow] object GoalPhaseApiReview {
     case Uncertain(conclusion: Conclusion)
     case Unbound(model: Option[String], provider: Option[String], metadata: Option[Record])
   }
-
-  def boundedRunner(socket: AiRunnerSocketSet, includedOnly: Boolean = false)(using ExecutionContext): Option[AiRunner] =
-    socket.aiRunner(ComponentSelector(capabilities = Set(if (includedOnly) _included_bounded_contract else _bounded_contract))).toOption
-
-  def hasBoundedRunner(core: ActionCall.Core, includedOnly: Boolean = false): Boolean =
-    boundedRunner(core, includedOnly).nonEmpty
-
-  private[admission] def boundedRunner(core: ActionCall.Core, includedOnly: Boolean): Option[AiRunner] =
-    _socket(core.component).flatMap(socket => boundedRunner(socket, includedOnly)(using core.executionContext))
-
-  private def _socket(component: Option[Component]): Option[AiRunnerSocketSet] =
-    component.flatMap { value =>
-      val port: Component.Port = value.port
-      port.entries.collectFirst { case socket: AiRunnerSocketSet => socket }
-    }
-
-  /** Call only after any required attempt intent has been retained by the caller. */
-  def boundedRecord(runner: AiRunner, task: BoundedRecordTask,
-    onDeclined: Conclusion => Unit = _ => (), onBlocked: Conclusion => Unit = _ => ())(using ExecutionContext): BoundedRecordResult = {
-    if (task.kind == "strategic-design" && !task.requestedModel.contains("gpt-6-astra"))
-      return BoundedRecordResult.Declined
-    if (task.executionClass.exists(value => AiExecutionClass.parse(value).isEmpty)) return BoundedRecordResult.Declined
-    _record_c(runner, task.prompt, task.schema, Some("openai"), task.requestBinding, task.requestedModel, task.executionClass) match {
-      case Consequence.Failure(conclusion) if _illegal_operation(conclusion).contains("ai.task.declined") =>
-        onDeclined(conclusion)
-        BoundedRecordResult.Declined
-      case Consequence.Failure(conclusion) if _illegal_operation(conclusion).contains("ai.task.failed") =>
-        BoundedRecordResult.Failed(conclusion)
-      case Consequence.Failure(conclusion) => blockedReason(conclusion).fold[BoundedRecordResult](
-        BoundedRecordResult.Uncertain(conclusion)) { reason =>
-        onBlocked(conclusion)
-        BoundedRecordResult.Blocked(reason)
-      }
-      case Consequence.Success(response) =>
-        val model = response.model.filter(_safe_provider_fact)
-        val provider = response.metadata.get("ai.execution.provider").filter(_safe_provider_fact)
-        val strategic = task.kind == "strategic-design"
-        val included = !task.includedOnly || (provider.contains("openai") &&
-          response.metadata.get(_reservation_basis_key).exists(_reservation_bases) &&
-          response.metadata.get("ai.usage.allowance_admission").forall(_ == "verified-included"))
-        if (task.responseBinding.forall { case (key, expected) => response.metadata.get(key).contains(expected) } &&
-            model.nonEmpty && provider.nonEmpty && task.requestedModel.forall(model.contains) && included &&
-            (!task.verifiedDaily || response.metadata.get(_reservation_basis_key).contains("verified-daily-reservation")) && (!strategic ||
-              (task.requestedModel.contains("gpt-6-astra") && model == task.requestedModel && provider.contains("openai") &&
-                response.metadata.get("ai.usage.reservation_basis").contains("verified-daily-reservation")))) BoundedRecordResult.Completed(response)
-        else BoundedRecordResult.Unbound(model, provider, _provider_metadata(response.metadata, Map.empty, None))
-    }
-  }
-
-  private def _record_c(runner: AiRunner, prompt: String, schema: Record, preference: Option[String],
-    metadata: Map[String, String], requestedModel: Option[String] = None,
-    executionClass: Option[String] = None)(using ExecutionContext): Consequence[AiRecordResponse] =
-    WorkflowAiDispatch.executeRecordC(runner, AiRecordRequest(prompt, schema,
-      requirement = AiRunnerRequirement(provider = preference, model = requestedModel, purpose = Some("software-analysis"), tools = Vector.empty,
-        executionClass = executionClass.flatMap(AiExecutionClass.parse)),
-      metadata = metadata, properties = Vector(Property("ai.record.retry-limit", "0", None),
-        Property("ai.record.capture-provider-http", "true", None))))
 
   private val _retained_review_context =
     "Use applicable issued typed receipts, prior judgments, and retained issue summaries to reconstruct the review context before requesting evidence. " +
@@ -1758,74 +1687,6 @@ private[smworkflow] object GoalPhaseApiReview {
   private def _corrected_prompt(base: String, correction: Option[String]): String =
     correction.fold(base)("Result format correction from the prior completed attempt on this candidate: " + _ + "\n" + base)
 
-  private[admission] def reviewWithSocketC(socket: Option[AiRunnerSocketSet], bounded: Boolean,
-    input: V.GoalPhaseApiReviewInput, continuation: String, packageJson: String,
-    includedOnly: Boolean = false, selectedModel: Option[String] = None,
-    selectedExecutionClass: Option[String] = None, verifiedDaily: Boolean = false,
-    observeReturned: Record => Unit = _ => (), priorCorrection: Option[String] = None,
-    limit: Int = maximum)(using ExecutionContext): Consequence[V.GoalPhaseApiReviewResult] = {
-    def _result_(status: String, message: String) = V.GoalPhaseApiReviewResult(status, input.attemptIdentity,
-      continuation, None, None, None, None, message, None)
-    val (base, requireacceptance) = _review_prompt(packageJson, includedOnly)
-    val prompt = if (includedOnly) nativeReviewPrompt(packageJson, limit, priorCorrection) match {
-      case Left(_) => return Consequence.success(_result_("BLOCKED",
-        s"Serialized review prompt exceeds the $limit-byte limit before dispatch"))
-      case Right((text, _)) => text
-    } else _corrected_prompt(base, priorCorrection)
-    val selectedschema = if (includedOnly) packageReviewSchema(packageJson)
-      else if (requireacceptance) acceptanceSchema else schema
-    if (verifiedDaily && !includedOnly) return Consequence.configurationInvalid("Daily review requires an included-only dispatch")
-    if (prompt.getBytes(UTF_8).length > math.min(limit, maximum))
-      return Consequence.success(_result_("BLOCKED", s"Serialized review prompt exceeds the $limit-byte limit before dispatch"))
-    val usebounded = bounded || includedOnly
-    val runner = socket.flatMap(value => if (usebounded) boundedRunner(value, includedOnly) else value.aiRunner().toOption)
-    val result = runner match {
-      case None => _result_("UNAVAILABLE", if (socket.isEmpty) "AI runner socket unavailable before execution"
-        else "AI runner unavailable before execution")
-      case Some(value) if usebounded =>
-        val task = BoundedRecordTask("independent-review", input.attemptIdentity, continuation, input.workResource, prompt, selectedschema,
-          requestedModel = selectedModel, includedOnly = includedOnly, executionClass = selectedExecutionClass, verifiedDaily = verifiedDaily)
-        var declined = Option.empty[Conclusion]
-        var blocked = Option.empty[Conclusion]
-        boundedRecord(value, task, conclusion => declined = Some(conclusion), conclusion => blocked = Some(conclusion)) match {
-          case BoundedRecordResult.Completed(response) =>
-            observeReturned(response.record)
-            providerResult(input.attemptIdentity, continuation,
-              response.record, response.model, response.metadata, task.responseBinding, requireacceptance, includedOnly)
-          case BoundedRecordResult.Blocked(reason) => V.GoalPhaseApiReviewResult("BLOCKED", input.attemptIdentity,
-            continuation, None, None, None, blocked.map(c => GoalPhaseNativeMetadata.record(classifiedFailureEvidence(c, uncertain = false))),
-            reason, None)
-          case BoundedRecordResult.Declined => V.GoalPhaseApiReviewResult("DECLINED", input.attemptIdentity,
-            continuation, None, None, None, declined.map(c => GoalPhaseNativeMetadata.record(classifiedFailureEvidence(c, uncertain = false))),
-            "Bounded record producer declined before dispatch", None)
-          case BoundedRecordResult.Failed(conclusion) =>
-            val observed = conclusion.observation.properties
-            V.GoalPhaseApiReviewResult("FAILED", input.attemptIdentity, continuation, None,
-              observed.get("ai.execution.model").filter(_safe_provider_fact),
-              observed.get("ai.execution.provider").filter(_safe_provider_fact),
-              Some(GoalPhaseNativeMetadata.record(classifiedFailureEvidence(conclusion, uncertain = false))),
-              "Bounded record producer reported a final failure", None)
-          case BoundedRecordResult.Uncertain(conclusion) if verifiedDaily =>
-            val prepared = WorkflowAiDispatch.dailyBoundedPreparationFailure(conclusion)
-            if (prepared.nonEmpty) return Consequence.Failure(prepared.get)
-            failureResult(input.attemptIdentity, continuation, conclusion)
-          case BoundedRecordResult.Uncertain(conclusion) => failureResult(input.attemptIdentity, continuation, conclusion)
-          case BoundedRecordResult.Unbound(model, provider, metadata) => V.GoalPhaseApiReviewResult("UNCERTAIN",
-            input.attemptIdentity, continuation, None, model, provider, metadata,
-            if (includedOnly) "Bounded review response did not establish its exact OpenAI included-allowance task binding"
-            else "Bounded review response did not match its task binding", None)
-        }
-      case Some(value) => _record_c(value, prompt, selectedschema, None, Map.empty) match {
-        case Consequence.Failure(conclusion) => blockedReason(conclusion).fold(
-          failureResult(input.attemptIdentity, continuation, conclusion))(_result_("BLOCKED", _))
-        case Consequence.Success(response) =>
-          observeReturned(response.record)
-          providerResult(input.attemptIdentity, continuation,
-            response.record, response.model, response.metadata, requireAcceptance = requireacceptance)
-      }
-    }
-    Consequence.success(result)
-  }
   private def _split_packet(base: Json, role: String, ordinal: Int, groups: Int): Json = base.mapObject(_.add("split",
     Json.obj("role" -> Json.fromString(role), "ordinal" -> Json.fromInt(ordinal), "groups" -> Json.fromInt(groups))))
 
@@ -1860,17 +1721,4 @@ private[smworkflow] object GoalPhaseApiReview {
     "Check each link and each assumption that a group names: signatures, order of calls, states, stored forms and error handling on both sides. " +
     "The changed text of the groups is listed in evidence.manifest.available, and you can request it once. Do not accept when a group reports a " +
     "finding or when two groups contradict each other; report the finding.\n"
-
-  private final case class ReviewCall(core: ProviderCall.Core, input: V.GoalPhaseApiReviewInput, continuation: String,
-    packageJson: String, includedonly: Boolean = false, selectedModel: Option[String] = None,
-    selectedExecutionClass: Option[String] = None, verifiedDaily: Boolean = false, observeReturned: Record => Unit = _ => (),
-    priorCorrection: Option[String] = None, limit: Int = maximum)
-      extends ProviderCall[V.GoalPhaseApiReviewResult] {
-    override def calltreeResultAttributes(result: V.GoalPhaseApiReviewResult): Map[String, String] = Map.empty
-    protected def build_Program: ExecUowM[V.GoalPhaseApiReviewResult] = provider_step("goal-phase-api-review", Map.empty) {
-      given ExecutionContext = executionContext
-      reviewWithSocketC(_socket(core.component), input.boundedTask.getOrElse(false), input, continuation, packageJson,
-        includedonly, selectedModel, selectedExecutionClass, verifiedDaily, observeReturned, priorCorrection, limit)
-    }
-  }
 }

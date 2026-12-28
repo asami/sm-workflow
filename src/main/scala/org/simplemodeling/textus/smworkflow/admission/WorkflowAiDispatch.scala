@@ -531,14 +531,6 @@ private[smworkflow] object WorkflowAiDispatch {
     value.causes.exists(cause => cause.observation.taxonomy.category == Taxonomy.Category.Configuration &&
       cause.observation.getMessage.contains(_daily_unconfigured))
 
-  /** The included-only single-route protocol returns this exact configuration
-    * cause from group preparation, before creating any candidate or dispatch. */
-  def dailyBoundedPreparationFailure(value: Conclusion): Option[Conclusion] =
-    Option.when(_daily_preparation_failure(value))(
-      value ++ Consequence.operationIllegal(_preparation_code, "Daily group preparation failed").conclusion ++
-        Consequence.operationIllegal(preparationNoSendCode, "The verified daily route was not dispatched").conclusion ++
-        Consequence.operationIllegal(_adapter_code, "Included review dispatch failed").conclusion)
-
   final case class PreparationCause(category: String, symptom: String, code: String)
   object PreparationCause {
     given Codec.AsObject[PreparationCause] = io.circe.generic.semiauto.deriveCodec

@@ -711,25 +711,9 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
           "strategyApplication" -> captured.asJson))
       GoalPhaseNativeReviewPackage.strategyApplicationMatches(packet) shouldBe true
       val prompt = GoalPhaseApiReview.includedReviewPrompt(packet.noSpaces, 512 * 1024).toOption.get._1
-      var actualPrompts = Vector.empty[String]
-      val runner = new AiRunner {
-        def generate(req: AiGenerateRequest)(using ExecutionContext): Consequence[AiGenerateResponse] = fail("unexpected generate")
-        def chat(req: AiChatRequest)(using ExecutionContext): Consequence[AiChatResponse] = fail("unexpected chat")
-        def generateRecord(req: AiRecordRequest)(using ExecutionContext): Consequence[AiRecordResponse] = {
-          actualPrompts :+= req.prompt
-          Consequence.operationInvalid("Controlled transport stopped after capture; no provider send")
-        }
-      }
-      val task = GoalPhaseApiReview.BoundedRecordTask("independent-review", "attempt", "continuation", "input",
-        prompt, Record.dataAuto("type" -> "object"))
-      GoalPhaseApiReview.boundedRecord(runner, task)(using ExecutionContext.create()) match {
-        case GoalPhaseApiReview.BoundedRecordResult.Uncertain(_) => succeed
-        case other => fail("Controlled no-send must remain an unresolved observation: " + other)
-      }
-      actualPrompts shouldBe Vector(prompt)
-      actualPrompts.head should include ("DISTINCTIVE-P33")
-      actualPrompts.head should include (captured.digest)
-      actualPrompts.head should include ("Phase 30")
+      prompt should include ("DISTINCTIVE-P33")
+      prompt should include (captured.digest)
+      prompt should include ("Phase 30")
       val dropped = packet.mapObject(_.add("contract", packet.hcursor.downField("contract").focus.get.mapObject(
         _.add("strategyApplication", captured.copy(instructions = captured.instructions.tail).asJson))))
       GoalPhaseNativeReviewPackage.strategyApplicationMatches(dropped) shouldBe false
