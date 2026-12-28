@@ -422,8 +422,8 @@ private[smworkflow] object RepositorySyncNativeMergeRepairContinuation {
                 WorkflowAiDispatch.reviewMaximumBytes, requestedModel = decision.flatMap(d => if (usingPhase) WorkflowAiDispatch.phaseRequestedModel(d) else Some(d.model)),
                 phaseRoutingCapability = Option.when(usingPhase)(WorkflowAiDispatch.phaseRoutingCapability),
                 workKind = Option.when(usingPhase)(WorkflowAiThinkingPolicy.WorkKind.ProgramRepair))
-              A.startGenericC(source.session.storage, F.advanceOperation, declaration.configuration, core, current,
-                prepared, actual, work, () => Consequence.success(task.prompt))
+              A.startC(source.session.storage, F.advanceOperation, declaration.configuration, core, current,
+                prepared, Right(A.Send(actual, work, task.prompt)))
             }
             raw <- sourceC(source.store.identity, core)
             correction <- RepositorySyncRepairScopeCorrection.selectedC(raw)

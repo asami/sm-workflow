@@ -256,21 +256,24 @@ private[admission] object GoalPhaseNativeReviewAttempt {
 
   def automaticReturnedDailyReissue(value: Retained): Boolean = {
     val effective = _effective_result_attempt(value)
-    effective.binding.verifiedFree && reissuable(value) && returnedResultRejection(effective) &&
+    effective.binding.managesProviderOrder && reissuable(value) && returnedResultRejection(effective) &&
       effective.outcome.flatMap(_.receipt).exists { receipt =>
         val facts = receipt.facts.hcursor
         receipt.provider.contains("openai") &&
           facts.get[String]("ai.task.disposition").contains("api-completed") &&
-          facts.get[String]("ai.task.routing_policy").contains("verified-free-v1") &&
-          facts.get[String]("ai.usage.reservation_basis").contains(_daily_reservation) &&
-          _phase_receipt(effective.binding, receipt) && _single_terminal_route(receipt, verifiedfreeonly = true)
+          (if (effective.binding.usesPrepaidRouting) facts.get[String]("ai.usage.reservation_basis").toOption
+              .exists(Set(_daily_reservation, _prepaid_balance))
+            else facts.get[String]("ai.task.routing_policy").contains("verified-free-v1") &&
+              facts.get[String]("ai.usage.reservation_basis").contains(_daily_reservation)) &&
+          _phase_receipt(effective.binding, receipt) &&
+          _single_terminal_route(receipt, verifiedfreeonly = effective.binding.verifiedFree)
       }
   }
 
   def automaticReissue(record: InstanceRecord): Boolean = record.causation.value == _automatic_reissue_cause
 
   def automaticReissueBinding(binding: Binding): Boolean =
-    binding.verifiedFreePolicy.contains(true) && !binding.dailyOnly.contains(true) &&
+    (binding.verifiedFreePolicy.contains(true) || binding.usesPrepaidRouting) && !binding.dailyOnly.contains(true) &&
       binding.profile.flatMap(_.dispatchDecision).exists(_.transport == "api")
 
   private def _is_reissue_cause(cause: String): Boolean =
@@ -314,24 +317,17 @@ private[admission] object GoalPhaseNativeReviewAttempt {
 
   /** The sends after the first one. A corrected request and the free route have their own identity. */
   val correctionSend = ":correction:1"
+  /** Only attempts of earlier versions have the two sends that started after the local model. */
   val freeSend = ":free:1"
   val freeCorrectionSend = ":free:1:correction:1"
   val followupSend = ":followup:1"
+  /** Follows the part of the send whose result is unknown. */
+  val resendPart = ":resend:1"
   private val _later_sends = Vector(correctionSend, freeSend, freeCorrectionSend, followupSend)
 
-  /** The local model gave a verdict, but the verdict was refused. */
-  private[admission] def refusedLocalAnswer(outcome: Outcome): Boolean =
-    outcome.reason == _result_not_admitted && outcome.receipt.flatMap(_.provider).contains("ollama")
-
-  /** The verified free allowance gave this answer. */
-  private[admission] def freeAnswer(outcome: Outcome): Boolean = outcome.receipt.exists { receipt =>
-    receipt.provider.contains("openai") && receipt.facts.hcursor.get[String]("ai.usage.reservation_basis")
-      .exists(Set(_daily_reservation, "verified-promotional-credit-reservation"))
-  }
-
-  /** The binding of a send that may only use the verified free allowance. */
-  private[admission] def freeBinding(binding: Binding): Binding =
-    if (binding.verifiedFree) binding else binding.copy(prepaidRouting = None, verifiedFreePolicy = Some(true))
+  /** The call returned, but nobody knows whether the provider worked on the request. */
+  private[admission] def unconfirmed(outcome: Outcome): Boolean =
+    outcome.status == "uncertain" && outcome.reason == "provider-result-unconfirmed"
 
   /** The binding of the send that gave this outcome. */
   private[admission] def answering(binding: Binding, outcome: Outcome): Binding =
@@ -346,8 +342,11 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     case (None, None) => true
     case (Some(suffix), Some(sends)) if sends != null && sends.nonEmpty && !sends.contains(null) =>
       val order = sends.map(_.suffix) :+ suffix
-      order.head.isEmpty && order.tail.forall(_later_sends.contains) && order.distinct == order &&
-        order.tail == _later_sends.filter(order.contains) && sends.forall(send => _text(send.status) && _text(send.reason))
+      val requests = order.map(_.stripSuffix(resendPart)).distinct
+      val lost = sends.zip(order.tail).filter((send, next) => next == send.suffix + resendPart).map(_._1)
+      requests.head.isEmpty && order.distinct == order && requests.tail == _later_sends.filter(requests.contains) &&
+        order.count(_.endsWith(resendPart)) == lost.size && lost.size <= 1 && order.size == requests.size + lost.size &&
+        lost.forall(send => send.status == "uncertain" && send.reason == "provider-result-unconfirmed") && sends.forall(send => _text(send.status) && _text(send.reason))
     case _ => false
   }
 
@@ -377,6 +376,14 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       original.binding.sourceRevision < next.binding.sourceRevision && !original.binding.dailyOnly.contains(true) &&
       !next.binding.dailyOnly.contains(true) && fallback.exists(_.transport == "codex") &&
       next.binding.profile.flatMap(_.fallbackDecision) == fallback)(original.binding.attempt)
+  }
+
+  /** A refused verdict that used no allowance gets no automatic correction. The caller then gets the review. */
+  def refusedWithoutCorrection(value: Retained): Option[String] = {
+    val binding = value.value.binding
+    Option.when(binding.managesProviderOrder && !binding.dailyOnly.contains(true) && reissuable(value) &&
+      returnedResultRejection(value) && !_effective_result_attempt(value).outcome.flatMap(_.receipt).exists(_.provider.contains("openai")) &&
+      binding.profile.flatMap(_.fallbackDecision).exists(_.transport == "codex"))(binding.attempt)
   }
 
   private def _single_terminal_route(receipt: Receipt, verifiedfreeonly: Boolean = false): Boolean = {
@@ -853,6 +860,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     configurationDiagnostic(binding, outcome).fold(Consequence.unit)(Consequence.Failure(_))
 
   private val _daily_reservation = "verified-daily-reservation"
+  private val _prepaid_balance = "provider-prepaid-balance"
 
   def dailyUncertain(issued: Binding, outcome: Outcome): Boolean = _daily_uncertain(answering(issued, outcome), outcome)
 
@@ -879,13 +887,15 @@ private[admission] object GoalPhaseNativeReviewAttempt {
         })
       })
 
+  /** Whether the next Advance sends this review again. A request with an unknown result was already sent again in its own
+    * attempt. Only an attempt of an older version did not do that. */
   def dailyRetryable(retained: Retained): Boolean = {
     val binding = retained.value.binding
     val outcome = retained.value.outcome
     retained.grouped.isEmpty && (retained.followup.isEmpty ||
       retained.followup.exists(item => item.value.phase == "result" &&
         item.value.second.contains(skippedFollowup(item.value.first)))) &&
-      outcome.exists(o => timeout(binding, o).nonEmpty || dailyUncertain(binding, o) ||
+      outcome.exists(o => timeout(binding, o).nonEmpty || (dailyUncertain(binding, o) && !o.answered.exists(_.endsWith(resendPart))) ||
         (o.status == "not-dispatched" && binding.dailyOnly.contains(true)) ||
         _configuration(o).exists(value => value.dispatchEffect == "not-dispatched" || value.stage == "daily-provider-preparation"))
   }
@@ -1611,6 +1621,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
       original <- GoalPhaseNativeHistory.prefixC(current, InstanceRevision(revision))
       attempt <- retainedC(storage, current, original, core)
       _ <- if (attempt.value.binding.matches(input) && route(attempt.value) == Route.Codex) Consequence.unit
+        else if (refusedWithoutCorrection(attempt).nonEmpty) _caller_order_c(attempt, input, work)
         else if (_is_reissue_cause(original.causation.value) && returnedResultRejection(attempt))
           _rejected_result_caller_readable_c(storage, current, original, attempt, input, work, core)
         else F.invalid("issued review belongs to the native provider route")
@@ -1634,11 +1645,14 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     authorization <- _retained_reissue_c(storage, current, participant, core, prior)
     _ <- if (prior.record == previous && authorization.contains(reissue) && rejectedResultReissueFallback(prior, successor).nonEmpty)
       Consequence.unit else F.invalid("review fallback crosses its retained returned rejection or reissue")
-    _ <- work.current match {
-      case order: WorkflowContinuation.WorkOrder[S.Request] if rejectedResultFallbackWorkMatches(successor, input, order) => Consequence.unit
+    _ <- _caller_order_c(successor, input, work)
+  } yield ()
+
+  private def _caller_order_c(refused: Retained, input: S.Request, work: WorkflowInteraction[S.Request, Nothing]): Consequence[Unit] =
+    work.current match {
+      case order: WorkflowContinuation.WorkOrder[S.Request] if rejectedResultFallbackWorkMatches(refused, input, order) => Consequence.unit
       case _ => F.invalid("review fallback crosses its issued independent Codex WorkOrder")
     }
-  } yield ()
 
   val codec: WorkflowResultJsonV1.PayloadCodec[Attempt] = new WorkflowResultJsonV1.PayloadCodec[Attempt] {
     val typeIdentity = "GoalPhaseNativeReviewAttempt"
@@ -1704,11 +1718,6 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     case (key, fact) if _facts(key) => Some(key -> fact)
     case _ => None
   }*)
-
-  /** The binding of a review that is too large for one input. Its groups are additional sends, so they use the
-    * verified free routes only, also when a prepaid route is configured. A retry keeps the routes of its first attempt. */
-  private[admission] def oversizedBinding(binding: Binding, oversized: Boolean, retried: Boolean): Binding =
-    if (oversized && !retried && binding.usesPrepaidRouting) binding.copy(prepaidRouting = None) else binding
 
   private def _valid_binding(binding: Binding): Boolean =
     binding.sourceRevision > 0 && binding.followupSlotsVersion != null && binding.claudeProgram != null &&

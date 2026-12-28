@@ -403,8 +403,8 @@ private[admission] object GoalPhaseNativeProgramRepair {
 
   /** The lines that the answering send received as the answer to its own request. */
   private def _own_evidence(progress: Progress): Vector[GoalPhaseBoundedContext.Range] = (for {
-    outcome <- progress.attempt.outcome.filter(_.answered.contains(A.evidenceSend))
-    request <- outcome.earlier.flatMap(_.lastOption).flatMap(_.result)
+    outcome <- progress.attempt.outcome.filter(_.answered.exists(_.stripSuffix(A.resendPart) == A.evidenceSend))
+    request <- outcome.earlier.flatMap(_.flatMap(_.result).lastOption)
     missing <- A.missingEvidence(progress.attempt.binding, request)
     if prepareRepairFollowup(progress.attempt.binding, progress.material, request, progress.material.maximumBytes, includePrior = false).isRight
   } yield CompilerCauseRepair.ranges(progress.material.files.map(f => f.path -> f.text),
@@ -602,12 +602,6 @@ private[admission] object GoalPhaseNativeProgramRepair {
         issueReport = Some(GoalPhaseFixIssues.Report(issues)))
       if S.admitSemanticResultC(input, result).isSuccess
     } yield Proposal(result, files)
-
-  /** The local answer gives no repair: it is refused, or it asks for evidence that cannot be supplied. The verified free
-    * allowance then gets the same input once. That send has no paid route, so a configured prepaid route does not matter. */
-  private[admission] def unusedLocalAnswer(first: A.Retained, material: Material, input: S.Request): Boolean =
-    groupCount(material.followupSlotsVersion).isEmpty && A.localRepairAnswered(first) &&
-      (A.localRepairNeedsContext(first) || _single_proposal(Progress(first, material), input).isEmpty)
 
   private def _single_proposal(progress: Progress, input: S.Request,
     unitRanges: Option[Vector[GoalPhaseBoundedContext.Range]] = None): Option[Proposal] = for {

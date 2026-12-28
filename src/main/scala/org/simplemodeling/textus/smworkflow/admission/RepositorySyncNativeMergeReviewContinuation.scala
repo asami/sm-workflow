@@ -221,8 +221,8 @@ private[smworkflow] object RepositorySyncNativeMergeReviewContinuation {
                   WorkflowAiDispatch.reviewMaximumBytes, requestedModel = decision.flatMap(d => if (usingPhase) WorkflowAiDispatch.phaseRequestedModel(d) else Some(d.model)),
                   phaseRoutingCapability = Option.when(usingPhase)(WorkflowAiDispatch.phaseRoutingCapability),
                   workKind = Option.when(usingPhase)(WorkflowAiThinkingPolicy.WorkKind.IndependentReview))
-                A.startGenericC(source.session.storage, F.advanceOperation, declaration.configuration, core,
-                  _review_predecessor(source, mode), binding, runner, work, () => Consequence.success(task.prompt))
+                A.startC(source.session.storage, F.advanceOperation, declaration.configuration, core,
+                  _review_predecessor(source, mode), binding, Right(A.Send(runner, work, task.prompt)))
               }
               resumed <- _resume_review_c(source, mode, native, attempt, None)
             } yield resumed

@@ -260,19 +260,16 @@ final class WorkflowAiResponseAdmissionSpec extends AnyWordSpec with Matchers wi
   }
 
   "A review that is too large for one input" should {
-    "be divided on the free routes only, also when a prepaid route is configured" in {
-      Given("a review with prepaid routing")
+    "keep the routes of its attempt when it is divided" in {
+      Given("a review with prepaid routing and one without it")
       val prepaid = _binding.copy(prepaidRouting = Some(true), followupSlotsVersion = None)
-      When("it is too large, fits, or is a retry")
-      val divided = A.oversizedBinding(prepaid, oversized = true, retried = false).copy(verifiedFreePolicy = Some(true))
-      Then("only the first attempt that is too large leaves the prepaid route")
-      divided.usesPrepaidRouting shouldBe false
-      divided.verifiedFree shouldBe true
-      A.codec.decode(A.codec.encode(A.Attempt(divided, None))).map(_.binding) shouldBe Right(divided)
-      A.oversizedBinding(prepaid, oversized = false, retried = false) shouldBe prepaid
-      A.oversizedBinding(prepaid, oversized = true, retried = true) shouldBe prepaid
-      And("a review without prepaid routing is not changed")
-      A.oversizedBinding(_binding, oversized = true, retried = false) shouldBe _binding
+      val free = _binding.copy(verifiedFreePolicy = Some(true), followupSlotsVersion = None)
+      When("the attempt of each is kept and read again")
+      Then("both keep their own routes")
+      Vector(prepaid, free).foreach { binding =>
+        A.codec.decode(A.codec.encode(A.Attempt(binding, None))).map(_.binding) shouldBe Right(binding)
+      }
+      A.automaticReissueBinding(prepaid) shouldBe A.automaticReissueBinding(free)
     }
   }
 
@@ -406,34 +403,46 @@ final class WorkflowAiResponseAdmissionSpec extends AnyWordSpec with Matchers wi
         .map(value => _asked_(Some(value)))
       val valid = _asked_(Some(_ranges_((order, 1, 2))))
       val facts = Some(Json.obj("openai.response_id" -> "resp_a".asJson))
-      def _route_(first: Json, evidence: Json => Option[String]): (N.Outcome, Vector[String]) = {
+      def _route_(first: Json): (N.Outcome, Vector[String]) = {
         var sent = Vector.empty[String]
-        val outcome = N.sendRounds(binding, evidence) { (suffix, _) =>
+        val outcome = N.sendRounds(binding) { (suffix, _) =>
           sent :+= suffix
-          if (suffix == N.evidenceSend) N.Outcome("returned", "included-provider-result", facts, Some(answer))
-          else N.contextIncomplete(binding, if (suffix.isEmpty) first else valid, facts)
+          N.contextIncomplete(binding, if (suffix.isEmpty) first else valid, facts)
         }
         outcome -> sent
       }
       When("each one is answered, and the corrected request is valid")
-      Then("it is refused before its admission, corrected once, and completed with the evidence")
+      Then("it is refused before its admission, corrected once, and then usable for the follow-up slot")
       (missing ++ invalid).foreach { first =>
         N.missingEvidence(binding, first) shouldBe None
-        val (outcome, sent) = _route_(first, _ => Some("EVIDENCE"))
-        sent shouldBe Vector("", N.correctionSend, N.evidenceSend)
-        outcome.status shouldBe "returned"
-        _refusal_(outcome.result.get) shouldBe None
+        val (outcome, sent) = _route_(first)
+        sent shouldBe Vector("", N.correctionSend)
+        outcome.reason shouldBe "provider-context-incomplete"
+        outcome.result.flatMap(N.missingEvidence(binding, _)) should not be empty
       }
       And("no correction is sent when the original input left no room for it")
       val full = binding.copy(input = material.copy(maximumBytes = material.issuedPrompt.get.length + 10).asJson)
       var count = 0
-      N.sendRounds(full, _ => None) { (_, _) => count += 1; N.contextIncomplete(full, missing.head, facts) }.status shouldBe "returned-unusable"
+      N.sendRounds(full) { (_, _) => count += 1; N.contextIncomplete(full, missing.head, facts) }.status shouldBe "returned-unusable"
       count shouldBe 1
-      And("a valid request whose evidence is unavailable ends without a result, as in the two retained cases")
-      val (outcome, sent) = _route_(valid, _ => None)
-      sent shouldBe Vector("")
-      outcome.status shouldBe "returned-unusable"
-      outcome.reason shouldBe "provider-context-incomplete"
+      And("one request without a confirmed result is sent again, before its correction")
+      val property = org.scalacheck.Prop.forAll(org.scalacheck.Gen.listOfN(3, org.scalacheck.Gen.oneOf(true, false))) { lost =>
+        var sent = Vector.empty[String]
+        val outcome = N.sendRounds(binding) { (suffix, _) =>
+          sent :+= suffix
+          if (lost(sent.size - 1)) N.Outcome("uncertain", "provider-result-unconfirmed")
+          else if (suffix.startsWith(N.correctionSend)) N.Outcome("returned", "included-provider-result", facts, Some(answer))
+          else N.contextIncomplete(binding, missing.head, facts)
+        }
+        val unknown = lost.take(sent.size).count(identity)
+        sent.distinct == sent && sent.count(_.endsWith(N.resendPart)) == math.min(1, unknown) &&
+          outcome.status == (if (unknown > 1) "uncertain" else "returned") &&
+          outcome.answered == Option.when(sent.size > 1)(sent.last) && outcome.earlier.toVector.flatten.map(_.suffix) == sent.init
+      }
+      val checked = org.scalacheck.Test.check(org.scalacheck.Test.Parameters.default, property)
+      withClue(checked.status.toString)(checked.passed shouldBe true)
+      And("a valid request ends the slot after one send")
+      _route_(valid)._2 shouldBe Vector("")
     }
   }
 }

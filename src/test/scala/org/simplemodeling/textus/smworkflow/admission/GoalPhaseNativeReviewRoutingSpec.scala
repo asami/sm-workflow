@@ -852,7 +852,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
       "completed-http-identity", "configuration-preflight", "configuration-no-send", "daily-uncertain", "reissue-unknown",
       "reissue-canonical-rejection", "review-repair", "generic-uncertain",
       "generic-repair-uncertain", "generic-repair-timeout", "file-effect-uncertain",
-      "legacy-only", "required-generic-only", "local-repair", "daily-repair-successor")
+      "legacy-only", "required-generic-only", "local-repair")
     val partitionModes = Vector("many-independent-findings", "compiler-independent-daily")
     val checkpointmodes = Vector("interrupted-group-repair", "interrupted-daily-repair", "interrupted-first-followup", "generic-repair-uncertain", "generic-repair-timeout", "generic-review-timeout")
     val automaticmodes = Vector("automatic-daily-corrected", "automatic-daily-codex", "automatic-daily-uncertain",
@@ -946,7 +946,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
         val independent = mode == "independent-repair" || groupedClaudeRepairOnly || many
         val dependent = mode == "dependent-repair"
         val expanded = Set("expanded-daily-repair", "expanded-uncertain-repair", "interrupted-daily-repair", "interrupted-first-followup")(mode)
-        val localrepair = apiFormatRoute.nonEmpty || shortcompile || Set("local-repair", "daily-repair-successor", "claude-compiler", "claude-compiler-refused", "claude-compiler-prelaunch", "claude-compiler-launch-uncertain",
+        val localrepair = apiFormatRoute.nonEmpty || shortcompile || Set("local-repair", "claude-compiler", "claude-compiler-refused", "claude-compiler-prelaunch", "claude-compiler-launch-uncertain",
           "claude-assigned-bug", "claude-assigned-timeout", "claude-assigned-unconfirmed")(mode) || continuationModes.contains(mode) ||
           partitionModes.contains(mode) || groupedClaudeRepairOnly || interruptedGroup || interruptedDaily
         val repairing = localrepair || repairpreparation ||
@@ -1017,8 +1017,6 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
         val provider = ComponentId("org.example.NativeReviewFixture")
         var calls = Vector.empty[AiRecordRequest]
         var sentReviews = Vector.empty[AiRecordRequest]
-        var dailyAttempts = Vector.empty[AiRecordRequest]
-        var configurationCorrected = false
         var callerLocalWorks = Vector.empty[String]
         var callerRoles = Vector.empty[String]
         var callerObservations = Vector.empty[Json]
@@ -1066,46 +1064,11 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
               return Consequence.success(AiRecordResponse(Record.empty, None, Map(
                 "ai.task.contract" -> "textus-ai.codex-caller-observation.v1", "ai.task.disposition" -> "recorded")))
             }
-            if (req.metadata.get("ai.task.contract").contains("textus-ai.bounded-included-task.v1")) {
-              dailyAttempts :+= req
-              req.metadata("ai.task.allowance-mode") shouldBe "verified-daily"
-              req.requirement.provider shouldBe Some("openai")
-              if (!Set("daily-repair-successor", "expanded-daily-repair", "compiler-independent-daily", "interrupted-daily-repair", "interrupted-first-followup")(mode) && !configurationCorrected)
-                return Consequence.configurationInvalid("OpenAI daily allowance is not configured for the current UTC day")
-              sentReviews :+= req
-              val actualModel = "gpt-5.6-terra"
-              if (Set("daily-repair-successor", "expanded-daily-repair", "compiler-independent-daily", "interrupted-daily-repair", "interrupted-first-followup")(mode)) {
-                req.requirement.model shouldBe Some(actualModel)
-                req.metadata("ai.task.kind") shouldBe "program-repair"
-                val primary = if (compiler) {
-                  req.metadata("ai.task.id") should endWith (":repair-daily-2")
-                  val last = calls.filter(_isRepair).last
-                  val only = _repairPacket(last).hcursor.get[Vector[Json]]("sourceRanges").toOption.get
-                  only.size shouldBe 1
-                  req.prompt should include (only.head.hcursor.get[String]("path").toOption.get)
-                  last
-                } else calls.find(_isRepair).get
-                if (expanded) {
-                  req.metadata("ai.task.id") should endWith (":repair-daily-1")
-                  calls.count(_isRepair) shouldBe 2
-                  req.prompt should include ("Additional fixture evidence outside the first source range.")
-                }
-                val packet = _repairPacket(primary)
-                req.metadata("ai.task.continuation") shouldBe _generic(primary).get[String]("workIdentity").toOption.get
-                return Consequence.success(AiRecordResponse(_repaired_(packet), Some(actualModel), req.metadata ++ Map(
-                  "ai.execution.provider" -> "openai", "ai.execution.model" -> actualModel,
-                  "ai.usage.reservation_basis" -> "verified-daily-reservation", "openai.response_id" -> "resp_repair_fixture_terra")))
-              }
-              val receipt = Map("ai.execution.provider" -> "openai", "ai.execution.model" -> actualModel,
-                "ai.usage.reservation_basis" -> "verified-daily-reservation",
-                "openai.response_id" -> ("resp_daily_fixture_" + req.metadata("ai.task.id").split(":").last))
-              return Consequence.success(AiRecordResponse(Record.dataAuto("outcome" -> "accept",
-                "summary" -> "Daily fixture accepts the actual source", "findings" -> Vector.empty[String]),
-                Some(actualModel), req.metadata ++ receipt))
-            }
             val wire = _generic(req)
             val typedId = _id(req)
             val thinking = wire.get[String]("thinkingModel").fold(error => fail(error.message), identity)
+            // Every request names its real kind. The provider owns the order of the routes.
+            wire.get[String]("workKind").toOption should not contain "scoped-analysis"
             if (wire.get[String]("callerRole").isRight) {
               wire.get[String]("contextAccess").toOption shouldBe Some("caller-local")
               wire.get[String]("callerModel").isRight shouldBe false
@@ -1156,7 +1119,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
               events.map(_.get[String]("workflow").toOption).distinct shouldBe Vector(Some("goal-phase"))
               events.map(_.get[String]("checkout").toOption).distinct shouldBe Vector(Some(checkout.toString))
               val dispatch = events.filter(event =>
-                event.get[String]("tool").contains("included-ai") && event.get[String]("attempt").contains(typedId))
+                event.get[String]("tool").contains("included-ai") && event.get[String]("attempt").contains(typedId.stripSuffix(NativeIncludedWorkAttempt.resendPart)))
               dispatch.map(_.get[String]("event").toOption) shouldBe Vector(Some("candidate"), Some("selected"), Some("dispatch"))
               dispatch.map(_.get[String]("continuation").toOption).distinct shouldBe Vector(wire.get[String]("workIdentity").toOption)
               val evidence = dispatch.map(_.get[String]("evidence").fold(error => fail(error.message), identity))
@@ -1179,7 +1142,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
                 if (program) _repaired_(_repairPacket(req)) else Record.dataAuto("outcome" -> "accept",
                   "summary" -> "The provider accepts the isolated candidate.", "findings" -> Vector.empty[String])))
             }
-            if (mode == "expanded-uncertain-repair" && program && typedId.endsWith(":followup-1"))
+            if (mode == "expanded-uncertain-repair" && program && typedId.contains(":followup-1"))
               return Consequence.operationInvalid("Fixture local evidence follow-up has an unresolved send")
             if (mode == "generic-review-timeout" && calls.size == 1) {
               val attempts = Json.obj("schema_version" -> Json.fromString("textus-ai.route-attempts.v1"),
@@ -1194,7 +1157,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
                 "ai.task.thinking_model" -> thinking, "ai.task.route_attempts" -> attempts.noSpaces) ++
                 wire.get[String]("routingPolicy").toOption.map("ai.task.routing_policy" -> _)))
             }
-            if (mode == "generic-uncertain" || (Set("generic-repair-uncertain", "generic-repair-timeout")(mode) && calls.size <= 2)) {
+            if (mode == "generic-uncertain" || (Set("generic-repair-uncertain", "generic-repair-timeout")(mode) && calls.size <= 3)) {
               val generic = parse(req.metadata("ai.task.generic")).toOption.get.hcursor
               val id = generic.get[String]("id").toOption.get
               if (Set("generic-repair-uncertain", "generic-repair-timeout")(mode) && calls.size == 1) {
@@ -1267,7 +1230,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
               else preparation
               Consequence.Failure(conclusion)
             }
-            else if (mode == "uncertain" || mode == "reissue-unknown" && calls.size == 1)
+            else if (mode == "uncertain" || mode == "reissue-unknown" && calls.size <= 2)
               Consequence.operationInvalid("Fixture transport cannot establish a final response")
             else if (Set("claude-assigned-timeout", "claude-assigned-unconfirmed")(mode) && program &&
                 wire.get[String]("routingPolicy").contains("verified-free-v1")) {
@@ -1286,7 +1249,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
                 "ai.task.disposition" -> (if (uncertain) "api-uncertain" else "unavailable"), "ai.task.reason" -> reason,
                 "ai.task.route_attempts" -> attempts.noSpaces)))
             }
-            else if (mode == "automatic-daily-uncertain" && calls.size == 2) {
+            else if (mode == "automatic-daily-uncertain" && calls.size >= 2) {
               val attempts = Json.obj("schema_version" -> Json.fromString("textus-ai.route-attempts.v1"),
                 "request_id" -> Json.fromString(typedId),
                 "work_identity" -> Json.fromString(wire.get[String]("workIdentity").toOption.get),
@@ -1407,8 +1370,13 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
                 val facts = (metadata - "openai.response_id" - "ai.usage.reservation_basis") ++ observed ++
                   Map("ai.task.route_attempts" -> routes.noSpaces)
                 val localresult = if (!program) result
-                  else if (shortcompile || mode == "local-repair" || independent || dependent ||
-                      (compiler && !typedId.endsWith(":repair-unit-2"))) _repaired_(_repairPacket(req))
+                  else if (shortcompile || mode == "local-repair" || independent || dependent || compiler)
+                    _repaired_(_repairPacket(req))
+                  else if (expanded && typedId.endsWith(":followup-1")) {
+                    // This route keeps no earlier answer, so the second request has the complete input and the lines.
+                    _packet(req).noSpaces should include ("Additional fixture evidence outside the first source range.")
+                    _repaired_(_repairPacket(calls.find(first => _isRepair(first) && !_id(first).endsWith(":followup-1")).get))
+                  }
                   else {
                     val packet = if (typedId.endsWith(":followup-1"))
                       _repairPacket(calls.find(first => _isRepair(first) && !_id(first).endsWith(":followup-1")).get).hcursor
@@ -1540,8 +1508,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
                 else "textus-ai.generic-dispatch.v1") ++
                 Option.when((profileDefaultsOnly || codexObservationOnly) && !genericonly)(WorkflowAiDispatch.phaseRoutingCapability) ++
                 Option.when(Set("completed-http-identity", "generic-repair-timeout", "generic-review-timeout",
-                  "grouped-completed")(mode) || preflightOnly || prepaidOnly || localrepair || canonicalreissue || retainedempty || claudeOnly)("textus-ai.phase-25.4-routing.v1") ++
-                Option.when(Set("configuration-no-send", "daily-uncertain")(mode) || localrepair)("textus-ai.bounded-included-task.v1"),
+                  "grouped-completed")(mode) || preflightOnly || prepaidOnly || localrepair || canonicalreissue || retainedempty || claudeOnly)("textus-ai.phase-25.4-routing.v1"),
               isDefault = true)))
           if (!callerOnly || disabledproviders) socket.installSpiMembers(scenariomembers)
           prepare(call => for {
@@ -1698,7 +1665,6 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
             val dispatches = calls.filter(request => if (compiler) _isRepair(request) else !_isRepair(request) &&
               _packet(request).hcursor.get[String]("kind").contains(kind))
             dispatches.size shouldBe 1
-            dailyAttempts shouldBe empty
             val attempt = _id(dispatches.head)
             val log = checkout.resolve("target/sm-workflow/logs/ai-opportunities.jsonl")
             val rows = Files.readString(log).linesIterator.map(line => parse(line).fold(error => fail(error.message), _.hcursor))
@@ -2022,7 +1988,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
             val second = read_value[V.GoalPhaseAdvanceResult](_advance_())
             first.kind shouldBe "Wait"
             second.kind shouldBe "Wait"
-            calls.count(_isRepair) shouldBe 1
+            calls.count(_isRepair) shouldBe 2
             Files.exists(root.resolve("fake-claude-review.trace")) shouldBe false
             sources.foreach { (path, text) => Files.readString(checkout.resolve(path)) shouldBe text }
             scala.util.boundary.break(())
@@ -2181,7 +2147,6 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
             if (callerRepair) second.issuedWorkContext shouldBe first.issuedWorkContext
             if (prelaunchOnly || apiFormatRoute.nonEmpty) Files.exists(trace) shouldBe false
             else Files.readAllLines(trace).size shouldBe 1
-            if (apiFormatRoute.nonEmpty) dailyAttempts shouldBe empty
             calls.count(_isRepair) shouldBe 1
             _advisory_replay.foreach { case (before, replacement, output) =>
               val candidate = first.work.flatMap(_.candidate).getOrElse(fail("Replay has no validated candidate"))
@@ -2324,14 +2289,10 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
             scala.util.boundary.break(())
           }
           if (mode == "daily-uncertain") {
-            read_value[V.GoalPhaseAdvanceResult](_advance_()).message should include ("UNKNOWN")
-            calls.size shouldBe 1
-            dailyAttempts shouldBe empty
-            configurationCorrected = true
             val retried = read_value[V.GoalPhaseAdvanceResult](_advance_())
+            calls.map(_id) shouldBe Vector(_id(calls.head), _id(calls.head) + GoalPhaseNativeReviewAttempt.resendPart)
             _advance_()
-            dailyAttempts.size shouldBe 1
-            sentReviews.count(_.metadata.contains("ai.task.continuation")) shouldBe 1
+            calls.size shouldBe 2
             retried.message should include ("included-provider-result")
             scala.util.boundary.break(())
           }
@@ -2377,7 +2338,6 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
                 operation = "advanceGoalPhase", properties = NativeWorkflowOperationInputFixture.advance(session.value)),
                 actor).isSuccess shouldBe false
               calls.count(_isRepair) shouldBe (if (interruptedGroup || interruptedFirst) 1 else 2)
-              dailyAttempts shouldBe empty
               var retained = Vector.empty[HistoryEntry]
               prepare(call => call.goalCurrentC(session).map(value => { retained = value.history; () }))
               retained.last.causation.value should endWith (if (interruptedGroup) ":repair-daily-1:result"
@@ -2584,8 +2544,8 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
               val ended = _state_(read)
               val next = read_value[V.GoalPhaseAdvanceResult](advance())
               Then("ordinary Advance reuses the original proof and issues at most one bound fallback")
-              calls.count(_isRepair) shouldBe 1
-              dailyAttempts shouldBe empty
+              // Without a proof that nothing was sent, the request was sent again once.
+              calls.count(_isRepair) shouldBe (if (mode == "repair-preparation-unproven") 2 else 1)
               _state_(read).history shouldBe ended.history
               ended.history.take(before.history.size) shouldBe before.history
               original.foreach(saved shouldBe _)
@@ -2646,7 +2606,6 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
                   after.copy(definition = before.definition) shouldBe before
                   attempts.map(_retained_) shouldBe records
                   calls.count(_isRepair) shouldBe 1
-                  dailyAttempts shouldBe empty
                 } else _observe_(() => take(_resumed_()), read)
               }
             } else {
@@ -2688,7 +2647,9 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
           prepare(call => call.goalCurrentC(session).map(value => { history = value.history; () }))
           Then("the dispatch seen by the repair runner refers to its persisted intent before any result event")
           liverepairintents.keySet shouldBe calls.filter(_isRepair).map(_id).toSet
-          liverepairintents.foreach { case (attempt, evidence) =>
+          liverepairintents.foreach { case (sent, evidence) =>
+            // A request that is sent again belongs to the same intent.
+            val attempt = sent.stripSuffix(NativeIncludedWorkAttempt.resendPart)
             val cause = if (attempt.endsWith(":followup-1")) attempt.stripSuffix(":followup-1") + ":followup-intent"
               else attempt + ":intent"
             val intent = history.find(_.causation.value == cause)
@@ -2725,15 +2686,14 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
             first.work shouldBe None
             first.message should include ("provider-result-unconfirmed")
             val repairs = calls.filter(_isRepair).map(_id)
-            repairs.size shouldBe 1
+            repairs shouldBe Vector(repairs.head, repairs.head + NativeIncludedWorkAttempt.resendPart)
             val causes = history.map(_.causation.value)
             causes.count(_ == repairs.head + ":result") shouldBe 1
             causes.count(_.endsWith(":file-result")) shouldBe 0
-            dailyAttempts shouldBe empty
             second.kind shouldBe "Wait"
             second.work.map(_.kind) should not contain "RepairStep"
           } else if (mode == "generic-uncertain") {
-            calls.size shouldBe 1
+            calls.map(_id) shouldBe Vector(_id(calls.head), _id(calls.head) + GoalPhaseNativeReviewAttempt.resendPart)
             Vector(first, second).foreach { result =>
               result.kind shouldBe "Wait"
               result.work shouldBe None
@@ -2779,11 +2739,14 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
             calls.map(_isRepair) should contain (true)
           val stepcalls = calls.filter(req => !_isRepair(req) &&
             _packet(req).hcursor.get[String]("kind").toOption.contains("ReviewStep"))
+          // A review without a confirmed result is sent again once in the same attempt.
+          val resentonce = mode == "uncertain" || mode == "reissue-unknown"
           stepcalls.size shouldBe (if (compiler) 1 else if (independent) 3
+            else if (mode == "automatic-daily-uncertain") 3
             else if (automatic) 2
             else if (mode == "expanded-uncertain-repair") 1
-            else if (repairing || groupedReview) 2 else 1)
-          if (mode != "completed" && !automatic && !groupedReview && !repairing) calls.size shouldBe 1
+            else if (repairing || groupedReview || resentonce) 2 else 1)
+          if (mode != "completed" && !automatic && !groupedReview && !repairing) calls.size shouldBe (if (resentonce) 2 else 1)
           if (singleFreeOnly) {
             val scoped = calls.filter(req => _isRepair(req) ||
               _packet(req).hcursor.get[String]("kind").toOption.contains("ReviewStep"))
@@ -2890,15 +2853,14 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
                 }
               }
             case "expanded-uncertain-repair" =>
-              calls.map(_isRepair) shouldBe Vector(false, true, true)
-              _id(calls.last) should endWith (":followup-1")
-              dailyAttempts shouldBe empty
+              calls.map(_isRepair) shouldBe Vector(false, true, true, true)
+              _id(calls.last) should endWith (":followup-1" + NativeIncludedWorkAttempt.resendPart)
               causes.filter(_.endsWith(":file-result")) shouldBe empty
               causes.count(_ == "ordered-validation:validation") shouldBe 1
               first.kind shouldBe "Wait"
               second.kind shouldBe "Wait"
               sources.foreach((path, original) => Files.readString(checkout.resolve(path)) shouldBe original)
-            case "review-repair" | "local-repair" | "daily-repair-successor" |
+            case "review-repair" | "local-repair" |
                 "independent-repair" | "dependent-repair" | "expanded-daily-repair" |
                 "grouped-claude-repair" |
                 "many-independent-findings" | "compiler-independent-daily" | "interrupted-group-repair" |
@@ -2908,7 +2870,6 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
                 else if (many) Vector(false, false, true, true, true, false)
                 else if (independent) Vector(false, false, true, true, false)
                 else if (expanded) Vector(false, true, true, false) else Vector(false, true, false))
-              dailyAttempts.size shouldBe (if (mode == "daily-repair-successor" || expanded || compiler) 1 else 0)
               if (independent || dependent) {
                 if (independent) calls.filter(_isRepair).map(_generic(_).get[String]("routingPolicy").toOption) shouldBe
                   Vector.fill(paths.size)(Some("verified-free-v1"))
@@ -2942,9 +2903,8 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
               _repairPacket(repair).hcursor.get[String]("candidate").toOption shouldBe Some(originaltree)
               replacements.foreach((path, text) => Files.readString(checkout.resolve(path)) shouldBe text)
               val attempt = _id(repair)
-              val successor = if (mode == "daily-repair-successor") ":followup-1"
-                else if (expanded) ":repair-daily-1"
-                else if (compiler) ":repair-daily-2"
+              val successor = if (expanded) ":followup-1"
+                else if (compiler) ":repair-unit-2"
                 else if (groupedClaudeRepairOnly) s":repair-claude-group-${paths.size}"
                 else if (independent) s":repair-unit-${paths.size}"
                 else ""
@@ -3089,7 +3049,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
               calls.size shouldBe 1
             case "automatic-daily-corrected" | "automatic-daily-codex" | "automatic-daily-uncertain" |
                 "automatic-daily-exhausted" =>
-              val successor = stepcalls.last
+              val successor = stepcalls(1)
               val attempt = _id(request)
               val reissue = "ordered-native-review-api:reissue-returned-daily"
               val retried = causes.indexOf(reissue)
@@ -3100,7 +3060,8 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
                 Vector(GoalPhaseNativeReviewAttempt.intentCause, GoalPhaseNativeReviewAttempt.resultCause)
               _id(successor) should not be attempt
               _materialized.get(successor) should include ("Use only IDs listed for this issued review")
-              stepcalls.map(_generic(_).get[String]("routingPolicy").toOption) shouldBe Vector.fill(2)(Some("verified-free-v1"))
+              stepcalls.map(_generic(_).get[String]("routingPolicy").toOption) shouldBe
+                Vector.fill(stepcalls.size)(Some("verified-free-v1"))
               _packet(successor).hcursor.downField("candidate").focus shouldBe _packet(request).hcursor.downField("candidate").focus
               _packet(successor).hcursor.get[String]("checksReceipt").toOption shouldBe _packet(request).hcursor.get[String]("checksReceipt").toOption
               second.repairProgress shouldBe first.repairProgress
@@ -3109,7 +3070,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
                 causes.count(_ == (_id(successor) + ":result")) shouldBe 1
                 second.work.map(_.kind) should not contain "ReviewStep"
               } else {
-                calls.size shouldBe 2
+                calls.size shouldBe (if (mode == "automatic-daily-uncertain") 3 else 2)
                 causes.drop(retried).count(_ == GoalPhaseNativeReviewAttempt.intentCause) shouldBe 1
                 causes.drop(causes.indexOf(GoalPhaseNativeReviewAttempt.intentCause)).exists(
                   _.startsWith("ordered-validation")) shouldBe false
@@ -3147,9 +3108,10 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
               }
             case "reissue-unknown" | "reissue-canonical-rejection" | "canonical-codex-fallback" |
                 "canonical-with-unresolved-route" | "public-result-to-codex" =>
+              val before = if (resentonce) 2 else 1
               first.kind shouldBe "Wait"
               second.message should include (if (canonicalreissue) "returned an unusable review" else "UNKNOWN")
-              calls.size shouldBe 1
+              calls.size shouldBe before
               val attempt = _id(calls.head)
               if (canonicalreissue) {
                 second.message should include (if (publicrejection) "rejection stage=public-result" else "rejection stage=canonical-result")
@@ -3190,9 +3152,9 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
                 Files.writeString(file, checked)
                 _stage_()
               }
-              calls.size shouldBe 1
+              calls.size shouldBe before
               val fresh = read_value[V.GoalPhaseAdvanceResult](take(reissue(attempt)))
-              calls.size shouldBe 2
+              calls.size shouldBe before + 1
               if (canonicalreissue)
                 _materialized.get(calls.last) should include (if (publicrejection) "Use exactly one of accept, repair or decision-needed"
                   else "Use only IDs listed for this issued review")
@@ -3213,7 +3175,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
                 fresh.kind shouldBe "Request"
                 fresh.work.map(_.kind) shouldBe Some("ReviewStep")
               }
-              calls.size shouldBe 2
+              calls.size shouldBe before + 1
               var continued = Vector.empty[HistoryEntry]
               prepare(call => call.goalCurrentC(session).map(value => { continued = value.history; () }))
               continued.take(history.size) shouldBe history
@@ -3261,7 +3223,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
                   service = "GoalPhaseService", operation = "submitGoalPhaseWorkResult", properties = submission), actor)
                 prepare(call => call.goalCurrentC(session).map(value => { continued = value.history; () }))
                 continued shouldBe admitted
-                calls.size shouldBe 2
+                calls.size shouldBe before + 1
               }
             case _ =>
               first.kind shouldBe "Wait"

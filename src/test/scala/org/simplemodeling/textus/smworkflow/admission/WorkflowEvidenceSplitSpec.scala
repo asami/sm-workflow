@@ -693,9 +693,9 @@ final class RepairEvidenceRequestSpec extends AnyWordSpec with Matchers with Giv
     val wrong = Json.obj("outcome" -> "insufficient-context".asJson, "missingEvidence" -> Json.obj("ranges" -> Json.arr()))
     val returned = N.Outcome("returned", "included-provider-result", _facts_("done"), Some(Json.obj("outcome" -> "completed".asJson)))
     /** Answers each send with the next result, and keeps what was sent. */
-    def _route_(replies: Vector[N.Outcome], evidence: Json => Option[String] = _ => Some("EVIDENCE"), binding: N.Binding = _binding): (N.Outcome, Vector[(String, String)]) = {
+    def _route_(replies: Vector[N.Outcome], binding: N.Binding = _binding): (N.Outcome, Vector[(String, String)]) = {
       var sent = Vector.empty[(String, String)]
-      val outcome = N.sendRounds(binding, evidence) { (suffix, text) =>
+      val outcome = N.sendRounds(binding) { (suffix, text) =>
         sent :+= suffix -> text
         replies(sent.size - 1)
       }
@@ -704,20 +704,19 @@ final class RepairEvidenceRequestSpec extends AnyWordSpec with Matchers with Giv
     def _refused_(id: String): N.Outcome = N.contextIncomplete(_binding, wrong, _facts_(id))
     def _valid_(id: String): N.Outcome = N.contextIncomplete(_binding, _request(Vector(_tax_id)), _facts_(id))
 
-    "end after one correction and one round of evidence" in {
-      Given("an unusable request, a usable one, and then one more request")
+    "end after one correction" in {
+      Given("an unusable request and then a usable one")
       When("the route answers")
-      val (outcome, sent) = _route_(Vector(_refused_("a"), _valid_("b"), _valid_("c")))
-      Then("the correction has no evidence, and nothing follows the evidence")
-      sent.map(_._1) shouldBe Vector("", N.correctionSend, N.evidenceSend)
+      val (outcome, sent) = _route_(Vector(_refused_("a"), _valid_("b")))
+      Then("the correction has no evidence, and the usable request is left to the follow-up slot")
+      sent.map(_._1) shouldBe Vector("", N.correctionSend)
       sent(1)._2 should (include("could not be used") and include(_tax_id))
-      sent(1)._2 should not include "EVIDENCE"
       sent(1)._2 should not include "def rate"
-      sent(2)._2 shouldBe "EVIDENCE"
+      outcome.result should not be empty
       And("every send stays in the outcome with its order")
-      outcome.answered shouldBe Some(N.evidenceSend)
-      outcome.earlier.map(_.map(_.suffix)) shouldBe Some(Vector("", N.correctionSend))
-      N.answeringIdentity(_binding, outcome) shouldBe N.identity(_binding) + N.evidenceSend
+      outcome.answered shouldBe Some(N.correctionSend)
+      outcome.earlier.map(_.map(_.suffix)) shouldBe Some(Vector(""))
+      N.answeringIdentity(_binding, outcome) shouldBe N.identity(_binding) + N.correctionSend
       outcome.asJson.as[N.Outcome] shouldBe Right(outcome)
     }
 
@@ -731,23 +730,25 @@ final class RepairEvidenceRequestSpec extends AnyWordSpec with Matchers with Giv
       outcome.reason shouldBe "provider-context-incomplete"
     }
 
-    "stay one send for a result, for unavailable evidence and for a prepaid route" in {
-      Given("a result, a valid request without an answer, and a route that can cost money")
+    "stay one send for a result and for a valid request" in {
+      Given("a result, and a valid request")
       When("they answer")
       Then("nothing is sent twice")
       _route_(Vector(returned)) shouldBe (returned -> Vector("" -> ""))
-      _route_(Vector(_valid_("a")), _ => None)._2.size shouldBe 1
+      _route_(Vector(_valid_("a")))._2.size shouldBe 1
       val prepaid = _binding.copy(input = _material.copy(prepaidRouting = Some(true)).asJson)
-      _route_(Vector(_refused_("a")), binding = prepaid)._2.size shouldBe 1
+      And("a prepaid route gets the same correction as any other route")
+      _route_(Vector(_refused_("a"), _refused_("b")), binding = prepaid)._2.map(_._1) shouldBe Vector("", N.correctionSend)
       And("an outcome of one send is written as before")
       returned.asJson.asObject.get.keys.toSet shouldBe Set("status", "reason", "evidence", "result")
     }
 
-    "give the lines of its own request for editing" in {
-      Given("a repair that followed the evidence that it requested")
+    "give the lines of its own request for editing, also in an attempt of an earlier version" in {
+      Given("a retained repair whose attempt has its own evidence send")
       val request = _request(Vector(_own_id, _tax_id))
       val first = N.contextIncomplete(_binding, request, _facts_("a"))
-      val (outcome, _) = _route_(Vector(first, returned))
+      val outcome = returned.copy(answered = Some(N.evidenceSend),
+        earlier = Some(Vector(N.EarlierSend("", first.status, first.reason, first.evidence, first.result))))
       val daily = _binding.copy(requestSuffix = Some("repair-daily-1"))
       When("its editable lines are read")
       val ranges = GoalPhaseNativeProgramRepair.followupEditRanges(GoalPhaseNativeProgramRepair.Progress(N.Retained(null, daily, Some(outcome)), _material))

@@ -368,7 +368,18 @@ private[smworkflow] object WorkflowAiDispatch {
     requiredCapabilities: Vector[String] = Vector.empty, requiredTools: Vector[String] = Vector.empty,
     contextAccess: String = "supplied-content", phaseRoutingCapability: Option[String] = None,
     workKind: Option[WorkKind] = None, continuationExchange: Option[ContinuationExchange] = None,
-    verifiedFreeOnly: Boolean = false, callerRole: Option[String] = None)
+    verifiedFreeOnly: Boolean = false, callerRole: Option[String] = None) {
+    /** The same work as a new complete request. textus-ai-core owns the order of the routes. */
+    def again(identity: String): GenericWork = copy(scope = scope.copy(identity = identity), continuationExchange = None)
+  }
+
+  /** Sends one request. A request without a confirmed result can have arrived, and its allowance stays counted as
+    * used. The same request is then sent once more, with an identity of its own. Only the last
+    * answer is used. */
+  private[admission] def sendAgainOnce[A](unconfirmed: A => Boolean)(send: Option[A] => A): Vector[A] = {
+    val first = send(None)
+    if (unconfirmed(first)) Vector(first, send(Some(first))) else Vector(first)
+  }
 
   /** The tokens that the receipt of one send reports. The daily route reports only
     * the observed total. Parts that disagree with their total are no report. */
@@ -385,12 +396,6 @@ private[smworkflow] object WorkflowAiDispatch {
       if !stated("total_tokens") || count("total_tokens").contains(total)
     } yield total
   }
-
-  /** The work kind on the wire for a send that must pass the local model. The verified-free policy excludes only the paid
-    * route, and a typed request cannot name a model. The local model is registered for reviews and repairs, so it
-    * declines this kind before it reads the input. The daily route has an output limit for it, but none for
-    * `implementation`. The scope keeps the real kind, which selects the thinking model. */
-  private[admission] val freeWireKind: WorkKind = WorkKind.ScopedAnalysis
 
   final case class GenericOutcome(disposition: Disposition, apiDisposition: Option[ApiDisposition], reason: Option[OutcomeReason],
     caller: Option[Caller], record: Record, model: Option[ModelId], metadata: Map[String, String])

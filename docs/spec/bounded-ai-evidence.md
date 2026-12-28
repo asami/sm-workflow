@@ -411,30 +411,42 @@ reviewer, the scope and the verdict rules stay the same.
   the answer of a group is lost, the review stops as unknown. Advance sends nothing
   again. After a reissue, only the groups without a result are sent.
 - The attempt keeps the plan, the sends, the tokens of each round and the reused results.
-- A prepaid route can cost money. It gets no split, no correction and no
-  additional round. A send that is bound to the verified free routes only is not such a route
-  and keeps all three. When a prepaid route is configured, a review that is too large for one
-  input is therefore bound to the verified free routes only, and its groups are sent there.
+- All requests go through one common route. The workflow has one place that sends a repair and one
+  that sends a review, and both use the same dispatch. This holds for the first send, a
+  correction, an evidence round, a retry, a group, the joining review and a review that is
+  released later. No kind of send has its own path. When prepaid credit is configured, the order is the
+  daily allowance and then the credit, as for any other request. Automatic recharge stays off, so
+  no send can cost more than the balance. The credit also holds the monthly free amount.
   A retry keeps the routes of its first attempt.
 
 ## Evidence requests
 
-An answer can ask for evidence once on each route.
+A review or a repair can ask for evidence once.
 
 - A request names IDs of the manifest or of the list `available`, and a repair can also
   name lines of its files. Several IDs can be in one request.
 - Every candidate file can be read. Text of a file that the work does not own is
   marked as read-only, and an edit of it is refused.
 - A request with an unknown or repeated ID, lines that do not exist, another candidate or
-  another form is refused as a whole. The same route then gets one correction. It names
+  another form is refused as a whole. The request is then corrected once. It names
   the valid IDs and contains no evidence, and it does not count as the evidence round.
-- When a prepaid route is configured, only an answer of the verified free allowance gets this
-  correction, and only that allowance may serve it.
+- The order of the routes belongs to textus-ai-core: the local model, the daily allowance, the credit.
+  The workflow does not know which route is next and cannot start a request at a later one. A
+  correction, requested evidence and a repeated request are ordinary requests that start at the first route.
+- textus-ai-core goes on to the next route when a route declines, for example for the size, or
+  ends with a timeout. An answer that arrives ends the request, also when the workflow
+  then refuses it. The next version of textus-ai-core is to receive the
+  judgement of the answer with the request, so that the route itself can go on.
 - A request of a review can be too large for the second input. It then gets the entries that fit, in the
   requested order, and the names of the others. A condition that needs one of the others
   stays open, so the candidate cannot be accepted on it.
-- If the request of the local model stays unusable, the free route gets the original input. It
-  can correct and request on its own.
+- If the request stays unusable after its correction, the work goes to its caller.
+- A call can return without a confirmed result. The request may then have arrived, so its allowance
+  stays counted as used, and the same request is sent once more with its own identity. The second
+  send reserves its allowance again and uses the same common route. Only the second answer is used. A
+  repair has one such send, and so has each round of a review. If its result is unknown too, the
+  work stops and says so. A request whose call did not return, for example because
+  sm-workflow ended, is not sent again by itself, because it can still be active.
 - Every send has its own identity, tokens and outcome in the attempt. A resume
   repeats no send. Earlier attempts stay readable.
 
@@ -561,23 +573,16 @@ An answer passes four points. Only the last one makes it an adopted result.
   acceptance of the candidate.
 - A refused answer is kept with the point and the name of its reason. The reason
   holds no text of the answer. The original answer is kept apart as evidence.
-- A refused review gets one correction on the free route, with the name of the field and
-  its rule. A refused repair proposal gets none. Its reason goes to the next worker. A
-  prepaid route gets no correction.
+- A refused review of the daily allowance or of the credit gets one correction, with the name of
+  the field and its rule. A refused repair proposal gets none. Its reason goes to the next worker.
 - An answer of the local model can be unusable: its proposal or verdict is refused, or it
-  asks for evidence that cannot be supplied. The same input then goes once to the verified
-  free allowance, before the work goes to its caller. This send cannot use a paid route, so
-  it also happens when a prepaid route is configured. If the allowance cannot be used, the
-  reason of the local answer is reported. Repairs that are divided keep their own order.
-- The verified-free policy of textus-ai-core 0.2.3 excludes only the prepaid route, and a typed
-  request cannot name a model. A send that must pass the local model therefore states the work
-  kind `scoped-analysis`. The local model is not registered for it and declines. The daily route
-  has an output limit for it, but none for `implementation`, for which it therefore has no
-  candidate. The issued work and its thinking model stay the same. Any model of the verified
-  allowance may answer.
+  asks for evidence that cannot be supplied. The work then goes to its caller with the reason.
+  The workflow does not send it to a later route, because the order of the routes belongs to
+  textus-ai-core. See [Evidence requests](#evidence-requests).
 - An answer of the free allowance can ask for evidence, but the provider does not keep that
-  answer. The second send then has the complete input and the evidence, and again only the
-  verified free allowance may serve it.
+  answer. The second send then has the complete input and the evidence. It keeps the work kind of the
+  first. The daily route counts the tokens of a review, but takes one token for each byte of any other
+  kind, and its limit is 491,808 tokens. Under another kind a second review of about 510,000 bytes was declined.
 - A second send needs the tokens of the first. The daily route reports only the observed total,
   and that total is enough. An estimate, or parts that disagree with their total, is not.
 
@@ -1015,7 +1020,8 @@ prepaid route. The local deadline was 30 seconds, and the request had 30,872 byt
   not part of test-admission, and the review did not report it.
 - The three refused local answers were wrong or contradictory. They were not refused for their form only.
 - In these runs the free route was not asked after a refused local proposal, and the caller
-  got the repair instead. P36-11 changed this. See [Unusable answers](#unusable-answers).
+  got the repair instead. This stays so until the next version of textus-ai-core. See
+  [Unusable answers](#unusable-answers).
 - The review of run 3 was 1,947,683 bytes as one package and went to the caller. It
   was not divided, because a prepaid route was configured. That is corrected.
 - The review of run 6 was divided into groups of 389,861 and 193,328 bytes and a
