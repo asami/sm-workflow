@@ -413,11 +413,10 @@ reviewer, the scope and the verdict rules stay the same.
 - The attempt keeps the plan, the sends, the tokens of each round and the reused results.
 - All requests go through one common route. The workflow has one place that sends a repair and one
   that sends a review, and both use the same dispatch. This holds for the first send, a
-  correction, an evidence round, a retry, a group, the joining review and a review that is
+  correction, an evidence round, a group, the joining review and a review that is
   released later. No kind of send has its own path. When prepaid credit is configured, the order is the
   daily allowance and then the credit, as for any other request. Automatic recharge stays off, so
   no send can cost more than the balance. The credit also holds the monthly free amount.
-  A retry keeps the routes of its first attempt.
 
 ## Evidence requests
 
@@ -432,21 +431,17 @@ A review or a repair can ask for evidence once.
   the valid IDs and contains no evidence, and it does not count as the evidence round.
 - The order of the routes belongs to textus-ai-core: the local model, the daily allowance, the credit.
   The workflow does not know which route is next and cannot start a request at a later one. A
-  correction, requested evidence and a repeated request are ordinary requests that start at the first route.
-- textus-ai-core goes on to the next route when a route declines, for example for the size, or
-  ends with a timeout. An answer that arrives ends the request, also when the workflow
-  then refuses it. The next version of textus-ai-core is to receive the
-  judgement of the answer with the request, so that the route itself can go on.
+  correction and requested evidence are ordinary requests that start at the first route.
+- textus-ai-core goes on to the next route when a route declines, for example for the size, when it
+  ends with a timeout, or when the workflow refuses its answer. See [Judging an answer](#judging-an-answer).
 - A request of a review can be too large for the second input. It then gets the entries that fit, in the
   requested order, and the names of the others. A condition that needs one of the others
   stays open, so the candidate cannot be accepted on it.
 - If the request stays unusable after its correction, the work goes to its caller.
 - A call can return without a confirmed result. The request may then have arrived, so its allowance
-  stays counted as used, and the same request is sent once more with its own identity. The second
-  send reserves its allowance again and uses the same common route. Only the second answer is used. A
-  repair has one such send, and so has each round of a review. If its result is unknown too, the
-  work stops and says so. A request whose call did not return, for example because
-  sm-workflow ended, is not sent again by itself, because it can still be active.
+  stays counted as used. The work stops and says so. Nothing is sent again by itself. The user can
+  have an unknown review sent again with `--reissueUnknownReview`. A build of December 29, 2026 sent such a
+  request again once. Its attempts stay readable.
 - Every send has its own identity, tokens and outcome in the attempt. A resume
   repeats no send. Earlier attempts stay readable.
 
@@ -456,6 +451,42 @@ second round costs one more complete input: about 6,000 tokens for a compiler
 error on the local model, and up to 175,000 tokens on the free route. P36-10
 found no retained case that stayed incomplete after a valid round, so one round
 stays. The decision is made again when such a case appears.
+
+## Judging an answer
+
+The workflow gives textus-ai-core a function with each review and each repair. It judges the record of
+an answer by the rules that later admit it. textus-ai-core calls it before it ends the request. The function
+does not know the route and has no effect.
+
+| Judgement | Meaning | What textus-ai-core does |
+| --- | --- | --- |
+| Accepted | A verdict, also a request for repair with its findings, or a repair that can be applied | It ends the request with this answer. |
+| Needs context | A valid request for evidence, while an evidence round is left | It returns the request to the workflow. |
+| Rejected, with a reason code | Every other answer | It keeps the answer and goes on to the next route. |
+
+| End of a request | What the workflow does |
+| --- | --- |
+| `api-completed` | It admits the answer as before. |
+| `needs-additional-context` | It prepares the evidence round. |
+| `no-usable-answer` | Every route was used. An unusable request for evidence is corrected once. Otherwise the work goes to Claude or to its caller by the existing rules. |
+| `api-uncertain` | It stops. Nothing is sent again by itself. |
+| `evaluation-failed` | The function could not judge. The work goes to its caller. Nothing is sent again by itself. |
+| `route-preparation-failed` | The configuration of a later route is invalid. The work goes to its caller, and the message gives the reason. |
+
+- The function is sent only to a service with the capability `textus-ai.generic-result-evaluation.v1`.
+  Any other service ends the request with the first answer, and the workflow judges it afterwards.
+- The receipt of an attempt keeps every refused answer with its reason, route, attempt, receipt and time.
+  This also holds when a later route succeeds. The log has the same data without the answer. The tokens of refused answers count.
+- The design of a strategic task has one possible model. It is sent without the function.
+
+## Time limits
+
+- A request has a time limit of its own only when its work has one. Otherwise the settings of textus-ai-core
+  decide: 90 s for the local model, 60 s for the daily allowance, 60 s for the credit and 240 s in all.
+  They are `textus.ai.routing.timeout.{local,daily,credit,total}-seconds`.
+- The diagnosis of the AI routes has the same limits as ordinary work.
+- `sm-workflow.claude-code.large-review-timeout-seconds` is the time of the large Claude review. The default is
+  600, and 1 to 86400 are possible. Another value is a configuration error.
 
 ## Results of a repair
 
@@ -499,7 +530,7 @@ not refuse the request for the next one.
 | Claude route | Input bytes | Deadline | Capability |
 | --- | ---: | ---: | --- |
 | `claude-code` | 524,288 | 180 s | The existing one |
-| `claude-code-large` | 1,048,576 | 600 s | `sm-workflow-claude-code-large-review-v1` |
+| `claude-code-large` | 1,048,576 | 600 s, configurable | `sm-workflow-claude-code-large-review-v1` |
 
 - The large route takes only a complete review that the free route refused for
   its size. It runs without tools, as the ordinary route does.
@@ -926,13 +957,11 @@ with the form of textus-ai-core 0.2.3 and a deadline of 180 s for the measuremen
 | 78,000 to 90,000 | 3 | 15.2 to 30.9 |
 | 93,515 | 1 | 42.4 |
 
-- The delivered deadline is 30 s. The output takes most of the time of a small
+- The deadline was 30 s up to textus-ai-core 0.2.3. The output takes most of the time of a small
   request, and the largest permitted output of 2,048 tokens needs about 35 to 50 s.
 - An input of 100,000 bytes with the largest output needs about 75 s, with the
-  loading of the model. This is calculated. The proposal to the owner of
-  textus-ai-core is therefore a local deadline of 90 s. Until it is delivered,
-  requests above about 80,000 bytes and long answers can end with a timeout, and the
-  next route takes them.
+  loading of the model. This is calculated. The local deadline is therefore 90 s since
+  textus-ai-core 0.2.4.
 
 ### Refused answers
 

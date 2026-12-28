@@ -1,6 +1,6 @@
 /**
  * @since   Dec. 10, 2026
- * @version Dec. 13, 2026
+ * @version Dec. 29, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -106,7 +106,7 @@ private[admission] object AiRecordDiagnosticService {
     val scope = Dispatch.Scope(logicalid, input.workkind, "Structured provider diagnostic", None,
       Vector.empty, Vector.empty, "sm-workflow.ai-record-diagnostic.v1")
     val work = Dispatch.GenericWork(scope, logicalid, input.schema, None, "standard-work",
-      120000L, 0L, 65536, maxbytes, requiredCapabilities = Vector("structured-record"),
+      Dispatch.noLatencyLimitMillis, 0L, 65536, maxbytes, requiredCapabilities = Vector("structured-record"),
       phaseRoutingCapability = Some(Dispatch.phaseRoutingCapability), workKind = Some(input.workkind))
     for {
       schema <- input.schema.toJsonStringC

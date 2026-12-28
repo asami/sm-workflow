@@ -17,7 +17,7 @@ import NativeWorkflowCliFixture as F
   * @since   Oct. 21, 2026
   *  version Oct. 25, 2026
   *  version Nov. 28, 2026
-  * @version Dec. 23, 2026
+  * @version Dec. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -98,7 +98,7 @@ final class GoalPhaseNativeCandidateCliSpec extends AnyWordSpec with Matchers wi
     scenario.selectOfflineAiRuntime()
     // The same companion capabilities and profile as the packaged assembly descriptor.
     val assembly = scenario.root.resolve(".textus/assembly.yaml")
-    val companion = "    id: AiRuntime\n    version: 0.2.3-SNAPSHOT\n"
+    val companion = "    id: AiRuntime\n    version: 0.2.4-SNAPSHOT\n"
     val original = Files.readString(assembly)
     original should include(companion)
     Files.writeString(assembly, original.replace(companion, companion + "    capabilities: [textus-ai.bounded-task.v1, " +

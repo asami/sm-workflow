@@ -31,7 +31,7 @@ import RepositorySyncRepairBudgetContinuation as B
   * @since   Oct. 15, 2026
   *  version Oct. 28, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 28, 2026
+  * @version Dec. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object RepositorySyncNativeMergeRepairContinuation {
@@ -414,16 +414,18 @@ private[smworkflow] object RepositorySyncNativeMergeRepairContinuation {
             task = GoalPhaseApiReview.BoundedRecordTask("program-repair", A.identity(binding), continuation,
               A.identity(binding) + ":input", prompt, if (compilerCause(input, _root(source)).nonEmpty) _compiler_schema else _repair_schema, requestedModel = decision.map(_.model),
               includedOnly = true, executionClass = decision.flatMap(_.executionClass))
+            selectedpolicy <- _admitted_policy_c(source, input)
             attempt <- {
               val scope = WorkflowAiDispatch.Scope(A.identity(binding), WorkflowAiThinkingPolicy.WorkKind.ProgramRepair, "Repair the retained repository candidate",
                 Some(binding.candidate), Vector("Respect the admitted repair scope"), Vector(task.inputReference), "RepositorySyncRepairResult")
               val work = WorkflowAiDispatch.GenericWork(scope, continuation, task.schema, None,
-                decision.flatMap(_.executionClass).getOrElse("standard-work"), 86400000L, 0L, 65536,
+                decision.flatMap(_.executionClass).getOrElse("standard-work"), WorkflowAiDispatch.noLatencyLimitMillis, 0L, 65536,
                 WorkflowAiDispatch.reviewMaximumBytes, requestedModel = decision.flatMap(d => if (usingPhase) WorkflowAiDispatch.phaseRequestedModel(d) else Some(d.model)),
                 phaseRoutingCapability = Option.when(usingPhase)(WorkflowAiDispatch.phaseRoutingCapability),
                 workKind = Option.when(usingPhase)(WorkflowAiThinkingPolicy.WorkKind.ProgramRepair))
               A.startC(source.session.storage, F.advanceOperation, declaration.configuration, core, current,
-                prepared, Right(A.Send(actual, work, task.prompt)))
+                prepared, Right(A.Send(actual, work, task.prompt,
+                  _returned_proposal(source, input, _, selectedpolicy).left.toOption)))
             }
             raw <- sourceC(source.store.identity, core)
             correction <- RepositorySyncRepairScopeCorrection.selectedC(raw)
@@ -632,6 +634,11 @@ private[smworkflow] object RepositorySyncNativeMergeRepairContinuation {
 
     private def _provider_proposal(source: Source, input: M.Request, outcome: A.Outcome, selectedpolicy: I.Policy): Either[String, M.Result] = for {
       returned <- outcome.result.toRight("missing-program-repair-result")
+      proposal <- _returned_proposal(source, input, returned, selectedpolicy)
+      _ <- A.responseIdentity(outcome).toRight("missing-provider-response-identity")
+    } yield proposal
+
+    private def _returned_proposal(source: Source, input: M.Request, returned: Json, selectedpolicy: I.Policy): Either[String, M.Result] = for {
       json <- if (returned.asObject.exists(_.contains("edits"))) compilerProposal(input, _root(source), returned) else Right(returned)
       fields <- json.asObject.toRight("invalid-program-repair-result")
       _ <- Either.cond(fields.keys.toSet == Set("decision", "rationale", "replacements") &&
@@ -642,7 +649,6 @@ private[smworkflow] object RepositorySyncNativeMergeRepairContinuation {
         "payload" -> json)).left.map(_ => "invalid-program-repair-result")
       _ <- Either.cond(proposal.decision == "repaired" && M.admitC(input, proposal, selectedpolicy).isSuccess,
         (), "proposal-outside-admitted-repair")
-      _ <- A.responseIdentity(outcome).toRight("missing-provider-response-identity")
     } yield proposal
 
     private def _provider_evidence_c(source: Source, attempt: A.Retained, work: WorkflowInteraction[M.Request, Nothing],

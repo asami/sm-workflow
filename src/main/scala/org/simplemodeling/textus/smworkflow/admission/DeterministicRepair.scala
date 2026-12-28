@@ -18,7 +18,7 @@ import scala.util.Try
 /** Producer-neutral, revision-bound proposals. Admission does not apply edits.
   * @since   Nov. 22, 2026
   *  version Nov. 27, 2026
-  * @version Dec. 28, 2026
+  * @version Dec. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object DeterministicRepair {
@@ -597,6 +597,11 @@ private[smworkflow] object DeterministicRepair {
     json <- io.circe.jawn.JawnParser(allowDuplicateKeys = false).parse(text).fold(e => GoalPhaseNativeRun.invalid(e.message), Consequence.success)
     transaction <- compilerReply(material, json).fold(GoalPhaseNativeRun.invalid, Consequence.success)
   } yield transaction
+
+  /** Judges a reply by the rules that admit it. A reply cannot ask for more evidence. */
+  def compilerJudge(material: CompilerMaterial): WorkflowAiDispatch.Judge = record =>
+    if (compilerReplyC(material, record).isSuccess) WorkflowAiDispatch.Judgement.Accepted
+    else WorkflowAiDispatch.Judgement.Rejected("proposal-not-admitted")
 
   def compilerReply(material: CompilerMaterial, reply: Json): Either[String, Transaction] = {
     def fields(value: Json, expected: Set[String]): Either[String, Unit] =

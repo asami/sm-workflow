@@ -14,7 +14,7 @@ import GoalPhaseOrderedProgression as O
 /** Tells a returned answer, a converted result and an admitted result apart, and names the reason of each refusal.
   * The records have the form of real answers that were refused in Phases 17, 34, 36 and 37.
   * @since   Dec. 28, 2026
-  * @version Dec. 28, 2026
+  * @version Dec. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -257,7 +257,7 @@ final class WorkflowAiResponseAdmissionSpec extends AnyWordSpec with Matchers wi
 
     "exist only when the provider completed the call" in {
       Given("a valid verdict in the record of a call that failed, was declined, was unavailable or is uncertain")
-      val open = WorkflowAiDispatch.Disposition.values.toVector.filterNot(_ == WorkflowAiDispatch.Disposition.ApiCompleted)
+      val open = WorkflowAiDispatch.Disposition.values.toVector.filterNot(_.answered)
       When("the outcomes are read")
       Then("no such call has a result or counts as completed")
       open.foreach { disposition =>
@@ -465,8 +465,8 @@ final class WorkflowAiResponseAdmissionSpec extends AnyWordSpec with Matchers wi
       var count = 0
       N.sendRounds(full) { (_, _) => count += 1; N.contextIncomplete(full, missing.head, facts) }.status shouldBe "returned-unusable"
       count shouldBe 1
-      And("one request without a confirmed result is sent again, before its correction")
-      val property = org.scalacheck.Prop.forAll(org.scalacheck.Gen.listOfN(3, org.scalacheck.Gen.oneOf(true, false))) { lost =>
+      And("a request without a confirmed result ends the slot, and nothing is sent again")
+      val property = org.scalacheck.Prop.forAll(org.scalacheck.Gen.listOfN(2, org.scalacheck.Gen.oneOf(true, false))) { lost =>
         var sent = Vector.empty[String]
         val outcome = N.sendRounds(binding) { (suffix, _) =>
           sent :+= suffix
@@ -474,9 +474,8 @@ final class WorkflowAiResponseAdmissionSpec extends AnyWordSpec with Matchers wi
           else if (suffix.startsWith(N.correctionSend)) N.Outcome("returned", "included-provider-result", facts, Some(answer))
           else N.contextIncomplete(binding, missing.head, facts)
         }
-        val unknown = lost.take(sent.size).count(identity)
-        sent.distinct == sent && sent.count(_.endsWith(N.resendPart)) == math.min(1, unknown) &&
-          outcome.status == (if (unknown > 1) "uncertain" else "returned") &&
+        sent == (if (lost.head) Vector("") else Vector("", N.correctionSend)) &&
+          outcome.status == (if (lost.take(sent.size).contains(true)) "uncertain" else "returned") &&
           outcome.answered == Option.when(sent.size > 1)(sent.last) && outcome.earlier.toVector.flatten.map(_.suffix) == sent.init
       }
       val checked = org.scalacheck.Test.check(org.scalacheck.Test.Parameters.default, property)

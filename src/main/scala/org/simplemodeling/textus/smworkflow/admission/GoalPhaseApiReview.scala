@@ -1,7 +1,7 @@
 /**
  * @since   Nov. 21, 2026
  *  version Nov. 30, 2026
- * @version Dec. 28, 2026
+ * @version Dec. 29, 2026
  */
 package org.simplemodeling.textus.smworkflow.admission
 
@@ -1058,7 +1058,7 @@ private[smworkflow] object GoalPhaseApiReview {
       case Some(value) =>
         val phase = WorkflowAiDispatch.selectTypedRunner(core).toOption.exists(_._2)
         val selection = WorkflowAiDispatch.GenericWork(value, continuation, includedReviewSchema, None,
-          "standard-work", 86400000L, 0L, 65536, limit,
+          "standard-work", WorkflowAiDispatch.noLatencyLimitMillis, 0L, 65536, limit,
           phaseRoutingCapability = Option.when(phase)(WorkflowAiDispatch.phaseRoutingCapability),
           workKind = Option.when(phase)(WorkflowAiThinkingPolicy.WorkKind.IndependentReview))
         WorkflowAiThinkingPolicy._select_c(core, selection) match {
@@ -1080,11 +1080,18 @@ private[smworkflow] object GoalPhaseApiReview {
           }
           val work = WorkflowAiDispatch.GenericWork(encoded.scope, continuation,
             packageReviewSchema(packet), None,
-            "standard-work", 86400000L, 0L, 65536, limit,
+            "standard-work", WorkflowAiDispatch.noLatencyLimitMillis, 0L, 65536, limit,
             phaseRoutingCapability = Option.when(phase)(WorkflowAiDispatch.phaseRoutingCapability),
             workKind = Option.when(phase)(WorkflowAiThinkingPolicy.WorkKind.IndependentReview))
           given ExecutionContext = core.executionContext
-          WorkflowAiDispatch.dispatchRetainedC(runner, work, () => Consequence.success(prompt), core) match {
+          def _provider_result_(record: Record, model: Option[String], facts: Map[String, String], receipt: Map[String, String]) =
+            providerResult(input.attemptIdentity, continuation, record, model, facts, receipt,
+              requireAcceptance = requireacceptance, includedOnly = true)
+          val judge: WorkflowAiDispatch.Judge = record => _provider_result_(record, None, Map.empty, Map.empty).status match {
+            case "COMPLETED" => WorkflowAiDispatch.Judgement.Accepted
+            case status => WorkflowAiDispatch.Judgement.Rejected(status.toLowerCase(java.util.Locale.ROOT).replace('_', '-'))
+          }
+          WorkflowAiDispatch.dispatchRetainedC(runner, work, () => Consequence.success(prompt), core, Some(judge)) match {
             case Consequence.Failure(conclusion) => Consequence.success(failureResult(input.attemptIdentity, continuation, conclusion))
             case Consequence.Success(value) =>
               val facts = value.metadata - "ai.provider.http.body"
@@ -1092,12 +1099,14 @@ private[smworkflow] object GoalPhaseApiReview {
                 value.apiDisposition.map(item => "ai.task.api_disposition" -> item.wire) ++
                 value.reason.map(_.wire).filter(_safe_provider_fact).map("ai.task.reason" -> _)
               value.disposition match {
-              case WorkflowAiDispatch.Disposition.ApiCompleted => Consequence.success(providerResult(input.attemptIdentity,
-                continuation, value.record, value.model.map(_.wire), facts, receipt, requireAcceptance = requireacceptance, includedOnly = true))
+              case WorkflowAiDispatch.Disposition.ApiCompleted =>
+                Consequence.success(_provider_result_(value.record, value.model.map(_.wire), facts, receipt))
               case other =>
                 val status = (other, value.apiDisposition) match {
                   case (WorkflowAiDispatch.Disposition.ApiUncertain, _) | (_, Some(WorkflowAiDispatch.ApiDisposition.Uncertain)) => "UNCERTAIN"
-                  case (WorkflowAiDispatch.Disposition.ApiFailed, _) | (_, Some(WorkflowAiDispatch.ApiDisposition.Failed)) => "FAILED"
+                  case (WorkflowAiDispatch.Disposition.ApiFailed | WorkflowAiDispatch.Disposition.NoUsableAnswer |
+                      WorkflowAiDispatch.Disposition.EvaluationFailed | WorkflowAiDispatch.Disposition.RoutePreparationFailed, _) |
+                    (_, Some(WorkflowAiDispatch.ApiDisposition.Failed)) => "FAILED"
                   case (WorkflowAiDispatch.Disposition.Unavailable, _) => "UNAVAILABLE"
                   case _ => "DECLINED"
                 }

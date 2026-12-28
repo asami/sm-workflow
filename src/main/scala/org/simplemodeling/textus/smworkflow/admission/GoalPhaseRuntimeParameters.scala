@@ -14,7 +14,7 @@ import org.simplemodeling.textus.smworkflow.SmWorkflowComponent
  * @since   Oct.  1, 2026
  *  version Oct. 27, 2026
  *  version Nov. 21, 2026
- * @version Dec. 28, 2026
+ * @version Dec. 29, 2026
  */
 private[smworkflow] object GoalPhaseRuntimeParameters {
   private val _prefix = "sm-workflow.goal-phase.persistence."
@@ -47,7 +47,8 @@ private[smworkflow] object GoalPhaseRuntimeParameters {
   val declarations: Vector[ComponentParameterKey[?]] =
     Vector(storeName, storeIdentity, migrationPolicy, retentionPolicy, leasePolicy, instances, continuations,
       WorkflowMechanicalReceiptParameters.maxBytes, WorkflowArtifactBudget.maxBytes, WorkflowPreparedImport.maxWriteBytes,
-      GoalPhaseApiReview.maxBytes, GoalPhaseApiReview.evidenceSelection, GoalPhaseApiReview.splitTokens)
+      GoalPhaseApiReview.maxBytes, GoalPhaseApiReview.evidenceSelection, GoalPhaseApiReview.splitTokens,
+      ClaudeCode.largeReviewTimeout)
 
   final case class Persistence(configuration: Configuration, instances: DataStore.CollectionId,
     continuations: DataStore.CollectionId)

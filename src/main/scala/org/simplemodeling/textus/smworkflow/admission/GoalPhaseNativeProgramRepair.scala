@@ -614,6 +614,28 @@ private[admission] object GoalPhaseNativeProgramRepair {
       unitRanges.nonEmpty, json)
   } yield result
 
+  /** Why an answer to one request is no proposal, by the rules that later admit it. `None` is an admitted answer. */
+  def admission(material: Material, input: S.Request, root: java.nio.file.Path, ordinal: Int = 1): Json => Option[String] =
+    if (groupCount(material.followupSlotsVersion).isEmpty) {
+      val ranges = _initial_ranges(input, material).getOrElse(Vector.empty)
+      _proposed(material, material.tree, input, ranges, requireAssigned = false, _).left.toOption
+    } else independentUnits(input, material, root).lift(ordinal - 1) match {
+      case None => _ => None
+      case Some(unit) => json => _proposed(material, material.tree, unit.input, unit.ranges, requireAssigned = true, json) match {
+        case Left(reason) => Some(reason)
+        case Right(patch) => Option.unless(patch.files.size == 1 && patch.files.forall(unit.accepts))("edit-outside-the-unit")
+      }
+    }
+
+  /** The same for the request that supplied more ranges. */
+  def followupAdmission(material: Material, input: S.Request, first: A.Retained, intent: A.RepairFollowup): Json => Option[String] = {
+    val answer = Some(A.Outcome("returned", "included-provider-result"))
+    val progress = Progress(A.Retained(first.record, intent.second, answer), material,
+      followup = Some(intent.copy(phase = "result", result = answer)))
+    val ranges = _initial_ranges(input, material).getOrElse(Vector.empty) ++ followupEditRanges(progress)
+    _proposed(material, material.tree, input, ranges, requireAssigned = false, _).left.toOption
+  }
+
   def groupedUnitProposal(material: Material, unit: UnitInput, prior: A.Retained,
     claude: Option[A.RetainedClaude]): Option[Proposal] = {
     val included = _single_proposal(Progress(prior, material), unit.input, Some(unit.ranges))

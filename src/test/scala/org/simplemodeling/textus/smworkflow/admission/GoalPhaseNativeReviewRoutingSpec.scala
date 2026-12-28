@@ -31,7 +31,7 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Executable specification for the actual GoalPhase Advance review route.
   * @since   Nov. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 28, 2026
+  * @version Dec. 29, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.PackagedRuntimeTestDeclaration])
@@ -1103,7 +1103,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
               events.map(_.get[String]("workflow").toOption).distinct shouldBe Vector(Some("goal-phase"))
               events.map(_.get[String]("checkout").toOption).distinct shouldBe Vector(Some(checkout.toString))
               val dispatch = events.filter(event =>
-                event.get[String]("tool").contains("included-ai") && event.get[String]("attempt").contains(typedId.stripSuffix(NativeIncludedWorkAttempt.resendPart)))
+                event.get[String]("tool").contains("included-ai") && event.get[String]("attempt").contains(typedId))
               dispatch.map(_.get[String]("event").toOption) shouldBe Vector(Some("candidate"), Some("selected"), Some("dispatch"))
               dispatch.map(_.get[String]("continuation").toOption).distinct shouldBe Vector(wire.get[String]("workIdentity").toOption)
               val evidence = dispatch.map(_.get[String]("evidence").fold(error => fail(error.message), identity))
@@ -1214,7 +1214,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
               else preparation
               Consequence.Failure(conclusion)
             }
-            else if (mode == "uncertain" || mode == "reissue-unknown" && calls.size <= 2)
+            else if (mode == "uncertain" || mode == "reissue-unknown" && calls.size <= 1)
               Consequence.operationInvalid("Fixture transport cannot establish a final response")
             else if (Set("claude-assigned-timeout", "claude-assigned-unconfirmed")(mode) && program &&
                 wire.get[String]("routingPolicy").contains("verified-free-v1")) {
@@ -1972,7 +1972,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
             val second = read_value[V.GoalPhaseAdvanceResult](_advance_())
             first.kind shouldBe "Wait"
             second.kind shouldBe "Wait"
-            calls.count(_isRepair) shouldBe 2
+            calls.count(_isRepair) shouldBe 1
             Files.exists(root.resolve("fake-claude-review.trace")) shouldBe false
             sources.foreach { (path, text) => Files.readString(checkout.resolve(path)) shouldBe text }
             scala.util.boundary.break(())
@@ -2273,11 +2273,11 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
             scala.util.boundary.break(())
           }
           if (mode == "daily-uncertain") {
-            val retried = read_value[V.GoalPhaseAdvanceResult](_advance_())
-            calls.map(_id) shouldBe Vector(_id(calls.head), _id(calls.head) + GoalPhaseNativeReviewAttempt.resendPart)
+            val stopped = read_value[V.GoalPhaseAdvanceResult](_advance_())
             _advance_()
-            calls.size shouldBe 2
-            retried.message should include ("included-provider-result")
+            calls.size shouldBe 1
+            stopped.kind shouldBe "Wait"
+            stopped.message should include ("provider-result-unconfirmed")
             scala.util.boundary.break(())
           }
           if (independent) {
@@ -2528,8 +2528,8 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
               val ended = _state_(read)
               val next = read_value[V.GoalPhaseAdvanceResult](advance())
               Then("ordinary Advance reuses the original proof and issues at most one bound fallback")
-              // Without a proof that nothing was sent, the request was sent again once.
-              calls.count(_isRepair) shouldBe (if (mode == "repair-preparation-unproven") 2 else 1)
+              // Without a proof that nothing was sent, the work stops, and the request is not sent again.
+              calls.count(_isRepair) shouldBe 1
               _state_(read).history shouldBe ended.history
               ended.history.take(before.history.size) shouldBe before.history
               original.foreach(saved shouldBe _)
@@ -2631,9 +2631,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
           prepare(call => call.goalCurrentC(session).map(value => { history = value.history; () }))
           Then("the dispatch seen by the repair runner refers to its persisted intent before any result event")
           liverepairintents.keySet shouldBe calls.filter(_isRepair).map(_id).toSet
-          liverepairintents.foreach { case (sent, evidence) =>
-            // A request that is sent again belongs to the same intent.
-            val attempt = sent.stripSuffix(NativeIncludedWorkAttempt.resendPart)
+          liverepairintents.foreach { case (attempt, evidence) =>
             val cause = if (attempt.endsWith(":followup-1")) attempt.stripSuffix(":followup-1") + ":followup-intent"
               else attempt + ":intent"
             val intent = history.find(_.causation.value == cause)
@@ -2670,14 +2668,14 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
             first.work shouldBe None
             first.message should include ("provider-result-unconfirmed")
             val repairs = calls.filter(_isRepair).map(_id)
-            repairs shouldBe Vector(repairs.head, repairs.head + NativeIncludedWorkAttempt.resendPart)
+            repairs.size shouldBe 1
             val causes = history.map(_.causation.value)
             causes.count(_ == repairs.head + ":result") shouldBe 1
             causes.count(_.endsWith(":file-result")) shouldBe 0
             second.kind shouldBe "Wait"
             second.work.map(_.kind) should not contain "RepairStep"
           } else if (mode == "generic-uncertain") {
-            calls.map(_id) shouldBe Vector(_id(calls.head), _id(calls.head) + GoalPhaseNativeReviewAttempt.resendPart)
+            calls.size shouldBe 1
             Vector(first, second).foreach { result =>
               result.kind shouldBe "Wait"
               result.work shouldBe None
@@ -2723,14 +2721,11 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
             calls.map(_isRepair) should contain (true)
           val stepcalls = calls.filter(req => !_isRepair(req) &&
             _packet(req).hcursor.get[String]("kind").toOption.contains("ReviewStep"))
-          // A review without a confirmed result is sent again once in the same attempt.
-          val resentonce = mode == "uncertain" || mode == "reissue-unknown"
           stepcalls.size shouldBe (if (compiler) 1 else if (independent) 3
-            else if (mode == "automatic-daily-uncertain") 3
             else if (automatic) 2
             else if (mode == "expanded-uncertain-repair") 1
-            else if (repairing || groupedReview || resentonce) 2 else 1)
-          if (mode != "completed" && !automatic && !groupedReview && !repairing) calls.size shouldBe (if (resentonce) 2 else 1)
+            else if (repairing || groupedReview) 2 else 1)
+          if (mode != "completed" && !automatic && !groupedReview && !repairing) calls.size shouldBe 1
           if (singleFreeOnly) {
             val scoped = calls.filter(req => _isRepair(req) ||
               _packet(req).hcursor.get[String]("kind").toOption.contains("ReviewStep"))
@@ -2837,8 +2832,8 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
                 }
               }
             case "expanded-uncertain-repair" =>
-              calls.map(_isRepair) shouldBe Vector(false, true, true, true)
-              _id(calls.last) should endWith (":followup-1" + NativeIncludedWorkAttempt.resendPart)
+              calls.map(_isRepair) shouldBe Vector(false, true, true)
+              _id(calls.last) should endWith (":followup-1")
               causes.filter(_.endsWith(":file-result")) shouldBe empty
               causes.count(_ == "ordered-validation:validation") shouldBe 1
               first.kind shouldBe "Wait"
@@ -3054,7 +3049,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
                 causes.count(_ == (_id(successor) + ":result")) shouldBe 1
                 second.work.map(_.kind) should not contain "ReviewStep"
               } else {
-                calls.size shouldBe (if (mode == "automatic-daily-uncertain") 3 else 2)
+                calls.size shouldBe 2
                 causes.drop(retried).count(_ == GoalPhaseNativeReviewAttempt.intentCause) shouldBe 1
                 causes.drop(causes.indexOf(GoalPhaseNativeReviewAttempt.intentCause)).exists(
                   _.startsWith("ordered-validation")) shouldBe false
@@ -3092,7 +3087,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
               }
             case "reissue-unknown" | "reissue-canonical-rejection" | "canonical-codex-fallback" |
                 "canonical-with-unresolved-route" | "public-result-to-codex" =>
-              val before = if (resentonce) 2 else 1
+              val before = 1
               first.kind shouldBe "Wait"
               second.message should include (if (canonicalreissue) "returned an unusable review" else "UNKNOWN")
               calls.size shouldBe before

@@ -19,7 +19,7 @@ import SplitPhaseExplicitPartitionFixture.take
   * SPECIFICATION-OWNED independent reviewers and Human answers.
   * No private Workflow state is seeded or edited.
   * @since   Oct. 28, 2026
-  * @version Dec. 10, 2026
+  * @version Dec. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 abstract class GoalPhaseAcceptanceDeferralCliExamples extends AnyWordSpec with Matchers with GivenWhenThen {
@@ -197,7 +197,7 @@ abstract class GoalPhaseAcceptanceDeferralCliExamples extends AnyWordSpec with M
       require(car.isAbsolute && Files.isRegularFile(car), "Select an existing absolute AiRuntime CAR")
       val assembly = scenario.root.resolve(".textus/assembly.yaml")
       Files.writeString(assembly, Files.readString(assembly).replace("\nsecurity:\n",
-        "\n  - namespace: org.simplemodeling.textus\n    id: AiRuntime\n    version: 0.2.3-SNAPSHOT\nsecurity:\n"))
+        "\n  - namespace: org.simplemodeling.textus\n    id: AiRuntime\n    version: 0.2.4-SNAPSHOT\nsecurity:\n"))
       val configuration = scenario.root.resolve(".textus/config.json")
       Files.writeString(configuration, parse(Files.readString(configuration)).toOption.get.mapObject(
         _.add("textus.component.file", Json.fromString(car.toString))).noSpaces)

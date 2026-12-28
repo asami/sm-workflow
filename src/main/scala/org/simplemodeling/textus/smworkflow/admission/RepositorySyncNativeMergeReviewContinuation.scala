@@ -27,7 +27,7 @@ import RepositorySyncNativeProgressStore as N
   * @since   Oct.  6, 2026
   *  version Oct. 28, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 15, 2026
+  * @version Dec. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object RepositorySyncNativeMergeReviewContinuation {
@@ -217,12 +217,13 @@ private[smworkflow] object RepositorySyncNativeMergeReviewContinuation {
                 val scope = WorkflowAiDispatch.Scope(A.identity(binding), WorkflowAiThinkingPolicy.WorkKind.IndependentReview, "Review the retained repository candidate",
                   Some(binding.candidate), Vector("Review the issued candidate independently"), Vector(task.inputReference), "RepositorySyncReviewResult")
                 val work = WorkflowAiDispatch.GenericWork(scope, binding.continuation, task.schema, None,
-                  decision.flatMap(_.executionClass).getOrElse("standard-work"), 86400000L, 0L, 65536,
+                  decision.flatMap(_.executionClass).getOrElse("standard-work"), WorkflowAiDispatch.noLatencyLimitMillis, 0L, 65536,
                   WorkflowAiDispatch.reviewMaximumBytes, requestedModel = decision.flatMap(d => if (usingPhase) WorkflowAiDispatch.phaseRequestedModel(d) else Some(d.model)),
                   phaseRoutingCapability = Option.when(usingPhase)(WorkflowAiDispatch.phaseRoutingCapability),
                   workKind = Option.when(usingPhase)(WorkflowAiThinkingPolicy.WorkKind.IndependentReview))
                 A.startC(source.session.storage, F.advanceOperation, declaration.configuration, core,
-                  _review_predecessor(source, mode), binding, Right(A.Send(runner, work, task.prompt)))
+                  _review_predecessor(source, mode), binding, Right(A.Send(runner, work, task.prompt, json =>
+                    Option.when(_admitted_result(input, json).isEmpty)("review-result-not-admitted"))))
               }
               resumed <- _resume_review_c(source, mode, native, attempt, None)
             } yield resumed
@@ -370,13 +371,16 @@ private[smworkflow] object RepositorySyncNativeMergeReviewContinuation {
       } yield !complete.isBinary && complete.text == prior.repairDelta).recoverWith(_ => Consequence.success(false))
     }
 
+    private def _admitted_result(input: S.Request, json: Json): Option[S.Result] =
+      _review_result(json).filter(value => S.admitC(input, value, policy).isSuccess)
+
     private def _provider_result(plan: Plan, retained: A.Retained): Option[ContinuationResult[S.Result]] = for {
       order <- _order_c(plan.work).toOption.filter(_independent)
       outcome <- retained.outcome.filter(_.status == "returned")
       worker <- A.workerIdentity(outcome)
       model <- outcome.evidence.flatMap(_.hcursor.get[String]("ai.execution.model").toOption)
       json <- outcome.result
-      result <- _review_result(json).filter(value => S.admitC(plan.input, value, policy).isSuccess)
+      result <- _admitted_result(plan.input, json)
       request = order.request
       reference = A.resultReference(retained.binding)
       disposition <- order.requirement.disposition.filter(_.originContextIdentity != worker)

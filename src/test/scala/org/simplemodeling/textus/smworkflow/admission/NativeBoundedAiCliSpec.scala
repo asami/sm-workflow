@@ -43,12 +43,19 @@ final class NativeBoundedAiCliSpec extends AnyWordSpec with Matchers with GivenW
   "An answer that cannot be used" should {
     for (mode <- Vector(Mode.RepairRefused, Mode.RepairAsksWithoutLines, Mode.ReviewRefused); prepaid <- Vector(false, true)) {
       s"go to the caller, because the provider owns the order of the routes: $mode, prepaid route $prepaid" in _run(mode, prepaid)
+      s"go to the caller after every judged route: $mode, prepaid route $prepaid" in _run(mode, prepaid, judged = true)
+    }
+    for (mode <- Vector(Mode.RepairRefusedLocally, Mode.ReviewRefusedLocally); prepaid <- Vector(false, true)) {
+      s"be followed by the next route in the same request: $mode, prepaid route $prepaid" in _run(mode, prepaid, judged = true)
+    }
+    for (mode <- Mode.values.toVector.filter(_stopped)) {
+      s"go to the caller without another send when the request stopped: $mode" in _run(mode, prepaid = false, judged = true)
     }
   }
 
   "A request without a confirmed result" should {
-    for (mode <- Mode.values.toVector.filter(_lost); prepaid <- Vector(false, true)) {
-      s"be sent again once as if the first one had arrived: $mode, prepaid route $prepaid" in _run(mode, prepaid)
+    for (mode <- Mode.values.toVector.filter(_lost); prepaid <- Vector(false, true); judged <- Vector(false, true)) {
+      s"stop the work and not be sent again: $mode, prepaid route $prepaid, judged $judged" in _run(mode, prepaid, judged = judged)
     }
   }
 
@@ -56,20 +63,23 @@ final class NativeBoundedAiCliSpec extends AnyWordSpec with Matchers with GivenW
     for (mode <- Mode.values.toVector.filter(_asks)) {
       for (prepaid <- Vector(false, true)) {
         s"be answered on the same common route: $mode, prepaid route $prepaid" in _run(mode, prepaid)
+        s"be answered on the same judged route: $mode, prepaid route $prepaid" in _run(mode, prepaid, judged = true)
       }
       s"be answered by the prepaid credit after the daily allowance: $mode" in _run(mode, true, credit = true)
     }
   }
 
-  private def _reviews(mode: Mode): Boolean = Set(Mode.ReviewRefused, Mode.ReviewAsks, Mode.ReviewAsksBadly, Mode.ReviewLost,
-    Mode.ReviewLostTwice)(mode)
-  private def _lost(mode: Mode): Boolean = Set(Mode.ReviewLost, Mode.ReviewLostTwice, Mode.RepairLost, Mode.RepairLostTwice)(mode)
+  private def _reviews(mode: Mode): Boolean = mode.toString.startsWith("Review")
+  private def _lost(mode: Mode): Boolean = Set(Mode.ReviewLost, Mode.RepairLost)(mode)
+  /** The route ended the request before it had an answer that the workflow could use or refuse. */
+  private def _stopped(mode: Mode): Boolean = Set(Mode.ReviewUnjudged, Mode.RepairUnjudged, Mode.ReviewUnprepared, Mode.RepairUnprepared)(mode)
+  private def _adopted_later(mode: Mode): Boolean = Set(Mode.ReviewRefusedLocally, Mode.RepairRefusedLocally)(mode)
   private def _asks(mode: Mode): Boolean = Set(Mode.ReviewAsks, Mode.ReviewAsksBadly, Mode.RepairAsks)(mode)
 
   private def _report(rationale: String): Public.GoalPhaseAcceptanceReport = Public.GoalPhaseAcceptanceReport(
     Vector(Public.GoalPhaseAcceptanceObservation("AC-01", "satisfied", rationale)), Vector.empty)
 
-  private def _run(mode: Mode, prepaid: Boolean, credit: Boolean = false): Unit = {
+  private def _run(mode: Mode, prepaid: Boolean, credit: Boolean = false, judged: Boolean = false): Unit = {
     // The daily allowance is used up when the credit answers.
     val route = if (credit) "openai-prepaid-credit" else "openai-daily"
     val basis = if (credit) "provider-prepaid-balance" else "verified-daily-reservation"
@@ -119,8 +129,11 @@ final class NativeBoundedAiCliSpec extends AnyWordSpec with Matchers with GivenW
         val later = Map("ai.execution.provider" -> "openai", "ai.execution.model" -> "gpt-5.6-terra",
           "ai.usage.reservation_basis" -> basis, "openai.response_id" -> ("resp_answer_" + sent.size))
         val local = Map("ai.execution.provider" -> "ollama", "ai.execution.model" -> "fixture-local")
-        def _reply_(answer: Record) = Consequence.success(_routed_(answer, metadata, id, wire, route, later))
-        def _local_reply_(answer: Record) = Consequence.success(_routed_(answer, metadata, id, wire, "local-ollama", local))
+        def _answers_(answers: (String, Map[String, String], Record)*) = Consequence.success(
+          if (judged) _judged_answers_(req, answers.toVector, metadata, id, wire)
+          else _routed_(answers.last._3, metadata, id, wire, answers.last._1, answers.last._2))
+        def _reply_(answer: Record) = _answers_((route, later, answer))
+        def _local_reply_(answer: Record) = _answers_(("local-ollama", local, answer))
         def _judged_(outcome: String): Record = Record.dataAuto("outcome" -> outcome, "summary" -> "The value is a number",
           "findings" -> Vector.empty[String])
         // The review after an adopted repair stays with its caller. The second request for a repair holds the first one.
@@ -132,10 +145,19 @@ final class NativeBoundedAiCliSpec extends AnyWordSpec with Matchers with GivenW
           kinds :+= wire.get[String]("workKind").toOption.getOrElse("absent")
           policies :+= wire.get[String]("routingPolicy").toOption
           mode match {
-            case Mode.ReviewLostTwice | Mode.RepairLostTwice => Consequence.operationInvalid("The connection ended before the answer")
-            case Mode.ReviewLost | Mode.RepairLost if first => Consequence.operationInvalid("The connection ended before the answer")
-            case Mode.ReviewLost => _reply_(_judged_("accept"))
-            case Mode.RepairLost => _reply_(_answer_(packet, Some("42")))
+            case Mode.ReviewLost | Mode.RepairLost => Consequence.operationInvalid("The connection ended before the answer")
+            case Mode.ReviewRefusedLocally => _answers_(("local-ollama", local, _judged_("accepted")), (route, later, _judged_("accept")))
+            case Mode.RepairRefusedLocally =>
+              _answers_(("local-ollama", local, _answer_(packet, None)), (route, later, _answer_(packet, Some("42"))))
+            case Mode.ReviewUnjudged | Mode.RepairUnjudged | Mode.ReviewUnprepared | Mode.RepairUnprepared =>
+              val unprepared = mode == Mode.ReviewUnprepared || mode == Mode.RepairUnprepared
+              val answer = if (_reviews(mode)) _judged_("accepted") else _answer_(packet, None)
+              val reason = if (unprepared) "Daily route configuration is invalid" else "evaluator-exception"
+              val evaluation = Json.obj("disposition" -> (if (unprepared) "rejected" else "failed").asJson,
+                "elapsed_millis" -> 1.asJson, "reason_id" -> (if (unprepared) "answer-not-admitted" else reason).asJson,
+                "answer" -> Json.obj("outcome" -> answer.getString("outcome").get.asJson))
+              Consequence.success(_ended_(metadata, if (unprepared) "route-preparation-failed" else "evaluation-failed", Some(reason), id, wire,
+                Vector(_attempt_("route-1", "local-ollama", "failed", local, Some(evaluation)))))
             // This outcome does not exist, so the verdict is refused.
             case Mode.ReviewRefused => _local_reply_(_judged_("accepted"))
             case Mode.ReviewAsks => _reply_(if (first) _asks_(packet) else _judged_("accept"))
@@ -155,6 +177,46 @@ final class NativeBoundedAiCliSpec extends AnyWordSpec with Matchers with GivenW
         }
       }
 
+      private def _attempt_(id: String, route: String, disposition: String, observed: Map[String, String], evaluation: Option[Json]): Json =
+        Json.obj((Vector("attempt_id" -> id.asJson, "route" -> route.asJson, "disposition" -> disposition.asJson) ++
+          evaluation.map("evaluation" -> _) :+ ("receipt" -> (observed + ("ai.usage.total_tokens" -> "5")).asJson))*)
+
+      /** A request without an answer that the workflow can use. */
+      private def _ended_(metadata: Map[String, String], disposition: String, reason: Option[String], id: String,
+        wire: io.circe.HCursor, attempts: Vector[Json]): AiRecordResponse =
+        AiRecordResponse(Record.empty, None, metadata ++ reason.map("ai.task.reason" -> _) ++ Map("ai.task.disposition" -> disposition,
+          "ai.task.route_attempts" -> _envelope_(id, wire, None, attempts).noSpaces))
+
+      private def _envelope_(id: String, wire: io.circe.HCursor, active: Option[String], attempts: Vector[Json]): Json =
+        Json.obj("schema_version" -> "textus-ai.route-attempts.v1".asJson, "request_id" -> id.asJson,
+          "work_identity" -> wire.get[String]("workIdentity").toOption.get.asJson, "active_attempt_id" -> active.asJson,
+          "attempts" -> Json.fromValues(attempts))
+
+      /** Asks the workflow about each answer, as a service with the capability does, and stops at the first usable one. */
+      private def _judged_answers_(req: AiRecordRequest, answers: Vector[(String, Map[String, String], Record)],
+        metadata: Map[String, String], id: String, wire: io.circe.HCursor): AiRecordResponse = {
+        val evaluator = req.properties.find(_.name == "textus-ai.generic-dispatch.result-evaluator").getOrElse(fail("No evaluator was sent"))
+          .value.asInstanceOf[java.util.function.Function[Record, Json]]
+        val judgements = answers.map(value => value -> evaluator(value._3))
+        def _disposition_(value: Json) = value.hcursor.get[String]("disposition").toOption.get
+        val (refused, rest) = judgements.span((_, value) => _disposition_(value) == "rejected")
+        val attempts = refused.zipWithIndex.map { case (((name, observed, answer), value), index) =>
+          _attempt_("route-" + (index + 1), name, "failed", observed, Some(value.deepMerge(Json.obj("elapsed_millis" -> 1.asJson,
+            "answer" -> io.circe.parser.parse(take(answer.toJsonStringC)).toOption.get))))
+        }
+        rest.headOption match {
+          case None => _ended_(metadata, "no-usable-answer", None, id, wire, attempts)
+          case Some(((name, observed, answer), value)) =>
+            val disposition = _disposition_(value)
+            val reply = _routed_(answer, metadata, id, wire, name, observed)
+            val active = "route-" + (attempts.size + 1)
+            reply.copy(metadata = reply.metadata ++ Map(
+              "ai.task.disposition" -> (if (disposition == "accepted") "api-completed" else disposition),
+              "ai.task.route_attempts" -> _envelope_(id, wire, Some(active), attempts :+ _attempt_(active, name, "completed", observed,
+                Some(value.deepMerge(Json.obj("elapsed_millis" -> 1.asJson))))).noSpaces))
+        }
+      }
+
       /** A valid request for the first line that the check wrote. */
       private def _asks_(packet: io.circe.HCursor): Record = {
         val tree = packet.downField("candidate").get[String]("tree").toOption.getOrElse("absent")
@@ -170,10 +232,7 @@ final class NativeBoundedAiCliSpec extends AnyWordSpec with Matchers with GivenW
 
       private def _routed_(answer: Record, metadata: Map[String, String], id: String, wire: io.circe.HCursor, route: String,
         observed: Map[String, String]): AiRecordResponse = {
-        val attempts = Json.obj("schema_version" -> "textus-ai.route-attempts.v1".asJson, "request_id" -> id.asJson,
-          "work_identity" -> wire.get[String]("workIdentity").toOption.get.asJson, "active_attempt_id" -> "route-1".asJson,
-          "attempts" -> Json.arr(Json.obj("attempt_id" -> "route-1".asJson, "route" -> route.asJson,
-            "disposition" -> "completed".asJson, "receipt" -> observed.asJson)))
+        val attempts = _envelope_(id, wire, Some("route-1"), Vector(_attempt_("route-1", route, "completed", observed, None)))
         AiRecordResponse(answer, observed.get("ai.execution.model"), metadata ++ observed ++ Map(
           "ai.task.disposition" -> "api-completed", "ai.task.route_attempts" -> attempts.noSpaces) ++
           // The daily route reports only the total of its tokens.
@@ -216,7 +275,8 @@ final class NativeBoundedAiCliSpec extends AnyWordSpec with Matchers with GivenW
       }
       socket.installSpiMembers(Vector(ResolvedSpiMember[AiRunner](runner,
         SpiMemberMetadata("ai-runner", provider.name, ComponentInstanceId.default(provider),
-          capabilities = Set("textus-ai.generic-dispatch.v1", "textus-ai.phase-25.4-routing.v1"), isDefault = true))))
+          capabilities = Set("textus-ai.generic-dispatch.v1", "textus-ai.phase-25.4-routing.v1") ++
+            Option.when(judged)("textus-ai.generic-result-evaluation.v1"), isDefault = true))))
       prepare(call => for {
         _ <- call.setupC(_setup_commands_(root, "Goal").size)
         selection = _goal_selection_(input, "unusable-local-answer-selection", "unusable-local-answer-start")
@@ -258,24 +318,27 @@ final class NativeBoundedAiCliSpec extends AnyWordSpec with Matchers with GivenW
 
       if (_lost(mode)) {
         When("ordinary Advance sends the request and its result stays unknown")
-        val twice = mode == Mode.ReviewLostTwice || mode == Mode.RepairLostTwice
-        val views = (1 to (if (twice) 4 else 3)).toVector.map(_ => _advance_())
-        Then("the same request is sent once more with its own identity")
+        val views = (1 to 3).toVector.map(_ => _advance_())
+        Then("the work stops, and nothing is sent again without a request of the user")
         withClue(views.map(v => s"${v.kind} ${v.work.map(_.kind)} ${v.message}").mkString("\n")) {
-          val own = sent.filter(_._1.startsWith(sent.head._1))
-          own.map(_._1) shouldBe Vector(sent.head._1, sent.head._1 + (if (_reviews(mode)) GoalPhaseNativeReviewAttempt.resendPart else NativeIncludedWorkAttempt.resendPart))
-          own.map(_._2).distinct.size shouldBe 1
-          if (twice) {
-            And("a second unknown result stops the work and sends nothing more")
-            sent.size shouldBe 2
-            views.last.kind shouldBe "Wait"
-            views.last.message should include ("provider-result-unconfirmed")
-          } else {
-            And("the second answer is adopted without a caller")
-            views.flatMap(_.work).map(_.kind) should not contain (if (_reviews(mode)) "ReviewStep" else "RepairStep")
-            Files.readString(checkout.resolve(path), UTF_8) shouldBe fixed
-          }
+          sent.size shouldBe 1
+          views.last.kind shouldBe "Wait"
+          views.last.message should include ("provider-result-unconfirmed")
         }
+      } else if (_adopted_later(mode)) {
+        When("ordinary Advance sends the work and the workflow refuses the local answer")
+        val views = (1 to 3).toVector.map(_ => _advance_())
+        Then("the answer of the next route is adopted from the same request, and no caller does the work")
+        withClue(views.map(v => s"${v.kind} ${v.work.map(_.kind)} ${v.message}").mkString("\n")) {
+          sent.size shouldBe 1
+          views.flatMap(_.work).map(_.kind) should not contain (if (_reviews(mode)) "ReviewStep" else "RepairStep")
+        }
+        Files.readString(checkout.resolve(path), UTF_8) shouldBe fixed
+        And("the refused answer, its reason and its receipt stay in the evidence of the adopted one")
+        val refused = _receipts(_payloads(root)).flatMap(WorkflowAiDispatch.refusedAnswers(_))
+        refused.map(_.route).distinct shouldBe Vector("local-ollama")
+        refused.forall(value => value.reason.nonEmpty && value.answer.hcursor.get[String]("outcome").isRight) shouldBe true
+        _refusals(checkout) should not be empty
       } else if (_asks(mode)) {
         When("ordinary Advance sends the work and a route asks for evidence")
         val views = (1 to 3).toVector.map(_ => _advance_())
@@ -311,12 +374,34 @@ final class NativeBoundedAiCliSpec extends AnyWordSpec with Matchers with GivenW
       policies.distinct shouldBe Vector(Option.when(!prepaid)("verified-free-v1"))
     }
   }
+
+  /** The payloads that the workflow retained in its own store. */
+  private def _payloads(root: Path): Vector[Json] = {
+    val connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + root.resolve("operation.sqlite"))
+    try {
+      val rows = connection.createStatement().executeQuery("SELECT mechanicalPayload FROM continuations WHERE mechanicalPayload IS NOT NULL")
+      Iterator.continually(rows).takeWhile(_.next()).map(_.getString(1)).toVector
+        .flatMap(text => io.circe.parser.parse(text.stripPrefix("cncf.workflow-json.v1:")).toOption)
+    } finally connection.close()
+  }
+
+  /** Every object below a payload that records the attempts of a request. */
+  private def _receipts(values: Vector[Json]): Vector[Json] = values.flatMap { value =>
+    val own = Option.when(value.hcursor.get[String]("ai.task.route_attempts").isRight)(value).toVector
+    own ++ _receipts(value.asObject.toVector.flatMap(_.values) ++ value.asArray.toVector.flatten)
+  }
+
+  /** The reasons of refused answers in the log of the checkout. */
+  private def _refusals(checkout: Path): Vector[String] =
+    Files.readString(checkout.resolve("target/sm-workflow/logs").resolve(GoalPhaseRepairExecutionLog.FILENAME)).linesIterator.toVector
+      .flatMap(io.circe.parser.parse(_).toOption).map(_.hcursor.downField("details").downField("evaluation"))
+      .filter(_.get[String]("disposition").contains("rejected")).flatMap(_.get[String]("reason").toOption)
 }
 
 object NativeBoundedAiCliSpec {
   enum Mode derives CanEqual {
-    case RepairRefused, RepairAsksWithoutLines, RepairAsks, RepairLost, RepairLostTwice,
-      ReviewRefused, ReviewAsks, ReviewAsksBadly, ReviewLost, ReviewLostTwice
+    case RepairRefused, RepairAsksWithoutLines, RepairAsks, RepairLost, RepairRefusedLocally, RepairUnjudged, RepairUnprepared,
+      ReviewRefused, ReviewAsks, ReviewAsksBadly, ReviewLost, ReviewRefusedLocally, ReviewUnjudged, ReviewUnprepared
   }
 }
 

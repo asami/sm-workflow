@@ -16,7 +16,7 @@ import scala.util.control.NonFatal
 /** Live correlation for bounded work and its available AI routes. Evidence references point to
   * the workflow's retained records.
   * @since   Nov. 28, 2026
-  * @version Dec. 11, 2026
+  * @version Dec. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseRepairExecutionLog {
@@ -117,11 +117,15 @@ private[smworkflow] object GoalPhaseRepairExecutionLog {
         "textus-ai-caller-observation-unavailable", None, Some(continuation), disposition = Some("not-recorded"))
   }
 
+  /** How the workflow judged the answer of one route. The answer itself is in the retained receipt. */
+  final case class Evaluation(disposition: String, reason: Option[String], elapsedMillis: Option[Long])
+
   final case class Details(encodedBytes: Option[Long] = None, maximumBytes: Option[Long] = None,
     minimumBytes: Option[Long] = None, elapsedMillis: Option[Long] = None, httpStatus: Option[Int] = None,
     routePreflight: Option[GoalPhaseOperatingProfiles.ProviderBlock] = None, inputSizeMeasured: Option[Boolean] = None,
     providerConfiguration: Option[WorkflowAiDispatch.ConfigurationPreflight] = None,
-    codexSelection: Option[CodexSelection] = None, confirmedCodexLaunch: Option[GoalPhasePhaseMetrics.CodexLaunch] = None) {
+    codexSelection: Option[CodexSelection] = None, confirmedCodexLaunch: Option[GoalPhasePhaseMetrics.CodexLaunch] = None,
+    evaluation: Option[Evaluation] = None) {
     def json: Json = {
       val numbers = Vector("encodedBytes" -> encodedBytes, "maximumBytes" -> maximumBytes,
       "minimumBytes" -> minimumBytes, "elapsedMillis" -> elapsedMillis, "httpStatus" -> httpStatus.map(_.toLong))
@@ -136,7 +140,9 @@ private[smworkflow] object GoalPhaseRepairExecutionLog {
           value.property.map(key => "setting" -> key.asJson))
       Json.obj((numbers ++ preflight ++ configuration ++ inputSizeMeasured.map(value => "inputSizeMeasured" -> value.asJson) ++
         codexSelection.map(value => "codexSelection" -> value.asJson) ++
-        confirmedCodexLaunch.map(value => "confirmedCodexLaunch" -> value.asJson))*)
+        confirmedCodexLaunch.map(value => "confirmedCodexLaunch" -> value.asJson) ++
+        evaluation.map(value => "evaluation" -> Json.obj((Vector("disposition" -> value.disposition.asJson) ++
+          value.reason.map("reason" -> _.asJson) ++ value.elapsedMillis.map("elapsedMillis" -> _.asJson))*)))*)
     }
   }
 
@@ -379,6 +385,12 @@ private[smworkflow] object GoalPhaseRepairExecutionLog {
     }
   }
 
+  private def _evaluation(item: ACursor): Option[Evaluation] =
+    item.get[String]("disposition").toOption
+      .filter(Set("accepted", "needs-additional-context", "rejected", "failed")).map(disposition =>
+        Evaluation(disposition, item.get[String]("reason_id").toOption.filter(_.matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")),
+          item.get[Long]("elapsed_millis").toOption.filter(_ >= 0)))
+
   private def _provider_route_events(entry: Json, identity: String, route: String, disposition: String): Vector[ProviderEvent] = {
     val item = entry.hcursor
     val size = item.downField("input_limit")
@@ -394,9 +406,11 @@ private[smworkflow] object GoalPhaseRepairExecutionLog {
     val launched = _valid_http_request(receipt) || status.nonEmpty || completed
     val skipped = disposition == "declined" && (receipt.focus.isEmpty || inputlimit.nonEmpty)
     val reason = if (inputlimit.nonEmpty) "provider-input-size-limit"
+      else if (item.downField("evaluation").get[String]("disposition").contains("rejected")) "provider-answer-refused"
+      else if (item.downField("evaluation").get[String]("disposition").contains("failed")) "evaluation-failed"
       else item.get[String]("reason").toOption.map(value => providerReason(value, None)._1).getOrElse(disposition)
     val details = Details(inputlimit.map(_._1), inputlimit.map(_._2),
-      elapsedMillis = item.get[Long]("elapsed_millis").toOption.filter(_ >= 0), httpStatus = status)
+      elapsedMillis = item.get[Long]("elapsed_millis").toOption.filter(_ >= 0), httpStatus = status, evaluation = _evaluation(item.downField("evaluation")))
     def _event_(event: String, reason: String) = ProviderEvent(identity, route, event, reason, disposition, details)
     val decision = if (launched) Vector(_event_("selected", "provider-receipt-confirmed"),
       _event_("launched", "provider-receipt-confirmed"))
@@ -410,8 +424,8 @@ private[smworkflow] object GoalPhaseRepairExecutionLog {
     val provider = receipt.get[String]("ai.execution.provider").toOption
     val disposition = receipt.get[String]("ai.task.api_disposition").toOption
       .orElse(receipt.get[String]("ai.task.disposition").toOption) match {
-      case Some("api-completed") => "completed"
-      case Some("api-failed") => "failed"
+      case Some("api-completed" | "needs-additional-context") => "completed"
+      case Some("api-failed" | "no-usable-answer" | "evaluation-failed" | "route-preparation-failed") => "failed"
       case Some("api-declined") => "declined"
       case _ => status match {
         case "completed" | "returned" => "completed"
@@ -482,6 +496,7 @@ private[smworkflow] object GoalPhaseRepairExecutionLog {
     "provider-timeout", "provider-http-timeout", "provider-timeout-before-dispatch", "provider-timeout-after-dispatch",
     "credit_balance_exhausted", "credit_balance_exhausted: local observation unavailable",
     "prepaid-credit-exhausted-until-next-utc-day",
+    "no-usable-answer", "evaluation-failed", "route-preparation-failed", "provider-answer-refused",
     "unsupported-provider-result", "provider-result-unbound", "provider-result-unconfirmed", "typed-result-not-admitted",
     "review-context-incomplete", "no-verified-candidate", "known-exhausted", "included-allowance-declined",
     "no-verified-included-allowance", "included-allowance-exhausted",

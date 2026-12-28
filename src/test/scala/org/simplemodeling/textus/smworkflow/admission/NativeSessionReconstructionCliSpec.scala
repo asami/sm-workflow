@@ -194,7 +194,7 @@ private[admission] object NativeSessionReconstructionSyncPlan extends Phase69Con
   * Checks, commits, the synchronization push and the tiny local publication are real.
   * No AI provider or network is used.
   * @since   Dec. 25, 2026
-  * @version Dec. 24, 2026
+  * @version Dec. 29, 2026
   * @author  ASAMI, Tomoharu
   */
 private[admission] abstract class NativeSessionReconstructionEpisodes(report: String) extends AnyWordSpec with Matchers
@@ -702,7 +702,7 @@ private[admission] abstract class NativeSessionReconstructionEpisodes(report: St
       val (_, version) = take(descriptor.componentDescriptorOverrides.head.requireCanonicalIdentityC)
       val assembly = root.resolve(".textus/assembly.yaml")
       Files.writeString(assembly, Files.readString(assembly).replaceFirst("(?m)^    version: [^\\r\\n]+", "    version: " + version)
-        .replace("security:", "  - namespace: org.simplemodeling.textus\n    id: AiRuntime\n    version: 0.2.3-SNAPSHOT\nsecurity:"))
+        .replace("security:", "  - namespace: org.simplemodeling.textus\n    id: AiRuntime\n    version: 0.2.4-SNAPSHOT\nsecurity:"))
       val policy = RepositorySyncNativeMergeValidation.Policy("recovered-fixed-test", 1, "required",
         "Validate the combined Scala sources with the registered whole-repository Test",
         Vector(RepositorySyncNativeMergeValidation.Check("test", 1)))

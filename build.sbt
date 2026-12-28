@@ -116,7 +116,7 @@ def needsScalaToolFixture(selected: Seq[LabelledTests.Selected]): Boolean =
     test.definition.name == "org.simplemodeling.textus.smworkflow.admission.DeterministicRepairSpec")
 lazy val cncfSourceDirectory = SmWorkflowCncfDevelopmentBuild.resolve(file("."), sys.env.get("TEXTUS_SM_WORKFLOW_CNCF_SOURCE_ROOT"))
 lazy val cncfSourceProject = cncfSourceDirectory.map(source => RootProject(source.toURI))
-lazy val textusAiDevelopmentModule = "org.simplemodeling.textus" %% "textus-ai-runtime" % "0.2.3-SNAPSHOT"
+lazy val textusAiDevelopmentModule = "org.simplemodeling.textus" %% "textus-ai-runtime" % "0.2.4-SNAPSHOT"
 lazy val selectedTextusAiDependency = settingKey[ModuleID]("Selected task-private Textus AI dependency")
 lazy val validateCncfSource = taskKey[Unit]("Validate the selected source dependency against the declared CNCF coordinates")
 lazy val validateCncfPublicationClasspath = taskKey[Unit]("Verify the normal attributed source JAR in the application publication closure")

@@ -29,6 +29,9 @@ private[admission] object GoalPhaseNativeReviewAttempt {
   private val _automatic_reissue_cause = "ordered-native-review-api:reissue-returned-daily"
 
   private val _result_not_admitted = "typed-result-not-admitted"
+  private val _no_usable_answer = WorkflowAiDispatch.Disposition.NoUsableAnswer.wire
+  private val _evaluation_failed = WorkflowAiDispatch.Disposition.EvaluationFailed.wire
+  private val _route_preparation_failed = WorkflowAiDispatch.Disposition.RoutePreparationFailed.wire
   private val _rejection_stage = "review.result.rejection-stage"
   private val _rejection_reason = "review.result.rejection-reason"
   private val _provider_configuration = "provider-preflight-configuration-error"
@@ -330,7 +333,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
   val freeSend = ":free:1"
   val freeCorrectionSend = ":free:1:correction:1"
   val followupSend = ":followup:1"
-  /** Follows the part of the send whose result is unknown. */
+  /** Only attempts of earlier versions sent a request with an unknown result again. The part follows that send. */
   val resendPart = ":resend:1"
   private val _later_sends = Vector(correctionSend, freeSend, freeCorrectionSend, followupSend)
 
@@ -364,7 +367,7 @@ private[admission] object GoalPhaseNativeReviewAttempt {
   private def _conclusive_receipt(binding: Binding, receipt: Receipt): Boolean = {
     val facts = receipt.facts.hcursor
     _completed_receipt(binding, receipt, None) && (facts.get[String]("ai.task.contract").contains("textus-ai.bounded-included-task.v1") ||
-      (facts.get[String]("ai.task.disposition").contains("api-completed") &&
+      (facts.get[String]("ai.task.disposition").toOption.exists(WorkflowAiDispatch.answered) &&
         _phase_receipt(binding, receipt) && _single_terminal_route(receipt)))
   }
 
@@ -896,8 +899,8 @@ private[admission] object GoalPhaseNativeReviewAttempt {
         })
       })
 
-  /** Whether the next Advance sends this review again. A request with an unknown result was already sent again in its own
-    * attempt. Only an attempt of an older version did not do that. */
+  /** Whether an earlier release sent this review again by itself, or this one does after its route could not be used.
+    * A request with an unknown result is no longer sent again automatically. */
   def dailyRetryable(retained: Retained): Boolean = {
     val binding = retained.value.binding
     val outcome = retained.value.outcome
@@ -949,7 +952,11 @@ private[admission] object GoalPhaseNativeReviewAttempt {
         receipt.provider.map("provider=" + _).toVector ++ receipt.model.map("model=" + _) ++ allowance ++ usage
       }
       val evidence = outcome.receipt.toVector.flatMap(r => WorkflowRejectedProviderRecord.diagnostics(r.facts))
-      val details = (observed ++ evidence).map(", " + _).mkString
+      val refused = outcome.receipt.toVector.flatMap(r => WorkflowAiDispatch.refusedAnswers(r.facts))
+        .map(answer => s"${answer.route} answer refused: ${answer.reason}")
+      val stopped = outcome.receipt.filter(_ => Set(_evaluation_failed, _route_preparation_failed)(outcome.reason))
+        .flatMap(_.facts.hcursor.get[String]("ai.task.reason").toOption)
+      val details = (stopped ++ refused ++ observed ++ evidence).map(", " + _).mkString
       "Native provider review ended (" + outcome.reason + details + ")."
   }) + value.outcome.flatMap(outcome => _local_input_limit(outcome).filterNot(_ == outcome.reason)).fold("")(" " + _ + ".")
 
@@ -1083,10 +1090,19 @@ private[admission] object GoalPhaseNativeReviewAttempt {
     val facts = Json.obj(metadata.toVector.map { case (key, entry) => key -> Json.fromString(entry) }*)
     val receipt = Some(Receipt(value.metadata.get("ai.execution.provider"), value.model.map(_.wire).orElse(
       value.metadata.get("ai.execution.model")), facts))
-    if (binding.usesPrepaidRouting && value.disposition != WorkflowAiDispatch.Disposition.ApiCompleted &&
-        WorkflowAiDispatch.unresolvedApi(value))
+    // A route that timed out before another route answered or was refused does not decide the outcome.
+    value.disposition match {
+      case WorkflowAiDispatch.Disposition.NoUsableAnswer =>
+        val reference = WorkflowAiDispatch.refusedAnswers(facts).lastOption.map(last => retainRejected(last.reason, last.answer))
+        return Outcome("terminated-failure", _no_usable_answer, receipt.map(r => r.copy(facts = r.facts.mapObject(fields =>
+          reference.fold(fields)(WorkflowRejectedProviderRecord.mark(fields, _))))))
+      case WorkflowAiDispatch.Disposition.EvaluationFailed => return Outcome("terminated-failure", _evaluation_failed, receipt)
+      case WorkflowAiDispatch.Disposition.RoutePreparationFailed => return Outcome("terminated-failure", _route_preparation_failed, receipt)
+      case _ => ()
+    }
+    if (binding.usesPrepaidRouting && !value.disposition.answered && WorkflowAiDispatch.unresolvedApi(value))
       return Outcome("uncertain", "provider-result-unconfirmed", receipt)
-    if (value.disposition != WorkflowAiDispatch.Disposition.ApiCompleted &&
+    if (!value.disposition.answered &&
         WorkflowAiDispatch.providerTimeout(facts, binding.attempt, binding.continuation,
           terminalOnly = binding.managesProviderOrder).nonEmpty)
       return Outcome("timed-out", "provider-timeout", receipt)
@@ -1106,61 +1122,83 @@ private[admission] object GoalPhaseNativeReviewAttempt {
           value.reason.exists(reason => Set("no-verified-candidate", "known-exhausted")(reason.wire)) =>
         Outcome("not-dispatched", value.reason.get.wire, receipt)
       case WorkflowAiDispatch.Disposition.ApiFailed => Outcome("terminated-failure", "provider-terminal-failure", receipt)
-      case WorkflowAiDispatch.Disposition.ApiCompleted =>
+      case WorkflowAiDispatch.Disposition.ApiCompleted | WorkflowAiDispatch.Disposition.NeedsAdditionalContext =>
         val rawRecord = WorkflowRejectedProviderRecord.snapshot(value.record)
-        val requested = for {
-          text <- packet
-          json <- rawRecord
-          parsed <- GoalPhaseApiReview.reviewMissingEvidence(text, json, binding.continuation,
-            binding.candidate.tree, binding.checksReceipt)
-          if receipt.exists(_completed_receipt(binding, _, None))
-        } yield parsed
-        if (requested.nonEmpty) return Outcome("context-request", "review-evidence-requested", receipt,
-          missingEvidence = requested)
-        val sourceRequested = for {
-          text <- packet
-          json <- rawRecord
-          parsed <- GoalPhaseApiReview.reviewMissingSource(text, json, binding.continuation,
-            binding.candidate.tree, binding.checksReceipt)
-          if receipt.exists(_completed_receipt(binding, _, None))
-        } yield parsed
-        if (sourceRequested.nonEmpty) return Outcome("context-request", "review-evidence-requested", receipt,
-          missingSource = sourceRequested)
-        val itemsRequested = for {
-          text <- packet
-          json <- rawRecord
-          parsed <- GoalPhaseApiReview.reviewMissingItems(text, json, binding.continuation,
-            binding.candidate.tree, binding.checksReceipt, resolvable)
-          if receipt.exists(_completed_receipt(binding, _, None))
-        } yield parsed
-        if (itemsRequested.nonEmpty) return Outcome("context-request", "review-evidence-requested", receipt,
-          missingItems = itemsRequested)
-        // The caller can return such a request once with the reason. It is no verdict and no second round of evidence.
-        if (packet.exists(text => rawRecord.exists(GoalPhaseApiReview.unusableRequest(text, _))) &&
-            receipt.exists(_completed_receipt(binding, _, None)))
-          return Outcome("terminated-failure", "review-context-incomplete", receipt)
-        val public = GoalPhaseApiReview.providerResult(binding.attempt, binding.continuation, value.record,
-          value.model.map(_.wire), value.metadata,
-          requireAcceptance = requireAcceptance && !expectedCriteria.exists(_.isEmpty), includedOnly = true)
-        val selected = packet.filter(value => io.circe.parser.parse(value).toOption.exists(GoalPhaseApiReview.selectedPackage))
-        if (public.status == "COMPLETED" && selected.isEmpty && packet.exists(value => GoalPhaseNativeReviewPackage.hasSourceGaps(value) &&
-          !retainedSource.exists(GoalPhaseNativeReviewPackage.sourceGapsClosed(value, _))))
-          Outcome("terminated-failure", "review-context-incomplete", receipt)
-        else if (public.status == "COMPLETED") _public_result(public) match {
-          case Some(result) if selected.exists(!_decided(_, retainedSource, result)) =>
-            Outcome("terminated-failure", "review-context-incomplete", receipt)
-          case Some(result) => _answer_rejection(result, expectedCriteria, _unreported(packet)).orElse(_inadmissible(packet, result)) match {
-            case None => Outcome("completed", "included-provider-result", receipt, Some(result))
-            case reason => _rejected_result(receipt, rawRecord, ResultRejection.CanonicalResult, reason.map(_.wire), retainRejected)
-          }
-          case None => _rejected_result(receipt, rawRecord, ResultRejection.TypedConversion, _conversion_rejection(public).map(_.wire),
-            (_, raw) => retainRejected(ResultRejection.TypedConversion.wire, raw))
+        _reading(binding, value.record, value.model.map(_.wire), value.metadata, Expected(requireAcceptance, expectedCriteria,
+          packet, retainedSource, resolvable), receipt.exists(_completed_receipt(binding, _, None))) match {
+          case Reading.Request(request) => request.copy(receipt = receipt)
+          case Reading.Incomplete(_) => Outcome("terminated-failure", "review-context-incomplete", receipt)
+          case Reading.Verdict(result) => Outcome("completed", "included-provider-result", receipt, Some(result))
+          case Reading.Refused(stage @ ResultRejection.TypedConversion, detail) => _rejected_result(receipt, rawRecord, stage, detail,
+            (_, raw) => retainRejected(stage.wire, raw))
+          case Reading.Refused(stage, detail) => _rejected_result(receipt, rawRecord, stage, detail, retainRejected)
         }
-        else if (public.status == "CONTEXT_INCOMPLETE" && public.result.isEmpty &&
-          receipt.exists(_completed_receipt(binding, _, None)))
-          Outcome("terminated-failure", "review-context-incomplete", receipt)
-        else _rejected_result(receipt, rawRecord, ResultRejection.PublicResult, _public_rejection(public), retainRejected)
       case _ => Outcome("uncertain", "provider-result-unconfirmed", receipt)
+    }
+  }
+
+  /** What the issued review expects of an answer. */
+  final case class Expected(requireAcceptance: Boolean, criteria: Option[Vector[String]] = None, packet: Option[String] = None,
+    retainedSource: Option[String] = None, resolvable: String => Boolean = _ => false)
+
+  /** What one answer is. It follows from the answer and the issued review alone. */
+  private enum Reading {
+    case Request(outcome: Outcome)
+    case Incomplete(reason: String)
+    case Refused(stage: ResultRejection, detail: Option[String])
+    case Verdict(result: S.Result)
+  }
+
+  private def _reading(binding: Binding, record: org.goldenport.record.Record, model: Option[String], metadata: Map[String, String],
+    expected: Expected, attributable: Boolean): Reading = {
+    val rawRecord = WorkflowRejectedProviderRecord.snapshot(record)
+    val supplied = for {
+      text <- expected.packet if attributable
+      json <- rawRecord
+    } yield (text, json)
+    def _request_ = supplied.flatMap { (text, json) =>
+      val requested = Outcome("context-request", "review-evidence-requested")
+      GoalPhaseApiReview.reviewMissingEvidence(text, json, binding.continuation, binding.candidate.tree, binding.checksReceipt)
+        .map(value => requested.copy(missingEvidence = Some(value)))
+        .orElse(GoalPhaseApiReview.reviewMissingSource(text, json, binding.continuation, binding.candidate.tree, binding.checksReceipt)
+          .map(value => requested.copy(missingSource = Some(value))))
+        .orElse(GoalPhaseApiReview.reviewMissingItems(text, json, binding.continuation, binding.candidate.tree, binding.checksReceipt,
+          expected.resolvable).map(value => requested.copy(missingItems = Some(value))))
+    }
+    def _verdict_ : Reading = {
+      val public = GoalPhaseApiReview.providerResult(binding.attempt, binding.continuation, record, model, metadata,
+        requireAcceptance = expected.requireAcceptance && !expected.criteria.exists(_.isEmpty), includedOnly = true)
+      val selected = expected.packet.filter(value => io.circe.parser.parse(value).toOption.exists(GoalPhaseApiReview.selectedPackage))
+      if (public.status == "COMPLETED" && selected.isEmpty && expected.packet.exists(value => GoalPhaseNativeReviewPackage.hasSourceGaps(value) &&
+        !expected.retainedSource.exists(GoalPhaseNativeReviewPackage.sourceGapsClosed(value, _))))
+        Reading.Incomplete("review-source-gaps")
+      else if (public.status == "COMPLETED") _public_result(public) match {
+        case Some(result) if selected.exists(!_decided(_, expected.retainedSource, result)) => Reading.Incomplete("review-condition-undecided")
+        case Some(result) => _answer_rejection(result, expected.criteria, _unreported(expected.packet))
+          .orElse(_inadmissible(expected.packet, result)) match {
+            case None => Reading.Verdict(result)
+            case reason => Reading.Refused(ResultRejection.CanonicalResult, reason.map(_.wire))
+          }
+        case None => Reading.Refused(ResultRejection.TypedConversion, _conversion_rejection(public).map(_.wire))
+      }
+      else if (public.status == "CONTEXT_INCOMPLETE" && public.result.isEmpty && attributable) Reading.Incomplete("review-context-incomplete")
+      else Reading.Refused(ResultRejection.PublicResult, _public_rejection(public))
+    }
+    // The caller can return an unusable request once with the reason. It is no verdict and no second round of evidence.
+    _request_.map(Reading.Request(_)).getOrElse(
+      if (supplied.exists(GoalPhaseApiReview.unusableRequest(_, _))) Reading.Incomplete("unusable-evidence-request") else _verdict_)
+  }
+
+  /** Judges an answer of any route by the rules that later admit it. After the last round, a further request for
+    * evidence cannot be answered. */
+  def judge(binding: Binding, expected: Expected, lastRound: Boolean = false): WorkflowAiDispatch.Judge = record => {
+    import WorkflowAiDispatch.Judgement
+    _reading(binding, record, None, Map.empty, expected, attributable = true) match {
+      case Reading.Verdict(_) => Judgement.Accepted
+      case Reading.Request(_) if !lastRound => Judgement.NeedsContext
+      case Reading.Request(_) => Judgement.Rejected("review-evidence-round-exhausted")
+      case Reading.Incomplete(reason) => Judgement.Rejected(reason)
+      case Reading.Refused(stage, detail) => Judgement.Rejected(detail.getOrElse(stage.wire))
     }
   }
 
@@ -1799,7 +1837,10 @@ private[admission] object GoalPhaseNativeReviewAttempt {
             Set("api-declined", "api-failed", "api-uncertain"))
       }
       case "terminated-failure" => outcome.result.isEmpty && (outcome.reason == "provider-terminal-failure" ||
-        (outcome.reason == "review-context-incomplete" && outcome.receipt.exists(_completed_receipt(binding, _, None))))
+        (outcome.reason == "review-context-incomplete" && outcome.receipt.exists(_completed_receipt(binding, _, None))) ||
+        (Set(_no_usable_answer, _evaluation_failed, _route_preparation_failed)(outcome.reason) && outcome.receipt.exists(receipt =>
+          _generic_receipt(binding, receipt) && receipt.facts.hcursor.get[String]("ai.task.disposition").contains(outcome.reason) &&
+            (outcome.reason != _no_usable_answer || WorkflowAiDispatch.refusedAnswers(receipt.facts).nonEmpty))))
       case "uncertain" => _unknown(outcome.reason) && outcome.result.isEmpty
       case "timed-out" => outcome.reason == "provider-timeout" && outcome.result.isEmpty && timeout(binding, outcome).nonEmpty
       case "configuration-error" => outcome.result.isEmpty && _configuration(outcome).nonEmpty
