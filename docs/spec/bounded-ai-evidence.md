@@ -128,6 +128,14 @@ empty file, or another file mode.
 | subject | Production members that changed, that are in the call stack, or that the test names and that have fewer than 120 lines. |
 | signature | Other production declarations that the test or a fixture names. |
 
+A helper of a test file can have an abstract member and several implementations.
+If the same file has at most four members of that name, they are supplied as
+unconfirmed, and a gap still names them. With more than four, none is supplied.
+Members of the name in other files are only named.
+
+The body of one failed test can be a helper of another failed test. It is then
+supplied once and serves both.
+
 If several tests have the reported name, the failing line selects one.
 Otherwise all of them are unconfirmed and a gap names them.
 
@@ -323,8 +331,10 @@ attempt counts, recovery and closure.
   runtime answers from the candidate of the same review.
 - An edit is admitted only inside an issued range and on its exact text.
 - The attempt keeps the decision: the reason, the sizes, the conditions and the
-  requested IDs. It also keeps it when no request is sent. Earlier attempts and
-  packages without a decision keep their meaning.
+  requested IDs. The bounded entries (`sm-goal-task`, `sm-delegate-task` and
+  `sm-test-fix`) also keep it when no request is sent. A Goal Phase repair that
+  is stopped by its size has no attempt and therefore no decision. Earlier
+  attempts and packages without a decision keep their meaning.
 - Every Scala source of the candidate can supply facts, also one that the work
   may not change. The ownership of the work limits its edits only.
 
@@ -373,24 +383,191 @@ failures, diagnostics, symbols of a tool and proposed edits. The same applies to
 such a fact without a recorded basis. An excerpt, and a name that was found in
 the text, belong to the candidate and need no basis.
 
-## Replay of the first input
+## Replay with real inputs
 
-The frozen cases were replayed again on December 28, 2026 without sending them.
-The sizes are bytes of the first input with 4,000 bytes of instructions.
-Contract text is again not included. Real inputs are therefore larger.
+The frozen cases and eleven failed compilations were replayed on December 28,
+2026 with the complete issued work: instructions, contract, issues, checks and
+evidence. **Nothing was sent.** The sizes and classes are therefore replayed, not
+measured with a provider. `WorkflowEvidenceBaseline.place` gives each case one
+class. The records of each case are in ignored local storage.
 
-| Cases | Median before a reduction | Largest | Fit the free route | Fit the local model |
-| --- | ---: | ---: | ---: | ---: |
-| 76 Step reviews | 240,046 | 853,646 | 61 | 3 |
-| 17 repairs with failed tests | 176,713 | 1,442,639 | 15 | 7 |
-| 11 failed compilations | 14,103 | 57,668 | 11 | 11 |
+The local program `ReplayReal` read the retained work of each case and called the
+connected preparation of reviews, failed tests and compiler errors. `real.sh` and
+`real2.sh` start it in several processes. All 105 cases and all 11 compilations
+ended without an error. The delivered limit accepts at most 524,288 bytes. The
+values for 786,432 bytes come from a copy outside the repository in which only
+that constant was larger.
 
-- A case fits if its first input also leaves the reserve free.
-- In 70 reviews and in all repairs every condition is sufficient. The other six
-  reviews have no check result in the replay.
-- Seven compilations have a gap, because they need a fact of a library and no
-  tool was available.
-- The other 15 reviews need to be split. A later Step does this.
+### Classes
+
+In real work, all 78 reviews and 27 repairs stopped because of their size. The
+present ordinary request, which does not contain the selected evidence, fits
+the free route for four of the repairs (240,340 to 450,444 bytes). That is no
+gain: its only source lines come from a warning about `build.sbt`, and it does not
+show the failure. Three of the four now get selected evidence.
+
+| Cases | Local model | Free route | Free route with one follow-up | Split | Outside |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 76 Step reviews | 0 | 37 | 4 | 35 | 0 |
+| 17 repairs with failed tests | 0 | 16 | 0 | 0 | 1 |
+| 11 failed compilations | 11 | 0 | 0 | 0 | 0 |
+| 2 Phase reviews | 0 | 0 | 0 | 0 | 2 |
+| 9 repairs that name only a failed suite | 0 | 0 | 0 | 0 | 9 |
+| 1 repair of generated source | 0 | 0 | 0 | 0 | 1 |
+
+- The 35 reviews need two to four requests. This is a calculation: each changed
+  file with its evidence is one part, and each request carries the contract.
+  The integration review of a split is not included.
+- The remaining repair has 38 failed tests and needs 433,776 bytes. The first
+  request may have 393,216 bytes. One request serves all failed tests of a run,
+  and no split by test exists yet.
+- The diff of a Phase review joins the diffs of its Steps. Their line numbers
+  belong to different candidates, so the selection refuses it. It needs a split
+  by Step or the diff of the whole Phase.
+- The output of nine repairs names the failed suite and no test. Later checks
+  read the test report for this. The report of these runs was not retained.
+- One repair failed in generated source and has no diagnostic in an owned file.
+  The connected preparation would still send its ordinary request with only the
+  lines of `build.sbt`. P36-08 must stop such a request.
+
+The smallest, median and largest complete input in bytes:
+
+| Cases that fit | Smallest | Median | Largest |
+| --- | ---: | ---: | ---: |
+| 41 Step reviews, free route | 141,192 | 314,070 | 388,712 |
+| 16 repairs with failed tests, free route | 113,755 | 167,638 | 363,048 |
+| 11 failed compilations, local model | 34,916 | 60,536 | 66,731 |
+
+### What widens the scope
+
+| Means | Step reviews | Repairs with failed tests |
+| --- | ---: | ---: |
+| Selection, 524,288 bytes with a quarter in reserve | 37 | 16 |
+| One follow-up | 41 | 16 |
+| 786,432 bytes with a quarter in reserve, calculated | 61 | 17 |
+| 524,288 bytes without a reserve, calculated | 60 | not calculated |
+| Split at 524,288 bytes, calculated | 76 | 16 |
+
+- Three quarters of 786,432 bytes are 589,824 bytes. Most of the gain of the
+  larger limit is therefore room that the reserve takes from the smaller one.
+- 786,432 bytes need a change of textus-ai-core first. The reserve needs none.
+- A larger limit loses no case.
+
+### Why the local model gets no review and no failed test
+
+The contract without any evidence has a median of 136,164 bytes in a Step
+review and 55,843 bytes in a repair with failed tests. The room of the local
+model is 75,000 bytes. The largest part is the strategy application, with a median of
+48,022 bytes in reviews and 50,012 bytes in these repairs. It holds the strategy of every
+Step of the Phase. The plan of all Steps adds 23,556 bytes to a review, and two
+forms of the same acceptance contract add 26,276 bytes.
+
+With the own Step only and one acceptance contract, the contract of a review
+would be about 50,500 bytes. Then 970 of the 1,292 changed files would fit
+the local model as one part. No whole review would. Without the strategy, two of the 17
+repairs would fit. These are calculations. P36-08 and P36-09 own the change.
+
+### Known findings
+
+Independent reviewers read only the selected input. They did not know that
+findings existed, and the comparison was made afterwards.
+
+| Sample | Result |
+| --- | --- |
+| 4 Step reviews with 11 known findings | All four gave the recorded verdict `repair`. They found five known findings and part of a sixth, and reported other defects. |
+| 4 repairs with failed tests | One proposed the edit that really repaired the test. Three asked for more evidence and proposed nothing. No edit was wrong. |
+
+- All four sampled reviews had really needed a repair, and one of them found
+  neither of its two known findings. The equal verdicts therefore prove little.
+  A later sample must contain accepted reviews.
+- For 25 reviews that fit, the lines that 56 known findings cite were compared
+  with the input. All 66 cited lines that the change touched are supplied. Of 91
+  other lines, seven are supplied. These are unchanged code.
+- Four of the five missed findings also depend on such unchanged code, for example a
+  consumer that does not know a new outcome, or an operation that a test starts
+  by its name. The cited code of the fifth was supplied.
+- The first check of a failed test showed that helpers with several implementations
+  were left out, although the real repair changed them. They are supplied now.
+  This adds up to 40,697 bytes and changes no class. The repeated check of that
+  case still asked for more evidence, mainly values that exist only when the
+  test runs.
+
+The sample shows that defects can be detected and that a missing fact leads to a
+question instead of a wrong edit. It does not show that a review on selected
+evidence finds as much as a review with the complete repository.
+
+### Requests that were really sent
+
+| Cohort | Eligible | Sent | Accepted first | Accepted | Tokens |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Frozen cases, either route, complete input | 105 | 0 | 0 | 0 | none |
+| Frozen cases, either route, selected input | 105 | 0 | 0 | 0 | none |
+| Failed compilations, either route, with and without facts | 11 | 0 | 0 | 0 | none |
+
+Other repairs were sent with the earlier bounded ranges and are in no cohort above:
+
+- December 18 to 25: 22 repairs were sent, and none was adopted. In 13 the
+  follow-up failed, and nine have no recorded reason. Tokens and time were not
+  collected here.
+- Phase 36: eight repairs were sent by the installed command, which does not have the
+  selection yet. One was accepted.
+
+| Repair | Request bytes | Route | Provider seconds | Tokens | Result |
+| --- | ---: | --- | ---: | ---: | --- |
+| P36-01, 106 | 69,134 | Local | 29.1 | not kept | Not admitted |
+| P36-01, 167 | 81,225 | Local | 23.4 | 21,042 | Not admitted |
+| P36-01, 217 | 267,280 | Free | 8.8 | 73,839 | Accepted |
+| P36-01, 308 | 271,112 | Free | 32.0 | 76,741 | Not admitted |
+| P36-03, 769 | 92,334 | Local, then free | 30.0 and 9.9 | not kept | Local timeout, then not admitted |
+| P36-03, 1237 | 378,017 | Free | 10.1 | not kept | Not admitted |
+| P36-03, 1320 | 378,597 | Free | 7.7 | not kept | Not admitted |
+| P36-05, 1630 | 77,488 | Local | 27.1 | 20,576 | Not admitted |
+
+These seconds are the calls of the provider only.
+
+For the frozen cases, escalations, regressions, time and cost for each accepted
+repair are not measured.
+P36-10 and P36-11 measure them with the same cases. Failed acquisition, stale
+facts and several modules are covered by controlled specifications only:
+`WorkflowEvidenceSelectionSpec`, `FailedTestEvidenceSpec` and
+`ReviewEvidenceSelectionSpec`. A case that a deterministic tool settles is in no cohort.
+
+### Paired compiler causes
+
+The same eleven causes were built with and without facts on the same candidate.
+Every request fits the local model in both forms.
+
+| | Without facts | With facts |
+| --- | ---: | ---: |
+| Smallest | 29,340 | 34,916 |
+| Median | 57,546 | 60,536 |
+| Largest | 61,818 | 66,731 |
+
+No answer was requested, so nothing shows yet whether the facts help.
+
+### Decisions
+
+| Cause | Route | Decision | Reason |
+| --- | --- | --- | --- |
+| Compiler error | Local | Investigate | All cases fit. No answer exists. |
+| Compiler error | Free | Investigate | The next route after the local model. No answer exists. |
+| Failed test | Local | Investigate | No case fits before the contract is reduced. |
+| Failed test | Free | Investigate | 16 of 17 fit. One of four sampled inputs was enough for the repair. |
+| Step review | Local | Investigate | Only parts of a review can fit, after the contract is reduced. |
+| Step review | Free | Investigate | 41 of 76 fit. Known findings were missed in the sample. |
+
+No cohort is enabled by this replay. The earlier input stays available through
+`sm-workflow.goal-phase.evidence-selection`, and no installed command uses the
+selection yet. P36-10 compares real answers before a build with it is installed for ordinary use.
+P36-08 and P36-09 receive these points:
+
+1. Send the strategy, plan and acceptance contract of the own Step only.
+2. Reserve room for a follow-up only if evidence is left that can be requested,
+   or reserve less. This gains nearly as much as the larger limit.
+3. Split a repair by failed test, and a Phase review by Step.
+4. Send no ordinary request whose only source lines come from a warning.
+5. Offer unchanged consumers of a changed value and operations that are started by
+   name as evidence that can be requested.
 
 ## Baselines
 

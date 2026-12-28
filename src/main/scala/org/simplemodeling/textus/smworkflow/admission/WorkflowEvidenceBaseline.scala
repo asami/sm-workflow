@@ -4,7 +4,7 @@ package org.simplemodeling.textus.smworkflow.admission
   * paired compiler cases, and the agreement of sbt and BSP diagnostics.
   * It reads nothing, runs nothing and decides no route.
   * @since   Dec. 25, 2026
-  * @version Dec. 25, 2026
+  * @version Dec. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object WorkflowEvidenceBaseline {
@@ -61,6 +61,110 @@ private[smworkflow] object WorkflowEvidenceBaseline {
       val sorted = values.sorted
       Spread(sorted.head, sorted((sorted.size - 1) / 2), sorted.last)
     }
+
+  // The frozen cases with selected evidence. A replay sends nothing, so it never shows an answer of a model.
+
+  enum Route(val wire: String) {
+    case Local extends Route("local")
+    case Free extends Route("free")
+  }
+
+  /** A first input that was built for one limit. `followup` tells that a condition needs one more request. */
+  final case class First(limit: Int, bytes: Int, followup: Boolean)
+
+  /** One replayed case. `contract` is everything that is sent beside the evidence, and `parts` holds the evidence of each
+    * part of a split alone. `gap` names why no evidence was collected. */
+  final case class Replay(identity: String, cause: String, contract: Int, firsts: Vector[First], parts: Vector[Int],
+    gap: Option[String])
+
+  enum Placement {
+    case Suitable(route: Route, followup: Boolean)
+    /** The number of requests. Each one carries the contract. */
+    case Split(requests: Int)
+    case Outside(reason: String)
+  }
+
+  /** The one class of a case. The local model comes before the free route, and one request before several. */
+  def place(replay: Replay, local: GoalPhaseBoundedContext.Budget, free: GoalPhaseBoundedContext.Budget): Placement = {
+    def _suitable_(route: Route, budget: GoalPhaseBoundedContext.Budget): Option[Placement] =
+      _fitting(replay, budget).sortBy(_.followup).headOption.map(first => Placement.Suitable(route, first.followup))
+    val room = free.firstRoom - replay.contract
+    replay.gap.map(Placement.Outside(_)).orElse(_suitable_(Route.Local, local)).orElse(_suitable_(Route.Free, free)).getOrElse {
+      if (replay.parts.isEmpty) Placement.Outside("no-part-to-split")
+      else if (replay.parts.exists(_ > room)) Placement.Outside("one-part-exceeds-the-limit")
+      else Placement.Split(_requests(replay.parts, room))
+    }
+  }
+
+  private def _fitting(replay: Replay, budget: GoalPhaseBoundedContext.Budget): Vector[First] =
+    replay.firsts.filter(first => first.limit == budget.inputBytes && first.bytes <= budget.firstRoom)
+
+  /** Puts each part into the first request that has room, the largest part first. */
+  private def _requests(parts: Vector[Int], room: Int): Int = parts.sortBy(-_).foldLeft(Vector.empty[Int]) { (used, part) =>
+    used.indexWhere(_ + part <= room) match {
+      case -1 => used :+ part
+      case i => used.updated(i, used(i) + part)
+    }
+  }.size
+
+  /** Cases that fit a budget and no longer fit a larger one. A replay with such a case is not reliable. */
+  def lost(replays: Vector[Replay], smaller: GoalPhaseBoundedContext.Budget, larger: GoalPhaseBoundedContext.Budget): Vector[String] =
+    replays.filter(value => _fitting(value, smaller).nonEmpty && _fitting(value, larger).isEmpty).map(_.identity)
+
+  /** The classes of one cause. `missing` names cases without a replay. They count in `cases`. */
+  final case class Distribution(cause: String, cases: Int, missing: Vector[String], placements: Vector[(Placement, Int)])
+
+  /** `cases` holds the identity and the cause of every frozen case. */
+  def distribute(cases: Vector[(String, String)], replays: Vector[Replay], local: GoalPhaseBoundedContext.Budget,
+    free: GoalPhaseBoundedContext.Budget): Vector[Distribution] = {
+    val known = replays.map(value => value.identity -> value).toMap
+    cases.map(_._2).distinct.map { cause =>
+      val selected = cases.filter(_._2 == cause).map(_._1)
+      val placed = selected.flatMap(known.get).map(place(_, local, free))
+      Distribution(cause, selected.size, selected.filterNot(known.contains), placed.distinct.map(value => value -> placed.count(_ == value)))
+    }
+  }
+
+  /** One request that was really sent. An unknown measurement stays empty and is never read as zero. */
+  final case class Attempt(identity: String, route: Route, ordinal: Int, accepted: Boolean, tokens: Option[Long], millis: Option[Long])
+
+  /** `tokens` and `millis` are the sums over all attempts, also failed ones, or `None` when one of them is unknown. */
+  final case class Cohort(cause: String, route: Route, eligible: Int, attempted: Int, acceptedFirst: Int, accepted: Int,
+    tokens: Option[Long], millis: Option[Long]) {
+    def tokensPerAcceptance: Option[Long] = tokens.filter(_ => accepted > 0).map(_ / accepted)
+    def millisPerAcceptance: Option[Long] = millis.filter(_ => accepted > 0).map(_ / accepted)
+  }
+
+  /** Every cause with every route, also without an attempt or an acceptance. `resolved` names the cases that a deterministic
+    * tool settled. They are in no cohort. */
+  def cohorts(cases: Vector[(String, String)], attempts: Vector[Attempt], resolved: Set[String]): Vector[Cohort] = {
+    val eligible = cases.filterNot(value => resolved(value._1))
+    def _sum_(values: Vector[Option[Long]]): Option[Long] = Option.when(values.nonEmpty && values.forall(_.nonEmpty))(values.flatten.sum)
+    for {
+      cause <- eligible.map(_._2).distinct
+      route <- Route.values.toVector
+      identities = eligible.filter(_._2 == cause).map(_._1)
+      sent = attempts.filter(value => value.route == route && identities.contains(value.identity))
+      accepted = sent.filter(_.accepted)
+    } yield Cohort(cause, route, identities.size, sent.map(_.identity).distinct.size,
+      accepted.filter(_.ordinal == 1).map(_.identity).distinct.size, accepted.map(_.identity).distinct.size,
+      _sum_(sent.map(_.tokens)), _sum_(sent.map(_.millis)))
+  }
+
+  enum Decision(val wire: String) {
+    /** The earlier input stays, because the evidence lowered the quality. */
+    case Retain extends Decision("retain")
+    case Enable extends Decision("enable")
+    case Investigate extends Decision("investigate")
+  }
+
+  /** `fitting` counts the cases of the cohort whose input fits the route. `quality` is empty while it is not known
+    * whether known findings stay detectable. */
+  def decide(cohort: Cohort, fitting: Int, quality: Option[Boolean]): Decision = quality match {
+    case Some(false) => Decision.Retain
+    case Some(true) if cohort.accepted > 0 && fitting > 0 => Decision.Enable
+    case _ => Decision.Investigate
+  }
 
   enum CompilerOperation {
     case Compile, TestCompile

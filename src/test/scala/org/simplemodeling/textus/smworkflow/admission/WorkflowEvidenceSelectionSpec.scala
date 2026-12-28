@@ -589,6 +589,60 @@ final class WorkflowEvidenceSelectionSpec extends AnyWordSpec with Matchers with
       And("the work is refused with its size when they do not fit")
       prepareFirst(_request(collection, files, diff), Budget(200, 0, 131072, 22000)) shouldBe a[Left[?, ?]]
     }
+
+    "supply a test body once that is also a helper of another failed test" in {
+      Given("two failed tests, where the group of the first one holds the helper that the second one calls")
+      val spec = "src/test/scala/sample/GroupSpec.scala"
+      val files = Vector(spec -> ("package sample\n\nclass GroupSpec extends AnyWordSpec {\n  \"A group\" should {\n    def helper(): String = \"unique-helper-text\"\n" +
+        "    \"run\" in {\n      helper() shouldBe \"a\"\n    }\n  }\n  \"A second\" should {\n    \"run\" in {\n      helper() shouldBe \"b\"\n    }\n  }\n}\n"))
+      val diff = "diff --git a/" + spec + " b/" + spec + "\n--- a/" + spec + "\n+++ b/" + spec +
+        "\n@@ -5,1 +5,1 @@\n-    def helper(): String = \"old\"\n+    def helper(): String = \"unique-helper-text\"\n"
+      def _failed_(test: String, line: Int, calls: Int*) = IncrementalSbtFailureDiagnosis.FailedTest("sample.GroupSpec", test, "no match", None,
+        Some(IncrementalSbtFailureDiagnosis.TestSite("GroupSpec.scala", line, None)),
+        calls.toVector.map(IncrementalSbtFailureDiagnosis.TestSite("GroupSpec.scala", _, Some("sample.GroupSpec"))), IncrementalSbtFailureDiagnosis.FailedTestSource.values.head)
+      When("the evidence is collected")
+      val found = FailedTestEvidence.select(FailedTestEvidence.Input(_candidate, "test", "log",
+        Vector(_failed_("A group should fail here", 5), _failed_("A second should run", 12, 5)), diff, Vector.empty),
+        new Lookups[Found](_candidate, LookupLimits(1000, 100000), () => 0L), _index(files)).fold(f => fail(f.toString), _.collection)
+      Then("no helper excerpt lies within a test body that is supplied")
+      val ranges = found.items.flatMap(i => i.fact match {
+        case Fact.Excerpt(WorkflowEvidenceForm.Location(`spec`, Some(r)), _) if Set("test", "fixture")(i.identity.takeWhile(_ != ':')) =>
+          Some((i, r.firstLine, r.lastLine))
+        case _ => None
+      })
+      ranges.combinations(2).exists { case Vector(x, y) => x._2 <= y._2 && y._3 <= x._3 || y._2 <= x._2 && x._3 <= y._3; case _ => false } shouldBe false
+      And("the body serves both failures and keeps its changed line")
+      val body = ranges.filter((_, a, b) => a <= 5 && 5 <= b).map(_._1)
+      body.map(_.serves.toSet) shouldBe Vector(Set("failed-test-1", "failed-test-2"))
+      encode(found) should include("unique-helper-text")
+    }
+
+    "follow a helper of the test file that has several implementations" in {
+      Given("a failed test whose helper has an abstract member with two implementations, and other files with the same names")
+      val spec = "src/test/scala/sample/EpisodeSpec.scala"
+      def _failed_(implementations: Int): Collection = {
+        val files = Vector(spec -> ("package sample\n\nclass EpisodeSpec extends AnyWordSpec {\n  \"An episode\" should {\n    \"end\" in {\n" +
+          "      advance() shouldBe \"Terminal\"\n    }\n  }\n  private def advance(): String = answer(\"work\")\n  private trait Episode {\n" +
+          "    def answer(work: String): String\n  }\n" + (1 to implementations).map(i =>
+            s"  private class Episode$i extends Episode {\n    def answer(work: String): String = work + \"-$i\"\n  }\n").mkString + "}\n")) ++
+          (1 to 3).map(i => s"src/main/scala/sample/Other$i.scala" -> s"package sample\n\nclass Other$i {\n  def answer(work: String): String = \"other-$i\"\n}\n")
+        val failure = Vector(IncrementalSbtFailureDiagnosis.FailedTest("sample.EpisodeSpec", "An episode should end", "\"work-1\" did not equal \"Terminal\"", None,
+          Some(IncrementalSbtFailureDiagnosis.TestSite("EpisodeSpec.scala", 6, None)), Vector.empty, IncrementalSbtFailureDiagnosis.FailedTestSource.values.head))
+        FailedTestEvidence.select(FailedTestEvidence.Input(_candidate, "test", "log", failure, "", Vector.empty),
+          new Lookups[Found](_candidate, LookupLimits(1000, 100000), () => 0L), _index(files)).fold(f => fail(f.toString), _.collection)
+      }
+      When("the evidence is collected")
+      val found = _failed_(2)
+      Then("the implementations of the same file are supplied, and those of other files are not")
+      val text = encode(found)
+      text should (include("-1") and include("-2") and not include "other-1")
+      And("a gap still tells that the text does not decide between them")
+      found.gaps.map(_.detail).mkString should include("name with several definitions: answer")
+      And("a name with many implementations is only listed")
+      val many = _failed_(6)
+      many.items.count(_.identity.startsWith("fixture:")) shouldBe 1
+      many.gaps.map(_.detail).mkString should include("name with several definitions: answer")
+    }
   }
 
   "The reduction of an input" should {

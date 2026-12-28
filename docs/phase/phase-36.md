@@ -291,6 +291,15 @@ where first-request acceptance improves or equivalent quality costs less.
 Retain the baseline for regressions or inconclusive samples. Supply measured
 limitations to Phase 28.3 and remaining Phase 25.5/25.6 work.
 
+**Result of December 28, 2026.** The [replay with real inputs](../spec/bounded-ai-evidence.md#replay-with-real-inputs)
+sent nothing. The free route takes 41 of 76 stopped Step reviews and 16 of 17
+repairs with failed tests. All 11 failed compilations fit the local model. No review and no failed
+test fits the local model, because the strategy and the plan of the whole Phase
+are part of every request. The checkpoint is therefore passed for the free route
+and open for the local route. P36-08 reduces the contract, P36-09 splits, and
+Checkpoint 2 replays the cases again. A limit of 768 KiB would take 61 of the
+reviews. 512 KiB without the reserve for a follow-up would take 60.
+
 ### P36-06 — Shared evidence form
 
 Define the form before P36-01. Name five provider roles: BuildProvider for

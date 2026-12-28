@@ -27,6 +27,8 @@ private[smworkflow] object FailedTestEvidence {
   private val _fixture_depth = 2
   private val _not_searched = "definitions not searched"
   private val _definitions_per_name = 2
+  /** An abstract member of a test file and its implementations there. */
+  private val _definitions_in_file = 4
   /** A longer declaration under test that did not change is given by its signature. */
   private val _long_member = 120
 
@@ -41,7 +43,7 @@ private[smworkflow] object FailedTestEvidence {
       val results = failures.map((identity, values) => _one(input, identity, values.distinct, changedblocks, lookups, index))
       val request = Request(TaskKind.FailedTest, input.candidate, failures.map((identity, values) =>
         Requirement(identity, "Correct the failed test " + values.head.test + " of " + values.head.suite, Vector(Role.Build, Role.Semantic))))
-      val items = _join(results.flatMap(_.items))
+      val items = _within_tests(_join(results.flatMap(_.items)))
       val symbols = items.filter(_.fact.role.contains(Role.Semantic))
       val rest = _unnamed(changedblocks, results.flatMap(_.pieces))
       // The header of a type that a test names is a part of what failed. Its members are named on their own.
@@ -121,6 +123,22 @@ private[smworkflow] object FailedTestEvidence {
   /** The same excerpt can serve several failed tests. */
   private def _join(items: Vector[Item]): Vector[Item] = items.groupBy(_.identity).toVector.sortBy(_._1)
     .map((_, same) => same.head.copy(serves = same.flatMap(_.serves).distinct))
+
+  /** A test body of one failure can be a helper of another one. Its text and its changed lines are then supplied once. */
+  private def _within_tests(items: Vector[Item]): Vector[Item] = {
+    def _place_(item: Item, relation: String): Option[(String, Range)] = item.fact match {
+      case Fact.Excerpt(Location(path, Some(range)), _) if item.identity.startsWith(relation + ":") => Some(path -> range)
+      case _ => None
+    }
+    val tests = items.flatMap(i => _place_(i, "test").map(i -> _))
+    val holders = items.flatMap(i => _place_(i, "fixture").flatMap((path, range) => tests.collectFirst {
+      case (test, (`path`, outer)) if outer.firstLine <= range.firstLine && range.lastLine <= outer.lastLine &&
+        (test.origin == Origin.ToolFact || test.origin == i.origin) => i -> test.identity
+    }))
+    val covered = holders.map(_._1.identity).toSet
+    items.filterNot(i => covered(i.identity)).map(i =>
+      i.copy(serves = (i.serves ++ holders.filter(_._2 == i.identity).flatMap(_._1.serves)).distinct))
+  }
 
   private def _one(input: Input, identity: String, failures: Vector[D.FailedTest], changed: Vector[Block],
     lookups: Names, index: Index): Part = {
@@ -285,20 +303,26 @@ private[smworkflow] object FailedTestEvidence {
     val results = names.map { reference =>
       // Of several definitions with one name, a changed one is the likely cause.
       def _touched_(d: Definition): Boolean = changed.exists(b => b.path == d.path && (b.added ++ b.removed.map(_._1)).exists(d.declaration.contains))
+      // The members of the same test file are the closest ones. The gap stays, because the text does not decide.
+      def _several_(values: Vector[Definition]): (Vector[Definition], Option[String]) = {
+        val own = values.filter(d => d.path == piece.source.file.path && d.declaration.kind == DeclarationKind.Member)
+        (if (own.size <= _definitions_in_file) own else Vector.empty) -> Some("name with several definitions: " + reference.name)
+      }
       search(piece.source, reference, lookups, index) match {
-        case Left(missing) => Left(_not_searched + ": " + missing.detail)
-        case Right(Matched.Unconnected) => Left("name that the candidate defines, without a visible connection: " + reference.text)
-        case Right(Matched.Nothing) => Right(Vector.empty)
-        case Right(Matched.Named(values)) => Either.cond(values.size <= _definitions_per_name, values, "name with several definitions: " + reference.name)
+        case Left(missing) => Vector.empty -> Some(_not_searched + ": " + missing.detail)
+        case Right(Matched.Unconnected) => Vector.empty -> Some("name that the candidate defines, without a visible connection: " + reference.text)
+        case Right(Matched.Nothing) => Vector.empty -> None
+        case Right(Matched.Named(values)) => if (values.size <= _definitions_per_name) values -> None else _several_(values)
         case Right(Matched.Possible(values)) =>
           val known = if (values.size > 1 && values.exists(_touched_)) values.filter(_touched_) else values
-          Either.cond(known.size == 1, known, "name with several definitions: " + reference.name)
+          if (known.size == 1) known -> None else _several_(known)
       }
     }
-    val pieces = results.collect { case Right(values) => values }.flatten.distinct
+    val reasons = results.flatMap(_._2)
+    val pieces = results.flatMap(_._1).distinct
       .flatMap(d => index.source(d.path).map(Piece(_, d.declaration)))
-    val refused = results.exists { case Left(reason) => reason.startsWith(_not_searched); case _ => false }
+    val refused = reasons.exists(_.startsWith(_not_searched))
     val hidden = if (refused) Vector.empty else names.flatMap(n => index.unscanned(n.name)).distinct
-    (pieces, results.collect { case Left(reason) => reason }.distinct, hidden)
+    (pieces, reasons.distinct, hidden)
   }
 }

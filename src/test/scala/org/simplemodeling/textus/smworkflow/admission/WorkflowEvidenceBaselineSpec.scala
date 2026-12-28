@@ -9,7 +9,7 @@ import WorkflowEvidenceBaseline.CompilerParity as P
 
 /** Measures earlier inputs and names the recorded compiler failures that later Steps compare with.
   * @since   Dec. 25, 2026
-  * @version Dec. 25, 2026
+  * @version Dec. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -78,6 +78,108 @@ final class WorkflowEvidenceBaselineSpec extends AnyWordSpec with Matchers with 
       summaries.head.diff shouldBe Some(B.Spread(10, 10, 30))
       summaries.head.changedFiles shouldBe Some(B.Spread(2, 2, 20))
       summaries(1).diff shouldBe None
+    }
+  }
+
+  "The replay of the frozen cases" should {
+    val local = GoalPhaseBoundedContext.Budget.local
+    val free = GoalPhaseBoundedContext.Budget.free(524288)
+    val larger = GoalPhaseBoundedContext.Budget.free(786432)
+    def _replay_(identity: String, contract: Int, firsts: Vector[B.First], parts: Vector[Int] = Vector.empty,
+      gap: Option[String] = None): B.Replay = B.Replay(identity, "review", contract, firsts, parts, gap)
+    def _first_(budget: GoalPhaseBoundedContext.Budget, bytes: Int, followup: Boolean = false): B.First =
+      B.First(budget.inputBytes, bytes, followup)
+
+    "name the smallest route that takes a case, or why none does" in {
+      Given("cases for each class")
+      val cases = Vector(
+        _replay_("both", 40000, Vector(_first_(free, 90000), _first_(local, local.firstRoom))) -> B.Placement.Suitable(B.Route.Local, false),
+        _replay_("local-reserve", 40000, Vector(_first_(local, local.firstRoom + 1), _first_(free, 90000))) -> B.Placement.Suitable(B.Route.Free, false),
+        _replay_("followup", 40000, Vector(_first_(free, free.firstRoom, true))) -> B.Placement.Suitable(B.Route.Free, true),
+        _replay_("split", 193216, Vector.empty, Vector(120000, 90000, 80000, 100000)) -> B.Placement.Split(2),
+        _replay_("large-part", 193216, Vector.empty, Vector(1000, 200001)) -> B.Placement.Outside("one-part-exceeds-the-limit"),
+        _replay_("one", 193216, Vector(_first_(larger, 400000))) -> B.Placement.Outside("no-part-to-split"),
+        _replay_("no-evidence", 1000, Vector(_first_(local, 2000)), gap = Some("only-the-suite-is-named")) -> B.Placement.Outside("only-the-suite-is-named"))
+
+      When("they are placed")
+      val placed = cases.map(value => B.place(value._1, local, free))
+
+      Then("each one has its class, and the room for a follow-up stays free")
+      placed shouldBe cases.map(_._2)
+    }
+
+    "keep every case in the counts of its cause" in {
+      val sizes = Gen.choose(1, 900000)
+      val cases = Gen.listOf(for {
+        cause <- Gen.oneOf("review", "failed-test", "compile")
+        contract <- Gen.choose(1, 200000)
+        firsts <- Gen.listOf(Gen.zip(Gen.oneOf(local, free, larger), sizes, Gen.oneOf(true, false)))
+        parts <- Gen.listOf(sizes)
+        gap <- Gen.option(Gen.const("gap"))
+        gone <- Gen.oneOf(true, false, false)
+      } yield (cause, contract, firsts.toVector.map(_first_(_, _, _)), parts.toVector, gap, gone)).map(_.toVector.zipWithIndex)
+      val property = Prop.forAll(cases) { values =>
+        val names = values.map((value, i) => s"c$i" -> value._1)
+        val replays = values.collect { case ((cause, contract, firsts, parts, gap, false), i) => B.Replay(s"c$i", cause, contract, firsts, parts, gap) }
+        val found = B.distribute(names, replays, local, free)
+        found.map(_.cases).sum == values.size && found.forall(value => value.cases == value.missing.size + value.placements.map(_._2).sum) &&
+          found.flatMap(_.missing).size == values.size - replays.size
+      }
+      Test.check(Test.Parameters.default, property).passed shouldBe true
+    }
+
+    "give each request of a split no more than its room" in {
+      val property = Prop.forAll(Gen.nonEmptyListOf(Gen.choose(1, 200000)), Gen.choose(0, 190000)) { (parts, contract) =>
+        val room = free.firstRoom - contract
+        B.place(_replay_("s", contract, Vector.empty, parts.toVector), local, free) match {
+          case B.Placement.Split(requests) => requests <= parts.size && requests.toLong * room >= parts.map(_.toLong).sum
+          case B.Placement.Outside(_) => parts.exists(_ > room)
+          case _ => false
+        }
+      }
+      Test.check(Test.Parameters.default, property).passed shouldBe true
+    }
+
+    "name a case that a larger limit loses" in {
+      val kept = _replay_("kept", 1000, Vector(_first_(free, 300000), _first_(larger, 310000)))
+      val lost = _replay_("lost", 1000, Vector(_first_(free, 300000)))
+      B.lost(Vector(kept, lost), free, larger) shouldBe Vector("lost")
+      B.lost(Vector(kept), free, larger) shouldBe Vector.empty
+    }
+  }
+
+  "The accepted answers" should {
+    val cases = Vector("t1" -> "failed-test", "t2" -> "failed-test", "t3" -> "failed-test", "t4" -> "failed-test", "c1" -> "compile")
+
+    "count every eligible case, also without an attempt" in {
+      Given("one accepted answer, one that needed a second attempt, an unknown time and a case that a tool settled")
+      val attempts = Vector(
+        B.Attempt("t1", B.Route.Free, 1, true, Some(70000), Some(1000)),
+        B.Attempt("t2", B.Route.Free, 1, false, Some(80000), None),
+        B.Attempt("t2", B.Route.Free, 2, true, Some(90000), Some(3000)),
+        B.Attempt("t4", B.Route.Local, 1, true, Some(5), Some(5)))
+
+      When("the cohorts are formed")
+      val found = B.cohorts(cases, attempts, Set("t4"))
+
+      Then("failed attempts add their tokens, an unknown time stays unknown, and a cohort without an attempt is listed")
+      found.map(value => (value.cause, value.route, value.eligible, value.attempted, value.acceptedFirst, value.accepted, value.tokens, value.millis)) shouldBe Vector(
+        ("failed-test", B.Route.Local, 3, 0, 0, 0, None, None),
+        ("failed-test", B.Route.Free, 3, 2, 1, 2, Some(240000L), None),
+        ("compile", B.Route.Local, 1, 0, 0, 0, None, None),
+        ("compile", B.Route.Free, 1, 0, 0, 0, None, None))
+      found(1).tokensPerAcceptance shouldBe Some(120000L)
+      found(1).millisPerAcceptance shouldBe None
+      found.head.tokensPerAcceptance shouldBe None
+    }
+
+    "enable a cohort only with an accepted answer and proven quality" in {
+      def _cohort_(accepted: Int): B.Cohort = B.Cohort("failed-test", B.Route.Free, 3, accepted, accepted, accepted, None, None)
+      B.decide(_cohort_(1), 2, Some(true)) shouldBe B.Decision.Enable
+      B.decide(_cohort_(1), 2, Some(false)) shouldBe B.Decision.Retain
+      B.decide(_cohort_(1), 2, None) shouldBe B.Decision.Investigate
+      B.decide(_cohort_(0), 2, Some(true)) shouldBe B.Decision.Investigate
+      B.decide(_cohort_(1), 0, Some(true)) shouldBe B.Decision.Investigate
     }
   }
 
