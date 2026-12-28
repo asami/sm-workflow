@@ -166,6 +166,8 @@ lazy val cncfSourceSettings: Seq[Def.Setting[_]] = cncfSourceProject.toSeq.flatM
   }
 ) }
 
+lazy val requireBraces = taskKey[Unit]("Refuses indentation syntax in the handwritten main sources")
+
 // A real authoring target, separate from deliberately rule-violating lint inputs
 // and legacy mixed consumer scopes. Compile owns the B02 model and selected B04
 // generated representatives; Test discovers each consumer specification once.
@@ -416,6 +418,29 @@ lazy val root: Project = project
     name := moduleName.value,
     version := ProjectYamlBuild.version(projectIdentityEvidence.value, cozyProjectMetadata.value),
     scalaVersion := ProjectYamlBuild.requiredValue(cozyProjectMetadata.value, "build.scalaVersion"),
+    // Braces everywhere. Generated main sources still use indentation, so the option
+    // cannot cover Compile; its handwritten sources go through the parser instead.
+    Test / scalacOptions += "-no-indent",
+    requireBraces := {
+      val log = streams.value.log
+      val jars = scalaInstance.value.allJars.toSeq
+      val output = streams.value.cacheDirectory / "require-braces-output"
+      IO.createDirectory(output)
+      val check = FileFunction.cached(streams.value.cacheStoreFactory.sub("require-braces"),
+        FileInfo.hash, FileInfo.exists) { (changes, _) =>
+        val changed = (changes.modified -- changes.removed).toSeq.map(_.getAbsolutePath).sorted
+        if (changed.nonEmpty) {
+          val exit = Fork.java(ForkOptions().withOutputStrategy(LoggedOutput(log)).withRunJVMOptions(Vector("-Xss8m")),
+            Seq("-cp", Path.makeString(jars), "dotty.tools.dotc.Main", "-usejavacp", "-color:never",
+              "-no-indent", "-Ystop-after:parser", "-d", output.getAbsolutePath) ++ changed)
+          if (exit != 0) sys.error("Handwritten Scala sources must use braces, not indentation")
+        }
+        changes.checked
+      }
+      check((Compile / unmanagedSources).value.filter(_.getName.endsWith(".scala")).toSet)
+      ()
+    },
+    Compile / compile := (Compile / compile).dependsOn(requireBraces).value,
     resolvers += Resolver.defaultLocal,
     resolvers += "SimpleModeling.org" at "https://www.simplemodeling.org/repository/maven",
     libraryDependencies ++= ProjectYamlBuild.dependencies(cozyProjectMetadata.value),

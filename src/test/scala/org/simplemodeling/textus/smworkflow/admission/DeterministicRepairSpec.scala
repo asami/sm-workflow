@@ -143,7 +143,7 @@ final class P17MetalsSnapshotRecoverySpec extends AnyWordSpec with Matchers with
 /** Executable specification for bounded diagnostic proposals.
   * @since   Nov. 22, 2026
   *  version Nov. 28, 2026
-  * @version Dec. 24, 2026
+  * @version Dec. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -760,7 +760,7 @@ final class DeterministicRepairSpec extends AnyWordSpec with Matchers with Given
       Files.createDirectories(source.getParent)
       Files.writeString(source, if (lint) (if (rollback) "final object RepairExample {\n  val value: Int = \"broken\"\n}\n" else "final object RepairExample {}\n")
         else "object RepairExample {}\n\n\n")
-      Files.writeString(root.resolve("repository/project.yaml"), "validation:\n  metals:\n    enabled: false\n  sharedScalaLint: true\n")
+      Files.writeString(root.resolve("repository/project.yaml"), "validation:\n  metals:\n    enabled: false\n  scalafix:\n    enabled: false\n  sharedScalaLint: true\n")
       Files.writeString(root.resolve("repository/.scalafix.conf"), "rules = []\n\n\n")
       if (lint) {
         val baseline = take(WorkflowScalaLintParameters.resolveSelectionC(org.simplemodeling.scalalint.ScalaLintProfiles.Selection("none", "none"), None)).rules
@@ -1417,10 +1417,11 @@ while True:
             { causes = current.history.map(_.causation.value); () }))
           causes.count(_ == DeterministicRepair.applyIntentCause) shouldBe 2
           causes.count(_ == "ordered-deterministic-repair:apply:result") shouldBe 2
-          causes.count(_ == DeterministicRepair.rollbackIntentCause) shouldBe 1
-          causes.count(_ == "ordered-deterministic-repair:rollback:result") shouldBe 1
+          causes.count(_ == CompileRepairRestore.intentCause) shouldBe 1
+          causes.count(_ == CompileRepairRestore.resultCause) shouldBe 1
+          causes should not contain DeterministicRepair.rollbackIntentCause
         } else if (noAction) {
-          Then("the observed Metals result and Scalafix decision precede the delegated repair")
+          Then("the observed Metals result precedes the delegated repair, with no Scalafix stage between them")
           resumed.work.map(_.kind) shouldBe Some("RepairStep")
           Files.readString(source) shouldBe original
           val route = _repair_log_events(root.resolve("repository"))
@@ -1431,16 +1432,12 @@ while True:
             _event_("metals", "launched", "Exited(0)") should be >= 0
             Vector("no-action", "incompatible", "timed-out").map(_event_("metals", "result", _)).find(_ >= 0).getOrElse(-1)
           }
-          val scalafix = _event_("scalafix", "skip", "ProcedureSyntax:diagnostic-not-applicable:1")
           val ai = _event_("included-ai", "not-dispatched", "dispatch-policy-absent")
           withClue(route.map(_repair_log_field(_, "reason"))) {
             metals should be >= 0
-            scalafix should be > metals
-            ai should be > scalafix
-            route.exists(event => _repair_log_field(event, "tool") == "scalafix" &&
-              _repair_log_field(event, "event") == "dispatch") shouldBe false
-            val opportunity = _repair_log_field(route(metals), "opportunityId")
-            Vector(route(scalafix), route(ai)).map(_repair_log_field(_, "opportunityId")) shouldBe Vector(opportunity, opportunity)
+            ai should be > metals
+            route.map(_repair_log_field(_, "tool")) should not contain "scalafix"
+            _repair_log_field(route(ai), "opportunityId") shouldBe _repair_log_field(route(metals), "opportunityId")
           }
         } else {
         Then("the native file update is revalidated and the same Step reaches independent review")

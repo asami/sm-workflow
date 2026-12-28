@@ -362,67 +362,38 @@ selected safety/security/equality rules above. Preserve error, warning,
 unverified and unavailable distinctions; add no private analysis engine. Reuse
 the existing runtime-owned lint/FIX/evidence route and applicable compiler checks.
 
-#### Structural layout: braces outside expression leaves
+#### Structural layout: braces everywhere
 
-Selected 2026-11-09: the Scala 3 baseline includes planned
-`NoStructuralIndentation`. Structure uses explicit `{ ... }`; indentation syntax
-is permitted only in terminal implementation-expression regions. This applies
-to selected handwritten Compile/Test sources under every source style. Generated
-Scala 3 follows the same policy through generator-output qualification, while
-remaining excluded from the handwritten lint source set.
+Selected 2026-12-28, replacing the selection of 2026-11-09. Handwritten Scala
+source uses explicit `{ ... }` for every body and every block. Indentation syntax
+is not used, also not in the leaves of an expression. An accidental change of
+indentation can change the meaning of a program that still compiles.
 
-"AST leaf" here means a terminal implementation region, not literally a node
-without children: an if/match expression or lambda still has AST children. The
-lint contract distinguishes structural definition/composition from that region:
+- The compiler option `-no-indent` enforces the rule. This repository compiles
+  its tests with it, and `requireBraces` checks the handwritten main sources
+  with it before their compilation. Generated sources are outside this check,
+  because the Cozy generator still emits indentation syntax.
+- Other projects convert only a file that a feature or a repair changes, at the
+  time of that change. No bulk conversion is required.
+- Bodyless declarations and single expressions need no braces only because of
+  this rule.
 
-| Region | Required syntax |
-| --- | --- |
-| Package bodies; class/trait/object/enum bodies; given implementation and extension-group bodies | Explicit braces whenever a body/region is present. Bodyless declarations and single-expression aliases are not errors merely for having no braces. |
-| Component/Service/Operation composition; DSL blocks declaring domain/framework hierarchy or public API structure | Explicit braces. Being passed as a lambda does not make a structural DSL block an allowed leaf. |
-| Terminal method implementation expressions, ordinary computation lambdas, local control flow and terminal DSL expressions | Indentation syntax may be used where the region introduces no further structural definition/composition. Ordinary local value bindings alone do not define an API hierarchy. |
+The lint rule `NoStructuralIndentation` allows indentation in the leaves and
+rejects it in structural bodies. It stays available, and the shared baseline does
+not select it. A project can still select it in `.scalafix.conf`.
 
-For example, reject `class Greeter:` but allow the following terminal method
-implementation inside the explicitly delimited class:
+Scalafmt must preserve braces. Do not enable a rewrite that removes optional
+braces. A successful formatter run is no evidence of this rule.
 
-```scala
-class Greeter {
-  def greeting(name: String): String =
-    if name.isEmpty then
-      "hello"
-    else
-      s"hello, $name"
-}
-```
+Reference:
+[Scala 3 optional braces](https://docs.scala-lang.org/scala3/reference/other-new-features/indentation.html).
 
-An indented block containing a nested structural declaration/composition is not
-an allowed leaf; give that enclosing region explicit braces. Structural rules
-also apply to declarations nested in otherwise permitted expression regions.
-An end marker does not substitute for the required structural braces. Scala 3
-keywords such as then/do/using, type-ascription colons, comments and strings are
-not forbidden merely by their spelling. This is a structure policy, not a ban
-on Scala 3 syntax or a line-count/indent-depth limit.
+#### Formatter settings
 
-Implement the shared rule using parsed tree context plus original source tokens
-and positions to distinguish braces from indentation; an abstract tree or a
-regex over colons alone is insufficient. Known framework DSL structure uses its
-qualified contract/symbols rather than a method-name-only ban. Report unresolved
-DSL classification honestly instead of certifying it as a safe leaf. Qualify
-actual supported parser/dialect versions and diagnostic locations. No separate
-analysis engine or runtime guard is introduced.
-
-Scalafmt handles supported whitespace/layout normalization; its selected settings
-must preserve required structural braces. Do not enable a blanket optional-brace
-removal rewrite or a global no-indent setting that defeats the permitted leaf
-syntax. A successful formatter or compiler run alone is not evidence of this
-structural rule. Retain valid/invalid paired fixtures, including nested/anonymous
-definitions, given/extension/enum/package bodies, structural DSL lambdas and
-ordinary expression lambdas. No automatic bulk syntax rewrite is required.
-
-This policy aligns with the existing
-[CNCF indentation rule](../../../goldenport-cncf/docs/rules/repository-rules.md#scala-3-indentation-style-rule).
-Implementation references:
-[Scalafix trees/tokens/positions](https://scalacenter.github.io/scalafix/docs/developers/api.html)
-and [Scala 3 optional braces](https://docs.scala-lang.org/scala3/reference/other-new-features/indentation.html).
+sm-workflow has its own Scalafmt settings. They are merged with the
+`.scalafmt.conf` of the project, and the result is passed to the tool as a
+parameter. The project wins for each item. The own settings contain
+`docstrings.style = keep`, so that the layout of doc comments stays as written.
 
 ### Stage 2: strict generated and AI-authored Scala 3
 

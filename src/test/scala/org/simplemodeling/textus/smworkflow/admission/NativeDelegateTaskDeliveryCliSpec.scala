@@ -22,7 +22,7 @@ import scala.jdk.CollectionConverters.*
 /** Public packaged-host transport with specification-owned return data.
   * @since   Nov.  7, 2026
   *  version Nov. 18, 2026
-  * @version Dec. 24, 2026
+  * @version Dec. 28, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.PackagedRuntimeTestDeclaration])
@@ -40,7 +40,7 @@ final class NativeDelegateTaskDeliveryCliSpec extends AnyWordSpec with Matchers 
         scenario.callService(service, operation, args)
       // The ordinary control omits retained state/work. Read those exact
       // public owners before inspecting delivery, never Advance to fill them.
-      extension (output: F.Result)
+      extension (output: F.Result) {
         def delegateView: V.DelegateTaskView = {
           withClue(output.boundedDiagnostic) { output.exitCode shouldBe 0 }
           val control = output.businessBounded[V.DelegateTaskView]
@@ -72,6 +72,7 @@ final class NativeDelegateTaskDeliveryCliSpec extends AnyWordSpec with Matchers 
           withClue("Missing retained delegate state; " + output.boundedDiagnostic) { view.state.nonEmpty shouldBe true }
           view
         }
+      }
       val base = chatRequest("large-resource-fixture")
       val request = base.copy(reviewRequired = false, scalaLint = "off",
         delegation = base.delegation.copy(publicationTarget = None, artifactCoordinates = Vector.empty,

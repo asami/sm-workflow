@@ -18,7 +18,7 @@ import GoalPhaseNativeWork as W
 /** Candidate-bound use of an already executed, read-only Scalafix check.
   * @since   Nov. 24, 2026
   *  version Nov. 27, 2026
-  * @version Dec. 24, 2026
+  * @version Dec. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object ScalaLintRepair {
@@ -78,20 +78,36 @@ private[smworkflow] object ScalaLintRepair {
   def procedureRendered(material: CompilerMaterial): Option[String] = {
     val diagnostic = material.diagnostic
     val lines = material.document.text.split("\\n", -1).toVector
-    val message = "Procedure syntax no longer supported; `: Unit =` should be inserted here"
+    // The first text is the migration message; an ordinary Scala 3 compile reports the second.
+    val messages = Vector("Procedure syntax no longer supported; `: Unit =` should be inserted here",
+      "'=' expected, but '{' found")
     for {
       (span, token) <- DeterministicRepair.compilerDiagnosticSelection(material)
       point = span.start
       line <- lines.lift(point.line)
-      if diagnostic.message.linesIterator.exists(_.trim.endsWith(message)) &&
+      if diagnostic.message.linesIterator.exists(row => messages.exists(row.trim.endsWith)) &&
         token == "{" && !material.document.text.contains('\r') &&
         point.character > 0 && point.character < line.length && line.charAt(point.character) == '{' &&
-        line.take(point.character).matches(" +def [A-Za-z_][A-Za-z0-9_]* ") &&
+        line.take(point.character).matches(" +(?:(?:override|final|private|protected) )*def [A-Za-z_][A-Za-z0-9_]*(?:\\([^()]*\\))* ") &&
         DeterministicRepair.codeAtLine(lines, point.line)
       before = point.character - 1
       replacement = line.take(before) + ": Unit =" + line.drop(before)
     } yield lines.updated(point.line, replacement).mkString("\n")
   }
+
+  /** Corrections whose exact text follows from the compiler message alone. All
+    * messages of one file are corrected together, from the last line upward so
+    * that every reported position stays valid. */
+  def fixedRendered(materials: Vector[CompilerMaterial]): Option[String] =
+    materials.headOption.flatMap { first =>
+      val same = materials.filter(_.document == first.document).distinctBy(_.diagnostic.range.start.line)
+        .sortBy(-_.diagnostic.range.start.line)
+      val text = same.foldLeft(first.document.text) { (current, material) =>
+        val shown = material.copy(document = material.document.copy(text = current))
+        unusedImportRendered(shown).orElse(procedureRendered(shown)).getOrElse(current)
+      }
+      Option.when(text != first.document.text)(text)
+    }
 
   /** Called only with the actual Observed SBT target; no current-config reread. */
   def attest(checkIdentity: String, input: SbtLintInput): Option[Attestation] = Try {
@@ -282,7 +298,7 @@ private[smworkflow] object ScalaLintRepair {
     }
   }
 
-  private def _ordinary(candidate: GoalPhaseNativeCandidate.Saved, validation: GoalPhaseNativeValidation.Saved,
+  private[admission] def ordinary(candidate: GoalPhaseNativeCandidate.Saved, validation: GoalPhaseNativeValidation.Saved,
     source: InstanceRecord): Boolean =
     DeterministicRepair.retainedPrefix(candidate.record, validation.record) &&
       DeterministicRepair.retainedPrefix(validation.record, source) &&
@@ -305,7 +321,7 @@ private[smworkflow] object ScalaLintRepair {
     val selected = for {
       located <- finding(validation.payload)
       root <- Try(Path.of(session.started.receipt.payload.value.root)).toOption
-      if _ordinary(candidate, validation, source)
+      if ordinary(candidate, validation, source)
       path <- handwrittenPath(root, located.reportedPath)
       if _handwritten(path, owned, candidate)
     } yield (located, root, path)
@@ -324,7 +340,7 @@ private[smworkflow] object ScalaLintRepair {
     val proof = for {
       located <- finding(validation.payload)
       root <- Try(Path.of(session.started.receipt.payload.value.root)).toOption
-      if _ordinary(candidate, validation, source) && _handwritten(transaction.path, owned, candidate) &&
+      if ordinary(candidate, validation, source) && _handwritten(transaction.path, owned, candidate) &&
         root.resolve(transaction.path).toString == located.reportedPath && transaction.candidate == validation.payload.candidate.tree &&
         java.util.Objects.equals(transaction.validationReference, validation.record.revision.value.toString + ":" + located.checkIdentity)
       text <- rendered(located, Document(root.resolve(transaction.path).toUri.toString, transaction.candidate, 0, transaction.expected))
@@ -369,7 +385,7 @@ private[smworkflow] object ScalaLintRepair {
     lastresult: Option[(W.Request, ContinuationResult[W.Result])], issues: Option[GoalPhaseFixIssues.State]): Option[(String, String)] = for {
     (request, result) <- lastresult
     path <- terminalPath(request, result.result.value, candidate, validation)
-    if _ordinary(candidate, validation, source) && request.selectedPlan == controller.plan &&
+    if ordinary(candidate, validation, source) && request.selectedPlan == controller.plan &&
       request.generation + 1 == controller.generation && controller.stage == GoalPhaseOrderedProgression.Stage.Repair &&
       controller.repairDirective.contains(GoalPhaseOrderedProgression.RepairDirective(result.result.value.summary, result.result.value.findings)) &&
       java.util.Objects.equals(source.causation.value, result.resultReference.identity) && java.util.Objects.equals(request.instanceIdentity, source.identity.value) &&

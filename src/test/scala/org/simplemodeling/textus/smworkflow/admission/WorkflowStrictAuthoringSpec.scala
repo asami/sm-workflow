@@ -15,9 +15,10 @@ private object StrictAuthoringSelection {
 
   given Label with {
     override def render(selected: Option[String]): String =
-      selected match
+      selected match {
         case Some(path) => path
         case None => "No source selected"
+      }
   }
 
   extension (selected: Option[String]) {
@@ -27,7 +28,8 @@ private object StrictAuthoringSelection {
 
 /** Executes the representative AI-authored Scala 3 presentation behavior.
   * @since   Nov. 20, 2026
-  * @version Nov. 20, 2026
+  *  version Nov. 20, 2026
+  * @version Dec. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(

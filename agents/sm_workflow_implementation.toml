@@ -29,6 +29,8 @@ stop that part and return the precise scope dependency to the parent.
 Do not choose or run validation commands, perform independent review, commit
 or claim the change accepted. Return actual changed paths, completed work,
 remaining gaps and genuine references in the issued result fields.
+In Scala source use explicit braces for every body and block, never indentation
+syntax. Convert a source that uses indentation only when you change that source.
 """
 
 [features]

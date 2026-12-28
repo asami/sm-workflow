@@ -23,7 +23,7 @@ import WorkflowScalaToolProcess as Tool
 /** Ordered formatter effects in the candidate inspection that owns the selected sources.
   * @since   Nov. 24, 2026
   *  version Nov. 27, 2026
-  * @version Dec. 15, 2026
+  * @version Dec. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object GoalPhaseNativeScalaCleanup {
@@ -329,8 +329,69 @@ private[smworkflow] object GoalPhaseNativeScalaCleanup {
       !path.split('/').exists(Set("generated", "src_managed", "target"))
 
   private[admission] def boundedFormatterPath(path: String): Boolean = path != null && _handwritten(path)
-  private[admission] def boundedFormatterConfiguredC(core: ActionCall.Core, workspace: String): Consequence[Boolean] =
-    _managed_formatter_c(core, workspace)
+  private[admission] def boundedFormatterConfiguredC(core: ActionCall.Core, root: java.nio.file.Path,
+    workspace: String): Consequence[Boolean] = for {
+    managed <- _managed_formatter_c(core, workspace)
+    enabled <- if (managed) Consequence.success(false)
+      else WorkflowScalaLintAction.formatterEnabledC(core, root, workspace)
+    _ <- if (enabled) _not_working("scalafmt", "scalafmt-effective-preview and scalafmt-apply are not registered for this workspace")
+      else Consequence.unit
+  } yield managed
+
+  private val _probe_path = "src/main/scala/ToolProbe.scala"
+  private val _probe_source = "object ToolProbe {}\n"
+
+  private def _not_working[A](tool: String, reason: String): Consequence[A] =
+    Consequence.configurationInvalid(tool + " is switched on but does not work: " + reason.take(1024) +
+      ". Repair it and advance again, or set validation." + tool + ".enabled to false in project.yaml.")
+
+  private def _reason[A](value: Consequence[A]): String = value match {
+    case Consequence.Failure(conclusion) => conclusion.show
+    case Consequence.Success(_) => "no reason was reported"
+  }
+
+  private def _probed_c(tool: String, preview: Consequence[Tool.Preview]): Consequence[Unit] = preview match {
+    case Consequence.Success(value) if Set(Tool.PreviewStatus.Applied, Tool.PreviewStatus.Unchanged)(value.status) => Consequence.unit
+    case Consequence.Success(value) => _not_working(tool, value.diagnostic.filter(_.trim.nonEmpty).getOrElse(value.status.toString))
+    case failure => _not_working(tool, _reason(failure))
+  }
+
+  /** Runs each selected tool on a fixed correct source before any work of this
+    * candidate is recorded. A failure is therefore about the tool, never about a
+    * source with a syntax error. A project without `project.yaml` selects no tool. */
+  def readyC(core: ActionCall.Core, root: java.nio.file.Path, candidate: String, paths: Vector[String]): Consequence[Unit] = {
+    val workspace = "sm-workflow-repository"
+    paths.find(_handwritten).fold(Consequence.unit) { path => for {
+      declared <- WorkflowScalaLintAction.projectDeclaredC(core, root, workspace)
+      _ <- if (declared) _scalafix_ready_c(core, root, workspace) else Consequence.unit
+      _ <- if (declared) _scalafmt_ready_c(core, root, workspace, candidate, path) else Consequence.unit
+    } yield () }
+  }
+
+  private def _scalafix_ready_c(core: ActionCall.Core, root: java.nio.file.Path, workspace: String): Consequence[Unit] =
+    WorkflowScalaLintAction.rewriteEligibilityC(core, root, workspace, _cleanup_rule) match {
+      case Left("scala-dialect-unset") => _not_working("scalafix", "project.yaml has no build.scalaVersion")
+      // Any other refusal means that the project selected no such cleanup, or is reported by the cleanup itself.
+      case Left(_) => Consequence.unit
+      case Right(config) => _probed_c("scalafix", Tool.scalafixC(core,
+        Tool.Input(_probe_path, _probe_source, Map(_lint_path -> config.configuration)), "RedundantSyntax.configured", config.scalaVersion))
+    }
+
+  private def _scalafmt_ready_c(core: ActionCall.Core, root: java.nio.file.Path, workspace: String,
+    candidate: String, path: String): Consequence[Unit] = for {
+    enabled <- WorkflowScalaLintAction.formatterEnabledC(core, root, workspace)
+    managed <- if (enabled) _managed_formatter_c(core, workspace) else Consequence.success(false)
+    _ <- if (!enabled) Consequence.unit
+      else if (managed) boundedFormatterTargetC(core, root, workspace, candidate, path) match {
+        case Consequence.Success(_) => Consequence.unit
+        case failure => _not_working("scalafmt", _reason(failure))
+      }
+      else WorkflowScalaLintAction.explicitFormatterConfigurationC(core, root, workspace).flatMap {
+        case None => _not_working("scalafmt", "the project has no runner.dialect in .scalafmt.conf, and no build target discovery is registered")
+        case Some(config) => _probed_c("scalafmt", Tool.previewC(core,
+          Tool.Input(_probe_path, _probe_source, Map(_config_path -> config))))
+      }
+  } yield ()
 
   /** Read-only target preparation for owners with their own checkpoint protocol.
     * The returned target is bound to the admitted workspace and source bytes;

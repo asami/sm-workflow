@@ -26,7 +26,7 @@ import GoalPhaseAcceptanceBoundary as A
   * @since   Oct. 13, 2026
   *  version Oct. 28, 2026
   *  version Nov. 27, 2026
-  * @version Dec. 24, 2026
+  * @version Dec. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 private[admission] object NativeWorkflowCliFixture {
@@ -1116,9 +1116,11 @@ private[admission] object NativeWorkflowCliFixture {
       |}.taskValue
       |""".stripMargin)
     val declarepolicy = scalafixRule.exists(rule => rule != "ProcedureSyntax" || declareProcedurePolicy)
-    if (formatter || declarepolicy) Files.writeString(repository.resolve("project.yaml"),
+    val formatting = formatter || managedFormatterConfiguration.nonEmpty
+    if (formatting || declarepolicy) Files.writeString(repository.resolve("project.yaml"),
       "build:\n  scalaVersion: \"" + (if (scala3) "3.3.8" else "2.12.18") + "\"\n" +
         "validation:\n  sharedScalaLint: true\n" +
+        (if (formatting) "  scalafmt:\n    enabled: true\n" else "") +
         (if (scalafixRule.contains("OrganizeImports"))
           "  scalaLint:\n    semanticdbRoots:\n      compile: target/semanticdb\n  metals:\n    enabled: true\n    serverIdentity: scala-metals-1-5-3\n    timeoutMillis: 1000\n"
          else "  metals:\n    enabled: " + testFormattedRepair.toString + "\n"))
@@ -1308,7 +1310,7 @@ private[admission] object NativeWorkflowCliFixture {
         "libraryDependencies += \"com.typesafe\" % \"config\" % \"1.4.3\"\n" +
         "libraryDependencies += \"org.scalameta\" %% \"scalameta\" % \"4.9.3\"\n")
     Files.writeString(repository.resolve(".scalafix.conf"),
-      "NoStructuralIndentation.structuralDslSymbols = [\"example/RepairExample.compose().\"]\n")
+      "rules = [NoStructuralIndentation]\nNoStructuralIndentation.structuralDslSymbols = [\"example/RepairExample.compose().\"]\n")
     val build = """
       |semanticdbEnabled := true
       |scalafixScalaBinaryVersion := "2.13"

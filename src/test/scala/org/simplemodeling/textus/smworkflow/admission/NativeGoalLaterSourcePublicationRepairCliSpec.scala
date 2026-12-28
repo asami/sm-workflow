@@ -54,7 +54,8 @@ class Phase8ArtifactAdoptionReuseDeclaration extends org.simplemodeling.textus.s
   * without claiming that original response or qualification succeeded.
   * No consumer or product source is copied.
   * @since   Nov.  9, 2026
-  * @version Nov. 18, 2026
+  *  version Nov. 18, 2026
+  * @version Dec. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 @DoNotDiscover
@@ -303,7 +304,7 @@ final class NativeGoalLaterSourcePublicationRepairCliSpec extends AnyWordSpec wi
       Vector("--sessionId", scenario.retrieve(task)))
   /** Follow the actual compact control references without advancing or replaying
     * accepted effects. Each detail read has its own retained caller capture. */
-  extension (output: F.Result)
+  extension (output: F.Result) {
     private def _goalAdvance(scenario: F.Scenario): V.GoalPhaseAdvanceResult = {
       val control = output.businessBounded[V.GoalPhaseAdvanceResult]
       def detail(operation: String, suffix: String, reference: RecordPresentable): F.Result = {
@@ -336,6 +337,7 @@ final class NativeGoalLaterSourcePublicationRepairCliSpec extends AnyWordSpec wi
       V.GoalPhaseAdvanceResult.createC(complete).toOption.getOrElse(
         fail("Cannot decode retained Goal detail; " + output.boundedDiagnostic))
     }
+  }
 
   private def _prepare(scenario: F.Scenario, label: String, operation: String, input: RecordPresentable): Unit = {
     val output = _input(scenario, label, "NativeWorkflowPreparationService", operation, input)

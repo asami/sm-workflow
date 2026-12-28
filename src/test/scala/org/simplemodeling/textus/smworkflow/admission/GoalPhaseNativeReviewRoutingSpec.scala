@@ -31,7 +31,7 @@ import SplitPhaseExplicitPartitionFixture.take
 /** Executable specification for the actual GoalPhase Advance review route.
   * @since   Nov. 29, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 24, 2026
+  * @version Dec. 28, 2026
   */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
   declaration = classOf[org.simplemodeling.textus.smworkflow.testing.PackagedRuntimeTestDeclaration])
@@ -680,7 +680,7 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'st
       val repository = root.resolve("repository")
       Files.writeString(repository.resolve("project.yaml"),
         (if (formattingOnly) "build:\n  scalaVersion: \"3.3.8\"\nvalidation:\n  sharedScalaLint: true\n"
-         else "validation:\n") + s"  metals:\n    enabled: $formattingOnly\n  scalafix:\n    enabled: false\n")
+         else "validation:\n") + s"  metals:\n    enabled: $formattingOnly\n  scalafix:\n    enabled: false\n  scalafmt:\n    enabled: $formattingOnly\n")
       if (formattingOnly) Files.writeString(repository.resolve(".scalafmt.conf"),
         "version = \"3.8.6\"\nrunner.dialect = scala3\n")
       take(_run_setup_command_(Vector("-C", repository.toString, "add", "--", "project.yaml") ++

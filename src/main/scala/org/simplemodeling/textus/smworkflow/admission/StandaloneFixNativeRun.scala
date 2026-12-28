@@ -394,7 +394,7 @@ private[smworkflow] object BoundedWorkReconstruction {
   * @since   Oct. 26, 2026
   *  version Oct. 28, 2026
   *  version Nov. 30, 2026
-  * @version Dec. 25, 2026
+  * @version Dec. 28, 2026
   */
 private[smworkflow] object StandaloneFixNativeRun extends BoundedWorkNativeRun(false) {
   type Host = BoundedWorkRuntime.Host
@@ -1954,7 +1954,7 @@ private[smworkflow] class BoundedWorkNativeRun(val task: Boolean, val delegation
     index <- G.indexTreeC(core)
     _ <- if (index == progress.index) Consequence.unit else invalid("Formatting candidate index changed")
     configured <- if (progress.next < progress.paths.size)
-      GoalPhaseNativeScalaCleanup.boundedFormatterConfiguredC(core, progress.workspace) else Consequence.success(false)
+      GoalPhaseNativeScalaCleanup.boundedFormatterConfiguredC(core, java.nio.file.Path.of(payload.root), progress.workspace) else Consequence.success(false)
     result <- if (progress.next == progress.paths.size || !configured) {
       val next = payload.copy(state = payload.state.copy(stage = "FormattingComplete"))
       for {

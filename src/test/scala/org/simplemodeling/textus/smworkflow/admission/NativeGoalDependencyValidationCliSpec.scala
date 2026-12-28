@@ -22,7 +22,8 @@ import GoalPhaseDependencyValidation.given
   * SPECIFICATION-OWNED; no production adoption, installed qualification or acceptance is claimed.
   * @since   Oct. 24, 2026
   *  version Oct. 28, 2026
-  * @version Nov. 19, 2026
+  *  version Nov. 19, 2026
+  * @version Dec. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 @org.scalatest.DoNotDiscover
@@ -364,9 +365,10 @@ final class NativeGoalDependencyValidationCliSpec extends AnyWordSpec with Match
     Set("ReviewStep", "ReviewPhase") should contain(request.work.get.kind)
     val result = Json.obj("outcome" -> Json.fromString(if (findings.isEmpty) "accept" else "repair"),
       "summary" -> Json.fromString("SPECIFICATION-OWNED review of both actual candidates"),
-      "findings" -> Json.fromValues(findings.map(Json.fromString))).mapObject(fields =>
+      "findings" -> Json.fromValues(findings.map(Json.fromString))).mapObject { fields =>
         val issues = issuereport.fold(fields)(report => fields.add("issueReport", json(report.toRecord())))
-        acceptancereport.fold(issues)(report => issues.add("acceptance", json(report.toRecord()))))
+        acceptancereport.fold(issues)(report => issues.add("acceptance", json(report.toRecord())))
+      }
     val reference = V.WorkflowArtifactReference("specification-" + artifact + "-review", "1")
     val execution = V.WorkflowExecutionEvidence(Vector(reference), Some("specification-independent-reviewer"), None, None)
     val input = V.WorkflowEvidencePreparationInput("GoalPhase", "review",

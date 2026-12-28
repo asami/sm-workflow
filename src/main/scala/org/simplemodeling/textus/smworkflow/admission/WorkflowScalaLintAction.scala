@@ -18,7 +18,7 @@ import org.simplemodeling.scalalint.{ScalaLintDelta, ScalaLintInput, ScalaLintPr
 /** Prepare optional typed FixCheck input from the Session candidate's lint policy.
   * @since   Nov. 19, 2026
   *  version Nov. 24, 2026
-  * @version Dec. 12, 2026
+  * @version Dec. 28, 2026
   * @author  ASAMI, Tomoharu
   */
 private[smworkflow] object WorkflowScalaLintAction {
@@ -31,6 +31,10 @@ private[smworkflow] object WorkflowScalaLintAction {
   private[admission] def formatterEnabledC(core: ActionCall.Core, root: Path, workspace: String): Consequence[Boolean] =
     new Reader(core, root, workspace).textC(root.resolve("project.yaml"))
       .flatMap(WorkflowProjectDeclaration.scalafmtEnabledTextC)
+
+  /** Whether the project has sm-workflow settings, and with them the default tools. */
+  private[admission] def projectDeclaredC(core: ActionCall.Core, root: Path, workspace: String): Consequence[Boolean] =
+    new Reader(core, root, workspace).textC(root.resolve("project.yaml")).map(_.nonEmpty)
 
   private[admission] def formatterConfigurationC(core: ActionCall.Core, root: Path, workspace: String,
     scalaVersion: String, verifyVersionByEngine: Boolean = false): Consequence[String] = for {
@@ -82,9 +86,6 @@ private[smworkflow] object WorkflowScalaLintAction {
       version <- gate(WorkflowProjectDeclaration.scalaVersionTextC(declaration), "scala-dialect-setting-invalid")
       _ <- Either.cond(lint.enabled, (), RewriteRejection("scala-lint-disabled"))
       _ <- Either.cond(enabled, (), RewriteRejection("scalafix-disabled"))
-      // The fixed Scala 3 procedure migration previews against the pinned Scala 2 parser.
-      dialect <- version.orElse(Option.when(rule == "ProcedureSyntax")("3.3.8"))
-        .toRight(RewriteRejection("scala-dialect-unset"))
       project <- gate(reader.projectC(root.resolve(".scalafix.conf")), "scalafix-configuration-read-rejected")
       _ <- gate(if (project.forall(!_.hasPathOrNull(ScalaLintInput.contextKey))) Consequence.unit
         else invalid("project configuration cannot override native lint context"), "scalafix-context-override")
@@ -96,6 +97,11 @@ private[smworkflow] object WorkflowScalaLintAction {
           effective.config.hasPath(key) && effective.config.getBoolean(key)
         }
       }.fold(e => invalid(e.getMessage), Consequence.success), "scalafix-rule-settings-invalid")
+      // The fixed Scala 3 procedure migration previews against the pinned Scala 2 parser.
+      // A project that selects no redundant-syntax rewrite needs no version for it.
+      dialect <- version.orElse(Option.when(rule == "ProcedureSyntax")("3.3.8"))
+        .toRight(RewriteRejection(if (rule == "RedundantSyntax" && syntax.isEmpty) "scalafix-rule-settings-not-admitted"
+          else "scala-dialect-unset"))
       reason <- gate(scala.util.Try(rule match {
         case "RedundantSyntax" => Option.when(syntax.isEmpty)("scalafix-rule-settings-not-admitted")
         case "ProcedureSyntax" if dialect != "3.3.8" => Some("unsupported-scala-dialect")

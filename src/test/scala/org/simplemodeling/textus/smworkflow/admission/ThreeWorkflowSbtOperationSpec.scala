@@ -26,7 +26,8 @@ import SplitPhaseExplicitPartitionFixture.take
 /**
  * @since   Oct.  7, 2026
  *  version Oct. 24, 2026
- * @version Nov. 22, 2026
+ *  version Nov. 22, 2026
+ * @version Dec. 28, 2026
  * @author  ASAMI, Tomoharu
  */
 @org.goldenport.cncf.validation.annotation.ValidationSpecification(
@@ -615,7 +616,7 @@ final class ThreeWorkflowSbtOperationSpec extends AnyWordSpec with GivenWhenThen
       } else {
         val repository = root.resolve("repository")
         Files.writeString(repository.resolve("project.yaml"),
-          "validation:\n  fixCheck: true\n  scalaLint:\n    sourceStyle: goldenport\n    historyStyle: none\n")
+          "validation:\n  fixCheck: true\n  metals:\n    enabled: false\n  scalafix:\n    enabled: false\n  scalaLint:\n    sourceStyle: goldenport\n    historyStyle: none\n")
         val build = repository.resolve("build.sbt")
         Files.writeString(build, Files.readString(build) + """
           |lazy val fixtureLint = taskKey[Unit]("Observe the runtime-selected lint policy")

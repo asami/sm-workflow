@@ -1448,7 +1448,7 @@ private[smworkflow] object GoalPhaseApiReview {
     }
     val captured = application.fold(supplied)(value => supplied.mapObject(_.add("strategyApplication", value.asJson)))
     val prompt = "Propose a single small Scala compiler correction using only the supplied diagnostic and source. " +
-      "Do not use tools or external context. " + instructions + " " +
+      "Do not use tools or external context. " + instructions + " " + CompileRepairRestore.braces +
       repairToolEvidence.fold("")(_ => GoalPhaseNativeWork.RepairToolEvidence.guidance) +
       GoalPhaseStepStrategy.safeguards + "\n" +
       GoalPhaseNativeWork.RepairToolEvidence.addTo(captured, repairToolEvidence).noSpaces
