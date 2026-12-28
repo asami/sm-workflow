@@ -122,6 +122,8 @@ settings can be compared.
    P36-04 and extend it to the remaining diagnostic families. P36-05 is
    **checkpoint 1**: a replay without sending shows whether inputs fit.
 2. **Use, P36-07 to P36-10.** Route, split, admit and recover the work.
+   Repair the [BSP connection for Metals](#added-work-before-p36-10--a-working-bsp-connection-for-metals)
+   before P36-10.
    **Checkpoint 2** ends P36-10: each route has its first adopted result on
    the installed build.
 3. **Qualification, P36-11.** Obtain an adopted result for each kind of
@@ -433,6 +435,24 @@ Replay the four incomplete Ollama repairs with P36-02 evidence. Trace
 which required fact was absent, trimmed or unavailable on follow-up. Test
 whether a compact first package or one targeted supplement resolves it.
 Verify the applied change against the original failure.
+
+### Added work before P36-10 — A working BSP connection for Metals
+
+Added on December 28, 2026. Metals and Scalafix run before any AI, and the local
+model gets the compiler errors that they leave. In the 11 recorded failures
+Metals repaired nothing. Ten stopped while the BSP connection was prepared,
+and one was refused before the start.
+
+- Repair the connection so that Metals can propose an edit in ordinary work.
+  The six latest refusals compare the registered command with `.bsp/sbt.json`.
+  That file names a Java version that is no longer installed.
+- Say in the refusal which part of the connection differs.
+- Run Metals on recorded failures that an added import should repair. Two of the
+  11 are clear cases, and a third has two possible types.
+- Measure the local model in P36-10 on failures that these tools leave.
+
+This work belongs to no Step of the running Session. Changes in CNCF go to the
+owner of CNCF.
 
 ### P36-10 — Diagnose and recover unusable responses
 
